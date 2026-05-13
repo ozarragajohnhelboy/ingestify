@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import logging
+import re
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from app.config import get_settings
+from app.services.gcs_client import get_gcs_client
+
+router = APIRouter(prefix="/api/gcs", tags=["gcs"])
+logger = logging.getLogger(__name__)
+
+_CUSTOM_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]+$")
+
+
+def _normalize_moved_from_prefix(settings) -> str:
+    p = settings.gcs_moved_from_prefix.strip().replace("\\", "/")
+    if not p.endswith("/"):
+        p += "/"
+    return p
+
+
+class ObjectEntry(BaseModel):
+    name: str
+    size_bytes: int = 0
+
+
+class GcsBrowseResponse(BaseModel):
+    bucket: str
+    prefix: str = Field(description="Listing prefix used (virtual folder)")
+    delimiter: str
+    folders: list[str] = Field(description="Child prefixes ending with /")
+    objects: list[ObjectEntry] = Field(description="Files directly under this prefix")
+
+
+class ResolveCustomIdResponse(BaseModel):
+    """Resolve a custom folder id (e.g. 164164) under moved-from-storage/<project>/..."""
+
+    status: Literal["ok", "not_found", "ambiguous"]
+    custom_id: str
+    resolved_prefix: str | None = Field(
+        default=None,
+        description="GCS prefix (with trailing slash) where uploads should go",
+    )
+    matches: list[str] = Field(default_factory=list, description="All matching prefixes when ambiguous")
+
+
+def _normalize_prefix(prefix: str, delimiter: str) -> str:
+    p = prefix.strip().replace("\\", "/").lstrip("/")
+    if not p:
+        return ""
+    if delimiter and not p.endswith("/"):
+        return p.rstrip("/") + "/"
+    return p
+
+
+@router.get("/browse", response_model=GcsBrowseResponse)
+def browse_bucket(
+    prefix: str = Query("", description="Path inside the bucket, e.g. moved-from-storage/ or moved-from-storage/26-040072/"),
+    delimiter: str = Query("/", description="Use / for folder-style listing; empty for flat prefix scan"),
+    max_results: int = Query(1000, ge=1, le=5000),
+) -> GcsBrowseResponse:
+    """List one level of folders and files in the configured bucket (emulator or production)."""
+    settings = get_settings()
+    bucket_name = settings.gcs_bucket_name
+    norm_prefix = _normalize_prefix(prefix, delimiter)
+
+    if ".." in norm_prefix.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid prefix")
+
+    try:
+        client = get_gcs_client()
+        delim = delimiter if delimiter else None
+        iterator = client.list_blobs(
+            bucket_name,
+            prefix=norm_prefix or None,
+            delimiter=delim,
+            max_results=max_results,
+        )
+        page_blobs = list(iterator)
+        raw_prefixes = iterator.prefixes or []
+        folders = sorted(str(p) for p in raw_prefixes)
+
+        objects = [
+            ObjectEntry(name=b.name, size_bytes=int(b.size or 0))
+            for b in page_blobs
+        ]
+        objects.sort(key=lambda o: o.name)
+
+        return GcsBrowseResponse(
+            bucket=bucket_name,
+            prefix=norm_prefix,
+            delimiter=delimiter or "",
+            folders=folders,
+            objects=objects,
+        )
+    except Exception as exc:
+        logger.exception("browse_bucket failed")
+        raise HTTPException(status_code=502, detail=f"GCS list failed: {exc}") from exc
+
+
+@router.get("/resolve-custom-id", response_model=ResolveCustomIdResponse)
+def resolve_custom_id(
+    custom_id: str = Query(
+        ...,
+        min_length=1,
+        max_length=256,
+        description="Folder name to find under each project inside moved-from-storage (e.g. 164164)",
+    ),
+) -> ResolveCustomIdResponse:
+    """
+    Find `moved-from-storage/<project>/<custom_id>/` in the bucket.
+
+    Only **direct** children of each project folder are considered (same layout as the emulator).
+    """
+    cid = custom_id.strip()
+    if not _CUSTOM_ID_PATTERN.fullmatch(cid):
+        raise HTTPException(
+            status_code=400,
+            detail="Custom id may only contain letters, digits, dot, underscore, and hyphen.",
+        )
+
+    settings = get_settings()
+    bucket_name = settings.gcs_bucket_name
+    base = _normalize_moved_from_prefix(settings)
+
+    try:
+        client = get_gcs_client()
+        it = client.list_blobs(bucket_name, prefix=base, delimiter="/", max_results=2000)
+        list(it)
+        project_prefixes = sorted(str(p) for p in (it.prefixes or []))
+
+        matches: list[str] = []
+        for proj_prefix in project_prefixes:
+            it2 = client.list_blobs(bucket_name, prefix=proj_prefix, delimiter="/", max_results=2000)
+            list(it2)
+            for child in it2.prefixes or []:
+                child = str(child)
+                if not child.startswith(proj_prefix):
+                    continue
+                tail = child[len(proj_prefix) :].strip("/")
+                first_segment = tail.split("/")[0] if tail else ""
+                if first_segment == cid:
+                    matches.append(child if child.endswith("/") else child + "/")
+
+        matches = sorted(set(matches))
+
+        if not matches:
+            return ResolveCustomIdResponse(status="not_found", custom_id=cid, matches=[])
+        if len(matches) > 1:
+            return ResolveCustomIdResponse(status="ambiguous", custom_id=cid, matches=matches)
+        resolved = matches[0]
+        if not resolved.endswith("/"):
+            resolved += "/"
+        return ResolveCustomIdResponse(status="ok", custom_id=cid, resolved_prefix=resolved, matches=matches)
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("resolve_custom_id failed")
+        raise HTTPException(status_code=502, detail=f"GCS resolve failed: {exc}") from exc
