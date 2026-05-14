@@ -728,7 +728,7 @@ export default function App() {
         <div className="mx-auto max-w-3xl px-6 h-14 flex items-center justify-between">
           <div>
             <span className={`text-sm font-bold ${theme.text}`}>BT Upload</span>
-            <span className={`ml-2 text-xs ${theme.textSub}`}>Full folder → GCS</span>
+            <span className={`ml-2 text-xs ${theme.textSub}`}></span>
           </div>
           <button
             type="button"
@@ -753,8 +753,8 @@ export default function App() {
           </div>
           <p className={`text-sm mb-6 ${theme.textSub}`}>
             Enter the target <strong className={theme.text}>Project ID</strong> and{" "}
-            <strong className={theme.text}>Location / Custom ID</strong>. The tool will create the generated GCS
-            structure under <span className="font-mono">moved-from-storage/</span> and route files by filename.
+            <strong className={theme.text}>Location / Custom ID</strong>. This tool can upload your folder directly to
+            GCS.
           </p>
 
           <div className="space-y-5">
