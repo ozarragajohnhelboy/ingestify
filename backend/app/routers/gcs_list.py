@@ -4,16 +4,21 @@ import logging
 import re
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.rate_limit import limiter
 from app.services.gcs_client import get_gcs_client
 
 router = APIRouter(prefix="/api/gcs", tags=["gcs"])
 logger = logging.getLogger(__name__)
 
 _CUSTOM_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]+$")
+
+_rl = get_settings()
+_RL_GCS_BROWSE = f"{_rl.rate_limit_gcs_browse_per_min}/minute"
+_RL_GCS_RESOLVE = f"{_rl.rate_limit_gcs_resolve_per_min}/minute"
 
 
 def _normalize_moved_from_prefix(settings) -> str:
@@ -58,7 +63,9 @@ def _normalize_prefix(prefix: str, delimiter: str) -> str:
 
 
 @router.get("/browse", response_model=GcsBrowseResponse)
+@limiter.limit(_RL_GCS_BROWSE)
 def browse_bucket(
+    request: Request,
     prefix: str = Query("", description="Path inside the bucket, e.g. moved-from-storage/ or moved-from-storage/26-040072/"),
     delimiter: str = Query("/", description="Use / for folder-style listing; empty for flat prefix scan"),
     max_results: int = Query(1000, ge=1, le=5000),
@@ -103,7 +110,9 @@ def browse_bucket(
 
 
 @router.get("/resolve-custom-id", response_model=ResolveCustomIdResponse)
+@limiter.limit(_RL_GCS_RESOLVE)
 def resolve_custom_id(
+    request: Request,
     custom_id: str = Query(
         ...,
         min_length=1,
