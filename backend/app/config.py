@@ -20,9 +20,16 @@ class Settings(BaseSettings):
     gcs_key_file: str = ""
     gcs_project_id: str = ""
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
-    upload_max_file_mb: int = 500
-    upload_max_total_mb: int = 5000
+    upload_max_file_mb: int = 100
+    upload_max_total_mb: int = 500
     upload_max_concurrent_resumable: int = 4
+
+    # Per-IP requests per minute (SlowAPI). Override via env e.g. RATE_LIMIT_RESUMABLE_INIT_PER_MIN=400
+    rate_limit_resumable_init_per_min: int = 300
+    rate_limit_limits_per_min: int = 120
+    rate_limit_multipart_per_min: int = 30
+    rate_limit_gcs_browse_per_min: int = 60
+    rate_limit_gcs_resolve_per_min: int = 40
 
     @property
     def cors_origins_list(self) -> list[str]:

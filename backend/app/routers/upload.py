@@ -10,12 +10,17 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.rate_limit import limiter
 from app.services.gcs_client import create_resumable_upload_session_url, ensure_bucket_exists, upload_blob
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
 logger = logging.getLogger(__name__)
+
+_RL_LIMITS = f"{settings.rate_limit_limits_per_min}/minute"
+_RL_RESUMABLE_INIT = f"{settings.rate_limit_resumable_init_per_min}/minute"
+_RL_MULTIPART = f"{settings.rate_limit_multipart_per_min}/minute"
 
 
 def _max_file_bytes() -> int:
@@ -81,7 +86,8 @@ class ResumableInitResponse(BaseModel):
 
 
 @router.get("/limits", response_model=UploadLimitsResponse)
-async def upload_limits() -> UploadLimitsResponse:
+@limiter.limit(_RL_LIMITS)
+async def upload_limits(request: Request) -> UploadLimitsResponse:
     return UploadLimitsResponse(
         max_file_mb=int(settings.upload_max_file_mb),
         max_total_mb=int(settings.upload_max_total_mb),
@@ -91,6 +97,7 @@ async def upload_limits() -> UploadLimitsResponse:
 
 
 @router.post("/resumable/init", response_model=ResumableInitResponse)
+@limiter.limit(_RL_RESUMABLE_INIT)
 async def init_resumable_upload(request: Request, body: ResumableInitBody) -> ResumableInitResponse:
     t0 = time.perf_counter()
     bucket_name = settings.gcs_bucket_name
@@ -154,6 +161,7 @@ async def init_resumable_upload(request: Request, body: ResumableInitBody) -> Re
 
 
 @router.post("", response_model=UploadResponse)
+@limiter.limit(_RL_MULTIPART)
 async def upload_files(
     request: Request,
     files: Annotated[list[UploadFile], File(description="All files from the selected folder (paths = relative paths)")],

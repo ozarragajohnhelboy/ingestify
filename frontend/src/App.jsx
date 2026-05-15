@@ -804,8 +804,8 @@ export default function App() {
           </div>
           <p className={`text-sm mb-6 ${theme.textSub}`}>
             Enter the target <strong className={theme.text}>Project ID</strong> and{" "}
-            <strong className={theme.text}>Location / Custom ID</strong>. The tool will create the generated GCS
-            structure under <span className="font-mono">moved-from-storage/</span> and route files by filename.
+            <strong className={theme.text}>Location / Custom ID</strong>. This tool can upload your folder directly to
+            GCS.
           </p>
 
           <div className="space-y-5">
