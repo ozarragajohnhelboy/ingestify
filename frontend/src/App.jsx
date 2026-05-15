@@ -11,6 +11,11 @@ const GENERATED_FOLDERS = [
 ];
 const GENERATED_ROOT_PREFIX = "moved-from-storage";
 const VIDEO_EXTENSIONS = new Set([".mp4", ".mov", ".avi", ".mkv", ".wmv"]);
+const UPLOAD_TABS = [
+  { id: "bt", label: "BT Upload", short: "BT", subtitle: "" },
+  { id: "trj", label: "TRJ Upload", short: "TRJ", subtitle: "" },
+  { id: "metrocount", label: "Metrocount TXT Upload", short: "Metrocount TXT", subtitle: "" },
+];
 /** @typedef {{ file: File; relativePath: string }} FileItem */
 
 function getBaseName(path) {
@@ -281,6 +286,7 @@ function MoonIcon() {
 
 export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
+  const [activeUploadTab, setActiveUploadTab] = useState("bt");
   const [projectId, setProjectId] = useState("");
   const [locationId, setLocationId] = useState("");
   const [folderLabel, setFolderLabel] = useState("");
@@ -326,6 +332,10 @@ export default function App() {
   }, []);
 
   const d = isDarkMode;
+  const selectedUploadType = useMemo(
+    () => UPLOAD_TABS.find((tab) => tab.id === activeUploadTab) || UPLOAD_TABS[0],
+    [activeUploadTab]
+  );
   const theme = useMemo(
     () => ({
       bg: d ? "bg-[#070d1a]" : "bg-slate-50",
@@ -382,6 +392,19 @@ export default function App() {
 
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
+
+  const onSwitchUploadTab = (tabId) => {
+    if (tabId === activeUploadTab) return;
+    setActiveUploadTab(tabId);
+    setBannerAlert(null);
+    setResult(null);
+    setRetryQueue([]);
+    setClientHint("");
+    setFolderLabel("");
+    setFileItems([]);
+    setPostUploadMinimalUi(false);
+    setUploadProgress(null);
+  };
 
   const applyPickedItems = (items, rootName) => {
     setFolderLabel(rootName);
@@ -727,8 +750,8 @@ export default function App() {
       >
         <div className="mx-auto max-w-3xl px-6 h-14 flex items-center justify-between">
           <div>
-            <span className={`text-sm font-bold ${theme.text}`}>BT Upload</span>
-            <span className={`ml-2 text-xs ${theme.textSub}`}></span>
+            <span className={`text-sm font-bold ${theme.text}`}>{selectedUploadType.label}</span>
+            <span className={`ml-2 text-xs ${theme.textSub}`}>{selectedUploadType.subtitle}</span>
           </div>
           <button
             type="button"
@@ -746,10 +769,38 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-3xl px-6 py-8 space-y-5">
+        <section className={`rounded-2xl border p-2 transition-all duration-200 ${theme.card}`}>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {UPLOAD_TABS.map((tab) => {
+              const active = tab.id === activeUploadTab;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onSwitchUploadTab(tab.id)}
+                  className={`rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
+                    active
+                      ? d
+                        ? "border-blue-500 bg-blue-950/40"
+                        : "border-blue-500 bg-blue-50"
+                      : d
+                        ? "border-[#1e3052] hover:border-blue-500/60"
+                        : "border-slate-200 hover:border-blue-300"
+                  }`}
+                  aria-pressed={active}
+                >
+                  <p className={`text-sm font-bold ${theme.text}`}>{tab.short}</p>
+                  <p className={`text-xs mt-1 ${theme.textSub}`}>{tab.label}</p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         <section className={`rounded-2xl border p-6 transition-all duration-200 ${theme.card}`}>
           <div className="flex items-center gap-2 mb-2">
             <div className="h-2 w-2 rounded-full bg-blue-500" />
-            <h2 className={`text-lg font-bold ${theme.text}`}>Upload folder</h2>
+            <h2 className={`text-lg font-bold ${theme.text}`}>{selectedUploadType.label}</h2>
           </div>
           <p className={`text-sm mb-6 ${theme.textSub}`}>
             Enter the target <strong className={theme.text}>Project ID</strong> and{" "}
