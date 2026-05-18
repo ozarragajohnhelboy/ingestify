@@ -22,7 +22,7 @@ def _emulator_host() -> str:
 def get_gcs_client() -> storage.Client:
     if settings.gcs_env.strip().lower() == "production":
         try:
-            key_file = settings.gcs_key_file.strip()
+            key_file = settings.gcs_key_file_host_path.strip()
             if key_file and os.path.isfile(key_file):
                 creds = service_account.Credentials.from_service_account_file(
                     key_file,

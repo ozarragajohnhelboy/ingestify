@@ -68,14 +68,14 @@ def _parse_class_dt(yymmdd: str, hhmm: str) -> datetime | None:
 def _movement_from_input_a(desc: str | None) -> str:
     text = (desc or "").strip().lower()
     if "north bound" in text or "northbound" in text:
-        return "NT"
+        return "NB"
     if "south bound" in text or "southbound" in text:
-        return "ST"
+        return "SB"
     if "east bound" in text or "eastbound" in text:
-        return "ET"
+        return "EB"
     if "west bound" in text or "westbound" in text:
-        return "WT"
-    return "ST"
+        return "WB"
+    return "SB"
 
 
 def detect_mc_txt_kind(path: str | Path) -> Literal["class", "volume"] | None:

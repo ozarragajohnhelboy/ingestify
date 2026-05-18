@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     gcs_emulator_host: str = ""
     gcs_bucket_name: str = ""
     gcs_moved_from_prefix: str = "moved-from-storage/"
-    gcs_key_file: str = ""
+    gcs_key_file_host_path: str = ""
     gcs_project_id: str = ""
     database_url: str = ""
     db_secret_name: str = ""
