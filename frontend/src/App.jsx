@@ -5,12 +5,12 @@ import { friendlyTopLevelApiError, friendlyUploadFailure } from "./lib/uploadErr
 
 const MANUAL_COUNT_FOLDERS = ["Bikes", "Peds", "Cars", "Trucks", "Buses", "Duals", "TTST"];
 const GENERATED_FOLDERS = [
-  "video",
+  "Manual-counts",
   ...MANUAL_COUNT_FOLDERS.map((name) => `Manual-counts/${name}`),
   "Supporting-files",
 ];
 const GENERATED_ROOT_PREFIX = "moved-from-storage";
-const VIDEO_EXTENSIONS = new Set([".mp4", ".mov", ".avi", ".mkv", ".wmv"]);
+const EXCEL_EXTENSIONS = new Set([".xlsx", ".xls", ".xlsm"]);
 const UPLOAD_TABS = [
   { id: "bt", label: "BT Upload", short: "BT", subtitle: "" },
   { id: "trj", label: "TRJ Upload", short: "TRJ", subtitle: "" },
@@ -51,14 +51,20 @@ function parseProjectInput(value) {
   return [trimmed];
 }
 
+function isLocationsListExcel(fileName, ext) {
+  if (!EXCEL_EXTENSIONS.has(ext)) return false;
+  const searchable = fileName.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  return /\blocations?\s*list\b/.test(searchable);
+}
+
 function classifyFileItem(item) {
   const fileName = getBaseName(item.relativePath);
   const lowerName = fileName.toLowerCase();
   const searchableName = lowerName.replace(/[^a-z0-9]+/g, " ");
   const ext = getExtension(fileName);
 
-  if (VIDEO_EXTENSIONS.has(ext) || /\bvideo\b/.test(searchableName)) {
-    return { folder: "video", fileName };
+  if (isLocationsListExcel(fileName, ext)) {
+    return { folder: "Manual-counts", fileName };
   }
 
   if (ext !== ".csv") {
