@@ -1,4 +1,5 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -6,7 +7,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from sqlalchemy import text
+
 from app.config import get_settings
+from app.db import get_engine
+from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.rate_limit import limiter
 from app.routers import gcs_list, metrocount, upload
@@ -22,7 +27,23 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("BT Upload App startup")
+    db_ok = bool((settings.database_url or "").strip())
+    if db_ok:
+        engine = get_engine()
+        if engine is not None:
+            try:
+                with engine.begin() as conn:
+                    seeded = ensure_vehicle_types_ready(conn)
+                if seeded:
+                    logger.info("Startup: seeded %d dim_vehicle_type row(s)", seeded)
+            except Exception as exc:
+                logger.warning("Startup: dim_vehicle_type seed skipped: %s", exc)
+        logger.info("BT Upload App startup — database plotting enabled")
+    else:
+        logger.warning(
+            "BT Upload App startup — database plotting DISABLED "
+            "(set DATABASE_URL or GCS_KEY_FILE + DB_SECRET_NAME for Docker)"
+        )
     yield
     logger.info("BT Upload App shutdown")
 
@@ -54,4 +75,48 @@ app.include_router(metrocount.router)
 
 @app.get("/health", tags=["health"])
 async def health_check():
-    return {"status": "ok", "service": "bt-upload-app"}
+    return {
+        "status": "ok",
+        "service": "bt-upload-app",
+        "database_plotting": bool((settings.database_url or "").strip()),
+    }
+
+
+@app.get("/health/db", tags=["health"])
+async def health_db():
+    """Check whether DB credentials resolved and PostgreSQL accepts a connection."""
+    url = (settings.database_url or "").strip()
+    out: dict = {
+        "database_url_configured": bool(url),
+        "db_secret_name_configured": bool((settings.db_secret_name or "").strip()),
+        "gcs_key_file_configured": bool(
+            (settings.gcs_key_file or "").strip() or (os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
+        ),
+        "connected": False,
+        "message": "",
+    }
+    if not url:
+        out["message"] = (
+            "No DATABASE_URL. Set DATABASE_URL in .env, or set GCS_KEY_FILE (service account JSON) "
+            "so DB_SECRET_NAME can be read from Google Secret Manager inside Docker."
+        )
+        return out
+
+    engine = get_engine()
+    if engine is None:
+        out["message"] = "DATABASE_URL is set but SQLAlchemy engine could not be created."
+        return out
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("SELECT 1"))
+            seeded = ensure_vehicle_types_ready(conn)
+            count_row = conn.execute(text("SELECT COUNT(*) FROM dim_vehicle_type")).fetchone()
+        out["connected"] = True
+        out["dim_vehicle_type_count"] = int(count_row[0]) if count_row else 0
+        out["dim_vehicle_type_seeded_now"] = seeded
+        out["message"] = "Database connection OK."
+    except Exception as exc:
+        out["message"] = f"Connection failed: {type(exc).__name__}: {exc}"
+
+    return out

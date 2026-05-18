@@ -1,0 +1,117 @@
+import { EXCEL_EXTENSIONS, GENERATED_FOLDERS, GENERATED_ROOT_PREFIX, MANUAL_COUNT_FOLDERS } from "./uploadConstants.js";
+
+/** @typedef {{ file: File; relativePath: string }} FileItem */
+
+export function getBaseName(path) {
+  return path.replace(/\\/g, "/").split("/").filter(Boolean).pop() || path;
+}
+
+export function getExtension(fileName) {
+  const dotIx = fileName.lastIndexOf(".");
+  return dotIx > 0 ? fileName.slice(dotIx).toLowerCase() : "";
+}
+
+export function getPathInsideSelectedRoot(path) {
+  const parts = path.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts.length > 1 ? parts.slice(1).join("/") : getBaseName(path);
+}
+
+export function isSafePathSegment(value) {
+  const trimmed = value.trim();
+  return Boolean(trimmed) && !/[\\/]/.test(trimmed) && trimmed !== "." && trimmed !== "..";
+}
+
+export function parseProjectInput(value) {
+  const trimmed = value.trim();
+  if (!isSafePathSegment(trimmed)) return null;
+
+  const parts = trimmed.split("-");
+  if (parts.some((part) => !part || part === "." || part === "..")) return null;
+
+  if (parts.length >= 3) {
+    return [parts.slice(0, 2).join("-"), parts.slice(2).join("-")];
+  }
+
+  return [trimmed];
+}
+
+export function buildDestinationPrefix(projectPathSegments, locationId) {
+  const location = locationId.trim();
+  return projectPathSegments && location
+    ? `${GENERATED_ROOT_PREFIX}/${projectPathSegments.join("/")}/${location}`
+    : "";
+}
+
+export function isLocationsListExcel(fileName, ext) {
+  if (!EXCEL_EXTENSIONS.has(ext)) return false;
+  const searchable = fileName.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  return /\blocations?\s*list\b/.test(searchable);
+}
+
+export function classifyFileItem(item) {
+  const fileName = getBaseName(item.relativePath);
+  const searchableName = fileName.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const ext = getExtension(fileName);
+
+  if (isLocationsListExcel(fileName, ext)) {
+    return { folder: "Manual-counts", fileName };
+  }
+
+  if (ext !== ".csv") {
+    return { folder: "Supporting-files", fileName: getPathInsideSelectedRoot(item.relativePath) };
+  }
+
+  const manualRules = [
+    { folder: "Manual-counts/TTST", pattern: /\bttst\b/ },
+    { folder: "Manual-counts/Duals", pattern: /\bduals?\b/ },
+    { folder: "Manual-counts/Trucks", pattern: /\btrucks?\b/ },
+    { folder: "Manual-counts/Buses", pattern: /\bbus(?:es)?\b/ },
+    { folder: "Manual-counts/Peds", pattern: /\b(?:peds?|pedestrian)\b/ },
+    { folder: "Manual-counts/Bikes", pattern: /\bbikes?\b/ },
+    { folder: "Manual-counts/Cars", pattern: /\bcars?\b/ },
+  ];
+
+  const match = manualRules.find((rule) => rule.pattern.test(searchableName));
+  return match ? { folder: match.folder, fileName } : { folder: "Supporting-files", fileName };
+}
+
+export function buildGeneratedUploadPlan(items) {
+  const byFolder = new Map(GENERATED_FOLDERS.map((folder) => [folder, []]));
+  const uploadItems = [];
+
+  for (const item of items) {
+    const route = classifyFileItem(item);
+    const generatedPath = `${route.folder}/${route.fileName}`;
+    const row = { ...item, generatedPath, generatedFolder: route.folder, fileName: route.fileName };
+    byFolder.get(route.folder)?.push(row);
+    uploadItems.push(row);
+  }
+
+  return {
+    byFolder: GENERATED_FOLDERS.map((folder) => ({ folder, files: byFolder.get(folder) || [] })),
+    uploadItems,
+    totalClassified: uploadItems.length,
+  };
+}
+
+/** @returns {"excel" | "csv" | null} */
+export function dbPlotType(generatedPath) {
+  if (/^Manual-counts\/[^/]+\.(xlsx|xls|xlsm)$/i.test(generatedPath)) return "excel";
+  const folders = MANUAL_COUNT_FOLDERS.join("|");
+  if (new RegExp(`^Manual-counts\\/(${folders})\\/.+\\.csv$`, "i").test(generatedPath)) return "csv";
+  return null;
+}
+
+/** @param {{ filename?: string }[] | undefined} uploaded */
+export function summarizeUploadedByExtension(uploaded) {
+  if (!Array.isArray(uploaded) || !uploaded.length) return [];
+  const counts = new Map();
+  for (const item of uploaded) {
+    const fileName = getBaseName(item.filename || "");
+    const ext = getExtension(fileName) || "(no extension)";
+    counts.set(ext, (counts.get(ext) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([ext, count]) => ({ ext, count }));
+}

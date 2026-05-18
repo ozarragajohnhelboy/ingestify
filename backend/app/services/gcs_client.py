@@ -64,6 +64,14 @@ def upload_blob(bucket_name: str, blob_name: str, data: bytes, content_type: str
     return f"gs://{bucket_name}/{blob_name}"
 
 
+def download_blob_bytes(bucket_name: str, blob_name: str) -> bytes:
+    """Download a GCS object and return its raw bytes."""
+    client = get_gcs_client()
+    bucket = client.bucket(bucket_name)
+    blob = bucket.blob(blob_name)
+    return blob.download_as_bytes()
+
+
 def create_resumable_upload_session_url(
     bucket_name: str,
     blob_name: str,
