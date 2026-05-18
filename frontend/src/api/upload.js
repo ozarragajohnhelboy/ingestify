@@ -89,11 +89,9 @@ export const uploadFolderMultipart = (formData, requestId) =>
 
 /**
  * Ask the backend to download the just-uploaded file from GCS and plot it to the DB.
- * Fire-and-forget: errors are swallowed by the caller; this should never block the UI.
  *
  * @param {{ gcs_uri: string; object_name: string; destination_prefix: string }} body
  * @param {string | undefined} requestId
- * @returns {Promise<{ plotted: boolean; table: string|null; rows_inserted: number; skipped_reason: string|null }>}
  */
 export async function plotUploadedFile(body, requestId) {
   const { data } = await api.post("/upload/plot", body, {
@@ -101,4 +99,25 @@ export async function plotUploadedFile(body, requestId) {
     timeout: 60000,
   });
   return data;
+}
+
+/**
+ * Trigger TRJ ingest from GCS into the database.
+ *
+ * @param {{
+ *   project_id: string;
+ *   location_id: string;
+ *   source_prefix?: string;
+ * }} payload
+ * @param {string | undefined} requestId
+ */
+export async function ingestTrjToDatabase(payload, requestId) {
+  try {
+    const { data } = await api.post("/trj-ingest", payload, {
+      headers: correlationHeaders(requestId),
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
 }

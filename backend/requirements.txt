@@ -12,3 +12,4 @@ xlrd>=2.0,<3
 pytest>=8,<9
 psycopg[binary]>=3.2,<4
 psycopg2-binary>=2.9,<3
+cbor2>=5.6,<6

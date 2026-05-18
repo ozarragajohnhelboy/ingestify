@@ -14,7 +14,7 @@ from app.db import get_engine
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.rate_limit import limiter
-from app.routers import gcs_list, metrocount, upload
+from app.routers import gcs_list, metrocount, trj_ingest, upload
 
 logging.basicConfig(
     level=logging.INFO,
@@ -71,6 +71,7 @@ app.add_middleware(CorrelationIdMiddleware)
 app.include_router(upload.router)
 app.include_router(gcs_list.router)
 app.include_router(metrocount.router)
+app.include_router(trj_ingest.router)
 
 
 @app.get("/health", tags=["health"])

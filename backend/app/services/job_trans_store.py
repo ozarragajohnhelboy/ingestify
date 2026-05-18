@@ -391,6 +391,31 @@ def insert_trj_transactions(
     return len(transactions)
 
 
+def insert_ec_transactions(
+    db: Session,
+    *,
+    dim: DimJobTrans,
+    rows: list[dict],
+) -> int:
+    if not rows:
+        return 0
+    transactions = [
+        JobTrans(
+            trans_id=dim.trans_id,
+            loc_id=None,
+            sequence_index=idx,
+            interval_start=row.get("interval_start"),
+            movement=row.get("movement"),
+            speed=row.get("speed"),
+            count_value=row.get("count_value"),
+            payload=_clean_job_payload(row.get("payload")),
+        )
+        for idx, row in enumerate(rows)
+    ]
+    db.add_all(transactions)
+    return len(transactions)
+
+
 def insert_csv_transactions(
     db: Session,
     *,
