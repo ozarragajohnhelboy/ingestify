@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchUploadLimits, initResumableUpload } from "./api/upload.js";
+import { fetchUploadLimits, initResumableUpload, ingestTrjToDatabase } from "./api/upload.js";
 import { mapPool, uploadFileResumable } from "./lib/gcsResumable.js";
 import { friendlyTopLevelApiError, friendlyUploadFailure } from "./lib/uploadErrors.js";
 
@@ -375,6 +375,7 @@ export default function App() {
   const locationIdValid = isSafePathSegment(locationId);
   const destinationReady = projectIdValid && locationIdValid;
   const generatedPlanReady = generatedPlan.totalClassified > 0;
+  const isTrjUpload = activeUploadTab === "trj";
 
   const uploadedTypeRows = useMemo(() => {
     const list = result?.uploaded;
@@ -580,12 +581,62 @@ export default function App() {
   };
 
   const onUpload = async () => {
-    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix) return;
+  const requestId =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `cid-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
-    const requestId =
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : `cid-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  if (isTrjUpload) {
+    if (!destinationReady || !destinationPrefix) return;
+
+    setLoading(true);
+    setBannerAlert(null);
+    setResult(null);
+    setRetryQueue([]);
+    setUploadProgress(null);
+
+    try {
+      const data = await ingestTrjToDatabase(
+        {
+          project_id: projectId.trim(),
+          location_id: locationId.trim(),
+          source_prefix: destinationPrefix,
+        },
+        requestId
+      );
+
+      setResult({
+        uploaded: [
+          {
+            filename: `${data.trj_file_count || 0} TRJ file(s) ingested`,
+            gcs_path: data.source_prefix || destinationPrefix,
+            size_bytes: data.trajectory_count || 0,
+          },
+        ],
+        skipped: [],
+        errorItems: [],
+        total_files: data.trj_file_count || 0,
+        bucket: data.bucket || "",
+        ingest_summary: data,
+      });
+
+      setBannerAlert({
+        summary: `TRJ ingest completed. ${data.trj_file_count || 0} TRJ file(s), ${data.trajectory_count || 0} trajectory row(s) inserted.`,
+      });
+    } catch (err) {
+      setBannerAlert({
+        summary: err?.message || "TRJ ingest failed.",
+        technical: `Request id: ${requestId}`,
+      });
+    } finally {
+      setLoading(false);
+      setUploadProgress(null);
+    }
+
+    return;
+  }
+
+  if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix) return;
 
     setLoading(true);
     setBannerAlert(null);
@@ -735,8 +786,9 @@ export default function App() {
     }
   };
 
-  const canUpload =
-    fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
+  const canUpload = isTrjUpload
+  ? destinationReady && !loading
+  : fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
 
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !loading;
@@ -861,62 +913,64 @@ export default function App() {
               )}
             </div>
 
-            <div>
-              <label className={labelCls}>Folder</label>
-              <input
-                ref={folderInputRef}
-                type="file"
-                className="hidden"
-                onChange={onPickFolderLegacy}
-              />
-              <button
-                type="button"
-                onClick={onSelectFolder}
-                aria-label="Choose folder or drag a folder here"
-                className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
-                  folderDragActive
-                    ? d
-                      ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
-                      : "border-blue-500 bg-blue-50 ring-2 ring-blue-400/50"
-                    : d
-                      ? "border-[#1e3052] hover:border-blue-500/50 hover:bg-[#0a1525]/40"
-                      : "border-slate-300 hover:border-slate-400 hover:bg-slate-50/80"
-                }`}
-                onDragEnter={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  setFolderDragActive(true);
-                }}
-                onDragOver={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  setFolderDragActive(true);
-                }}
-                onDragLeave={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  const next = ev.relatedTarget;
-                  if (next instanceof Node && ev.currentTarget.contains(next)) return;
-                  setFolderDragActive(false);
-                }}
-                onDrop={onFolderDrop}
-              >
-                <p className={`text-base font-bold ${theme.text}`}>Choose folder</p>
-                <p className={`text-sm max-w-sm ${theme.textSub}`}>
-                  Click to browse, or drag a folder from your computer onto this area.
-                </p>
-                {folderLabel ? (
-                  <p className={`mt-2 text-sm font-mono ${theme.textSub}`}>
-                    {folderLabel} — {fileItems.length} file{fileItems.length === 1 ? "" : "s"}
+            {!isTrjUpload && (
+              <div>
+                <label className={labelCls}>Folder</label>
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={onPickFolderLegacy}
+                />
+                <button
+                  type="button"
+                  onClick={onSelectFolder}
+                  aria-label="Choose folder or drag a folder here"
+                  className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
+                    folderDragActive
+                      ? d
+                        ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
+                        : "border-blue-500 bg-blue-50 ring-2 ring-blue-400/50"
+                      : d
+                        ? "border-[#1e3052] hover:border-blue-500/50 hover:bg-[#0a1525]/40"
+                        : "border-slate-300 hover:border-slate-400 hover:bg-slate-50/80"
+                  }`}
+                  onDragEnter={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    setFolderDragActive(true);
+                  }}
+                  onDragOver={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    setFolderDragActive(true);
+                  }}
+                  onDragLeave={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const next = ev.relatedTarget;
+                    if (next instanceof Node && ev.currentTarget.contains(next)) return;
+                    setFolderDragActive(false);
+                  }}
+                  onDrop={onFolderDrop}
+                >
+                  <p className={`text-base font-bold ${theme.text}`}>Choose folder</p>
+                  <p className={`text-sm max-w-sm ${theme.textSub}`}>
+                    Click to browse, or drag a folder from your computer onto this area.
                   </p>
-                ) : null}
-              </button>
-              {!supportsDirectoryPicker && (
-                <p className={`mt-2 text-xs ${theme.textMuted}`}>
-                  This browser uses the legacy folder picker (webkit). For the native folder dialog, use Chrome or Edge on HTTPS or localhost.
-                </p>
-              )}
-            </div>
+                  {folderLabel ? (
+                    <p className={`mt-2 text-sm font-mono ${theme.textSub}`}>
+                      {folderLabel} — {fileItems.length} file{fileItems.length === 1 ? "" : "s"}
+                    </p>
+                  ) : null}
+                </button>
+                {!supportsDirectoryPicker && (
+                  <p className={`mt-2 text-xs ${theme.textMuted}`}>
+                    This browser uses the legacy folder picker (webkit). For the native folder dialog, use Chrome or Edge on HTTPS or localhost.
+                  </p>
+                )}
+              </div>
+            )}
 
             {clientHint && (
               <div
@@ -1022,7 +1076,7 @@ export default function App() {
                     Upload stays disabled until there is at least one file ready for the generated structure.
                   </p>
                 )}
-                {destinationReady && !fileItems.length && (
+                {!isTrjUpload && destinationReady && !fileItems.length && (
                   <p className={`mt-2 text-xs ${theme.textMuted}`}>Select a folder to upload first.</p>
                 )}
                 {loading && uploadProgress && uploadProgress.total > 0 && (

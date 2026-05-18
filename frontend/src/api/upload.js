@@ -86,3 +86,25 @@ export const uploadFolderMultipart = (formData, requestId) =>
       headers: { ...correlationHeaders(requestId) },
     })
     .then((r) => r.data);
+
+/**
+ * Trigger TRJ ingest from GCS/fake-GCS into the database.
+ *
+ * @param {{
+ *   project_id: string;
+ *   location_id: string;
+ *   source_prefix?: string;
+ * }} payload
+ * @param {string | undefined} requestId
+ */
+export async function ingestTrjToDatabase(payload, requestId) {
+  try {
+    const { data } = await api.post("/trj-ingest", payload, {
+      headers: correlationHeaders(requestId),
+    });
+
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}

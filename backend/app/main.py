@@ -9,7 +9,7 @@ from slowapi.errors import RateLimitExceeded
 from app.config import get_settings
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.rate_limit import limiter
-from app.routers import gcs_list, upload
+from app.routers import gcs_list, upload, trj_ingest
 
 logging.basicConfig(
     level=logging.INFO,
@@ -49,6 +49,7 @@ app.add_middleware(CorrelationIdMiddleware)
 
 app.include_router(upload.router)
 app.include_router(gcs_list.router)
+app.include_router(trj_ingest.router)
 
 
 @app.get("/health", tags=["health"])

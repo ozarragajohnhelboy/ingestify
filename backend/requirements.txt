@@ -6,3 +6,7 @@ pydantic-settings>=2.2,<3
 python-multipart>=0.0.9,<1
 slowapi>=0.1.9,<0.2
 pytest>=8,<9
+google-cloud-secret-manager>=2.20,<3
+sqlalchemy>=2.0,<3
+psycopg2-binary>=2.9,<3
+cbor2>=5.6,<6
