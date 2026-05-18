@@ -1,0 +1,245 @@
+// metrocountUpload.js
+// MetroCount TXT Upload logic and helpers
+// All MetroCount-specific code is isolated here for clarity and maintainability.
+
+import { getBaseName, getExtension } from "../lib/uploadClassification.js";
+import { newRequestId } from "../lib/executeResumableUpload.js";
+import { processMetrocountTxt } from "../api/metrocount.js";
+import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
+
+/**
+ * Returns a unique key for a MetroCount file based on name, size, and lastModified.
+ * Used for deduplication in the MetroCount queue.
+ * @param {File} file
+ * @returns {string}
+ */
+export function metrocountFileKey(file) {
+  return `${file.name}::${file.size}::${file.lastModified}`;
+}
+
+/**
+ * Detects the kind of MetroCount TXT file ("class", "volume", or "unknown").
+ * Reads the first 65KB and inspects header lines for known patterns.
+ * Returns "class" if *BEGIN or 6-digit/4-digit/1/2 pattern is found, "volume" if certain keywords are present, else "unknown".
+ * Returns "unknown" on error or if no match.
+ * @param {File} file
+ * @returns {Promise<string>}
+ */
+export async function detectMetrocountKind(file) {
+  try {
+    const head = await file.slice(0, 65536).text();
+    const lines = head
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    if (!lines.length) return "unknown";
+    if (lines.some((l) => l.startsWith("*BEGIN"))) return "class";
+    if (lines.some((l) => /^\d{6}\s+\d{4}\s+[12]\s+/.test(l))) return "class";
+    const text = lines.join("\n").toLowerCase();
+    if (text.includes("event list report") || text.includes("column legend:")) return "volume";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Returns a badge label for the detected MetroCount kind.
+ * @param {string} kind
+ * @returns {string}
+ */
+export function kindBadgeLabel(kind) {
+  if (kind === "class") return "CLASS";
+  if (kind === "volume") return "VOLUME";
+  return "PENDING";
+}
+
+/**
+ * Computes the MetroCount upload plan: filters .txt files, dedupes by filename, and attaches predicted kind.
+ * Returns { tasks, skipped } for queue and error display.
+ * - tasks: valid .txt files, deduped by lowercase filename
+ * - skipped: reasons for exclusion (non-txt, duplicate)
+ * Debug: If queue is empty or files are skipped, check file extensions and duplicates.
+ */
+export function computeMetrocountPlan(fileItems) {
+  const skipped = [];
+  const tasks = [];
+  const seen = new Set();
+  for (const item of fileItems) {
+    const fileName = getBaseName(item.relativePath);
+    const ext = getExtension(fileName);
+    if (ext !== ".txt") {
+      skipped.push(`${fileName}: only .txt files are accepted for MetroCount DB processing`);
+      continue;
+    }
+    const key = fileName.toLowerCase();
+    if (seen.has(key)) {
+      skipped.push(`${fileName}: duplicate filename`);
+      continue;
+    }
+    seen.add(key);
+    tasks.push({ ...item, fileName, predictedKind: item.mcKind || "unknown" });
+  }
+  return { tasks, skipped };
+}
+
+/**
+ * Appends new MetroCount TXT files to the queue, dedupes by file key, and detects kind for each.
+ * Sets banner alert if no .txt files or all are duplicates.
+ * Updates folder label and resets UI state for MetroCount tab.
+ *
+ * @param {File[]} incomingFiles
+ * @param {Array} fileItems
+ * @param {Function} setFileItems
+ * @param {Function} setFolderLabel
+ * @param {Function} setPostUploadMinimalUi
+ * @param {Function} setRetryQueue
+ * @param {Function} setClientHint
+ * @param {Function} setBannerAlert
+ */
+export async function appendMetrocountItems(
+  incomingFiles,
+  fileItems,
+  setFileItems,
+  setFolderLabel,
+  setPostUploadMinimalUi,
+  setRetryQueue,
+  setClientHint,
+  setBannerAlert
+) {
+  const txtOnly = incomingFiles.filter((file) => getExtension(file.name) === ".txt");
+  if (!txtOnly.length) {
+    setBannerAlert({ summary: "MetroCount accepts .txt files only." });
+    return;
+  }
+  const seen = new Set(fileItems.map((item) => metrocountFileKey(item.file)));
+  const dedupedIncoming = [];
+  for (const file of txtOnly) {
+    const key = metrocountFileKey(file);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dedupedIncoming.push({ file, relativePath: file.name, mcKind: await detectMetrocountKind(file) });
+  }
+  if (!dedupedIncoming.length) {
+    setBannerAlert({ summary: "All selected files are already in queue." });
+    return;
+  }
+  const next = [...fileItems, ...dedupedIncoming];
+  setFileItems(next);
+  setFolderLabel(`${next.length} MetroCount file(s)`);
+  setPostUploadMinimalUi(false);
+  setRetryQueue([]);
+  setClientHint("");
+}
+
+/**
+ * Removes a MetroCount file from the queue by its unique key.
+ * Updates folder label and resets minimal UI state.
+ */
+export function removeMetrocountQueueItem(
+  itemKey,
+  fileItems,
+  setFileItems,
+  setFolderLabel,
+  setPostUploadMinimalUi
+) {
+  const next = fileItems.filter((item) => metrocountFileKey(item.file) !== itemKey);
+  setFileItems(next);
+  setFolderLabel(next.length ? `${next.length} MetroCount file(s)` : "");
+  setPostUploadMinimalUi(false);
+}
+
+/**
+ * Clears the entire MetroCount queue and resets folder label and minimal UI state.
+ */
+export function clearMetrocountQueue(setFileItems, setFolderLabel, setPostUploadMinimalUi) {
+  setFileItems([]);
+  setFolderLabel("");
+  setPostUploadMinimalUi(false);
+}
+
+/**
+ * Handles async upload of all MetroCount TXT files in the queue.
+ * For each file: calls processMetrocountTxt, collects upload and DB results, updates progress.
+ * On success: clears queue, shows minimal UI. On error: sets banner alert.
+ * Debug: If upload fails for a file, check errorItems in result for details.
+ */
+export async function uploadMetrocountQueue({
+  metrocountPlan,
+  loading,
+  projectId,
+  setLoading,
+  setBannerAlert,
+  setResult,
+  setRetryQueue,
+  setUploadProgress,
+  setPostUploadMinimalUi,
+  setFileItems,
+  setFolderLabel
+}) {
+  if (!metrocountPlan.tasks.length || loading) return;
+  const requestId = newRequestId();
+  setLoading(true);
+  setBannerAlert(null);
+  setResult(null);
+  setRetryQueue([]);
+  setUploadProgress(null);
+  const txtItems = metrocountPlan.tasks;
+  const skipped = [...metrocountPlan.skipped];
+  const totalBytes = txtItems.reduce((acc, item) => acc + item.file.size, 0);
+  let doneBytes = 0;
+  setUploadProgress(totalBytes > 0 ? { done: 0, total: totalBytes } : null);
+  try {
+    const uploaded = [];
+    const errorItems = [];
+    const dbRows = [];
+    const projectRef = projectId.trim() || undefined;
+    for (const item of txtItems) {
+      try {
+        const data = await processMetrocountTxt(item.file, projectRef, requestId);
+        uploaded.push({
+          filename: item.fileName || item.file.name,
+          gcs_path: data.source_trans_id || data.existing_trans_id || data.run_trans_id || "",
+          size_bytes: item.file.size,
+        });
+        dbRows.push({
+          fileName: item.fileName || item.file.name,
+          kind: data.kind,
+          db_saved: data.db_saved,
+          duplicate_skipped: data.duplicate_skipped,
+          inserted_count: data.inserted_count,
+          run_trans_id: data.run_trans_id,
+          source_trans_id: data.source_trans_id,
+          existing_trans_id: data.existing_trans_id,
+        });
+      } catch (err) {
+        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+        errorItems.push({ path: item.fileName || item.file.name, summary, technical });
+      } finally {
+        doneBytes += item.file.size;
+        setUploadProgress(totalBytes > 0 ? { done: doneBytes, total: totalBytes } : null);
+      }
+    }
+    setResult({
+      uploaded,
+      skipped,
+      errorItems,
+      dbRows,
+      total_files: txtItems.length,
+      bucket: "database",
+    });
+    setRetryQueue([]);
+    if (uploaded.length > 0 || dbRows.length > 0) {
+      setPostUploadMinimalUi(true);
+      setFileItems([]);
+      setFolderLabel("");
+    }
+  } catch (err) {
+    const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+    setBannerAlert({ summary, technical });
+  } finally {
+    setLoading(false);
+    setUploadProgress(null);
+  }
+}
