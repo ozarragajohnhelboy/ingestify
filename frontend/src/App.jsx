@@ -606,13 +606,7 @@ export default function App() {
       );
 
       setResult({
-        uploaded: [
-          {
-            filename: `${data.trj_file_count || 0} TRJ file(s) ingested`,
-            gcs_path: data.source_prefix || destinationPrefix,
-            size_bytes: data.trajectory_count || 0,
-          },
-        ],
+        uploaded: [],
         skipped: [],
         errorItems: [],
         total_files: data.trj_file_count || 0,
@@ -620,9 +614,7 @@ export default function App() {
         ingest_summary: data,
       });
 
-      setBannerAlert({
-        summary: `TRJ ingest completed. ${data.trj_file_count || 0} TRJ file(s), ${data.trajectory_count || 0} trajectory row(s) inserted.`,
-      });
+      setBannerAlert(null);
     } catch (err) {
       setBannerAlert({
         summary: err?.message || "TRJ ingest failed.",
@@ -1060,10 +1052,10 @@ export default function App() {
                   {loading ? (
                     <>
                       <Spinner size={15} />
-                      Uploading…
+                      {isTrjUpload ? "Processing…" : "Uploading…"}
                     </>
                   ) : (
-                    "Upload"
+                    isTrjUpload ? "Process" : "Upload"
                   )}
                 </button>
                 {!destinationReady && (projectId.trim() || locationId.trim()) && (
@@ -1115,9 +1107,80 @@ export default function App() {
           </div>
         </section>
 
-        {result && (
+        {(result || (isTrjUpload && loading)) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${theme.card}`}>
-            <h3 className={`text-sm font-bold uppercase tracking-wider ${theme.text}`}>Result</h3>
+            <h3 className={`text-sm font-bold uppercase tracking-wider ${theme.text}`}>
+              {isTrjUpload ? "Process Result" : "Result"}
+            </h3>
+            {isTrjUpload && loading && (
+              <div className={`rounded-xl border p-4 ${theme.success}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">
+                  Processing TRJ files
+                </p>
+
+                <div
+                  className={`rounded-lg border px-3 py-3 ${
+                    d ? "border-emerald-800/40 bg-[#0a1525]/50" : "border-emerald-200/80 bg-white/60"
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="flex-shrink-0 text-emerald-500 mt-0.5">
+                      <Spinner size={16} />
+                    </span>
+
+                    <div className="min-w-0 flex-1 space-y-3">
+                      <p className={`text-sm font-semibold ${theme.text}`}>
+                        Processing TRJ ingest...
+                      </p>
+
+                      <p className={`text-xs leading-relaxed ${theme.textSub}`}>
+                        Please wait while the system checks existing file names and inserts only new trajectory rows.
+                      </p>
+
+                      <div className={`h-2.5 rounded-full overflow-hidden ${d ? "bg-[#1e3052]" : "bg-slate-200"}`}>
+                        <div className="h-full w-1/2 bg-blue-500 rounded-full animate-pulse" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+            {isTrjUpload && !loading && result?.ingest_summary && (
+              <div className={`rounded-xl border p-4 ${theme.success}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">
+                  Process Result
+                </p>
+
+                <div
+                  className={`rounded-lg border px-3 py-2.5 ${
+                    d ? "border-emerald-800/40 bg-[#0a1525]/50" : "border-emerald-200/80 bg-white/60"
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="flex-shrink-0 text-emerald-500 mt-0.5" title="Processed" aria-label="Processed">
+                      <CheckUploadedIcon />
+                    </span>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className={`text-sm font-semibold ${theme.text}`}>
+                        TRJ ingest completed
+                      </p>
+
+                      <p className={`text-sm font-mono leading-relaxed ${theme.text}`}>
+                        {result.ingest_summary.trj_file_count || 0} TRJ file(s),{" "}
+                        {result.ingest_summary.trajectory_count || 0} trajectory row(s) inserted.
+                      </p>
+
+                      {(result.ingest_summary.skipped_file_count || 0) > 0 && (
+                        <p className={`text-xs leading-relaxed ${theme.textSub}`}>
+                          {result.ingest_summary.skipped_file_count} already processed file(s) skipped.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
             {folderSummary && !postUploadMinimalUi && (
               <p className={`text-xs leading-relaxed ${theme.textMuted}`}>
                 Your selection was <strong className={theme.text}>{folderSummary.totalFiles}</strong> file
@@ -1128,7 +1191,7 @@ export default function App() {
               </p>
             )}
 
-            {result.uploaded?.length > 0 && (
+            {!isTrjUpload && result.uploaded?.length > 0 && (
               <div className={`rounded-xl border p-4 ${theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">Uploaded file types</p>
                 <ul className="space-y-2.5">
@@ -1153,7 +1216,7 @@ export default function App() {
               </div>
             )}
 
-            {result.skipped?.length > 0 && (
+            {result?.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${theme.warning}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
                 <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
@@ -1164,7 +1227,7 @@ export default function App() {
               </div>
             )}
 
-            {(result.errorItems?.length ?? 0) > 0 && (
+            {(result?.errorItems?.length ?? 0) > 0 && (
               <div className={`rounded-xl border p-4 ${theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-1">Could not upload</p>
                 <p className={`text-xs mb-3 leading-relaxed ${theme.textSub}`}>
