@@ -301,6 +301,7 @@ export default function App() {
   const [uploadLimits, setUploadLimits] = useState(null);
   /** Progress across the current batch: bytes uploaded / total bytes. */
   const [uploadProgress, setUploadProgress] = useState(null);
+  const [trjProgress, setTrjProgress] = useState(0);
   const folderInputRef = useRef(null);
   const [folderDragActive, setFolderDragActive] = useState(false);
   /** After ≥1 file uploaded: hide validation card + Upload until user picks / drops a folder again. */
@@ -377,6 +378,28 @@ export default function App() {
   const generatedPlanReady = generatedPlan.totalClassified > 0;
   const isTrjUpload = activeUploadTab === "trj";
 
+  useEffect(() => {
+    if (!isTrjUpload || !loading) return;
+
+    setTrjProgress(0);
+
+    const timer = window.setInterval(() => {
+      setTrjProgress((prev) => {
+        if (prev >= 95) return prev;
+
+        if (prev < 40) return prev + 4;
+        if (prev < 75) return prev + 2;
+        if (prev < 90) return prev + 1;
+
+        return prev + 0.5;
+      });
+    }, 250);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isTrjUpload, loading]);
+
   const uploadedTypeRows = useMemo(() => {
     const list = result?.uploaded;
     if (!Array.isArray(list) || !list.length) return [];
@@ -405,6 +428,7 @@ export default function App() {
     setFileItems([]);
     setPostUploadMinimalUi(false);
     setUploadProgress(null);
+    setTrjProgress(0);
   };
 
   const applyPickedItems = (items, rootName) => {
@@ -613,9 +637,11 @@ export default function App() {
         bucket: data.bucket || "",
         ingest_summary: data,
       });
-
+      
+      setTrjProgress(100);
       setBannerAlert(null);
     } catch (err) {
+      setTrjProgress(0);
       setBannerAlert({
         summary: err?.message || "TRJ ingest failed.",
         technical: `Request id: ${requestId}`,
@@ -1079,19 +1105,28 @@ export default function App() {
                         {((100 * uploadProgress.done) / uploadProgress.total).toFixed(1)}%
                       </span>
                     </div>
-                    <div
-                      className={`h-2.5 rounded-full overflow-hidden ${d ? "bg-[#1e3052]" : "bg-slate-200"}`}
-                      role="progressbar"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round((100 * uploadProgress.done) / uploadProgress.total)}
-                    >
+                    <div className="space-y-1.5">
+                      <div className={`flex justify-between text-xs font-medium ${theme.textSub}`}>
+                        <span>Progress</span>
+                        <span className="tabular-nums text-blue-400">
+                          {Math.min(100, Math.round(trjProgress))}%
+                        </span>
+                      </div>
+
                       <div
-                        className="h-full bg-blue-500 transition-[width] duration-300 ease-out"
-                        style={{
-                          width: `${Math.min(100, (100 * uploadProgress.done) / uploadProgress.total)}%`,
-                        }}
-                      />
+                        className={`h-2.5 rounded-full overflow-hidden ${d ? "bg-[#1e3052]" : "bg-slate-200"}`}
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.min(100, Math.round(trjProgress))}
+                      >
+                        <div
+                          className="h-full bg-blue-500 transition-[width] duration-300 ease-out"
+                          style={{
+                            width: `${Math.min(100, trjProgress)}%`,
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1137,8 +1172,28 @@ export default function App() {
                         Please wait while the system checks existing file names and inserts only new trajectory rows.
                       </p>
 
-                      <div className={`h-2.5 rounded-full overflow-hidden ${d ? "bg-[#1e3052]" : "bg-slate-200"}`}>
-                        <div className="h-full w-1/2 bg-blue-500 rounded-full animate-pulse" />
+                      <div className="space-y-1.5">
+                        <div className={`flex justify-between text-xs font-medium ${theme.textSub}`}>
+                          <span>Progress</span>
+                          <span className="tabular-nums text-blue-400">
+                            {Math.min(100, Math.round(trjProgress))}%
+                          </span>
+                        </div>
+
+                        <div
+                          className={`h-2.5 rounded-full overflow-hidden ${d ? "bg-[#1e3052]" : "bg-slate-200"}`}
+                          role="progressbar"
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.min(100, Math.round(trjProgress))}
+                        >
+                          <div
+                            className="h-full bg-blue-500 transition-[width] duration-300 ease-out"
+                            style={{
+                              width: `${Math.min(100, trjProgress)}%`,
+                            }}
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
