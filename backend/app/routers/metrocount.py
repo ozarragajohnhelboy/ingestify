@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.processors.metrocount import (
+    extract_mc_site_id_from_filename,
     ingest_mc_class_txt_rows,
     ingest_mc_txt_rows,
     parse_mc_txt_file,
@@ -30,10 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 def _project_ref_from_filename(file_name: str) -> str | None:
-    stem = Path(file_name).stem
-    if stem.isdigit():
-        return str(int(stem))
-    return None
+    return extract_mc_site_id_from_filename(file_name)
 
 
 class MetroCountProcessResponse(BaseModel):
