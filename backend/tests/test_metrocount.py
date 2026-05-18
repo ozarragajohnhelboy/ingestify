@@ -82,3 +82,68 @@ def test_build_process_result_returns_auto_classified_payload(tmp_path) -> None:
     assert result["kind"] == "volume"
     assert result["row_count"] == 1
     assert result["rows"][0]["count_value"] == 1
+
+
+def test_class_interval_start_uses_start_of_hour(tmp_path) -> None:
+    path = tmp_path / "class-intervals.txt"
+    counts = " ".join(["0001"] + ["0000"] * 12)
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN",
+                f"250504 0100 1 {counts}",
+                f"250504 2400 2 {counts}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["kind"] == "class"
+    rows = parsed["rows"]
+    assert rows[0]["interval_start"].hour == 0
+    assert rows[0]["interval_start"].minute == 0
+    assert rows[1]["interval_start"].hour == 23
+    assert rows[1]["interval_start"].minute == 0
+
+
+def test_filename_direction_sets_volume_movement(tmp_path) -> None:
+    path = tmp_path / "000328386 N.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Site: [328386.VOL] NETTOR ST",
+                "Input A: 1 - South Bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2026-05-04,00:00, 5, 0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    rows = normalize_mc_txt_rows(parsed)
+    assert rows[0]["movement"] == "NB"
+
+
+def test_filename_direction_sets_class_movement(tmp_path) -> None:
+    path = tmp_path / "00004785 W.txt"
+    counts = " ".join(["0001"] + ["0000"] * 12)
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN",
+                f"250504 0100 1 {counts}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    rows = normalize_mc_txt_rows(parsed)
+    assert rows[0]["movement"] == "WB"

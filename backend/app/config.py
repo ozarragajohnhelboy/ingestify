@@ -43,8 +43,6 @@ class Settings(BaseSettings):
     gcs_moved_from_prefix: str = "moved-from-storage/"
     gcs_key_file: str = ""
     gcs_project_id: str = ""
-    database_url: str = ""
-    db_secret_name: str = ""
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
     upload_max_file_mb: int = 100
     upload_max_total_mb: int = 500
@@ -84,9 +82,6 @@ class Settings(BaseSettings):
                         self.database_url = secret_value
                 except Exception as exc:
                     raise ValueError(f"Could not resolve DATABASE_URL from DB_SECRET_NAME: {exc}") from exc
-
-        if not (self.database_url or "").strip():
-            raise ValueError("Set DATABASE_URL or DB_SECRET_NAME in the environment or backend `.env`.")
 
         if not (self.gcs_bucket_name or "").strip():
             raise ValueError("Set GCS_BUCKET_NAME in the environment or backend `.env`.")

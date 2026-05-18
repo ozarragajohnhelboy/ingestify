@@ -58,9 +58,9 @@ def _parse_class_dt(yymmdd: str, hhmm: str) -> datetime | None:
             base = datetime.strptime(yymmdd, "%y%m%d")
         except ValueError:
             return None
-        return (base + timedelta(days=1)).replace(tzinfo=timezone.utc)
+        return (base + timedelta(days=1)).replace(tzinfo=timezone.utc) - timedelta(hours=1)
     try:
-        return datetime.strptime(yymmdd + hhmm, "%y%m%d%H%M").replace(tzinfo=timezone.utc)
+        return datetime.strptime(yymmdd + hhmm, "%y%m%d%H%M").replace(tzinfo=timezone.utc) - timedelta(hours=1)
     except ValueError:
         return None
 
@@ -419,9 +419,26 @@ def extract_mc_site_id_from_filename(filename: str) -> str | None:
     return str(int(first_word))
 
 
+def extract_mc_movement_from_filename(filename: str | None) -> str | None:
+    stem = Path(filename or "").stem.strip()
+    if not stem:
+        return None
+    parts = stem.split()
+    if len(parts) < 2:
+        return None
+    token = parts[1].strip().upper()
+    return {
+        "N": "NB",
+        "S": "SB",
+        "E": "EB",
+        "W": "WB",
+    }.get(token)
+
+
 def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
     kind = parsed.get("kind")
     site_name = parsed.get("site_name") or Path(parsed.get("source_file") or "").stem
+    file_movement = extract_mc_movement_from_filename(parsed.get("source_file") or parsed.get("object_name"))
     if kind == _KIND_CLASS:
         rows: list[dict[str, Any]] = []
         for row in parsed.get("rows", []):
@@ -433,7 +450,7 @@ def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
                 rows.append(
                     {
                         "interval_start": row.get("interval_start"),
-                        "movement": None,
+                        "movement": file_movement,
                         "types": [f"FHWA{class_idx}"],
                         "count_value": count,
                         "entry_name": None,
@@ -443,7 +460,7 @@ def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
                 )
         return rows
 
-    movement = _movement_from_input_a(parsed.get("channel_a_desc"))
+    movement = file_movement or _movement_from_input_a(parsed.get("channel_a_desc"))
     rows = []
     for row in parsed.get("rows", []):
         rows.append(
@@ -509,7 +526,11 @@ def ingest_mc_txt_rows(db: "Session", run: "DimJobTrans", source: dict, parsed: 
             "interval_count": len(parsed.get("rows", [])),
         },
     )
-    return job_trans_store.insert_mc_txt_transactions(db, dim=dim, rows=normalize_mc_txt_rows({**parsed, "kind": _KIND_VOLUME}))
+    return job_trans_store.insert_mc_txt_transactions(
+        db,
+        dim=dim,
+        rows=normalize_mc_txt_rows({**parsed, "kind": _KIND_VOLUME, "source_file": object_name}),
+    )
 
 
 def ingest_mc_class_txt_rows(db: "Session", run: "DimJobTrans", source: dict, parsed: dict) -> int:
@@ -531,7 +552,11 @@ def ingest_mc_class_txt_rows(db: "Session", run: "DimJobTrans", source: dict, pa
         error_message=None,
         payload={"kind": _KIND_CLASS, "site_name": site_name, "interval_count": len(parsed.get("rows", []))},
     )
-    return job_trans_store.insert_mc_txt_transactions(db, dim=dim, rows=normalize_mc_txt_rows({**parsed, "kind": _KIND_CLASS, "site_name": site_name}))
+    return job_trans_store.insert_mc_txt_transactions(
+        db,
+        dim=dim,
+        rows=normalize_mc_txt_rows({**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name}),
+    )
 
 
 def process_mc_txt_file(path: str | Path) -> dict[str, Any] | None:

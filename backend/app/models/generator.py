@@ -25,6 +25,7 @@ class DimLoc(Base):
     __table_args__ = (
         Index("idx_dim_loc_proj_id", "proj_id"),
         Index("idx_dim_loc_zone_id", "zone_id"),
+        Index("idx_dim_loc_loc_index", "loc_index"),
     )
 
     loc_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -38,6 +39,7 @@ class DimLoc(Base):
         ForeignKey("dim_zone.zone_id", ondelete="SET NULL"),
         nullable=True,
     )
+    loc_index: Mapped[str | None] = mapped_column(nullable=True)
     loc_city: Mapped[str | None] = mapped_column(nullable=True)
     loc_county: Mapped[str | None] = mapped_column(nullable=True)
     loc_street_ns: Mapped[str | None] = mapped_column(nullable=True)

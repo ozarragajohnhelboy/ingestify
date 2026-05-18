@@ -28,7 +28,7 @@ def get_engine():
     database_url = _normalize_database_url(settings.database_url or "")
     if not database_url:
         return None
-    return create_engine(database_url, future=True)
+    return create_engine(database_url, future=True, pool_pre_ping=True)
 
 
 @lru_cache

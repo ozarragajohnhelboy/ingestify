@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { processMetrocountTxt } from "../api/metrocount.js";
-import { fetchUploadLimits } from "../api/upload.js";
+import { fetchUploadLimits, ingestTrjToDatabase } from "../api/upload.js";
 import {
   collectFilesFromDirectoryHandle,
   collectFilesFromDropDirectory,
@@ -32,6 +32,7 @@ export function useBtUpload() {
   const [retryQueue, setRetryQueue] = useState([]);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
+  const [trjProgress, setTrjProgress] = useState(0);
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
 
   const folderInputRef = useRef(null);
@@ -69,6 +70,24 @@ export function useBtUpload() {
     [activeUploadTab]
   );
   const isMetrocountUpload = activeUploadTab === "metrocount";
+  const isTrjUpload = activeUploadTab === "trj";
+  const isBtUpload = activeUploadTab === "bt";
+
+  useEffect(() => {
+    if (!isTrjUpload || !loading) return;
+
+    setTrjProgress(0);
+    const timer = window.setInterval(() => {
+      setTrjProgress((prev) => {
+        if (prev >= 95) return prev;
+        if (prev < 40) return prev + 4;
+        if (prev < 70) return prev + 2;
+        return prev + 1;
+      });
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, [isTrjUpload, loading]);
 
   const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
   const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
@@ -208,6 +227,50 @@ export function useBtUpload() {
   };
 
   const onUpload = async () => {
+    if (isTrjUpload) {
+      if (!destinationReady || !destinationPrefix) return;
+
+      const requestId = newRequestId();
+      setLoading(true);
+      setBannerAlert(null);
+      setResult(null);
+      setRetryQueue([]);
+      setUploadProgress(null);
+      setTrjProgress(0);
+
+      try {
+        const data = await ingestTrjToDatabase(
+          {
+            project_id: projectId.trim(),
+            location_id: locationId.trim(),
+            source_prefix: destinationPrefix,
+          },
+          requestId
+        );
+
+        setResult({
+          uploaded: [],
+          skipped: data.skipped_objects || [],
+          errorItems: [],
+          total_files: data.total_detected_trj_file_count || data.trj_file_count || 0,
+          bucket: data.bucket,
+          ingest_summary: data,
+        });
+        setTrjProgress(100);
+        setPostUploadMinimalUi(false);
+      } catch (err) {
+        setTrjProgress(0);
+        setBannerAlert({
+          summary: err?.message || "TRJ ingest failed.",
+          technical: `Request id: ${requestId}`,
+        });
+      } finally {
+        setLoading(false);
+        setUploadProgress(null);
+      }
+      return;
+    }
+
     if (isMetrocountUpload) {
       if (!fileItems.length || loading) return;
 
@@ -419,9 +482,11 @@ export function useBtUpload() {
     }
   };
 
-  const canUpload = isMetrocountUpload
-    ? fileItems.length > 0 && !loading
-    : fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
+  const canUpload = isTrjUpload
+    ? destinationReady && !loading
+    : isMetrocountUpload
+      ? fileItems.length > 0 && !loading
+      : fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !loading;
 
@@ -436,6 +501,9 @@ export function useBtUpload() {
     onSwitchUploadTab,
     selectedUploadType,
     isMetrocountUpload,
+    isTrjUpload,
+    isBtUpload,
+    trjProgress,
     projectId,
     setProjectId,
     locationId,
