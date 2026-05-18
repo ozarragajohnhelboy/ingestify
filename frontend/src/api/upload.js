@@ -96,7 +96,25 @@ export const uploadFolderMultipart = (formData, requestId) =>
 export async function plotUploadedFile(body, requestId) {
   const { data } = await api.post("/upload/plot", body, {
     headers: correlationHeaders(requestId),
-    timeout: 60000,
+    timeout: 600000,
+  });
+  return data;
+}
+
+/**
+ * Plot all eligible files in one server request (keeps the browser UI responsive).
+ *
+ * @param {{
+ *   destination_prefix: string;
+ *   plot_project_code?: string | null;
+ *   jobs: { gcs_uri: string; object_name: string }[];
+ * }} body
+ * @param {string | undefined} requestId
+ */
+export async function plotUploadedFilesBatch(body, requestId) {
+  const { data } = await api.post("/upload/plot-batch", body, {
+    headers: correlationHeaders(requestId),
+    timeout: 600000,
   });
   return data;
 }

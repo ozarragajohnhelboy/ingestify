@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node scripts/ensure-utf8.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },

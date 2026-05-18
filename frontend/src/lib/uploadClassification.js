@@ -48,6 +48,33 @@ export function isLocationsListExcel(fileName, ext) {
   return /\blocations?\s*list\b/.test(searchable);
 }
 
+/** @param {string} generatedPath */
+export function isLocationsListPlotPath(generatedPath) {
+  const norm = generatedPath.replace(/\\/g, "/");
+  if (!/^Manual-counts\/[^/]+$/i.test(norm)) return false;
+  const fileName = getBaseName(norm);
+  return isLocationsListExcel(fileName, getExtension(fileName));
+}
+
+/** @param {string} fileName */
+export function extractProjectCodeFromFileName(fileName) {
+  const match = fileName.match(/\d{2}-\d{6}/);
+  return match ? match[0] : null;
+}
+
+/** Dominant NN-NNNNNN from manual-count CSV filenames (for Locations List dim_loc project). */
+export function inferDominantManualCountProject(items) {
+  const counts = new Map();
+  for (const item of items) {
+    const name = getBaseName(item.relativePath || "");
+    if (!name.toLowerCase().endsWith(".csv")) continue;
+    const code = extractProjectCodeFromFileName(name);
+    if (code) counts.set(code, (counts.get(code) || 0) + 1);
+  }
+  if (!counts.size) return null;
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+}
+
 export function classifyFileItem(item) {
   const fileName = getBaseName(item.relativePath);
   const searchableName = fileName.toLowerCase().replace(/[^a-z0-9]+/g, " ");
@@ -96,7 +123,7 @@ export function buildGeneratedUploadPlan(items) {
 
 /** @returns {"excel" | "csv" | null} */
 export function dbPlotType(generatedPath) {
-  if (/^Manual-counts\/[^/]+\.(xlsx|xls|xlsm)$/i.test(generatedPath)) return "excel";
+  if (isLocationsListPlotPath(generatedPath)) return "excel";
   const folders = MANUAL_COUNT_FOLDERS.join("|");
   if (new RegExp(`^Manual-counts\\/(${folders})\\/.+\\.csv$`, "i").test(generatedPath)) return "csv";
   return null;

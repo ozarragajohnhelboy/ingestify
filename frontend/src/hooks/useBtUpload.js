@@ -6,10 +6,15 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
 } from "../lib/folderPicker.js";
-import { executeResumableUpload, newRequestId } from "../lib/executeResumableUpload.js";
+import {
+  executeResumableUpload,
+  newRequestId,
+  runDbPlotJobs,
+} from "../lib/executeResumableUpload.js";
 import {
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
+  inferDominantManualCountProject,
   isSafePathSegment,
   parseProjectInput,
   summarizeUploadedByExtension,
@@ -90,6 +95,10 @@ export function useBtUpload() {
   }, [isTrjUpload, loading]);
 
   const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
+  const manualCountProject = useMemo(
+    () => (isBtUpload ? inferDominantManualCountProject(fileItems) : null),
+    [fileItems, isBtUpload]
+  );
   const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const destinationPrefix = useMemo(
@@ -396,7 +405,7 @@ export function useBtUpload() {
         return;
       }
 
-      const { uploaded, errorItems, failedRows } = await executeResumableUpload(
+      const { uploaded, errorItems, failedRows, plotJobs } = await executeResumableUpload(
         tasks,
         limits,
         requestId,
@@ -410,14 +419,42 @@ export function useBtUpload() {
         errorItems,
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
+        plot_pending: plotJobs?.length ?? 0,
       });
 
       setRetryQueue(failedRows);
+      setLoading(false);
+      setUploadProgress(null);
       if (uploaded.length > 0) setPostUploadMinimalUi(true);
+
+      if (plotJobs?.length) {
+        void runDbPlotJobs(plotJobs, destinationPrefix, requestId, undefined, manualCountProject)
+          .then((plotStats) => {
+            setResult((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    plot_pending: 0,
+                    plot_plotted: plotStats.plotted,
+                    plot_failed: plotStats.failed,
+                  }
+                : prev
+            );
+            const locFail = plotStats.failures?.find((f) => /locations?\s*list/i.test(f.object_name));
+            if (locFail) {
+              setBannerAlert({
+                summary: `Locations List was not saved to dim_loc: ${locFail.reason}`,
+                technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
+              });
+            }
+          })
+          .catch((err) => {
+            console.warn("[db-plot-batch]", err?.message || err);
+          });
+      }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
       setBannerAlert({ summary, technical });
-    } finally {
       setLoading(false);
       setUploadProgress(null);
     }
@@ -438,13 +475,14 @@ export function useBtUpload() {
         setUploadLimits(limits);
       }
 
-      const { uploaded: newOk, errorItems: newErr, failedRows } = await executeResumableUpload(
-        retried,
-        limits,
-        requestId,
-        destinationPrefix,
-        setUploadProgress
-      );
+      const { uploaded: newOk, errorItems: newErr, failedRows, plotJobs } =
+        await executeResumableUpload(
+          retried,
+          limits,
+          requestId,
+          destinationPrefix,
+          setUploadProgress
+        );
 
       setResult((prev) => {
         if (!prev) {
@@ -472,23 +510,31 @@ export function useBtUpload() {
       });
 
       setRetryQueue(failedRows);
+      setLoading(false);
+      setUploadProgress(null);
       if (newOk.length > 0) setPostUploadMinimalUi(true);
+
+      if (plotJobs?.length) {
+        void runDbPlotJobs(plotJobs, destinationPrefix, requestId, undefined, manualCountProject).catch(
+          (err) => console.warn("[db-plot-batch]", err?.message || err)
+        );
+      }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
       setBannerAlert({ summary, technical });
-    } finally {
       setLoading(false);
       setUploadProgress(null);
     }
   };
 
+  const busy = loading;
   const canUpload = isTrjUpload
-    ? destinationReady && !loading
+    ? destinationReady && !busy
     : isMetrocountUpload
-      ? fileItems.length > 0 && !loading
-      : fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
+      ? fileItems.length > 0 && !busy
+      : fileItems.length > 0 && destinationReady && generatedPlanReady && !busy;
   const canRetryFailed =
-    retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !loading;
+    retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
 
   return {
     d,

@@ -330,7 +330,7 @@ export default function App() {
                 {!u.isTrjUpload && u.loading && u.uploadProgress && u.uploadProgress.total > 0 && (
                   <div className="mt-4 space-y-1.5">
                     <div className={`flex justify-between text-xs font-medium ${u.theme.textSub}`}>
-                      <span>Overall progress</span>
+                      <span>Upload to GCS</span>
                       <span className="tabular-nums text-blue-400">
                         {((100 * u.uploadProgress.done) / u.uploadProgress.total).toFixed(1)}%
                       </span>

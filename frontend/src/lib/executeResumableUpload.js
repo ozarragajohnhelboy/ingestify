@@ -1,6 +1,6 @@
-import { initResumableUpload, plotUploadedFile } from "../api/upload.js";
+import { initResumableUpload, plotUploadedFilesBatch } from "../api/upload.js";
 import { mapPool, uploadFileResumable } from "./gcsResumable.js";
-import { dbPlotType } from "./uploadClassification.js";
+import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
 import { friendlyUploadFailure } from "./uploadErrors.js";
 
 /**
@@ -69,19 +69,6 @@ export async function executeResumableUpload(rows, limits, requestId, destinatio
     }
   });
 
-  // Plot after all GCS uploads finish so progress bar is not competing with heavy DB work.
-  const plotConcurrent = Math.min(2, refreshedConcurrent);
-  await mapPool(plotJobs, plotConcurrent, async (job) => {
-    try {
-      await plotUploadedFile(
-        { ...job, destination_prefix: destinationPrefix },
-        requestId
-      );
-    } catch (e) {
-      console.warn("[db-plot]", job.object_name, e?.message);
-    }
-  });
-
   const uploaded = [];
   const errorItems = [];
   const failedRows = [];
@@ -93,7 +80,43 @@ export async function executeResumableUpload(rows, limits, requestId, destinatio
       failedRows.push(o.row);
     }
   }
-  return { uploaded, errorItems, failedRows };
+  return { uploaded, errorItems, failedRows, plotJobs };
+}
+
+function plotJobSortKey(job) {
+  if (isLocationsListPlotPath(job.object_name)) return 0;
+  if (/\.csv$/i.test(job.object_name)) return 1;
+  return 2;
+}
+
+/**
+ * Plot eligible files via one batch API call (runs on server; does not flood the browser).
+ */
+export async function runDbPlotJobs(plotJobs, destinationPrefix, requestId, _onPlotProgress, manualCountProject = null) {
+  if (!plotJobs.length) return { plotted: 0, failed: 0, failures: [] };
+
+  const jobs = [...plotJobs].sort(
+    (a, b) => plotJobSortKey(a) - plotJobSortKey(b) || a.object_name.localeCompare(b.object_name)
+  );
+
+  const data = await plotUploadedFilesBatch(
+    {
+      destination_prefix: destinationPrefix,
+      plot_project_code: manualCountProject,
+      jobs,
+    },
+    requestId
+  );
+
+  const failures = (data.results || [])
+    .filter((r) => !r.plotted && r.skipped_reason)
+    .map((r) => ({ object_name: r.object_name, reason: r.skipped_reason }));
+
+  return {
+    plotted: data.plotted ?? 0,
+    failed: data.failed ?? 0,
+    failures,
+  };
 }
 
 export function newRequestId() {
