@@ -96,8 +96,11 @@ export default function App() {
                   value={u.projectId}
                   onChange={(e) => u.setProjectId(e.target.value)}
                   placeholder="e.g. 26-360050"
-                  className={u.inputCls}
+                  className={`${u.inputCls} ${
+                    u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
+                  }`}
                   autoComplete="off"
+                  disabled={u.isTrjUpload && u.loading}
                 />
                 {!u.isMetrocountUpload && u.projectPathSegments?.length > 1 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -122,8 +125,11 @@ export default function App() {
                     value={u.locationId}
                     onChange={(e) => u.setLocationId(e.target.value)}
                     placeholder="e.g. 360050 or 001"
-                    className={u.inputCls}
+                    className={`${u.inputCls} ${
+                      u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
+                    }`}
                     autoComplete="off"
+                    disabled={u.isTrjUpload && u.loading}
                   />
                   {u.locationId.trim() && !u.locationIdValid && (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -443,7 +449,7 @@ export default function App() {
               </div>
             )}
 
-            {u.result.skipped?.length > 0 && (
+            {!u.isTrjUpload && u.result.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
                 <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
