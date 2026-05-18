@@ -14,9 +14,13 @@ _KIND_VOLUME = "volume"
 _SITE_RE = re.compile(r"Site:\s*\[([^\]]+)\]\s*(.*)", re.IGNORECASE)
 _INPUT_RE = re.compile(r"Input\s+([AB]):\s*\d+\s*-\s*(.*?)\s*-\s*Lane=\s*(\d+)", re.IGNORECASE)
 _FILTER_RE = re.compile(r"Filter time:\s*(.+?)\s*=>\s*(.+?)\s*(?:\(\d+\))?\s*$", re.IGNORECASE)
-_DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\s*$")
+_SURVEY_RE = re.compile(r"Survey Duration:\s*(.+?)\s+to\s+(.+?)\s*$", re.IGNORECASE)
+_PROFILE_EVENTS_RE = re.compile(r"In profile:\s*Events\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+_DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(\d+),\s*(\d+)\s*$")
 _CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d+\s+){12}\d+)\s*$")
+_CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d{4}\s+){12}\d{4})\s*$")
 _DT_FORMATS = ["%H:%M %A, %B %d, %Y", "%H:%M %A, %b %d, %Y"]
+_FILENAME_NUMERIC_RE = re.compile(r"^\d+\.txt$", re.IGNORECASE)
 
 
 def _read_lines(path: str | Path) -> list[str]:
@@ -80,13 +84,23 @@ def detect_mc_txt_kind(path: str | Path) -> Literal["class", "volume"] | None:
     if not lines:
         return None
     window = lines[:20]
+    if any(line.startswith("*BEGIN") for line in lines[:5]):
+        return _KIND_CLASS
+    if any(line.startswith("*CLASS") for line in lines):
+        return _KIND_CLASS
     if any(line.startswith("*BEGIN") for line in window):
         return _KIND_CLASS
     if any(_CLASS_DATA_ROW_RE.match(line) for line in window):
         return _KIND_CLASS
     text = "\n".join(window).lower()
-    if "event list report" in text or "column legend:" in text:
+    if "metrocount traffic executive" in text or "event list report" in text:
         return _KIND_VOLUME
+    if any(line.startswith("20") and "," in line for line in window):
+        return _KIND_VOLUME
+    for line in window:
+        tokens = line.split()
+        if len(tokens) >= 16 and tokens[0].isdigit() and len(tokens[0]) == 6 and len(tokens) > 2 and tokens[2] in {"1", "2"}:
+            return _KIND_CLASS
     return None
 
 
@@ -104,6 +118,9 @@ def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
         "channel_b_desc": "B",
         "filter_start": None,
         "filter_end": None,
+        "survey_start": None,
+        "survey_end": None,
+        "profile_events": None,
         "rows": [],
     }
 
@@ -130,6 +147,16 @@ def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
         if match:
             meta["filter_start"] = _parse_mc_datetime(match.group(1))
             meta["filter_end"] = _parse_mc_datetime(match.group(2))
+            continue
+        match = _SURVEY_RE.match(stripped)
+        if match:
+            meta["survey_start"] = _parse_mc_datetime(match.group(1))
+            meta["survey_end"] = _parse_mc_datetime(match.group(2))
+            continue
+        match = _PROFILE_EVENTS_RE.match(stripped)
+        if match:
+            meta["profile_events"] = float(match.group(1))
+            in_data = False
             continue
         if stripped.lower().startswith("column legend:"):
             in_data = True
@@ -201,7 +228,186 @@ def parse_mc_txt_file(path: str | Path) -> dict[str, Any] | None:
         return parse_mc_class_txt_file(path)
     if kind == _KIND_VOLUME:
         return parse_mc_volume_txt_file(path)
-    return parse_mc_volume_txt_file(path) or parse_mc_class_txt_file(path)
+    return None
+
+
+def validate_mc_upload_file(path: str | Path, *, original_filename: str | None = None) -> tuple[list[str], list[str], Literal["class", "volume"] | None]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    source_name = original_filename or Path(path).name
+    lines = _read_lines(path)
+    non_empty = [line.strip() for line in lines if line.strip()]
+    kind = detect_mc_txt_kind(path)
+
+    if not non_empty:
+        errors.append("File has no readable content")
+        return errors, warnings, kind
+    if kind is None:
+        errors.append("Unknown MetroCount TXT format")
+        return errors, warnings, kind
+
+    if kind == _KIND_CLASS:
+        _validate_class_file(path, non_empty, source_name, errors, warnings)
+    else:
+        _validate_volume_file(path, non_empty, errors, warnings)
+
+    return errors, warnings, kind
+
+
+def _validate_class_file(
+    path: str | Path,
+    non_empty_lines: list[str],
+    source_name: str,
+    errors: list[str],
+    warnings: list[str],
+) -> None:
+    first_line = non_empty_lines[0]
+    if not first_line.startswith("*BEGIN"):
+        errors.append("Class file must begin with *BEGIN")
+
+    if not any(line.startswith("*CLASS") for line in non_empty_lines):
+        errors.append("Class file missing *CLASS header line")
+
+    begin_line = next((line for line in non_empty_lines if line.startswith("*BEGIN")), None)
+    end_line = next((line for line in non_empty_lines if line.startswith("*END")), None)
+    if begin_line is None:
+        errors.append("Class file missing *BEGIN line")
+    if end_line is None:
+        errors.append("Class file missing *END line")
+    if begin_line and end_line:
+        if begin_line.replace("*BEGIN", "", 1).strip() != end_line.replace("*END", "", 1).strip():
+            errors.append("*END footer does not match *BEGIN header")
+
+    begin_parts = (begin_line or "").split()
+    if len(begin_parts) >= 4:
+        begin_site = begin_parts[3]
+        stem = Path(source_name).stem
+        if stem.isdigit() and begin_site.isdigit() and int(stem) != int(begin_site):
+            errors.append("Class header site ID does not match filename site ID")
+
+    row_keys: set[tuple[str, str, str]] = set()
+    hour_dirs: dict[tuple[str, str], set[str]] = {}
+    totals_by_hour: dict[tuple[str, str, str], int] = {}
+    prev_ts: datetime | None = None
+    dates: set[str] = set()
+    for line in non_empty_lines:
+        if line.startswith("*"):
+            continue
+        strict_match = _CLASS_DATA_ROW_STRICT_RE.match(line)
+        loose_match = _CLASS_DATA_ROW_RE.match(line)
+        if loose_match and not strict_match:
+            errors.append("Class data row counts must be 4-digit zero-padded integers")
+            continue
+        if not strict_match:
+            continue
+        date_token = strict_match.group(1)
+        time_token = strict_match.group(2)
+        direction_token = strict_match.group(3)
+        counts = [int(value) for value in strict_match.group(4).split()]
+        if any(val < 0 for val in counts):
+            errors.append("Class counts cannot be negative")
+        ts = _parse_class_dt(date_token, time_token)
+        if ts is None:
+            errors.append("Class row has invalid date/time")
+            continue
+        key = (date_token, time_token, direction_token)
+        if key in row_keys:
+            errors.append("Duplicate class row for the same date/time/direction")
+        row_keys.add(key)
+        dates.add(date_token)
+        hour_key = (date_token, time_token)
+        hour_dirs.setdefault(hour_key, set()).add(direction_token)
+        totals_by_hour[key] = sum(counts)
+        if prev_ts is not None:
+            delta = ts - prev_ts
+            if delta.total_seconds() < 0:
+                warnings.append("Class rows are not in chronological order")
+            elif delta.total_seconds() not in {0, 3600}:
+                warnings.append("Class rows have unexpected hourly gaps")
+        prev_ts = ts
+
+    if len(dates) > 2:
+        warnings.append("Class file spans more than 2 dates")
+
+    for hour_key, dirs in hour_dirs.items():
+        if not {"1", "2"}.issubset(dirs):
+            warnings.append(f"Class file missing one direction at {hour_key[0]} {hour_key[1]}")
+
+    for total in totals_by_hour.values():
+        if total > 5000:
+            warnings.append("Class hourly directional total exceeds threshold 5000")
+            break
+
+
+def _validate_volume_file(
+    path: str | Path,
+    non_empty_lines: list[str],
+    errors: list[str],
+    warnings: list[str],
+) -> None:
+    lower_text = "\n".join(non_empty_lines).lower()
+    if "metrocount traffic executive" not in lower_text:
+        errors.append("Volume file missing MetroCount Traffic Executive header")
+    if "event list report" not in lower_text:
+        errors.append("Volume file missing Event List Report header")
+
+    parsed = parse_mc_volume_txt_file(path)
+    if not parsed:
+        errors.append("Unable to parse volume data rows")
+        return
+
+    if not parsed.get("site_id"):
+        errors.append("Volume file missing Site header")
+    if not parsed.get("channel_a_desc") or parsed.get("channel_a_desc") == "A":
+        errors.append("Volume file missing Input A line")
+    if parsed.get("survey_start") is None or parsed.get("survey_end") is None:
+        warnings.append("Volume file missing parseable Survey Duration")
+
+    seen_times: set[datetime] = set()
+    prev_ts: datetime | None = None
+    sum_a = 0
+    survey_start = parsed.get("survey_start")
+    survey_end = parsed.get("survey_end")
+    for row in parsed.get("rows", []):
+        ts = row.get("interval_start")
+        if not isinstance(ts, datetime):
+            errors.append("Volume row has invalid timestamp")
+            continue
+        if ts.minute != 0:
+            errors.append("Volume row time must be on the hour")
+        if ts in seen_times:
+            errors.append("Volume file has duplicate timestamps")
+        seen_times.add(ts)
+        if prev_ts is not None:
+            delta = ts - prev_ts
+            if delta.total_seconds() < 0:
+                warnings.append("Volume rows are not in chronological order")
+            elif delta.total_seconds() != 3600:
+                warnings.append("Volume rows have unexpected hourly gaps")
+        prev_ts = ts
+        a_val = int(row.get("channel_a") or 0)
+        b_val = int(row.get("channel_b") or 0)
+        if a_val < 0 or b_val < 0:
+            errors.append("Volume counts cannot be negative")
+        if a_val > 5000 or b_val > 5000:
+            warnings.append("Volume hourly count exceeds threshold 5000")
+        sum_a += a_val
+        if survey_start and survey_end:
+            start_utc = survey_start.replace(tzinfo=timezone.utc)
+            end_utc = survey_end.replace(tzinfo=timezone.utc)
+            if not (start_utc <= ts <= end_utc + timedelta(hours=1)):
+                errors.append("Volume rows fall outside Survey Duration")
+                break
+
+    profile_events = parsed.get("profile_events")
+    if profile_events is not None and abs(float(profile_events) - float(sum_a)) > 1.0:
+        warnings.append("Volume footer event total does not match computed channel A sum")
+
+
+def validate_mc_filename(filename: str) -> str | None:
+    if not _FILENAME_NUMERIC_RE.match(filename):
+        return "Filename must be a numeric site ID ending in .txt (example: 00004785.txt)"
+    return None
 
 
 def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
@@ -211,7 +417,6 @@ def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for row in parsed.get("rows", []):
             direction = int(row.get("direction") or 1)
-            movement = f"DIR{direction}"
             for class_idx, count_val in enumerate(row.get("class_counts") or [], start=1):
                 count = max(0, int(count_val or 0))
                 if not count:
@@ -219,11 +424,11 @@ def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
                 rows.append(
                     {
                         "interval_start": row.get("interval_start"),
-                        "movement": movement,
+                        "movement": None,
                         "types": [f"FHWA{class_idx}"],
                         "count_value": count,
-                        "entry_name": site_name,
-                        "exit_name": site_name,
+                        "entry_name": None,
+                        "exit_name": None,
                         "payload": {"source_type": "mc_txt", "direction": direction, "class_number": class_idx},
                     }
                 )

@@ -12,7 +12,14 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.processors.metrocount import ingest_mc_class_txt_rows, ingest_mc_txt_rows, parse_mc_txt_file, process_mc_txt_file
+from app.processors.metrocount import (
+    ingest_mc_class_txt_rows,
+    ingest_mc_txt_rows,
+    parse_mc_txt_file,
+    process_mc_txt_file,
+    validate_mc_filename,
+    validate_mc_upload_file,
+)
 from app.rate_limit import limiter
 from app.services import job_trans_store
 
@@ -20,6 +27,13 @@ router = APIRouter(prefix="/api/metrocount", tags=["metrocount"])
 settings = get_settings()
 _RL_PROCESS = f"{settings.rate_limit_multipart_per_min}/minute"
 logger = logging.getLogger(__name__)
+
+
+def _project_ref_from_filename(file_name: str) -> str | None:
+    stem = Path(file_name).stem
+    if stem.isdigit():
+        return str(int(stem))
+    return None
 
 
 class MetroCountProcessResponse(BaseModel):
@@ -49,12 +63,21 @@ async def process_txt_file(
         raise HTTPException(status_code=400, detail="Missing filename")
     if Path(file.filename).suffix.lower() != ".txt":
         raise HTTPException(status_code=400, detail="Only .txt MetroCount files are supported")
+    filename_error = validate_mc_filename(file.filename)
+    if filename_error:
+        raise HTTPException(status_code=400, detail=filename_error)
     payload = await file.read()
     if not payload:
         raise HTTPException(status_code=400, detail="Empty file")
     max_bytes = int(settings.upload_max_file_mb) * 1024 * 1024
     if len(payload) > max_bytes:
         raise HTTPException(status_code=400, detail=f"File exceeds max size of {settings.upload_max_file_mb} MB")
+    if b"\x00" in payload:
+        raise HTTPException(status_code=400, detail="Binary/corrupt TXT is not supported")
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="TXT must be UTF-8/ASCII readable") from exc
 
     content_hash = hashlib.sha256(payload).hexdigest()
     suffix = ".txt"
@@ -62,26 +85,40 @@ async def process_txt_file(
         tmp.write(payload)
         tmp_path = Path(tmp.name)
     try:
+        validation_errors, validation_warnings, detected_kind = validate_mc_upload_file(
+            tmp_path,
+            original_filename=file.filename,
+        )
+        if validation_errors:
+            raise HTTPException(status_code=400, detail={"message": "MetroCount validation failed", "errors": validation_errors})
+
         result = process_mc_txt_file(tmp_path)
         if not result:
             raise HTTPException(status_code=400, detail="Unable to classify or parse MetroCount TXT")
+        result["kind"] = detected_kind or result.get("kind")
+        result["meta"] = {**(result.get("meta") or {}), "validation_warnings": validation_warnings}
 
         parsed = parse_mc_txt_file(tmp_path)
         if not parsed or not parsed.get("rows"):
             raise HTTPException(status_code=400, detail="File parsed but has no data rows")
 
+        derived_project_ref = _project_ref_from_filename(file.filename)
+        effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+
         run = job_trans_store.create_processing_run(
             db,
-            project_ref=project_ref,
+            project_ref=effective_project_ref,
             source="mc_txt_api",
-            payload={"request_id": getattr(request.state, "correlation_id", "unknown")},
+            payload={
+                "request_id": getattr(request.state, "correlation_id", "unknown"),
+                "location_id": None,
+            },
         )
 
         existing = job_trans_store.find_existing_source_by_hash(
             db,
             proj_id=run.proj_id,
             source="mc_txt",
-            file_name=file.filename,
             content_hash=content_hash,
         )
         if existing is not None:

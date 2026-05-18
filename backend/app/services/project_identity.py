@@ -20,4 +20,12 @@ def parse_project_code(value) -> str | None:
     if not cleaned:
         return None
     parts = [part for part in cleaned.split("/") if part]
-    return parts[0] if parts else None
+    if not parts:
+        return None
+    first = parts[0]
+    stem = first.rsplit(".", 1)[0]
+    if stem.isdigit():
+        return str(int(stem))
+    if first.isdigit():
+        return str(int(first))
+    return first

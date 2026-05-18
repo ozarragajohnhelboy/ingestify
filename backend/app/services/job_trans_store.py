@@ -328,7 +328,6 @@ def find_existing_source_by_hash(
     *,
     proj_id: UUID | None,
     source: str,
-    file_name: str,
     content_hash: str,
 ) -> DimJobTrans | None:
     stmt = (
@@ -336,7 +335,6 @@ def find_existing_source_by_hash(
         .where(DimJobTrans.proj_id == proj_id)
         .where(DimJobTrans.source == source)
         .where(DimJobTrans.trans_type == "source_file")
-        .where(DimJobTrans.file_name == Path(file_name).name)
         .where(DimJobTrans.payload["status"].astext == "downloaded")
         .where(DimJobTrans.payload["content_hash"].astext == content_hash)
         .order_by(DimJobTrans.created_at.desc())
