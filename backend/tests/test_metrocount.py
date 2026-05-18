@@ -54,9 +54,11 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert parsed["kind"] == "class"
     rows = normalize_mc_txt_rows(parsed)
     assert len(rows) == 2
-    assert rows[0]["movement"] == "DIR1"
+    assert rows[0]["movement"] is None
     assert rows[0]["types"] == ["FHWA1"]
     assert rows[0]["count_value"] == 1
+    assert rows[0]["entry_name"] is None
+    assert rows[0]["exit_name"] is None
     assert rows[-1]["types"] == ["FHWA13"]
 
 

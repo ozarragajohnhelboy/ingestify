@@ -33,6 +33,35 @@ function getPathInsideSelectedRoot(path) {
   return parts.length > 1 ? parts.slice(1).join("/") : getBaseName(path);
 }
 
+function metrocountFileKey(file) {
+  return `${file.name}::${file.size}::${file.lastModified}`;
+}
+
+async function detectMetrocountKind(file) {
+  try {
+    const head = await file.slice(0, 65536).text();
+    const lines = head
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    if (!lines.length) return "unknown";
+    if (lines.some((line) => line.startsWith("*BEGIN"))) return "class";
+    if (lines.some((line) => /^\d{6}\s+\d{4}\s+[12]\s+/.test(line))) return "class";
+    const text = lines.join("\n").toLowerCase();
+    if (text.includes("event list report") || text.includes("column legend:")) return "volume";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function kindBadgeLabel(kind) {
+  if (kind === "class") return "CLASS";
+  if (kind === "volume") return "VOLUME";
+  return "PENDING";
+}
+
 function isSafePathSegment(value) {
   const trimmed = value.trim();
   return Boolean(trimmed) && !/[\\/]/.test(trimmed) && trimmed !== "." && trimmed !== "..";
@@ -322,7 +351,7 @@ export default function App() {
     if (activeUploadTab === "metrocount") {
       el.removeAttribute("webkitdirectory");
       el.removeAttribute("directory");
-      el.removeAttribute("multiple");
+      el.setAttribute("multiple", "");
       el.setAttribute("accept", ".txt,text/plain");
       return;
     }
@@ -396,7 +425,7 @@ export default function App() {
         continue;
       }
       seen.add(key);
-      tasks.push({ ...item, fileName });
+      tasks.push({ ...item, fileName, predictedKind: item.mcKind || "unknown" });
     }
     return { tasks, skipped };
   }, [fileItems]);
@@ -410,6 +439,7 @@ export default function App() {
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isSafePathSegment(locationId);
   const destinationReady = projectIdValid && locationIdValid;
+  const metrocountDestinationReady = true;
   const generatedPlanReady = activeUploadTab === "metrocount" ? metrocountPlan.tasks.length > 0 : generatedPlan.totalClassified > 0;
   const readyFileCount = activeUploadTab === "metrocount" ? metrocountPlan.tasks.length : generatedPlan.totalClassified;
 
@@ -441,6 +471,49 @@ export default function App() {
     setFileItems([]);
     setPostUploadMinimalUi(false);
     setUploadProgress(null);
+    if (tabId === "metrocount") {
+      setProjectId("");
+      setLocationId("");
+    }
+  };
+
+  const appendMetrocountItems = async (incomingFiles) => {
+    const txtOnly = incomingFiles.filter((file) => getExtension(file.name) === ".txt");
+    if (!txtOnly.length) {
+      setBannerAlert({ summary: "MetroCount accepts .txt files only." });
+      return;
+    }
+    const seen = new Set(fileItems.map((item) => metrocountFileKey(item.file)));
+    const dedupedIncoming = [];
+    for (const file of txtOnly) {
+      const key = metrocountFileKey(file);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      dedupedIncoming.push({ file, relativePath: file.name, mcKind: await detectMetrocountKind(file) });
+    }
+    if (!dedupedIncoming.length) {
+      setBannerAlert({ summary: "All selected files are already in queue." });
+      return;
+    }
+    const next = [...fileItems, ...dedupedIncoming];
+    setFileItems(next);
+    setFolderLabel(`${next.length} MetroCount file(s)`);
+    setPostUploadMinimalUi(false);
+    setRetryQueue([]);
+    setClientHint("");
+  };
+
+  const removeMetrocountQueueItem = (itemKey) => {
+    const next = fileItems.filter((item) => metrocountFileKey(item.file) !== itemKey);
+    setFileItems(next);
+    setFolderLabel(next.length ? `${next.length} MetroCount file(s)` : "");
+    setPostUploadMinimalUi(false);
+  };
+
+  const clearMetrocountQueue = () => {
+    setFileItems([]);
+    setFolderLabel("");
+    setPostUploadMinimalUi(false);
   };
 
   const applyPickedItems = (items, rootName) => {
@@ -455,7 +528,7 @@ export default function App() {
     setClientHint("");
   };
 
-  const onPickFolderLegacy = (e) => {
+  const onPickFolderLegacy = async (e) => {
     const list = Array.from(e.target.files || []);
     e.target.value = "";
     setBannerAlert(null);
@@ -471,16 +544,12 @@ export default function App() {
     }
 
     if (activeUploadTab === "metrocount") {
-      const picked = list[0];
-      const ext = getExtension(picked.name);
-      if (ext !== ".txt") {
-        setFolderLabel("");
-        setFileItems([]);
-        setPostUploadMinimalUi(false);
-        setBannerAlert({ summary: "MetroCount accepts .txt files only." });
-        return;
+      const txtOnly = list.filter((file) => getExtension(file.name) === ".txt");
+      const dropped = list.length - txtOnly.length;
+      if (dropped > 0) {
+        setBannerAlert({ summary: `${dropped} non-TXT file(s) were ignored.` });
       }
-      applyPickedItems([{ file: picked, relativePath: picked.name }], picked.name);
+      await appendMetrocountItems(txtOnly);
       return;
     }
 
@@ -505,19 +574,19 @@ export default function App() {
     if (activeUploadTab === "metrocount") {
       const droppedFiles = Array.from(e.dataTransfer.files || []);
       if (!droppedFiles.length) {
-        setBannerAlert({ summary: "Drop one .txt file here." });
+        setBannerAlert({ summary: "Drop .txt files here." });
         return;
       }
-      if (droppedFiles.length > 1) {
-        setBannerAlert({ summary: "Please drop one MetroCount .txt file at a time." });
-        return;
-      }
-      const first = droppedFiles[0];
-      if (getExtension(first.name) !== ".txt") {
+      const txtOnly = droppedFiles.filter((file) => getExtension(file.name) === ".txt");
+      if (!txtOnly.length) {
         setBannerAlert({ summary: "MetroCount accepts .txt files only." });
         return;
       }
-      applyPickedItems([{ file: first, relativePath: first.name }], first.name);
+      const dropped = droppedFiles.length - txtOnly.length;
+      if (dropped > 0) {
+        setBannerAlert({ summary: `${dropped} non-TXT file(s) were ignored.` });
+      }
+      await appendMetrocountItems(txtOnly);
       return;
     }
 
@@ -659,7 +728,7 @@ export default function App() {
     setUploadProgress({ done: 0, total: totalBytes || 1 });
     let doneBytes = 0;
 
-    const projectRef = [projectId.trim(), locationId.trim()].filter(Boolean).join("/");
+    const projectRef = undefined;
     const outcomes = await mapPool(rows, 2, async (row) => {
       try {
         const data = await processMetrocountTxt(row.file, projectRef, requestId);
@@ -709,7 +778,11 @@ export default function App() {
   };
 
   const onUpload = async () => {
-    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix) return;
+    if (activeUploadTab === "metrocount") {
+      if (!fileItems.length || !generatedPlanReady) return;
+    } else if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix) {
+      return;
+    }
 
     const requestId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -738,6 +811,10 @@ export default function App() {
         setRetryQueue([]);
         if (uploaded.length > 0 || dbRows.length > 0) {
           setPostUploadMinimalUi(true);
+          setFolderLabel("");
+          setFileItems([]);
+          setProjectId("");
+          setLocationId("");
         }
         return;
       }
@@ -882,7 +959,9 @@ export default function App() {
   };
 
   const canUpload =
-    fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
+    activeUploadTab === "metrocount"
+      ? fileItems.length > 0 && metrocountDestinationReady && generatedPlanReady && !loading
+      : fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
 
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !loading;
@@ -949,13 +1028,18 @@ export default function App() {
             <h2 className={`text-lg font-bold ${theme.text}`}>{selectedUploadType.label}</h2>
           </div>
           <p className={`text-sm mb-6 ${theme.textSub}`}>
-            Enter the target <strong className={theme.text}>Project ID</strong> and{" "}
-            <strong className={theme.text}>Location / Custom ID</strong>. This tool can upload your folder directly to
-            GCS.
+            {activeUploadTab === "metrocount"
+              ? <>Upload MetroCount TXT files. Project ID is inferred from each numeric filename.</>
+              : <>
+                  Enter the target <strong className={theme.text}>Project ID</strong> and{" "}
+                  <strong className={theme.text}>Location / Custom ID</strong>. This tool can upload your folder directly to
+                  GCS.
+                </>}
           </p>
 
           <div className="space-y-5">
             <div className="grid gap-4 sm:grid-cols-2">
+              {activeUploadTab !== "metrocount" && (
               <div>
                 <label className={labelCls}>
                   Project ID <span className="text-red-400">*</span>
@@ -981,6 +1065,8 @@ export default function App() {
                   </p>
                 )}
               </div>
+              )}
+              {activeUploadTab !== "metrocount" && (
               <div>
                 <label className={labelCls}>
                   Location / Custom ID <span className="text-red-400">*</span>
@@ -1000,7 +1086,8 @@ export default function App() {
                   </p>
                 )}
               </div>
-              {destinationPrefix && destinationReady && (
+              )}
+              {activeUploadTab !== "metrocount" && destinationPrefix && destinationReady && (
                 <div className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${theme.success}`}>
                   Destination is ready. The generated structure will be created automatically.
                 </div>
@@ -1050,7 +1137,7 @@ export default function App() {
                 <p className={`text-base font-bold ${theme.text}`}>{activeUploadTab === "metrocount" ? "Choose TXT file" : "Choose folder"}</p>
                 <p className={`text-sm max-w-sm ${theme.textSub}`}>
                   {activeUploadTab === "metrocount"
-                    ? "Click to browse, or drag one MetroCount .txt file onto this area."
+                    ? "Click to browse, or drag MetroCount .txt files onto this area."
                     : "Click to browse, or drag a folder from your computer onto this area."}
                 </p>
                 {folderLabel ? (
@@ -1066,6 +1153,44 @@ export default function App() {
               )}
             </div>
 
+            {activeUploadTab === "metrocount" && metrocountPlan.tasks.length > 0 && (
+              <div className={`rounded-xl border p-3 ${theme.cardInner}`}>
+                <div className="flex items-center justify-between mb-2">
+                  <p className={`text-xs font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+                    Queue ({metrocountPlan.tasks.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={clearMetrocountQueue}
+                    className={`text-xs font-semibold ${theme.textSub} hover:text-blue-400`}
+                  >
+                    Clear
+                  </button>
+                </div>
+                <ul className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {metrocountPlan.tasks.map((item, index) => {
+                    const itemKey = metrocountFileKey(item.file);
+                    return (
+                      <li key={itemKey} className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 ${theme.cardInner}`}>
+                        <span className={`text-xs tabular-nums w-6 ${theme.textMuted}`}>{index + 1}.</span>
+                        <span className={`text-xs font-mono flex-1 break-all ${theme.text}`}>{item.fileName}</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${theme.textSub}`}>
+                          {kindBadgeLabel(item.predictedKind)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeMetrocountQueueItem(itemKey)}
+                          className="text-[11px] font-semibold text-red-400 hover:text-red-300"
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
             {clientHint && (
               <div
                 className={`rounded-xl border px-4 py-3 text-sm ${
@@ -1076,7 +1201,7 @@ export default function App() {
               </div>
             )}
 
-            {folderSummary && !postUploadMinimalUi && (
+            {activeUploadTab !== "metrocount" && folderSummary && !postUploadMinimalUi && (
               <div className={`rounded-xl border p-4 space-y-3 ${theme.cardInner}`}>
                 <div className="flex items-center gap-2">
                   <div className="h-1.5 w-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
@@ -1160,17 +1285,20 @@ export default function App() {
                     "Upload"
                   )}
                 </button>
-                {!destinationReady && (projectId.trim() || locationId.trim()) && (
+                {activeUploadTab !== "metrocount" && !destinationReady && (projectId.trim() || locationId.trim()) && (
                   <p className={`mt-2 text-xs ${theme.textMuted}`}>
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
                   </p>
                 )}
-                {destinationReady && fileItems.length > 0 && !generatedPlanReady && (
+                {activeUploadTab === "metrocount" && !fileItems.length && (
+                  <p className={`mt-2 text-xs ${theme.textMuted}`}>Select one or more MetroCount TXT files first.</p>
+                )}
+                {activeUploadTab !== "metrocount" && destinationReady && fileItems.length > 0 && !generatedPlanReady && (
                   <p className={`mt-2 text-xs ${theme.textMuted}`}>
                     Upload stays disabled until there is at least one file ready for the generated structure.
                   </p>
                 )}
-                {destinationReady && !fileItems.length && (
+                {activeUploadTab !== "metrocount" && destinationReady && !fileItems.length && (
                   <p className={`mt-2 text-xs ${theme.textMuted}`}>Select a folder to upload first.</p>
                 )}
                 {loading && uploadProgress && uploadProgress.total > 0 && (
@@ -1202,8 +1330,8 @@ export default function App() {
 
             {postUploadMinimalUi && (
               <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-                Choose another folder (click or drag above) to run validation and show <strong className={theme.text}>Upload</strong>{" "}
-                again.
+                Choose another {activeUploadTab === "metrocount" ? "TXT file set" : "folder"} (click or drag above) to {activeUploadTab === "metrocount" ? "show" : "run validation and show"}{" "}
+                <strong className={theme.text}>Upload</strong> again.
               </p>
             )}
           </div>
@@ -1255,7 +1383,12 @@ export default function App() {
                 <ul className="space-y-2 max-h-64 overflow-y-auto">
                   {result.dbRows.map((row, i) => (
                     <li key={`${row.fileName}-${i}`} className={`rounded-lg border px-3 py-2 ${theme.cardInner}`}>
-                      <p className={`font-mono text-xs break-all ${theme.text}`}>{row.fileName}</p>
+                      <div className="flex items-center gap-2">
+                        <p className={`font-mono text-xs break-all flex-1 ${theme.text}`}>{row.fileName}</p>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${theme.textSub}`}>
+                          {kindBadgeLabel(row.kind)}
+                        </span>
+                      </div>
                       <p className={`text-xs mt-1 ${theme.textSub}`}>
                         {row.db_saved
                           ? `saved (${row.inserted_count} rows, ${row.kind})`
