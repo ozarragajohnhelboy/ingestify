@@ -20,7 +20,6 @@ _DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(\d+),\s*(\d+)
 _CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d+\s+){12}\d+)\s*$")
 _CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d{4}\s+){12}\d{4})\s*$")
 _DT_FORMATS = ["%H:%M %A, %B %d, %Y", "%H:%M %A, %b %d, %Y"]
-_FILENAME_NUMERIC_RE = re.compile(r"^\d+\.txt$", re.IGNORECASE)
 
 
 def _read_lines(path: str | Path) -> list[str]:
@@ -281,8 +280,8 @@ def _validate_class_file(
     begin_parts = (begin_line or "").split()
     if len(begin_parts) >= 4:
         begin_site = begin_parts[3]
-        stem = Path(source_name).stem
-        if stem.isdigit() and begin_site.isdigit() and int(stem) != int(begin_site):
+        file_site = extract_mc_site_id_from_filename(source_name)
+        if file_site is not None and begin_site.isdigit() and int(file_site) != int(begin_site):
             errors.append("Class header site ID does not match filename site ID")
 
     row_keys: set[tuple[str, str, str]] = set()
@@ -405,9 +404,19 @@ def _validate_volume_file(
 
 
 def validate_mc_filename(filename: str) -> str | None:
-    if not _FILENAME_NUMERIC_RE.match(filename):
+    if extract_mc_site_id_from_filename(filename) is None:
         return "Filename must be a numeric site ID ending in .txt (example: 00004785.txt)"
     return None
+
+
+def extract_mc_site_id_from_filename(filename: str) -> str | None:
+    stem = Path(filename or "").stem.strip()
+    if not stem:
+        return None
+    first_word = stem.split()[0]
+    if not first_word.isdigit():
+        return None
+    return str(int(first_word))
 
 
 def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
