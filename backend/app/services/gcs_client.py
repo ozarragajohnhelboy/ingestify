@@ -22,7 +22,7 @@ def _emulator_host() -> str:
 def get_gcs_client() -> storage.Client:
     if settings.gcs_env.strip().lower() == "production":
         try:
-            key_file = settings.gcs_key_file_host_path.strip()
+            key_file = settings.gcs_key_file.strip()
             if key_file and os.path.isfile(key_file):
                 creds = service_account.Credentials.from_service_account_file(
                     key_file,
@@ -62,6 +62,14 @@ def upload_blob(bucket_name: str, blob_name: str, data: bytes, content_type: str
     blob = bucket.blob(blob_name)
     blob.upload_from_string(data, content_type=content_type)
     return f"gs://{bucket_name}/{blob_name}"
+
+
+def download_blob_bytes(bucket_name: str, blob_name: str) -> bytes:
+    """Download a GCS object and return its raw bytes."""
+    client = get_gcs_client()
+    bucket = client.bucket(bucket_name)
+    blob = bucket.blob(blob_name)
+    return blob.download_as_bytes()
 
 
 def create_resumable_upload_session_url(

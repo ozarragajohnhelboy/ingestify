@@ -10,10 +10,10 @@ services:
     env_file:
       - .env
     environment:
-      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp-sa.json
-      GCS_KEY_FILE: /run/secrets/gcp-sa.json
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
     volumes:
-      - "${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcp-sa.json:ro"
+      - "${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro"
     restart: unless-stopped
 
   frontend:

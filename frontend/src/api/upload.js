@@ -86,3 +86,38 @@ export const uploadFolderMultipart = (formData, requestId) =>
       headers: { ...correlationHeaders(requestId) },
     })
     .then((r) => r.data);
+
+/**
+ * Ask the backend to download the just-uploaded file from GCS and plot it to the DB.
+ *
+ * @param {{ gcs_uri: string; object_name: string; destination_prefix: string }} body
+ * @param {string | undefined} requestId
+ */
+export async function plotUploadedFile(body, requestId) {
+  const { data } = await api.post("/upload/plot", body, {
+    headers: correlationHeaders(requestId),
+    timeout: 60000,
+  });
+  return data;
+}
+
+/**
+ * Trigger TRJ ingest from GCS into the database.
+ *
+ * @param {{
+ *   project_id: string;
+ *   location_id: string;
+ *   source_prefix?: string;
+ * }} payload
+ * @param {string | undefined} requestId
+ */
+export async function ingestTrjToDatabase(payload, requestId) {
+  try {
+    const { data } = await api.post("/trj-ingest", payload, {
+      headers: correlationHeaders(requestId),
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}

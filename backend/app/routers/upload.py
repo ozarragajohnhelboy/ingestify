@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import re
 import time
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -11,7 +13,13 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.rate_limit import limiter
-from app.services.gcs_client import create_resumable_upload_session_url, ensure_bucket_exists, upload_blob
+from app.services.db_plotter import plot_csv_file, plot_locations_list
+from app.services.gcs_client import (
+    create_resumable_upload_session_url,
+    download_blob_bytes,
+    ensure_bucket_exists,
+    upload_blob,
+)
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
@@ -21,6 +29,10 @@ logger = logging.getLogger(__name__)
 _RL_LIMITS = f"{settings.rate_limit_limits_per_min}/minute"
 _RL_RESUMABLE_INIT = f"{settings.rate_limit_resumable_init_per_min}/minute"
 _RL_MULTIPART = f"{settings.rate_limit_multipart_per_min}/minute"
+_RL_PLOT = f"{settings.rate_limit_plot_per_min}/minute"
+
+_EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
+_LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 
 
 def _max_file_bytes() -> int:
@@ -82,6 +94,20 @@ class ResumableInitResponse(BaseModel):
     object_name: str
     gcs_uri: str
     max_file_bytes: int
+    request_id: str
+
+
+class PlotRequest(BaseModel):
+    gcs_uri: str = Field(..., description="Full gs:// URI of the uploaded object")
+    object_name: str = Field(..., description="Relative path used during upload, e.g. Manual-counts/Cars/file.csv")
+    destination_prefix: str = Field("", description="GCS prefix without leading/trailing slashes")
+
+
+class PlotResponse(BaseModel):
+    plotted: bool
+    table: str | None
+    rows_inserted: int
+    skipped_reason: str | None
     request_id: str
 
 
@@ -258,3 +284,108 @@ async def upload_files(
         total_files=len(files),
         bucket=bucket_name,
     )
+
+
+def _classify_for_plot(object_name: str) -> str | None:
+    """
+    Return 'excel' for Locations List Excel, 'csv' for manual-count CSVs, or None to skip.
+    Mirrors the frontend classifyFileItem logic.
+    """
+    path = object_name.replace("\\", "/")
+    if not path.startswith("Manual-counts/"):
+        return None
+    parts = path.split("/")
+    name = parts[-1]
+    ext = Path(name).suffix.lower()
+    searchable_name = re.sub(r"[^a-z0-9]+", " ", name.lower())
+    # Locations List Excel: directly under Manual-counts/ (no subfolder)
+    if len(parts) == 2 and ext in _EXCEL_EXTS and _LOCATIONS_LIST_RE.search(searchable_name):
+        return "excel"
+    # Manual-count CSVs: Manual-counts/<movement-folder>/<file.csv>
+    if len(parts) == 3 and ext == ".csv":
+        return "csv"
+    return None
+
+
+@router.post("/plot", response_model=PlotResponse)
+@limiter.limit(_RL_PLOT)
+async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotResponse:
+    """
+    Download a just-uploaded file from GCS and plot its data to the database.
+
+    Called by the frontend after each eligible file finishes uploading.
+    GCS errors or DB errors are returned as plotted=False (never raise 5xx).
+    """
+    t0 = time.perf_counter()
+    try:
+        plot_type = _classify_for_plot(body.object_name)
+
+        if plot_type is None:
+            return PlotResponse(
+                plotted=False,
+                table=None,
+                rows_inserted=0,
+                skipped_reason="File not eligible for DB plotting",
+                request_id=_cid(request),
+            )
+
+        bucket_name = settings.gcs_bucket_name
+        gcs_prefix = f"gs://{bucket_name}/"
+        if not body.gcs_uri.startswith(gcs_prefix):
+            return PlotResponse(
+                plotted=False,
+                table=None,
+                rows_inserted=0,
+                skipped_reason=f"gcs_uri bucket mismatch (expected {gcs_prefix})",
+                request_id=_cid(request),
+            )
+        blob_name = body.gcs_uri[len(gcs_prefix):]
+        filename = Path(body.object_name).name
+
+        try:
+            file_bytes = download_blob_bytes(bucket_name, blob_name)
+        except Exception as exc:
+            _log_event(request, "plot_download_failed", blob=blob_name, error=str(exc))
+            return PlotResponse(
+                plotted=False,
+                table=None,
+                rows_inserted=0,
+                skipped_reason=f"GCS download failed: {exc}",
+                request_id=_cid(request),
+            )
+
+        if plot_type == "excel":
+            result = plot_locations_list(file_bytes, filename, body.destination_prefix)
+        else:
+            result = plot_csv_file(file_bytes, filename, body.object_name, body.destination_prefix)
+
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        _log_event(
+            request,
+            "plot_done",
+            object_name=body.object_name,
+            plot_type=plot_type,
+            plotted=result["plotted"],
+            table=result.get("table"),
+            rows_inserted=result.get("rows_inserted", 0),
+            skipped_reason=result.get("skipped_reason"),
+            duration_ms=elapsed_ms,
+        )
+
+        return PlotResponse(
+            plotted=result["plotted"],
+            table=result.get("table"),
+            rows_inserted=result.get("rows_inserted", 0),
+            skipped_reason=result.get("skipped_reason"),
+            request_id=_cid(request),
+        )
+    except Exception as exc:
+        logger.exception("plot_uploaded_file failed")
+        _log_event(request, "plot_unhandled_error", object_name=body.object_name, error=str(exc))
+        return PlotResponse(
+            plotted=False,
+            table=None,
+            rows_inserted=0,
+            skipped_reason=f"Plot failed: {exc}",
+            request_id=_cid(request),
+        )
