@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+from collections.abc import Generator
+from functools import lru_cache
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from app.config import get_settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def _normalize_database_url(url: str) -> str:
+    value = url.strip()
+    if value.startswith("postgres://"):
+        return "postgresql+psycopg2://" + value[len("postgres://") :]
+    if value.startswith("postgresql://") and "+" not in value.split("://", 1)[0]:
+        return "postgresql+psycopg2://" + value[len("postgresql://") :]
+    return value
+
+
+@lru_cache
+def get_engine():
+    settings = get_settings()
+    database_url = _normalize_database_url(settings.database_url or "")
+    if not database_url:
+        raise RuntimeError("DATABASE_URL is required")
+    return create_engine(database_url, future=True)
+
+
+@lru_cache
+def get_session_factory() -> sessionmaker[Session]:
+    return sessionmaker(bind=get_engine(), autoflush=False, autocommit=False, expire_on_commit=False, class_=Session)
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = get_session_factory()()
+    try:
+        yield db
+    finally:
+        db.close()

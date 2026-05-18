@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fetchUploadLimits, initResumableUpload } from "./api/upload.js";
+import { processMetrocountTxt } from "./api/metrocount.js";
 import { mapPool, uploadFileResumable } from "./lib/gcsResumable.js";
 import { friendlyTopLevelApiError, friendlyUploadFailure } from "./lib/uploadErrors.js";
 
@@ -318,10 +319,18 @@ export default function App() {
   useLayoutEffect(() => {
     const el = folderInputRef.current;
     if (!el) return;
+    if (activeUploadTab === "metrocount") {
+      el.removeAttribute("webkitdirectory");
+      el.removeAttribute("directory");
+      el.removeAttribute("multiple");
+      el.setAttribute("accept", ".txt,text/plain");
+      return;
+    }
     el.setAttribute("webkitdirectory", "");
     el.setAttribute("directory", "");
     el.setAttribute("multiple", "");
-  }, []);
+    el.removeAttribute("accept");
+  }, [activeUploadTab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -370,6 +379,27 @@ export default function App() {
 
   const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
   const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
+  const metrocountPlan = useMemo(() => {
+    const skipped = [];
+    const tasks = [];
+    const seen = new Set();
+    for (const item of fileItems) {
+      const fileName = getBaseName(item.relativePath);
+      const ext = getExtension(fileName);
+      if (ext !== ".txt") {
+        skipped.push(`${fileName}: only .txt files are accepted for MetroCount DB processing`);
+        continue;
+      }
+      const key = fileName.toLowerCase();
+      if (seen.has(key)) {
+        skipped.push(`${fileName}: duplicate filename in selected folder`);
+        continue;
+      }
+      seen.add(key);
+      tasks.push({ ...item, fileName });
+    }
+    return { tasks, skipped };
+  }, [fileItems]);
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const destinationPrefix = useMemo(() => {
     const location = locationId.trim();
@@ -380,7 +410,8 @@ export default function App() {
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isSafePathSegment(locationId);
   const destinationReady = projectIdValid && locationIdValid;
-  const generatedPlanReady = generatedPlan.totalClassified > 0;
+  const generatedPlanReady = activeUploadTab === "metrocount" ? metrocountPlan.tasks.length > 0 : generatedPlan.totalClassified > 0;
+  const readyFileCount = activeUploadTab === "metrocount" ? metrocountPlan.tasks.length : generatedPlan.totalClassified;
 
   const uploadedTypeRows = useMemo(() => {
     const list = result?.uploaded;
@@ -439,6 +470,20 @@ export default function App() {
       return;
     }
 
+    if (activeUploadTab === "metrocount") {
+      const picked = list[0];
+      const ext = getExtension(picked.name);
+      if (ext !== ".txt") {
+        setFolderLabel("");
+        setFileItems([]);
+        setPostUploadMinimalUi(false);
+        setBannerAlert({ summary: "MetroCount accepts .txt files only." });
+        return;
+      }
+      applyPickedItems([{ file: picked, relativePath: picked.name }], picked.name);
+      return;
+    }
+
     const root = list[0].webkitRelativePath?.split("/")[0] || "folder";
     const items = [];
     for (const f of list) {
@@ -456,6 +501,25 @@ export default function App() {
     setResult(null);
     setRetryQueue([]);
     setClientHint("");
+
+    if (activeUploadTab === "metrocount") {
+      const droppedFiles = Array.from(e.dataTransfer.files || []);
+      if (!droppedFiles.length) {
+        setBannerAlert({ summary: "Drop one .txt file here." });
+        return;
+      }
+      if (droppedFiles.length > 1) {
+        setBannerAlert({ summary: "Please drop one MetroCount .txt file at a time." });
+        return;
+      }
+      const first = droppedFiles[0];
+      if (getExtension(first.name) !== ".txt") {
+        setBannerAlert({ summary: "MetroCount accepts .txt files only." });
+        return;
+      }
+      applyPickedItems([{ file: first, relativePath: first.name }], first.name);
+      return;
+    }
 
     const dtItems = [...e.dataTransfer.items];
     const dirEntries = [];
@@ -502,6 +566,11 @@ export default function App() {
     setResult(null);
     setRetryQueue([]);
     setClientHint("");
+
+    if (activeUploadTab === "metrocount") {
+      folderInputRef.current?.click();
+      return;
+    }
 
     if (supportsDirectoryPicker) {
       try {
@@ -585,6 +654,60 @@ export default function App() {
     return { uploaded, errorItems, failedRows };
   };
 
+  const executeMetrocountProcess = async (rows, requestId) => {
+    const totalBytes = rows.reduce((acc, row) => acc + row.file.size, 0);
+    setUploadProgress({ done: 0, total: totalBytes || 1 });
+    let doneBytes = 0;
+
+    const projectRef = [projectId.trim(), locationId.trim()].filter(Boolean).join("/");
+    const outcomes = await mapPool(rows, 2, async (row) => {
+      try {
+        const data = await processMetrocountTxt(row.file, projectRef, requestId);
+        doneBytes += row.file.size;
+        setUploadProgress({ done: doneBytes, total: totalBytes || 1 });
+        return { ok: true, row, data };
+      } catch (e) {
+        doneBytes += row.file.size;
+        setUploadProgress({ done: doneBytes, total: totalBytes || 1 });
+        const raw = e?.message || String(e);
+        const { summary, technical } = friendlyUploadFailure(raw, e);
+        return { ok: false, row, summary, technical };
+      }
+    });
+
+    const uploaded = [];
+    const skipped = [...metrocountPlan.skipped];
+    const errorItems = [];
+    const dbRows = [];
+
+    for (const outcome of outcomes) {
+      if (!outcome.ok) {
+        errorItems.push({ path: outcome.row.fileName, summary: outcome.summary, technical: outcome.technical });
+        continue;
+      }
+      const data = outcome.data;
+      dbRows.push({
+        fileName: outcome.row.fileName,
+        db_saved: data.db_saved,
+        duplicate_skipped: data.duplicate_skipped,
+        inserted_count: data.inserted_count,
+        run_trans_id: data.run_trans_id,
+        source_trans_id: data.source_trans_id,
+        existing_trans_id: data.existing_trans_id,
+        kind: data.kind,
+      });
+      if (data.db_saved) {
+        uploaded.push({ filename: outcome.row.fileName, gcs_path: data.source_trans_id || data.run_trans_id || "db", size_bytes: outcome.row.file.size });
+      } else if (data.duplicate_skipped) {
+        skipped.push(`${outcome.row.fileName}: duplicate already processed`);
+      } else {
+        errorItems.push({ path: outcome.row.fileName, summary: "Processed but not saved to database", technical: JSON.stringify(data) });
+      }
+    }
+
+    return { uploaded, skipped, errorItems, dbRows };
+  };
+
   const onUpload = async () => {
     if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix) return;
 
@@ -602,6 +725,23 @@ export default function App() {
     const bucketName = uploadLimits?.bucket ?? "";
 
     try {
+      if (activeUploadTab === "metrocount") {
+        const { uploaded, skipped, errorItems, dbRows } = await executeMetrocountProcess(metrocountPlan.tasks, requestId);
+        setResult({
+          uploaded,
+          skipped,
+          errorItems,
+          dbRows,
+          total_files: fileItems.length,
+          bucket: "database",
+        });
+        setRetryQueue([]);
+        if (uploaded.length > 0 || dbRows.length > 0) {
+          setPostUploadMinimalUi(true);
+        }
+        return;
+      }
+
       let limits = uploadLimits;
       if (!limits) {
         limits = await fetchUploadLimits(requestId);
@@ -868,7 +1008,7 @@ export default function App() {
             </div>
 
             <div>
-              <label className={labelCls}>Folder</label>
+              <label className={labelCls}>{activeUploadTab === "metrocount" ? "MetroCount TXT file" : "Folder"}</label>
               <input
                 ref={folderInputRef}
                 type="file"
@@ -878,7 +1018,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={onSelectFolder}
-                aria-label="Choose folder or drag a folder here"
+                aria-label={activeUploadTab === "metrocount" ? "Choose TXT file or drag a TXT file here" : "Choose folder or drag a folder here"}
                 className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
                   folderDragActive
                     ? d
@@ -907,9 +1047,11 @@ export default function App() {
                 }}
                 onDrop={onFolderDrop}
               >
-                <p className={`text-base font-bold ${theme.text}`}>Choose folder</p>
+                <p className={`text-base font-bold ${theme.text}`}>{activeUploadTab === "metrocount" ? "Choose TXT file" : "Choose folder"}</p>
                 <p className={`text-sm max-w-sm ${theme.textSub}`}>
-                  Click to browse, or drag a folder from your computer onto this area.
+                  {activeUploadTab === "metrocount"
+                    ? "Click to browse, or drag one MetroCount .txt file onto this area."
+                    : "Click to browse, or drag a folder from your computer onto this area."}
                 </p>
                 {folderLabel ? (
                   <p className={`mt-2 text-sm font-mono ${theme.textSub}`}>
@@ -917,7 +1059,7 @@ export default function App() {
                   </p>
                 ) : null}
               </button>
-              {!supportsDirectoryPicker && (
+              {!supportsDirectoryPicker && activeUploadTab !== "metrocount" && (
                 <p className={`mt-2 text-xs ${theme.textMuted}`}>
                   This browser uses the legacy folder picker (webkit). For the native folder dialog, use Chrome or Edge on HTTPS or localhost.
                 </p>
@@ -943,9 +1085,9 @@ export default function App() {
                   </h3>
                 </div>
                 <p className={`text-sm leading-relaxed ${theme.text}`}>
-                  Selected folder <span className="font-mono text-blue-400">{folderLabel || folderSummary.rootName}</span>{" "}
-                  contains <strong>{generatedPlan.totalClassified}</strong> file
-                  {generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                  {activeUploadTab === "metrocount" ? "Selected file" : "Selected folder"} <span className="font-mono text-blue-400">{folderLabel || folderSummary.rootName}</span>{" "}
+                  contains <strong>{readyFileCount}</strong> file
+                  {readyFileCount === 1 ? "" : "s"} ready to upload.
                 </p>
                 <div className={`mt-3 rounded-xl border px-3 py-3 sm:px-4 sm:py-3.5 ${theme.cardInner}`}>
                   <p className={`text-xs font-bold uppercase tracking-wider mb-2 ${theme.textMuted}`}>File types</p>
@@ -1082,7 +1224,9 @@ export default function App() {
 
             {result.uploaded?.length > 0 && (
               <div className={`rounded-xl border p-4 ${theme.success}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-3">Uploaded file types</p>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">
+                  {activeUploadTab === "metrocount" ? "Saved to database" : "Uploaded file types"}
+                </p>
                 <ul className="space-y-2.5">
                   {uploadedTypeRows.map((row) => (
                     <li
@@ -1099,6 +1243,26 @@ export default function App() {
                           {row.ext} <span className="tabular-nums">({row.count})</span> uploaded
                         </p>
                       </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {activeUploadTab === "metrocount" && Array.isArray(result.dbRows) && result.dbRows.length > 0 && (
+              <div className={`rounded-xl border p-4 ${theme.cardInner}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-2">MetroCount DB status</p>
+                <ul className="space-y-2 max-h-64 overflow-y-auto">
+                  {result.dbRows.map((row, i) => (
+                    <li key={`${row.fileName}-${i}`} className={`rounded-lg border px-3 py-2 ${theme.cardInner}`}>
+                      <p className={`font-mono text-xs break-all ${theme.text}`}>{row.fileName}</p>
+                      <p className={`text-xs mt-1 ${theme.textSub}`}>
+                        {row.db_saved
+                          ? `saved (${row.inserted_count} rows, ${row.kind})`
+                          : row.duplicate_skipped
+                            ? "duplicate skipped"
+                            : "not saved"}
+                      </p>
                     </li>
                   ))}
                 </ul>

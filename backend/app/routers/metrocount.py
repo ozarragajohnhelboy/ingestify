@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import hashlib
+import logging
+import tempfile
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import get_db
+from app.processors.metrocount import ingest_mc_class_txt_rows, ingest_mc_txt_rows, parse_mc_txt_file, process_mc_txt_file
+from app.rate_limit import limiter
+from app.services import job_trans_store
+
+router = APIRouter(prefix="/api/metrocount", tags=["metrocount"])
+settings = get_settings()
+_RL_PROCESS = f"{settings.rate_limit_multipart_per_min}/minute"
+logger = logging.getLogger(__name__)
+
+
+class MetroCountProcessResponse(BaseModel):
+    kind: Literal["class", "volume"]
+    source_file: str
+    site_name: str
+    row_count: int
+    meta: dict[str, Any]
+    rows: list[dict[str, Any]]
+    db_saved: bool
+    duplicate_skipped: bool
+    inserted_count: int
+    run_trans_id: str | None = None
+    source_trans_id: str | None = None
+    existing_trans_id: str | None = None
+
+
+@router.post("/process", response_model=MetroCountProcessResponse)
+@limiter.limit(_RL_PROCESS)
+async def process_txt_file(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+    project_ref: Annotated[str | None, Form()] = None,
+    db: Session = Depends(get_db),
+) -> MetroCountProcessResponse:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename")
+    if Path(file.filename).suffix.lower() != ".txt":
+        raise HTTPException(status_code=400, detail="Only .txt MetroCount files are supported")
+    payload = await file.read()
+    if not payload:
+        raise HTTPException(status_code=400, detail="Empty file")
+    max_bytes = int(settings.upload_max_file_mb) * 1024 * 1024
+    if len(payload) > max_bytes:
+        raise HTTPException(status_code=400, detail=f"File exceeds max size of {settings.upload_max_file_mb} MB")
+
+    content_hash = hashlib.sha256(payload).hexdigest()
+    suffix = ".txt"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(payload)
+        tmp_path = Path(tmp.name)
+    try:
+        result = process_mc_txt_file(tmp_path)
+        if not result:
+            raise HTTPException(status_code=400, detail="Unable to classify or parse MetroCount TXT")
+
+        parsed = parse_mc_txt_file(tmp_path)
+        if not parsed or not parsed.get("rows"):
+            raise HTTPException(status_code=400, detail="File parsed but has no data rows")
+
+        run = job_trans_store.create_processing_run(
+            db,
+            project_ref=project_ref,
+            source="mc_txt_api",
+            payload={"request_id": getattr(request.state, "correlation_id", "unknown")},
+        )
+
+        existing = job_trans_store.find_existing_source_by_hash(
+            db,
+            proj_id=run.proj_id,
+            source="mc_txt",
+            file_name=file.filename,
+            content_hash=content_hash,
+        )
+        if existing is not None:
+            run.status = "reused"
+            run.file_name = file.filename
+            run.parsing_method = "metrocount_txt_duplicate"
+            run.payload = {
+                **(run.payload or {}),
+                "kind": result["kind"],
+                "row_count": result["row_count"],
+                "content_hash": content_hash,
+                "existing_trans_id": str(existing.trans_id),
+            }
+            db.commit()
+            return MetroCountProcessResponse(
+                **result,
+                db_saved=False,
+                duplicate_skipped=True,
+                inserted_count=0,
+                run_trans_id=str(run.trans_id),
+                existing_trans_id=str(existing.trans_id),
+            )
+
+        source = {
+            "object_name": file.filename,
+            "object_etag": content_hash,
+            "file_size_bytes": len(payload),
+        }
+        if parsed.get("kind") == "class":
+            inserted = ingest_mc_class_txt_rows(db, run=run, source=source, parsed=parsed)
+            parser_name = "metrocount_txt_class"
+            capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
+        else:
+            inserted = ingest_mc_txt_rows(db, run=run, source=source, parsed=parsed)
+            parser_name = "metrocount_txt_volume"
+            capture_date = parsed.get("filter_start")
+
+        source_dim = job_trans_store.find_source_dim_for_run(db, run_trans_id=run.trans_id)
+        if source_dim is not None:
+            source_dim.payload = {**(source_dim.payload or {}), "content_hash": content_hash}
+
+        run.status = "completed"
+        run.file_name = file.filename
+        run.capture_date = capture_date
+        run.parsing_method = parser_name
+        run.payload = {
+            **(run.payload or {}),
+            "kind": result["kind"],
+            "row_count": result["row_count"],
+            "inserted_count": inserted,
+            "content_hash": content_hash,
+        }
+        db.commit()
+
+        return MetroCountProcessResponse(
+            **result,
+            db_saved=True,
+            duplicate_skipped=False,
+            inserted_count=inserted,
+            run_trans_id=str(run.trans_id),
+            source_trans_id=str(source_dim.trans_id) if source_dim else None,
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.exception("metrocount process failed")
+        raise HTTPException(status_code=500, detail=f"MetroCount process failed: {exc}") from exc
+    finally:
+        tmp_path.unlink(missing_ok=True)
