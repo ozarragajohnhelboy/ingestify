@@ -109,7 +109,7 @@ def prepare_csv_row_for_insert(
     resolved_types: list[str] | None = None,
     object_name: str = "",
 ) -> dict:
-    """Apply ALG job_trans_store.insert_csv_transactions entry/exit rules."""
+    """Final row shape before tbl_job_trans insert (types + TMC entry/exit mapping)."""
     from app.services.job_trans_store import apply_csv_entry_exit_for_row
 
     out = dict(row)
@@ -123,6 +123,9 @@ def prepare_csv_row_for_insert(
     return out
 
 
+# ── Manual-count CSV parse (used by db_plotter.plot_csv_file) ─────────────────
+
+
 def build_dim_csv_payload(
     *,
     header_meta: dict,
@@ -130,7 +133,7 @@ def build_dim_csv_payload(
     object_name: str,
     project_code: str | None,
 ) -> dict:
-    """Match job_trans_store.create_dim_job_trans + csv_ingest.ingest_csv_file payload."""
+    """JSON payload stored on dim_job_trans for one uploaded CSV file."""
     merged = clean_dim_payload(
         {
             "header": header_meta,
@@ -172,6 +175,7 @@ def parse_int(value: str) -> int:
 
 
 def movement_entry_exit(movement: str) -> tuple[str | None, str | None]:
+    """Initial parse from CSV column header (e.g. NT → N,T); replaced later by job_trans_store for TMC."""
     movement = (movement or "").strip().upper()
     match = re.fullmatch(r"([NSEW]2?)([LTRU])\d*", movement)
     if match:
@@ -267,6 +271,7 @@ def csv_type_code_for_folder(folder: str | None) -> str | None:
 
 
 def manual_count_folder_from_object_name(object_name: str) -> str | None:
+    """Extract Cars/Bikes/Peds/… from GCS path Manual-counts/<Folder>/…"""
     parts = [p.upper() for p in Path(object_name.replace("\\", "/")).parts]
     for idx, part in enumerate(parts):
         if part in ("CSV", "MANUAL-COUNTS") and idx + 1 < len(parts):
@@ -281,6 +286,7 @@ def manual_count_folder_from_object_name(object_name: str) -> str | None:
 
 
 def apply_manual_count_folder_types(rows: list[dict], object_name: str) -> list[dict]:
+    """Stamp BT-* types and manual_count_folder from upload path when row has no type yet."""
     folder = manual_count_folder_from_object_name(object_name)
     if not folder:
         return rows
@@ -308,6 +314,7 @@ def apply_manual_count_folder_types(rows: list[dict], object_name: str) -> list[
 
 
 def parse_csv_header_from_bytes(file_bytes: bytes) -> dict:
+    """Read metadata lines above the TIME row (location, start date, …)."""
     out: dict = {}
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
@@ -343,6 +350,7 @@ def iter_csv_count_rows_from_bytes(
     *,
     object_name: str = "",
 ) -> list[dict]:
+    """One output row per TIME interval × movement column (NL, NT, ST, …)."""
     rows: list[dict] = []
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
@@ -403,6 +411,7 @@ def parse_csv_for_plot(
     object_name: str = "",
     filename: str = "",
 ) -> tuple[dict, list[dict]]:
+    """Full CSV parse pipeline for db_plotter: header dict + tbl_job_trans-ready row dicts."""
     parsed_header = parse_csv_header_from_bytes(file_bytes)
     safe_header = json_safe_header(parsed_header)
     name = filename or Path(object_name).name

@@ -3,11 +3,39 @@ from __future__ import annotations
 import logging
 import os
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_gcp_credentials_path(
+    *,
+    gcs_key_file: str = "",
+    gcs_key_file_host_path: str = "",
+) -> str:
+    """
+  Return the first existing service-account JSON path.
+
+  Docker uses GCS_KEY_FILE=/run/secrets/gcs-key.json (mounted from GCS_KEY_FILE_HOST_PATH).
+  Local/WSL runs should set GCS_KEY_FILE_HOST_PATH or GOOGLE_APPLICATION_CREDENTIALS.
+  """
+    candidates = [
+        (gcs_key_file or "").strip(),
+        (gcs_key_file_host_path or "").strip(),
+        (os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip(),
+        (os.environ.get("GCS_KEY_FILE_HOST_PATH") or "").strip(),
+    ]
+    seen: set[str] = set()
+    for path in candidates:
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        if Path(path).is_file():
+            return path
+    return ""
 
 
 def _fetch_secret(secret_name: str, key_file: str) -> str:
@@ -42,6 +70,8 @@ class Settings(BaseSettings):
     gcs_bucket_name: str = ""
     gcs_moved_from_prefix: str = "moved-from-storage/"
     gcs_key_file: str = ""
+    # Host path to SA JSON (docker-compose mounts this into gcs_key_file inside the container).
+    gcs_key_file_host_path: str = ""
     gcs_project_id: str = ""
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
     upload_max_file_mb: int = 100
@@ -67,39 +97,36 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_gcs_config(self) -> "Settings":
-        if not (self.database_url or "").strip() and (self.db_secret_name or "").strip():
-            secret_ref = self.db_secret_name.strip()
-            if secret_ref.startswith(("postgresql://", "postgres://")):
-                self.database_url = secret_ref
-            else:
-                try:
-                    from google.cloud import secretmanager
-
-                    client = secretmanager.SecretManagerServiceClient()
-                    response = client.access_secret_version(name=secret_ref)
-                    secret_value = response.payload.data.decode("utf-8").strip()
-                    if secret_value:
-                        self.database_url = secret_value
-                except Exception as exc:
-                    raise ValueError(f"Could not resolve DATABASE_URL from DB_SECRET_NAME: {exc}") from exc
-
         if not (self.gcs_bucket_name or "").strip():
             raise ValueError("Set GCS_BUCKET_NAME in the environment or backend `.env`.")
         if self.gcs_env.strip().lower() == "emulator" and not (self.gcs_emulator_host or "").strip():
             raise ValueError("Set GCS_EMULATOR_HOST when GCS_ENV=emulator (see `.env`).")
 
-        # Resolve DATABASE_URL from Secret Manager when not set directly.
-        # DB is optional - a warning is logged if the fetch fails; plotting is disabled.
-        if not self.database_url and self.db_secret_name:
-            key_file = (self.gcs_key_file or "").strip() or (os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
-            try:
-                self.database_url = _fetch_secret(self.db_secret_name, key_file)
-            except Exception as exc:
-                logger.warning(
-                    "DB_SECRET_NAME set but Secret Manager fetch failed - "
-                    "database plotting will be disabled. Error: %s",
-                    exc,
-                )
+        if (self.database_url or "").strip():
+            return self
+
+        secret_ref = (self.db_secret_name or "").strip()
+        if not secret_ref:
+            return self
+
+        if secret_ref.startswith(("postgresql://", "postgres://")):
+            self.database_url = secret_ref
+            return self
+
+        key_file = resolve_gcp_credentials_path(
+            gcs_key_file=self.gcs_key_file,
+            gcs_key_file_host_path=self.gcs_key_file_host_path,
+        )
+        if not key_file:
+            raise ValueError(
+                "DB_SECRET_NAME is set but no service account JSON was found. "
+                "For local runs set GCS_KEY_FILE_HOST_PATH (or GOOGLE_APPLICATION_CREDENTIALS) "
+                "to your .json key file, or set DATABASE_URL directly in .env."
+            )
+        try:
+            self.database_url = _fetch_secret(secret_ref, key_file)
+        except Exception as exc:
+            raise ValueError(f"Could not resolve DATABASE_URL from DB_SECRET_NAME: {exc}") from exc
 
         return self
 

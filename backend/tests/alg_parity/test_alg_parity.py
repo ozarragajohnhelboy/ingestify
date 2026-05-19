@@ -149,8 +149,8 @@ def test_negative_peds_row_not_remapped_to_bikes_compass_codes():
     assert out["entry_name"] not in ("1", "S")
 
 
-def test_negative_unknown_bike_movement_has_no_mapping():
-    assert bike_entry_exit_from_movement("NU") is None
+def test_negative_unknown_movement_has_no_mapping():
+    assert bike_entry_exit_from_movement("XX") is None
 
 
 def test_locations_list_uses_upload_path_when_no_batch_project():
