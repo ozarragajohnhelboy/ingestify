@@ -43,21 +43,6 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
     "count_value",
 }
 
-BIKES_MOVEMENT_TO_ENTRY_EXIT = {
-    "NT": {"entry_name": "1", "exit_name": "N"},
-    "ST": {"entry_name": "2", "exit_name": "S"},
-    "ET": {"entry_name": "3", "exit_name": "E"},
-    "WT": {"entry_name": "4", "exit_name": "W"},
-    "NL": {"entry_name": "S", "exit_name": "W"},
-    "NR": {"entry_name": "S", "exit_name": "E"},
-    "SL": {"entry_name": "N", "exit_name": "E"},
-    "SR": {"entry_name": "N", "exit_name": "W"},
-    "EL": {"entry_name": "W", "exit_name": "N"},
-    "ER": {"entry_name": "W", "exit_name": "S"},
-    "WL": {"entry_name": "E", "exit_name": "S"},
-    "WR": {"entry_name": "E", "exit_name": "N"},
-}
-
 _DIM_PAYLOAD_RESERVED = {
     "source",
     "capture_date",
@@ -107,29 +92,34 @@ def type_values(row: dict) -> list[str]:
 
 
 def is_bikes_row(row: dict) -> bool:
-    return any(t in type_values(row) for t in ("BIKES", "BT-BIKES", "BIKE"))
+    from app.services.job_trans_store import _is_bikes_row
+
+    return _is_bikes_row(row)
 
 
 def bike_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
-    movement = str(movement or "").strip().upper()
-    return BIKES_MOVEMENT_TO_ENTRY_EXIT.get(movement)
+    from app.services.job_trans_store import _bike_entry_exit_from_movement
+
+    return _bike_entry_exit_from_movement(movement)
 
 
-def prepare_csv_row_for_insert(row: dict) -> dict:
-    """Apply insert_csv_transactions entry/exit rules (bikes TRJ mapping)."""
-    movement = str(row.get("movement") or "").strip().upper()
-    entry_name = row.get("entry_name")
-    exit_name = row.get("exit_name")
-    if is_bikes_row(row):
-        bike_mapping = bike_entry_exit_from_movement(movement)
-        if bike_mapping:
-            entry_name = bike_mapping["entry_name"]
-            exit_name = bike_mapping["exit_name"]
+def prepare_csv_row_for_insert(
+    row: dict,
+    *,
+    resolved_types: list[str] | None = None,
+    object_name: str = "",
+) -> dict:
+    """Apply ALG job_trans_store.insert_csv_transactions entry/exit rules."""
+    from app.services.job_trans_store import apply_csv_entry_exit_for_row
+
     out = dict(row)
+    if resolved_types is not None:
+        out["types"] = resolved_types
+    entry_name, exit_name, movement = apply_csv_entry_exit_for_row(out, object_name=object_name)
     out["movement"] = movement
     out["entry_name"] = entry_name
     out["exit_name"] = exit_name
-    out["payload"] = clean_job_payload(row.get("payload"))
+    out["payload"] = clean_job_payload(out.get("payload"))
     return out
 
 
@@ -299,18 +289,19 @@ def apply_manual_count_folder_types(rows: list[dict], object_name: str) -> list[
         return rows
     out: list[dict] = []
     for row in rows:
-        if row.get("types") is not None:
-            updated = dict(row)
-            if not updated.get("manual_count_folder"):
-                updated["manual_count_folder"] = folder
-            out.append(updated)
-            continue
         updated = dict(row)
-        updated["types"] = [type_code]
+        movement = str(updated.get("movement") or "").strip().upper()
+        if movement in PEDS_MOVEMENT_COLUMNS:
+            updated["types"] = ["BT-PEDS"]
+        elif folder == "BIKES" and movement in BIKE_MOVEMENT_COLUMNS:
+            updated["types"] = [type_code]
+        elif updated.get("types") is None:
+            updated["types"] = [type_code]
         updated["manual_count_folder"] = folder
         payload = dict(updated.get("payload") or {})
-        payload["count_type"] = type_code
         payload["manual_count_folder"] = folder
+        if updated.get("types"):
+            payload["count_type"] = updated["types"][0]
         updated["payload"] = payload
         out.append(updated)
     return out
@@ -425,6 +416,15 @@ def parse_csv_for_plot(
 
 # ── tmc_coversheet_parser.py ──────────────────────────────────────────────────
 
+# Turning-movement columns on Locations List sheets (ALG csv_movement_columns / csv_ingest).
+LOCATION_MOVEMENT_COLUMNS = frozenset({
+    "NL", "NT", "NR",
+    "SL", "ST", "SR",
+    "EL", "ET", "ER",
+    "WL", "WT", "WR",
+    "NU", "SU", "EU", "WU",
+})
+
 LOCATIONS_ALIASES: dict[str, set[str]] = {
     "location_number": {
         "location#", "locationno", "locationnumber", "loc#", "locno", "loc", "#", "no",
@@ -438,8 +438,12 @@ LOCATIONS_ALIASES: dict[str, set[str]] = {
         "estreet", "crossstreet", "street2", "streetb", "ew",
     },
     "city": {"city", "municipality", "locationcity"},
+    "county": {"county", "loccounty", "locationcounty"},
     "date": {"date", "countdate", "studydate", "daterecorded"},
     "control": {"control", "intersectioncontrol", "trafficcontrol", "signalcontrol"},
+    "study_times": {"studytimes", "studytime", "times"},
+    "custom_id": {"customid", "custom"},
+    "location_notes": {"locationnotes", "notes", "locnotes"},
 }
 
 
@@ -498,6 +502,74 @@ def parse_location_index(value: Any, *, fallback_index: int | None = None) -> st
     if fallback_index is not None:
         return f"{fallback_index:03d}"
     return None
+
+
+def parse_locations_list_location_number(
+    value: Any,
+    *,
+    fallback_index: int | None = None,
+) -> str | None:
+    """Resolve 001 from Location # cells like 26-470119-001 or plain 1."""
+    raw = str(value or "").strip()
+    if not raw:
+        if fallback_index is not None:
+            return f"{fallback_index:03d}"
+        return None
+    full = re.search(r"\d{2}-\d{6}-(\d{3})\b", raw)
+    if full:
+        return full.group(1)
+    trailing = re.search(r"-(\d{3})\b", raw)
+    if trailing:
+        return trailing.group(1)
+    digits = re.sub(r"\D", "", raw)
+    if len(digits) >= 3:
+        return f"{int(digits[-3:]):03d}"
+    return parse_location_index(value, fallback_index=fallback_index)
+
+
+def parse_location_count(value: Any) -> int:
+    """ALG csv_ingest._parse_location_count — movement cell to int (blank → 0)."""
+    try:
+        if value is None:
+            return 0
+        text = str(value).strip()
+        if not text:
+            return 0
+        return int(float(text))
+    except ValueError:
+        return 0
+
+
+def parse_locations_list_cover_metadata(
+    *,
+    nrows: int,
+    cell_value,
+) -> dict[str, str | None]:
+    """Read project/city/company rows above the Locations List table header."""
+    metadata: dict[str, str | None] = {}
+    for row_idx in range(nrows):
+        label = norm_header(cell_value(row_idx, 0))
+        value = clean_cell(cell_value(row_idx, 1))
+        if not label:
+            continue
+        val = value or None
+        if label in {"project", "projectnumber", "projectno", "projectid", "project#"}:
+            metadata["project"] = val
+        elif label == "city":
+            metadata["city"] = val
+        elif label == "company":
+            metadata["company"] = val
+        elif label == "contact":
+            metadata["contact"] = val
+        elif label in {"projectcreationdate", "createdate"}:
+            metadata["project_creation_date"] = val
+        elif label in {"hardduedate", "duedate"}:
+            metadata["hard_due_date"] = val
+        elif label == "county":
+            metadata["county"] = val
+        elif label == "servicetype":
+            metadata["service_type"] = val
+    return metadata
 
 
 def parse_manual_count_location_index(
@@ -592,8 +664,14 @@ def build_locations_result(
     ns_street: str,
     ew_street: str,
     city: str,
+    county: str = "",
     control: str,
     date_value: str,
+    study_times: str = "",
+    custom_id: str = "",
+    location_notes: str = "",
+    movements: dict[str, int] | None = None,
+    sheet_metadata: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     location = f"{ns_street} & {ew_street}".strip(" &")
     return {
@@ -602,6 +680,7 @@ def build_locations_result(
         "location_number": target_location_number,
         "location": location,
         "city": city,
+        "county": county,
         "control": control,
         "north_south_street": ns_street,
         "east_west_street": ew_street,
@@ -610,6 +689,11 @@ def build_locations_result(
         "street_header_display": location,
         "date": date_value,
         "date_range": date_value,
+        "study_times": study_times,
+        "custom_id": custom_id,
+        "location_notes": location_notes,
+        "movements": dict(movements or {}),
+        "sheet_metadata": dict(sheet_metadata or {}),
     }
 
 
@@ -617,6 +701,7 @@ def locations_result_to_dim_loc_fields(result: dict[str, Any]) -> dict[str, str 
     """Map ALG parse dict → dim_loc columns."""
     return {
         "loc_city": result.get("city") or None,
+        "loc_county": result.get("county") or None,
         "loc_street_ns": result.get("north_south_street") or None,
         "loc_street_ew": result.get("east_west_street") or None,
     }
@@ -629,11 +714,80 @@ def locations_result_payload(result: dict[str, Any]) -> dict[str, Any]:
         "project_base": result.get("project_base"),
         "location_number": result.get("location_number"),
         "location": result.get("location"),
+        "county": result.get("county"),
         "control": result.get("control"),
         "date": result.get("date"),
         "date_range": result.get("date_range"),
         "street_header_display": result.get("street_header_display"),
+        "study_times": result.get("study_times"),
+        "custom_id": result.get("custom_id"),
+        "location_notes": result.get("location_notes"),
+        "movements": result.get("movements") or {},
+        "sheet_metadata": result.get("sheet_metadata") or {},
     }
+
+
+def locations_dim_loc_payload(
+    result: dict[str, Any],
+    *,
+    source_file: str | None = None,
+) -> dict[str, Any]:
+    """ALG csv_ingest dim_loc.payload shape (movements + sheet metadata)."""
+    loc_num = result.get("location_number") or ""
+    location_index = parse_locations_list_location_number(loc_num) or loc_num
+    payload: dict[str, Any] = {
+        "location_index": location_index,
+        "source": "locations_list",
+        "control": (result.get("control") or "").strip() or None,
+        "study_date": (result.get("date") or "").strip() or None,
+        "study_times": (result.get("study_times") or "").strip() or None,
+        "custom_id": (result.get("custom_id") or "").strip() or None,
+        "location_notes": (result.get("location_notes") or "").strip() or None,
+        "movements": result.get("movements") or {},
+        "metadata": result.get("sheet_metadata") or {},
+    }
+    if source_file:
+        payload["source_file"] = source_file
+    return payload
+
+
+def _build_locations_row_result(
+    *,
+    project_base: str,
+    read_field,
+    read_movement,
+    sheet_metadata: dict[str, str | None],
+    fallback_index: int,
+    datemode: int | None = None,
+) -> dict[str, Any] | None:
+    raw_loc = clean_cell(read_field("location_number"))
+    if not raw_loc:
+        return None
+
+    loc_num = parse_locations_list_location_number(raw_loc, fallback_index=fallback_index)
+    if not loc_num:
+        return None
+
+    formatted_project_id = f"{project_base}-{loc_num}" if project_base else loc_num
+    city = clean_cell(read_field("city")) or (sheet_metadata.get("city") or "")
+    county = clean_cell(read_field("county")) or (sheet_metadata.get("county") or "")
+    movements = {code: parse_location_count(read_movement(code)) for code in LOCATION_MOVEMENT_COLUMNS}
+
+    return build_locations_result(
+        formatted_project_id=formatted_project_id,
+        target_location_number=loc_num,
+        ns_street=clean_cell(read_field("ns_street")),
+        ew_street=clean_cell(read_field("ew_street")),
+        city=city,
+        county=county,
+        control=clean_cell(read_field("control")),
+        date_value=format_date(read_field("date"), datemode),
+        study_times=clean_cell(read_field("study_times")),
+        custom_id=clean_cell(read_field("custom_id")),
+        location_notes=clean_cell(read_field("location_notes")),
+        movements=movements,
+        sheet_metadata=sheet_metadata,
+    )
 
 
 def parse_all_locations_rows_xlsx(file_bytes: bytes, project_base: str) -> list[dict[str, Any]]:
@@ -641,31 +795,38 @@ def parse_all_locations_rows_xlsx(file_bytes: bytes, project_base: str) -> list[
 
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
     ws = wb.active
-    header_row_idx, col_map = _find_openpyxl_header_row(ws)
+    header_row_idx, col_map, movement_map = _find_openpyxl_header_row(ws)
+
+    def cover_cell(row_idx: int, col_idx: int) -> Any:
+        return ws.cell(row=row_idx, column=col_idx + 1).value
+
+    sheet_metadata = parse_locations_list_cover_metadata(
+        nrows=max(0, header_row_idx - 1),
+        cell_value=lambda row_idx, col_idx: cover_cell(row_idx + 1, col_idx),
+    )
+
     results: list[dict[str, Any]] = []
-
+    data_row_num = 0
     for row_idx in range(header_row_idx + 1, (ws.max_row or 0) + 1):
+        data_row_num += 1
 
-        def read(key: str) -> Any:
+        def read_field(key: str) -> Any:
             col = col_map.get(key)
             return ws.cell(row=row_idx, column=col).value if col else ""
 
-        if not clean_cell(read("location_number")):
-            continue
-        loc_num = clean_cell(read("location_number")).zfill(3)
+        def read_movement(code: str) -> Any:
+            col = movement_map.get(code)
+            return ws.cell(row=row_idx, column=col).value if col else ""
 
-        formatted_project_id = f"{project_base}-{loc_num}" if project_base else loc_num
-        results.append(
-            build_locations_result(
-                formatted_project_id=formatted_project_id,
-                target_location_number=loc_num,
-                ns_street=clean_cell(read("ns_street")),
-                ew_street=clean_cell(read("ew_street")),
-                city=clean_cell(read("city")),
-                control=clean_cell(read("control")),
-                date_value=format_date(read("date")),
-            )
+        row = _build_locations_row_result(
+            project_base=project_base,
+            read_field=read_field,
+            read_movement=read_movement,
+            sheet_metadata=sheet_metadata,
+            fallback_index=data_row_num,
         )
+        if row:
+            results.append(row)
     return results
 
 
@@ -674,71 +835,95 @@ def parse_all_locations_rows_xls(file_bytes: bytes, project_base: str) -> list[d
 
     wb = xlrd.open_workbook(file_contents=file_bytes)
     sheet = wb.sheet_by_index(0)
-    header_row_idx, col_map = _find_xlrd_header_row(sheet)
+    header_row_idx, col_map, movement_map = _find_xlrd_header_row(sheet)
+
+    sheet_metadata = parse_locations_list_cover_metadata(
+        nrows=header_row_idx,
+        cell_value=lambda row_idx, col_idx: sheet.cell_value(row_idx, col_idx),
+    )
+
     results: list[dict[str, Any]] = []
-
     for row_idx in range(header_row_idx + 1, sheet.nrows):
+        data_row_num = row_idx - header_row_idx
 
-        def read(key: str) -> Any:
+        def read_field(key: str) -> Any:
             col = col_map.get(key)
             return sheet.cell_value(row_idx, col) if col is not None else ""
 
-        if not clean_cell(read("location_number")):
-            continue
-        loc_num = clean_cell(read("location_number")).zfill(3)
-        formatted_project_id = f"{project_base}-{loc_num}" if project_base else loc_num
-        results.append(
-            build_locations_result(
-                formatted_project_id=formatted_project_id,
-                target_location_number=loc_num,
-                ns_street=clean_cell(read("ns_street")),
-                ew_street=clean_cell(read("ew_street")),
-                city=clean_cell(read("city")),
-                control=clean_cell(read("control")),
-                date_value=format_date(read("date"), wb.datemode),
-            )
+        def read_movement(code: str) -> Any:
+            col = movement_map.get(code)
+            return sheet.cell_value(row_idx, col) if col is not None else ""
+
+        row = _build_locations_row_result(
+            project_base=project_base,
+            read_field=read_field,
+            read_movement=read_movement,
+            sheet_metadata=sheet_metadata,
+            fallback_index=data_row_num,
+            datemode=wb.datemode,
         )
+        if row:
+            results.append(row)
     return results
 
 
-def _find_openpyxl_header_row(ws) -> tuple[int, dict[str, int]]:
+def _header_maps_from_cells(
+    cells: list[tuple[int, Any]],
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Map known fields and movement codes to 1-based (openpyxl) column indexes."""
+    field_map: dict[str, int] = {}
+    movement_map: dict[str, int] = {}
+    for col_idx, value in cells:
+        field = field_for_header(value)
+        if field:
+            field_map[field] = col_idx
+            continue
+        movement = norm_header(value).upper()
+        if movement in LOCATION_MOVEMENT_COLUMNS:
+            movement_map[movement] = col_idx
+    return field_map, movement_map
+
+
+def _find_openpyxl_header_row(ws) -> tuple[int, dict[str, int], dict[str, int]]:
     best_row = -1
-    best_map: dict[str, int] = {}
+    best_field_map: dict[str, int] = {}
+    best_movement_map: dict[str, int] = {}
     for row in ws.iter_rows():
-        col_map: dict[str, int] = {}
-        for cell in row:
-            field = field_for_header(cell.value)
-            if field:
-                col_map[field] = cell.column
-        if len(col_map) > len(best_map):
+        cells = [(cell.column, cell.value) for cell in row if clean_cell(cell.value)]
+        field_map, movement_map = _header_maps_from_cells(cells)
+        if len(field_map) > len(best_field_map):
             best_row = row[0].row
-            best_map = col_map
-        if {"location_number", "ns_street", "ew_street"}.issubset(col_map):
-            return row[0].row, col_map
-    if best_map:
-        return best_row, best_map
+            best_field_map = field_map
+            best_movement_map = movement_map
+        if {"location_number", "ns_street", "ew_street"}.issubset(field_map):
+            return row[0].row, field_map, movement_map
+    if best_field_map:
+        return best_row, best_field_map, best_movement_map
     raise ValueError(
         "Could not find the Locations List header row. "
         "Expected columns for Location #, NS Street, and EW Street."
     )
 
 
-def _find_xlrd_header_row(sheet) -> tuple[int, dict[str, int]]:
+def _find_xlrd_header_row(sheet) -> tuple[int, dict[str, int], dict[str, int]]:
     best_row = -1
-    best_map: dict[str, int] = {}
+    best_field_map: dict[str, int] = {}
+    best_movement_map: dict[str, int] = {}
     for row_idx in range(sheet.nrows):
-        col_map: dict[str, int] = {}
-        for col_idx in range(sheet.ncols):
-            field = field_for_header(sheet.cell_value(row_idx, col_idx))
-            if field:
-                col_map[field] = col_idx
-        if len(col_map) > len(best_map):
+        cells = [
+            (col_idx, sheet.cell_value(row_idx, col_idx))
+            for col_idx in range(sheet.ncols)
+            if clean_cell(sheet.cell_value(row_idx, col_idx))
+        ]
+        field_map, movement_map = _header_maps_from_cells(cells)
+        if len(field_map) > len(best_field_map):
             best_row = row_idx
-            best_map = col_map
-        if {"location_number", "ns_street", "ew_street"}.issubset(col_map):
-            return row_idx, col_map
-    if best_map:
-        return best_row, best_map
+            best_field_map = field_map
+            best_movement_map = movement_map
+        if {"location_number", "ns_street", "ew_street"}.issubset(field_map):
+            return row_idx, field_map, movement_map
+    if best_field_map:
+        return best_row, best_field_map, best_movement_map
     raise ValueError(
         "Could not find the Locations List header row. "
         "Expected columns for Location #, NS Street, and EW Street."
