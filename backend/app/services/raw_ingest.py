@@ -13,7 +13,15 @@ from app.services import job_trans_store
 
 _FPS = 25.0
 
+"""
+Description:Converts CBOR-decoded values into JSON-safe Python values.
 
+    This handles bytes, lists, dictionaries, and CBOR tags so the TRJ payload
+    can be safely stored or processed like normal JSON data.
+
+Input: value: Any value decoded from a CBOR file.
+Output: A JSON-safe Python value.
+"""
 def _decode_cbor_value(value):
     if isinstance(value, bytes):
         try:
@@ -28,7 +36,15 @@ def _decode_cbor_value(value):
         return {"__cbor_tag__": value.tag, "__value__": _decode_cbor_value(value.value)}
     return value
 
+"""
+Description: Loads a TRJ payload from a local file.
 
+    If the file is already JSON, it reads it as JSON.
+    Otherwise, it reads the file as CBOR and converts it into JSON-safe values.
+
+Input: path: Local file path of the TRJ or JSON file.
+Output: A dictionary containing the decoded TRJ payload.
+"""
 def load_trj_payload(path: Path) -> dict:
     raw = path.read_bytes()
     stripped = raw.lstrip()
@@ -36,7 +52,15 @@ def load_trj_payload(path: Path) -> dict:
         return json.loads(raw.decode("utf-8"))
     return _decode_cbor_value(cbor2.loads(raw))
 
+"""
+Description: Counts the number of track points inside the trajectory tracklets data.
 
+    Some tracklets are packed in groups of 5 values, so this function estimates
+    how many track points are stored.
+
+Input: tracklets: The tracklets value from a trajectory payload.
+Output: The total number of detected track points.
+"""
 def _count_packed_track_points(tracklets) -> int:
     if not isinstance(tracklets, list):
         return 0
@@ -48,7 +72,15 @@ def _count_packed_track_points(tracklets) -> int:
             total += 1
     return total
 
+"""
+Description: Counts the number of wheel records inside the trajectory wheel data.
 
+    If wheels are already stored as a list of lists, each item is counted as one record.
+    Otherwise, the function assumes the data is packed in groups of 5 values.
+
+Input: wheels: The wheels value from a trajectory payload.
+Output: The total number of detected wheel records.
+"""
 def _count_wheel_records(wheels) -> int:
     if not isinstance(wheels, list):
         return 0
@@ -56,7 +88,15 @@ def _count_wheel_records(wheels) -> int:
         return len(wheels)
     return len(wheels) // 5
 
+"""
+Description: Safely converts a value into an integer.
 
+    If the value is missing or cannot be converted, it returns None instead
+    of raising an error.
+
+Input: value: Any value that should be converted into an integer.
+Output: An integer value, or None if conversion fails.
+"""
 def _as_int(value) -> int | None:
     if value is None:
         return None
@@ -65,7 +105,15 @@ def _as_int(value) -> int | None:
     except (TypeError, ValueError):
         return None
 
+"""
+Description: Safely converts a value into a float.
 
+    If the value is missing or cannot be converted, it returns None instead
+    of raising an error.
+
+Input: value: Any value that should be converted into a float.
+Output: A float value, or None if conversion fails.
+"""
 def _as_float(value) -> float | None:
     if value is None:
         return None
@@ -74,7 +122,18 @@ def _as_float(value) -> float | None:
     except (TypeError, ValueError):
         return None
 
+"""
+Description: Extracts the TRJ file start datetime from the object/file name.
 
+    It looks for a filename pattern like:
+        YYYYMMDD_HHMMSS
+    Example:
+        20260508_111400.trj
+
+Input: object_name: The GCS object name or file name.
+Output: A datetime value if the date/time pattern is found and valid.
+        Otherwise, None.
+"""
 def _parse_start_datetime_from_object_name(object_name: str | None) -> datetime | None:
     if not object_name:
         return None
@@ -86,11 +145,35 @@ def _parse_start_datetime_from_object_name(object_name: str | None) -> datetime 
     except ValueError:
         return None
 
+"""
+Description:
+    Rounds a datetime down to the nearest 15-minute interval.
 
+    Example:
+        10:07 becomes 10:00
+        10:22 becomes 10:15
+        10:44 becomes 10:30
+
+Input:dt: The datetime value to round down.
+Output: A datetime value floored to the nearest 15-minute interval.
+"""
 def _floor_to_15_min(dt: datetime) -> datetime:
     return dt.replace(minute=(dt.minute // 15) * 15, second=0, microsecond=0)
 
+"""
+Description: Converts entry and exit directions into a standard movement code.
+    Example:
+    entry N, exit S = ST
+    entry S, exit N = NT
+    entry N, exit E = NL
 
+Input:
+    entry_name: The entry direction from the trajectory.
+    exit_name: The exit direction from the trajectory.
+Output:
+    A movement code such as NT, ST, EL, WR, NU, etc.
+    Returns None if the entry/exit pair is not recognized.
+"""
 def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
     entry = str(entry_name or "").strip().upper()
     exit_ = str(exit_name or "").strip().upper()
@@ -114,7 +197,22 @@ def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
     }
     return mapping.get((entry, exit_))
 
+"""
+Description:
+    Calculates the 15-minute interval start time for a trajectory.
 
+    It uses the TRJ file start datetime and the trajectory frame number.
+    The end_frame is preferred because it represents when the movement finishes.
+    If end_frame is missing, start_frame is used instead.
+
+Input:
+    file_start: The start datetime parsed from the TRJ file name.
+    start_frame: The trajectory start frame.
+    end_frame: The trajectory end frame.
+Output:
+    A datetime value floored to the nearest 15-minute interval.
+    Returns None if the required datetime or frame value is missing.
+"""
 def _interval_start(file_start: datetime | None, start_frame: int | None, end_frame: int | None) -> datetime | None:
     if file_start is None:
         return None
@@ -123,7 +221,23 @@ def _interval_start(file_start: datetime | None, start_frame: int | None, end_fr
         return None
     return _floor_to_15_min(file_start + timedelta(seconds=float(frame) / _FPS))
 
+"""
+Description: Builds database-ready transaction rows from a TRJ file.
 
+    This function:
+    1. Loads the TRJ payload.
+    2. Parses the file start datetime from the object name.
+    3. Loops through zones and trajectories.
+    4. Extracts trajectory details such as frames, entry/exit, movement, speed, lane, and counts.
+    5. Calculates interval_start for each trajectory.
+    6. Returns the rows that will be inserted into tbl_job_trans.
+
+Input:
+    object_name: The GCS object name or file name of the TRJ file.
+    local_path: The local path of the downloaded TRJ file.
+Output:
+    A list of dictionaries, where each dictionary represents one trajectory row.
+"""
 def build_trj_rows(object_name: str | None, local_path: Path) -> list[dict]:
     payload = load_trj_payload(local_path)
     rows: list[dict] = []
@@ -171,7 +285,25 @@ def build_trj_rows(object_name: str | None, local_path: Path) -> list[dict]:
 
     return rows
 
+"""
+Description: Ingests one TRJ file into the database.
+    This function:
+    1. Gets the GCS object name from the source metadata.
+    2. Parses the capture date from the object name.
+    3. Builds transaction rows from the TRJ file.
+    4. Creates a dim_job_trans record for the TRJ file.
+    5. Inserts the parsed trajectory rows into tbl_job_trans.
+    6. Returns the created dim_job_trans file record.
 
+Input:
+    db: Active database session.
+    run: The parent trj_ingest_run record in dim_job_trans.
+    source: Metadata about the source TRJ file, such as object name, etag, and file size.
+    local_path: Local path of the downloaded TRJ file.
+
+Output:
+    The created DimJobTrans record for the ingested TRJ file.
+"""
 def ingest_trj_file(
     db: Session,
     *,
