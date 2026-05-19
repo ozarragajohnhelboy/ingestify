@@ -68,14 +68,14 @@ def _parse_class_dt(yymmdd: str, hhmm: str) -> datetime | None:
 def _movement_from_input_a(desc: str | None) -> str:
     text = (desc or "").strip().lower()
     if "north bound" in text or "northbound" in text:
-        return "NB"
+        return "NT"
     if "south bound" in text or "southbound" in text:
-        return "SB"
+        return "ST"
     if "east bound" in text or "eastbound" in text:
-        return "EB"
+        return "ET"
     if "west bound" in text or "westbound" in text:
-        return "WB"
-    return "SB"
+        return "WT"
+    return "ST"
 
 
 def detect_mc_txt_kind(path: str | Path) -> Literal["class", "volume"] | None:
@@ -428,18 +428,19 @@ def extract_mc_movement_from_filename(filename: str | None) -> str | None:
         return None
     token = parts[1].strip().upper()
     return {
-        "N": "NB",
-        "S": "SB",
-        "E": "EB",
-        "W": "WB",
+        "N": "NT",
+        "S": "ST",
+        "E": "ET",
+        "W": "WT",
     }.get(token)
 
 
-def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
+def normalize_mc_txt_rows(parsed: dict[str, Any], *, class_movement_override: str | None = None) -> list[dict[str, Any]]:
     kind = parsed.get("kind")
     site_name = parsed.get("site_name") or Path(parsed.get("source_file") or "").stem
     file_movement = extract_mc_movement_from_filename(parsed.get("source_file") or parsed.get("object_name"))
     if kind == _KIND_CLASS:
+        movement = class_movement_override or file_movement
         rows: list[dict[str, Any]] = []
         for row in parsed.get("rows", []):
             direction = int(row.get("direction") or 1)
@@ -450,7 +451,7 @@ def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
                 rows.append(
                     {
                         "interval_start": row.get("interval_start"),
-                        "movement": file_movement,
+                        "movement": movement,
                         "types": [f"FHWA{class_idx}"],
                         "count_value": count,
                         "entry_name": None,
@@ -483,11 +484,11 @@ def normalize_mc_txt_rows(parsed: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def build_mc_process_result(path: str | Path) -> dict[str, Any] | None:
+def build_mc_process_result(path: str | Path, *, class_movement_override: str | None = None) -> dict[str, Any] | None:
     parsed = parse_mc_txt_file(path)
     if not parsed:
         return None
-    rows = normalize_mc_txt_rows(parsed)
+    rows = normalize_mc_txt_rows(parsed, class_movement_override=class_movement_override)
     kind = parsed.get("kind") or detect_mc_txt_kind(path)
     return {
         "kind": kind,
@@ -533,7 +534,14 @@ def ingest_mc_txt_rows(db: "Session", run: "DimJobTrans", source: dict, parsed: 
     )
 
 
-def ingest_mc_class_txt_rows(db: "Session", run: "DimJobTrans", source: dict, parsed: dict) -> int:
+def ingest_mc_class_txt_rows(
+    db: "Session",
+    run: "DimJobTrans",
+    source: dict,
+    parsed: dict,
+    *,
+    class_movement_override: str | None = None,
+) -> int:
     from app.services import job_trans_store
 
     object_name = source.get("object_name") or parsed.get("source_file")
@@ -555,9 +563,12 @@ def ingest_mc_class_txt_rows(db: "Session", run: "DimJobTrans", source: dict, pa
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
-        rows=normalize_mc_txt_rows({**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name}),
+        rows=normalize_mc_txt_rows(
+            {**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name},
+            class_movement_override=class_movement_override,
+        ),
     )
 
 
-def process_mc_txt_file(path: str | Path) -> dict[str, Any] | None:
-    return build_mc_process_result(path)
+def process_mc_txt_file(path: str | Path, *, class_movement_override: str | None = None) -> dict[str, Any] | None:
+    return build_mc_process_result(path, class_movement_override=class_movement_override)

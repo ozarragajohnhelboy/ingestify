@@ -7,6 +7,26 @@ import { newRequestId } from "../lib/executeResumableUpload.js";
 import { processMetrocountTxt } from "../api/metrocount.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 
+const CLASS_MOVEMENT_OPTIONS = new Set(["NT", "ST", "ET", "WT"]);
+
+function movementFromFilename(fileName) {
+  const stem = getBaseName(fileName).replace(/\.[^/.]+$/, "").trim();
+  const parts = stem.split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return null;
+  const token = parts[1].toUpperCase();
+  return {
+    N: "NT",
+    S: "ST",
+    E: "ET",
+    W: "WT",
+  }[token] || null;
+}
+
+function normalizeMovement(value) {
+  const next = (value || "").toUpperCase();
+  return CLASS_MOVEMENT_OPTIONS.has(next) ? next : "";
+}
+
 /**
  * Returns a unique key for a MetroCount file based on name, size, and lastModified.
  * Used for deduplication in the MetroCount queue.
@@ -79,7 +99,16 @@ export function computeMetrocountPlan(fileItems) {
       continue;
     }
     seen.add(key);
-    tasks.push({ ...item, fileName, predictedKind: item.mcKind || "unknown" });
+    const predictedKind = item.mcKind || "unknown";
+    const fileMovement = movementFromFilename(fileName);
+    tasks.push({
+      ...item,
+      fileName,
+      predictedKind,
+      fileMovement,
+      requiresMovementChoice: predictedKind === "class" && !fileMovement,
+      classMovementOverride: normalizeMovement(item.mcClassMovement),
+    });
   }
   return { tasks, skipped };
 }
@@ -151,6 +180,19 @@ export function removeMetrocountQueueItem(
 }
 
 /**
+ * Sets per-file movement override for class files that have no movement token in filename.
+ */
+export function setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems) {
+  const normalized = normalizeMovement(movement);
+  setFileItems(
+    fileItems.map((item) => {
+      if (metrocountFileKey(item.file) !== itemKey) return item;
+      return { ...item, mcClassMovement: normalized || undefined };
+    })
+  );
+}
+
+/**
  * Clears the entire MetroCount queue and resets folder label and minimal UI state.
  */
 export function clearMetrocountQueue(setFileItems, setFolderLabel, setPostUploadMinimalUi) {
@@ -179,6 +221,20 @@ export async function uploadMetrocountQueue({
   setFolderLabel
 }) {
   if (!metrocountPlan.tasks.length || loading) return;
+  const missingMovement = metrocountPlan.tasks.filter(
+    (item) => item.requiresMovementChoice && !item.classMovementOverride
+  );
+  if (missingMovement.length) {
+    const preview = missingMovement.slice(0, 3).map((item) => item.fileName).join(", ");
+    const extraCount = Math.max(0, missingMovement.length - 3);
+    setBannerAlert({
+      summary: `Select movement (NT/ST/ET/WT) for all class files with no bounds in the filename before upload.`,
+      technical: extraCount
+        ? `Missing selection for: ${preview}, and ${extraCount} more.`
+        : `Missing selection for: ${preview}.`,
+    });
+    return;
+  }
   const requestId = newRequestId();
   setLoading(true);
   setBannerAlert(null);
@@ -197,7 +253,8 @@ export async function uploadMetrocountQueue({
     const projectRef = projectId.trim() || undefined;
     for (const item of txtItems) {
       try {
-        const data = await processMetrocountTxt(item.file, projectRef, requestId);
+        const movementOverride = item.requiresMovementChoice ? item.classMovementOverride : undefined;
+        const data = await processMetrocountTxt(item.file, projectRef, requestId, movementOverride);
         uploaded.push({
           filename: item.fileName || item.file.name,
           gcs_path: data.source_trans_id || data.existing_trans_id || data.run_trans_id || "",

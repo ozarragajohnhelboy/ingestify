@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.processors.metrocount import (
+    extract_mc_movement_from_filename,
     extract_mc_site_id_from_filename,
     ingest_mc_class_txt_rows,
     ingest_mc_txt_rows,
@@ -55,6 +56,7 @@ async def process_txt_file(
     request: Request,
     file: Annotated[UploadFile, File(...)],
     project_ref: Annotated[str | None, Form()] = None,
+    movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
     db: Session = Depends(get_db),
 ) -> MetroCountProcessResponse:
     if not file.filename:
@@ -90,7 +92,10 @@ async def process_txt_file(
         if validation_errors:
             raise HTTPException(status_code=400, detail={"message": "MetroCount validation failed", "errors": validation_errors})
 
-        result = process_mc_txt_file(tmp_path)
+        filename_movement = extract_mc_movement_from_filename(file.filename)
+        class_movement_override = movement_override if detected_kind == "class" and filename_movement is None else None
+
+        result = process_mc_txt_file(tmp_path, class_movement_override=class_movement_override)
         if not result:
             raise HTTPException(status_code=400, detail="Unable to classify or parse MetroCount TXT")
         result["kind"] = detected_kind or result.get("kind")
@@ -146,7 +151,13 @@ async def process_txt_file(
             "file_size_bytes": len(payload),
         }
         if parsed.get("kind") == "class":
-            inserted = ingest_mc_class_txt_rows(db, run=run, source=source, parsed=parsed)
+            inserted = ingest_mc_class_txt_rows(
+                db,
+                run=run,
+                source=source,
+                parsed=parsed,
+                class_movement_override=class_movement_override,
+            )
             parser_name = "metrocount_txt_class"
             capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
         else:
