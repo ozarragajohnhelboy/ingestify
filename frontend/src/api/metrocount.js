@@ -27,3 +27,14 @@ export async function processMetrocountTxt(file, projectRef, requestId, movement
   });
   return data;
 }
+
+export async function checkMetrocountExisting(fileNames, projectRef, requestId) {
+  const payload = {
+    file_names: fileNames,
+    project_ref: projectRef || null,
+  };
+  const { data } = await api.post("/metrocount/existing", payload, {
+    headers: { ...correlationHeaders(requestId) },
+  });
+  return data;
+}

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -392,6 +392,30 @@ def find_existing_source_by_hash(
         .limit(1)
     )
     return db.scalars(stmt).first()
+
+
+def find_existing_sources_by_filenames(
+    db: Session,
+    *,
+    proj_id: UUID | None,
+    source: str,
+    file_names: list[str],
+) -> list[DimJobTrans]:
+    cleaned = [str(name).strip() for name in (file_names or []) if str(name).strip()]
+    if proj_id is None or not cleaned:
+        return []
+
+    lowered = [name.lower() for name in cleaned]
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.proj_id == proj_id)
+        .where(DimJobTrans.source == source)
+        .where(DimJobTrans.trans_type == "source_file")
+        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(func.lower(DimJobTrans.file_name).in_(lowered))
+        .order_by(DimJobTrans.created_at.desc())
+    )
+    return list(db.scalars(stmt).all())
 
 
 def find_source_dim_for_run(db: Session, *, run_trans_id: UUID) -> DimJobTrans | None:

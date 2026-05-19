@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -49,6 +50,22 @@ class MetroCountProcessResponse(BaseModel):
     source_trans_id: str | None = None
     existing_trans_id: str | None = None
     overwritten: bool = False
+
+
+class MetroCountExistingCheckRequest(BaseModel):
+    file_names: list[str]
+    project_ref: str | None = None
+
+
+class MetroCountExistingFile(BaseModel):
+    file_name: str
+    trans_id: str
+    created_at: datetime | None = None
+
+
+class MetroCountExistingCheckResponse(BaseModel):
+    total_checked: int
+    existing: list[MetroCountExistingFile]
 
 
 @router.post("/process", response_model=MetroCountProcessResponse)
@@ -240,3 +257,49 @@ async def process_txt_file(
         raise HTTPException(status_code=500, detail=f"MetroCount process failed: {exc}") from exc
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+@router.post("/existing", response_model=MetroCountExistingCheckResponse)
+@limiter.limit(_RL_PROCESS)
+async def check_existing_files(
+    request: Request,
+    payload: MetroCountExistingCheckRequest,
+    db: Session = Depends(get_db),
+) -> MetroCountExistingCheckResponse:
+    del request
+    requested = [str(name).strip() for name in (payload.file_names or []) if str(name).strip()]
+    if not requested:
+        return MetroCountExistingCheckResponse(total_checked=0, existing=[])
+
+    project_ref_fallback = payload.project_ref.strip() if payload.project_ref else None
+    found_by_filename: dict[str, MetroCountExistingFile] = {}
+
+    for file_name in requested:
+        derived_project_ref = _project_ref_from_filename(file_name)
+        effective_project_ref = derived_project_ref or project_ref_fallback
+        if not effective_project_ref:
+            continue
+
+        project = job_trans_store.ensure_project(db, effective_project_ref)
+        if project is None:
+            continue
+
+        existing_rows = job_trans_store.find_existing_sources_by_filenames(
+            db,
+            proj_id=project.proj_id,
+            source="mc_txt",
+            file_names=[file_name],
+        )
+        if not existing_rows:
+            continue
+
+        latest = existing_rows[0]
+        key = str(latest.file_name or file_name).strip().lower()
+        found_by_filename[key] = MetroCountExistingFile(
+            file_name=str(latest.file_name or file_name),
+            trans_id=str(latest.trans_id),
+            created_at=latest.created_at,
+        )
+
+    existing_sorted = sorted(found_by_filename.values(), key=lambda row: row.file_name.lower())
+    return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)

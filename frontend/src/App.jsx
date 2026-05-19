@@ -54,6 +54,59 @@ function ConfirmUploadModal({ fileCount, onConfirm, onCancel, d, theme }) {
   );
 }
 
+function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
+  const preview = existingFiles.slice(0, 10);
+  const remaining = Math.max(0, existingFiles.length - preview.length);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
+      onClick={onCancel}
+    >
+      <div
+        className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className={`text-base font-bold ${theme.text}`}>Existing MetroCount files detected</h2>
+        <p className={`text-sm leading-relaxed ${theme.textSub}`}>
+          The following filenames already exist in the database for the resolved project.
+          Continuing will add a new version transaction for each file.
+        </p>
+        <ul className={`max-h-52 overflow-y-auto text-xs space-y-1.5 rounded-xl border p-3 ${theme.cardInner}`}>
+          {preview.map((row, index) => (
+            <li key={`${row.file_name}-${index}`} className={`font-mono break-all ${theme.text}`}>
+              {row.file_name}
+            </li>
+          ))}
+          {remaining > 0 ? (
+            <li className={`${theme.textMuted}`}>and {remaining} more...</li>
+          ) : null}
+        </ul>
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
+          >
+            Continue upload
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
+              d
+                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                : "border-slate-300 text-slate-600 hover:border-slate-400"
+            }`}
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const u = useBtUpload();
 
@@ -64,6 +117,15 @@ export default function App() {
           fileCount={u.generatedPlan?.totalClassified ?? u.fileItems.length}
           onConfirm={u.onConfirmUpload}
           onCancel={u.onCancelConfirm}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
+      {u.isMetrocountUpload && u.showMetrocountExistingModal && (
+        <MetrocountExistingModal
+          existingFiles={u.metrocountExistingFiles}
+          onConfirm={u.onConfirmMetrocountExisting}
+          onCancel={u.onCancelMetrocountExistingConfirm}
           d={u.d}
           theme={u.theme}
         />
