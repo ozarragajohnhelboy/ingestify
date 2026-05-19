@@ -227,7 +227,29 @@ export default function App() {
                     return (
                       <li key={itemKey} className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 ${u.theme.cardInner}`}>
                         <span className={`text-xs tabular-nums w-6 ${u.theme.textMuted}`}>{index + 1}.</span>
-                        <span className={`text-xs font-mono flex-1 break-all ${u.theme.text}`}>{item.fileName}</span>
+                        <div className="flex-1 min-w-0">
+                          <span className={`text-xs font-mono break-all ${u.theme.text}`}>{item.fileName}</span>
+                          {item.requiresMovementChoice && (
+                            <div className="mt-1 flex items-center gap-2">
+                              <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>Movement</label>
+                              <select
+                                value={item.classMovementOverride || ""}
+                                onChange={(e) => u.setMetrocountQueueMovement(itemKey, e.target.value)}
+                                className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                                  u.d
+                                    ? "bg-[#0a1525] border-[#2a3a57] text-slate-100"
+                                    : "bg-white border-slate-300 text-slate-900"
+                                }`}
+                              >
+                                <option value="" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>Select</option>
+                                <option value="NT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>NT</option>
+                                <option value="ST" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>ST</option>
+                                <option value="ET" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>ET</option>
+                                <option value="WT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>WT</option>
+                              </select>
+                            </div>
+                          )}
+                        </div>
                         <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>
                           {u.kindBadgeLabel(item.predictedKind)}
                         </span>
@@ -357,6 +379,12 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && !u.metrocountPlan.tasks.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select one or more MetroCount TXT files first.</p>
+                )}
+                {u.isMetrocountUpload && u.metrocountMissingMovementCount > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until movement is selected for all class files without bounds in the filename
+                    ({u.metrocountMissingMovementCount} remaining).
+                  </p>
                 )}
                 {u.isTrjUpload && u.loading && (
                   <div className="mt-4 space-y-1.5">

@@ -6,6 +6,7 @@ import {
   computeMetrocountPlan,
   appendMetrocountItems,
   removeMetrocountQueueItem,
+  setMetrocountQueueMovement,
   clearMetrocountQueue,
   uploadMetrocountQueue
 } from "./metrocountUpload.js";
@@ -110,6 +111,13 @@ export function useBtUpload() {
   const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
   const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
+  const metrocountMissingMovementCount = useMemo(
+    () =>
+      metrocountPlan.tasks.filter(
+        (item) => item.requiresMovementChoice && !item.classMovementOverride
+      ).length,
+    [metrocountPlan]
+  );
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const destinationPrefix = useMemo(
     () => buildDestinationPrefix(projectPathSegments, locationId),
@@ -504,7 +512,7 @@ export function useBtUpload() {
   const canUpload = isTrjUpload
     ? destinationReady && !loading
     : isMetrocountUpload
-      ? metrocountPlan.tasks.length > 0 && !loading
+      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !loading
       : fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !loading;
@@ -533,6 +541,7 @@ export function useBtUpload() {
     destinationPrefix,
     destinationReady,
     metrocountPlan,
+    metrocountMissingMovementCount,
     metrocountFileKey,
     kindBadgeLabel,
     appendMetrocountItems: (incomingFiles) => appendMetrocountItems(
@@ -551,6 +560,12 @@ export function useBtUpload() {
       setFileItems,
       setFolderLabel,
       setPostUploadMinimalUi
+    ),
+    setMetrocountQueueMovement: (itemKey, movement) => setMetrocountQueueMovement(
+      itemKey,
+      movement,
+      fileItems,
+      setFileItems
     ),
     clearMetrocountQueue: () => clearMetrocountQueue(
       setFileItems,
