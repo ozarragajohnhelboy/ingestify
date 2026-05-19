@@ -36,6 +36,50 @@ def _decode_cbor_value(value):
         return {"__cbor_tag__": value.tag, "__value__": _decode_cbor_value(value.value)}
     return value
 
+def _clean_payload_empty_values(value):
+    """
+    Removes useless empty values from payload before saving to database.
+
+    Removes:
+    - []
+    - {}
+    - None
+    - ""
+
+    Keeps:
+    - 0
+    - False
+    - valid lists with data
+    - valid dictionaries with data
+    """
+    if isinstance(value, dict):
+        cleaned = {}
+
+        for key, item in value.items():
+            cleaned_item = _clean_payload_empty_values(item)
+
+            if cleaned_item in (None, [], {}, ""):
+                continue
+
+            cleaned[key] = cleaned_item
+
+        return cleaned
+
+    if isinstance(value, list):
+        cleaned_list = []
+
+        for item in value:
+            cleaned_item = _clean_payload_empty_values(item)
+
+            if cleaned_item in (None, [], {}, ""):
+                continue
+
+            cleaned_list.append(cleaned_item)
+
+        return cleaned_list
+
+    return value
+
 """
 Description: Loads a TRJ payload from a local file.
 
@@ -276,7 +320,7 @@ def build_trj_rows(object_name: str | None, local_path: Path) -> list[dict]:
                     "track_points_count": _count_packed_track_points(trajectory.get("tracklets")),
                     "wheel_records_count": _count_wheel_records(trajectory.get("wheels")),
                     "confidence_values": trajectory.get("confs"),
-                    "payload": trajectory,
+                    "payload": _clean_payload_empty_values(trajectory),
                     "interval_start": _interval_start(file_start, start_frame, end_frame),
                     "movement": _movement(trajectory.get("entry_name"), trajectory.get("exit_name")),
                 }
