@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     """
     Values are read from the process environment and from a `.env` file next to the
     working directory (pydantic-settings). Python field defaults apply only when a
-    variable is not set — they are not meant to pin team-specific hosts or buckets.
+    variable is not set - they are not meant to pin team-specific hosts or buckets.
     """
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     rate_limit_gcs_resolve_per_min: int = 40
     rate_limit_plot_per_min: int = 300
 
-    # Database (optional — only needed for DB plotting).
+    # Database (optional - only needed for DB plotting).
     # Set DATABASE_URL directly OR set DB_SECRET_NAME to a Google Secret Manager resource name.
     db_secret_name: str = ""
     database_url: str = ""
@@ -89,14 +89,14 @@ class Settings(BaseSettings):
             raise ValueError("Set GCS_EMULATOR_HOST when GCS_ENV=emulator (see `.env`).")
 
         # Resolve DATABASE_URL from Secret Manager when not set directly.
-        # DB is optional — a warning is logged if the fetch fails; plotting is disabled.
+        # DB is optional - a warning is logged if the fetch fails; plotting is disabled.
         if not self.database_url and self.db_secret_name:
             key_file = (self.gcs_key_file or "").strip() or (os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
             try:
                 self.database_url = _fetch_secret(self.db_secret_name, key_file)
             except Exception as exc:
                 logger.warning(
-                    "DB_SECRET_NAME set but Secret Manager fetch failed — "
+                    "DB_SECRET_NAME set but Secret Manager fetch failed - "
                     "database plotting will be disabled. Error: %s",
                     exc,
                 )

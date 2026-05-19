@@ -127,7 +127,7 @@ def test_filename_direction_sets_volume_movement(tmp_path) -> None:
     parsed = parse_mc_txt_file(path)
     assert parsed is not None
     rows = normalize_mc_txt_rows(parsed)
-    assert rows[0]["movement"] == "NB"
+    assert rows[0]["movement"] == "NT"
 
 
 def test_filename_direction_sets_class_movement(tmp_path) -> None:
@@ -146,4 +146,22 @@ def test_filename_direction_sets_class_movement(tmp_path) -> None:
     parsed = parse_mc_txt_file(path)
     assert parsed is not None
     rows = normalize_mc_txt_rows(parsed)
-    assert rows[0]["movement"] == "WB"
+    assert rows[0]["movement"] == "WT"
+
+
+def test_class_movement_override_applies_when_filename_has_no_bounds(tmp_path) -> None:
+    path = tmp_path / "00004785.txt"
+    counts = " ".join(["0001"] + ["0000"] * 12)
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN",
+                f"250504 0100 1 {counts}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = build_mc_process_result(path, class_movement_override="ET")
+    assert result is not None
+    assert result["rows"][0]["movement"] == "ET"

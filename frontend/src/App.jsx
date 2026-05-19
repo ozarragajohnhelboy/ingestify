@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+﻿import { Fragment } from "react";
 import { CheckUploadedIcon, MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
@@ -147,31 +147,36 @@ export default function App() {
 
           <div className="space-y-5">
             <div className="grid gap-4 sm:grid-cols-2">
+              {!u.isMetrocountUpload && (
               <div>
                 <label className={u.labelCls}>
-                  Project ID {!u.isMetrocountUpload && <span className="text-red-400">*</span>}
+                  Project ID <span className="text-red-400">*</span>
                 </label>
                 <input
                   type="text"
                   value={u.projectId}
                   onChange={(e) => u.setProjectId(e.target.value)}
                   placeholder="e.g. 26-360050"
-                  className={u.inputCls}
+                  className={`${u.inputCls} ${
+                    u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
+                  }`}
                   autoComplete="off"
+                  disabled={u.isTrjUpload && u.loading}
                 />
-                {!u.isMetrocountUpload && u.projectPathSegments?.length > 1 && (
+                {u.projectPathSegments?.length > 1 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Extension <span className="font-mono">{u.projectPathSegments[1]}</span> will be created under{" "}
                     <span className="font-mono">{u.projectPathSegments[0]}</span>.
                   </p>
                 )}
-                {!u.isMetrocountUpload && u.projectId.trim() && !u.projectIdValid && (
+                {u.projectId.trim() && !u.projectIdValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Use one folder name only. Do not include slashes, <span className="font-mono">.</span>, or{" "}
                     <span className="font-mono">..</span>.
                   </p>
                 )}
               </div>
+              )}
               {!u.isMetrocountUpload && (
                 <div>
                   <label className={u.labelCls}>
@@ -182,8 +187,11 @@ export default function App() {
                     value={u.locationId}
                     onChange={(e) => u.setLocationId(e.target.value)}
                     placeholder="e.g. 360050 or 001"
-                    className={u.inputCls}
+                    className={`${u.inputCls} ${
+                      u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
+                    }`}
                     autoComplete="off"
+                    disabled={u.isTrjUpload && u.loading}
                   />
                   {u.locationId.trim() && !u.locationIdValid && (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -202,12 +210,12 @@ export default function App() {
 
             {u.isMetrocountUpload && (
             <div>
-              <label className={u.labelCls}>TXT Folder</label>
+              <label className={u.labelCls}>MetroCount TXT file</label>
               <input ref={u.folderInputRef} type="file" className="hidden" onChange={u.onPickFolderLegacy} />
               <button
                 type="button"
                 onClick={u.onSelectFolder}
-                aria-label="Choose TXT folder or drag a folder here"
+                aria-label="Choose TXT file or drag TXT files here"
                 className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
                   u.folderDragActive
                     ? u.d
@@ -236,9 +244,9 @@ export default function App() {
                 }}
                 onDrop={u.onFolderDrop}
               >
-                <p className={`text-base font-bold ${u.theme.text}`}>Choose TXT folder</p>
+                <p className={`text-base font-bold ${u.theme.text}`}>Choose TXT file(s)</p>
                 <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
-                  Click to browse, or drag a folder from your computer onto this area.
+                  Click to browse, or drag MetroCount .txt files onto this area.
                 </p>
                 {u.folderLabel ? (
                   <p className={`mt-2 text-sm font-mono ${u.theme.textSub}`}>
@@ -246,13 +254,6 @@ export default function App() {
                   </p>
                 ) : null}
               </button>
-
-              {!u.supportsDirectoryPicker && (
-                <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                  This browser uses the legacy folder picker (webkit). For the native folder dialog, use Chrome or Edge
-                  on HTTPS or localhost.
-                </p>
-              )}
             </div>
             )}
 
@@ -372,6 +373,67 @@ export default function App() {
               </div>
             )}
 
+            {u.isMetrocountUpload && u.metrocountPlan.tasks.length > 0 && (
+              <div className={`rounded-xl border p-3 ${u.theme.cardInner}`}>
+                <div className="flex items-center justify-between mb-2">
+                  <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                    Queue ({u.metrocountPlan.tasks.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={u.clearMetrocountQueue}
+                    className={`text-xs font-semibold ${u.theme.textSub} hover:text-blue-400`}
+                  >
+                    Clear
+                  </button>
+                </div>
+                <ul className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {u.metrocountPlan.tasks.map((item, index) => {
+                    const itemKey = u.metrocountFileKey(item.file);
+                    return (
+                      <li key={itemKey} className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 ${u.theme.cardInner}`}>
+                        <span className={`text-xs tabular-nums w-6 ${u.theme.textMuted}`}>{index + 1}.</span>
+                        <div className="flex-1 min-w-0">
+                          <span className={`text-xs font-mono break-all ${u.theme.text}`}>{item.fileName}</span>
+                          {item.requiresMovementChoice && (
+                            <div className="mt-1 flex items-center gap-2">
+                              <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>Movement</label>
+                              <select
+                                value={item.classMovementOverride || ""}
+                                onChange={(e) => u.setMetrocountQueueMovement(itemKey, e.target.value)}
+                                className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                                  u.d
+                                    ? "bg-[#0a1525] border-[#2a3a57] text-slate-100"
+                                    : "bg-white border-slate-300 text-slate-900"
+                                }`}
+                              >
+                                <option value="" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>Select</option>
+                                <option value="NT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>NT</option>
+                                <option value="ST" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>ST</option>
+                                <option value="ET" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>ET</option>
+                                <option value="WT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>WT</option>
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>
+                          {u.kindBadgeLabel(item.predictedKind)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => u.removeMetrocountQueueItem(itemKey)}
+                          className="text-[11px] font-semibold text-red-400 hover:text-red-300"
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+
+              </div>
+            )}
+
             {u.clientHint && (
               <div
                 className={`rounded-xl border px-4 py-3 text-sm ${
@@ -382,7 +444,7 @@ export default function App() {
               </div>
             )}
 
-            {!u.isTrjUpload && u.folderSummary && !u.postUploadMinimalUi && (
+            {!u.isTrjUpload && !u.isMetrocountUpload && u.folderSummary && !u.postUploadMinimalUi && (
               <div className={`rounded-xl border p-4 space-y-3 ${u.theme.cardInner}`}>
                 <div className="flex items-center gap-2">
                   <div className="h-1.5 w-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
@@ -482,6 +544,15 @@ export default function App() {
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && !u.fileItems.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select a folder to upload first.</p>
                 )}
+                {u.isMetrocountUpload && !u.metrocountPlan.tasks.length && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select one or more MetroCount TXT files first.</p>
+                )}
+                {u.isMetrocountUpload && u.metrocountMissingMovementCount > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until movement is selected for all class files without bounds in the filename
+                    ({u.metrocountMissingMovementCount} remaining).
+                  </p>
+                )}
                 {u.isTrjUpload && u.loading && (
                   <div className="mt-4 space-y-1.5">
                     <div className={`flex justify-between text-xs font-medium ${u.theme.textSub}`}>
@@ -531,9 +602,10 @@ export default function App() {
 
             {u.postUploadMinimalUi && (
               <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
-                Choose another {u.isMetrocountUpload ? "TXT folder" : "folder"} (click or drag above) to{" "}
-                {u.isMetrocountUpload ? "show" : "run validation and show"}{" "}
-                <strong className={u.theme.text}>Upload</strong> again.
+                {u.isMetrocountUpload
+                  ? <>Select more MetroCount TXT files (click or drag above) to show <strong className={u.theme.text}>Upload</strong> again.</>
+                  : <>Choose another folder (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                }
               </p>
             )}
           </div>
@@ -542,7 +614,7 @@ export default function App() {
         {u.result && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
-            {!u.isTrjUpload && u.folderSummary && !u.postUploadMinimalUi && (
+            {!u.isTrjUpload && !u.isMetrocountUpload && u.folderSummary && !u.postUploadMinimalUi && (
               <p className={`text-xs leading-relaxed ${u.theme.textMuted}`}>
                 Your selection was <strong className={u.theme.text}>{u.folderSummary.totalFiles}</strong> file
                 {u.folderSummary.totalFiles === 1 ? "" : "s"}
@@ -618,7 +690,7 @@ export default function App() {
               </div>
             )}
 
-            {u.result.skipped?.length > 0 && (
+            {!u.isTrjUpload && u.result.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
                 <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">

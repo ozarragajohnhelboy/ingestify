@@ -156,23 +156,23 @@ def ingest_trj_files_to_database(
         if _blob_already_ingested(blob)
     ]
 
-    run = DimJobTrans(
+    trj_ingest_job = DimJobTrans(
         trans_type="trj_ingest_run",
         proj_id=project.proj_id if project else None,
         source="trj_upload_app",
     )
 
-    run.status = "processing"
-    run.source_bucket = bucket_name
-    run.source_prefix = final_source_prefix
-    run.deliverable_type = "trj_ingest"
-    run.template_name = "database_only"
-    run.extra_params = {
+    trj_ingest_job.status = "processing"
+    trj_ingest_job.source_bucket = bucket_name
+    trj_ingest_job.source_prefix = final_source_prefix
+    trj_ingest_job.deliverable_type = "trj_ingest"
+    trj_ingest_job.template_name = "database_only"
+    trj_ingest_job.extra_params = {
         "location_id": location_id,
         "duplicate_check_basis": "dim_job_trans.file_name",
     }
 
-    db.add(run)
+    db.add(trj_ingest_job)
     db.flush()
 
     total_rows = 0
@@ -194,7 +194,7 @@ def ingest_trj_files_to_database(
 
                     dim_file = ingest_trj_file(
                         db,
-                        run=run,
+                        run=trj_ingest_job,
                         source={
                             "file_name": file_name,
                             "object_name": object_name,
@@ -214,10 +214,10 @@ def ingest_trj_files_to_database(
                     ingested_files += 1
                     ingested_objects.append(object_name)
 
-        run.status = "completed"
-        run.row_count = total_rows
-        run.extra_params = {
-            **(run.extra_params or {}),
+        trj_ingest_job.status = "completed"
+        trj_ingest_job.row_count = total_rows
+        trj_ingest_job.extra_params = {
+            **(trj_ingest_job.extra_params or {}),
             "trj_file_count": ingested_files,
             "trajectory_count": total_rows,
             "skipped_file_count": len(skipped_objects),
@@ -243,15 +243,15 @@ def ingest_trj_files_to_database(
             "skipped_file_count": len(skipped_objects),
             "skipped_objects": skipped_objects,
             "total_detected_trj_file_count": len(blobs),
-            "run_id": str(run.id),
-            "run_trans_id": str(run.trans_id),
+            "run_id": str(trj_ingest_job.id),
+            "run_trans_id": str(trj_ingest_job.trans_id),
             "message": message,
         }
 
     except Exception:
-        run.status = "failed"
-        run.extra_params = {
-            **(run.extra_params or {}),
+        trj_ingest_job.status = "failed"
+        trj_ingest_job.extra_params = {
+            **(trj_ingest_job.extra_params or {}),
             "trj_file_count": ingested_files,
             "trajectory_count": total_rows,
             "skipped_file_count": len(skipped_objects),

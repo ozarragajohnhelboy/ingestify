@@ -1,6 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { processMetrocountTxt } from "../api/metrocount.js";
 import { fetchUploadLimits, ingestTrjToDatabase } from "../api/upload.js";
+import {
+  metrocountFileKey,
+  kindBadgeLabel,
+  computeMetrocountPlan,
+  appendMetrocountItems,
+  removeMetrocountQueueItem,
+  setMetrocountQueueMovement,
+  clearMetrocountQueue,
+  uploadMetrocountQueue
+} from "./metrocountUpload.js";
 import {
   collectFilesFromDirectoryHandle,
   collectFilesFromDropDirectory,
@@ -15,6 +24,8 @@ import {
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
   detectProjectIdMismatch,
+  getBaseName,
+  getExtension,
   inferDominantManualCountProject,
   isSafePathSegment,
   parseProjectInput,
@@ -58,10 +69,18 @@ export function useBtUpload() {
   useLayoutEffect(() => {
     const el = folderInputRef.current;
     if (!el) return;
+    if (activeUploadTab === "metrocount") {
+      el.removeAttribute("webkitdirectory");
+      el.removeAttribute("directory");
+      el.setAttribute("multiple", "");
+      el.setAttribute("accept", ".txt,text/plain");
+      return;
+    }
     el.setAttribute("webkitdirectory", "");
     el.setAttribute("directory", "");
     el.setAttribute("multiple", "");
-  }, []);
+    el.removeAttribute("accept");
+  }, [activeUploadTab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,6 +128,14 @@ export function useBtUpload() {
     [fileItems, isBtUpload]
   );
   const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
+  const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
+  const metrocountMissingMovementCount = useMemo(
+    () =>
+      metrocountPlan.tasks.filter(
+        (item) => item.requiresMovementChoice && !item.classMovementOverride
+      ).length,
+    [metrocountPlan]
+  );
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const destinationPrefix = useMemo(
     () => buildDestinationPrefix(projectPathSegments, locationId),
@@ -117,7 +144,7 @@ export function useBtUpload() {
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isSafePathSegment(locationId);
   const destinationReady = projectIdValid && locationIdValid;
-  const generatedPlanReady = generatedPlan.totalClassified > 0;
+  const generatedPlanReady = isMetrocountUpload ? metrocountPlan.tasks.length > 0 : generatedPlan.totalClassified > 0;
 
   /**
    * Project codes found in the selected filenames that differ from the
@@ -153,6 +180,10 @@ export function useBtUpload() {
     setFilePickMode("folder");
     setShowConfirmModal(false);
     resetUploadSession();
+    if (tabId === "metrocount") {
+      setProjectId("");
+      setLocationId("");
+    }
   };
 
   const applyPickedItems = (items, rootName) => {
@@ -167,7 +198,8 @@ export function useBtUpload() {
     setClientHint("");
   };
 
-  const onPickFolderLegacy = (e) => {
+
+  const onPickFolderLegacy = async (e) => {
     const list = Array.from(e.target.files || []);
     e.target.value = "";
     resetUploadSession();
@@ -176,6 +208,24 @@ export function useBtUpload() {
       setFolderLabel("");
       setFileItems([]);
       setPostUploadMinimalUi(false);
+      return;
+    }
+
+    if (activeUploadTab === "metrocount") {
+      const ignored = list.filter((file) => getExtension(file.name) !== ".txt").length;
+      if (ignored > 0) {
+        setBannerAlert({ summary: `${ignored} non-TXT file(s) were ignored.` });
+      }
+      await appendMetrocountItems(
+        list,
+        fileItems,
+        setFileItems,
+        setFolderLabel,
+        setPostUploadMinimalUi,
+        setRetryQueue,
+        setClientHint,
+        setBannerAlert
+      );
       return;
     }
 
@@ -192,6 +242,29 @@ export function useBtUpload() {
     e.stopPropagation();
     setFolderDragActive(false);
     resetUploadSession();
+
+    if (activeUploadTab === "metrocount") {
+      const droppedFiles = Array.from(e.dataTransfer.files || []);
+      if (!droppedFiles.length) {
+        setBannerAlert({ summary: "Drop .txt files here." });
+        return;
+      }
+      const ignored = droppedFiles.filter((file) => getExtension(file.name) !== ".txt").length;
+      if (ignored > 0) {
+        setBannerAlert({ summary: `${ignored} non-TXT file(s) were ignored.` });
+      }
+      await appendMetrocountItems(
+        droppedFiles,
+        fileItems,
+        setFileItems,
+        setFolderLabel,
+        setPostUploadMinimalUi,
+        setRetryQueue,
+        setClientHint,
+        setBannerAlert
+      );
+      return;
+    }
 
     const dtItems = [...e.dataTransfer.items];
     const dirEntries = [];
@@ -235,6 +308,11 @@ export function useBtUpload() {
 
   const onSelectFolder = async () => {
     resetUploadSession();
+
+    if (activeUploadTab === "metrocount") {
+      folderInputRef.current?.click();
+      return;
+    }
 
     if (supportsDirectoryPicker) {
       try {
@@ -373,70 +451,19 @@ export function useBtUpload() {
     }
 
     if (isMetrocountUpload) {
-      if (!fileItems.length || loading) return;
-
-      const requestId = newRequestId();
-      setLoading(true);
-      setBannerAlert(null);
-      setResult(null);
-      setRetryQueue([]);
-      setUploadProgress(null);
-
-      const txtItems = fileItems.filter((item) => item.file.name.toLowerCase().endsWith(".txt"));
-      const skipped = fileItems
-        .filter((item) => !item.file.name.toLowerCase().endsWith(".txt"))
-        .map((item) => `${item.relativePath}: only .txt MetroCount files are supported`);
-      const totalBytes = txtItems.reduce((acc, item) => acc + item.file.size, 0);
-      let doneBytes = 0;
-      setUploadProgress(totalBytes > 0 ? { done: 0, total: totalBytes } : null);
-
-      try {
-        const uploaded = [];
-        const errorItems = [];
-        const dbRows = [];
-        const projectRef = projectId.trim() || undefined;
-
-        for (const item of txtItems) {
-          try {
-            const data = await processMetrocountTxt(item.file, projectRef, requestId);
-            uploaded.push({
-              filename: item.relativePath || item.file.name,
-              gcs_path: data.source_trans_id || data.existing_trans_id || data.run_trans_id || "",
-              size_bytes: item.file.size,
-            });
-            dbRows.push({
-              fileName: item.relativePath || item.file.name,
-              kind: data.kind,
-              db_saved: data.db_saved,
-              duplicate_skipped: data.duplicate_skipped,
-              inserted_count: data.inserted_count,
-            });
-          } catch (err) {
-            const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-            errorItems.push({ path: item.relativePath || item.file.name, summary, technical });
-          } finally {
-            doneBytes += item.file.size;
-            setUploadProgress(totalBytes > 0 ? { done: doneBytes, total: totalBytes } : null);
-          }
-        }
-
-        setResult({
-          uploaded,
-          skipped,
-          errorItems,
-          dbRows,
-          total_files: fileItems.length,
-          bucket: "database",
-        });
-        setRetryQueue([]);
-        if (uploaded.length > 0) setPostUploadMinimalUi(true);
-      } catch (err) {
-        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-        setBannerAlert({ summary, technical });
-      } finally {
-        setLoading(false);
-        setUploadProgress(null);
-      }
+      await uploadMetrocountQueue({
+        metrocountPlan,
+        loading,
+        projectId,
+        setLoading,
+        setBannerAlert,
+        setResult,
+        setRetryQueue,
+        setUploadProgress,
+        setPostUploadMinimalUi,
+        setFileItems,
+        setFolderLabel
+      });
       return;
     }
 
@@ -625,7 +652,7 @@ export function useBtUpload() {
   const canUpload = isTrjUpload
     ? destinationReady && !busy
     : isMetrocountUpload
-      ? fileItems.length > 0 && !busy
+      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !busy
       : fileItems.length > 0 && destinationReady && generatedPlanReady && !busy;
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
@@ -653,9 +680,28 @@ export function useBtUpload() {
     locationIdValid,
     destinationPrefix,
     destinationReady,
-    // file picker
     filePickMode,
     setFilePickMode,
+    metrocountPlan,
+    metrocountMissingMovementCount,
+    metrocountFileKey,
+    kindBadgeLabel,
+    appendMetrocountItems: (incomingFiles) =>
+      appendMetrocountItems(
+        incomingFiles,
+        fileItems,
+        setFileItems,
+        setFolderLabel,
+        setPostUploadMinimalUi,
+        setRetryQueue,
+        setClientHint,
+        setBannerAlert
+      ),
+    removeMetrocountQueueItem: (itemKey) =>
+      removeMetrocountQueueItem(itemKey, fileItems, setFileItems, setFolderLabel, setPostUploadMinimalUi),
+    setMetrocountQueueMovement: (itemKey, movement) =>
+      setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems),
+    clearMetrocountQueue: () => clearMetrocountQueue(setFileItems, setFolderLabel, setPostUploadMinimalUi),
     folderInputRef,
     fileInputRef,
     folderLabel,
