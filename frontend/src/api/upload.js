@@ -102,24 +102,6 @@ export async function plotUploadedFile(body, requestId) {
 }
 
 /**
- * Plot all eligible files in one server request (keeps the browser UI responsive).
- *
- * @param {{
- *   destination_prefix: string;
- *   plot_project_code?: string | null;
- *   jobs: { gcs_uri: string; object_name: string }[];
- * }} body
- * @param {string | undefined} requestId
- */
-export async function plotUploadedFilesBatch(body, requestId) {
-  const { data } = await api.post("/upload/plot-batch", body, {
-    headers: correlationHeaders(requestId),
-    timeout: 600000,
-  });
-  return data;
-}
-
-/**
  * Trigger TRJ ingest from GCS into the database.
  *
  * @param {{

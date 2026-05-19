@@ -1,7 +1,10 @@
-import { initResumableUpload, plotUploadedFilesBatch } from "../api/upload.js";
+import { initResumableUpload, plotUploadedFile } from "../api/upload.js";
 import { mapPool, uploadFileResumable } from "./gcsResumable.js";
 import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
 import { friendlyUploadFailure } from "./uploadErrors.js";
+
+/** Max concurrent /plot calls (separate from GCS upload concurrency). */
+const PLOT_CONCURRENT = 2;
 
 /**
  * @param {object[]} rows upload plan rows with file + generatedPath
@@ -9,12 +12,20 @@ import { friendlyUploadFailure } from "./uploadErrors.js";
  * @param {string} requestId
  * @param {string} destinationPrefix
  * @param {(progress: { done: number; total: number }) => void} onProgress
+ * @param {string | null} [manualCountProject]
  */
-export async function executeResumableUpload(rows, limits, requestId, destinationPrefix, onProgress) {
+export async function executeResumableUpload(
+  rows,
+  limits,
+  requestId,
+  destinationPrefix,
+  onProgress,
+  manualCountProject = null
+) {
   const refreshedConcurrent = limits.max_concurrent_resumable;
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
-    return { uploaded: [], errorItems: [], failedRows: [] };
+    return { uploaded: [], errorItems: [], failedRows: [], plotPromises: [] };
   }
 
   onProgress({ done: 0, total: totalBytes });
@@ -29,10 +40,17 @@ export async function executeResumableUpload(rows, limits, requestId, destinatio
 
   const origin = typeof window !== "undefined" ? window.location.origin : undefined;
 
-  /** @type {{ gcs_uri: string; object_name: string }[]} */
-  const plotJobs = [];
+  /** @type {Promise<unknown>[]} */
+  const plotPromises = [];
 
-  const outcomes = await mapPool(rows, refreshedConcurrent, async (row) => {
+  const sortedRows = [...rows].sort(
+    (a, b) =>
+      plotJobSortKey({ object_name: a.generatedPath }) -
+        plotJobSortKey({ object_name: b.generatedPath }) ||
+      a.generatedPath.localeCompare(b.generatedPath)
+  );
+
+  const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
     try {
       const init = await initResumableUpload(
         {
@@ -49,10 +67,20 @@ export async function executeResumableUpload(rows, limits, requestId, destinatio
       });
 
       if (dbPlotType(row.generatedPath)) {
-        plotJobs.push({
+        const body = {
           gcs_uri: init.gcs_uri,
           object_name: row.generatedPath,
-        });
+          destination_prefix: destinationPrefix,
+        };
+        if (manualCountProject && isLocationsListPlotPath(row.generatedPath)) {
+          body.plot_project_code = manualCountProject;
+        }
+        plotPromises.push(
+          schedulePlot(async () => {
+            const res = await plotUploadedFile(body, requestId);
+            return { ...res, object_name: row.generatedPath };
+          })
+        );
       }
 
       return {
@@ -80,7 +108,7 @@ export async function executeResumableUpload(rows, limits, requestId, destinatio
       failedRows.push(o.row);
     }
   }
-  return { uploaded, errorItems, failedRows, plotJobs };
+  return { uploaded, errorItems, failedRows, plotPromises };
 }
 
 function plotJobSortKey(job) {
@@ -89,34 +117,90 @@ function plotJobSortKey(job) {
   return 2;
 }
 
+let plotActive = 0;
+/** @type {Array<() => void>} */
+const plotWaiters = [];
+
+function schedulePlot(task) {
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      plotActive += 1;
+      try {
+        resolve(await task());
+      } catch (err) {
+        reject(err);
+      } finally {
+        plotActive -= 1;
+        const next = plotWaiters.shift();
+        if (next) next();
+      }
+    };
+
+    if (plotActive < PLOT_CONCURRENT) {
+      void run();
+    } else {
+      plotWaiters.push(() => {
+        void run();
+      });
+    }
+  });
+}
+
 /**
- * Plot eligible files via one batch API call (runs on server; does not flood the browser).
+ * Wait for pipelined per-file plot requests (started during GCS upload).
+ *
+ * @param {Promise<unknown>[]} plotPromises
  */
-export async function runDbPlotJobs(plotJobs, destinationPrefix, requestId, _onPlotProgress, manualCountProject = null) {
+export async function settlePlotPromises(plotPromises) {
+  if (!plotPromises?.length) {
+    return { plotted: 0, failed: 0, failures: [] };
+  }
+
+  const settled = await Promise.allSettled(plotPromises);
+  let plotted = 0;
+  let failed = 0;
+  /** @type {{ object_name: string; reason: string }[]} */
+  const failures = [];
+
+  settled.forEach((outcome, i) => {
+    if (outcome.status === "rejected") {
+      failed += 1;
+      failures.push({ object_name: `plot-${i}`, reason: outcome.reason?.message || String(outcome.reason) });
+      return;
+    }
+    const res = outcome.value;
+    if (res?.plotted) {
+      plotted += 1;
+    } else {
+      failed += 1;
+      if (res?.skipped_reason) {
+        failures.push({ object_name: res.object_name || `plot-${i}`, reason: res.skipped_reason });
+      }
+    }
+  });
+
+  return { plotted, failed, failures };
+}
+
+/** @deprecated Use pipelined plots via executeResumableUpload + settlePlotPromises */
+export async function runDbPlotJobs(
+  plotJobs,
+  destinationPrefix,
+  requestId,
+  _onPlotProgress,
+  manualCountProject = null
+) {
   if (!plotJobs.length) return { plotted: 0, failed: 0, failures: [] };
 
-  const jobs = [...plotJobs].sort(
-    (a, b) => plotJobSortKey(a) - plotJobSortKey(b) || a.object_name.localeCompare(b.object_name)
-  );
+  const promises = plotJobs.map((job) => {
+    const body = { ...job, destination_prefix: destinationPrefix };
+    if (manualCountProject && isLocationsListPlotPath(job.object_name)) {
+      body.plot_project_code = manualCountProject;
+    }
+    return schedulePlot(() => plotUploadedFile(body, requestId));
+  });
 
-  const data = await plotUploadedFilesBatch(
-    {
-      destination_prefix: destinationPrefix,
-      plot_project_code: manualCountProject,
-      jobs,
-    },
-    requestId
-  );
-
-  const failures = (data.results || [])
-    .filter((r) => !r.plotted && r.skipped_reason)
-    .map((r) => ({ object_name: r.object_name, reason: r.skipped_reason }));
-
-  return {
-    plotted: data.plotted ?? 0,
-    failed: data.failed ?? 0,
-    failures,
-  };
+  return settlePlotPromises(promises);
 }
 
 export function newRequestId() {

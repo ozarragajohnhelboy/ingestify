@@ -9,7 +9,7 @@ import {
 import {
   executeResumableUpload,
   newRequestId,
-  runDbPlotJobs,
+  settlePlotPromises,
 } from "../lib/executeResumableUpload.js";
 import {
   buildDestinationPrefix,
@@ -405,12 +405,13 @@ export function useBtUpload() {
         return;
       }
 
-      const { uploaded, errorItems, failedRows, plotJobs } = await executeResumableUpload(
+      const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
         tasks,
         limits,
         requestId,
         destinationPrefix,
-        setUploadProgress
+        setUploadProgress,
+        manualCountProject
       );
 
       setResult({
@@ -419,7 +420,7 @@ export function useBtUpload() {
         errorItems,
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
-        plot_pending: plotJobs?.length ?? 0,
+        plot_pending: plotPromises?.length ?? 0,
       });
 
       setRetryQueue(failedRows);
@@ -427,8 +428,8 @@ export function useBtUpload() {
       setUploadProgress(null);
       if (uploaded.length > 0) setPostUploadMinimalUi(true);
 
-      if (plotJobs?.length) {
-        void runDbPlotJobs(plotJobs, destinationPrefix, requestId, undefined, manualCountProject)
+      if (plotPromises?.length) {
+        void settlePlotPromises(plotPromises)
           .then((plotStats) => {
             setResult((prev) =>
               prev
@@ -449,7 +450,7 @@ export function useBtUpload() {
             }
           })
           .catch((err) => {
-            console.warn("[db-plot-batch]", err?.message || err);
+            console.warn("[db-plot]", err?.message || err);
           });
       }
     } catch (err) {
@@ -475,13 +476,14 @@ export function useBtUpload() {
         setUploadLimits(limits);
       }
 
-      const { uploaded: newOk, errorItems: newErr, failedRows, plotJobs } =
+      const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
         await executeResumableUpload(
           retried,
           limits,
           requestId,
           destinationPrefix,
-          setUploadProgress
+          setUploadProgress,
+          manualCountProject
         );
 
       setResult((prev) => {
@@ -514,9 +516,9 @@ export function useBtUpload() {
       setUploadProgress(null);
       if (newOk.length > 0) setPostUploadMinimalUi(true);
 
-      if (plotJobs?.length) {
-        void runDbPlotJobs(plotJobs, destinationPrefix, requestId, undefined, manualCountProject).catch(
-          (err) => console.warn("[db-plot-batch]", err?.message || err)
+      if (plotPromises?.length) {
+        void settlePlotPromises(plotPromises).catch((err) =>
+          console.warn("[db-plot]", err?.message || err)
         );
       }
     } catch (err) {
