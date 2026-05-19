@@ -3,11 +3,71 @@ import { CheckUploadedIcon, MoonIcon, Spinner, SunIcon } from "./components/icon
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 
+/**
+ * Modal that asks the user to confirm they want to proceed with the upload.
+ * Reminds them to double-check their selected files before continuing.
+ */
+function ConfirmUploadModal({ fileCount, onConfirm, onCancel, d, theme }) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
+      onClick={onCancel}
+    >
+      <div
+        className={`w-full max-w-sm rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className={`text-base font-bold ${theme.text}`}>Ready to upload?</h2>
+        <p className={`text-sm leading-relaxed ${theme.textSub}`}>
+          You are about to upload{" "}
+          <strong className={theme.text}>{fileCount} file{fileCount === 1 ? "" : "s"}</strong>.
+          Please double-check that all the files you need are included before continuing.
+        </p>
+        <ul className={`text-xs leading-relaxed space-y-1 list-disc list-inside ${theme.textMuted}`}>
+          <li>Make sure the correct folder or files are selected.</li>
+          <li>Confirm that the Project ID and Location ID are correct.</li>
+          <li>Files with the same name will be overwritten in GCS.</li>
+        </ul>
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
+          >
+            Yes, upload
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
+              d
+                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                : "border-slate-300 text-slate-600 hover:border-slate-400"
+            }`}
+          >
+            Go back
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const u = useBtUpload();
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
+      {u.isBtUpload && u.showConfirmModal && (
+        <ConfirmUploadModal
+          fileCount={u.generatedPlan?.totalClassified ?? u.fileItems.length}
+          onConfirm={u.onConfirmUpload}
+          onCancel={u.onCancelConfirm}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       <header
         className={`sticky top-0 z-50 border-b backdrop-blur-xl ${
           u.d ? "bg-[#0a1525]/90 border-[#1e3052]" : "bg-white/90 border-slate-200"
@@ -140,14 +200,14 @@ export default function App() {
               )}
             </div>
 
-            {!u.isTrjUpload && (
+            {u.isMetrocountUpload && (
             <div>
-              <label className={u.labelCls}>{u.isMetrocountUpload ? "TXT Folder" : "Folder"}</label>
+              <label className={u.labelCls}>TXT Folder</label>
               <input ref={u.folderInputRef} type="file" className="hidden" onChange={u.onPickFolderLegacy} />
               <button
                 type="button"
                 onClick={u.onSelectFolder}
-                aria-label="Choose folder or drag a folder here"
+                aria-label="Choose TXT folder or drag a folder here"
                 className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
                   u.folderDragActive
                     ? u.d
@@ -176,18 +236,17 @@ export default function App() {
                 }}
                 onDrop={u.onFolderDrop}
               >
-                <p className={`text-base font-bold ${u.theme.text}`}>
-                  {u.isMetrocountUpload ? "Choose TXT folder" : "Choose folder"}
-                </p>
+                <p className={`text-base font-bold ${u.theme.text}`}>Choose TXT folder</p>
                 <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
                   Click to browse, or drag a folder from your computer onto this area.
                 </p>
                 {u.folderLabel ? (
                   <p className={`mt-2 text-sm font-mono ${u.theme.textSub}`}>
-                    {u.folderLabel} - {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
+                    {u.folderLabel} — {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
                   </p>
                 ) : null}
               </button>
+
               {!u.supportsDirectoryPicker && (
                 <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                   This browser uses the legacy folder picker (webkit). For the native folder dialog, use Chrome or Edge
@@ -195,6 +254,122 @@ export default function App() {
                 </p>
               )}
             </div>
+            )}
+
+            {u.isBtUpload && (
+            <div>
+              <div className="flex items-center gap-1 mb-3">
+                <label className={u.labelCls + " mb-0 mr-2"}>Pick mode</label>
+                {["folder", "files"].map((mode) => {
+                  const active = u.filePickMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        u.setFilePickMode(mode);
+                        u.setFolderDragActive(false);
+                      }}
+                      className={`rounded-lg border px-3 py-1 text-xs font-semibold transition-all duration-150 ${
+                        active
+                          ? u.d
+                            ? "border-blue-500 bg-blue-950/40 text-blue-300"
+                            : "border-blue-500 bg-blue-50 text-blue-700"
+                          : u.d
+                            ? "border-[#1e3052] text-slate-400 hover:border-blue-500/50"
+                            : "border-slate-200 text-slate-500 hover:border-blue-300"
+                      }`}
+                    >
+                      {mode === "folder" ? "Folder" : "File(s)"}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <input ref={u.folderInputRef} type="file" className="hidden" onChange={u.onPickFolderLegacy} />
+              <input ref={u.fileInputRef} type="file" multiple className="hidden" onChange={u.onPickFilesLegacy} />
+
+              <button
+                type="button"
+                onClick={u.filePickMode === "files" ? u.onSelectFiles : u.onSelectFolder}
+                aria-label={
+                  u.filePickMode === "files"
+                    ? "Choose files or drag files here"
+                    : "Choose folder or drag a folder here"
+                }
+                className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
+                  u.folderDragActive
+                    ? u.d
+                      ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
+                      : "border-blue-500 bg-blue-50 ring-2 ring-blue-400/50"
+                    : u.d
+                      ? "border-[#1e3052] hover:border-blue-500/50 hover:bg-[#0a1525]/40"
+                      : "border-slate-300 hover:border-slate-400 hover:bg-slate-50/80"
+                }`}
+                onDragEnter={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  u.setFolderDragActive(true);
+                }}
+                onDragOver={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  u.setFolderDragActive(true);
+                }}
+                onDragLeave={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const next = ev.relatedTarget;
+                  if (next instanceof Node && ev.currentTarget.contains(next)) return;
+                  u.setFolderDragActive(false);
+                }}
+                onDrop={u.filePickMode === "files" ? u.onFilesDrop : u.onFolderDrop}
+              >
+                <p className={`text-base font-bold ${u.theme.text}`}>
+                  {u.filePickMode === "files" ? "Choose file(s)" : "Choose folder"}
+                </p>
+                <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
+                  {u.filePickMode === "files"
+                    ? "Click to browse, or drag individual files here."
+                    : "Click to browse, or drag a folder from your computer onto this area."}
+                </p>
+                {u.folderLabel ? (
+                  <p className={`mt-2 text-sm font-mono ${u.theme.textSub}`}>
+                    {u.folderLabel} — {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
+                  </p>
+                ) : null}
+              </button>
+
+              {!u.supportsDirectoryPicker && u.filePickMode === "folder" && (
+                <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                  This browser uses the legacy folder picker (webkit). For the native folder dialog, use Chrome or Edge
+                  on HTTPS or localhost.
+                </p>
+              )}
+            </div>
+            )}
+
+            {/* Project ID mismatch alert — BT upload only */}
+            {u.isBtUpload && u.projectMismatchCodes.size > 0 && (
+              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                <div className="flex gap-2">
+                  <span className="font-bold flex-shrink-0">⚠</span>
+                  <div className="space-y-1">
+                    <p className="font-semibold leading-snug">Project ID mismatch detected</p>
+                    <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
+                      The Project ID you entered (<span className="font-mono">{u.projectId.trim()}</span>) does not
+                      match the project code(s) found in your selected filenames:{" "}
+                      {[...u.projectMismatchCodes].map((c, i) => (
+                        <Fragment key={c}>
+                          {i > 0 && ", "}
+                          <span className="font-mono font-semibold">{c}</span>
+                        </Fragment>
+                      ))}
+                      . Please verify that you are uploading to the correct project before continuing.
+                    </p>
+                  </div>
+                </div>
+              </div>
             )}
 
             {u.clientHint && (

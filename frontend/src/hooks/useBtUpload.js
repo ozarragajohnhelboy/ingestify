@@ -14,6 +14,7 @@ import {
 import {
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
+  detectProjectIdMismatch,
   inferDominantManualCountProject,
   isSafePathSegment,
   parseProjectInput,
@@ -40,7 +41,15 @@ export function useBtUpload() {
   const [trjProgress, setTrjProgress] = useState(0);
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
 
+  /** Whether the confirmation modal is open. */
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+
+  /** "folder" = whole-folder picker, "files" = individual file picker. */
+  const [filePickMode, setFilePickMode] = useState("folder");
+
   const folderInputRef = useRef(null);
+  /** Separate hidden input used for individual-file picking (no webkitdirectory). */
+  const fileInputRef = useRef(null);
   const [folderDragActive, setFolderDragActive] = useState(false);
 
   const supportsDirectoryPicker =
@@ -110,6 +119,15 @@ export function useBtUpload() {
   const destinationReady = projectIdValid && locationIdValid;
   const generatedPlanReady = generatedPlan.totalClassified > 0;
 
+  /**
+   * Project codes found in the selected filenames that differ from the
+   * user-typed Project ID.  Only relevant for the BT upload tab.
+   */
+  const projectMismatchCodes = useMemo(
+    () => (isBtUpload && fileItems.length > 0 ? detectProjectIdMismatch(fileItems, projectId) : new Set()),
+    [isBtUpload, fileItems, projectId]
+  );
+
   const uploadedTypeRows = useMemo(
     () => summarizeUploadedByExtension(result?.uploaded),
     [result?.uploaded]
@@ -132,6 +150,8 @@ export function useBtUpload() {
     setFolderLabel("");
     setFileItems([]);
     setPostUploadMinimalUi(false);
+    setFilePickMode("folder");
+    setShowConfirmModal(false);
     resetUploadSession();
   };
 
@@ -235,7 +255,79 @@ export function useBtUpload() {
     folderInputRef.current?.click();
   };
 
-  const onUpload = async () => {
+  /** Handle individual-file selection from the hidden <input type="file" multiple> element. */
+  const onPickFilesLegacy = (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = "";
+    resetUploadSession();
+
+    if (!list.length) {
+      setFolderLabel("");
+      setFileItems([]);
+      setPostUploadMinimalUi(false);
+      return;
+    }
+
+    const items = list.map((f) => ({ file: f, relativePath: f.name }));
+    const label = list.length === 1 ? list[0].name : `${list.length} files selected`;
+    applyPickedItems(items, label);
+  };
+
+  /** Open the individual-file picker dialog. */
+  const onSelectFiles = () => {
+    resetUploadSession();
+    fileInputRef.current?.click();
+  };
+
+  /**
+   * Handle drop events when in "files" mode — accepts individual files
+   * and converts them into FileItems using just the file name as the relative path.
+   */
+  const onFilesDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFolderDragActive(false);
+    resetUploadSession();
+
+    const dtItems = [...e.dataTransfer.items];
+    const files = dtItems
+      .map((dt) => (typeof dt.getAsFile === "function" ? dt.getAsFile() : null))
+      .filter(Boolean);
+
+    if (!files.length) {
+      setBannerAlert({ summary: "No files detected in the drop." });
+      return;
+    }
+
+    const items = files.map((f) => ({ file: f, relativePath: f.name }));
+    const label = files.length === 1 ? files[0].name : `${files.length} files selected`;
+    applyPickedItems(items, label);
+  };
+
+  /**
+   * BT upload: show confirmation modal first.
+   * TRJ / Metrocount: run immediately (no modal).
+   */
+  const onUpload = () => {
+    if (isBtUpload) {
+      setShowConfirmModal(true);
+    } else {
+      void _runUpload();
+    }
+  };
+
+  /** Dismiss the confirmation modal without uploading. */
+  const onCancelConfirm = () => {
+    setShowConfirmModal(false);
+  };
+
+  /** Called when the user confirms the modal — runs the real upload flow. */
+  const onConfirmUpload = async () => {
+    setShowConfirmModal(false);
+    await _runUpload();
+  };
+
+  const _runUpload = async () => {
     if (isTrjUpload) {
       if (!destinationReady || !destinationPrefix) return;
 
@@ -561,7 +653,11 @@ export function useBtUpload() {
     locationIdValid,
     destinationPrefix,
     destinationReady,
+    // file picker
+    filePickMode,
+    setFilePickMode,
     folderInputRef,
+    fileInputRef,
     folderLabel,
     fileItems,
     clientHint,
@@ -569,18 +665,26 @@ export function useBtUpload() {
     setFolderDragActive,
     supportsDirectoryPicker,
     onPickFolderLegacy,
+    onPickFilesLegacy,
     onSelectFolder,
+    onSelectFiles,
     onFolderDrop,
+    onFilesDrop,
     folderSummary,
     generatedPlan,
     generatedPlanReady,
+    projectMismatchCodes,
     postUploadMinimalUi,
     bannerAlert,
     loading,
     uploadProgress,
     canUpload,
     canRetryFailed,
+    // confirm modal
+    showConfirmModal,
     onUpload,
+    onCancelConfirm,
+    onConfirmUpload,
     onRetryFailed,
     result,
     uploadedTypeRows,

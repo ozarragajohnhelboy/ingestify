@@ -62,6 +62,34 @@ export function extractProjectCodeFromFileName(fileName) {
   return match ? match[0] : null;
 }
 
+/**
+ * Return the set of project codes found in filenames that do NOT match the
+ * user-supplied project ID.  Only files whose names contain a project-code
+ * pattern (NN-NNNNNN) are checked — files without a code are ignored.
+ *
+ * @param {{ relativePath: string }[]} items
+ * @param {string} typedProjectId  raw value from the Project ID input field
+ * @returns {Set<string>}  mismatching codes (empty = no conflict)
+ */
+export function detectProjectIdMismatch(items, typedProjectId) {
+  const normalized = typedProjectId.trim().toLowerCase();
+  if (!normalized) return new Set();
+
+  // Extract the base NN-NNNNNN portion (ignore any extra sub-project segments)
+  const baseMatch = normalized.match(/^(\d{2}-\d{6})/);
+  const baseId = baseMatch ? baseMatch[1] : normalized;
+
+  const mismatches = new Set();
+  for (const item of items) {
+    const name = getBaseName(item.relativePath || "");
+    const code = extractProjectCodeFromFileName(name);
+    if (code && code.toLowerCase() !== baseId) {
+      mismatches.add(code);
+    }
+  }
+  return mismatches;
+}
+
 /** Dominant NN-NNNNNN from manual-count CSV filenames (for Locations List dim_loc project). */
 export function inferDominantManualCountProject(items) {
   const counts = new Map();
