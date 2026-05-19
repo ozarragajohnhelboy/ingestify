@@ -15,12 +15,18 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
 } from "../lib/folderPicker.js";
-import { executeResumableUpload, newRequestId } from "../lib/executeResumableUpload.js";
+import {
+  executeResumableUpload,
+  newRequestId,
+  settlePlotPromises,
+} from "../lib/executeResumableUpload.js";
 import {
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
+  detectProjectIdMismatch,
   getBaseName,
   getExtension,
+  inferDominantManualCountProject,
   isSafePathSegment,
   parseProjectInput,
   summarizeUploadedByExtension,
@@ -46,7 +52,15 @@ export function useBtUpload() {
   const [trjProgress, setTrjProgress] = useState(0);
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
 
+  /** Whether the confirmation modal is open. */
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+
+  /** "folder" = whole-folder picker, "files" = individual file picker. */
+  const [filePickMode, setFilePickMode] = useState("folder");
+
   const folderInputRef = useRef(null);
+  /** Separate hidden input used for individual-file picking (no webkitdirectory). */
+  const fileInputRef = useRef(null);
   const [folderDragActive, setFolderDragActive] = useState(false);
 
   const supportsDirectoryPicker =
@@ -109,6 +123,10 @@ export function useBtUpload() {
   }, [isTrjUpload, loading]);
 
   const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
+  const manualCountProject = useMemo(
+    () => (isBtUpload ? inferDominantManualCountProject(fileItems) : null),
+    [fileItems, isBtUpload]
+  );
   const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
   const metrocountMissingMovementCount = useMemo(
@@ -127,6 +145,15 @@ export function useBtUpload() {
   const locationIdValid = isSafePathSegment(locationId);
   const destinationReady = projectIdValid && locationIdValid;
   const generatedPlanReady = isMetrocountUpload ? metrocountPlan.tasks.length > 0 : generatedPlan.totalClassified > 0;
+
+  /**
+   * Project codes found in the selected filenames that differ from the
+   * user-typed Project ID.  Only relevant for the BT upload tab.
+   */
+  const projectMismatchCodes = useMemo(
+    () => (isBtUpload && fileItems.length > 0 ? detectProjectIdMismatch(fileItems, projectId) : new Set()),
+    [isBtUpload, fileItems, projectId]
+  );
 
   const uploadedTypeRows = useMemo(
     () => summarizeUploadedByExtension(result?.uploaded),
@@ -150,6 +177,8 @@ export function useBtUpload() {
     setFolderLabel("");
     setFileItems([]);
     setPostUploadMinimalUi(false);
+    setFilePickMode("folder");
+    setShowConfirmModal(false);
     resetUploadSession();
     if (tabId === "metrocount") {
       setProjectId("");
@@ -304,7 +333,79 @@ export function useBtUpload() {
     folderInputRef.current?.click();
   };
 
-  const onUpload = async () => {
+  /** Handle individual-file selection from the hidden <input type="file" multiple> element. */
+  const onPickFilesLegacy = (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = "";
+    resetUploadSession();
+
+    if (!list.length) {
+      setFolderLabel("");
+      setFileItems([]);
+      setPostUploadMinimalUi(false);
+      return;
+    }
+
+    const items = list.map((f) => ({ file: f, relativePath: f.name }));
+    const label = list.length === 1 ? list[0].name : `${list.length} files selected`;
+    applyPickedItems(items, label);
+  };
+
+  /** Open the individual-file picker dialog. */
+  const onSelectFiles = () => {
+    resetUploadSession();
+    fileInputRef.current?.click();
+  };
+
+  /**
+   * Handle drop events when in "files" mode — accepts individual files
+   * and converts them into FileItems using just the file name as the relative path.
+   */
+  const onFilesDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFolderDragActive(false);
+    resetUploadSession();
+
+    const dtItems = [...e.dataTransfer.items];
+    const files = dtItems
+      .map((dt) => (typeof dt.getAsFile === "function" ? dt.getAsFile() : null))
+      .filter(Boolean);
+
+    if (!files.length) {
+      setBannerAlert({ summary: "No files detected in the drop." });
+      return;
+    }
+
+    const items = files.map((f) => ({ file: f, relativePath: f.name }));
+    const label = files.length === 1 ? files[0].name : `${files.length} files selected`;
+    applyPickedItems(items, label);
+  };
+
+  /**
+   * BT upload: show confirmation modal first.
+   * TRJ / Metrocount: run immediately (no modal).
+   */
+  const onUpload = () => {
+    if (isBtUpload) {
+      setShowConfirmModal(true);
+    } else {
+      void _runUpload();
+    }
+  };
+
+  /** Dismiss the confirmation modal without uploading. */
+  const onCancelConfirm = () => {
+    setShowConfirmModal(false);
+  };
+
+  /** Called when the user confirms the modal — runs the real upload flow. */
+  const onConfirmUpload = async () => {
+    setShowConfirmModal(false);
+    await _runUpload();
+  };
+
+  const _runUpload = async () => {
     if (isTrjUpload) {
       if (!destinationReady || !destinationPrefix) return;
 
@@ -423,12 +524,13 @@ export function useBtUpload() {
         return;
       }
 
-      const { uploaded, errorItems, failedRows } = await executeResumableUpload(
+      const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
         tasks,
         limits,
         requestId,
         destinationPrefix,
-        setUploadProgress
+        setUploadProgress,
+        manualCountProject
       );
 
       setResult({
@@ -437,14 +539,42 @@ export function useBtUpload() {
         errorItems,
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
+        plot_pending: plotPromises?.length ?? 0,
       });
 
       setRetryQueue(failedRows);
+      setLoading(false);
+      setUploadProgress(null);
       if (uploaded.length > 0) setPostUploadMinimalUi(true);
+
+      if (plotPromises?.length) {
+        void settlePlotPromises(plotPromises)
+          .then((plotStats) => {
+            setResult((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    plot_pending: 0,
+                    plot_plotted: plotStats.plotted,
+                    plot_failed: plotStats.failed,
+                  }
+                : prev
+            );
+            const locFail = plotStats.failures?.find((f) => /locations?\s*list/i.test(f.object_name));
+            if (locFail) {
+              setBannerAlert({
+                summary: `Locations List was not saved to dim_loc: ${locFail.reason}`,
+                technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
+              });
+            }
+          })
+          .catch((err) => {
+            console.warn("[db-plot]", err?.message || err);
+          });
+      }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
       setBannerAlert({ summary, technical });
-    } finally {
       setLoading(false);
       setUploadProgress(null);
     }
@@ -465,13 +595,15 @@ export function useBtUpload() {
         setUploadLimits(limits);
       }
 
-      const { uploaded: newOk, errorItems: newErr, failedRows } = await executeResumableUpload(
-        retried,
-        limits,
-        requestId,
-        destinationPrefix,
-        setUploadProgress
-      );
+      const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
+        await executeResumableUpload(
+          retried,
+          limits,
+          requestId,
+          destinationPrefix,
+          setUploadProgress,
+          manualCountProject
+        );
 
       setResult((prev) => {
         if (!prev) {
@@ -499,23 +631,31 @@ export function useBtUpload() {
       });
 
       setRetryQueue(failedRows);
+      setLoading(false);
+      setUploadProgress(null);
       if (newOk.length > 0) setPostUploadMinimalUi(true);
+
+      if (plotPromises?.length) {
+        void settlePlotPromises(plotPromises).catch((err) =>
+          console.warn("[db-plot]", err?.message || err)
+        );
+      }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
       setBannerAlert({ summary, technical });
-    } finally {
       setLoading(false);
       setUploadProgress(null);
     }
   };
 
+  const busy = loading;
   const canUpload = isTrjUpload
-    ? destinationReady && !loading
+    ? destinationReady && !busy
     : isMetrocountUpload
-      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !loading
-      : fileItems.length > 0 && destinationReady && generatedPlanReady && !loading;
+      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !busy
+      : fileItems.length > 0 && destinationReady && generatedPlanReady && !busy;
   const canRetryFailed =
-    retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !loading;
+    retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
 
   return {
     d,
@@ -540,39 +680,30 @@ export function useBtUpload() {
     locationIdValid,
     destinationPrefix,
     destinationReady,
+    filePickMode,
+    setFilePickMode,
     metrocountPlan,
     metrocountMissingMovementCount,
     metrocountFileKey,
     kindBadgeLabel,
-    appendMetrocountItems: (incomingFiles) => appendMetrocountItems(
-      incomingFiles,
-      fileItems,
-      setFileItems,
-      setFolderLabel,
-      setPostUploadMinimalUi,
-      setRetryQueue,
-      setClientHint,
-      setBannerAlert
-    ),
-    removeMetrocountQueueItem: (itemKey) => removeMetrocountQueueItem(
-      itemKey,
-      fileItems,
-      setFileItems,
-      setFolderLabel,
-      setPostUploadMinimalUi
-    ),
-    setMetrocountQueueMovement: (itemKey, movement) => setMetrocountQueueMovement(
-      itemKey,
-      movement,
-      fileItems,
-      setFileItems
-    ),
-    clearMetrocountQueue: () => clearMetrocountQueue(
-      setFileItems,
-      setFolderLabel,
-      setPostUploadMinimalUi
-    ),
+    appendMetrocountItems: (incomingFiles) =>
+      appendMetrocountItems(
+        incomingFiles,
+        fileItems,
+        setFileItems,
+        setFolderLabel,
+        setPostUploadMinimalUi,
+        setRetryQueue,
+        setClientHint,
+        setBannerAlert
+      ),
+    removeMetrocountQueueItem: (itemKey) =>
+      removeMetrocountQueueItem(itemKey, fileItems, setFileItems, setFolderLabel, setPostUploadMinimalUi),
+    setMetrocountQueueMovement: (itemKey, movement) =>
+      setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems),
+    clearMetrocountQueue: () => clearMetrocountQueue(setFileItems, setFolderLabel, setPostUploadMinimalUi),
     folderInputRef,
+    fileInputRef,
     folderLabel,
     fileItems,
     clientHint,
@@ -580,18 +711,26 @@ export function useBtUpload() {
     setFolderDragActive,
     supportsDirectoryPicker,
     onPickFolderLegacy,
+    onPickFilesLegacy,
     onSelectFolder,
+    onSelectFiles,
     onFolderDrop,
+    onFilesDrop,
     folderSummary,
     generatedPlan,
     generatedPlanReady,
+    projectMismatchCodes,
     postUploadMinimalUi,
     bannerAlert,
     loading,
     uploadProgress,
     canUpload,
     canRetryFailed,
+    // confirm modal
+    showConfirmModal,
     onUpload,
+    onCancelConfirm,
+    onConfirmUpload,
     onRetryFailed,
     result,
     uploadedTypeRows,

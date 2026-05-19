@@ -489,6 +489,55 @@ def get_project_base(project_id: str) -> str:
     return match.group(0) if match else formatted
 
 
+def parse_location_index(value: Any, *, fallback_index: int | None = None) -> str | None:
+    """ALG csv_ingest._parse_location_index — 1 → 001, \"001\" → 001."""
+    raw = str(value or "").strip()
+    match = re.search(r"\d+", raw)
+    if match:
+        return f"{int(match.group(0)):03d}"
+    if fallback_index is not None:
+        return f"{fallback_index:03d}"
+    return None
+
+
+def parse_manual_count_location_index(
+    filename: str,
+    header_meta: dict | None = None,
+) -> str | None:
+    """
+    Resolve location index for a manual-count CSV from filename or header.
+
+    Examples:
+        26-430064 Cars-001.csv → 001
+        26-040072-003.csv → 003
+        location: 1 in CSV header → 001
+    """
+    stem = Path(filename).stem
+    full = re.search(r"\b(\d{2}-\d{6})-(\d{3})\b", stem)
+    if full:
+        return full.group(2)
+    trailing = re.search(r"-(\d{3})$", stem)
+    if trailing:
+        return trailing.group(1)
+    if header_meta:
+        return parse_location_index(header_meta.get("location_code"))
+    return None
+
+
+def build_dim_loc_payload(
+    location_index: str,
+    *,
+    source: str = "locations_list",
+    source_file: str | None = None,
+) -> dict[str, Any]:
+    """ALG dim_loc.payload shape for location_index lookups."""
+    return {
+        "location_index": location_index,
+        "source": source,
+        **({"source_file": source_file} if source_file else {}),
+    }
+
+
 def get_manual_count_project_base(filename: str) -> str:
     """Project base (e.g. 26-430064) from a manual-count filename."""
     match = re.search(r"\d{2}-\d{6}", filename)
@@ -699,10 +748,31 @@ def _find_xlrd_header_row(sheet) -> tuple[int, dict[str, int]]:
 def resolve_locations_list_project_code(
     filename: str,
     destination_prefix: str,
+    *,
+    plot_project_code: str | None = None,
 ) -> tuple[str | None, str | None]:
-    return resolve_manual_count_project_code(
-        filename, destination_prefix, file_label="Locations List"
-    )
+    """
+    Project for dim_loc rows from a Locations List.
+
+    Filename project codes are ignored when plot_project_code is set (dominant CSV
+    project from the upload batch) or when the upload path already has a project base.
+    """
+    path_base = get_project_base(destination_prefix.replace("/", "-"))
+    file_base = get_locations_list_project_base(filename)
+
+    if plot_project_code:
+        code = get_project_base(plot_project_code) or plot_project_code.strip() or None
+    elif path_base:
+        code = path_base
+    else:
+        code = file_base or None
+
+    warning: str | None = None
+    if file_base and code and file_base != code:
+        warning = (
+            f"Locations List filename references {file_base}; plotting under {code}."
+        )
+    return code, warning
 
 
 def parse_locations_list_bytes(

@@ -96,7 +96,7 @@ export const uploadFolderMultipart = (formData, requestId) =>
 export async function plotUploadedFile(body, requestId) {
   const { data } = await api.post("/upload/plot", body, {
     headers: correlationHeaders(requestId),
-    timeout: 60000,
+    timeout: 600000,
   });
   return data;
 }

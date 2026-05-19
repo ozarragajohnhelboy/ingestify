@@ -4,6 +4,8 @@ from app.services.alg_parity import (
     apply_manual_count_folder_types,
     bike_entry_exit_from_movement,
     build_locations_result,
+    parse_location_index,
+    parse_manual_count_location_index,
     prepare_csv_row_for_insert,
     resolve_locations_list_project_code,
 )
@@ -56,14 +58,25 @@ def test_negative_unknown_bike_movement_has_no_mapping():
     assert bike_entry_exit_from_movement("NU") is None
 
 
-def test_locations_list_uses_filename_project_when_path_differs():
+def test_locations_list_uses_upload_path_when_no_batch_project():
     code, warning = resolve_locations_list_project_code(
         "26-130098_Locations_List.xls",
         "moved-from-storage/27-350023/543213",
     )
-    assert code == "26-130098"
+    assert code == "27-350023"
     assert warning is not None
     assert "26-130098" in warning
+
+
+def test_locations_list_uses_batch_csv_project_over_filename():
+    code, warning = resolve_locations_list_project_code(
+        "26-130098_Locations_List.xls",
+        "moved-from-storage/27-350023/543213",
+        plot_project_code="26-430064",
+    )
+    assert code == "26-430064"
+    assert warning is not None
+    assert "26-430064" in warning
 
 
 def test_csv_uses_filename_project_when_path_differs():
@@ -114,6 +127,28 @@ def test_buses_csv_movements_get_bt_buses_not_bt_bikes():
     assert vehicle_types == ["BT-BUSES"]
     assert csv_count_type("NT", vehicle_types) == ["BT-BUSES"]
     assert csv_count_type("NEB", vehicle_types) == ["BT-PEDS"]
+
+
+def test_parse_manual_count_location_index_from_cars_filename():
+    assert parse_manual_count_location_index("26-430064 Cars-001.csv") == "001"
+
+
+def test_parse_manual_count_location_index_from_peds_filename():
+    assert parse_manual_count_location_index("26-430064 Peds_Peds-001.csv") == "001"
+
+
+def test_parse_manual_count_location_index_from_full_project_token():
+    assert parse_manual_count_location_index("26-040072-003.csv") == "003"
+
+
+def test_parse_manual_count_location_index_from_header():
+    assert parse_manual_count_location_index(
+        "counts.csv", {"location_code": "12"}
+    ) == "012"
+
+
+def test_parse_location_index_normalizes_single_digit():
+    assert parse_location_index("3") == "003"
 
 
 def test_apply_folder_types_sets_manual_count_folder_on_existing_types():

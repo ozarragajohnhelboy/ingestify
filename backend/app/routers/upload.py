@@ -101,6 +101,10 @@ class PlotRequest(BaseModel):
     gcs_uri: str = Field(..., description="Full gs:// URI of the uploaded object")
     object_name: str = Field(..., description="Relative path used during upload, e.g. Manual-counts/Cars/file.csv")
     destination_prefix: str = Field("", description="GCS prefix without leading/trailing slashes")
+    plot_project_code: str | None = Field(
+        None,
+        description="Optional NN-NNNNNN project for Locations List dim_loc (dominant CSV project in batch)",
+    )
 
 
 class PlotResponse(BaseModel):
@@ -307,6 +311,76 @@ def _classify_for_plot(object_name: str) -> str | None:
     return None
 
 
+def _execute_plot_job(body: PlotRequest) -> dict[str, Any]:
+    """Plot one uploaded object. Never raises; returns result fields for API models."""
+    t0 = time.perf_counter()
+    plot_type = _classify_for_plot(body.object_name)
+
+    if plot_type is None:
+        return {
+            "plotted": False,
+            "table": None,
+            "rows_inserted": 0,
+            "skipped_reason": "File not eligible for DB plotting",
+            "plot_type": None,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    bucket_name = settings.gcs_bucket_name
+    gcs_prefix = f"gs://{bucket_name}/"
+    if not body.gcs_uri.startswith(gcs_prefix):
+        return {
+            "plotted": False,
+            "table": None,
+            "rows_inserted": 0,
+            "skipped_reason": f"gcs_uri bucket mismatch (expected {gcs_prefix})",
+            "plot_type": plot_type,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    blob_name = body.gcs_uri[len(gcs_prefix) :]
+    filename = Path(body.object_name).name
+
+    try:
+        try:
+            file_bytes = download_blob_bytes(bucket_name, blob_name)
+        except Exception as exc:
+            return {
+                "plotted": False,
+                "table": None,
+                "rows_inserted": 0,
+                "skipped_reason": f"GCS download failed: {exc}",
+                "plot_type": plot_type,
+                "duration_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        if plot_type == "excel":
+            result = plot_locations_list(
+                file_bytes,
+                filename,
+                body.destination_prefix,
+                plot_project_code=body.plot_project_code,
+            )
+        else:
+            result = plot_csv_file(file_bytes, filename, body.object_name, body.destination_prefix)
+
+        return {
+            **result,
+            "plot_type": plot_type,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+    except Exception as exc:
+        logger.exception("plot job failed for %s", body.object_name)
+        return {
+            "plotted": False,
+            "table": None,
+            "rows_inserted": 0,
+            "skipped_reason": f"Plot failed: {exc}",
+            "plot_type": plot_type,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+
 @router.post("/plot", response_model=PlotResponse)
 @limiter.limit(_RL_PLOT)
 async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotResponse:
@@ -316,76 +390,23 @@ async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotRespons
     Called by the frontend after each eligible file finishes uploading.
     GCS errors or DB errors are returned as plotted=False (never raise 5xx).
     """
-    t0 = time.perf_counter()
-    try:
-        plot_type = _classify_for_plot(body.object_name)
-
-        if plot_type is None:
-            return PlotResponse(
-                plotted=False,
-                table=None,
-                rows_inserted=0,
-                skipped_reason="File not eligible for DB plotting",
-                request_id=_cid(request),
-            )
-
-        bucket_name = settings.gcs_bucket_name
-        gcs_prefix = f"gs://{bucket_name}/"
-        if not body.gcs_uri.startswith(gcs_prefix):
-            return PlotResponse(
-                plotted=False,
-                table=None,
-                rows_inserted=0,
-                skipped_reason=f"gcs_uri bucket mismatch (expected {gcs_prefix})",
-                request_id=_cid(request),
-            )
-        blob_name = body.gcs_uri[len(gcs_prefix):]
-        filename = Path(body.object_name).name
-
-        try:
-            file_bytes = download_blob_bytes(bucket_name, blob_name)
-        except Exception as exc:
-            _log_event(request, "plot_download_failed", blob=blob_name, error=str(exc))
-            return PlotResponse(
-                plotted=False,
-                table=None,
-                rows_inserted=0,
-                skipped_reason=f"GCS download failed: {exc}",
-                request_id=_cid(request),
-            )
-
-        if plot_type == "excel":
-            result = plot_locations_list(file_bytes, filename, body.destination_prefix)
-        else:
-            result = plot_csv_file(file_bytes, filename, body.object_name, body.destination_prefix)
-
-        elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        _log_event(
-            request,
-            "plot_done",
-            object_name=body.object_name,
-            plot_type=plot_type,
-            plotted=result["plotted"],
-            table=result.get("table"),
-            rows_inserted=result.get("rows_inserted", 0),
-            skipped_reason=result.get("skipped_reason"),
-            duration_ms=elapsed_ms,
-        )
-
-        return PlotResponse(
-            plotted=result["plotted"],
-            table=result.get("table"),
-            rows_inserted=result.get("rows_inserted", 0),
-            skipped_reason=result.get("skipped_reason"),
-            request_id=_cid(request),
-        )
-    except Exception as exc:
-        logger.exception("plot_uploaded_file failed")
-        _log_event(request, "plot_unhandled_error", object_name=body.object_name, error=str(exc))
-        return PlotResponse(
-            plotted=False,
-            table=None,
-            rows_inserted=0,
-            skipped_reason=f"Plot failed: {exc}",
-            request_id=_cid(request),
-        )
+    outcome = _execute_plot_job(body)
+    _log_event(
+        request,
+        "plot_done",
+        object_name=body.object_name,
+        plot_type=outcome.get("plot_type"),
+        plotted=outcome["plotted"],
+        table=outcome.get("table"),
+        rows_inserted=outcome.get("rows_inserted", 0),
+        skipped_reason=outcome.get("skipped_reason"),
+        duration_ms=outcome.get("duration_ms"),
+        fast_path=outcome.get("fast_path", False),
+    )
+    return PlotResponse(
+        plotted=outcome["plotted"],
+        table=outcome.get("table"),
+        rows_inserted=outcome.get("rows_inserted", 0),
+        skipped_reason=outcome.get("skipped_reason"),
+        request_id=_cid(request),
+    )
