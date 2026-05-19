@@ -17,6 +17,63 @@ _OPPOSITE_MOVEMENT = {
     "ET": "WT",
     "WT": "ET",
 }
+
+
+def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
+    entry = str(entry_name or "").strip().upper()
+    exit_ = str(exit_name or "").strip().upper()
+    mapping = {
+        ("N", "S"): "ST",
+        ("S", "N"): "NT",
+        ("E", "W"): "WT",
+        ("W", "E"): "ET",
+        ("N", "E"): "NL",
+        ("S", "W"): "SL",
+        ("E", "S"): "EL",
+        ("W", "N"): "WL",
+        ("N", "W"): "NR",
+        ("S", "E"): "SR",
+        ("E", "N"): "ER",
+        ("W", "S"): "WR",
+        ("N", "N"): "NU",
+        ("S", "S"): "SU",
+        ("E", "E"): "EU",
+        ("W", "W"): "WU",
+    }
+    return mapping.get((entry, exit_))
+
+
+# Inverse of the _movement mapping: movement code → (entry_name, exit_name)
+_MOVEMENT_TO_ENTRY_EXIT: dict[str, tuple[str, str]] = {
+    "ST": ("N", "S"),
+    "NT": ("S", "N"),
+    "WT": ("E", "W"),
+    "ET": ("W", "E"),
+    "NL": ("N", "E"),
+    "SL": ("S", "W"),
+    "EL": ("E", "S"),
+    "WL": ("W", "N"),
+    "NR": ("N", "W"),
+    "SR": ("S", "E"),
+    "ER": ("E", "N"),
+    "WR": ("W", "S"),
+    "NU": ("N", "N"),
+    "SU": ("S", "S"),
+    "EU": ("E", "E"),
+    "WU": ("W", "W"),
+}
+
+
+def _entry_exit_from_movement(
+    movement: str | None, fallback_entry: str | None = None, fallback_exit: str | None = None
+) -> tuple[str | None, str | None]:
+    """Return (entry_name, exit_name) for a known movement code, or the fallbacks."""
+    pair = _MOVEMENT_TO_ENTRY_EXIT.get(str(movement or "").strip().upper())
+    if pair:
+        return pair
+    return fallback_entry, fallback_exit
+
+
 _SITE_RE = re.compile(r"Site:\s*\[([^\]]+)\]\s*(.*)", re.IGNORECASE)
 _INPUT_RE = re.compile(r"Input\s+([AB]):\s*\d+\s*-\s*(.*?)\s*-\s*Lane=\s*(\d+)", re.IGNORECASE)
 _FILTER_RE = re.compile(r"Filter time:\s*(.+?)\s*=>\s*(.+?)\s*(?:\(\d+\))?\s*$", re.IGNORECASE)
@@ -494,18 +551,22 @@ def normalize_mc_txt_rows(
         for row in parsed.get("rows", []):
             direction = int(row.get("direction") or 1)
             movement = direction_movements.get(direction, direction_movements.get(1))
+            direction_str = str(direction)
             for class_idx, count_val in enumerate(row.get("class_counts") or [], start=1):
                 count = max(0, int(count_val or 0))
                 if not count:
                     continue
+                entry_name, exit_name = _entry_exit_from_movement(
+                    movement, fallback_entry=direction_str, fallback_exit=direction_str
+                )
                 rows.append(
                     {
                         "interval_start": row.get("interval_start"),
                         "movement": movement,
                         "types": [f"FHWA{class_idx}"],
                         "count_value": count,
-                        "entry_name": None,
-                        "exit_name": None,
+                        "entry_name": entry_name,
+                        "exit_name": exit_name,
                         "payload": {
                             "source_type": "mc_txt",
                             "direction": direction,
@@ -519,14 +580,17 @@ def normalize_mc_txt_rows(
     movement = file_movement or _movement_from_input_a(parsed.get("channel_a_desc"))
     rows = []
     for row in parsed.get("rows", []):
+        entry_name, exit_name = _entry_exit_from_movement(
+            movement, fallback_entry=site_name, fallback_exit=site_name
+        )
         rows.append(
             {
                 "interval_start": row.get("interval_start"),
-                "movement": movement,
+                "movement": movement or _movement(entry_name, exit_name),
                 "types": [],
                 "count_value": max(0, int(row.get("channel_a") or 0)),
-                "entry_name": site_name,
-                "exit_name": site_name,
+                "entry_name": entry_name,
+                "exit_name": exit_name,
                 "payload": {
                     "source_type": "mc_txt",
                     "date_str": row.get("date_str"),
