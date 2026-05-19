@@ -27,32 +27,6 @@ def _normalize_prefix(prefix: str | None) -> str:
 
 
 """
-Description: Normalizes a file path or file name for duplicate comparison.
-Input: value: The raw file path or file name. Can be None.
-Output: A lowercase, cleaned file key using forward slashes.
-"""
-def _normalize_file_key(value: str | None) -> str:
-    return str(value or "").strip().replace("\\", "/").lower()
-
-"""
-Description: Builds possible duplicate-check keys for a TRJ file.
-This allows duplicate checking to work whether the database stores:
-    - the full file path
-    - only the file name
-Input: value: The raw file path or file name. Can be None.
-Output: A set containing possible normalized file key variants.
-"""
-def _file_key_variants(value: str | None) -> set[str]:
-    normalized = _normalize_file_key(value)
-
-    if not normalized:
-        return set()
-
-    return {
-        normalized,
-        Path(normalized).name.lower(),
-    }
-"""
 Description: Builds the GCS source prefix where TRJ files are expected to be stored.
     Example output: moved-from-storage/26-360050/001
 Input:
@@ -101,44 +75,6 @@ def find_trj_blobs(
     return blobs
 
 """
-Description: Gets all TRJ file names/paths that were already ingested for the project.
-This prevents the app from processing the same TRJ file again.
-
-Input:
-db: Active database session.
-project: The project database record returned by ensure_project().
-
-Output: A set of normalized file keys already found in dim_job_trans.file_name.
-"""
-def get_already_ingested_trj_file_keys(
-    db: Session,
-    *,
-    project,
-) -> set[str]:
-    """
-    Prevent duplicate TRJ ingestion using dim_job_trans.file_name.
-
-    This supports both:
-    - file_name stored as full path
-    - file_name stored as basename only
-    """
-    if not project:
-        return set()
-
-    stmt = (
-        select(DimJobTrans.file_name)
-        .where(DimJobTrans.proj_id == project.proj_id)
-        .where(DimJobTrans.file_name.is_not(None))
-    )
-
-    existing_keys: set[str] = set()
-
-    for file_name in db.execute(stmt).scalars().all():
-        existing_keys.update(_file_key_variants(file_name))
-
-    return existing_keys
-
-"""
     Description:
         Main TRJ ingestion function.
 
@@ -146,7 +82,7 @@ def get_already_ingested_trj_file_keys(
         1. Validates project_id and location_id.
         2. Builds or normalizes the GCS source prefix.
         3. Finds TRJ files from GCS.
-        4. Checks dim_job_trans.file_name to skip already-ingested files.
+        4. Processes all detected TRJ files, even if the same file was already ingested before.
         5. Creates a trj_ingest_run record in dim_job_trans.
         6. Downloads new TRJ files to a temporary folder.
         7. Calls ingest_trj_file() to store TRJ data in the database.
@@ -207,38 +143,12 @@ def ingest_trj_files_to_database(
 
     project = job_trans_store.ensure_project(db, project_id)
 
-    already_ingested_file_keys = get_already_ingested_trj_file_keys(
-        db,
-        project=project,
-    )
+    # Always process all detected TRJ files.
+    # This allows the same file/project/location to be ingested again
+    # and creates another set of tbl_job_trans rows.
+    blobs_to_process = blobs
 
-    """
-    Description: Checks whether a GCS TRJ blob was already ingested for this project.
-        It compares the blob name against the existing file keys from dim_job_trans.file_name.
-        This supports both full object paths and basename-only file names.
-
-    Input:
-        blob: The GCS blob object being checked.
-
-    Output:
-        True if the blob was already ingested.
-        False if the blob is new and should still be processed.
-    """
-
-    def _blob_already_ingested(blob: Any) -> bool:
-        blob_keys = _file_key_variants(str(blob.name))
-        return bool(blob_keys & already_ingested_file_keys)
-
-
-    blobs_to_process = [
-        blob for blob in blobs
-        if not _blob_already_ingested(blob)
-    ]
-
-    skipped_objects = [
-        str(blob.name) for blob in blobs
-        if _blob_already_ingested(blob)
-    ]
+    skipped_objects: list[str] = []
 
     trj_ingest_job = DimJobTrans(
         trans_type="trj_ingest_run",
@@ -253,7 +163,7 @@ def ingest_trj_files_to_database(
     trj_ingest_job.template_name = "database_only"
     trj_ingest_job.extra_params = {
         "location_id": location_id,
-        "duplicate_check_basis": "dim_job_trans.file_name",
+        "duplicate_check_basis": "disabled",
     }
 
     db.add(trj_ingest_job)
@@ -313,7 +223,7 @@ def ingest_trj_files_to_database(
         if ingested_files == 0:
             message = "No new TRJ files ingested. All detected TRJ files were already processed."
         else:
-            message = "TRJ files ingested to database successfully."
+            message = "TRJ files uploaded to database successfully."
 
         return {
             "success": True,
