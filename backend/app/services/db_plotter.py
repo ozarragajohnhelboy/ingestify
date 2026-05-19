@@ -18,11 +18,13 @@ from sqlalchemy import text
 from app.db import get_engine
 from app.services.alg_parity import (
     build_dim_csv_payload,
+    locations_dim_loc_payload,
     locations_result_payload,
     locations_result_to_dim_loc_fields,
     parse_csv_for_plot,
     parse_locations_list_bytes,
     parse_location_index,
+    parse_locations_list_location_number,
     parse_manual_count_location_index,
     prepare_csv_row_for_insert,
     resolve_locations_list_project_code,
@@ -71,6 +73,12 @@ def _ensure_project(conn: Any, project_code: str) -> str:
     return row[0] if row else new_id
 
 
+def refresh_dim_loc_schema_cache() -> frozenset[str]:
+    """Clear cached information_schema lookup (call after DB migrations)."""
+    _dim_loc_column_names.cache_clear()
+    return _dim_loc_column_names()
+
+
 @lru_cache
 def _dim_loc_column_names() -> frozenset[str]:
     engine = get_engine()
@@ -89,6 +97,25 @@ def _dim_loc_column_names() -> frozenset[str]:
 
 def _dim_loc_has(column: str) -> bool:
     return column in _dim_loc_column_names()
+
+
+def _warn_dim_loc_schema_once() -> None:
+    """Log when dim_loc is missing columns needed for Locations List parity."""
+    global _dim_loc_schema_warned
+    if _dim_loc_schema_warned:
+        return
+    cols = _dim_loc_column_names()
+    missing = [c for c in ("payload", "loc_index") if c and c not in cols]
+    if missing:
+        logger.warning(
+            "dim_loc missing column(s) %s — movements/metadata go to tbl_proj_details only. "
+            "Run backend/scripts/migrate_dim_loc.sql on the database.",
+            ", ".join(missing),
+        )
+    _dim_loc_schema_warned = True
+
+
+_dim_loc_schema_warned = False
 
 
 def _location_index_lookup_values(location_index: str | None) -> list[str]:
@@ -167,7 +194,9 @@ def _ensure_dim_loc_location_index(
     ns: str,
     ew: str,
     city: str | None,
+    county: str | None = None,
     source_file: str | None = None,
+    dim_payload: dict[str, Any] | None = None,
 ) -> str | None:
     """Return dim_loc.loc_id; insert or backfill location index when the column exists."""
     loc_id = _find_loc_id_by_index(conn, proj_id, location_index)
@@ -179,6 +208,8 @@ def _ensure_dim_loc_location_index(
             ew=ew,
             city=city,
             source_file=source_file,
+            county=county,
+            dim_payload=dim_payload,
         )
         params["loc_id"] = loc_id
         conn.execute(
@@ -195,6 +226,8 @@ def _ensure_dim_loc_location_index(
             ew=ew,
             city=city,
             source_file=source_file,
+            county=county,
+            dim_payload=dim_payload,
         )
         params["loc_id"] = loc_id
         conn.execute(
@@ -203,11 +236,12 @@ def _ensure_dim_loc_location_index(
         )
         return loc_id
 
-    cols = ["loc_id", "proj_id", "loc_city", "loc_street_ns", "loc_street_ew"]
+    cols = ["loc_id", "proj_id", "loc_city", "loc_county", "loc_street_ns", "loc_street_ew"]
     vals = [
         "CAST(:loc_id AS uuid)",
         "CAST(:proj_id AS uuid)",
         ":city",
+        ":county",
         ":ns",
         ":ew",
     ]
@@ -215,6 +249,7 @@ def _ensure_dim_loc_location_index(
         "loc_id": str(uuid.uuid4()),
         "proj_id": proj_id,
         "city": city,
+        "county": county or None,
         "ns": ns or None,
         "ew": ew or None,
     }
@@ -225,10 +260,12 @@ def _ensure_dim_loc_location_index(
     if _dim_loc_has("payload"):
         cols.append("payload")
         vals.append("CAST(:payload AS jsonb)")
-        params["payload"] = json.dumps(
-            {"location_index": location_index, "source": "locations_list", "source_file": source_file},
-            default=str,
-        )
+        payload_body = dim_payload or {
+            "location_index": location_index,
+            "source": "locations_list",
+            "source_file": source_file,
+        }
+        params["payload"] = json.dumps(payload_body, default=str)
 
     conn.execute(
         text(f"INSERT INTO dim_loc ({', '.join(cols)}) VALUES ({', '.join(vals)})"),
@@ -279,10 +316,15 @@ def _dim_loc_update_sets(
     ew: str,
     city: str | None,
     source_file: str | None,
+    county: str | None = None,
+    dim_payload: dict[str, Any] | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Build SET clause fragments for an existing dim_loc row (re-upload / overwrite)."""
     sets = ["loc_city = COALESCE(:city, loc_city)"]
     params: dict[str, Any] = {"city": city}
+    if county:
+        sets.append("loc_county = :county")
+        params["county"] = county
     if ns:
         sets.append("loc_street_ns = :ns")
         params["ns"] = ns
@@ -295,10 +337,12 @@ def _dim_loc_update_sets(
     if _dim_loc_has("modified_at"):
         sets.append("modified_at = NOW()")
     if _dim_loc_has("payload"):
-        params["payload"] = json.dumps(
-            {"location_index": location_index, "source": "locations_list", "source_file": source_file},
-            default=str,
-        )
+        payload_body = dim_payload or {
+            "location_index": location_index,
+            "source": "locations_list",
+            "source_file": source_file,
+        }
+        params["payload"] = json.dumps(payload_body, default=str)
         sets.append("payload = COALESCE(payload, '{}'::jsonb) || CAST(:payload AS jsonb)")
     return sets, params
 
@@ -490,6 +534,9 @@ def plot_locations_list(
             "skipped_reason": "Could not resolve project code from filename or upload path",
         }
 
+    refresh_dim_loc_schema_cache()
+    _warn_dim_loc_schema_once()
+
     try:
         parsed_rows = parse_locations_list_bytes(file_bytes, filename, project_code)
     except Exception as exc:
@@ -513,7 +560,10 @@ def plot_locations_list(
                 fields = locations_result_to_dim_loc_fields(result)
                 ns = (fields.get("loc_street_ns") or "").strip()
                 ew = (fields.get("loc_street_ew") or "").strip()
-                location_index = parse_location_index(loc_num) or str(loc_num).strip()
+                location_index = (
+                    parse_locations_list_location_number(loc_num) or parse_location_index(loc_num) or str(loc_num).strip()
+                )
+                dim_payload = locations_dim_loc_payload(result, source_file=filename)
 
                 _ensure_dim_loc_location_index(
                     conn,
@@ -522,7 +572,9 @@ def plot_locations_list(
                     ns=ns,
                     ew=ew,
                     city=fields.get("loc_city"),
+                    county=fields.get("loc_county"),
                     source_file=filename,
+                    dim_payload=dim_payload,
                 )
                 dim_loc_rows += 1
 
@@ -583,8 +635,10 @@ def _build_csv_tbl_batch(
     type_resolver.set_default_from_object_name(object_name)
     batch: list[dict[str, Any]] = []
     for idx, raw_row in enumerate(data_rows):
-        row = prepare_csv_row_for_insert(raw_row)
-        row_types, vehicle_type_id = type_resolver.resolve(row, object_name=object_name)
+        row_types, vehicle_type_id = type_resolver.resolve(raw_row, object_name=object_name)
+        row = prepare_csv_row_for_insert(
+            raw_row, resolved_types=row_types, object_name=object_name
+        )
         batch.append(
             {
                 "trans_id": trans_id,

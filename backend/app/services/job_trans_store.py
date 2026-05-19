@@ -42,22 +42,29 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
     "count_value",
 }
 
-BIKES_MOVEMENT_TO_ENTRY_EXIT = {
+# Compass approach/departure legs per TMC movement (Cars, Bikes, Buses, Trucks, Duals, TTST, …).
+TMC_MOVEMENT_TO_ENTRY_EXIT = {
     "NT": {"entry_name": "S", "exit_name": "N"},
     "ST": {"entry_name": "N", "exit_name": "S"},
     "ET": {"entry_name": "W", "exit_name": "E"},
     "WT": {"entry_name": "E", "exit_name": "W"},
-
     "NL": {"entry_name": "S", "exit_name": "W"},
     "NR": {"entry_name": "S", "exit_name": "E"},
     "SL": {"entry_name": "N", "exit_name": "E"},
     "SR": {"entry_name": "N", "exit_name": "W"},
-
     "EL": {"entry_name": "W", "exit_name": "N"},
     "ER": {"entry_name": "W", "exit_name": "S"},
     "WL": {"entry_name": "E", "exit_name": "S"},
     "WR": {"entry_name": "E", "exit_name": "N"},
+    # U-turns (raw_ingest._movement parity: same approach and departure leg).
+    "NU": {"entry_name": "N", "exit_name": "N"},
+    "SU": {"entry_name": "S", "exit_name": "S"},
+    "EU": {"entry_name": "E", "exit_name": "E"},
+    "WU": {"entry_name": "W", "exit_name": "W"},
 }
+
+# Back-compat alias (ALG job_trans_store name).
+BIKES_MOVEMENT_TO_ENTRY_EXIT = TMC_MOVEMENT_TO_ENTRY_EXIT
 
 
 def _type_values(row: dict) -> list[str]:
@@ -68,12 +75,52 @@ def _type_values(row: dict) -> list[str]:
 
 
 def _is_bikes_row(row: dict) -> bool:
-    return "BIKES" in _type_values(row)
+    """ALG parity: BIKES in types; also BT-BIKES / legacy codes from dim_vehicle_type."""
+    for token in _type_values(row):
+        if "BIKE" in token:
+            return True
+    folder = str(row.get("manual_count_folder") or "").strip().upper()
+    return folder in ("BIKES", "BIKE")
+
+
+def _tmc_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
+    movement = str(movement or "").strip().upper()
+    return TMC_MOVEMENT_TO_ENTRY_EXIT.get(movement)
 
 
 def _bike_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
-    movement = str(movement or "").strip().upper()
-    return BIKES_MOVEMENT_TO_ENTRY_EXIT.get(movement)
+    return _tmc_entry_exit_from_movement(movement)
+
+
+def _is_peds_movement_row(row: dict) -> bool:
+    from app.services.csv_movement_columns import PEDS_MOVEMENT_COLUMNS
+
+    movement = str(row.get("movement") or "").strip().upper()
+    if movement in PEDS_MOVEMENT_COLUMNS:
+        return True
+    return any("PED" in token for token in _type_values(row))
+
+
+def apply_csv_entry_exit_for_row(
+    row: dict,
+    *,
+    object_name: str = "",
+) -> tuple[str | None, str | None, str]:
+    """
+    Manual-count CSV insert: TMC movements (NT, ST, …) use compass legs for all vehicle folders.
+
+    Peds columns (NEB, ESB, …) keep parse-time entry/exit.
+    """
+    del object_name  # reserved for future path-specific rules
+    movement = str(row.get("movement") or "").strip().upper()
+    entry_name = row.get("entry_name")
+    exit_name = row.get("exit_name")
+    if not _is_peds_movement_row(row):
+        tmc_mapping = _tmc_entry_exit_from_movement(movement)
+        if tmc_mapping:
+            entry_name = tmc_mapping["entry_name"]
+            exit_name = tmc_mapping["exit_name"]
+    return entry_name, exit_name, movement
 
 def _clean_payload(payload: dict | None, duplicate_keys: set[str]) -> dict | None:
     if not isinstance(payload, dict):
@@ -428,17 +475,7 @@ def insert_csv_transactions(
     transactions: list[JobTrans] = []
 
     for idx, row in enumerate(rows):
-        movement = str(row.get("movement") or "").strip().upper()
-
-        entry_name = row.get("entry_name")
-        exit_name = row.get("exit_name")
-
-        if _is_bikes_row(row):
-            bike_mapping = _bike_entry_exit_from_movement(movement)
-
-            if bike_mapping:
-                entry_name = bike_mapping["entry_name"]
-                exit_name = bike_mapping["exit_name"]
+        entry_name, exit_name, movement = apply_csv_entry_exit_for_row(row)
 
         transactions.append(
             JobTrans(
