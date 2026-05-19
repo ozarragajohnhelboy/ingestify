@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fetchUploadLimits, ingestTrjToDatabase } from "../api/upload.js";
+import { checkMetrocountExisting } from "../api/metrocount.js";
 import {
   metrocountFileKey,
   kindBadgeLabel,
@@ -54,6 +55,9 @@ export function useBtUpload() {
 
   /** Whether the confirmation modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  /** MetroCount overwrite/version warning modal state. */
+  const [showMetrocountExistingModal, setShowMetrocountExistingModal] = useState(false);
+  const [metrocountExistingFiles, setMetrocountExistingFiles] = useState([]);
 
   /** "folder" = whole-folder picker, "files" = individual file picker. */
   const [filePickMode, setFilePickMode] = useState("folder");
@@ -182,6 +186,8 @@ export function useBtUpload() {
     setPostUploadMinimalUi(false);
     setFilePickMode("folder");
     setShowConfirmModal(false);
+    setShowMetrocountExistingModal(false);
+    setMetrocountExistingFiles([]);
     resetUploadSession();
     if (tabId === "metrocount") {
       setProjectId("");
@@ -398,6 +404,8 @@ export function useBtUpload() {
   const onUpload = () => {
     if (isBtUpload) {
       setShowConfirmModal(true);
+    } else if (isMetrocountUpload) {
+      void onPrepareMetrocountUpload();
     } else {
       void _runUpload();
     }
@@ -411,6 +419,39 @@ export function useBtUpload() {
   /** Called when the user confirms the modal — runs the real upload flow. */
   const onConfirmUpload = async () => {
     setShowConfirmModal(false);
+    await _runUpload();
+  };
+
+  const onPrepareMetrocountUpload = async () => {
+    if (!metrocountPlan.tasks.length || loading) return;
+    const requestId = newRequestId();
+    try {
+      const fileNames = metrocountPlan.tasks.map((item) => item.fileName || item.file?.name).filter(Boolean);
+      const projectRef = projectId.trim() || undefined;
+      const data = await checkMetrocountExisting(fileNames, projectRef, requestId);
+      const existing = Array.isArray(data?.existing) ? data.existing : [];
+      if (existing.length > 0) {
+        setMetrocountExistingFiles(existing);
+        setShowMetrocountExistingModal(true);
+        return;
+      }
+      await _runUpload();
+    } catch (err) {
+      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+      setBannerAlert({
+        summary: `Could not verify existing MetroCount files before upload. ${summary}`,
+        technical,
+      });
+    }
+  };
+
+  const onCancelMetrocountExistingConfirm = () => {
+    setShowMetrocountExistingModal(false);
+    setMetrocountExistingFiles([]);
+  };
+
+  const onConfirmMetrocountExisting = async () => {
+    setShowMetrocountExistingModal(false);
     await _runUpload();
   };
 
@@ -737,9 +778,13 @@ export function useBtUpload() {
     canRetryFailed,
     // confirm modal
     showConfirmModal,
+    showMetrocountExistingModal,
+    metrocountExistingFiles,
     onUpload,
     onCancelConfirm,
     onConfirmUpload,
+    onCancelMetrocountExistingConfirm,
+    onConfirmMetrocountExisting,
     onRetryFailed,
     result,
     uploadedTypeRows,
