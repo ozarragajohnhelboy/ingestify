@@ -653,10 +653,10 @@ export default function App() {
 
             {u.isTrjUpload && u.result.ingest_summary && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-3">TRJ ingest</p>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">TRJ DATABASE STATUS</p>
                 <p className={`text-sm ${u.theme.text}`}>{u.result.ingest_summary.message}</p>
                 <p className={`mt-2 text-sm ${u.theme.textSub}`}>
-                  {u.result.ingest_summary.trj_file_count || 0} TRJ file(s) ingested,{" "}
+                  {u.result.ingest_summary.trj_file_count || 0} TRJ file(s) uploaded,{" "}
                   {u.result.ingest_summary.trajectory_count || 0} trajectory row(s).
                   {(u.result.ingest_summary.skipped_file_count || 0) > 0
                     ? ` ${u.result.ingest_summary.skipped_file_count} file(s) skipped (already processed).`
