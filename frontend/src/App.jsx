@@ -556,7 +556,7 @@ export default function App() {
                 {u.isTrjUpload && u.loading && (
                   <div className="mt-4 space-y-1.5">
                     <div className={`flex justify-between text-xs font-medium ${u.theme.textSub}`}>
-                      <span>Processing TRJ ingest</span>
+                      <span>Uploading TRJ to Database</span>
                       <span className="tabular-nums text-blue-400">{Math.min(100, Math.round(u.trjProgress))}%</span>
                     </div>
                     <div
