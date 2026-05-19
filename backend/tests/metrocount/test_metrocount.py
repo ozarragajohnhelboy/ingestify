@@ -149,19 +149,45 @@ def test_filename_direction_sets_class_movement(tmp_path) -> None:
     assert rows[0]["movement"] == "WT"
 
 
-def test_class_movement_override_applies_when_filename_has_no_bounds(tmp_path) -> None:
+def test_class_movement_pair_applies_direction_1_and_2_when_filename_has_no_bounds(tmp_path) -> None:
     path = tmp_path / "00004785.txt"
-    counts = " ".join(["0001"] + ["0000"] * 12)
+    first_counts = " ".join(["0001"] + ["0000"] * 12)
+    second_counts = " ".join(["0000"] + ["0001"] + ["0000"] * 11)
     path.write_text(
         "\n".join(
             [
                 "*BEGIN",
-                f"250504 0100 1 {counts}",
+                f"250504 0100 1 {first_counts}",
+                f"250504 0100 2 {second_counts}",
             ]
         ),
         encoding="utf-8",
     )
 
-    result = build_mc_process_result(path, class_movement_override="ET")
+    result = build_mc_process_result(path, class_movement_pair="ET/WT")
     assert result is not None
-    assert result["rows"][0]["movement"] == "ET"
+    by_dir = {row["payload"]["direction"]: row["movement"] for row in result["rows"]}
+    assert by_dir[1] == "ET"
+    assert by_dir[2] == "WT"
+
+
+def test_class_movement_pair_supports_reversed_order(tmp_path) -> None:
+    path = tmp_path / "00004785.txt"
+    first_counts = " ".join(["0000"] + ["0001"] + ["0000"] * 11)
+    second_counts = " ".join(["0001"] + ["0000"] * 12)
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN",
+                f"250504 0100 1 {first_counts}",
+                f"250504 0100 2 {second_counts}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = build_mc_process_result(path, class_movement_pair="ST/NT")
+    assert result is not None
+    by_dir = {row["payload"]["direction"]: row["movement"] for row in result["rows"]}
+    assert by_dir[1] == "ST"
+    assert by_dir[2] == "NT"

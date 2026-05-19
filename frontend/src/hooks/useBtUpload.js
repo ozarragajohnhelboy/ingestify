@@ -132,7 +132,7 @@ export function useBtUpload() {
   const metrocountMissingMovementCount = useMemo(
     () =>
       metrocountPlan.tasks.filter(
-        (item) => item.requiresMovementChoice && !item.classMovementOverride
+        (item) => item.requiresMovementChoice && !item.classMovementPair
       ).length,
     [metrocountPlan]
   );
