@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.rate_limit import limiter
-from app.services.db_plotter import csv_plot_preflight, plot_csv_file, plot_locations_list
+from app.services.db_plotter import plot_csv_file, plot_locations_list
 from app.services.gcs_client import (
     create_resumable_upload_session_url,
     download_blob_bytes,
@@ -342,16 +342,6 @@ def _execute_plot_job(body: PlotRequest) -> dict[str, Any]:
     filename = Path(body.object_name).name
 
     try:
-        if plot_type == "csv":
-            fast = csv_plot_preflight(filename, body.destination_prefix)
-            if fast is not None:
-                return {
-                    **fast,
-                    "plot_type": plot_type,
-                    "duration_ms": int((time.perf_counter() - t0) * 1000),
-                    "fast_path": True,
-                }
-
         try:
             file_bytes = download_blob_bytes(bucket_name, blob_name)
         except Exception as exc:
