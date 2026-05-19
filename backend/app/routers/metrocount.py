@@ -56,6 +56,9 @@ async def process_txt_file(
     request: Request,
     file: Annotated[UploadFile, File(...)],
     project_ref: Annotated[str | None, Form()] = None,
+    movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    # Backward compatibility for older UI clients.
     movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
     db: Session = Depends(get_db),
 ) -> MetroCountProcessResponse:
@@ -93,9 +96,35 @@ async def process_txt_file(
             raise HTTPException(status_code=400, detail={"message": "MetroCount validation failed", "errors": validation_errors})
 
         filename_movement = extract_mc_movement_from_filename(file.filename)
-        class_movement_override = movement_override if detected_kind == "class" and filename_movement is None else None
+        class_movement_pair: str | None = None
+        class_movement_override: str | None = None
+        if detected_kind == "class" and filename_movement is None:
+            has_dir1 = movement_dir_1 is not None
+            has_dir2 = movement_dir_2 is not None
+            if has_dir1 != has_dir2:
+                raise HTTPException(status_code=400, detail="Both movement_dir_1 and movement_dir_2 are required")
 
-        result = process_mc_txt_file(tmp_path, class_movement_override=class_movement_override)
+            if has_dir1 and has_dir2:
+                opposite = {
+                    "NT": "ST",
+                    "ST": "NT",
+                    "ET": "WT",
+                    "WT": "ET",
+                }
+                if opposite[movement_dir_1] != movement_dir_2:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Movement pair must be opposite directions only (NT/ST, ST/NT, ET/WT, WT/ET)",
+                    )
+                class_movement_pair = f"{movement_dir_1}/{movement_dir_2}"
+            else:
+                class_movement_override = movement_override
+
+        result = process_mc_txt_file(
+            tmp_path,
+            class_movement_pair=class_movement_pair,
+            class_movement_override=class_movement_override,
+        )
         if not result:
             raise HTTPException(status_code=400, detail="Unable to classify or parse MetroCount TXT")
         result["kind"] = detected_kind or result.get("kind")
@@ -156,6 +185,7 @@ async def process_txt_file(
                 run=run,
                 source=source,
                 parsed=parsed,
+                class_movement_pair=class_movement_pair,
                 class_movement_override=class_movement_override,
             )
             parser_name = "metrocount_txt_class"

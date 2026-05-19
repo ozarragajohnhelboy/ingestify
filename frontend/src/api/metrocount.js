@@ -13,7 +13,15 @@ export async function processMetrocountTxt(file, projectRef, requestId, movement
   const form = new FormData();
   form.append("file", file);
   if (projectRef) form.append("project_ref", projectRef);
-  if (movementOverride) form.append("movement_override", movementOverride);
+  if (movementOverride) {
+    const parts = movementOverride.split("/");
+    if (parts.length === 2) {
+      form.append("movement_dir_1", parts[0]);
+      form.append("movement_dir_2", parts[1]);
+    } else {
+      form.append("movement_override", movementOverride);
+    }
+  }
   const { data } = await api.post("/metrocount/process", form, {
     headers: { ...correlationHeaders(requestId) },
   });
