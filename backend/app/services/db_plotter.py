@@ -34,6 +34,30 @@ from app.services.vehicle_type_lookup import VehicleTypeResolver
 
 logger = logging.getLogger(__name__)
 
+
+def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
+    entry = str(entry_name or "").strip().upper()
+    exit_ = str(exit_name or "").strip().upper()
+    mapping = {
+        ("N", "S"): "ST",
+        ("S", "N"): "NT",
+        ("E", "W"): "WT",
+        ("W", "E"): "ET",
+        ("N", "E"): "NL",
+        ("S", "W"): "SL",
+        ("E", "S"): "EL",
+        ("W", "N"): "WL",
+        ("N", "W"): "NR",
+        ("S", "E"): "SR",
+        ("E", "N"): "ER",
+        ("W", "S"): "WR",
+        ("N", "N"): "NU",
+        ("S", "S"): "SU",
+        ("E", "E"): "EU",
+        ("W", "W"): "WU",
+    }
+    return mapping.get((entry, exit_))
+
 try:
     import openpyxl  # noqa: F401
 
@@ -651,7 +675,7 @@ def _build_csv_tbl_batch(
                 "exit_name": row.get("exit_name"),
                 "types": json.dumps(row_types) if row_types else None,
                 "interval_start": row.get("interval_start"),
-                "movement": row.get("movement"),
+                "movement": row.get("movement") or _movement(row.get("entry_name"), row.get("exit_name")),
                 "count_value": row.get("count_value"),
                 "payload": json.dumps(row.get("payload"), default=str) if row.get("payload") else None,
             }

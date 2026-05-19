@@ -11,6 +11,69 @@ if TYPE_CHECKING:
 
 _KIND_CLASS = "class"
 _KIND_VOLUME = "volume"
+_OPPOSITE_MOVEMENT = {
+    "NT": "ST",
+    "ST": "NT",
+    "ET": "WT",
+    "WT": "ET",
+}
+
+
+def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
+    entry = str(entry_name or "").strip().upper()
+    exit_ = str(exit_name or "").strip().upper()
+    mapping = {
+        ("N", "S"): "ST",
+        ("S", "N"): "NT",
+        ("E", "W"): "WT",
+        ("W", "E"): "ET",
+        ("N", "E"): "NL",
+        ("S", "W"): "SL",
+        ("E", "S"): "EL",
+        ("W", "N"): "WL",
+        ("N", "W"): "NR",
+        ("S", "E"): "SR",
+        ("E", "N"): "ER",
+        ("W", "S"): "WR",
+        ("N", "N"): "NU",
+        ("S", "S"): "SU",
+        ("E", "E"): "EU",
+        ("W", "W"): "WU",
+    }
+    return mapping.get((entry, exit_))
+
+
+# Inverse of the _movement mapping: movement code → (entry_name, exit_name)
+_MOVEMENT_TO_ENTRY_EXIT: dict[str, tuple[str, str]] = {
+    "ST": ("N", "S"),
+    "NT": ("S", "N"),
+    "WT": ("E", "W"),
+    "ET": ("W", "E"),
+    "NL": ("N", "E"),
+    "SL": ("S", "W"),
+    "EL": ("E", "S"),
+    "WL": ("W", "N"),
+    "NR": ("N", "W"),
+    "SR": ("S", "E"),
+    "ER": ("E", "N"),
+    "WR": ("W", "S"),
+    "NU": ("N", "N"),
+    "SU": ("S", "S"),
+    "EU": ("E", "E"),
+    "WU": ("W", "W"),
+}
+
+
+def _entry_exit_from_movement(
+    movement: str | None, fallback_entry: str | None = None, fallback_exit: str | None = None
+) -> tuple[str | None, str | None]:
+    """Return (entry_name, exit_name) for a known movement code, or the fallbacks."""
+    pair = _MOVEMENT_TO_ENTRY_EXIT.get(str(movement or "").strip().upper())
+    if pair:
+        return pair
+    return fallback_entry, fallback_exit
+
+
 _SITE_RE = re.compile(r"Site:\s*\[([^\]]+)\]\s*(.*)", re.IGNORECASE)
 _INPUT_RE = re.compile(r"Input\s+([AB]):\s*\d+\s*-\s*(.*?)\s*-\s*Lane=\s*(\d+)", re.IGNORECASE)
 _FILTER_RE = re.compile(r"Filter time:\s*(.+?)\s*=>\s*(.+?)\s*(?:\(\d+\))?\s*$", re.IGNORECASE)
@@ -435,28 +498,81 @@ def extract_mc_movement_from_filename(filename: str | None) -> str | None:
     }.get(token)
 
 
-def normalize_mc_txt_rows(parsed: dict[str, Any], *, class_movement_override: str | None = None) -> list[dict[str, Any]]:
+def _parse_class_movement_pair(class_movement_pair: str | None) -> tuple[str, str] | None:
+    if not class_movement_pair:
+        return None
+    normalized = class_movement_pair.strip().upper().replace("_", "/").replace("-", "/")
+    parts = [part.strip() for part in normalized.split("/") if part.strip()]
+    if len(parts) != 2:
+        return None
+    dir1, dir2 = parts
+    if _OPPOSITE_MOVEMENT.get(dir1) != dir2:
+        return None
+    return dir1, dir2
+
+
+def _class_direction_movements(
+    *,
+    file_movement: str | None,
+    class_movement_pair: str | None,
+    class_movement_override: str | None,
+) -> dict[int, str | None]:
+    if file_movement:
+        return {1: file_movement, 2: file_movement}
+
+    parsed_pair = _parse_class_movement_pair(class_movement_pair)
+    if parsed_pair is not None:
+        return {1: parsed_pair[0], 2: parsed_pair[1]}
+
+    # Backward compatibility for older clients that still send a single movement value.
+    legacy = (class_movement_override or "").strip().upper()
+    if legacy in _OPPOSITE_MOVEMENT:
+        return {1: legacy, 2: _OPPOSITE_MOVEMENT[legacy]}
+
+    return {1: None, 2: None}
+
+
+def normalize_mc_txt_rows(
+    parsed: dict[str, Any],
+    *,
+    class_movement_pair: str | None = None,
+    class_movement_override: str | None = None,
+) -> list[dict[str, Any]]:
     kind = parsed.get("kind")
     site_name = parsed.get("site_name") or Path(parsed.get("source_file") or "").stem
     file_movement = extract_mc_movement_from_filename(parsed.get("source_file") or parsed.get("object_name"))
     if kind == _KIND_CLASS:
-        movement = class_movement_override or file_movement
+        direction_movements = _class_direction_movements(
+            file_movement=file_movement,
+            class_movement_pair=class_movement_pair,
+            class_movement_override=class_movement_override,
+        )
         rows: list[dict[str, Any]] = []
         for row in parsed.get("rows", []):
             direction = int(row.get("direction") or 1)
+            movement = direction_movements.get(direction, direction_movements.get(1))
+            direction_str = str(direction)
             for class_idx, count_val in enumerate(row.get("class_counts") or [], start=1):
                 count = max(0, int(count_val or 0))
                 if not count:
                     continue
+                entry_name, exit_name = _entry_exit_from_movement(
+                    movement, fallback_entry=direction_str, fallback_exit=direction_str
+                )
                 rows.append(
                     {
                         "interval_start": row.get("interval_start"),
                         "movement": movement,
                         "types": [f"FHWA{class_idx}"],
                         "count_value": count,
-                        "entry_name": None,
-                        "exit_name": None,
-                        "payload": {"source_type": "mc_txt", "direction": direction, "class_number": class_idx},
+                        "entry_name": entry_name,
+                        "exit_name": exit_name,
+                        "payload": {
+                            "source_type": "mc_txt",
+                            "direction": direction,
+                            "class_number": class_idx,
+                            "movement_pair": class_movement_pair,
+                        },
                     }
                 )
         return rows
@@ -464,14 +580,17 @@ def normalize_mc_txt_rows(parsed: dict[str, Any], *, class_movement_override: st
     movement = file_movement or _movement_from_input_a(parsed.get("channel_a_desc"))
     rows = []
     for row in parsed.get("rows", []):
+        entry_name, exit_name = _entry_exit_from_movement(
+            movement, fallback_entry=site_name, fallback_exit=site_name
+        )
         rows.append(
             {
                 "interval_start": row.get("interval_start"),
-                "movement": movement,
+                "movement": movement or _movement(entry_name, exit_name),
                 "types": [],
                 "count_value": max(0, int(row.get("channel_a") or 0)),
-                "entry_name": site_name,
-                "exit_name": site_name,
+                "entry_name": entry_name,
+                "exit_name": exit_name,
                 "payload": {
                     "source_type": "mc_txt",
                     "date_str": row.get("date_str"),
@@ -484,11 +603,20 @@ def normalize_mc_txt_rows(parsed: dict[str, Any], *, class_movement_override: st
     return rows
 
 
-def build_mc_process_result(path: str | Path, *, class_movement_override: str | None = None) -> dict[str, Any] | None:
+def build_mc_process_result(
+    path: str | Path,
+    *,
+    class_movement_pair: str | None = None,
+    class_movement_override: str | None = None,
+) -> dict[str, Any] | None:
     parsed = parse_mc_txt_file(path)
     if not parsed:
         return None
-    rows = normalize_mc_txt_rows(parsed, class_movement_override=class_movement_override)
+    rows = normalize_mc_txt_rows(
+        parsed,
+        class_movement_pair=class_movement_pair,
+        class_movement_override=class_movement_override,
+    )
     kind = parsed.get("kind") or detect_mc_txt_kind(path)
     return {
         "kind": kind,
@@ -540,6 +668,7 @@ def ingest_mc_class_txt_rows(
     source: dict,
     parsed: dict,
     *,
+    class_movement_pair: str | None = None,
     class_movement_override: str | None = None,
 ) -> int:
     from app.services import job_trans_store
@@ -565,10 +694,20 @@ def ingest_mc_class_txt_rows(
         dim=dim,
         rows=normalize_mc_txt_rows(
             {**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name},
+            class_movement_pair=class_movement_pair,
             class_movement_override=class_movement_override,
         ),
     )
 
 
-def process_mc_txt_file(path: str | Path, *, class_movement_override: str | None = None) -> dict[str, Any] | None:
-    return build_mc_process_result(path, class_movement_override=class_movement_override)
+def process_mc_txt_file(
+    path: str | Path,
+    *,
+    class_movement_pair: str | None = None,
+    class_movement_override: str | None = None,
+) -> dict[str, Any] | None:
+    return build_mc_process_result(
+        path,
+        class_movement_pair=class_movement_pair,
+        class_movement_override=class_movement_override,
+    )

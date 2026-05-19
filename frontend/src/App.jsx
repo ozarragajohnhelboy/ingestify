@@ -397,9 +397,9 @@ export default function App() {
                           <span className={`text-xs font-mono break-all ${u.theme.text}`}>{item.fileName}</span>
                           {item.requiresMovementChoice && (
                             <div className="mt-1 flex items-center gap-2">
-                              <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>Movement</label>
+                              <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>Direction map</label>
                               <select
-                                value={item.classMovementOverride || ""}
+                                value={item.classMovementPair || ""}
                                 onChange={(e) => u.setMetrocountQueueMovement(itemKey, e.target.value)}
                                 className={`rounded border px-1.5 py-0.5 text-[11px] ${
                                   u.d
@@ -408,10 +408,10 @@ export default function App() {
                                 }`}
                               >
                                 <option value="" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>Select</option>
-                                <option value="NT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>NT</option>
-                                <option value="ST" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>ST</option>
-                                <option value="ET" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>ET</option>
-                                <option value="WT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>WT</option>
+                                <option value="NT/ST" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>1=NT, 2=ST</option>
+                                <option value="ST/NT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>1=ST, 2=NT</option>
+                                <option value="ET/WT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>1=ET, 2=WT</option>
+                                <option value="WT/ET" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>1=WT, 2=ET</option>
                               </select>
                             </div>
                           )}

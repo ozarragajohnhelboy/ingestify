@@ -17,14 +17,31 @@ from app.services.raw_ingest import ingest_trj_file
 logger = logging.getLogger(__name__)
 
 
+"""
+Description: Normalizes a GCS prefix/path so it uses forward slashes and has no leading/trailing slashes.
+Input: prefix: The raw source prefix/path. Can be None.
+Output: A cleaned prefix string.
+"""
 def _normalize_prefix(prefix: str | None) -> str:
     return str(prefix or "").strip().replace("\\", "/").strip("/")
 
 
+"""
+Description: Normalizes a file path or file name for duplicate comparison.
+Input: value: The raw file path or file name. Can be None.
+Output: A lowercase, cleaned file key using forward slashes.
+"""
 def _normalize_file_key(value: str | None) -> str:
     return str(value or "").strip().replace("\\", "/").lower()
 
-
+"""
+Description: Builds possible duplicate-check keys for a TRJ file.
+This allows duplicate checking to work whether the database stores:
+    - the full file path
+    - only the file name
+Input: value: The raw file path or file name. Can be None.
+Output: A set containing possible normalized file key variants.
+"""
 def _file_key_variants(value: str | None) -> set[str]:
     normalized = _normalize_file_key(value)
 
@@ -35,7 +52,15 @@ def _file_key_variants(value: str | None) -> set[str]:
         normalized,
         Path(normalized).name.lower(),
     }
-
+"""
+Description: Builds the GCS source prefix where TRJ files are expected to be stored.
+    Example output: moved-from-storage/26-360050/001
+Input:
+    project_id: The project ID entered by the user.
+    location_id: The location/custom ID entered by the user.
+Output:
+    The final GCS prefix used to search for TRJ files.
+"""
 def build_trj_source_prefix(
     *,
     project_id: str,
@@ -51,7 +76,11 @@ def build_trj_source_prefix(
 
     return f"{base_prefix}/{project_id}/{location_id}"
 
-
+"""
+Description: Finds all TRJ files in the configured GCS bucket under the given source prefix.
+Input: source_prefix: The GCS prefix/folder where TRJ files should be searched.
+Output: A sorted list of GCS blob objects ending in .trj.
+"""
 def find_trj_blobs(
     *,
     source_prefix: str,
@@ -71,7 +100,16 @@ def find_trj_blobs(
     blobs.sort(key=lambda blob: blob.name)
     return blobs
 
+"""
+Description: Gets all TRJ file names/paths that were already ingested for the project.
+This prevents the app from processing the same TRJ file again.
 
+Input:
+db: Active database session.
+project: The project database record returned by ensure_project().
+
+Output: A set of normalized file keys already found in dim_job_trans.file_name.
+"""
 def get_already_ingested_trj_file_keys(
     db: Session,
     *,
@@ -100,6 +138,40 @@ def get_already_ingested_trj_file_keys(
 
     return existing_keys
 
+"""
+    Description:
+        Main TRJ ingestion function.
+
+        This function:
+        1. Validates project_id and location_id.
+        2. Builds or normalizes the GCS source prefix.
+        3. Finds TRJ files from GCS.
+        4. Checks dim_job_trans.file_name to skip already-ingested files.
+        5. Creates a trj_ingest_run record in dim_job_trans.
+        6. Downloads new TRJ files to a temporary folder.
+        7. Calls ingest_trj_file() to store TRJ data in the database.
+        8. Updates the run status, counts, and metadata.
+        9. Returns the ingestion summary.
+
+    Input:
+        db: Active database session.
+        project_id: The project ID entered by the user.
+        location_id: The location/custom ID entered by the user.
+        source_prefix: Optional custom GCS prefix. If not provided, the prefix is built automatically.
+
+    Output:
+        A dictionary containing the ingestion result, including:
+        - success status
+        - project_id
+        - location_id
+        - bucket
+        - source_prefix
+        - number of ingested TRJ files
+        - trajectory count
+        - skipped duplicate files
+        - run ID
+        - message
+"""
 
 def ingest_trj_files_to_database(
     db: Session,
@@ -140,6 +212,18 @@ def ingest_trj_files_to_database(
         project=project,
     )
 
+    """
+    Description: Checks whether a GCS TRJ blob was already ingested for this project.
+        It compares the blob name against the existing file keys from dim_job_trans.file_name.
+        This supports both full object paths and basename-only file names.
+
+    Input:
+        blob: The GCS blob object being checked.
+
+    Output:
+        True if the blob was already ingested.
+        False if the blob is new and should still be processed.
+    """
 
     def _blob_already_ingested(blob: Any) -> bool:
         blob_keys = _file_key_variants(str(blob.name))
