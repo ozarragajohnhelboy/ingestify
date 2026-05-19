@@ -48,6 +48,7 @@ class MetroCountProcessResponse(BaseModel):
     run_trans_id: str | None = None
     source_trans_id: str | None = None
     existing_trans_id: str | None = None
+    overwritten: bool = False
 
 
 @router.post("/process", response_model=MetroCountProcessResponse)
@@ -64,8 +65,8 @@ async def process_txt_file(
 ) -> MetroCountProcessResponse:
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename")
-    if Path(file.filename).suffix.lower() != ".txt":
-        raise HTTPException(status_code=400, detail="Only .txt MetroCount files are supported")
+    if Path(file.filename).suffix.lower() not in {".txt", ".prn"}:
+        raise HTTPException(status_code=400, detail="Only .txt or .prn MetroCount files are supported")
     filename_error = validate_mc_filename(file.filename)
     if filename_error:
         raise HTTPException(status_code=400, detail=filename_error)
@@ -153,7 +154,7 @@ async def process_txt_file(
             source="mc_txt",
             content_hash=content_hash,
         )
-        if existing is not None:
+        if existing is not None and str((existing.file_name or "")).strip().lower() == str(file.filename).strip().lower():
             run.status = "reused"
             run.file_name = file.filename
             run.parsing_method = "metrocount_txt_duplicate"
@@ -172,6 +173,7 @@ async def process_txt_file(
                 inserted_count=0,
                 run_trans_id=str(run.trans_id),
                 existing_trans_id=str(existing.trans_id),
+                overwritten=False,
             )
 
         source = {
@@ -191,7 +193,12 @@ async def process_txt_file(
             parser_name = "metrocount_txt_class"
             capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
         else:
-            inserted = ingest_mc_txt_rows(db, run=run, source=source, parsed=parsed)
+            inserted = ingest_mc_txt_rows(
+                db,
+                run=run,
+                source=source,
+                parsed=parsed,
+            )
             parser_name = "metrocount_txt_volume"
             capture_date = parsed.get("filter_start")
 
@@ -209,6 +216,8 @@ async def process_txt_file(
             "row_count": result["row_count"],
             "inserted_count": inserted,
             "content_hash": content_hash,
+            "overwritten": False,
+            "overwritten_trans_id": None,
         }
         db.commit()
 
@@ -219,6 +228,8 @@ async def process_txt_file(
             inserted_count=inserted,
             run_trans_id=str(run.trans_id),
             source_trans_id=str(source_dim.trans_id) if source_dim else None,
+            existing_trans_id=None,
+            overwritten=False,
         )
     except HTTPException:
         db.rollback()

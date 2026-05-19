@@ -68,18 +68,21 @@ export function useBtUpload() {
 
   useLayoutEffect(() => {
     const el = folderInputRef.current;
+    const fileEl = fileInputRef.current;
     if (!el) return;
     if (activeUploadTab === "metrocount") {
       el.removeAttribute("webkitdirectory");
       el.removeAttribute("directory");
       el.setAttribute("multiple", "");
-      el.setAttribute("accept", ".txt,text/plain");
+      el.setAttribute("accept", ".txt,.prn,text/plain");
+      if (fileEl) fileEl.setAttribute("accept", ".txt,.prn,text/plain");
       return;
     }
     el.setAttribute("webkitdirectory", "");
     el.setAttribute("directory", "");
     el.setAttribute("multiple", "");
     el.removeAttribute("accept");
+    if (fileEl) fileEl.removeAttribute("accept");
   }, [activeUploadTab]);
 
   useEffect(() => {
@@ -212,9 +215,12 @@ export function useBtUpload() {
     }
 
     if (activeUploadTab === "metrocount") {
-      const ignored = list.filter((file) => getExtension(file.name) !== ".txt").length;
+      const ignored = list.filter((file) => {
+        const ext = getExtension(file.name);
+        return ext !== ".txt" && ext !== ".prn";
+      }).length;
       if (ignored > 0) {
-        setBannerAlert({ summary: `${ignored} non-TXT file(s) were ignored.` });
+        setBannerAlert({ summary: `${ignored} non-MetroCount file(s) were ignored (.txt/.prn only).` });
       }
       await appendMetrocountItems(
         list,
@@ -246,12 +252,15 @@ export function useBtUpload() {
     if (activeUploadTab === "metrocount") {
       const droppedFiles = Array.from(e.dataTransfer.files || []);
       if (!droppedFiles.length) {
-        setBannerAlert({ summary: "Drop .txt files here." });
+        setBannerAlert({ summary: "Drop .txt or .prn files here." });
         return;
       }
-      const ignored = droppedFiles.filter((file) => getExtension(file.name) !== ".txt").length;
+      const ignored = droppedFiles.filter((file) => {
+        const ext = getExtension(file.name);
+        return ext !== ".txt" && ext !== ".prn";
+      }).length;
       if (ignored > 0) {
-        setBannerAlert({ summary: `${ignored} non-TXT file(s) were ignored.` });
+        setBannerAlert({ summary: `${ignored} non-MetroCount file(s) were ignored (.txt/.prn only).` });
       }
       await appendMetrocountItems(
         droppedFiles,

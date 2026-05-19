@@ -30,7 +30,9 @@ def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
     assert len(rows) == 2
     assert rows[0]["movement"] == "NT"
     assert rows[0]["count_value"] == 5
-    assert rows[0]["entry_name"] == "NETTOR ST"
+    assert rows[0]["entry_name"] == "S"
+    assert rows[0]["exit_name"] == "N"
+    assert rows[0]["lane"] == 1
 
 
 def test_detects_class_and_normalizes_rows(tmp_path) -> None:
@@ -54,12 +56,15 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert parsed["kind"] == "class"
     rows = normalize_mc_txt_rows(parsed)
     assert len(rows) == 2
-    assert rows[0]["movement"] is None
+    assert rows[0]["movement"] == "NT"
     assert rows[0]["types"] == ["FHWA1"]
     assert rows[0]["count_value"] == 1
-    assert rows[0]["entry_name"] is None
-    assert rows[0]["exit_name"] is None
+    assert rows[0]["entry_name"] == "S"
+    assert rows[0]["exit_name"] == "N"
+    assert rows[0]["lane"] is None
     assert rows[-1]["types"] == ["FHWA13"]
+    assert rows[-1]["count_value"] == 3
+    assert rows[-1]["lane"] is None
 
 
 def test_build_process_result_returns_auto_classified_payload(tmp_path) -> None:
@@ -169,6 +174,7 @@ def test_class_movement_pair_applies_direction_1_and_2_when_filename_has_no_boun
     by_dir = {row["payload"]["direction"]: row["movement"] for row in result["rows"]}
     assert by_dir[1] == "ET"
     assert by_dir[2] == "WT"
+    assert all(row["lane"] is None for row in result["rows"])
 
 
 def test_class_movement_pair_supports_reversed_order(tmp_path) -> None:
@@ -191,3 +197,58 @@ def test_class_movement_pair_supports_reversed_order(tmp_path) -> None:
     by_dir = {row["payload"]["direction"]: row["movement"] for row in result["rows"]}
     assert by_dir[1] == "ST"
     assert by_dir[2] == "NT"
+    assert all(row["lane"] is None for row in result["rows"])
+
+
+def test_filename_bound_lane_suffix_sets_single_class_lane(tmp_path) -> None:
+    path = tmp_path / "00004785 E2.txt"
+    first_counts = " ".join(["0001"] + ["0000"] * 12)
+    second_counts = " ".join(["0000", "0001"] + ["0000"] * 11)
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN",
+                f"250504 0100 1 {first_counts}",
+                f"250504 0100 2 {second_counts}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    rows = normalize_mc_txt_rows(parsed)
+    assert rows
+    assert all(row["movement"] == "ET" for row in rows)
+    assert all(row["lane"] == 2 for row in rows)
+
+
+def test_two_tube_prn_volume_parses_lane_rows_and_direction_token(tmp_path) -> None:
+    path = tmp_path / "00000382.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "040.ew.sa.pd va39xmfx0000 01 0000 102725 2400 102725 0060 02 2 100    54   210",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 24000000",
+                "'                    '                    'sells station road",
+                "01 02        0001 0002",
+                "00 00",
+                "01 01 2 0100 0001 0001",
+                "01 01 2 0200 0002 0001",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["kind"] == "volume"
+    assert parsed.get("format") == "two_tube"
+
+    rows = normalize_mc_txt_rows(parsed)
+    assert len(rows) == 4
+    assert rows[0]["lane"] == 1
+    assert rows[1]["lane"] == 2
+    assert rows[0]["movement"] == "WT"
+    assert rows[0]["entry_name"] == "E"
+    assert rows[0]["exit_name"] == "W"

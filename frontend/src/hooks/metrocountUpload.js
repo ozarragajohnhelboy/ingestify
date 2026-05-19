@@ -14,12 +14,16 @@ function movementFromFilename(fileName) {
   const parts = stem.split(/\s+/).filter(Boolean);
   if (parts.length < 2) return null;
   const token = parts[1].toUpperCase();
+  // Accept N/S/E/W with optional B (bound suffix like NB, EB) and optional digit (NB1, E2)
+  const match = token.match(/^([NSEW])B?\d*$/);
+  if (!match) return null;
+  const dir = match[1];
   return {
     N: "NT",
     S: "ST",
     E: "ET",
     W: "WT",
-  }[token] || null;
+  }[dir] || null;
 }
 
 function normalizeMovementPair(value) {
@@ -60,6 +64,7 @@ export async function detectMetrocountKind(file) {
     if (!lines.length) return "unknown";
     if (lines.some((l) => l.startsWith("*BEGIN"))) return "class";
     if (lines.some((l) => /^\d{6}\s+\d{4}\s+[12]\s+/.test(l))) return "class";
+    if (lines.some((l) => /^\d{2}\s+\d{2}\s+2\s+\d{4}\s+\d+\s+\d+\s*$/.test(l))) return "volume";
     const text = lines.join("\n").toLowerCase();
     if (text.includes("event list report") || text.includes("column legend:")) return "volume";
     return "unknown";
@@ -93,8 +98,8 @@ export function computeMetrocountPlan(fileItems) {
   for (const item of fileItems) {
     const fileName = getBaseName(item.relativePath);
     const ext = getExtension(fileName);
-    if (ext !== ".txt") {
-      skipped.push(`${fileName}: only .txt files are accepted for MetroCount DB processing`);
+    if (ext !== ".txt" && ext !== ".prn") {
+      skipped.push(`${fileName}: only .txt or .prn files are accepted for MetroCount DB processing`);
       continue;
     }
     const key = fileName.toLowerCase();
@@ -141,18 +146,29 @@ export async function appendMetrocountItems(
   setClientHint,
   setBannerAlert
 ) {
-  const txtOnly = incomingFiles.filter((file) => getExtension(file.name) === ".txt");
-  if (!txtOnly.length) {
-    setBannerAlert({ summary: "MetroCount accepts .txt files only." });
+  const mcFiles = incomingFiles.filter((file) => {
+    const ext = getExtension(file.name);
+    return ext === ".txt" || ext === ".prn";
+  });
+  if (!mcFiles.length) {
+    setBannerAlert({ summary: "MetroCount accepts .txt or .prn files only." });
     return;
   }
   const seen = new Set(fileItems.map((item) => metrocountFileKey(item.file)));
   const dedupedIncoming = [];
-  for (const file of txtOnly) {
+  for (const file of mcFiles) {
     const key = metrocountFileKey(file);
     if (seen.has(key)) continue;
     seen.add(key);
-    dedupedIncoming.push({ file, relativePath: file.name, mcKind: await detectMetrocountKind(file) });
+    const mcKind = await detectMetrocountKind(file);
+    const fileMovement = movementFromFilename(file.name);
+    dedupedIncoming.push({
+      file,
+      relativePath: file.name,
+      mcKind,
+      fileMovement,
+      requiresMovementChoice: mcKind === "class" && !fileMovement,
+    });
   }
   if (!dedupedIncoming.length) {
     setBannerAlert({ summary: "All selected files are already in queue." });
