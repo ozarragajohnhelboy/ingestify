@@ -244,9 +244,9 @@ export default function App() {
                 }}
                 onDrop={u.onFolderDrop}
               >
-                <p className={`text-base font-bold ${u.theme.text}`}>Choose TXT file(s)</p>
+                <p className={`text-base font-bold ${u.theme.text}`}>Choose MetroCount file(s)</p>
                 <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
-                  Click to browse, or drag MetroCount .txt files onto this area.
+                  Click to browse, or drag MetroCount .txt/.prn files onto this area.
                 </p>
                 {u.folderLabel ? (
                   <p className={`mt-2 text-sm font-mono ${u.theme.textSub}`}>

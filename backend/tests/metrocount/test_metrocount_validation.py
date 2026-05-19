@@ -97,6 +97,30 @@ def test_validate_volume_upload_allows_missing_optional_metadata(tmp_path) -> No
 
 def test_validate_filename_numeric_rule() -> None:
     assert validate_mc_filename("00004785.txt") is None
+    assert validate_mc_filename("00004785.prn") is None
     assert validate_mc_filename("00038275 E.txt") is None
     assert validate_mc_filename("00038275 W.txt") is None
     assert validate_mc_filename("metrocount.txt") is not None
+
+
+def test_validate_two_tube_volume_upload_ok(tmp_path) -> None:
+    path = tmp_path / "00038275.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "040.ew.sa.pd va39xmfx0000 01 0000 102725 2400 102725 0060 02 2 100    54   210",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 24000000",
+                "'                    '                    'sells station road",
+                "01 02        0001 0002",
+                "00 00",
+                "01 01 2 0100 0001 0001",
+                "01 01 2 0200 0002 0001",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="00038275.prn")
+    assert kind == "volume"
+    assert errors == []
+    assert isinstance(warnings, list)

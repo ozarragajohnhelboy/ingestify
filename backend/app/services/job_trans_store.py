@@ -520,6 +520,7 @@ def insert_mc_txt_transactions(
             entry_name=row.get("entry_name"),
             exit_name=row.get("exit_name"),
             types=row.get("types"),
+            lane=row.get("lane"),
             count_value=row.get("count_value"),
             payload=_clean_job_payload(row.get("payload")),
         )
