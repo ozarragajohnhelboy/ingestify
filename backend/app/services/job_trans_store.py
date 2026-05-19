@@ -42,7 +42,11 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
     "count_value",
 }
 
-# Compass approach/departure legs per TMC movement (Cars, Bikes, Buses, Trucks, Duals, TTST, …).
+# ── Manual-count CSV: movement → compass entry/exit (db_plotter via apply_csv_entry_exit_for_row) ──
+#
+# CSV headers are turn codes (NT, ST, …). Stored tbl_job_trans rows use compass legs (S/N for NT),
+# not the letter-split from the header. Peds columns (NEB, …) are excluded.
+
 TMC_MOVEMENT_TO_ENTRY_EXIT = {
     "NT": {"entry_name": "S", "exit_name": "N"},
     "ST": {"entry_name": "N", "exit_name": "S"},

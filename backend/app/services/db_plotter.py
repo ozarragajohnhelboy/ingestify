@@ -1,7 +1,10 @@
 """Post-upload database plotting (ALG-Middleware-Suite parity).
 
-Manual-count CSV      → dim_job_trans + tbl_job_trans (TRJ-shaped rows)
-Locations List Excel  → dim_loc + tbl_proj_details (ALG metadata overflow)
+Entry points (called from upload.py after GCS upload):
+  plot_csv_file()         — manual-count CSV → dim_job_trans + tbl_job_trans
+  plot_locations_list() — Locations List Excel → dim_loc + tbl_proj_details
+
+Parsing lives in alg_parity.py; entry/exit mapping in job_trans_store.py.
 """
 from __future__ import annotations
 
@@ -36,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
+    """Derive movement code from compass entry/exit (raw_ingest parity); fallback if CSV header omitted movement."""
     entry = str(entry_name or "").strip().upper()
     exit_ = str(exit_name or "").strip().upper()
     mapping = {
@@ -73,7 +77,11 @@ except ImportError:
     _HAS_XLRD = False
 
 
+# ── Shared project / schema helpers ───────────────────────────────────────────
+
+
 def _ensure_project(conn: Any, project_code: str) -> str:
+    """Return dim_proj.proj_id; insert project row when missing."""
     row = conn.execute(
         text("SELECT proj_id::text FROM dim_proj WHERE project_code = :code"),
         {"code": project_code},
@@ -120,7 +128,11 @@ def _dim_loc_column_names() -> frozenset[str]:
 
 
 def _dim_loc_has(column: str) -> bool:
+    """True when dim_loc has optional columns (payload, loc_index) after migration."""
     return column in _dim_loc_column_names()
+
+
+# ── dim_loc (Locations List + CSV location link) ─────────────────────────────
 
 
 def _warn_dim_loc_schema_once() -> None:
@@ -166,6 +178,7 @@ def _location_index_lookup_values(location_index: str | None) -> list[str]:
 
 
 def _find_loc_id_by_index(conn: Any, proj_id: str, location_index: str) -> str | None:
+    """Match loc_index column or payload->>'location_index' (001, 1, etc.)."""
     for idx in _location_index_lookup_values(location_index):
         if _dim_loc_has("loc_index"):
             row = conn.execute(
@@ -403,6 +416,9 @@ def _upsert_location_meta(conn: Any, proj_id: str, location_number: str, detail_
     )
 
 
+# ── Manual-count CSV → dim_job_trans + tbl_job_trans ─────────────────────────
+
+
 def _delete_tbl_job_trans_for_trans(conn: Any, trans_id: str) -> int:
     """Remove interval rows before replacing CSV data on re-upload."""
     result = conn.execute(
@@ -448,6 +464,7 @@ def _insert_dim_job_trans_source(
     file_name: str,
     dim_payload: dict[str, Any],
 ) -> None:
+    """One dim_job_trans row per uploaded CSV file (source_file metadata)."""
     conn.execute(
         text("""
             INSERT INTO dim_job_trans (
@@ -478,6 +495,7 @@ def _insert_tbl_job_trans_batch(
     conn: Any,
     batch: list[dict[str, Any]],
 ) -> None:
+    """Bulk insert interval/movement rows built by _build_csv_tbl_batch."""
     if not batch:
         return
     conn.execute(
@@ -509,6 +527,7 @@ def _insert_tbl_job_trans_batch(
 
 
 def _find_existing_trans_id(conn: Any, proj_id: str, file_name: str) -> str | None:
+    """Find prior plot for same project + filename (re-upload replaces same trans_id)."""
     row = conn.execute(
         text("""
             SELECT trans_id::text FROM dim_job_trans
@@ -525,6 +544,9 @@ def _find_existing_trans_id(conn: Any, proj_id: str, file_name: str) -> str | No
     return row[0] if row else None
 
 
+# ── Locations List Excel → dim_loc + tbl_proj_details ────────────────────────
+
+
 def plot_locations_list(
     file_bytes: bytes,
     filename: str,
@@ -532,6 +554,7 @@ def plot_locations_list(
     *,
     plot_project_code: str | None = None,
 ) -> dict:
+    """Plot every location row to dim_loc; street overflow JSON to tbl_proj_details."""
     engine = get_engine()
     if engine is None:
         return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": "DB not configured"}
@@ -659,6 +682,7 @@ def _build_csv_tbl_batch(
     type_resolver.set_default_from_object_name(object_name)
     batch: list[dict[str, Any]] = []
     for idx, raw_row in enumerate(data_rows):
+        # Resolve BT-CARS / BT-BIKES / … then apply TMC entry/exit compass mapping.
         row_types, vehicle_type_id = type_resolver.resolve(raw_row, object_name=object_name)
         row = prepare_csv_row_for_insert(
             raw_row, resolved_types=row_types, object_name=object_name
@@ -689,6 +713,11 @@ def plot_csv_file(
     object_name: str,
     destination_prefix: str,
 ) -> dict:
+    """
+    Downloaded CSV bytes → parse → dim_job_trans (file) + tbl_job_trans (intervals).
+
+    Re-upload of the same filename deletes old tbl_job_trans rows and refreshes dim_job_trans.
+    """
     engine = get_engine()
     if engine is None:
         return {"plotted": False, "table": "tbl_job_trans", "rows_inserted": 0, "skipped_reason": "DB not configured"}
@@ -748,6 +777,7 @@ def plot_csv_file(
             replaced = bool(existing_trans_id)
             trans_id = existing_trans_id or str(uuid.uuid4())
 
+            # Same CSV name → keep trans_id, wipe interval rows, update file metadata.
             if existing_trans_id:
                 deleted = _delete_tbl_job_trans_for_trans(conn, trans_id)
                 _update_dim_job_trans_source(
