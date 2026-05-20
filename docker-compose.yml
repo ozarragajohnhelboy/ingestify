@@ -40,6 +40,23 @@ services:
       start_period: 25s
     restart: unless-stopped
 
+  queue-init:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
+    volumes:
+      - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    command: ["python", "-m", "app.workers.queue_init"]
+    restart: "no"
+
   worker-transaction:
     build:
       context: ./backend
@@ -54,6 +71,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
     command: ["python", "-m", "app.workers.transaction_worker"]
     restart: unless-stopped
 
@@ -71,6 +90,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
     command: ["python", "-m", "app.workers.db_worker"]
     restart: unless-stopped
 
@@ -88,6 +109,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
     command: ["python", "-m", "app.workers.status_worker"]
     restart: unless-stopped
 
