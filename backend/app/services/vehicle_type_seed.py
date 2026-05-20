@@ -49,10 +49,18 @@ def ensure_vehicle_types_seeded(conn: Any) -> int:
     inserted = 0
     for row in VEHICLE_TYPE_SEED:
         exists = conn.execute(
-            text("SELECT 1 FROM dim_vehicle_type WHERE type_code = :code LIMIT 1"),
+            text("SELECT manual_count_folder FROM dim_vehicle_type WHERE type_code = :code LIMIT 1"),
             {"code": row["type_code"]},
         ).fetchone()
         if exists:
+            if row.get("manual_count_folder") and exists[0] is None:
+                conn.execute(
+                    text(
+                        "UPDATE dim_vehicle_type SET manual_count_folder = :folder"
+                        " WHERE type_code = :code"
+                    ),
+                    {"folder": row["manual_count_folder"], "code": row["type_code"]},
+                )
             continue
         conn.execute(
             text("""

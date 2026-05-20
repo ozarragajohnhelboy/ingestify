@@ -1,4 +1,7 @@
-export const MANUAL_COUNT_FOLDERS = ["Bikes", "Peds", "Cars", "Trucks", "Buses", "Duals", "TTST"];
+export const MANUAL_COUNT_FOLDERS = [
+  "Bikes", "Peds", "Cars", "Trucks", "Buses", "Duals", "TTST",
+  ...Array.from({ length: 13 }, (_, i) => `Class ${i + 1}`),
+];
 
 export const GENERATED_ROOT_PREFIX = "moved-from-storage";
 

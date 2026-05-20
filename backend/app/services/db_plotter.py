@@ -1,7 +1,9 @@
 """Post-upload database plotting (ALG-Middleware-Suite parity).
 
 Entry points (called from upload.py after GCS upload):
-  plot_csv_file()         — manual-count CSV → dim_job_trans + tbl_job_trans
+  plot_csv_file()         — all manual-count CSVs (Cars, Bikes, Peds, Trucks,
+                            Buses, Duals, TTST, Class 1–13) → dim_job_trans +
+                            tbl_job_trans only; does not create dim_loc
   plot_locations_list() — Locations List Excel → dim_loc + tbl_proj_details
 
 Parsing lives in alg_parity.py; entry/exit mapping in job_trans_store.py.
@@ -328,22 +330,17 @@ def _ensure_loc_id_for_csv(
     *,
     source_file: str,
 ) -> str | None:
-    """Resolve dim_loc.loc_id for a CSV; create a minimal dim_loc row when missing."""
+    """
+    Resolve dim_loc for any manual-count CSV (Cars, Bikes, Peds, Class, etc.).
+
+    Lookup only — never inserts dim_loc. New dim_loc rows come only from
+    plot_locations_list() (Locations List Excel). If no match, returns None and
+    tbl_job_trans rows are stored with loc_id NULL.
+    """
     if not location_index:
         return None
     normalized = parse_location_index(location_index) or location_index.strip()
-    loc_id = _resolve_loc_id(conn, proj_id, normalized)
-    if loc_id:
-        return loc_id
-    return _ensure_dim_loc_location_index(
-        conn,
-        proj_id=proj_id,
-        location_index=normalized,
-        ns="",
-        ew="",
-        city=None,
-        source_file=source_file,
-    )
+    return _resolve_loc_id(conn, proj_id, normalized)
 
 
 def _dim_loc_update_sets(
@@ -715,6 +712,10 @@ def plot_csv_file(
 ) -> dict:
     """
     Downloaded CSV bytes → parse → dim_job_trans (file) + tbl_job_trans (intervals).
+
+    Applies to every manual-count folder (Cars, Bikes, Peds, Trucks, Buses, Duals,
+    TTST, Class 1–13). Links to dim_loc only when a Locations List row already exists;
+    otherwise loc_id stays NULL.
 
     Re-upload of the same filename deletes old tbl_job_trans rows and refreshes dim_job_trans.
     """
