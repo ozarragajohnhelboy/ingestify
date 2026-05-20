@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from typing import Any
 
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
+_thread_state = threading.local()
 
 
 def _import_pika():
@@ -88,36 +90,65 @@ def _publish_raw(channel, queue_name: str, payload: dict[str, Any]) -> None:
     )
 
 
-def publish_message(queue_name: str, payload: dict[str, Any]) -> None:
+def _ensure_topology_once(channel) -> None:
+    if getattr(channel, "_topology_ready", False):
+        return
+    ensure_topology(channel)
+    setattr(channel, "_topology_ready", True)
+
+
+def _get_publish_channel():
+    channel = getattr(_thread_state, "channel", None)
+    if channel is not None:
+        try:
+            if channel.is_open:
+                _ensure_topology_once(channel)
+                return channel
+        except Exception:
+            pass
+
     connection = open_connection()
+    channel = connection.channel()
+    _ensure_topology_once(channel)
+    _thread_state.connection = connection
+    _thread_state.channel = channel
+    return channel
+
+
+def _publish_with_cached_channel(queue_name: str, payload: dict[str, Any]) -> None:
     try:
-        channel = connection.channel()
-        ensure_topology(channel)
+        channel = _get_publish_channel()
         _publish_raw(channel, queue_name, payload)
+        return
+    except Exception:
+        logger.warning("Publish with cached channel failed; retrying with fresh connection", exc_info=True)
+
+    # One retry with fresh connection to recover from stale channel/connection.
+    fresh = open_connection(max_attempts=2)
+    try:
+        fresh_channel = fresh.channel()
+        ensure_topology(fresh_channel)
+        _publish_raw(fresh_channel, queue_name, payload)
+        _thread_state.connection = fresh
+        _thread_state.channel = fresh_channel
+        fresh = None
     finally:
-        connection.close()
+        if fresh is not None:
+            fresh.close()
+
+
+def publish_message(queue_name: str, payload: dict[str, Any]) -> None:
+    _publish_with_cached_channel(queue_name, payload)
 
 
 def publish_retry(queue_name: str, payload: dict[str, Any]) -> None:
-    connection = open_connection()
-    try:
-        channel = connection.channel()
-        ensure_topology(channel)
-        _publish_raw(channel, get_retry_queue_name(queue_name), payload)
-    finally:
-        connection.close()
+    _publish_with_cached_channel(get_retry_queue_name(queue_name), payload)
 
 
 def publish_dead(payload: dict[str, Any], *, error: str) -> None:
     settings = get_settings()
     message = {**payload, "dead_letter_error": error}
-    connection = open_connection()
-    try:
-        channel = connection.channel()
-        ensure_topology(channel)
-        _publish_raw(channel, settings.queue_dead_letter, message)
-    finally:
-        connection.close()
+    _publish_with_cached_channel(settings.queue_dead_letter, message)
 
 
 def ensure_topology_online() -> None:

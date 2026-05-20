@@ -8,9 +8,9 @@ from app.config import get_settings
 from app.db import get_session_factory
 from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus
 from app.services.async_jobs import (
-    find_async_job_by_idempotency_key,
     find_completed_async_job_by_idempotency_key,
     get_async_job,
+    get_async_job_payload,
     set_async_job_status,
 )
 from app.services.rabbitmq_client import ensure_topology, open_connection, publish_dead, publish_message, publish_retry
@@ -19,15 +19,15 @@ from app.services.worker_observability import merge_failure_payload
 logger = logging.getLogger(__name__)
 
 
-def _validate_payload(envelope: AsyncJobEnvelope) -> None:
+def _validate_payload(envelope: AsyncJobEnvelope, payload: dict) -> None:
     if envelope.job_type.value == "metrocount_process":
-        if not envelope.payload.get("filename") or not envelope.payload.get("content_b64"):
+        if not payload.get("filename") or not payload.get("content_b64"):
             raise ValueError("MetroCount payload missing filename/content")
     elif envelope.job_type.value == "trj_ingest":
-        if not envelope.payload.get("project_id") or not envelope.payload.get("location_id"):
+        if not payload.get("project_id") or not payload.get("location_id"):
             raise ValueError("TRJ payload missing project_id/location_id")
     elif envelope.job_type.value == "upload_plot":
-        if not envelope.payload.get("gcs_uri") or not envelope.payload.get("object_name"):
+        if not payload.get("gcs_uri") or not payload.get("object_name"):
             raise ValueError("Plot payload missing gcs_uri/object_name")
 
 
@@ -38,7 +38,7 @@ def main() -> None:
             connection = open_connection()
             channel = connection.channel()
             ensure_topology(channel)
-            channel.basic_qos(prefetch_count=max(1, int(settings.worker_prefetch_count)))
+            channel.basic_qos(prefetch_count=max(1, int(settings.worker_prefetch_transaction)))
 
             logger.info("Transaction worker listening on %s", settings.queue_transaction)
 
@@ -68,8 +68,8 @@ def main() -> None:
                         ch.basic_ack(delivery_tag=method.delivery_tag)
                         return
 
-                    set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.VALIDATING)
-                    _validate_payload(envelope)
+                    payload = get_async_job_payload(session, job_id=envelope.job_id)
+                    _validate_payload(envelope, payload)
                     publish_message(settings.queue_db, envelope.model_dump(mode="json"))
                     set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.DB_QUEUED)
                     session.commit()

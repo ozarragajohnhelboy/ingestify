@@ -109,6 +109,7 @@ async def process_txt_file(
         raise HTTPException(status_code=400, detail="TXT must be UTF-8/ASCII readable") from exc
 
     content_hash = hashlib.sha256(payload).hexdigest()
+    encoded_payload = base64.b64encode(payload).decode("ascii")
     suffix = ".txt"
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(payload)
@@ -336,6 +337,7 @@ async def process_txt_file_async(
     if len(payload) > max_bytes:
         raise HTTPException(status_code=400, detail=f"File exceeds max size of {settings.upload_max_file_mb} MB")
     content_hash = hashlib.sha256(payload).hexdigest()
+    encoded_payload = base64.b64encode(payload).decode("ascii")
 
     derived_project_ref = _project_ref_from_filename(file.filename)
     effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
@@ -363,7 +365,7 @@ async def process_txt_file_async(
             "movement_dir_2": movement_dir_2,
             "movement_override": movement_override,
             "content_hash": content_hash,
-            "content_b64": base64.b64encode(payload).decode("ascii"),
+            "content_b64": encoded_payload,
         },
         project_ref=effective_project_ref,
     )
@@ -382,15 +384,6 @@ async def process_txt_file_async(
                 "content_hash": content_hash,
             },
         ),
-        payload={
-            "filename": file.filename,
-            "project_ref": effective_project_ref,
-            "movement_dir_1": movement_dir_1,
-            "movement_dir_2": movement_dir_2,
-            "movement_override": movement_override,
-            "content_hash": content_hash,
-            "content_b64": base64.b64encode(payload).decode("ascii"),
-        },
     )
     try:
         publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))

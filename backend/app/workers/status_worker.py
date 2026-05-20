@@ -21,7 +21,7 @@ def main() -> None:
             connection = open_connection()
             channel = connection.channel()
             ensure_topology(channel)
-            channel.basic_qos(prefetch_count=max(1, int(settings.worker_prefetch_count)))
+            channel.basic_qos(prefetch_count=max(1, int(settings.worker_prefetch_status)))
 
             logger.info("Status worker listening on %s", settings.queue_status)
 
