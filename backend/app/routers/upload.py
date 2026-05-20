@@ -21,6 +21,7 @@ from app.services.gcs_client import (
     upload_blob,
 )
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
+from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
@@ -30,6 +31,7 @@ _RL_LIMITS = f"{settings.rate_limit_limits_per_min}/minute"
 _RL_RESUMABLE_INIT = f"{settings.rate_limit_resumable_init_per_min}/minute"
 _RL_MULTIPART = f"{settings.rate_limit_multipart_per_min}/minute"
 _RL_PLOT = f"{settings.rate_limit_plot_per_min}/minute"
+_RL_DIFF = f"{settings.rate_limit_gcs_browse_per_min}/minute"
 
 _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
@@ -113,6 +115,104 @@ class PlotResponse(BaseModel):
     rows_inserted: int
     skipped_reason: str | None
     request_id: str
+
+
+class UploadDiffEntry(BaseModel):
+    object_name: str
+    blob_name: str
+    size_bytes: int = 0
+
+
+class UploadDiffRequest(BaseModel):
+    destination_prefix: str = Field(..., description="GCS prefix, e.g. moved-from-storage/26-430064/001")
+    planned_paths: list[str] = Field(..., description="Relative paths from upload plan (Manual-counts/...)")
+
+
+class UploadDiffResponse(BaseModel):
+    bucket: str
+    prefix: str
+    new_files: list[str]
+    overwrites: list[UploadDiffEntry]
+    removed: list[UploadDiffEntry]
+
+
+class RemoveOrphansRequest(BaseModel):
+    destination_prefix: str
+    object_names: list[str] = Field(..., description="Relative paths to delete from GCS (and CSV plots from DB)")
+    project_code: str | None = Field(None, description="dim_proj.project_code for CSV DB cleanup")
+
+
+class RemoveOrphansResponse(BaseModel):
+    deleted_gcs: list[str]
+    deleted_db: list[str]
+    skipped_db: list[str]
+    errors: list[str]
+    request_id: str
+
+
+@router.post("/diff", response_model=UploadDiffResponse)
+@limiter.limit(_RL_DIFF)
+async def upload_diff(request: Request, body: UploadDiffRequest) -> UploadDiffResponse:
+    """Compare a planned BT upload batch against objects already stored under destination_prefix."""
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    for path in body.planned_paths:
+        if unsafe_relative_path(path):
+            raise _err(400, "INVALID_PATH", f"Invalid planned path: {path}", request)
+
+    try:
+        result = compute_upload_diff(
+            destination_prefix=prefix,
+            planned_paths=body.planned_paths,
+        )
+    except Exception as exc:
+        logger.exception("upload_diff failed")
+        raise _err(502, "DIFF_FAILED", f"Could not compare upload plan with GCS: {exc}", request) from exc
+
+    _log_event(
+        request,
+        "upload_diff_ok",
+        prefix=prefix,
+        new=len(result["new_files"]),
+        overwrites=len(result["overwrites"]),
+        removed=len(result["removed"]),
+    )
+    return UploadDiffResponse(**result)
+
+
+@router.post("/remove-orphans", response_model=RemoveOrphansResponse)
+@limiter.limit(_RL_DIFF)
+async def upload_remove_orphans(request: Request, body: RemoveOrphansRequest) -> RemoveOrphansResponse:
+    """Delete GCS objects (and plotted CSV rows) the user excluded from the new upload batch."""
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    for path in body.object_names:
+        if unsafe_relative_path(path):
+            raise _err(400, "INVALID_PATH", f"Invalid object path: {path}", request)
+
+    try:
+        result = remove_orphan_objects(
+            destination_prefix=prefix,
+            object_names=body.object_names,
+            project_code=body.project_code,
+        )
+    except Exception as exc:
+        logger.exception("upload_remove_orphans failed")
+        raise _err(502, "REMOVE_FAILED", f"Could not remove orphan objects: {exc}", request) from exc
+
+    _log_event(
+        request,
+        "upload_remove_orphans_ok",
+        prefix=prefix,
+        deleted_gcs=len(result["deleted_gcs"]),
+        deleted_db=len(result["deleted_db"]),
+        errors=len(result["errors"]),
+    )
+    return RemoveOrphansResponse(**result, request_id=_cid(request))
 
 
 @router.get("/limits", response_model=UploadLimitsResponse)

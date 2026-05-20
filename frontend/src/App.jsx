@@ -1,58 +1,9 @@
 ﻿import { Fragment } from "react";
+import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
+import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { CheckUploadedIcon, MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
-
-/**
- * Modal that asks the user to confirm they want to proceed with the upload.
- * Reminds them to double-check their selected files before continuing.
- */
-function ConfirmUploadModal({ fileCount, onConfirm, onCancel, d, theme }) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center px-4"
-      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
-      onClick={onCancel}
-    >
-      <div
-        className={`w-full max-w-sm rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 className={`text-base font-bold ${theme.text}`}>Ready to upload?</h2>
-        <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-          You are about to upload{" "}
-          <strong className={theme.text}>{fileCount} file{fileCount === 1 ? "" : "s"}</strong>.
-          Please double-check that all the files you need are included before continuing.
-        </p>
-        <ul className={`text-xs leading-relaxed space-y-1 list-disc list-inside ${theme.textMuted}`}>
-          <li>Make sure the correct folder or files are selected.</li>
-          <li>Confirm that the Project ID and Location ID are correct.</li>
-          <li>Files with the same name will be overwritten in GCS.</li>
-        </ul>
-        <div className="flex gap-3 pt-2">
-          <button
-            type="button"
-            onClick={onConfirm}
-            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
-          >
-            Yes, upload
-          </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
-              d
-                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
-                : "border-slate-300 text-slate-600 hover:border-slate-400"
-            }`}
-          >
-            Go back
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
@@ -112,10 +63,19 @@ export default function App() {
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
-      {u.isBtUpload && u.showConfirmModal && (
+      {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
+        <BtUploadReviewModal
+          diff={u.uploadReviewDiff}
+          onConfirm={u.onConfirmUpload}
+          onCancel={u.onCancelConfirm}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
+      {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "ready" && (
         <ConfirmUploadModal
           fileCount={u.generatedPlan?.totalClassified ?? u.fileItems.length}
-          onConfirm={u.onConfirmUpload}
+          onConfirm={() => u.onConfirmUpload()}
           onCancel={u.onCancelConfirm}
           d={u.d}
           theme={u.theme}
@@ -760,6 +720,27 @@ export default function App() {
                     <li key={i}>{s}</li>
                   ))}
                 </ul>
+              </div>
+            )}
+
+            {!u.isTrjUpload &&
+              !u.isMetrocountUpload &&
+              ((u.result.removed_gcs?.length ?? 0) > 0 || (u.result.removed_db?.length ?? 0) > 0) && (
+              <div className={`rounded-xl border p-4 ${u.theme.cardInner}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-2">Removed from storage</p>
+                {(u.result.removed_gcs?.length ?? 0) > 0 && (
+                  <ul className="text-xs space-y-1 max-h-32 overflow-y-auto font-mono">
+                    {u.result.removed_gcs.map((p) => (
+                      <li key={p}>{p}</li>
+                    ))}
+                  </ul>
+                )}
+                {(u.result.removed_db?.length ?? 0) > 0 && (
+                  <p className={`text-xs mt-2 ${u.theme.textMuted}`}>
+                    Database plot removed for {u.result.removed_db.length} CSV file
+                    {u.result.removed_db.length === 1 ? "" : "s"}.
+                  </p>
+                )}
               </div>
             )}
 

@@ -38,6 +38,54 @@ export async function fetchUploadLimits(requestId) {
 }
 
 /**
+ * Compare planned upload paths with objects already in GCS under destination_prefix.
+ *
+ * @param {{ destination_prefix: string; planned_paths: string[] }} payload
+ * @param {string | undefined} requestId
+ * @returns {Promise<UploadDiffResponse>}
+ */
+export async function fetchUploadDiff(payload, requestId) {
+  try {
+    const { data } = await api.post("/upload/diff", payload, {
+      headers: correlationHeaders(requestId),
+      timeout: 120000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
+ * @typedef {{ object_name: string; blob_name: string; size_bytes: number }} UploadDiffEntry
+ * @typedef {{
+ *   bucket: string;
+ *   prefix: string;
+ *   new_files: string[];
+ *   overwrites: UploadDiffEntry[];
+ *   removed: UploadDiffEntry[];
+ * }} UploadDiffResponse
+ */
+
+/**
+ * Remove files from GCS (and plotted CSV rows from DB) that are no longer in the upload batch.
+ *
+ * @param {{ destination_prefix: string; object_names: string[]; project_code?: string | null }} payload
+ * @param {string | undefined} requestId
+ */
+export async function removeUploadOrphans(payload, requestId) {
+  try {
+    const { data } = await api.post("/upload/remove-orphans", payload, {
+      headers: correlationHeaders(requestId),
+      timeout: 300000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
  * @param {{
  *   destination_prefix: string;
  *   object_name: string;

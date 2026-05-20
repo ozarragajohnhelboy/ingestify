@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchUploadLimits, ingestTrjToDatabase } from "../api/upload.js";
+import { fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans } from "../api/upload.js";
 import { checkMetrocountExisting } from "../api/metrocount.js";
 import {
   metrocountFileKey,
@@ -35,6 +35,13 @@ import {
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UPLOAD_TABS } from "../lib/uploadConstants.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
+import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
+
+function resolveProjectCodeForDb(manualCountProject, projectPathSegments) {
+  if (manualCountProject) return manualCountProject;
+  if (projectPathSegments?.length) return projectPathSegments.join("-");
+  return null;
+}
 
 export function useBtUpload() {
   const [isDarkMode, setIsDarkMode] = useState(true);
@@ -53,8 +60,11 @@ export function useBtUpload() {
   const [trjProgress, setTrjProgress] = useState(0);
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
 
-  /** Whether the confirmation modal is open. */
+  /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / removed files */
+  const [confirmModalKind, setConfirmModalKind] = useState(null);
+  const [uploadReviewDiff, setUploadReviewDiff] = useState(null);
   /** MetroCount overwrite/version warning modal state. */
   const [showMetrocountExistingModal, setShowMetrocountExistingModal] = useState(false);
   const [metrocountExistingFiles, setMetrocountExistingFiles] = useState([]);
@@ -186,6 +196,8 @@ export function useBtUpload() {
     setPostUploadMinimalUi(false);
     setFilePickMode("folder");
     setShowConfirmModal(false);
+    setConfirmModalKind(null);
+    setUploadReviewDiff(null);
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
     resetUploadSession();
@@ -398,12 +410,45 @@ export function useBtUpload() {
   };
 
   /**
-   * BT upload: show confirmation modal first.
-   * TRJ / Metrocount: run immediately (no modal).
+   * BT upload: brief Uploading… while checking for existing files, then simple or review modal.
    */
+  const onPrepareBtUpload = async () => {
+    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading) {
+      return;
+    }
+    setLoading(true);
+    setBannerAlert(null);
+    setResult(null);
+    setRetryQueue([]);
+    setUploadProgress(null);
+    const requestId = newRequestId();
+    try {
+      const diff = await fetchUploadDiff(
+        {
+          destination_prefix: destinationPrefix,
+          planned_paths: generatedPlan.uploadItems.map((r) => r.generatedPath),
+        },
+        requestId
+      );
+
+      setLoading(false);
+      setUploadReviewDiff(diff);
+      setConfirmModalKind(uploadDiffNeedsReview(diff) ? "review" : "ready");
+      setShowConfirmModal(true);
+    } catch (err) {
+      setLoading(false);
+      setUploadProgress(null);
+      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+      setBannerAlert({
+        summary: `Upload could not start. ${summary}`,
+        technical,
+      });
+    }
+  };
+
   const onUpload = () => {
     if (isBtUpload) {
-      setShowConfirmModal(true);
+      void onPrepareBtUpload();
     } else if (isMetrocountUpload) {
       void onPrepareMetrocountUpload();
     } else {
@@ -414,12 +459,20 @@ export function useBtUpload() {
   /** Dismiss the confirmation modal without uploading. */
   const onCancelConfirm = () => {
     setShowConfirmModal(false);
+    setConfirmModalKind(null);
+    setUploadReviewDiff(null);
   };
 
-  /** Called when the user confirms the modal — runs the real upload flow. */
-  const onConfirmUpload = async () => {
+  /** Confirm from either the simple or review modal — runs the upload. */
+  const onConfirmUpload = async (choices) => {
     setShowConfirmModal(false);
-    await _runUpload();
+    setConfirmModalKind(null);
+    await _runUpload({
+      diff: uploadReviewDiff,
+      overwriteSelected: choices?.overwriteSelected ?? new Set(),
+      removeSelected: choices?.removeSelected ?? new Set(),
+    });
+    setUploadReviewDiff(null);
   };
 
   const onPrepareMetrocountUpload = async () => {
@@ -455,7 +508,7 @@ export function useBtUpload() {
     await _runUpload();
   };
 
-  const _runUpload = async () => {
+  const _runUpload = async (reviewChoices = null) => {
     if (isTrjUpload) {
       if (!destinationReady || !destinationPrefix) return;
 
@@ -520,11 +573,17 @@ export function useBtUpload() {
     if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix) return;
 
     const requestId = newRequestId();
-    setLoading(true);
-    setBannerAlert(null);
-    setResult(null);
-    setRetryQueue([]);
-    setUploadProgress(null);
+    const loadingAlready = Boolean(reviewChoices?.loadingAlready);
+    if (!loadingAlready) {
+      setLoading(true);
+      setBannerAlert(null);
+      setResult(null);
+      setRetryQueue([]);
+      setUploadProgress(null);
+    } else {
+      setResult(null);
+      setRetryQueue([]);
+    }
 
     const bucketName = uploadLimits?.bucket ?? "";
 
@@ -539,8 +598,36 @@ export function useBtUpload() {
       const refreshedMaxTotal = limits.max_total_mb * 1024 * 1024;
 
       const skipped = [];
+      let candidateRows = generatedPlan.uploadItems;
+
+      if (reviewChoices?.diff) {
+        const filtered = filterUploadItemsForReview(
+          candidateRows,
+          reviewChoices.diff,
+          reviewChoices.overwriteSelected ?? new Set()
+        );
+        candidateRows = filtered.tasks;
+        skipped.push(...filtered.skipped);
+      }
+
+      /** @type {{ deleted_gcs?: string[]; deleted_db?: string[]; errors?: string[] } | null} */
+      let removeResult = null;
+      if (reviewChoices?.removeSelected?.size) {
+        removeResult = await removeUploadOrphans(
+          {
+            destination_prefix: destinationPrefix,
+            object_names: [...reviewChoices.removeSelected],
+            project_code: resolveProjectCodeForDb(manualCountProject, projectPathSegments),
+          },
+          requestId
+        );
+        if (removeResult.errors?.length) {
+          skipped.push(...removeResult.errors.map((e) => `remove: ${e}`));
+        }
+      }
+
       const tasks = [];
-      for (const row of generatedPlan.uploadItems) {
+      for (const row of candidateRows) {
         if (row.file.size > refreshedMaxFile) {
           skipped.push(`${row.generatedPath}: exceeds per-file limit (${limits.max_file_mb} MB)`);
           continue;
@@ -549,6 +636,24 @@ export function useBtUpload() {
       }
 
       if (tasks.length === 0) {
+        const removedAny =
+          removeResult &&
+          ((removeResult.deleted_gcs?.length ?? 0) > 0 || (removeResult.deleted_db?.length ?? 0) > 0);
+        if (removedAny || skipped.length) {
+          setResult({
+            uploaded: [],
+            skipped,
+            errorItems: [],
+            total_files: generatedPlan.uploadItems.length,
+            bucket: limits.bucket,
+            removed_gcs: removeResult?.deleted_gcs ?? [],
+            removed_db: removeResult?.deleted_db ?? [],
+          });
+          setLoading(false);
+          setUploadProgress(null);
+          if (removedAny) setPostUploadMinimalUi(true);
+          return;
+        }
         setBannerAlert({
           summary: skipped.length
             ? `No files meet the size limit (${limits.max_file_mb} MB per file).`
@@ -590,6 +695,8 @@ export function useBtUpload() {
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
         plot_pending: plotPromises?.length ?? 0,
+        removed_gcs: removeResult?.deleted_gcs ?? [],
+        removed_db: removeResult?.deleted_db ?? [],
       });
 
       setRetryQueue(failedRows);
@@ -778,6 +885,8 @@ export function useBtUpload() {
     canRetryFailed,
     // confirm modal
     showConfirmModal,
+    confirmModalKind,
+    uploadReviewDiff,
     showMetrocountExistingModal,
     metrocountExistingFiles,
     onUpload,
