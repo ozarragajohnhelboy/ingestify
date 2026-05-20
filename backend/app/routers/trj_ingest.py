@@ -195,11 +195,6 @@ def ingest_trj_endpoint_async(
                 "source_prefix": body.source_prefix,
             },
         ),
-        payload={
-            "project_id": body.project_id,
-            "location_id": body.location_id,
-            "source_prefix": body.source_prefix,
-        },
     )
     try:
         publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))

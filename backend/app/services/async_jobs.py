@@ -92,6 +92,13 @@ def get_async_job(db: Session, *, job_id: str) -> DimJobTrans | None:
     return db.scalars(select(DimJobTrans).where(DimJobTrans.trans_id == uid)).first()
 
 
+def get_async_job_payload(db: Session, *, job_id: str) -> dict[str, Any]:
+    row = get_async_job(db, job_id=job_id)
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+    return dict(row.payload or {})
+
+
 def set_async_job_status(
     db: Session,
     *,
@@ -102,6 +109,7 @@ def set_async_job_status(
     retry_reason: str | None = None,
     error_code: str | None = None,
     error_stage: str | None = None,
+    flush: bool = True,
 ) -> None:
     uid = uuid.UUID(job_id)
     row = db.scalars(select(DimJobTrans).where(DimJobTrans.trans_id == uid)).first()
@@ -119,7 +127,8 @@ def set_async_job_status(
         row._payload_set("error_code", error_code)
     if error_stage is not None:
         row._payload_set("error_stage", error_stage)
-    db.flush()
+    if flush:
+        db.flush()
 
 
 def get_async_job_status(db: Session, *, job_id: str) -> AsyncJobStatusResponse:

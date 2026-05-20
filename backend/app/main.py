@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import get_engine
+from app.services.async_job_indexes import ensure_async_job_indexes
 from app.services.rabbitmq_client import ensure_topology_online
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 from app.middleware.correlation import CorrelationIdMiddleware
@@ -41,7 +42,9 @@ async def lifespan(app: FastAPI):
         if engine is not None:
             try:
                 with engine.begin() as conn:
+                    created_indexes = ensure_async_job_indexes(conn)
                     seeded = ensure_vehicle_types_ready(conn)
+                logger.info("Startup: ensured %d async-job index(es)", created_indexes)
                 if seeded:
                     logger.info("Startup: seeded %d dim_vehicle_type row(s)", seeded)
             except Exception as exc:

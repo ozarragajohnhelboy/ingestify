@@ -443,12 +443,6 @@ async def plot_uploaded_file_async(
                 "plot_project_code": body.plot_project_code,
             },
         ),
-        payload={
-            "gcs_uri": body.gcs_uri,
-            "object_name": body.object_name,
-            "destination_prefix": body.destination_prefix,
-            "plot_project_code": body.plot_project_code,
-        },
     )
     envelope = AsyncJobEnvelope(
         job_id=str(run.trans_id),

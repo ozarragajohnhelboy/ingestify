@@ -11,6 +11,7 @@ from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus, Async
 from app.services.async_jobs import (
     find_completed_async_job_by_idempotency_key,
     get_async_job,
+    get_async_job_payload,
     set_async_job_status,
 )
 from app.services.metrocount_jobs import process_metrocount_payload
@@ -42,17 +43,18 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
 
         set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.DB_PROCESSING)
         session.commit()
+        payload = get_async_job_payload(session, job_id=envelope.job_id)
 
         if envelope.job_type == AsyncJobType.METROCOUNT_PROCESS:
-            payload_bytes = base64.b64decode(envelope.payload["content_b64"].encode("ascii"))
+            payload_bytes = base64.b64decode(str(payload.get("content_b64") or "").encode("ascii"))
             result = process_metrocount_payload(
                 session,
-                filename=str(envelope.payload.get("filename") or ""),
+                filename=str(payload.get("filename") or ""),
                 payload=payload_bytes,
-                project_ref=envelope.payload.get("project_ref"),
-                movement_dir_1=envelope.payload.get("movement_dir_1"),
-                movement_dir_2=envelope.payload.get("movement_dir_2"),
-                movement_override=envelope.payload.get("movement_override"),
+                project_ref=payload.get("project_ref"),
+                movement_dir_1=payload.get("movement_dir_1"),
+                movement_dir_2=payload.get("movement_dir_2"),
+                movement_override=payload.get("movement_override"),
                 request_id=envelope.correlation_id,
             )
             session.commit()
@@ -61,19 +63,19 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
         if envelope.job_type == AsyncJobType.TRJ_INGEST:
             result = ingest_trj_files_to_database(
                 session,
-                project_id=str(envelope.payload.get("project_id") or ""),
-                location_id=str(envelope.payload.get("location_id") or ""),
-                source_prefix=envelope.payload.get("source_prefix"),
+                project_id=str(payload.get("project_id") or ""),
+                location_id=str(payload.get("location_id") or ""),
+                source_prefix=payload.get("source_prefix"),
             )
             session.commit()
             return result
 
         if envelope.job_type == AsyncJobType.UPLOAD_PLOT:
             result = execute_plot_job(
-                gcs_uri=str(envelope.payload.get("gcs_uri") or ""),
-                object_name=str(envelope.payload.get("object_name") or ""),
-                destination_prefix=str(envelope.payload.get("destination_prefix") or ""),
-                plot_project_code=envelope.payload.get("plot_project_code"),
+                gcs_uri=str(payload.get("gcs_uri") or ""),
+                object_name=str(payload.get("object_name") or ""),
+                destination_prefix=str(payload.get("destination_prefix") or ""),
+                plot_project_code=payload.get("plot_project_code"),
             )
             session.commit()
             return result
@@ -93,7 +95,7 @@ def main() -> None:
             connection = open_connection()
             channel = connection.channel()
             ensure_topology(channel)
-            channel.basic_qos(prefetch_count=max(1, int(settings.worker_prefetch_count)))
+            channel.basic_qos(prefetch_count=max(1, int(settings.worker_prefetch_db)))
 
             logger.info("DB worker listening on %s", settings.queue_db)
 
@@ -113,6 +115,7 @@ def main() -> None:
                     ch.basic_ack(delivery_tag=method.delivery_tag)
                 except Exception as exc:
                     logger.exception("DB worker failed")
+                    session = get_session_factory()()
                     try:
                         payload = json.loads(body.decode("utf-8"))
                         envelope = AsyncJobEnvelope.model_validate(payload)
@@ -162,7 +165,10 @@ def main() -> None:
                                 },
                             )
                     except Exception:
+                        session.rollback()
                         logger.exception("DB worker failure routing error")
+                    finally:
+                        session.close()
                     ch.basic_ack(delivery_tag=method.delivery_tag)
 
             channel.basic_consume(queue=settings.queue_db, on_message_callback=_on_message)
