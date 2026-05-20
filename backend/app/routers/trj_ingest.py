@@ -9,6 +9,9 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.rate_limit import limiter
 from app.config import get_settings
+from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
+from app.services.async_jobs import build_idempotency_key, create_async_job
+from app.services.rabbitmq_client import publish_message
 from app.services.trj_ingest import ingest_trj_files_to_database
 
 router = APIRouter(prefix="/api/trj-ingest", tags=["trj-ingest"])
@@ -152,3 +155,63 @@ def ingest_trj_endpoint(
             status_code=500,
             detail=f"TRJ ingest failed: {exc}",
         ) from exc
+
+
+@router.post("/async", response_model=AsyncJobAcceptedResponse, status_code=202)
+@limiter.limit(_RL_TRJ_INGEST)
+def ingest_trj_endpoint_async(
+    request: Request,
+    body: TrjIngestRequest,
+    db: Session = Depends(get_db),
+) -> AsyncJobAcceptedResponse:
+    run = create_async_job(
+        db,
+        job_type=AsyncJobType.TRJ_INGEST,
+        correlation_id=getattr(request.state, "correlation_id", "unknown"),
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.TRJ_INGEST,
+            {
+                "project_id": body.project_id,
+                "location_id": body.location_id,
+                "source_prefix": body.source_prefix,
+            },
+        ),
+        payload={
+            "project_id": body.project_id,
+            "location_id": body.location_id,
+            "source_prefix": body.source_prefix,
+        },
+        project_ref=body.project_id,
+    )
+    envelope = AsyncJobEnvelope(
+        job_id=str(run.trans_id),
+        job_type=AsyncJobType.TRJ_INGEST,
+        correlation_id=getattr(request.state, "correlation_id", "unknown"),
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.TRJ_INGEST,
+            {
+                "project_id": body.project_id,
+                "location_id": body.location_id,
+                "source_prefix": body.source_prefix,
+            },
+        ),
+        payload={
+            "project_id": body.project_id,
+            "location_id": body.location_id,
+            "source_prefix": body.source_prefix,
+        },
+    )
+    try:
+        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("TRJ async enqueue failed")
+        raise HTTPException(status_code=503, detail=f"Queue unavailable for async processing: {exc}") from exc
+
+    return AsyncJobAcceptedResponse(
+        job_id=str(run.trans_id),
+        status=AsyncJobStatus.QUEUED,
+        queue=settings.queue_transaction,
+        request_id=getattr(request.state, "correlation_id", "unknown"),
+    )

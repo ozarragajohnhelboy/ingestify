@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import tempfile
@@ -24,6 +25,9 @@ from app.processors.metrocount import (
     validate_mc_upload_file,
 )
 from app.rate_limit import limiter
+from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
+from app.services.async_jobs import build_idempotency_key, create_async_job
+from app.services.rabbitmq_client import publish_message
 from app.services import job_trans_store
 
 router = APIRouter(prefix="/api/metrocount", tags=["metrocount"])
@@ -66,6 +70,10 @@ class MetroCountExistingFile(BaseModel):
 class MetroCountExistingCheckResponse(BaseModel):
     total_checked: int
     existing: list[MetroCountExistingFile]
+
+
+class MetroCountProcessAcceptedResponse(AsyncJobAcceptedResponse):
+    pass
 
 
 @router.post("/process", response_model=MetroCountProcessResponse)
@@ -303,3 +311,98 @@ async def check_existing_files(
 
     existing_sorted = sorted(found_by_filename.values(), key=lambda row: row.file_name.lower())
     return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
+
+
+@router.post("/process/async", response_model=MetroCountProcessAcceptedResponse, status_code=202)
+@limiter.limit(_RL_PROCESS)
+async def process_txt_file_async(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+    project_ref: Annotated[str | None, Form()] = None,
+    movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    db: Session = Depends(get_db),
+) -> MetroCountProcessAcceptedResponse:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename")
+    if Path(file.filename).suffix.lower() not in {".txt", ".prn"}:
+        raise HTTPException(status_code=400, detail="Only .txt or .prn MetroCount files are supported")
+
+    payload = await file.read()
+    if not payload:
+        raise HTTPException(status_code=400, detail="Empty file")
+    max_bytes = int(settings.upload_max_file_mb) * 1024 * 1024
+    if len(payload) > max_bytes:
+        raise HTTPException(status_code=400, detail=f"File exceeds max size of {settings.upload_max_file_mb} MB")
+    content_hash = hashlib.sha256(payload).hexdigest()
+
+    derived_project_ref = _project_ref_from_filename(file.filename)
+    effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+    correlation_id = getattr(request.state, "correlation_id", "unknown")
+
+    run = create_async_job(
+        db,
+        job_type=AsyncJobType.METROCOUNT_PROCESS,
+        correlation_id=correlation_id,
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.METROCOUNT_PROCESS,
+            {
+                "filename": file.filename,
+                "project_ref": effective_project_ref,
+                "movement_dir_1": movement_dir_1,
+                "movement_dir_2": movement_dir_2,
+                "movement_override": movement_override,
+                "content_hash": content_hash,
+            },
+        ),
+        payload={
+            "filename": file.filename,
+            "project_ref": effective_project_ref,
+            "movement_dir_1": movement_dir_1,
+            "movement_dir_2": movement_dir_2,
+            "movement_override": movement_override,
+            "content_hash": content_hash,
+            "content_b64": base64.b64encode(payload).decode("ascii"),
+        },
+        project_ref=effective_project_ref,
+    )
+    envelope = AsyncJobEnvelope(
+        job_id=str(run.trans_id),
+        job_type=AsyncJobType.METROCOUNT_PROCESS,
+        correlation_id=correlation_id,
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.METROCOUNT_PROCESS,
+            {
+                "filename": file.filename,
+                "project_ref": effective_project_ref,
+                "movement_dir_1": movement_dir_1,
+                "movement_dir_2": movement_dir_2,
+                "movement_override": movement_override,
+                "content_hash": content_hash,
+            },
+        ),
+        payload={
+            "filename": file.filename,
+            "project_ref": effective_project_ref,
+            "movement_dir_1": movement_dir_1,
+            "movement_dir_2": movement_dir_2,
+            "movement_override": movement_override,
+            "content_hash": content_hash,
+            "content_b64": base64.b64encode(payload).decode("ascii"),
+        },
+    )
+    try:
+        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("MetroCount async enqueue failed")
+        raise HTTPException(status_code=503, detail=f"Queue unavailable for async processing: {exc}") from exc
+
+    return MetroCountProcessAcceptedResponse(
+        job_id=str(run.trans_id),
+        status=AsyncJobStatus.QUEUED,
+        queue=settings.queue_transaction,
+        request_id=correlation_id,
+    )
