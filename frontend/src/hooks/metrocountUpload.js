@@ -8,6 +8,13 @@ import { processMetrocountTxt } from "../api/metrocount.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 
 const CLASS_MOVEMENT_PAIR_OPTIONS = new Set(["NT/ST", "ST/NT", "ET/WT", "WT/ET"]);
+const TWO_TUBE_HEADER_LINE1_RE = /\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b/;
+const TWO_TUBE_HEADER_LINE2_RE = /^(?:\d{4}\s+){4,}24000000\s*$/;
+
+function looksLikeTwoTubeHeader(lines) {
+  const sample = lines.slice(0, 6);
+  return sample.some((l) => TWO_TUBE_HEADER_LINE1_RE.test(l)) && sample.some((l) => TWO_TUBE_HEADER_LINE2_RE.test(l));
+}
 
 function movementFromFilename(fileName) {
   const stem = getBaseName(fileName).replace(/\.[^/.]+$/, "").trim();
@@ -64,6 +71,7 @@ export async function detectMetrocountKind(file) {
     if (!lines.length) return "unknown";
     if (lines.some((l) => l.startsWith("*BEGIN"))) return "class";
     if (lines.some((l) => /^\d{6}\s+\d{4}\s+[12]\s+/.test(l))) return "class";
+    if (looksLikeTwoTubeHeader(lines)) return "volume";
     if (lines.some((l) => /^\d{2}\s+\d{2}\s+2\s+\d{4}\s+\d+\s+\d+\s*$/.test(l))) return "volume";
     const text = lines.join("\n").toLowerCase();
     if (text.includes("event list report") || text.includes("column legend:")) return "volume";
