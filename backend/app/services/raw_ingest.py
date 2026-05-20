@@ -320,7 +320,7 @@ def build_trj_rows(object_name: str | None, local_path: Path) -> list[dict]:
                     "track_points_count": _count_packed_track_points(trajectory.get("tracklets")),
                     "wheel_records_count": _count_wheel_records(trajectory.get("wheels")),
                     "confidence_values": trajectory.get("confs"),
-                    "payload": _clean_payload_empty_values(trajectory),
+                    "payload": trajectory,
                     "interval_start": _interval_start(file_start, start_frame, end_frame),
                     "movement": _movement(trajectory.get("entry_name"), trajectory.get("exit_name")),
                 }
