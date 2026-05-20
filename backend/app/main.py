@@ -11,10 +11,12 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import get_engine
+from app.services.async_job_indexes import ensure_async_job_indexes
+from app.services.rabbitmq_client import ensure_topology_online
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.rate_limit import limiter
-from app.routers import gcs_list, metrocount, trj_ingest, upload
+from app.routers import gcs_list, jobs, metrocount, ops, trj_ingest, upload
 
 logging.basicConfig(
     level=logging.INFO,
@@ -27,13 +29,22 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.async_jobs_enabled:
+        try:
+            ensure_topology_online()
+            logger.info("Startup: RabbitMQ topology initialized")
+        except Exception as exc:
+            logger.warning("Startup: RabbitMQ topology init skipped: %s", exc)
+
     db_ok = bool((settings.database_url or "").strip())
     if db_ok:
         engine = get_engine()
         if engine is not None:
             try:
                 with engine.begin() as conn:
+                    created_indexes = ensure_async_job_indexes(conn)
                     seeded = ensure_vehicle_types_ready(conn)
+                logger.info("Startup: ensured %d async-job index(es)", created_indexes)
                 if seeded:
                     logger.info("Startup: seeded %d dim_vehicle_type row(s)", seeded)
             except Exception as exc:
@@ -72,6 +83,8 @@ app.include_router(upload.router)
 app.include_router(gcs_list.router)
 app.include_router(metrocount.router)
 app.include_router(trj_ingest.router)
+app.include_router(jobs.router)
+app.include_router(ops.router)
 
 
 @app.get("/health", tags=["health"])

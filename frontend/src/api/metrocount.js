@@ -1,4 +1,5 @@
 import axios from "axios";
+import { waitForJob } from "./jobs.js";
 
 const api = axios.create({
   baseURL: "/api",
@@ -22,10 +23,11 @@ export async function processMetrocountTxt(file, projectRef, requestId, movement
       form.append("movement_override", movementOverride);
     }
   }
-  const { data } = await api.post("/metrocount/process", form, {
+  const { data } = await api.post("/metrocount/process/async", form, {
     headers: { ...correlationHeaders(requestId) },
   });
-  return data;
+  const status = await waitForJob(data.job_id, requestId);
+  return status.result || {};
 }
 
 export async function checkMetrocountExisting(fileNames, projectRef, requestId) {

@@ -8,11 +8,15 @@ import time
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.db import get_db
 from app.rate_limit import limiter
+from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
+from app.services.async_jobs import build_idempotency_key, create_async_job
 from app.services.db_plotter import plot_csv_file, plot_locations_list
 from app.services.gcs_client import (
     create_resumable_upload_session_url,
@@ -20,6 +24,8 @@ from app.services.gcs_client import (
     ensure_bucket_exists,
     upload_blob,
 )
+from app.services.rabbitmq_client import publish_message
+from app.services.upload_plot_jobs import execute_plot_job
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
 
@@ -490,7 +496,12 @@ async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotRespons
     Called by the frontend after each eligible file finishes uploading.
     GCS errors or DB errors are returned as plotted=False (never raise 5xx).
     """
-    outcome = _execute_plot_job(body)
+    outcome = execute_plot_job(
+        gcs_uri=body.gcs_uri,
+        object_name=body.object_name,
+        destination_prefix=body.destination_prefix,
+        plot_project_code=body.plot_project_code,
+    )
     _log_event(
         request,
         "plot_done",
@@ -508,5 +519,62 @@ async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotRespons
         table=outcome.get("table"),
         rows_inserted=outcome.get("rows_inserted", 0),
         skipped_reason=outcome.get("skipped_reason"),
+        request_id=_cid(request),
+    )
+
+
+@router.post("/plot/async", response_model=AsyncJobAcceptedResponse, status_code=202)
+@limiter.limit(_RL_PLOT)
+async def plot_uploaded_file_async(
+    request: Request,
+    body: PlotRequest,
+    db: Session = Depends(get_db),
+) -> AsyncJobAcceptedResponse:
+    run = create_async_job(
+        db,
+        job_type=AsyncJobType.UPLOAD_PLOT,
+        correlation_id=_cid(request),
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.UPLOAD_PLOT,
+            {
+                "gcs_uri": body.gcs_uri,
+                "object_name": body.object_name,
+                "destination_prefix": body.destination_prefix,
+                "plot_project_code": body.plot_project_code,
+            },
+        ),
+    )
+    envelope = AsyncJobEnvelope(
+        job_id=str(run.trans_id),
+        job_type=AsyncJobType.UPLOAD_PLOT,
+        correlation_id=_cid(request),
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.UPLOAD_PLOT,
+            {
+                "gcs_uri": body.gcs_uri,
+                "object_name": body.object_name,
+                "destination_prefix": body.destination_prefix,
+                "plot_project_code": body.plot_project_code,
+            },
+        ),
+        payload={
+            "gcs_uri": body.gcs_uri,
+            "object_name": body.object_name,
+            "destination_prefix": body.destination_prefix,
+            "plot_project_code": body.plot_project_code,
+        },
+    )
+    try:
+        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Upload plot async enqueue failed")
+        raise _err(503, "QUEUE_UNAVAILABLE", f"Queue unavailable for async processing: {exc}", request) from exc
+
+    return AsyncJobAcceptedResponse(
+        job_id=str(run.trans_id),
+        status=AsyncJobStatus.QUEUED,
+        queue=settings.queue_transaction,
         request_id=_cid(request),
     )

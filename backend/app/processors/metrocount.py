@@ -83,15 +83,30 @@ _DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(\d+),\s*(\d+)
 _CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d+\s+){12}\d+)\s*$")
 _CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d{4}\s+){12}\d{4})\s*$")
 _TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(\d+)\s+(\d+)\s*$")
+_TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b")
+_TWO_TUBE_HEADER_LINE2_RE = re.compile(r"^(?:\d{4}\s+){4,}24000000\s*$")
 _EIGHT_DIGIT_TOKEN_RE = re.compile(r"\b([0-9]{8})\b")
 _DT_FORMATS = ["%H:%M %A, %B %d, %Y", "%H:%M %A, %b %d, %Y"]
 
 
+def _looks_like_two_tube_header(window: list[str]) -> bool:
+    # Keep this loose: we only need enough structure to identify common PRN headers.
+    sample = window[:6]
+    has_first = any(_TWO_TUBE_HEADER_LINE1_RE.search(line) for line in sample)
+    has_second = any(_TWO_TUBE_HEADER_LINE2_RE.match(line) for line in sample)
+    return has_first and has_second
+
+
 def _read_lines(path: str | Path) -> list[str]:
+    raw_text = _read_text(path)
+    return raw_text.splitlines() if raw_text is not None else []
+
+
+def _read_text(path: str | Path) -> str | None:
     try:
-        return Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+        return Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return []
+        return None
 
 
 def _parse_mc_datetime(value: str) -> datetime | None:
@@ -187,6 +202,8 @@ def detect_mc_txt_kind(path: str | Path) -> Literal["class", "volume"] | None:
         return _KIND_CLASS
     if any(_CLASS_DATA_ROW_RE.match(line) for line in window):
         return _KIND_CLASS
+    if _looks_like_two_tube_header(window):
+        return _KIND_VOLUME
     text = "\n".join(window).lower()
     if "metrocount traffic executive" in text or "event list report" in text:
         return _KIND_VOLUME
@@ -202,13 +219,19 @@ def detect_mc_txt_kind(path: str | Path) -> Literal["class", "volume"] | None:
 
 
 def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
-    lines = _read_lines(path)
+    raw_text = _read_text(path)
+    if raw_text is None:
+        return None
+    lines = raw_text.splitlines()
     if not lines:
         return None
 
     non_empty = [line.strip() for line in lines if line.strip()]
     if len(non_empty) < 2:
         return None
+
+    first_data_idx = next((idx for idx, line in enumerate(lines) if _TWO_TUBE_ROW_RE.match(line.strip())), len(lines))
+    header_lines_raw = lines[:first_data_idx]
 
     header_tokens = non_empty[0].split()
     date_token = header_tokens[5] if len(header_tokens) > 5 else None
@@ -253,12 +276,18 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
         "movement": movement,
         "entry_name": entry_name,
         "exit_name": exit_name,
+        "header_lines_raw": header_lines_raw,
+        "footer_lines_raw": [],
+        "raw_text": raw_text,
         "rows": rows,
     }
 
 
 def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
-    lines = _read_lines(path)
+    raw_text = _read_text(path)
+    if raw_text is None:
+        return None
+    lines = raw_text.splitlines()
     if not lines:
         return None
 
@@ -276,13 +305,19 @@ def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
         "survey_start": None,
         "survey_end": None,
         "profile_events": None,
+        "header_lines_raw": [],
+        "footer_lines_raw": [],
+        "raw_text": raw_text,
         "rows": [],
     }
 
     in_data = False
+    header_complete = False
     rows: list[dict[str, Any]] = []
+    first_data_idx: int | None = None
+    last_data_idx: int | None = None
 
-    for line in lines:
+    for idx, line in enumerate(lines):
         stripped = line.strip()
         if not stripped:
             continue
@@ -326,6 +361,10 @@ def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
         match = _DATA_ROW_RE.match(stripped)
         if not match:
             continue
+        header_complete = True
+        if first_data_idx is None:
+            first_data_idx = idx
+        last_data_idx = idx
         interval_start = _parse_volume_dt(match.group(1), match.group(2))
         if interval_start is None:
             continue
@@ -342,23 +381,35 @@ def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
     if not rows:
         return None
 
+    header_end = first_data_idx if first_data_idx is not None else len(lines)
+    footer_start = (last_data_idx + 1) if last_data_idx is not None else len(lines)
+    meta["header_lines_raw"] = lines[:header_end]
+    meta["footer_lines_raw"] = lines[footer_start:] if header_complete else []
     meta["rows"] = rows
     return meta
 
 
 def parse_mc_class_txt_file(path: str | Path) -> dict[str, Any] | None:
-    lines = _read_lines(path)
+    raw_text = _read_text(path)
+    if raw_text is None:
+        return None
+    lines = raw_text.splitlines()
     if not lines:
         return None
 
     rows: list[dict[str, Any]] = []
-    for line in lines:
+    first_data_idx: int | None = None
+    last_data_idx: int | None = None
+    for idx, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped.startswith("*"):
             continue
         match = _CLASS_DATA_ROW_RE.match(stripped)
         if not match:
             continue
+        if first_data_idx is None:
+            first_data_idx = idx
+        last_data_idx = idx
         interval_start = _parse_class_dt(match.group(1), match.group(2))
         if interval_start is None:
             continue
@@ -376,7 +427,17 @@ def parse_mc_class_txt_file(path: str | Path) -> dict[str, Any] | None:
     if not rows:
         return None
 
-    return {"kind": _KIND_CLASS, "source_file": Path(path).name, "site_name": Path(path).stem, "rows": rows}
+    header_end = first_data_idx if first_data_idx is not None else len(lines)
+    footer_start = (last_data_idx + 1) if last_data_idx is not None else len(lines)
+    return {
+        "kind": _KIND_CLASS,
+        "source_file": Path(path).name,
+        "site_name": Path(path).stem,
+        "header_lines_raw": lines[:header_end],
+        "footer_lines_raw": lines[footer_start:],
+        "raw_text": raw_text,
+        "rows": rows,
+    }
 
 
 def parse_mc_txt_file(path: str | Path) -> dict[str, Any] | None:
@@ -675,6 +736,22 @@ def _class_direction_movements(
     return {1: "NT", 2: "ST"}
 
 
+def _json_ready(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): _json_ready(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_ready(v) for v in value]
+    return value
+
+
+def _mc_source_headers(parsed: dict[str, Any]) -> dict[str, Any]:
+    # Keep all parsed file-level metadata (including raw/header text) but exclude row payload data.
+    source_headers = {k: v for k, v in parsed.items() if k != "rows"}
+    return _json_ready(source_headers)
+
+
 def normalize_mc_txt_rows(
     parsed: dict[str, Any],
     *,
@@ -682,6 +759,7 @@ def normalize_mc_txt_rows(
     class_movement_override: str | None = None,
 ) -> list[dict[str, Any]]:
     kind = parsed.get("kind")
+    source_headers = _mc_source_headers(parsed)
     site_name = parsed.get("site_name") or Path(parsed.get("source_file") or "").stem
     source_name = parsed.get("source_file") or parsed.get("object_name")
     file_movement = extract_mc_movement_from_filename(source_name)
@@ -720,6 +798,7 @@ def normalize_mc_txt_rows(
                             "direction": direction,
                             "class_number": class_idx,
                             "movement_pair": class_movement_pair,
+                            "source_headers": source_headers,
                         },
                     }
                 )
@@ -747,6 +826,7 @@ def normalize_mc_txt_rows(
                         "source_type": "mc_txt",
                         "format": "two_tube",
                         "time_str": row.get("time_str"),
+                        "source_headers": source_headers,
                     },
                 }
             )
@@ -763,6 +843,7 @@ def normalize_mc_txt_rows(
                         "source_type": "mc_txt",
                         "format": "two_tube",
                         "time_str": row.get("time_str"),
+                        "source_headers": source_headers,
                     },
                 }
             )
@@ -789,6 +870,7 @@ def normalize_mc_txt_rows(
                     "time_str": row.get("time_str"),
                     "channel": "A",
                     "channel_b": max(0, int(row.get("channel_b") or 0)),
+                    "source_headers": source_headers,
                 },
             }
         )
@@ -840,6 +922,9 @@ def ingest_mc_txt_rows(
         "direction_token": parsed.get("direction_token"),
         "filter_start": parsed.get("filter_start").isoformat() if parsed.get("filter_start") else None,
         "filter_end": parsed.get("filter_end").isoformat() if parsed.get("filter_end") else None,
+        "header_lines_raw": parsed.get("header_lines_raw"),
+        "footer_lines_raw": parsed.get("footer_lines_raw"),
+        "raw_text": parsed.get("raw_text"),
         "interval_count": len(parsed.get("rows", [])),
     }
     dim = job_trans_store.create_dim_job_trans(
@@ -876,7 +961,14 @@ def ingest_mc_class_txt_rows(
     object_name = source.get("object_name") or parsed.get("source_file")
     site_name = parsed.get("site_name") or Path(object_name).stem
     job_trans_store.sync_project_identity_from_source(db, run, object_name)
-    dim_payload = {"kind": _KIND_CLASS, "site_name": site_name, "interval_count": len(parsed.get("rows", []))}
+    dim_payload = {
+        "kind": _KIND_CLASS,
+        "site_name": site_name,
+        "header_lines_raw": parsed.get("header_lines_raw"),
+        "footer_lines_raw": parsed.get("footer_lines_raw"),
+        "raw_text": parsed.get("raw_text"),
+        "interval_count": len(parsed.get("rows", [])),
+    }
     capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
     dim = job_trans_store.create_dim_job_trans(
         db,

@@ -1,6 +1,18 @@
 name: bt-upload-app
 
 services:
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   backend:
     build:
       context: ./backend
@@ -26,6 +38,99 @@ services:
       timeout: 5s
       retries: 12
       start_period: 25s
+    restart: unless-stopped
+
+  queue-init:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
+    volumes:
+      - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    command: ["python", "-m", "app.workers.queue_init"]
+    restart: "no"
+
+  worker-transaction:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
+    volumes:
+      - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.workers.transaction_worker"]
+    restart: unless-stopped
+
+  worker-db:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
+    volumes:
+      - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.workers.db_worker"]
+    restart: unless-stopped
+
+  worker-db-2:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
+    volumes:
+      - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.workers.db_worker"]
+    restart: unless-stopped
+
+  worker-status:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
+    volumes:
+      - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      queue-init:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.workers.status_worker"]
     restart: unless-stopped
 
   frontend:
