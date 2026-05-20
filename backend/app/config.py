@@ -86,6 +86,25 @@ class Settings(BaseSettings):
     rate_limit_gcs_resolve_per_min: int = 40
     rate_limit_plot_per_min: int = 300
 
+    # Async worker pipeline (RabbitMQ)
+    async_jobs_enabled: bool = False
+    rabbitmq_url: str = "amqp://guest:guest@rabbitmq:5672/%2F"
+    rabbitmq_management_url: str = "http://rabbitmq:15672"
+    rabbitmq_management_user: str = "guest"
+    rabbitmq_management_password: str = "guest"
+    queue_transaction: str = "ingest.txn"
+    queue_db: str = "ingest.db"
+    queue_status: str = "ingest.status"
+    queue_dead_letter: str = "ingest.dlq"
+    worker_prefetch_count: int = 8
+    worker_max_retries: int = 5
+    worker_retry_delay_ms: int = 10000
+    rabbitmq_heartbeat_sec: int = 30
+    rabbitmq_blocked_connection_timeout_sec: int = 120
+    rabbitmq_connection_attempts: int = 3
+    rabbitmq_retry_delay_sec: int = 2
+    rabbitmq_socket_timeout_sec: int = 10
+
     # Database (optional - only needed for DB plotting).
     # Set DATABASE_URL directly OR set DB_SECRET_NAME to a Google Secret Manager resource name.
     db_secret_name: str = ""

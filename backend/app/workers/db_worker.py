@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import time
+
+from app.config import get_settings
+from app.db import get_session_factory
+from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
+from app.services.async_jobs import (
+    find_completed_async_job_by_idempotency_key,
+    get_async_job,
+    set_async_job_status,
+)
+from app.services.metrocount_jobs import process_metrocount_payload
+from app.services.rabbitmq_client import ensure_topology, open_connection, publish_dead, publish_message, publish_retry
+from app.services.trj_ingest import ingest_trj_files_to_database
+from app.services.upload_plot_jobs import execute_plot_job
+from app.services.worker_observability import merge_failure_payload
+
+logger = logging.getLogger(__name__)
+
+
+def _process_job(envelope: AsyncJobEnvelope) -> dict:
+    session = get_session_factory()()
+    try:
+        current = get_async_job(session, job_id=envelope.job_id)
+        if current is not None and current.status == AsyncJobStatus.COMPLETED.value:
+            return current.payload.get("result") if current.payload else {}
+
+        duplicate = find_completed_async_job_by_idempotency_key(
+            session,
+            idempotency_key=envelope.idempotency_key,
+            exclude_job_id=envelope.job_id,
+        )
+        if duplicate is not None:
+            duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
+            set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.COMPLETED, result=duplicate_result)
+            session.commit()
+            return duplicate_result or {}
+
+        set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.DB_PROCESSING)
+        session.commit()
+
+        if envelope.job_type == AsyncJobType.METROCOUNT_PROCESS:
+            payload_bytes = base64.b64decode(envelope.payload["content_b64"].encode("ascii"))
+            result = process_metrocount_payload(
+                session,
+                filename=str(envelope.payload.get("filename") or ""),
+                payload=payload_bytes,
+                project_ref=envelope.payload.get("project_ref"),
+                movement_dir_1=envelope.payload.get("movement_dir_1"),
+                movement_dir_2=envelope.payload.get("movement_dir_2"),
+                movement_override=envelope.payload.get("movement_override"),
+                request_id=envelope.correlation_id,
+            )
+            session.commit()
+            return result
+
+        if envelope.job_type == AsyncJobType.TRJ_INGEST:
+            result = ingest_trj_files_to_database(
+                session,
+                project_id=str(envelope.payload.get("project_id") or ""),
+                location_id=str(envelope.payload.get("location_id") or ""),
+                source_prefix=envelope.payload.get("source_prefix"),
+            )
+            session.commit()
+            return result
+
+        if envelope.job_type == AsyncJobType.UPLOAD_PLOT:
+            result = execute_plot_job(
+                gcs_uri=str(envelope.payload.get("gcs_uri") or ""),
+                object_name=str(envelope.payload.get("object_name") or ""),
+                destination_prefix=str(envelope.payload.get("destination_prefix") or ""),
+                plot_project_code=envelope.payload.get("plot_project_code"),
+            )
+            session.commit()
+            return result
+
+        raise ValueError(f"Unsupported job type: {envelope.job_type}")
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def main() -> None:
+    settings = get_settings()
+    while True:
+        try:
+            connection = open_connection()
+            channel = connection.channel()
+            ensure_topology(channel)
+            channel.basic_qos(prefetch_count=max(1, int(settings.worker_prefetch_count)))
+
+            logger.info("DB worker listening on %s", settings.queue_db)
+
+            def _on_message(ch, method, _properties, body):
+                try:
+                    envelope = AsyncJobEnvelope.model_validate(json.loads(body.decode("utf-8")))
+                    result = _process_job(envelope)
+                    status_msg = {
+                        "job_id": envelope.job_id,
+                        "job_type": envelope.job_type.value,
+                        "correlation_id": envelope.correlation_id,
+                        "success": True,
+                        "result": result,
+                        "error": None,
+                    }
+                    publish_message(settings.queue_status, status_msg)
+                    ch.basic_ack(delivery_tag=method.delivery_tag)
+                except Exception as exc:
+                    logger.exception("DB worker failed")
+                    try:
+                        payload = json.loads(body.decode("utf-8"))
+                        envelope = AsyncJobEnvelope.model_validate(payload)
+                        envelope.retry_count += 1
+                        retry_payload = merge_failure_payload(
+                            envelope.model_dump(mode="json"),
+                            stage="db",
+                            exc=exc,
+                            retry_count=envelope.retry_count,
+                        )
+                        if envelope.retry_count <= int(settings.worker_max_retries):
+                            set_async_job_status(
+                                session,
+                                job_id=envelope.job_id,
+                                status=AsyncJobStatus.RETRYING,
+                                error=str(exc),
+                                retry_reason="db",
+                                error_code=retry_payload.get("error_code"),
+                                error_stage="db",
+                            )
+                            session.commit()
+                            publish_retry(settings.queue_db, retry_payload)
+                        else:
+                            set_async_job_status(
+                                session,
+                                job_id=envelope.job_id,
+                                status=AsyncJobStatus.FAILED,
+                                error=str(exc),
+                                retry_reason="db",
+                                error_code=retry_payload.get("error_code"),
+                                error_stage="db",
+                            )
+                            session.commit()
+                            publish_dead(retry_payload, error=str(exc))
+                            publish_message(
+                                settings.queue_status,
+                                {
+                                    "job_id": envelope.job_id,
+                                    "job_type": envelope.job_type.value,
+                                    "correlation_id": envelope.correlation_id,
+                                    "success": False,
+                                    "result": None,
+                                    "error": str(exc),
+                                    "retry_reason": "db",
+                                    "error_code": retry_payload.get("error_code"),
+                                    "error_stage": "db",
+                                },
+                            )
+                    except Exception:
+                        logger.exception("DB worker failure routing error")
+                    ch.basic_ack(delivery_tag=method.delivery_tag)
+
+            channel.basic_consume(queue=settings.queue_db, on_message_callback=_on_message)
+            channel.start_consuming()
+        except Exception:
+            logger.exception("DB worker connection loop failed; reconnecting")
+            time.sleep(3)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    main()

@@ -1,4 +1,5 @@
 import axios from "axios";
+import { waitForJob } from "./jobs.js";
 
 const api = axios.create({
   baseURL: "/api",
@@ -94,11 +95,12 @@ export const uploadFolderMultipart = (formData, requestId) =>
  * @param {string | undefined} requestId
  */
 export async function plotUploadedFile(body, requestId) {
-  const { data } = await api.post("/upload/plot", body, {
+  const { data } = await api.post("/upload/plot/async", body, {
     headers: correlationHeaders(requestId),
     timeout: 600000,
   });
-  return data;
+  const status = await waitForJob(data.job_id, requestId);
+  return status.result || {};
 }
 
 /**
@@ -113,10 +115,11 @@ export async function plotUploadedFile(body, requestId) {
  */
 export async function ingestTrjToDatabase(payload, requestId) {
   try {
-    const { data } = await api.post("/trj-ingest", payload, {
+    const { data } = await api.post("/trj-ingest/async", payload, {
       headers: correlationHeaders(requestId),
     });
-    return data;
+    const status = await waitForJob(data.job_id, requestId);
+    return status.result || {};
   } catch (err) {
     throw new Error(formatApiError(err));
   }
