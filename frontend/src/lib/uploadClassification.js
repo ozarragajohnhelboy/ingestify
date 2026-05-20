@@ -116,6 +116,14 @@ export function classifyFileItem(item) {
     return { folder: "Supporting-files", fileName: getPathInsideSelectedRoot(item.relativePath) };
   }
 
+  const classMatch = searchableName.match(/\bclass\s+(\d{1,2})\b/);
+  if (classMatch) {
+    const n = parseInt(classMatch[1], 10);
+    if (n >= 1 && n <= 13) {
+      return { folder: `Manual-counts/Class ${n}`, fileName };
+    }
+  }
+
   const manualRules = [
     { folder: "Manual-counts/TTST", pattern: /\bttst\b/ },
     { folder: "Manual-counts/Duals", pattern: /\bduals?\b/ },

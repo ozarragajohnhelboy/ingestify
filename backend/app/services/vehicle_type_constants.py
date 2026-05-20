@@ -84,6 +84,7 @@ _CSV_BT_SEED: list[dict] = [
             "source_system": "csv",
             "category": "motor_vehicle",
             "fhwa_number": n,
+            "manual_count_folder": f"Class {n}",
             "legacy_codes": [f"BT-CLASS-{n}", f"BT-CLASS-{n:02d}", f"CLASS-{n}"],
             "sort_order": 110 + n,
         }

@@ -243,6 +243,7 @@ MANUAL_COUNT_FOLDER_BT: dict[str, str] = {
     "DUALS": "BT-DUALS",
     "TRUCKS": "BT-TRUCKS",
     "TTST": "BT-TTST",
+    **{f"CLASS-{n}": f"BT-CLASS-{n:02d}" for n in range(1, 14)},
 }
 
 _MANUAL_COUNT_FOLDER_ALIASES = {
@@ -260,6 +261,10 @@ _MANUAL_COUNT_FOLDER_ALIASES = {
     "DUALS": "DUALS",
     "DUAL": "DUALS",
     "TTST": "TTST",
+    # Class 1-13: accept "CLASS 1", "CLASS1", "CLASS-1" → canonical "CLASS-1"
+    **{f"CLASS {n}": f"CLASS-{n}" for n in range(1, 14)},
+    **{f"CLASS{n}": f"CLASS-{n}" for n in range(1, 14)},
+    **{f"CLASS-{n}": f"CLASS-{n}" for n in range(1, 14)},
 }
 
 
