@@ -124,3 +124,18 @@ def test_validate_two_tube_volume_upload_ok(tmp_path) -> None:
     assert kind == "volume"
     assert errors == []
     assert isinstance(warnings, list)
+
+
+def test_detect_two_tube_volume_from_loose_header_pattern(tmp_path) -> None:
+    path = tmp_path / "00038275.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "040.ew.sa.pd va39xmfx0000 01 0000 102725 2400 102725 0060 02 2 100    54   210",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 24000000",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert detect_mc_txt_kind(path) == "volume"

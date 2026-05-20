@@ -33,6 +33,14 @@ def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
     assert rows[0]["entry_name"] == "S"
     assert rows[0]["exit_name"] == "N"
     assert rows[0]["lane"] == 1
+    assert "source_headers" in rows[0]["payload"]
+    assert rows[0]["payload"]["source_headers"].get("kind") == "volume"
+    assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert parsed.get("header_lines_raw")
+    assert any("MetroCount Traffic Executive" in line for line in parsed["header_lines_raw"])
+    assert parsed.get("footer_lines_raw")
+    assert any("In profile:" in line for line in parsed["footer_lines_raw"])
+    assert isinstance(parsed.get("raw_text"), str)
 
 
 def test_detects_class_and_normalizes_rows(tmp_path) -> None:
@@ -65,6 +73,13 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert rows[-1]["types"] == ["FHWA13"]
     assert rows[-1]["count_value"] == 3
     assert rows[-1]["lane"] is None
+    assert "source_headers" in rows[0]["payload"]
+    assert rows[0]["payload"]["source_headers"].get("kind") == "class"
+    assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert parsed.get("header_lines_raw")
+    assert parsed["header_lines_raw"][0].startswith("*BEGIN")
+    assert parsed.get("footer_lines_raw") == []
+    assert isinstance(parsed.get("raw_text"), str)
 
 
 def test_build_process_result_returns_auto_classified_payload(tmp_path) -> None:
@@ -252,3 +267,34 @@ def test_two_tube_prn_volume_parses_lane_rows_and_direction_token(tmp_path) -> N
     assert rows[0]["movement"] == "WT"
     assert rows[0]["entry_name"] == "E"
     assert rows[0]["exit_name"] == "W"
+    assert "source_headers" in rows[0]["payload"]
+    assert rows[0]["payload"]["source_headers"].get("format") == "two_tube"
+    assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert parsed.get("header_lines_raw")
+    assert parsed["header_lines_raw"][0].startswith("040.ew.sa.pd")
+    assert parsed.get("footer_lines_raw") == []
+    assert isinstance(parsed.get("raw_text"), str)
+
+
+def test_class_metadata_includes_footer_lines_for_reconstruction(tmp_path) -> None:
+    path = tmp_path / "00004785.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN 66 01 00004785 0060 0 5.3 0 2",
+                "*CLASS         01   02   03   04   05   06   07   08   09   10   11   12   13",
+                "250504 0000 1 0001 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+                "250504 0000 2 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0001",
+                "*END 66 01 00004785 0060 0 5.3 0 2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["kind"] == "class"
+    assert parsed.get("header_lines_raw")
+    assert parsed["header_lines_raw"][0].startswith("*BEGIN 66 01 00004785")
+    assert parsed.get("footer_lines_raw")
+    assert parsed["footer_lines_raw"][0].startswith("*END 66 01 00004785")
