@@ -40,6 +40,23 @@ def _project_ref_from_filename(file_name: str) -> str | None:
     return extract_mc_site_id_from_filename(file_name)
 
 
+def _class_selection_signature(
+    *,
+    detected_kind: str | None,
+    filename_movement: str | None,
+    class_movement_pair: str | None,
+    class_movement_override: str | None,
+) -> str | None:
+    # Only class files with no filename movement require explicit UI mapping.
+    if detected_kind != "class" or filename_movement is not None:
+        return None
+    if class_movement_pair:
+        return f"pair:{class_movement_pair}"
+    if class_movement_override:
+        return f"override:{class_movement_override}"
+    return None
+
+
 class MetroCountProcessResponse(BaseModel):
     kind: Literal["class", "volume"]
     source_file: str
@@ -147,6 +164,13 @@ async def process_txt_file(
             else:
                 class_movement_override = movement_override
 
+        selection_signature = _class_selection_signature(
+            detected_kind=detected_kind,
+            filename_movement=filename_movement,
+            class_movement_pair=class_movement_pair,
+            class_movement_override=class_movement_override,
+        )
+
         result = process_mc_txt_file(
             tmp_path,
             class_movement_pair=class_movement_pair,
@@ -181,6 +205,12 @@ async def process_txt_file(
             content_hash=content_hash,
         )
         if existing is not None and str((existing.file_name or "")).strip().lower() == str(file.filename).strip().lower():
+            existing_payload = existing.payload or {}
+            existing_signature = existing_payload.get("class_movement_selection")
+            if selection_signature is not None and existing_signature != selection_signature:
+                existing = None
+
+        if existing is not None and str((existing.file_name or "")).strip().lower() == str(file.filename).strip().lower():
             run.status = "reused"
             run.file_name = file.filename
             run.parsing_method = "metrocount_txt_duplicate"
@@ -189,6 +219,7 @@ async def process_txt_file(
                 "kind": result["kind"],
                 "row_count": result["row_count"],
                 "content_hash": content_hash,
+                "class_movement_selection": selection_signature,
                 "existing_trans_id": str(existing.trans_id),
             }
             db.commit()
@@ -230,7 +261,13 @@ async def process_txt_file(
 
         source_dim = job_trans_store.find_source_dim_for_run(db, run_trans_id=run.trans_id)
         if source_dim is not None:
-            source_dim.payload = {**(source_dim.payload or {}), "content_hash": content_hash}
+            source_dim.payload = {
+                **(source_dim.payload or {}),
+                "content_hash": content_hash,
+                "class_movement_pair": class_movement_pair,
+                "class_movement_override": class_movement_override,
+                "class_movement_selection": selection_signature,
+            }
 
         run.status = "completed"
         run.file_name = file.filename
@@ -242,6 +279,7 @@ async def process_txt_file(
             "row_count": result["row_count"],
             "inserted_count": inserted,
             "content_hash": content_hash,
+            "class_movement_selection": selection_signature,
             "overwritten": False,
             "overwritten_trans_id": None,
         }
