@@ -30,16 +30,17 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
         if current is not None and current.status == AsyncJobStatus.COMPLETED.value:
             return current.payload.get("result") if current.payload else {}
 
-        duplicate = find_completed_async_job_by_idempotency_key(
-            session,
-            idempotency_key=envelope.idempotency_key,
-            exclude_job_id=envelope.job_id,
-        )
-        if duplicate is not None:
-            duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
-            set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.COMPLETED, result=duplicate_result)
-            session.commit()
-            return duplicate_result or {}
+        if envelope.job_type != AsyncJobType.TRJ_INGEST:
+            duplicate = find_completed_async_job_by_idempotency_key(
+                session,
+                idempotency_key=envelope.idempotency_key,
+                exclude_job_id=envelope.job_id,
+            )
+            if duplicate is not None:
+                duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
+                set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.COMPLETED, result=duplicate_result)
+                session.commit()
+                return duplicate_result or {}
 
         set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.DB_PROCESSING)
         session.commit()

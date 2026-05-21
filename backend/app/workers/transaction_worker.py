@@ -6,7 +6,7 @@ import time
 
 from app.config import get_settings
 from app.db import get_session_factory
-from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus
+from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
 from app.services.async_jobs import (
     find_completed_async_job_by_idempotency_key,
     get_async_job,
@@ -51,22 +51,23 @@ def main() -> None:
                         ch.basic_ack(delivery_tag=method.delivery_tag)
                         return
 
-                    duplicate = find_completed_async_job_by_idempotency_key(
-                        session,
-                        idempotency_key=envelope.idempotency_key,
-                        exclude_job_id=envelope.job_id,
-                    )
-                    if duplicate is not None:
-                        duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
-                        set_async_job_status(
+                    if envelope.job_type != AsyncJobType.TRJ_INGEST:
+                        duplicate = find_completed_async_job_by_idempotency_key(
                             session,
-                            job_id=envelope.job_id,
-                            status=AsyncJobStatus.COMPLETED,
-                            result=duplicate_result,
+                            idempotency_key=envelope.idempotency_key,
+                            exclude_job_id=envelope.job_id,
                         )
-                        session.commit()
-                        ch.basic_ack(delivery_tag=method.delivery_tag)
-                        return
+                        if duplicate is not None:
+                            duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
+                            set_async_job_status(
+                                session,
+                                job_id=envelope.job_id,
+                                status=AsyncJobStatus.COMPLETED,
+                                result=duplicate_result,
+                            )
+                            session.commit()
+                            ch.basic_ack(delivery_tag=method.delivery_tag)
+                            return
 
                     payload = get_async_job_payload(session, job_id=envelope.job_id)
                     _validate_payload(envelope, payload)
