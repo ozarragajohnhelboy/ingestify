@@ -437,33 +437,35 @@ def insert_trj_transactions(
 ) -> int:
     if not rows:
         return 0
-    transactions: list[JobTrans] = []
-    for row in rows:
-        transactions.append(
-            JobTrans(
-                trans_id=dim.trans_id,
-                loc_id=None,
-                zone_index=row.get("zone_index"),
-                trajectory_index=row.get("trajectory_index"),
-                sequence_index=row.get("sequence_index"),
-                start_frame=row.get("start_frame"),
-                end_frame=row.get("end_frame"),
-                entry_name=row.get("entry_name"),
-                exit_name=row.get("exit_name"),
-                types=row.get("types"),
-                speed=row.get("speed"),
-                lane=row.get("lane"),
-                track_points_count=row.get("track_points_count"),
-                wheel_records_count=row.get("wheel_records_count"),
-                confidence_values=row.get("confidence_values"),
-                interval_start=row.get("interval_start"),
-                movement=row.get("movement"),
-                count_value=1,
-                payload=_clean_job_payload(row.get("payload")),
-            )
-        )
-    db.add_all(transactions)
-    return len(transactions)
+    db.bulk_insert_mappings(
+        JobTrans,
+        [
+            {
+                "id": uuid.uuid4(),
+                "trans_id": dim.trans_id,
+                "loc_id": None,
+                "zone_index": row.get("zone_index"),
+                "trajectory_index": row.get("trajectory_index"),
+                "sequence_index": row.get("sequence_index"),
+                "start_frame": row.get("start_frame"),
+                "end_frame": row.get("end_frame"),
+                "entry_name": row.get("entry_name"),
+                "exit_name": row.get("exit_name"),
+                "types": row.get("types"),
+                "speed": row.get("speed"),
+                "lane": row.get("lane"),
+                "track_points_count": row.get("track_points_count"),
+                "wheel_records_count": row.get("wheel_records_count"),
+                "confidence_values": row.get("confidence_values"),
+                "interval_start": row.get("interval_start"),
+                "movement": row.get("movement"),
+                "count_value": 1,
+                "payload": _clean_job_payload(row.get("payload")),
+            }
+            for row in rows
+        ],
+    )
+    return len(rows)
 
 
 def insert_ec_transactions(
