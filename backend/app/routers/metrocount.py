@@ -1,0 +1,439 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import logging
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import get_db
+from app.processors.metrocount import (
+    extract_mc_movement_from_filename,
+    extract_mc_site_id_from_filename,
+    ingest_mc_class_txt_rows,
+    ingest_mc_txt_rows,
+    parse_mc_txt_file,
+    process_mc_txt_file,
+    validate_mc_filename,
+    validate_mc_upload_file,
+)
+from app.rate_limit import limiter
+from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
+from app.services.async_jobs import build_idempotency_key, create_async_job
+from app.services.rabbitmq_client import publish_message
+from app.services import job_trans_store
+
+router = APIRouter(prefix="/api/metrocount", tags=["metrocount"])
+settings = get_settings()
+_RL_PROCESS = f"{settings.rate_limit_multipart_per_min}/minute"
+logger = logging.getLogger(__name__)
+
+
+def _project_ref_from_filename(file_name: str) -> str | None:
+    return extract_mc_site_id_from_filename(file_name)
+
+
+def _class_selection_signature(
+    *,
+    detected_kind: str | None,
+    filename_movement: str | None,
+    class_movement_pair: str | None,
+    class_movement_override: str | None,
+) -> str | None:
+    # Only class files with no filename movement require explicit UI mapping.
+    if detected_kind != "class" or filename_movement is not None:
+        return None
+    if class_movement_pair:
+        return f"pair:{class_movement_pair}"
+    if class_movement_override:
+        return f"override:{class_movement_override}"
+    return None
+
+
+class MetroCountProcessResponse(BaseModel):
+    kind: Literal["class", "volume"]
+    source_file: str
+    site_name: str
+    row_count: int
+    meta: dict[str, Any]
+    rows: list[dict[str, Any]]
+    db_saved: bool
+    duplicate_skipped: bool
+    inserted_count: int
+    run_trans_id: str | None = None
+    source_trans_id: str | None = None
+    existing_trans_id: str | None = None
+    overwritten: bool = False
+
+
+class MetroCountExistingCheckRequest(BaseModel):
+    file_names: list[str]
+    project_ref: str | None = None
+
+
+class MetroCountExistingFile(BaseModel):
+    file_name: str
+    trans_id: str
+    created_at: datetime | None = None
+
+
+class MetroCountExistingCheckResponse(BaseModel):
+    total_checked: int
+    existing: list[MetroCountExistingFile]
+
+
+class MetroCountProcessAcceptedResponse(AsyncJobAcceptedResponse):
+    pass
+
+
+@router.post("/process", response_model=MetroCountProcessResponse)
+@limiter.limit(_RL_PROCESS)
+async def process_txt_file(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+    project_ref: Annotated[str | None, Form()] = None,
+    movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    # Backward compatibility for older UI clients.
+    movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    db: Session = Depends(get_db),
+) -> MetroCountProcessResponse:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename")
+    if Path(file.filename).suffix.lower() not in {".txt", ".prn"}:
+        raise HTTPException(status_code=400, detail="Only .txt or .prn MetroCount files are supported")
+    filename_error = validate_mc_filename(file.filename)
+    if filename_error:
+        raise HTTPException(status_code=400, detail=filename_error)
+    payload = await file.read()
+    if not payload:
+        raise HTTPException(status_code=400, detail="Empty file")
+    max_bytes = int(settings.upload_max_file_mb) * 1024 * 1024
+    if len(payload) > max_bytes:
+        raise HTTPException(status_code=400, detail=f"File exceeds max size of {settings.upload_max_file_mb} MB")
+    if b"\x00" in payload:
+        raise HTTPException(status_code=400, detail="Binary/corrupt TXT is not supported")
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="TXT must be UTF-8/ASCII readable") from exc
+
+    content_hash = hashlib.sha256(payload).hexdigest()
+    encoded_payload = base64.b64encode(payload).decode("ascii")
+    suffix = ".txt"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(payload)
+        tmp_path = Path(tmp.name)
+    try:
+        validation_errors, validation_warnings, detected_kind = validate_mc_upload_file(
+            tmp_path,
+            original_filename=file.filename,
+        )
+        if validation_errors:
+            raise HTTPException(status_code=400, detail={"message": "MetroCount validation failed", "errors": validation_errors})
+
+        filename_movement = extract_mc_movement_from_filename(file.filename)
+        class_movement_pair: str | None = None
+        class_movement_override: str | None = None
+        if detected_kind == "class" and filename_movement is None:
+            has_dir1 = movement_dir_1 is not None
+            has_dir2 = movement_dir_2 is not None
+            if has_dir1 != has_dir2:
+                raise HTTPException(status_code=400, detail="Both movement_dir_1 and movement_dir_2 are required")
+
+            if has_dir1 and has_dir2:
+                opposite = {
+                    "NT": "ST",
+                    "ST": "NT",
+                    "ET": "WT",
+                    "WT": "ET",
+                }
+                if opposite[movement_dir_1] != movement_dir_2:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Movement pair must be opposite directions only (NT/ST, ST/NT, ET/WT, WT/ET)",
+                    )
+                class_movement_pair = f"{movement_dir_1}/{movement_dir_2}"
+            else:
+                class_movement_override = movement_override
+
+        selection_signature = _class_selection_signature(
+            detected_kind=detected_kind,
+            filename_movement=filename_movement,
+            class_movement_pair=class_movement_pair,
+            class_movement_override=class_movement_override,
+        )
+
+        result = process_mc_txt_file(
+            tmp_path,
+            class_movement_pair=class_movement_pair,
+            class_movement_override=class_movement_override,
+        )
+        if not result:
+            raise HTTPException(status_code=400, detail="Unable to classify or parse MetroCount TXT")
+        result["kind"] = detected_kind or result.get("kind")
+        result["meta"] = {**(result.get("meta") or {}), "validation_warnings": validation_warnings}
+
+        parsed = parse_mc_txt_file(tmp_path)
+        if not parsed or not parsed.get("rows"):
+            raise HTTPException(status_code=400, detail="File parsed but has no data rows")
+
+        derived_project_ref = _project_ref_from_filename(file.filename)
+        effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+
+        run = job_trans_store.create_processing_run(
+            db,
+            project_ref=effective_project_ref,
+            source="mc_txt_api",
+            payload={
+                "request_id": getattr(request.state, "correlation_id", "unknown"),
+                "location_id": None,
+            },
+        )
+
+        existing = job_trans_store.find_existing_source_by_hash(
+            db,
+            proj_id=run.proj_id,
+            source="mc_txt",
+            content_hash=content_hash,
+        )
+        if existing is not None and str((existing.file_name or "")).strip().lower() == str(file.filename).strip().lower():
+            existing_payload = existing.payload or {}
+            existing_signature = existing_payload.get("class_movement_selection")
+            if selection_signature is not None and existing_signature != selection_signature:
+                existing = None
+
+        if existing is not None and str((existing.file_name or "")).strip().lower() == str(file.filename).strip().lower():
+            run.status = "reused"
+            run.file_name = file.filename
+            run.parsing_method = "metrocount_txt_duplicate"
+            run.payload = {
+                **(run.payload or {}),
+                "kind": result["kind"],
+                "row_count": result["row_count"],
+                "content_hash": content_hash,
+                "class_movement_selection": selection_signature,
+                "existing_trans_id": str(existing.trans_id),
+            }
+            db.commit()
+            return MetroCountProcessResponse(
+                **result,
+                db_saved=False,
+                duplicate_skipped=True,
+                inserted_count=0,
+                run_trans_id=str(run.trans_id),
+                existing_trans_id=str(existing.trans_id),
+                overwritten=False,
+            )
+
+        source = {
+            "object_name": file.filename,
+            "object_etag": content_hash,
+            "file_size_bytes": len(payload),
+        }
+        if parsed.get("kind") == "class":
+            inserted = ingest_mc_class_txt_rows(
+                db,
+                run=run,
+                source=source,
+                parsed=parsed,
+                class_movement_pair=class_movement_pair,
+                class_movement_override=class_movement_override,
+            )
+            parser_name = "metrocount_txt_class"
+            capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
+        else:
+            inserted = ingest_mc_txt_rows(
+                db,
+                run=run,
+                source=source,
+                parsed=parsed,
+            )
+            parser_name = "metrocount_txt_volume"
+            capture_date = parsed.get("filter_start")
+
+        source_dim = job_trans_store.find_source_dim_for_run(db, run_trans_id=run.trans_id)
+        if source_dim is not None:
+            source_dim.payload = {
+                **(source_dim.payload or {}),
+                "content_hash": content_hash,
+                "class_movement_pair": class_movement_pair,
+                "class_movement_override": class_movement_override,
+                "class_movement_selection": selection_signature,
+            }
+
+        run.status = "completed"
+        run.file_name = file.filename
+        run.capture_date = capture_date
+        run.parsing_method = parser_name
+        run.payload = {
+            **(run.payload or {}),
+            "kind": result["kind"],
+            "row_count": result["row_count"],
+            "inserted_count": inserted,
+            "content_hash": content_hash,
+            "class_movement_selection": selection_signature,
+            "overwritten": False,
+            "overwritten_trans_id": None,
+        }
+        db.commit()
+
+        return MetroCountProcessResponse(
+            **result,
+            db_saved=True,
+            duplicate_skipped=False,
+            inserted_count=inserted,
+            run_trans_id=str(run.trans_id),
+            source_trans_id=str(source_dim.trans_id) if source_dim else None,
+            existing_trans_id=None,
+            overwritten=False,
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.exception("metrocount process failed")
+        raise HTTPException(status_code=500, detail=f"MetroCount process failed: {exc}") from exc
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+@router.post("/existing", response_model=MetroCountExistingCheckResponse)
+@limiter.limit(_RL_PROCESS)
+async def check_existing_files(
+    request: Request,
+    payload: MetroCountExistingCheckRequest,
+    db: Session = Depends(get_db),
+) -> MetroCountExistingCheckResponse:
+    del request
+    requested = [str(name).strip() for name in (payload.file_names or []) if str(name).strip()]
+    if not requested:
+        return MetroCountExistingCheckResponse(total_checked=0, existing=[])
+
+    project_ref_fallback = payload.project_ref.strip() if payload.project_ref else None
+    found_by_filename: dict[str, MetroCountExistingFile] = {}
+
+    for file_name in requested:
+        derived_project_ref = _project_ref_from_filename(file_name)
+        effective_project_ref = derived_project_ref or project_ref_fallback
+        if not effective_project_ref:
+            continue
+
+        project = job_trans_store.ensure_project(db, effective_project_ref)
+        if project is None:
+            continue
+
+        existing_rows = job_trans_store.find_existing_sources_by_filenames(
+            db,
+            proj_id=project.proj_id,
+            source="mc_txt",
+            file_names=[file_name],
+        )
+        if not existing_rows:
+            continue
+
+        latest = existing_rows[0]
+        key = str(latest.file_name or file_name).strip().lower()
+        found_by_filename[key] = MetroCountExistingFile(
+            file_name=str(latest.file_name or file_name),
+            trans_id=str(latest.trans_id),
+            created_at=latest.created_at,
+        )
+
+    existing_sorted = sorted(found_by_filename.values(), key=lambda row: row.file_name.lower())
+    return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
+
+
+@router.post("/process/async", response_model=MetroCountProcessAcceptedResponse, status_code=202)
+@limiter.limit(_RL_PROCESS)
+async def process_txt_file_async(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+    project_ref: Annotated[str | None, Form()] = None,
+    movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    db: Session = Depends(get_db),
+) -> MetroCountProcessAcceptedResponse:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename")
+    if Path(file.filename).suffix.lower() not in {".txt", ".prn"}:
+        raise HTTPException(status_code=400, detail="Only .txt or .prn MetroCount files are supported")
+
+    payload = await file.read()
+    if not payload:
+        raise HTTPException(status_code=400, detail="Empty file")
+    max_bytes = int(settings.upload_max_file_mb) * 1024 * 1024
+    if len(payload) > max_bytes:
+        raise HTTPException(status_code=400, detail=f"File exceeds max size of {settings.upload_max_file_mb} MB")
+    content_hash = hashlib.sha256(payload).hexdigest()
+    encoded_payload = base64.b64encode(payload).decode("ascii")
+
+    derived_project_ref = _project_ref_from_filename(file.filename)
+    effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+    correlation_id = getattr(request.state, "correlation_id", "unknown")
+
+    run = create_async_job(
+        db,
+        job_type=AsyncJobType.METROCOUNT_PROCESS,
+        correlation_id=correlation_id,
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.METROCOUNT_PROCESS,
+            {
+                "filename": file.filename,
+                "project_ref": effective_project_ref,
+                "movement_dir_1": movement_dir_1,
+                "movement_dir_2": movement_dir_2,
+                "movement_override": movement_override,
+                "content_hash": content_hash,
+            },
+        ),
+        payload={
+            "filename": file.filename,
+            "project_ref": effective_project_ref,
+            "movement_dir_1": movement_dir_1,
+            "movement_dir_2": movement_dir_2,
+            "movement_override": movement_override,
+            "content_hash": content_hash,
+            "content_b64": encoded_payload,
+        },
+        project_ref=effective_project_ref,
+    )
+    envelope = AsyncJobEnvelope(
+        job_id=str(run.trans_id),
+        job_type=AsyncJobType.METROCOUNT_PROCESS,
+        correlation_id=correlation_id,
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.METROCOUNT_PROCESS,
+            {
+                "filename": file.filename,
+                "project_ref": effective_project_ref,
+                "movement_dir_1": movement_dir_1,
+                "movement_dir_2": movement_dir_2,
+                "movement_override": movement_override,
+                "content_hash": content_hash,
+            },
+        ),
+    )
+    try:
+        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("MetroCount async enqueue failed")
+        raise HTTPException(status_code=503, detail=f"Queue unavailable for async processing: {exc}") from exc
+
+    return MetroCountProcessAcceptedResponse(
+        job_id=str(run.trans_id),
+        status=AsyncJobStatus.QUEUED,
+        queue=settings.queue_transaction,
+        request_id=correlation_id,
+    )

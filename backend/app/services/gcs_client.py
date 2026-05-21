@@ -4,6 +4,7 @@ import logging
 import os
 
 from google.api_core.client_options import ClientOptions
+from google.api_core.exceptions import NotFound
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import storage
 from google.oauth2 import service_account
@@ -62,6 +63,29 @@ def upload_blob(bucket_name: str, blob_name: str, data: bytes, content_type: str
     blob = bucket.blob(blob_name)
     blob.upload_from_string(data, content_type=content_type)
     return f"gs://{bucket_name}/{blob_name}"
+
+
+def download_blob_bytes(bucket_name: str, blob_name: str) -> bytes:
+    """Download a GCS object and return its raw bytes."""
+    client = get_gcs_client()
+    bucket = client.bucket(bucket_name)
+    blob = bucket.blob(blob_name)
+    return blob.download_as_bytes()
+
+
+def delete_blob(bucket_name: str, blob_name: str) -> None:
+    """Delete a GCS object (no-op if already missing)."""
+    client = get_gcs_client()
+    bucket = client.bucket(bucket_name)
+    blob = bucket.blob(blob_name)
+    try:
+        blob.delete()
+    except NotFound:
+        return
+    except Exception as exc:
+        if getattr(exc, "code", None) == 404:
+            return
+        raise
 
 
 def create_resumable_upload_session_url(

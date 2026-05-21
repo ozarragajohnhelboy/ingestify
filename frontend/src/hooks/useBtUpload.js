@@ -1,0 +1,915 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans } from "../api/upload.js";
+import { checkMetrocountExisting } from "../api/metrocount.js";
+import {
+  metrocountFileKey,
+  kindBadgeLabel,
+  computeMetrocountPlan,
+  appendMetrocountItems,
+  removeMetrocountQueueItem,
+  setMetrocountQueueMovement,
+  clearMetrocountQueue,
+  uploadMetrocountQueue
+} from "./metrocountUpload.js";
+import {
+  collectFilesFromDirectoryHandle,
+  collectFilesFromDropDirectory,
+  computeFolderSelectionSummary,
+} from "../lib/folderPicker.js";
+import {
+  executeResumableUpload,
+  newRequestId,
+  settlePlotPromises,
+} from "../lib/executeResumableUpload.js";
+import {
+  buildDestinationPrefix,
+  buildGeneratedUploadPlan,
+  detectProjectIdMismatch,
+  getBaseName,
+  getExtension,
+  inferDominantManualCountProject,
+  isSafePathSegment,
+  parseProjectInput,
+  summarizeUploadedByExtension,
+} from "../lib/uploadClassification.js";
+import { getUploadTheme } from "../lib/uploadTheme.js";
+import { UPLOAD_TABS } from "../lib/uploadConstants.js";
+import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
+import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
+
+function resolveProjectCodeForDb(manualCountProject, projectPathSegments) {
+  if (manualCountProject) return manualCountProject;
+  if (projectPathSegments?.length) return projectPathSegments.join("-");
+  return null;
+}
+
+export function useBtUpload() {
+  const [isDarkMode, setIsDarkMode] = useState(true);
+  const [activeUploadTab, setActiveUploadTab] = useState("bt");
+  const [projectId, setProjectId] = useState("");
+  const [locationId, setLocationId] = useState("");
+  const [folderLabel, setFolderLabel] = useState("");
+  const [fileItems, setFileItems] = useState([]);
+  const [clientHint, setClientHint] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [bannerAlert, setBannerAlert] = useState(null);
+  const [result, setResult] = useState(null);
+  const [retryQueue, setRetryQueue] = useState([]);
+  const [uploadLimits, setUploadLimits] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [trjProgress, setTrjProgress] = useState(0);
+  const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
+
+  /** Whether the BT upload review modal is open. */
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / removed files */
+  const [confirmModalKind, setConfirmModalKind] = useState(null);
+  const [uploadReviewDiff, setUploadReviewDiff] = useState(null);
+  /** MetroCount overwrite/version warning modal state. */
+  const [showMetrocountExistingModal, setShowMetrocountExistingModal] = useState(false);
+  const [metrocountExistingFiles, setMetrocountExistingFiles] = useState([]);
+
+  /** "folder" = whole-folder picker, "files" = individual file picker. */
+  const [filePickMode, setFilePickMode] = useState("folder");
+
+  const folderInputRef = useRef(null);
+  /** Separate hidden input used for individual-file picking (no webkitdirectory). */
+  const fileInputRef = useRef(null);
+  const [folderDragActive, setFolderDragActive] = useState(false);
+
+  const supportsDirectoryPicker =
+    typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
+
+  useLayoutEffect(() => {
+    const el = folderInputRef.current;
+    const fileEl = fileInputRef.current;
+    if (!el) return;
+    if (activeUploadTab === "metrocount") {
+      el.removeAttribute("webkitdirectory");
+      el.removeAttribute("directory");
+      el.setAttribute("multiple", "");
+      el.setAttribute("accept", ".txt,.prn,text/plain");
+      if (fileEl) fileEl.setAttribute("accept", ".txt,.prn,text/plain");
+      return;
+    }
+    el.setAttribute("webkitdirectory", "");
+    el.setAttribute("directory", "");
+    el.setAttribute("multiple", "");
+    el.removeAttribute("accept");
+    if (fileEl) fileEl.removeAttribute("accept");
+  }, [activeUploadTab]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchUploadLimits()
+      .then((data) => {
+        if (!cancelled) setUploadLimits(data);
+      })
+      .catch(() => {
+        if (!cancelled) setUploadLimits(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const d = isDarkMode;
+  const theme = useMemo(() => getUploadTheme(d), [d]);
+  const selectedUploadType = useMemo(
+    () => UPLOAD_TABS.find((tab) => tab.id === activeUploadTab) || UPLOAD_TABS[0],
+    [activeUploadTab]
+  );
+  const isMetrocountUpload = activeUploadTab === "metrocount";
+  const isTrjUpload = activeUploadTab === "trj";
+  const isBtUpload = activeUploadTab === "bt";
+
+  useEffect(() => {
+    if (!isTrjUpload || !loading) return;
+
+    setTrjProgress(0);
+    const timer = window.setInterval(() => {
+      setTrjProgress((prev) => {
+        if (prev >= 95) return prev;
+        if (prev < 40) return prev + 4;
+        if (prev < 70) return prev + 2;
+        return prev + 1;
+      });
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, [isTrjUpload, loading]);
+
+  const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
+  const manualCountProject = useMemo(
+    () => (isBtUpload ? inferDominantManualCountProject(fileItems) : null),
+    [fileItems, isBtUpload]
+  );
+  const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
+  const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
+  const metrocountMissingMovementCount = useMemo(
+    () =>
+      metrocountPlan.tasks.filter(
+        (item) => item.requiresMovementChoice && !item.classMovementPair
+      ).length,
+    [metrocountPlan]
+  );
+  const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
+  const destinationPrefix = useMemo(
+    () => buildDestinationPrefix(projectPathSegments, locationId),
+    [projectPathSegments, locationId]
+  );
+  const projectIdValid = Boolean(projectPathSegments);
+  const locationIdValid = isSafePathSegment(locationId);
+  const destinationReady = projectIdValid && locationIdValid;
+  const generatedPlanReady = isMetrocountUpload ? metrocountPlan.tasks.length > 0 : generatedPlan.totalClassified > 0;
+
+  /**
+   * Project codes found in the selected filenames that differ from the
+   * user-typed Project ID.  Only relevant for the BT upload tab.
+   */
+  const projectMismatchCodes = useMemo(
+    () => (isBtUpload && fileItems.length > 0 ? detectProjectIdMismatch(fileItems, projectId) : new Set()),
+    [isBtUpload, fileItems, projectId]
+  );
+
+  const uploadedTypeRows = useMemo(
+    () => summarizeUploadedByExtension(result?.uploaded),
+    [result?.uploaded]
+  );
+
+  const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
+  const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
+
+  const resetUploadSession = () => {
+    setBannerAlert(null);
+    setResult(null);
+    setRetryQueue([]);
+    setClientHint("");
+    setUploadProgress(null);
+  };
+
+  const onSwitchUploadTab = (tabId) => {
+    if (tabId === activeUploadTab) return;
+    setActiveUploadTab(tabId);
+    setFolderLabel("");
+    setFileItems([]);
+    setPostUploadMinimalUi(false);
+    setFilePickMode("folder");
+    setShowConfirmModal(false);
+    setConfirmModalKind(null);
+    setUploadReviewDiff(null);
+    setShowMetrocountExistingModal(false);
+    setMetrocountExistingFiles([]);
+    resetUploadSession();
+    if (tabId === "metrocount") {
+      setProjectId("");
+      setLocationId("");
+    }
+  };
+
+  const applyPickedItems = (items, rootName) => {
+    setFolderLabel(rootName);
+    setFileItems(items);
+    setPostUploadMinimalUi(false);
+    setRetryQueue([]);
+    if (!items.length) {
+      setClientHint("No files found in this folder.");
+      return;
+    }
+    setClientHint("");
+  };
+
+
+  const onPickFolderLegacy = async (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = "";
+    resetUploadSession();
+
+    if (!list.length) {
+      setFolderLabel("");
+      setFileItems([]);
+      setPostUploadMinimalUi(false);
+      return;
+    }
+
+    if (activeUploadTab === "metrocount") {
+      const ignored = list.filter((file) => {
+        const ext = getExtension(file.name);
+        return ext !== ".txt" && ext !== ".prn";
+      }).length;
+      if (ignored > 0) {
+        setBannerAlert({ summary: `${ignored} non-MetroCount file(s) were ignored (.txt/.prn only).` });
+      }
+      await appendMetrocountItems(
+        list,
+        fileItems,
+        setFileItems,
+        setFolderLabel,
+        setPostUploadMinimalUi,
+        setRetryQueue,
+        setClientHint,
+        setBannerAlert
+      );
+      return;
+    }
+
+    const root = list[0].webkitRelativePath?.split("/")[0] || "folder";
+    const items = list.map((f) => ({
+      file: f,
+      relativePath: f.webkitRelativePath || f.name,
+    }));
+    applyPickedItems(items, root);
+  };
+
+  const onFolderDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFolderDragActive(false);
+    resetUploadSession();
+
+    if (activeUploadTab === "metrocount") {
+      const droppedFiles = Array.from(e.dataTransfer.files || []);
+      if (!droppedFiles.length) {
+        setBannerAlert({ summary: "Drop .txt or .prn files here." });
+        return;
+      }
+      const ignored = droppedFiles.filter((file) => {
+        const ext = getExtension(file.name);
+        return ext !== ".txt" && ext !== ".prn";
+      }).length;
+      if (ignored > 0) {
+        setBannerAlert({ summary: `${ignored} non-MetroCount file(s) were ignored (.txt/.prn only).` });
+      }
+      await appendMetrocountItems(
+        droppedFiles,
+        fileItems,
+        setFileItems,
+        setFolderLabel,
+        setPostUploadMinimalUi,
+        setRetryQueue,
+        setClientHint,
+        setBannerAlert
+      );
+      return;
+    }
+
+    const dtItems = [...e.dataTransfer.items];
+    const dirEntries = [];
+    for (const dtItem of dtItems) {
+      const entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
+      if (entry?.isDirectory) {
+        dirEntries.push(/** @type {FileSystemDirectoryEntry} */ (entry));
+      }
+    }
+
+    if (dirEntries.length === 0) {
+      const hasFile = dtItems.some((dtItem) => {
+        const entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
+        return entry?.isFile;
+      });
+      setFolderLabel("");
+      setFileItems([]);
+      setPostUploadMinimalUi(false);
+      setBannerAlert({
+        summary: hasFile ? "Drop a folder, not individual files." : "Drop a folder here.",
+      });
+      return;
+    }
+
+    if (dirEntries.length > 1) {
+      setBannerAlert({ summary: "Please drop one folder at a time." });
+      return;
+    }
+
+    const root = dirEntries[0];
+    try {
+      const collected = await collectFilesFromDropDirectory(root, `${root.name}/`);
+      applyPickedItems(collected, root.name);
+    } catch (err) {
+      setFolderLabel("");
+      setFileItems([]);
+      setPostUploadMinimalUi(false);
+      setBannerAlert({ summary: err?.message || "Could not read the dropped folder." });
+    }
+  };
+
+  const onSelectFolder = async () => {
+    resetUploadSession();
+
+    if (activeUploadTab === "metrocount") {
+      folderInputRef.current?.click();
+      return;
+    }
+
+    if (supportsDirectoryPicker) {
+      try {
+        const dirHandle = await window.showDirectoryPicker();
+        const rootPrefix = `${dirHandle.name}/`;
+        const { items } = await collectFilesFromDirectoryHandle(dirHandle, rootPrefix);
+        applyPickedItems(items, dirHandle.name);
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        setFolderLabel("");
+        setFileItems([]);
+        setPostUploadMinimalUi(false);
+        setBannerAlert({ summary: err?.message || "Could not open folder." });
+      }
+      return;
+    }
+
+    folderInputRef.current?.click();
+  };
+
+  /** Handle individual-file selection from the hidden <input type="file" multiple> element. */
+  const onPickFilesLegacy = (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = "";
+    resetUploadSession();
+
+    if (!list.length) {
+      setFolderLabel("");
+      setFileItems([]);
+      setPostUploadMinimalUi(false);
+      return;
+    }
+
+    const items = list.map((f) => ({ file: f, relativePath: f.name }));
+    const label = list.length === 1 ? list[0].name : `${list.length} files selected`;
+    applyPickedItems(items, label);
+  };
+
+  /** Open the individual-file picker dialog. */
+  const onSelectFiles = () => {
+    resetUploadSession();
+    fileInputRef.current?.click();
+  };
+
+  /**
+   * Handle drop events when in "files" mode — accepts individual files
+   * and converts them into FileItems using just the file name as the relative path.
+   */
+  const onFilesDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFolderDragActive(false);
+    resetUploadSession();
+
+    const dtItems = [...e.dataTransfer.items];
+    const files = dtItems
+      .map((dt) => (typeof dt.getAsFile === "function" ? dt.getAsFile() : null))
+      .filter(Boolean);
+
+    if (!files.length) {
+      setBannerAlert({ summary: "No files detected in the drop." });
+      return;
+    }
+
+    const items = files.map((f) => ({ file: f, relativePath: f.name }));
+    const label = files.length === 1 ? files[0].name : `${files.length} files selected`;
+    applyPickedItems(items, label);
+  };
+
+  /**
+   * BT upload: brief Uploading… while checking for existing files, then simple or review modal.
+   */
+  const onPrepareBtUpload = async () => {
+    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading) {
+      return;
+    }
+    setLoading(true);
+    setBannerAlert(null);
+    setResult(null);
+    setRetryQueue([]);
+    setUploadProgress(null);
+    const requestId = newRequestId();
+    try {
+      const diff = await fetchUploadDiff(
+        {
+          destination_prefix: destinationPrefix,
+          planned_paths: generatedPlan.uploadItems.map((r) => r.generatedPath),
+        },
+        requestId
+      );
+
+      setLoading(false);
+      setUploadReviewDiff(diff);
+      setConfirmModalKind(uploadDiffNeedsReview(diff) ? "review" : "ready");
+      setShowConfirmModal(true);
+    } catch (err) {
+      setLoading(false);
+      setUploadProgress(null);
+      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+      setBannerAlert({
+        summary: `Upload could not start. ${summary}`,
+        technical,
+      });
+    }
+  };
+
+  const onUpload = () => {
+    if (isBtUpload) {
+      void onPrepareBtUpload();
+    } else if (isMetrocountUpload) {
+      void onPrepareMetrocountUpload();
+    } else {
+      void _runUpload();
+    }
+  };
+
+  /** Dismiss the confirmation modal without uploading. */
+  const onCancelConfirm = () => {
+    setShowConfirmModal(false);
+    setConfirmModalKind(null);
+    setUploadReviewDiff(null);
+  };
+
+  /** Confirm from either the simple or review modal — runs the upload. */
+  const onConfirmUpload = async (choices) => {
+    setShowConfirmModal(false);
+    setConfirmModalKind(null);
+    await _runUpload({
+      diff: uploadReviewDiff,
+      overwriteSelected: choices?.overwriteSelected ?? new Set(),
+      removeSelected: choices?.removeSelected ?? new Set(),
+    });
+    setUploadReviewDiff(null);
+  };
+
+  const onPrepareMetrocountUpload = async () => {
+    if (!metrocountPlan.tasks.length || loading) return;
+    const requestId = newRequestId();
+    try {
+      const fileNames = metrocountPlan.tasks.map((item) => item.fileName || item.file?.name).filter(Boolean);
+      const projectRef = projectId.trim() || undefined;
+      const data = await checkMetrocountExisting(fileNames, projectRef, requestId);
+      const existing = Array.isArray(data?.existing) ? data.existing : [];
+      if (existing.length > 0) {
+        setMetrocountExistingFiles(existing);
+        setShowMetrocountExistingModal(true);
+        return;
+      }
+      await _runUpload();
+    } catch (err) {
+      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+      setBannerAlert({
+        summary: `Could not verify existing MetroCount files before upload. ${summary}`,
+        technical,
+      });
+    }
+  };
+
+  const onCancelMetrocountExistingConfirm = () => {
+    setShowMetrocountExistingModal(false);
+    setMetrocountExistingFiles([]);
+  };
+
+  const onConfirmMetrocountExisting = async () => {
+    setShowMetrocountExistingModal(false);
+    await _runUpload();
+  };
+
+  const _runUpload = async (reviewChoices = null) => {
+    if (isTrjUpload) {
+      if (!destinationReady || !destinationPrefix) return;
+
+      const requestId = newRequestId();
+      setLoading(true);
+      setBannerAlert(null);
+      setResult(null);
+      setRetryQueue([]);
+      setUploadProgress(null);
+      setTrjProgress(0);
+
+      try {
+        const data = await ingestTrjToDatabase(
+          {
+            project_id: projectId.trim(),
+            location_id: locationId.trim(),
+            source_prefix: destinationPrefix,
+          },
+          requestId
+        );
+
+        setResult({
+          uploaded: [],
+          skipped: data.skipped_objects || [],
+          errorItems: [],
+          total_files: data.total_detected_trj_file_count || data.trj_file_count || 0,
+          bucket: data.bucket,
+          ingest_summary: data,
+        });
+        setTrjProgress(100);
+        setPostUploadMinimalUi(false);
+        try {
+          const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
+          const failedBanner = await buildFailedJobsBanner("trj_ingest");
+          if (failedBanner) setBannerAlert(failedBanner);
+        } catch {
+          // Best-effort failed-job sweep.
+        }
+      } catch (err) {
+        setTrjProgress(0);
+        setBannerAlert({
+          summary: err?.message || "TRJ ingest failed.",
+          technical: `Request id: ${requestId}`,
+        });
+      } finally {
+        setLoading(false);
+        setUploadProgress(null);
+      }
+      return;
+    }
+
+    if (isMetrocountUpload) {
+      await uploadMetrocountQueue({
+        metrocountPlan,
+        loading,
+        projectId,
+        setLoading,
+        setBannerAlert,
+        setResult,
+        setRetryQueue,
+        setUploadProgress,
+        setPostUploadMinimalUi,
+        setFileItems,
+        setFolderLabel
+      });
+      return;
+    }
+
+    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix) return;
+
+    const requestId = newRequestId();
+    const loadingAlready = Boolean(reviewChoices?.loadingAlready);
+    if (!loadingAlready) {
+      setLoading(true);
+      setBannerAlert(null);
+      setResult(null);
+      setRetryQueue([]);
+      setUploadProgress(null);
+    } else {
+      setResult(null);
+      setRetryQueue([]);
+    }
+
+    const bucketName = uploadLimits?.bucket ?? "";
+
+    try {
+      let limits = uploadLimits;
+      if (!limits) {
+        limits = await fetchUploadLimits(requestId);
+        setUploadLimits(limits);
+      }
+
+      const refreshedMaxFile = limits.max_file_mb * 1024 * 1024;
+      const refreshedMaxTotal = limits.max_total_mb * 1024 * 1024;
+
+      const skipped = [];
+      let candidateRows = generatedPlan.uploadItems;
+
+      if (reviewChoices?.diff) {
+        const filtered = filterUploadItemsForReview(
+          candidateRows,
+          reviewChoices.diff,
+          reviewChoices.overwriteSelected ?? new Set()
+        );
+        candidateRows = filtered.tasks;
+        skipped.push(...filtered.skipped);
+      }
+
+      /** @type {{ deleted_gcs?: string[]; deleted_db?: string[]; errors?: string[] } | null} */
+      let removeResult = null;
+      if (reviewChoices?.removeSelected?.size) {
+        removeResult = await removeUploadOrphans(
+          {
+            destination_prefix: destinationPrefix,
+            object_names: [...reviewChoices.removeSelected],
+            project_code: resolveProjectCodeForDb(manualCountProject, projectPathSegments),
+          },
+          requestId
+        );
+        if (removeResult.errors?.length) {
+          skipped.push(...removeResult.errors.map((e) => `remove: ${e}`));
+        }
+      }
+
+      const tasks = [];
+      for (const row of candidateRows) {
+        if (row.file.size > refreshedMaxFile) {
+          skipped.push(`${row.generatedPath}: exceeds per-file limit (${limits.max_file_mb} MB)`);
+          continue;
+        }
+        tasks.push(row);
+      }
+
+      if (tasks.length === 0) {
+        const removedAny =
+          removeResult &&
+          ((removeResult.deleted_gcs?.length ?? 0) > 0 || (removeResult.deleted_db?.length ?? 0) > 0);
+        if (removedAny || skipped.length) {
+          setResult({
+            uploaded: [],
+            skipped,
+            errorItems: [],
+            total_files: generatedPlan.uploadItems.length,
+            bucket: limits.bucket,
+            removed_gcs: removeResult?.deleted_gcs ?? [],
+            removed_db: removeResult?.deleted_db ?? [],
+          });
+          setLoading(false);
+          setUploadProgress(null);
+          if (removedAny) setPostUploadMinimalUi(true);
+          return;
+        }
+        setBannerAlert({
+          summary: skipped.length
+            ? `No files meet the size limit (${limits.max_file_mb} MB per file).`
+            : "Nothing to upload.",
+          technical: `Request id: ${requestId}`,
+        });
+        setResult({
+          uploaded: [],
+          skipped,
+          errorItems: [],
+          total_files: generatedPlan.uploadItems.length,
+          bucket: limits.bucket,
+        });
+        return;
+      }
+
+      const totalBytes = tasks.reduce((acc, r) => acc + r.file.size, 0);
+      if (totalBytes > refreshedMaxTotal) {
+        setBannerAlert({
+          summary: `This folder is too large for one batch (over ${limits.max_total_mb} MB). Split the upload or ask your administrator to raise the limit.`,
+          technical: `Approx. ${(totalBytes / (1024 * 1024)).toFixed(1)} MB. Request id: ${requestId}`,
+        });
+        return;
+      }
+
+      const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
+        tasks,
+        limits,
+        requestId,
+        destinationPrefix,
+        setUploadProgress,
+        manualCountProject
+      );
+
+      setResult({
+        uploaded,
+        skipped,
+        errorItems,
+        total_files: generatedPlan.uploadItems.length,
+        bucket: limits.bucket || bucketName,
+        plot_pending: plotPromises?.length ?? 0,
+        removed_gcs: removeResult?.deleted_gcs ?? [],
+        removed_db: removeResult?.deleted_db ?? [],
+      });
+
+      setRetryQueue(failedRows);
+      setLoading(false);
+      setUploadProgress(null);
+      if (uploaded.length > 0) setPostUploadMinimalUi(true);
+
+      if (plotPromises?.length) {
+        void settlePlotPromises(plotPromises)
+          .then((plotStats) => {
+            setResult((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    plot_pending: 0,
+                    plot_plotted: plotStats.plotted,
+                    plot_failed: plotStats.failed,
+                  }
+                : prev
+            );
+            const locFail = plotStats.failures?.find((f) => /locations?\s*list/i.test(f.object_name));
+            if (locFail) {
+              setBannerAlert({
+                summary: `Locations List was not saved to dim_loc: ${locFail.reason}`,
+                technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
+              });
+            }
+            return import("../lib/failedJobsAlert.js").then(({ buildFailedJobsBanner }) =>
+              buildFailedJobsBanner("upload_plot")
+            );
+          })
+          .then((failedBanner) => {
+            if (failedBanner) setBannerAlert(failedBanner);
+          })
+          .catch((err) => {
+            console.warn("[db-plot]", err?.message || err);
+          });
+      }
+    } catch (err) {
+      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+      setBannerAlert({ summary, technical });
+      setLoading(false);
+      setUploadProgress(null);
+    }
+  };
+
+  const onRetryFailed = async () => {
+    if (!retryQueue.length || !destinationReady || !destinationPrefix || loading) return;
+
+    const requestId = newRequestId();
+    setLoading(true);
+    setBannerAlert(null);
+    const retried = [...retryQueue];
+
+    try {
+      let limits = uploadLimits;
+      if (!limits) {
+        limits = await fetchUploadLimits(requestId);
+        setUploadLimits(limits);
+      }
+
+      const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
+        await executeResumableUpload(
+          retried,
+          limits,
+          requestId,
+          destinationPrefix,
+          setUploadProgress,
+          manualCountProject
+        );
+
+      setResult((prev) => {
+        if (!prev) {
+          return {
+            uploaded: newOk,
+            skipped: [],
+            errorItems: newErr,
+            total_files: retried.length,
+            bucket: limits.bucket,
+          };
+        }
+        const retriedPaths = new Set(retried.map((r) => r.generatedPath));
+        const uploadedByPath = new Map();
+        for (const u of prev.uploaded || []) {
+          if (u?.filename) uploadedByPath.set(u.filename, u);
+        }
+        for (const u of newOk || []) {
+          if (u?.filename) uploadedByPath.set(u.filename, u);
+        }
+        return {
+          ...prev,
+          uploaded: [...uploadedByPath.values()],
+          errorItems: [...(prev.errorItems || []).filter((e) => !retriedPaths.has(e.path)), ...newErr],
+        };
+      });
+
+      setRetryQueue(failedRows);
+      setLoading(false);
+      setUploadProgress(null);
+      if (newOk.length > 0) setPostUploadMinimalUi(true);
+
+      if (plotPromises?.length) {
+        void settlePlotPromises(plotPromises).catch((err) =>
+          console.warn("[db-plot]", err?.message || err)
+        );
+      }
+    } catch (err) {
+      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+      setBannerAlert({ summary, technical });
+      setLoading(false);
+      setUploadProgress(null);
+    }
+  };
+
+  const busy = loading;
+  const canUpload = isTrjUpload
+    ? destinationReady && !busy
+    : isMetrocountUpload
+      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !busy
+      : fileItems.length > 0 && destinationReady && generatedPlanReady && !busy;
+  const canRetryFailed =
+    retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
+
+  return {
+    d,
+    theme,
+    inputCls,
+    labelCls,
+    isDarkMode,
+    setIsDarkMode,
+    activeUploadTab,
+    onSwitchUploadTab,
+    selectedUploadType,
+    isMetrocountUpload,
+    isTrjUpload,
+    isBtUpload,
+    trjProgress,
+    projectId,
+    setProjectId,
+    locationId,
+    setLocationId,
+    projectPathSegments,
+    projectIdValid,
+    locationIdValid,
+    destinationPrefix,
+    destinationReady,
+    filePickMode,
+    setFilePickMode,
+    metrocountPlan,
+    metrocountMissingMovementCount,
+    metrocountFileKey,
+    kindBadgeLabel,
+    appendMetrocountItems: (incomingFiles) =>
+      appendMetrocountItems(
+        incomingFiles,
+        fileItems,
+        setFileItems,
+        setFolderLabel,
+        setPostUploadMinimalUi,
+        setRetryQueue,
+        setClientHint,
+        setBannerAlert
+      ),
+    removeMetrocountQueueItem: (itemKey) =>
+      removeMetrocountQueueItem(itemKey, fileItems, setFileItems, setFolderLabel, setPostUploadMinimalUi),
+    setMetrocountQueueMovement: (itemKey, movement) =>
+      setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems),
+    clearMetrocountQueue: () => clearMetrocountQueue(setFileItems, setFolderLabel, setPostUploadMinimalUi),
+    folderInputRef,
+    fileInputRef,
+    folderLabel,
+    fileItems,
+    clientHint,
+    folderDragActive,
+    setFolderDragActive,
+    supportsDirectoryPicker,
+    onPickFolderLegacy,
+    onPickFilesLegacy,
+    onSelectFolder,
+    onSelectFiles,
+    onFolderDrop,
+    onFilesDrop,
+    folderSummary,
+    generatedPlan,
+    generatedPlanReady,
+    projectMismatchCodes,
+    postUploadMinimalUi,
+    bannerAlert,
+    loading,
+    uploadProgress,
+    canUpload,
+    canRetryFailed,
+    // confirm modal
+    showConfirmModal,
+    confirmModalKind,
+    uploadReviewDiff,
+    showMetrocountExistingModal,
+    metrocountExistingFiles,
+    onUpload,
+    onCancelConfirm,
+    onConfirmUpload,
+    onCancelMetrocountExistingConfirm,
+    onConfirmMetrocountExisting,
+    onRetryFailed,
+    result,
+    uploadedTypeRows,
+    retryQueue,
+  };
+}

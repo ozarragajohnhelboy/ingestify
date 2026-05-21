@@ -1,0 +1,559 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.models.generator import DimJobTrans, DimProj, DimZone, JobTrans
+from app.services.project_identity import parse_project_code
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+_JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
+    "loc_id",
+    "zone_id",
+    "proj_id",
+    "source_type",
+    "zone_index",
+    "trajectory_index",
+    "sequence_index",
+    "start_frame",
+    "end_frame",
+    "entry_name",
+    "exit_name",
+    "types",
+    "speed",
+    "lane",
+    "lane_idx",
+    "track_points_count",
+    "wheel_records_count",
+    "confidence_values",
+    "confs",
+    "interval_start",
+    "movement",
+    "count_value",
+}
+_TRJ_BULK_INSERT_CHUNK_SIZE = 1000
+
+# ── Manual-count CSV: movement → compass entry/exit (db_plotter via apply_csv_entry_exit_for_row) ──
+#
+# CSV headers are turn codes (NT, ST, …). Stored tbl_job_trans rows use compass legs (S/N for NT),
+# not the letter-split from the header. Peds columns (NEB, …) are excluded.
+
+TMC_MOVEMENT_TO_ENTRY_EXIT = {
+    "NT": {"entry_name": "S", "exit_name": "N"},
+    "ST": {"entry_name": "N", "exit_name": "S"},
+    "ET": {"entry_name": "W", "exit_name": "E"},
+    "WT": {"entry_name": "E", "exit_name": "W"},
+    "NL": {"entry_name": "S", "exit_name": "W"},
+    "NR": {"entry_name": "S", "exit_name": "E"},
+    "SL": {"entry_name": "N", "exit_name": "E"},
+    "SR": {"entry_name": "N", "exit_name": "W"},
+    "EL": {"entry_name": "W", "exit_name": "N"},
+    "ER": {"entry_name": "W", "exit_name": "S"},
+    "WL": {"entry_name": "E", "exit_name": "S"},
+    "WR": {"entry_name": "E", "exit_name": "N"},
+    # U-turns (raw_ingest._movement parity: same approach and departure leg).
+    "NU": {"entry_name": "N", "exit_name": "N"},
+    "SU": {"entry_name": "S", "exit_name": "S"},
+    "EU": {"entry_name": "E", "exit_name": "E"},
+    "WU": {"entry_name": "W", "exit_name": "W"},
+}
+
+# Back-compat alias (ALG job_trans_store name).
+BIKES_MOVEMENT_TO_ENTRY_EXIT = TMC_MOVEMENT_TO_ENTRY_EXIT
+
+
+def _type_values(row: dict) -> list[str]:
+    return [
+        str(value or "").strip().upper()
+        for value in (row.get("types") or [])
+    ]
+
+
+def _is_bikes_row(row: dict) -> bool:
+    """ALG parity: BIKES in types; also BT-BIKES / legacy codes from dim_vehicle_type."""
+    for token in _type_values(row):
+        if "BIKE" in token:
+            return True
+    folder = str(row.get("manual_count_folder") or "").strip().upper()
+    return folder in ("BIKES", "BIKE")
+
+
+def _tmc_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
+    movement = str(movement or "").strip().upper()
+    return TMC_MOVEMENT_TO_ENTRY_EXIT.get(movement)
+
+
+def _bike_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
+    return _tmc_entry_exit_from_movement(movement)
+
+
+def _is_peds_movement_row(row: dict) -> bool:
+    from app.services.csv_movement_columns import PEDS_MOVEMENT_COLUMNS
+
+    movement = str(row.get("movement") or "").strip().upper()
+    if movement in PEDS_MOVEMENT_COLUMNS:
+        return True
+    return any("PED" in token for token in _type_values(row))
+
+
+def apply_csv_entry_exit_for_row(
+    row: dict,
+    *,
+    object_name: str = "",
+) -> tuple[str | None, str | None, str]:
+    """
+    Manual-count CSV insert: TMC movements (NT, ST, …) use compass legs for all vehicle folders.
+
+    Peds columns (NEB, ESB, …) keep parse-time entry/exit.
+    """
+    del object_name  # reserved for future path-specific rules
+    movement = str(row.get("movement") or "").strip().upper()
+    entry_name = row.get("entry_name")
+    exit_name = row.get("exit_name")
+    if not _is_peds_movement_row(row):
+        tmc_mapping = _tmc_entry_exit_from_movement(movement)
+        if tmc_mapping:
+            entry_name = tmc_mapping["entry_name"]
+            exit_name = tmc_mapping["exit_name"]
+    return entry_name, exit_name, movement
+
+def _clean_payload(payload: dict | None, duplicate_keys: set[str]) -> dict | None:
+    if not isinstance(payload, dict):
+        return payload
+    cleaned = {key: value for key, value in payload.items() if key not in duplicate_keys}
+    return cleaned or None
+
+
+def _clean_dim_payload(payload: dict | None) -> dict | None:
+    return _clean_payload(
+        payload,
+        {
+            "source",
+            "capture_date",
+            "file_name",
+            "parsing_method",
+            "parse_date",
+            "proj_id",
+            "trans_id",
+            "parent_trans_id",
+            "trans_type",
+        },
+    )
+
+
+def _clean_job_payload(payload: dict | None) -> dict | None:
+    return _clean_payload(payload, _JOB_TRANS_COLUMN_PAYLOAD_KEYS)
+
+
+def ensure_project(db: Session, project_ref: str | UUID | None, project_name: str | None = None) -> DimProj | None:
+    if not project_ref:
+        return None
+    if isinstance(project_ref, UUID):
+        return db.get(DimProj, project_ref)
+
+    project_code = parse_project_code(project_ref) or str(project_ref)
+    existing = db.scalars(select(DimProj).where(DimProj.project_code == project_code)).first()
+    if existing:
+        return existing
+
+    db.execute(
+        insert(DimProj)
+        .values(
+            project_code=project_code,
+            status="active",
+            active_flag=True,
+        )
+        .on_conflict_do_nothing(index_elements=["project_code"])
+    )
+    db.flush()
+    return db.scalars(select(DimProj).where(DimProj.project_code == project_code)).first()
+
+
+def sync_project_identity_from_source(db: Session, run: DimJobTrans, object_name: str | None) -> None:
+    project_code = parse_project_code(object_name)
+    if not project_code or not run.proj_id:
+        return
+
+    def _lock_run() -> None:
+        db.scalars(
+            select(DimJobTrans)
+            .where(DimJobTrans.id == run.id)
+            .with_for_update()
+        ).first()
+
+    with db.no_autoflush:
+        # Parallel chunk workers can touch the same project/run rows. Lock the
+        # project first, and only lock the parent run if it actually changes.
+        project = db.scalars(
+            select(DimProj)
+            .where(DimProj.proj_id == run.proj_id)
+            .with_for_update()
+        ).first()
+    if not project:
+        return
+
+    changed = False
+    if project.project_code != project_code:
+        existing = db.scalars(
+            select(DimProj)
+            .where(DimProj.project_code == project_code)
+            .with_for_update()
+        ).first()
+        if existing and existing.proj_id != project.proj_id:
+            _lock_run()
+            run.proj_id = existing.proj_id
+            project = existing
+            changed = True
+        else:
+            project.project_code = project_code
+            changed = True
+
+    if run._payload_get("project_code") != project.project_code:
+        _lock_run()
+        run._payload_set("project_code", project.project_code)
+        changed = True
+
+    if changed:
+        db.flush()
+
+
+def _zone_code(zone_name: str | None, zone_index: int | None) -> str | None:
+    if zone_name is None and zone_index is None:
+        return None
+    return str(zone_name if zone_name is not None else zone_index)
+
+
+def ensure_zone(
+    db: Session,
+    *,
+    zone_name: str | None,
+    zone_index: int | None,
+    zone_type: str = "trj",
+) -> DimZone | None:
+    zone_code = _zone_code(zone_name, zone_index)
+    if not zone_code:
+        return None
+    existing = db.scalars(
+        select(DimZone).where(DimZone.zone_type == zone_type).where(DimZone.zone_code == zone_code)
+    ).first()
+    if existing:
+        return existing
+    db.execute(
+        insert(DimZone)
+        .values(
+            zone_code=zone_code,
+            zone_name=zone_name,
+            zone_type=zone_type,
+        )
+        .on_conflict_do_nothing(index_elements=["zone_type", "zone_code"])
+    )
+    db.flush()
+    return db.scalars(
+        select(DimZone).where(DimZone.zone_type == zone_type).where(DimZone.zone_code == zone_code)
+    ).first()
+
+
+def find_reusable_dim_for_run(
+    db: Session,
+    *,
+    proj_id: UUID,
+    source: str,
+    object_name: str,
+    object_etag: str | None,
+    exclude_run_trans_id: UUID | None,
+) -> DimJobTrans | None:
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.proj_id == proj_id)
+        .where(DimJobTrans.source == source)
+        .where(DimJobTrans.trans_type == "source_file")
+        .where(DimJobTrans.file_name == object_name)
+        .where(DimJobTrans.payload["status"].astext == "downloaded")
+    )
+    if object_etag is not None:
+        stmt = stmt.where(DimJobTrans.payload["object_etag"].astext == object_etag)
+    if exclude_run_trans_id is not None:
+        stmt = stmt.where(DimJobTrans.parent_trans_id != exclude_run_trans_id)
+    stmt = stmt.order_by(DimJobTrans.created_at.desc()).limit(1)
+    return db.scalars(stmt).first()
+
+
+def find_reusable_dim_for_run_by_etag(
+    db: Session,
+    *,
+    proj_id: UUID,
+    source: str,
+    object_etag: str,
+    exclude_run_trans_id: UUID | None,
+) -> DimJobTrans | None:
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.proj_id == proj_id)
+        .where(DimJobTrans.source == source)
+        .where(DimJobTrans.trans_type == "source_file")
+        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(DimJobTrans.payload["object_etag"].astext == object_etag)
+    )
+    if exclude_run_trans_id is not None:
+        stmt = stmt.where(DimJobTrans.parent_trans_id != exclude_run_trans_id)
+    stmt = stmt.order_by(DimJobTrans.created_at.desc()).limit(1)
+    return db.scalars(stmt).first()
+
+
+def create_dim_job_trans(
+    db: Session,
+    *,
+    run: DimJobTrans,
+    source: str,
+    object_name: str,
+    object_etag: str | None,
+    file_size_bytes: int | None,
+    capture_date: datetime | None,
+    parsing_method: str,
+    status: str = "pending",
+    error_message: str | None = None,
+    payload: dict | None = None,
+) -> DimJobTrans:
+    ensure_project(db, run.proj_id)
+    sync_project_identity_from_source(db, run, object_name)
+    row = DimJobTrans(
+        trans_id=uuid.uuid4(),
+        parent_trans_id=run.trans_id,
+        trans_type="source_file",
+        proj_id=run.proj_id,
+        source=source,
+        capture_date=capture_date,
+        file_name=Path(object_name).name if object_name else None,
+        parsing_method=parsing_method,
+        parse_date=_now() if status in {"downloaded", "reused"} else None,
+    )
+    row.status = status
+    row.error_message = error_message
+    row.object_name = object_name
+    row.object_etag = object_etag
+    row.file_size_bytes = file_size_bytes
+    row._payload_set("project_code", run.project_code)
+    row._payload_set("project_name", run.project_name)
+    row.payload = {**(row.payload or {}), **(_clean_dim_payload(payload) or {})}
+    db.add(row)
+    db.flush()
+    return row
+
+
+def create_processing_run(
+    db: Session,
+    *,
+    project_ref: str | UUID | None,
+    source: str,
+    payload: dict | None = None,
+) -> DimJobTrans:
+    project = ensure_project(db, project_ref)
+    row = DimJobTrans(
+        trans_id=uuid.uuid4(),
+        parent_trans_id=None,
+        trans_type="process_run",
+        proj_id=project.proj_id if project else None,
+        source=source,
+        parse_date=_now(),
+        payload=_clean_dim_payload(payload),
+    )
+    if project:
+        row._payload_set("project_code", project.project_code)
+        row._payload_set("project_name", project.project_code)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def find_existing_source_by_hash(
+    db: Session,
+    *,
+    proj_id: UUID | None,
+    source: str,
+    content_hash: str,
+) -> DimJobTrans | None:
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.proj_id == proj_id)
+        .where(DimJobTrans.source == source)
+        .where(DimJobTrans.trans_type == "source_file")
+        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(DimJobTrans.payload["content_hash"].astext == content_hash)
+        .order_by(DimJobTrans.created_at.desc())
+        .limit(1)
+    )
+    return db.scalars(stmt).first()
+
+
+def find_existing_sources_by_filenames(
+    db: Session,
+    *,
+    proj_id: UUID | None,
+    source: str,
+    file_names: list[str],
+) -> list[DimJobTrans]:
+    cleaned = [str(name).strip() for name in (file_names or []) if str(name).strip()]
+    if proj_id is None or not cleaned:
+        return []
+
+    lowered = [name.lower() for name in cleaned]
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.proj_id == proj_id)
+        .where(DimJobTrans.source == source)
+        .where(DimJobTrans.trans_type == "source_file")
+        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(func.lower(DimJobTrans.file_name).in_(lowered))
+        .order_by(DimJobTrans.created_at.desc())
+    )
+    return list(db.scalars(stmt).all())
+
+
+def find_source_dim_for_run(db: Session, *, run_trans_id: UUID) -> DimJobTrans | None:
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.parent_trans_id == run_trans_id)
+        .where(DimJobTrans.trans_type == "source_file")
+        .order_by(DimJobTrans.created_at.desc())
+        .limit(1)
+    )
+    return db.scalars(stmt).first()
+
+
+def insert_trj_transactions(
+    db: Session,
+    *,
+    dim: DimJobTrans,
+    rows: list[dict],
+) -> int:
+    if not rows:
+        return 0
+    for start in range(0, len(rows), _TRJ_BULK_INSERT_CHUNK_SIZE):
+        chunk = rows[start : start + _TRJ_BULK_INSERT_CHUNK_SIZE]
+        db.bulk_insert_mappings(
+            JobTrans,
+            [
+                {
+                    "id": uuid.uuid4(),
+                    "trans_id": dim.trans_id,
+                    "loc_id": None,
+                    "zone_index": row.get("zone_index"),
+                    "trajectory_index": row.get("trajectory_index"),
+                    "sequence_index": row.get("sequence_index"),
+                    "start_frame": row.get("start_frame"),
+                    "end_frame": row.get("end_frame"),
+                    "entry_name": row.get("entry_name"),
+                    "exit_name": row.get("exit_name"),
+                    "types": row.get("types"),
+                    "speed": row.get("speed"),
+                    "lane": row.get("lane"),
+                    "track_points_count": row.get("track_points_count"),
+                    "wheel_records_count": row.get("wheel_records_count"),
+                    "confidence_values": row.get("confidence_values"),
+                    "interval_start": row.get("interval_start"),
+                    "movement": row.get("movement"),
+                    "count_value": 1,
+                    "payload": _clean_job_payload(row.get("payload")),
+                }
+                for row in chunk
+            ],
+        )
+    return len(rows)
+
+
+def insert_ec_transactions(
+    db: Session,
+    *,
+    dim: DimJobTrans,
+    rows: list[dict],
+) -> int:
+    if not rows:
+        return 0
+    transactions = [
+        JobTrans(
+            trans_id=dim.trans_id,
+            loc_id=None,
+            sequence_index=idx,
+            interval_start=row.get("interval_start"),
+            movement=row.get("movement"),
+            speed=row.get("speed"),
+            count_value=row.get("count_value"),
+            payload=_clean_job_payload(row.get("payload")),
+        )
+        for idx, row in enumerate(rows)
+    ]
+    db.add_all(transactions)
+    return len(transactions)
+
+
+def insert_csv_transactions(
+    db: Session,
+    *,
+    dim: DimJobTrans,
+    rows: list[dict],
+) -> int:
+    if not rows:
+        return 0
+
+    transactions: list[JobTrans] = []
+
+    for idx, row in enumerate(rows):
+        entry_name, exit_name, movement = apply_csv_entry_exit_for_row(row)
+
+        transactions.append(
+            JobTrans(
+                trans_id=dim.trans_id,
+                loc_id=None,
+                sequence_index=idx,
+                start_frame=row.get("start_frame"),
+                end_frame=row.get("end_frame"),
+                entry_name=entry_name,
+                exit_name=exit_name,
+                types=row.get("types"),
+                interval_start=row.get("interval_start"),
+                movement=movement,
+                count_value=row.get("count_value"),
+                payload=_clean_job_payload(row.get("payload")),
+            )
+        )
+
+    db.add_all(transactions)
+    return len(transactions)
+
+
+def insert_mc_txt_transactions(
+    db: Session,
+    *,
+    dim: DimJobTrans,
+    rows: list[dict],
+) -> int:
+    if not rows:
+        return 0
+    transactions = [
+        JobTrans(
+            trans_id=dim.trans_id,
+            loc_id=None,
+            sequence_index=idx,
+            interval_start=row.get("interval_start"),
+            movement=row.get("movement"),
+            entry_name=row.get("entry_name"),
+            exit_name=row.get("exit_name"),
+            types=row.get("types"),
+            lane=row.get("lane"),
+            count_value=row.get("count_value"),
+            payload=_clean_job_payload(row.get("payload")),
+        )
+        for idx, row in enumerate(rows)
+    ]
+    db.add_all(transactions)
+    return len(transactions)

@@ -3,19 +3,44 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import re
 import time
+from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.services.gcs_client import create_resumable_upload_session_url, ensure_bucket_exists, upload_blob
+from app.db import get_db
+from app.rate_limit import limiter
+from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
+from app.services.async_jobs import build_idempotency_key, create_async_job
+from app.services.db_plotter import plot_csv_file, plot_locations_list
+from app.services.gcs_client import (
+    create_resumable_upload_session_url,
+    download_blob_bytes,
+    ensure_bucket_exists,
+    upload_blob,
+)
+from app.services.rabbitmq_client import publish_message
+from app.services.upload_plot_jobs import execute_plot_job
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
+from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
 logger = logging.getLogger(__name__)
+
+_RL_LIMITS = f"{settings.rate_limit_limits_per_min}/minute"
+_RL_RESUMABLE_INIT = f"{settings.rate_limit_resumable_init_per_min}/minute"
+_RL_MULTIPART = f"{settings.rate_limit_multipart_per_min}/minute"
+_RL_PLOT = f"{settings.rate_limit_plot_per_min}/minute"
+_RL_DIFF = f"{settings.rate_limit_gcs_browse_per_min}/minute"
+
+_EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
+_LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 
 
 def _max_file_bytes() -> int:
@@ -80,8 +105,125 @@ class ResumableInitResponse(BaseModel):
     request_id: str
 
 
+class PlotRequest(BaseModel):
+    gcs_uri: str = Field(..., description="Full gs:// URI of the uploaded object")
+    object_name: str = Field(..., description="Relative path used during upload, e.g. Manual-counts/Cars/file.csv")
+    destination_prefix: str = Field("", description="GCS prefix without leading/trailing slashes")
+    plot_project_code: str | None = Field(
+        None,
+        description="Optional NN-NNNNNN project for Locations List dim_loc (dominant CSV project in batch)",
+    )
+
+
+class PlotResponse(BaseModel):
+    plotted: bool
+    table: str | None
+    rows_inserted: int
+    skipped_reason: str | None
+    request_id: str
+
+
+class UploadDiffEntry(BaseModel):
+    object_name: str
+    blob_name: str
+    size_bytes: int = 0
+
+
+class UploadDiffRequest(BaseModel):
+    destination_prefix: str = Field(..., description="GCS prefix, e.g. moved-from-storage/26-430064/001")
+    planned_paths: list[str] = Field(..., description="Relative paths from upload plan (Manual-counts/...)")
+
+
+class UploadDiffResponse(BaseModel):
+    bucket: str
+    prefix: str
+    new_files: list[str]
+    overwrites: list[UploadDiffEntry]
+    removed: list[UploadDiffEntry]
+
+
+class RemoveOrphansRequest(BaseModel):
+    destination_prefix: str
+    object_names: list[str] = Field(..., description="Relative paths to delete from GCS (and CSV plots from DB)")
+    project_code: str | None = Field(None, description="dim_proj.project_code for CSV DB cleanup")
+
+
+class RemoveOrphansResponse(BaseModel):
+    deleted_gcs: list[str]
+    deleted_db: list[str]
+    skipped_db: list[str]
+    errors: list[str]
+    request_id: str
+
+
+@router.post("/diff", response_model=UploadDiffResponse)
+@limiter.limit(_RL_DIFF)
+async def upload_diff(request: Request, body: UploadDiffRequest) -> UploadDiffResponse:
+    """Compare a planned BT upload batch against objects already stored under destination_prefix."""
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    for path in body.planned_paths:
+        if unsafe_relative_path(path):
+            raise _err(400, "INVALID_PATH", f"Invalid planned path: {path}", request)
+
+    try:
+        result = compute_upload_diff(
+            destination_prefix=prefix,
+            planned_paths=body.planned_paths,
+        )
+    except Exception as exc:
+        logger.exception("upload_diff failed")
+        raise _err(502, "DIFF_FAILED", f"Could not compare upload plan with GCS: {exc}", request) from exc
+
+    _log_event(
+        request,
+        "upload_diff_ok",
+        prefix=prefix,
+        new=len(result["new_files"]),
+        overwrites=len(result["overwrites"]),
+        removed=len(result["removed"]),
+    )
+    return UploadDiffResponse(**result)
+
+
+@router.post("/remove-orphans", response_model=RemoveOrphansResponse)
+@limiter.limit(_RL_DIFF)
+async def upload_remove_orphans(request: Request, body: RemoveOrphansRequest) -> RemoveOrphansResponse:
+    """Delete GCS objects (and plotted CSV rows) the user excluded from the new upload batch."""
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    for path in body.object_names:
+        if unsafe_relative_path(path):
+            raise _err(400, "INVALID_PATH", f"Invalid object path: {path}", request)
+
+    try:
+        result = remove_orphan_objects(
+            destination_prefix=prefix,
+            object_names=body.object_names,
+            project_code=body.project_code,
+        )
+    except Exception as exc:
+        logger.exception("upload_remove_orphans failed")
+        raise _err(502, "REMOVE_FAILED", f"Could not remove orphan objects: {exc}", request) from exc
+
+    _log_event(
+        request,
+        "upload_remove_orphans_ok",
+        prefix=prefix,
+        deleted_gcs=len(result["deleted_gcs"]),
+        deleted_db=len(result["deleted_db"]),
+        errors=len(result["errors"]),
+    )
+    return RemoveOrphansResponse(**result, request_id=_cid(request))
+
+
 @router.get("/limits", response_model=UploadLimitsResponse)
-async def upload_limits() -> UploadLimitsResponse:
+@limiter.limit(_RL_LIMITS)
+async def upload_limits(request: Request) -> UploadLimitsResponse:
     return UploadLimitsResponse(
         max_file_mb=int(settings.upload_max_file_mb),
         max_total_mb=int(settings.upload_max_total_mb),
@@ -91,6 +233,7 @@ async def upload_limits() -> UploadLimitsResponse:
 
 
 @router.post("/resumable/init", response_model=ResumableInitResponse)
+@limiter.limit(_RL_RESUMABLE_INIT)
 async def init_resumable_upload(request: Request, body: ResumableInitBody) -> ResumableInitResponse:
     t0 = time.perf_counter()
     bucket_name = settings.gcs_bucket_name
@@ -154,6 +297,7 @@ async def init_resumable_upload(request: Request, body: ResumableInitBody) -> Re
 
 
 @router.post("", response_model=UploadResponse)
+@limiter.limit(_RL_MULTIPART)
 async def upload_files(
     request: Request,
     files: Annotated[list[UploadFile], File(description="All files from the selected folder (paths = relative paths)")],
@@ -249,4 +393,188 @@ async def upload_files(
         errors=errors,
         total_files=len(files),
         bucket=bucket_name,
+    )
+
+
+def _classify_for_plot(object_name: str) -> str | None:
+    """
+    Return 'excel' for Locations List Excel, 'csv' for manual-count CSVs, or None to skip.
+    Mirrors the frontend classifyFileItem logic.
+    """
+    path = object_name.replace("\\", "/")
+    if not path.startswith("Manual-counts/"):
+        return None
+    parts = path.split("/")
+    name = parts[-1]
+    ext = Path(name).suffix.lower()
+    searchable_name = re.sub(r"[^a-z0-9]+", " ", name.lower())
+    # Locations List Excel: directly under Manual-counts/ (no subfolder)
+    if len(parts) == 2 and ext in _EXCEL_EXTS and _LOCATIONS_LIST_RE.search(searchable_name):
+        return "excel"
+    # Manual-count CSVs: Manual-counts/<movement-folder>/<file.csv>
+    if len(parts) == 3 and ext == ".csv":
+        return "csv"
+    return None
+
+
+def _execute_plot_job(body: PlotRequest) -> dict[str, Any]:
+    """Plot one uploaded object. Never raises; returns result fields for API models."""
+    t0 = time.perf_counter()
+    plot_type = _classify_for_plot(body.object_name)
+
+    if plot_type is None:
+        return {
+            "plotted": False,
+            "table": None,
+            "rows_inserted": 0,
+            "skipped_reason": "File not eligible for DB plotting",
+            "plot_type": None,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    bucket_name = settings.gcs_bucket_name
+    gcs_prefix = f"gs://{bucket_name}/"
+    if not body.gcs_uri.startswith(gcs_prefix):
+        return {
+            "plotted": False,
+            "table": None,
+            "rows_inserted": 0,
+            "skipped_reason": f"gcs_uri bucket mismatch (expected {gcs_prefix})",
+            "plot_type": plot_type,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    blob_name = body.gcs_uri[len(gcs_prefix) :]
+    filename = Path(body.object_name).name
+
+    try:
+        try:
+            file_bytes = download_blob_bytes(bucket_name, blob_name)
+        except Exception as exc:
+            return {
+                "plotted": False,
+                "table": None,
+                "rows_inserted": 0,
+                "skipped_reason": f"GCS download failed: {exc}",
+                "plot_type": plot_type,
+                "duration_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        if plot_type == "excel":
+            result = plot_locations_list(
+                file_bytes,
+                filename,
+                body.destination_prefix,
+                plot_project_code=body.plot_project_code,
+            )
+        else:
+            result = plot_csv_file(file_bytes, filename, body.object_name, body.destination_prefix)
+
+        return {
+            **result,
+            "plot_type": plot_type,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+    except Exception as exc:
+        logger.exception("plot job failed for %s", body.object_name)
+        return {
+            "plotted": False,
+            "table": None,
+            "rows_inserted": 0,
+            "skipped_reason": f"Plot failed: {exc}",
+            "plot_type": plot_type,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+
+@router.post("/plot", response_model=PlotResponse)
+@limiter.limit(_RL_PLOT)
+async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotResponse:
+    """
+    Download a just-uploaded file from GCS and plot its data to the database.
+
+    Called by the frontend after each eligible file finishes uploading.
+    GCS errors or DB errors are returned as plotted=False (never raise 5xx).
+    """
+    outcome = execute_plot_job(
+        gcs_uri=body.gcs_uri,
+        object_name=body.object_name,
+        destination_prefix=body.destination_prefix,
+        plot_project_code=body.plot_project_code,
+    )
+    _log_event(
+        request,
+        "plot_done",
+        object_name=body.object_name,
+        plot_type=outcome.get("plot_type"),
+        plotted=outcome["plotted"],
+        table=outcome.get("table"),
+        rows_inserted=outcome.get("rows_inserted", 0),
+        skipped_reason=outcome.get("skipped_reason"),
+        duration_ms=outcome.get("duration_ms"),
+        fast_path=outcome.get("fast_path", False),
+    )
+    return PlotResponse(
+        plotted=outcome["plotted"],
+        table=outcome.get("table"),
+        rows_inserted=outcome.get("rows_inserted", 0),
+        skipped_reason=outcome.get("skipped_reason"),
+        request_id=_cid(request),
+    )
+
+
+@router.post("/plot/async", response_model=AsyncJobAcceptedResponse, status_code=202)
+@limiter.limit(_RL_PLOT)
+async def plot_uploaded_file_async(
+    request: Request,
+    body: PlotRequest,
+    db: Session = Depends(get_db),
+) -> AsyncJobAcceptedResponse:
+    run = create_async_job(
+        db,
+        job_type=AsyncJobType.UPLOAD_PLOT,
+        correlation_id=_cid(request),
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.UPLOAD_PLOT,
+            {
+                "gcs_uri": body.gcs_uri,
+                "object_name": body.object_name,
+                "destination_prefix": body.destination_prefix,
+                "plot_project_code": body.plot_project_code,
+            },
+        ),
+    )
+    envelope = AsyncJobEnvelope(
+        job_id=str(run.trans_id),
+        job_type=AsyncJobType.UPLOAD_PLOT,
+        correlation_id=_cid(request),
+        idempotency_key=build_idempotency_key(
+            AsyncJobType.UPLOAD_PLOT,
+            {
+                "gcs_uri": body.gcs_uri,
+                "object_name": body.object_name,
+                "destination_prefix": body.destination_prefix,
+                "plot_project_code": body.plot_project_code,
+            },
+        ),
+        payload={
+            "gcs_uri": body.gcs_uri,
+            "object_name": body.object_name,
+            "destination_prefix": body.destination_prefix,
+            "plot_project_code": body.plot_project_code,
+        },
+    )
+    try:
+        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Upload plot async enqueue failed")
+        raise _err(503, "QUEUE_UNAVAILABLE", f"Queue unavailable for async processing: {exc}", request) from exc
+
+    return AsyncJobAcceptedResponse(
+        job_id=str(run.trans_id),
+        status=AsyncJobStatus.QUEUED,
+        queue=settings.queue_transaction,
+        request_id=_cid(request),
     )

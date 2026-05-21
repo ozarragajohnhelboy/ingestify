@@ -4,7 +4,7 @@ from __future__ import annotations
 
 
 def unsafe_relative_path(rel_path: str) -> bool:
-    normalized = rel_path.replace("\\", "/").strip("/")
+    normalized = rel_path.replace("\\", "/").strip().strip("/")
     if not normalized:
         return True
     for part in normalized.split("/"):

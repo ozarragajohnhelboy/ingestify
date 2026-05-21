@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.db import get_db, get_session_factory
+from app.services.async_contracts import AsyncJobStatusResponse, AsyncJobType
+from app.services.async_jobs import get_async_job_status, list_failed_async_jobs
+
+router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+
+class FailedJobsResponse(BaseModel):
+    job_type: str | None
+    count: int
+    jobs: list[AsyncJobStatusResponse]
+
+
+@router.get("/failed", response_model=FailedJobsResponse)
+def read_failed_jobs(
+    job_type: AsyncJobType | None = Query(None, description="Filter by async job type"),
+    limit: int = Query(25, ge=1, le=100),
+    db: Session = Depends(get_db),
+) -> FailedJobsResponse:
+    jobs = list_failed_async_jobs(db, job_type=job_type, limit=limit)
+    return FailedJobsResponse(
+        job_type=job_type.value if job_type else None,
+        count=len(jobs),
+        jobs=jobs,
+    )
+
+
+@router.get("/{job_id}", response_model=AsyncJobStatusResponse)
+def read_job_status(job_id: str, db: Session = Depends(get_db)) -> AsyncJobStatusResponse:
+    try:
+        return get_async_job_status(db, job_id=job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/{job_id}/events")
+async def stream_job_status(job_id: str, request: Request):
+    def format_event(event: str, payload: dict) -> str:
+        return f"event: {event}\\ndata: {json.dumps(payload, default=str)}\\n\\n"
+
+    async def event_generator():
+        previous_status = None
+        while True:
+            if await request.is_disconnected():
+                break
+
+            session = get_session_factory()()
+            try:
+                status = get_async_job_status(session, job_id=job_id)
+            except ValueError as exc:
+                yield format_event("error", {"error": str(exc), "job_id": job_id})
+                break
+            finally:
+                session.close()
+
+            payload = status.model_dump(mode="json")
+            if payload.get("status") != previous_status:
+                previous_status = payload.get("status")
+                yield format_event("status", payload)
+
+            if payload.get("status") in {"completed", "failed"}:
+                yield format_event("done", payload)
+                break
+
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

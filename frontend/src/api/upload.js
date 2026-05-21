@@ -1,4 +1,5 @@
 import axios from "axios";
+import { waitForJob } from "./jobs.js";
 
 const api = axios.create({
   baseURL: "/api",
@@ -35,6 +36,54 @@ export function formatApiError(err) {
 export async function fetchUploadLimits(requestId) {
   const { data } = await api.get("/upload/limits", { headers: correlationHeaders(requestId) });
   return data;
+}
+
+/**
+ * Compare planned upload paths with objects already in GCS under destination_prefix.
+ *
+ * @param {{ destination_prefix: string; planned_paths: string[] }} payload
+ * @param {string | undefined} requestId
+ * @returns {Promise<UploadDiffResponse>}
+ */
+export async function fetchUploadDiff(payload, requestId) {
+  try {
+    const { data } = await api.post("/upload/diff", payload, {
+      headers: correlationHeaders(requestId),
+      timeout: 120000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
+ * @typedef {{ object_name: string; blob_name: string; size_bytes: number }} UploadDiffEntry
+ * @typedef {{
+ *   bucket: string;
+ *   prefix: string;
+ *   new_files: string[];
+ *   overwrites: UploadDiffEntry[];
+ *   removed: UploadDiffEntry[];
+ * }} UploadDiffResponse
+ */
+
+/**
+ * Remove files from GCS (and plotted CSV rows from DB) that are no longer in the upload batch.
+ *
+ * @param {{ destination_prefix: string; object_names: string[]; project_code?: string | null }} payload
+ * @param {string | undefined} requestId
+ */
+export async function removeUploadOrphans(payload, requestId) {
+  try {
+    const { data } = await api.post("/upload/remove-orphans", payload, {
+      headers: correlationHeaders(requestId),
+      timeout: 300000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
 }
 
 /**
@@ -86,3 +135,40 @@ export const uploadFolderMultipart = (formData, requestId) =>
       headers: { ...correlationHeaders(requestId) },
     })
     .then((r) => r.data);
+
+/**
+ * Ask the backend to download the just-uploaded file from GCS and plot it to the DB.
+ *
+ * @param {{ gcs_uri: string; object_name: string; destination_prefix: string }} body
+ * @param {string | undefined} requestId
+ */
+export async function plotUploadedFile(body, requestId) {
+  const { data } = await api.post("/upload/plot/async", body, {
+    headers: correlationHeaders(requestId),
+    timeout: 600000,
+  });
+  const status = await waitForJob(data.job_id, requestId);
+  return status.result || {};
+}
+
+/**
+ * Trigger TRJ ingest from GCS into the database.
+ *
+ * @param {{
+ *   project_id: string;
+ *   location_id: string;
+ *   source_prefix?: string;
+ * }} payload
+ * @param {string | undefined} requestId
+ */
+export async function ingestTrjToDatabase(payload, requestId) {
+  try {
+    const { data } = await api.post("/trj-ingest/async", payload, {
+      headers: correlationHeaders(requestId),
+    });
+    const status = await waitForJob(data.job_id, requestId);
+    return status.result || {};
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}

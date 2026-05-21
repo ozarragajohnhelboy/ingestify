@@ -4,11 +4,41 @@
  * @param {unknown} [err] — axios error or Error from fetch
  * @returns {{ summary: string; technical: string }}
  */
+function extractApiErrorDetail(err) {
+  const detail = err?.response?.data?.detail;
+
+  if (!detail) return null;
+
+  if (typeof detail === "string") {
+    return { message: detail, technical: detail };
+  }
+
+  if (Array.isArray(detail)) {
+    const lines = detail.map((item) => String(item)).filter(Boolean);
+    return {
+      message: lines[0] || null,
+      technical: lines.join("\n"),
+    };
+  }
+
+  if (typeof detail === "object") {
+    const message = typeof detail.message === "string" ? detail.message : null;
+    const errors = Array.isArray(detail.errors) ? detail.errors.map((item) => String(item)).filter(Boolean) : [];
+    return {
+      message: message || errors[0] || null,
+      technical: [message, ...errors].filter(Boolean).join("\n"),
+    };
+  }
+
+  return null;
+}
+
 export function friendlyUploadFailure(rawMessage, err) {
   const raw = String(rawMessage || "");
   const msg = raw.toLowerCase();
   const status = err?.response?.status;
   const code = err?.code;
+  const apiDetail = extractApiErrorDetail(err);
 
   if (status === 502 || status === 503 || status === 504 || msg.includes("status code 502")) {
     return {
@@ -19,8 +49,8 @@ export function friendlyUploadFailure(rawMessage, err) {
 
   if (status === 429 || msg.includes("429")) {
     return {
-      summary: "Too many requests right now. Wait a bit, then try again.",
-      technical: raw,
+      summary: apiDetail?.message || "Too many requests right now. Wait a bit, then try again.",
+      technical: apiDetail?.technical || raw,
     };
   }
 
@@ -65,9 +95,16 @@ export function friendlyUploadFailure(rawMessage, err) {
     };
   }
 
+  if (status === 400 && apiDetail) {
+    return {
+      summary: apiDetail.message || "Upload validation failed.",
+      technical: apiDetail.technical || raw,
+    };
+  }
+
   return {
-    summary: "This file could not be uploaded.",
-    technical: raw,
+    summary: apiDetail?.message || "This file could not be uploaded.",
+    technical: apiDetail?.technical || raw,
   };
 }
 
