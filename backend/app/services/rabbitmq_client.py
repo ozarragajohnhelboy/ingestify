@@ -33,36 +33,10 @@ def _connection_parameters():
     return params
 
 
-def get_retry_queue_name(queue_name: str) -> str:
-    return f"{queue_name}.retry"
-
-
 def ensure_topology(channel) -> None:
     settings = get_settings()
-    dead_exchange = "ingest.dead"
-    channel.exchange_declare(exchange=dead_exchange, exchange_type="direct", durable=True)
-
-    channel.queue_declare(queue=settings.queue_dead_letter, durable=True)
-    channel.queue_bind(exchange=dead_exchange, queue=settings.queue_dead_letter, routing_key="dead")
-
     for q in (settings.queue_transaction, settings.queue_db, settings.queue_status):
-        channel.queue_declare(
-            queue=q,
-            durable=True,
-            arguments={
-                "x-dead-letter-exchange": dead_exchange,
-                "x-dead-letter-routing-key": "dead",
-            },
-        )
-        channel.queue_declare(
-            queue=get_retry_queue_name(q),
-            durable=True,
-            arguments={
-                "x-dead-letter-exchange": "",
-                "x-dead-letter-routing-key": q,
-                "x-message-ttl": int(settings.worker_retry_delay_ms),
-            },
-        )
+        channel.queue_declare(queue=q, durable=True)
 
 
 def open_connection(max_attempts: int = 5):
@@ -123,7 +97,6 @@ def _publish_with_cached_channel(queue_name: str, payload: dict[str, Any]) -> No
     except Exception:
         logger.warning("Publish with cached channel failed; retrying with fresh connection", exc_info=True)
 
-    # One retry with fresh connection to recover from stale channel/connection.
     fresh = open_connection(max_attempts=2)
     try:
         fresh_channel = fresh.channel()
@@ -139,16 +112,6 @@ def _publish_with_cached_channel(queue_name: str, payload: dict[str, Any]) -> No
 
 def publish_message(queue_name: str, payload: dict[str, Any]) -> None:
     _publish_with_cached_channel(queue_name, payload)
-
-
-def publish_retry(queue_name: str, payload: dict[str, Any]) -> None:
-    _publish_with_cached_channel(get_retry_queue_name(queue_name), payload)
-
-
-def publish_dead(payload: dict[str, Any], *, error: str) -> None:
-    settings = get_settings()
-    message = {**payload, "dead_letter_error": error}
-    _publish_with_cached_channel(settings.queue_dead_letter, message)
 
 
 def ensure_topology_online() -> None:

@@ -3,17 +3,36 @@ from __future__ import annotations
 import asyncio
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi import Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.db import get_db
-from app.db import get_session_factory
-from app.services.async_contracts import AsyncJobStatusResponse
-from app.services.async_jobs import get_async_job_status
+from app.db import get_db, get_session_factory
+from app.services.async_contracts import AsyncJobStatusResponse, AsyncJobType
+from app.services.async_jobs import get_async_job_status, list_failed_async_jobs
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+
+class FailedJobsResponse(BaseModel):
+    job_type: str | None
+    count: int
+    jobs: list[AsyncJobStatusResponse]
+
+
+@router.get("/failed", response_model=FailedJobsResponse)
+def read_failed_jobs(
+    job_type: AsyncJobType | None = Query(None, description="Filter by async job type"),
+    limit: int = Query(25, ge=1, le=100),
+    db: Session = Depends(get_db),
+) -> FailedJobsResponse:
+    jobs = list_failed_async_jobs(db, job_type=job_type, limit=limit)
+    return FailedJobsResponse(
+        job_type=job_type.value if job_type else None,
+        count=len(jobs),
+        jobs=jobs,
+    )
 
 
 @router.get("/{job_id}", response_model=AsyncJobStatusResponse)

@@ -6,15 +6,15 @@ import time
 
 from app.config import get_settings
 from app.db import get_session_factory
-from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
+from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus
 from app.services.async_jobs import (
     find_completed_async_job_by_idempotency_key,
     get_async_job,
     get_async_job_payload,
     set_async_job_status,
 )
-from app.services.rabbitmq_client import ensure_topology, open_connection, publish_dead, publish_message, publish_retry
-from app.services.worker_observability import merge_failure_payload
+from app.services.rabbitmq_client import ensure_topology, open_connection, publish_message
+from app.services.worker_failures import record_failure_and_maybe_requeue
 
 logger = logging.getLogger(__name__)
 
@@ -51,23 +51,22 @@ def main() -> None:
                         ch.basic_ack(delivery_tag=method.delivery_tag)
                         return
 
-                    if envelope.job_type != AsyncJobType.TRJ_INGEST:
-                        duplicate = find_completed_async_job_by_idempotency_key(
+                    duplicate = find_completed_async_job_by_idempotency_key(
+                        session,
+                        idempotency_key=envelope.idempotency_key,
+                        exclude_job_id=envelope.job_id,
+                    )
+                    if duplicate is not None:
+                        duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
+                        set_async_job_status(
                             session,
-                            idempotency_key=envelope.idempotency_key,
-                            exclude_job_id=envelope.job_id,
+                            job_id=envelope.job_id,
+                            status=AsyncJobStatus.COMPLETED,
+                            result=duplicate_result,
                         )
-                        if duplicate is not None:
-                            duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
-                            set_async_job_status(
-                                session,
-                                job_id=envelope.job_id,
-                                status=AsyncJobStatus.COMPLETED,
-                                result=duplicate_result,
-                            )
-                            session.commit()
-                            ch.basic_ack(delivery_tag=method.delivery_tag)
-                            return
+                        session.commit()
+                        ch.basic_ack(delivery_tag=method.delivery_tag)
+                        return
 
                     payload = get_async_job_payload(session, job_id=envelope.job_id)
                     _validate_payload(envelope, payload)
@@ -81,38 +80,17 @@ def main() -> None:
                     try:
                         payload = json.loads(body.decode("utf-8"))
                         envelope = AsyncJobEnvelope.model_validate(payload)
-                        envelope.retry_count += 1
-                        retry_payload = merge_failure_payload(
-                            envelope.model_dump(mode="json"),
+                        record_failure_and_maybe_requeue(
+                            session,
+                            job_id=envelope.job_id,
                             stage="transaction",
                             exc=exc,
-                            retry_count=envelope.retry_count,
+                            payload=envelope.model_dump(mode="json"),
+                            republish_queue=settings.queue_transaction,
                         )
-                        if envelope.retry_count <= int(settings.worker_max_retries):
-                            set_async_job_status(
-                                session,
-                                job_id=envelope.job_id,
-                                status=AsyncJobStatus.RETRYING,
-                                error=str(exc),
-                                retry_reason="transaction",
-                                error_code=retry_payload.get("error_code"),
-                                error_stage="transaction",
-                            )
-                            publish_retry(settings.queue_transaction, retry_payload)
-                        else:
-                            set_async_job_status(
-                                session,
-                                job_id=envelope.job_id,
-                                status=AsyncJobStatus.FAILED,
-                                error=str(exc),
-                                retry_reason="transaction",
-                                error_code=retry_payload.get("error_code"),
-                                error_stage="transaction",
-                            )
-                            publish_dead(retry_payload, error=str(exc))
-                        session.commit()
                     except Exception:
                         session.rollback()
+                        logger.exception("Transaction worker failure handling error")
                     ch.basic_ack(delivery_tag=method.delivery_tag)
                 finally:
                     session.close()

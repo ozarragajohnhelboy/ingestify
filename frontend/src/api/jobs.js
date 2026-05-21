@@ -49,6 +49,17 @@ function waitForJobViaSse(jobId, timeoutMs = 600000) {
   });
 }
 
+/**
+ * @param {"upload_plot"|"trj_ingest"|"metrocount_process"} jobType
+ * @param {number} [limit]
+ */
+export async function listFailedJobs(jobType, limit = 25) {
+  const params = { limit };
+  if (jobType) params.job_type = jobType;
+  const { data } = await api.get("/jobs/failed", { params });
+  return data;
+}
+
 export async function waitForJob(jobId, requestId, timeoutMs = 600000, pollIntervalMs = 1500) {
   if (typeof EventSource !== "undefined") {
     try {

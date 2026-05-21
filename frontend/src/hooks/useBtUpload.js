@@ -540,6 +540,13 @@ export function useBtUpload() {
         });
         setTrjProgress(100);
         setPostUploadMinimalUi(false);
+        try {
+          const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
+          const failedBanner = await buildFailedJobsBanner("trj_ingest");
+          if (failedBanner) setBannerAlert(failedBanner);
+        } catch {
+          // Best-effort failed-job sweep.
+        }
       } catch (err) {
         setTrjProgress(0);
         setBannerAlert({
@@ -724,6 +731,12 @@ export function useBtUpload() {
                 technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
               });
             }
+            return import("../lib/failedJobsAlert.js").then(({ buildFailedJobsBanner }) =>
+              buildFailedJobsBanner("upload_plot")
+            );
+          })
+          .then((failedBanner) => {
+            if (failedBanner) setBannerAlert(failedBanner);
           })
           .catch((err) => {
             console.warn("[db-plot]", err?.message || err);

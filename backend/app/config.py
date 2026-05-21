@@ -95,7 +95,6 @@ class Settings(BaseSettings):
     queue_transaction: str = "ingest.txn"
     queue_db: str = "ingest.db"
     queue_status: str = "ingest.status"
-    queue_dead_letter: str = "ingest.dlq"
     worker_prefetch_count: int = 8
     worker_prefetch_transaction: int = 24
     worker_prefetch_db: int = 4

@@ -109,6 +109,7 @@ def set_async_job_status(
     retry_reason: str | None = None,
     error_code: str | None = None,
     error_stage: str | None = None,
+    retry_count: int | None = None,
     flush: bool = True,
 ) -> None:
     uid = uuid.UUID(job_id)
@@ -127,8 +128,29 @@ def set_async_job_status(
         row._payload_set("error_code", error_code)
     if error_stage is not None:
         row._payload_set("error_stage", error_stage)
+    if retry_count is not None:
+        row._payload_set("retry_count", retry_count)
     if flush:
         db.flush()
+
+
+def list_failed_async_jobs(
+    db: Session,
+    *,
+    job_type: AsyncJobType | None = None,
+    limit: int = 25,
+) -> list[AsyncJobStatusResponse]:
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.source == "async_job")
+        .where(DimJobTrans.payload["status"].astext == AsyncJobStatus.FAILED.value)
+        .order_by(DimJobTrans.created_at.desc())
+        .limit(max(1, min(limit, 100)))
+    )
+    if job_type is not None:
+        stmt = stmt.where(DimJobTrans.payload["job_type"].astext == job_type.value)
+    rows = db.scalars(stmt).all()
+    return [get_async_job_status(db, job_id=str(row.trans_id)) for row in rows]
 
 
 def get_async_job_status(db: Session, *, job_id: str) -> AsyncJobStatusResponse:

@@ -3,12 +3,11 @@ from __future__ import annotations
 import base64
 import json
 from typing import Any
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlparse
 from urllib.request import Request, urlopen
 
 from app.config import get_settings
-from app.services.rabbitmq_client import _import_pika, open_connection, ensure_topology
+from app.services.rabbitmq_client import ensure_topology, open_connection
 
 
 def _vhost_path() -> str:
@@ -64,7 +63,6 @@ def _safe_passive_counts(queue_name: str) -> dict[str, Any]:
 
 
 def queue_health(queue_names: list[str]) -> dict[str, Any]:
-    settings = get_settings()
     results: list[dict[str, Any]] = []
     errors: list[str] = []
     for queue_name in queue_names:
@@ -91,36 +89,4 @@ def queue_health(queue_names: list[str]) -> dict[str, Any]:
         "available": not errors,
         "errors": errors,
         "queues": results,
-        "dead_letter_queue": settings.queue_dead_letter,
     }
-
-
-def inspect_dead_letter(limit: int = 25) -> dict[str, Any]:
-    settings = get_settings()
-    connection = open_connection(max_attempts=2)
-    try:
-        channel = connection.channel()
-        ensure_topology(channel)
-        method = channel.queue_declare(queue=settings.queue_dead_letter, passive=True)
-        message_count = int(getattr(method, "message_count", 0))
-        consumer_count = int(getattr(method, "consumer_count", 0))
-        messages: list[dict[str, Any]] = []
-        fetch_limit = max(0, min(limit, 100))
-        for _ in range(fetch_limit):
-            method_frame, header_frame, body = channel.basic_get(queue=settings.queue_dead_letter, auto_ack=False)
-            if method_frame is None:
-                break
-            try:
-                message = json.loads(body.decode("utf-8"))
-            except Exception:
-                message = {"raw": body.decode("utf-8", errors="replace")}
-            messages.append(message)
-            channel.basic_nack(delivery_tag=method_frame.delivery_tag, requeue=True)
-        return {
-            "queue": settings.queue_dead_letter,
-            "message_count": message_count,
-            "consumer_count": consumer_count,
-            "messages": messages,
-        }
-    finally:
-        connection.close()
