@@ -2,7 +2,7 @@ name: Remote Docker Deploy to Dev
 
 on:
   push:
-    branches: [main]
+    branches: [main, Dev]
   workflow_dispatch:
     inputs:
       target:
