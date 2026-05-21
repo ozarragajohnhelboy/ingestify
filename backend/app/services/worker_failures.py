@@ -33,6 +33,21 @@ def record_failure_and_maybe_requeue(
     retry_count = int(payload.get("retry_count") or 0) + 1
     meta = build_failure_metadata(stage=stage, exc=exc, retry_count=retry_count)
 
+    if meta["error_code"] == "VALIDATION_ERROR":
+        set_async_job_status(
+            session,
+            job_id=job_id,
+            status=AsyncJobStatus.FAILED,
+            error=str(exc),
+            retry_reason=stage,
+            error_code=meta["error_code"],
+            error_stage=stage,
+            retry_count=retry_count,
+        )
+        session.commit()
+        logger.warning("Job %s failed at stage %s (validation, no retry)", job_id, stage)
+        return False
+
     if retry_count <= int(settings.worker_max_retries):
         set_async_job_status(
             session,

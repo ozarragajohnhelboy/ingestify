@@ -70,9 +70,22 @@ def main() -> None:
 
                     payload = get_async_job_payload(session, job_id=envelope.job_id)
                     _validate_payload(envelope, payload)
-                    publish_message(settings.queue_db, envelope.model_dump(mode="json"))
                     set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.DB_QUEUED)
                     session.commit()
+                    try:
+                        publish_message(settings.queue_db, envelope.model_dump(mode="json"))
+                    except Exception as publish_exc:
+                        logger.exception("Transaction worker failed to publish to DB queue")
+                        record_failure_and_maybe_requeue(
+                            session,
+                            job_id=envelope.job_id,
+                            stage="transaction",
+                            exc=publish_exc,
+                            payload=envelope.model_dump(mode="json"),
+                            republish_queue=settings.queue_transaction,
+                        )
+                        ch.basic_ack(delivery_tag=method.delivery_tag)
+                        return
                     ch.basic_ack(delivery_tag=method.delivery_tag)
                 except Exception as exc:
                     logger.exception("Transaction worker failed")
