@@ -12,6 +12,24 @@ from app.models.generator import DimJobTrans
 from app.services import job_trans_store
 
 _FPS = 25.0
+_MOVEMENT_BY_ENTRY_EXIT = {
+    ("N", "S"): "ST",
+    ("S", "N"): "NT",
+    ("E", "W"): "WT",
+    ("W", "E"): "ET",
+    ("N", "E"): "NL",
+    ("S", "W"): "SL",
+    ("E", "S"): "EL",
+    ("W", "N"): "WL",
+    ("N", "W"): "NR",
+    ("S", "E"): "SR",
+    ("E", "N"): "ER",
+    ("W", "S"): "WR",
+    ("N", "N"): "NU",
+    ("S", "S"): "SU",
+    ("E", "E"): "EU",
+    ("W", "W"): "WU",
+}
 
 """
 Description:Converts CBOR-decoded values into JSON-safe Python values.
@@ -91,10 +109,66 @@ Output: A dictionary containing the decoded TRJ payload.
 """
 def load_trj_payload(path: Path) -> dict:
     raw = path.read_bytes()
+    return load_trj_payload_bytes(raw, suffix=path.suffix)
+
+
+def load_trj_payload_bytes(raw: bytes, *, suffix: str = "") -> dict:
     stripped = raw.lstrip()
-    if path.suffix.lower() == ".json" or stripped.startswith((b"{", b"[")):
+    if suffix.lower() == ".json" or stripped.startswith((b"{", b"[")):
         return json.loads(raw.decode("utf-8"))
     return _decode_cbor_value(cbor2.loads(raw))
+
+
+def build_trj_rows_from_payload(
+    object_name: str | None,
+    payload: dict,
+    file_start: datetime | None = None,
+) -> list[dict]:
+    rows: list[dict] = []
+    sequence_index = 0
+    if file_start is None:
+        file_start = _parse_start_datetime_from_object_name(object_name)
+
+    zones = payload.get("zones", [])
+    if not isinstance(zones, list):
+        return rows
+
+    for zone_index, zone in enumerate(zones):
+        if not isinstance(zone, dict):
+            continue
+        trajectories = zone.get("trajectories", [])
+        if not isinstance(trajectories, list):
+            continue
+
+        for trajectory_index, trajectory in enumerate(trajectories):
+            if not isinstance(trajectory, dict):
+                continue
+            start_frame = _as_int(trajectory.get("start_frame"))
+            end_frame = _as_int(trajectory.get("end_frame"))
+            rows.append(
+                {
+                    "zone_name": str(zone.get("name")) if zone.get("name") is not None else None,
+                    "zone_index": zone_index,
+                    "trajectory_index": trajectory_index,
+                    "sequence_index": sequence_index,
+                    "start_frame": start_frame,
+                    "end_frame": end_frame,
+                    "entry_name": trajectory.get("entry_name"),
+                    "exit_name": trajectory.get("exit_name"),
+                    "types": trajectory.get("types"),
+                    "speed": _as_float(trajectory.get("speed")),
+                    "lane": _as_int(trajectory.get("lane_idx")),
+                    "track_points_count": _count_packed_track_points(trajectory.get("tracklets")),
+                    "wheel_records_count": _count_wheel_records(trajectory.get("wheels")),
+                    "confidence_values": trajectory.get("confs"),
+                    "payload": trajectory,
+                    "interval_start": _interval_start(file_start, start_frame, end_frame),
+                    "movement": _movement(trajectory.get("entry_name"), trajectory.get("exit_name")),
+                }
+            )
+            sequence_index += 1
+
+    return rows
 
 """
 Description: Counts the number of track points inside the trajectory tracklets data.
@@ -128,7 +202,7 @@ Output: The total number of detected wheel records.
 def _count_wheel_records(wheels) -> int:
     if not isinstance(wheels, list):
         return 0
-    if wheels and all(isinstance(item, list) for item in wheels):
+    if wheels and isinstance(wheels[0], list):
         return len(wheels)
     return len(wheels) // 5
 
@@ -221,25 +295,7 @@ Output:
 def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
     entry = str(entry_name or "").strip().upper()
     exit_ = str(exit_name or "").strip().upper()
-    mapping = {
-        ("N", "S"): "ST",
-        ("S", "N"): "NT",
-        ("E", "W"): "WT",
-        ("W", "E"): "ET",
-        ("N", "E"): "NL",
-        ("S", "W"): "SL",
-        ("E", "S"): "EL",
-        ("W", "N"): "WL",
-        ("N", "W"): "NR",
-        ("S", "E"): "SR",
-        ("E", "N"): "ER",
-        ("W", "S"): "WR",
-        ("N", "N"): "NU",
-        ("S", "S"): "SU",
-        ("E", "E"): "EU",
-        ("W", "W"): "WU",
-    }
-    return mapping.get((entry, exit_))
+    return _MOVEMENT_BY_ENTRY_EXIT.get((entry, exit_))
 
 """
 Description:
@@ -282,52 +338,9 @@ Input:
 Output:
     A list of dictionaries, where each dictionary represents one trajectory row.
 """
-def build_trj_rows(object_name: str | None, local_path: Path) -> list[dict]:
+def build_trj_rows(object_name: str | None, local_path: Path, file_start: datetime | None = None) -> list[dict]:
     payload = load_trj_payload(local_path)
-    rows: list[dict] = []
-    sequence_index = 0
-    file_start = _parse_start_datetime_from_object_name(object_name)
-
-    zones = payload.get("zones", [])
-    if not isinstance(zones, list):
-        return rows
-
-    for zone_index, zone in enumerate(zones):
-        if not isinstance(zone, dict):
-            continue
-        trajectories = zone.get("trajectories", [])
-        if not isinstance(trajectories, list):
-            continue
-
-        for trajectory_index, trajectory in enumerate(trajectories):
-            if not isinstance(trajectory, dict):
-                continue
-            start_frame = _as_int(trajectory.get("start_frame"))
-            end_frame = _as_int(trajectory.get("end_frame"))
-            rows.append(
-                {
-                    "zone_name": str(zone.get("name")) if zone.get("name") is not None else None,
-                    "zone_index": zone_index,
-                    "trajectory_index": trajectory_index,
-                    "sequence_index": sequence_index,
-                    "start_frame": start_frame,
-                    "end_frame": end_frame,
-                    "entry_name": trajectory.get("entry_name"),
-                    "exit_name": trajectory.get("exit_name"),
-                    "types": trajectory.get("types"),
-                    "speed": _as_float(trajectory.get("speed")),
-                    "lane": _as_int(trajectory.get("lane_idx")),
-                    "track_points_count": _count_packed_track_points(trajectory.get("tracklets")),
-                    "wheel_records_count": _count_wheel_records(trajectory.get("wheels")),
-                    "confidence_values": trajectory.get("confs"),
-                    "payload": trajectory,
-                    "interval_start": _interval_start(file_start, start_frame, end_frame),
-                    "movement": _movement(trajectory.get("entry_name"), trajectory.get("exit_name")),
-                }
-            )
-            sequence_index += 1
-
-    return rows
+    return build_trj_rows_from_payload(object_name, payload, file_start=file_start)
 
 """
 Description: Ingests one TRJ file into the database.
@@ -357,7 +370,34 @@ def ingest_trj_file(
 ) -> DimJobTrans:
     object_name = source.get("object_name")
     capture_date = _parse_start_datetime_from_object_name(object_name)
-    rows = build_trj_rows(object_name, Path(local_path))
+    rows = build_trj_rows(object_name, Path(local_path), file_start=capture_date)
+    dim = job_trans_store.create_dim_job_trans(
+        db,
+        run=run,
+        source="trj",
+        object_name=object_name,
+        object_etag=source.get("object_etag"),
+        file_size_bytes=source.get("file_size_bytes"),
+        capture_date=capture_date,
+        parsing_method="trj_cbor_json_parser",
+        status="downloaded",
+        payload={"trajectory_count": len(rows)},
+    )
+    job_trans_store.insert_trj_transactions(db, dim=dim, rows=rows)
+    return dim
+
+
+def ingest_trj_bytes(
+    db: Session,
+    *,
+    run: DimJobTrans,
+    source: dict,
+    content: bytes,
+) -> DimJobTrans:
+    object_name = source.get("object_name")
+    capture_date = _parse_start_datetime_from_object_name(object_name)
+    payload = load_trj_payload_bytes(content, suffix=Path(str(object_name or "")).suffix)
+    rows = build_trj_rows_from_payload(object_name, payload, file_start=capture_date)
     dim = job_trans_store.create_dim_job_trans(
         db,
         run=run,
