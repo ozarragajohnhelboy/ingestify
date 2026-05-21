@@ -41,6 +41,7 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
     "movement",
     "count_value",
 }
+_TRJ_BULK_INSERT_CHUNK_SIZE = 1000
 
 # ── Manual-count CSV: movement → compass entry/exit (db_plotter via apply_csv_entry_exit_for_row) ──
 #
@@ -437,34 +438,36 @@ def insert_trj_transactions(
 ) -> int:
     if not rows:
         return 0
-    db.bulk_insert_mappings(
-        JobTrans,
-        [
-            {
-                "id": uuid.uuid4(),
-                "trans_id": dim.trans_id,
-                "loc_id": None,
-                "zone_index": row.get("zone_index"),
-                "trajectory_index": row.get("trajectory_index"),
-                "sequence_index": row.get("sequence_index"),
-                "start_frame": row.get("start_frame"),
-                "end_frame": row.get("end_frame"),
-                "entry_name": row.get("entry_name"),
-                "exit_name": row.get("exit_name"),
-                "types": row.get("types"),
-                "speed": row.get("speed"),
-                "lane": row.get("lane"),
-                "track_points_count": row.get("track_points_count"),
-                "wheel_records_count": row.get("wheel_records_count"),
-                "confidence_values": row.get("confidence_values"),
-                "interval_start": row.get("interval_start"),
-                "movement": row.get("movement"),
-                "count_value": 1,
-                "payload": _clean_job_payload(row.get("payload")),
-            }
-            for row in rows
-        ],
-    )
+    for start in range(0, len(rows), _TRJ_BULK_INSERT_CHUNK_SIZE):
+        chunk = rows[start : start + _TRJ_BULK_INSERT_CHUNK_SIZE]
+        db.bulk_insert_mappings(
+            JobTrans,
+            [
+                {
+                    "id": uuid.uuid4(),
+                    "trans_id": dim.trans_id,
+                    "loc_id": None,
+                    "zone_index": row.get("zone_index"),
+                    "trajectory_index": row.get("trajectory_index"),
+                    "sequence_index": row.get("sequence_index"),
+                    "start_frame": row.get("start_frame"),
+                    "end_frame": row.get("end_frame"),
+                    "entry_name": row.get("entry_name"),
+                    "exit_name": row.get("exit_name"),
+                    "types": row.get("types"),
+                    "speed": row.get("speed"),
+                    "lane": row.get("lane"),
+                    "track_points_count": row.get("track_points_count"),
+                    "wheel_records_count": row.get("wheel_records_count"),
+                    "confidence_values": row.get("confidence_values"),
+                    "interval_start": row.get("interval_start"),
+                    "movement": row.get("movement"),
+                    "count_value": 1,
+                    "payload": _clean_job_payload(row.get("payload")),
+                }
+                for row in chunk
+            ],
+        )
     return len(rows)
 
 

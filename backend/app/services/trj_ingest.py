@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.models.generator import DimJobTrans
 from app.services import job_trans_store
 from app.services.gcs_client import get_gcs_client
-from app.services.raw_ingest import ingest_trj_file
+from app.services.raw_ingest import ingest_trj_bytes, ingest_trj_file
 
 logger = logging.getLogger(__name__)
 
@@ -174,39 +174,44 @@ def ingest_trj_files_to_database(
     ingested_objects: list[str] = []
 
     try:
-        if blobs_to_process:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                tmpdir_path = Path(tmpdir)
+        for blob in blobs_to_process:
+            object_name = str(blob.name)
+            file_name = Path(object_name).name
+            source = {
+                "file_name": file_name,
+                "object_name": object_name,
+                "object_etag": getattr(blob, "etag", None),
+                "file_size_bytes": getattr(blob, "size", None),
+            }
 
-                for blob in blobs_to_process:
-                    object_name = str(blob.name)
-                    file_name = Path(object_name).name
-                    local_path = tmpdir_path / file_name
-
-                    logger.info("Downloading TRJ from GCS: %s", object_name)
+            logger.info("Downloading TRJ from GCS: %s", object_name)
+            try:
+                dim_file = ingest_trj_bytes(
+                    db,
+                    run=trj_ingest_job,
+                    source=source,
+                    content=blob.download_as_bytes(),
+                )
+            except AttributeError:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    local_path = Path(tmpdir) / file_name
                     blob.download_to_filename(str(local_path))
-
                     dim_file = ingest_trj_file(
                         db,
                         run=trj_ingest_job,
-                        source={
-                            "file_name": file_name,
-                            "object_name": object_name,
-                            "object_etag": getattr(blob, "etag", None),
-                            "file_size_bytes": getattr(blob, "size", None),
-                        },
+                        source=source,
                         local_path=local_path,
                     )
 
-                    trajectory_count = 0
-                    if getattr(dim_file, "payload", None):
-                        trajectory_count = int(
-                            dim_file.payload.get("trajectory_count") or 0
-                        )
+            trajectory_count = 0
+            if getattr(dim_file, "payload", None):
+                trajectory_count = int(
+                    dim_file.payload.get("trajectory_count") or 0
+                )
 
-                    total_rows += trajectory_count
-                    ingested_files += 1
-                    ingested_objects.append(object_name)
+            total_rows += trajectory_count
+            ingested_files += 1
+            ingested_objects.append(object_name)
 
         trj_ingest_job.status = "completed"
         trj_ingest_job.row_count = total_rows
