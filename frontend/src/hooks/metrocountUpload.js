@@ -320,6 +320,13 @@ export async function uploadMetrocountQueue({
       setFileItems([]);
       setFolderLabel("");
     }
+    try {
+      const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
+      const failedBanner = await buildFailedJobsBanner("metrocount_process");
+      if (failedBanner) setBannerAlert(failedBanner);
+    } catch {
+      // Non-blocking: failed-job sweep is best-effort.
+    }
   } catch (err) {
     const { summary, technical } = friendlyTopLevelApiError(err, requestId);
     setBannerAlert({ summary, technical });

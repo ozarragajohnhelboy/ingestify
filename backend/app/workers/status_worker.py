@@ -8,8 +8,8 @@ from app.config import get_settings
 from app.db import get_session_factory
 from app.services.async_contracts import AsyncJobStatus
 from app.services.async_jobs import get_async_job, set_async_job_status
-from app.services.rabbitmq_client import ensure_topology, open_connection, publish_dead, publish_retry
-from app.services.worker_observability import merge_failure_payload
+from app.services.rabbitmq_client import ensure_topology, open_connection
+from app.services.worker_failures import record_failure_and_maybe_requeue
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,9 @@ def main() -> None:
                             job_id=job_id,
                             status=AsyncJobStatus.FAILED,
                             error=str(msg.get("error") or "Unknown async job failure"),
+                            retry_reason=msg.get("retry_reason"),
+                            error_code=msg.get("error_code"),
+                            error_stage=msg.get("error_stage"),
                         )
                     session.commit()
                     ch.basic_ack(delivery_tag=method.delivery_tag)
@@ -59,19 +62,19 @@ def main() -> None:
                     session.rollback()
                     try:
                         payload = json.loads(body.decode("utf-8"))
-                        retry_count = int(payload.get("retry_count") or 0) + 1
-                        retry_payload = merge_failure_payload(
-                            payload,
-                            stage="status",
-                            exc=exc,
-                            retry_count=retry_count,
-                        )
-                        if retry_count <= int(settings.worker_max_retries):
-                            publish_retry(settings.queue_status, retry_payload)
-                        else:
-                            publish_dead(retry_payload, error=str(exc))
+                        job_id = str(payload.get("job_id") or "")
+                        if job_id:
+                            record_failure_and_maybe_requeue(
+                                session,
+                                job_id=job_id,
+                                stage="status",
+                                exc=exc,
+                                payload=payload,
+                                republish_queue=settings.queue_status,
+                            )
                     except Exception:
-                        logger.exception("Status worker failure routing error")
+                        session.rollback()
+                        logger.exception("Status worker failure handling error")
                     ch.basic_ack(delivery_tag=method.delivery_tag)
                 finally:
                     session.close()

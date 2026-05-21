@@ -15,10 +15,10 @@ from app.services.async_jobs import (
     set_async_job_status,
 )
 from app.services.metrocount_jobs import process_metrocount_payload
-from app.services.rabbitmq_client import ensure_topology, open_connection, publish_dead, publish_message, publish_retry
+from app.services.rabbitmq_client import ensure_topology, open_connection, publish_message
 from app.services.trj_ingest import ingest_trj_files_to_database
 from app.services.upload_plot_jobs import execute_plot_job
-from app.services.worker_observability import merge_failure_payload
+from app.services.worker_failures import failure_status_message, record_failure_and_maybe_requeue
 
 logger = logging.getLogger(__name__)
 
@@ -30,17 +30,16 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
         if current is not None and current.status == AsyncJobStatus.COMPLETED.value:
             return current.payload.get("result") if current.payload else {}
 
-        if envelope.job_type != AsyncJobType.TRJ_INGEST:
-            duplicate = find_completed_async_job_by_idempotency_key(
-                session,
-                idempotency_key=envelope.idempotency_key,
-                exclude_job_id=envelope.job_id,
-            )
-            if duplicate is not None:
-                duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
-                set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.COMPLETED, result=duplicate_result)
-                session.commit()
-                return duplicate_result or {}
+        duplicate = find_completed_async_job_by_idempotency_key(
+            session,
+            idempotency_key=envelope.idempotency_key,
+            exclude_job_id=envelope.job_id,
+        )
+        if duplicate is not None:
+            duplicate_result = duplicate.payload.get("result") if duplicate.payload else None
+            set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.COMPLETED, result=duplicate_result)
+            session.commit()
+            return duplicate_result or {}
 
         set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.DB_PROCESSING)
         session.commit()
@@ -120,54 +119,23 @@ def main() -> None:
                     try:
                         payload = json.loads(body.decode("utf-8"))
                         envelope = AsyncJobEnvelope.model_validate(payload)
-                        envelope.retry_count += 1
-                        retry_payload = merge_failure_payload(
-                            envelope.model_dump(mode="json"),
+                        requeued = record_failure_and_maybe_requeue(
+                            session,
+                            job_id=envelope.job_id,
                             stage="db",
                             exc=exc,
-                            retry_count=envelope.retry_count,
+                            payload=envelope.model_dump(mode="json"),
+                            republish_queue=settings.queue_db,
                         )
-                        if envelope.retry_count <= int(settings.worker_max_retries):
-                            set_async_job_status(
-                                session,
-                                job_id=envelope.job_id,
-                                status=AsyncJobStatus.RETRYING,
-                                error=str(exc),
-                                retry_reason="db",
-                                error_code=retry_payload.get("error_code"),
-                                error_stage="db",
-                            )
-                            session.commit()
-                            publish_retry(settings.queue_db, retry_payload)
-                        else:
-                            set_async_job_status(
-                                session,
-                                job_id=envelope.job_id,
-                                status=AsyncJobStatus.FAILED,
-                                error=str(exc),
-                                retry_reason="db",
-                                error_code=retry_payload.get("error_code"),
-                                error_stage="db",
-                            )
-                            session.commit()
-                            publish_dead(retry_payload, error=str(exc))
+                        if not requeued:
+                            retry_count = int(payload.get("retry_count") or 0) + 1
                             publish_message(
                                 settings.queue_status,
-                                {
-                                    "job_id": envelope.job_id,
-                                    "job_type": envelope.job_type.value,
-                                    "correlation_id": envelope.correlation_id,
-                                    "success": False,
-                                    "result": None,
-                                    "error": str(exc),
-                                    "retry_reason": "db",
-                                    "error_code": retry_payload.get("error_code"),
-                                    "error_stage": "db",
-                                },
+                                failure_status_message(envelope, exc=exc, stage="db", retry_count=retry_count),
                             )
                     except Exception:
                         session.rollback()
-                        logger.exception("DB worker failure routing error")
+                        logger.exception("DB worker failure handling error")
                     finally:
                         session.close()
                     ch.basic_ack(delivery_tag=method.delivery_tag)
