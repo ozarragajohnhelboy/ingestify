@@ -97,6 +97,36 @@ def test_terminal_fail_after_max_retries(mock_settings, monkeypatch) -> None:
     assert status_calls[-1] == AsyncJobStatus.FAILED
 
 
+def test_trj_transient_error_uses_trj_retry_budget(mock_settings, monkeypatch) -> None:
+    mock_settings.trj_worker_max_retries = 360
+    session = MagicMock()
+    status_calls: list[AsyncJobStatus] = []
+    publish_calls: list[str] = []
+
+    def _capture_status(_db, *, job_id, status, **kwargs):
+        status_calls.append(status)
+
+    monkeypatch.setattr("app.services.worker_failures.set_async_job_status", _capture_status)
+    monkeypatch.setattr(
+        "app.services.worker_failures.publish_message",
+        lambda queue, payload: publish_calls.append(queue),
+    )
+    monkeypatch.setattr("app.services.worker_failures.time.sleep", lambda _s: None)
+
+    requeued = record_failure_and_maybe_requeue(
+        session,
+        job_id="job-trj",
+        stage="db",
+        exc=ConnectionError("internet down"),
+        payload={"job_type": "trj_ingest", "retry_count": 2},
+        republish_queue="ingest.db",
+    )
+
+    assert requeued is True
+    assert status_calls[-1] == AsyncJobStatus.RETRYING
+    assert publish_calls == ["ingest.db"]
+
+
 def test_failure_status_message_shape() -> None:
     envelope = AsyncJobEnvelope(
         job_id="99",

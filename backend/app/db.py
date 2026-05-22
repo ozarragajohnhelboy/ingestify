@@ -28,7 +28,10 @@ def get_engine():
     database_url = _normalize_database_url(settings.database_url or "")
     if not database_url:
         return None
-    return create_engine(database_url, future=True, pool_pre_ping=True)
+    connect_args = {}
+    if database_url.startswith("postgresql+psycopg2://"):
+        connect_args["connect_timeout"] = 10
+    return create_engine(database_url, future=True, pool_pre_ping=True, connect_args=connect_args)
 
 
 @lru_cache
