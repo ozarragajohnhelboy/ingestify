@@ -248,13 +248,14 @@ def ingest_trj_files_to_database(
         }
 
     except Exception:
-        trj_ingest_job.status = "failed"
-        trj_ingest_job.extra_params = {
-            **(trj_ingest_job.extra_params or {}),
-            "trj_file_count": ingested_files,
-            "trajectory_count": total_rows,
-            "skipped_file_count": len(skipped_objects),
-            "total_detected_trj_file_count": len(blobs),
-        }
-        db.flush()
+        # Let the caller roll back and record the async job failure. If the
+        # original exception came from PostgreSQL, this transaction is already
+        # aborted, and another flush here would mask the real error.
+        logger.exception(
+            "TRJ ingest failed after %s/%s files and %s rows for prefix %s",
+            ingested_files,
+            len(blobs),
+            total_rows,
+            final_source_prefix,
+        )
         raise

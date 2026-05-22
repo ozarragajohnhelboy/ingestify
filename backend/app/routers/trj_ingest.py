@@ -10,7 +10,7 @@ from app.db import get_db
 from app.rate_limit import limiter
 from app.config import get_settings
 from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
-from app.services.async_jobs import build_idempotency_key, create_async_job
+from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
 from app.services.rabbitmq_client import publish_message
 from app.services.trj_ingest import ingest_trj_files_to_database
 
@@ -197,10 +197,23 @@ def ingest_trj_endpoint_async(
         ),
     )
     try:
-        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
         db.commit()
+        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
     except Exception as exc:
         db.rollback()
+        try:
+            set_async_job_status(
+                db,
+                job_id=str(run.trans_id),
+                status=AsyncJobStatus.FAILED,
+                error=f"Queue unavailable for async processing: {exc}",
+                error_stage="enqueue",
+                error_code="QUEUE_CONNECTION_ERROR",
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("TRJ async enqueue failure status update failed")
         logger.exception("TRJ async enqueue failed")
         raise HTTPException(status_code=503, detail=f"Queue unavailable for async processing: {exc}") from exc
 
