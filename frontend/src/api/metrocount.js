@@ -65,6 +65,39 @@ export async function processMetrocountBulk(files, projectRef, requestId, moveme
   throw new Error("MetroCount bulk upload exhausted retries");
 }
 
+export async function processMetrocountBulkAsync(files, projectRef, requestId, movementOverride, options = {}) {
+  const {
+    maxAttempts = 4,
+    initialBackoffMs = 500,
+  } = options;
+
+  const form = new FormData();
+  for (const file of files || []) {
+    form.append("files", file);
+  }
+  if (projectRef) form.append("project_ref", projectRef);
+  applyMovementFields(form, movementOverride);
+
+  let attempt = 0;
+  while (attempt < maxAttempts) {
+    try {
+      const { data } = await api.post("/metrocount/process/bulk/async", form, {
+        headers: { ...correlationHeaders(requestId) },
+      });
+      return data;
+    } catch (err) {
+      attempt += 1;
+      if (attempt >= maxAttempts || !isTransientAxiosError(err)) {
+        throw err;
+      }
+      const delayMs = initialBackoffMs * (2 ** (attempt - 1));
+      await sleep(delayMs + Math.floor(Math.random() * 180));
+    }
+  }
+
+  throw new Error("MetroCount async bulk upload exhausted retries");
+}
+
 export async function processMetrocountTxt(file, projectRef, requestId, movementOverride) {
   const form = new FormData();
   form.append("file", file);
@@ -82,8 +115,24 @@ export async function checkMetrocountExisting(fileNames, projectRef, requestId) 
     file_names: fileNames,
     project_ref: projectRef || null,
   };
-  const { data } = await api.post("/metrocount/existing", payload, {
-    headers: { ...correlationHeaders(requestId) },
-  });
-  return data;
+  let attempt = 0;
+  const maxAttempts = 3;
+  const initialBackoffMs = 250;
+  while (attempt < maxAttempts) {
+    try {
+      const { data } = await api.post("/metrocount/existing", payload, {
+        headers: { ...correlationHeaders(requestId) },
+      });
+      return data;
+    } catch (err) {
+      attempt += 1;
+      if (attempt >= maxAttempts || !isTransientAxiosError(err)) {
+        throw err;
+      }
+      const delayMs = initialBackoffMs * (2 ** (attempt - 1));
+      await sleep(delayMs + Math.floor(Math.random() * 120));
+    }
+  }
+
+  throw new Error("MetroCount existing-file check exhausted retries");
 }

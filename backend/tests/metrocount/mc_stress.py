@@ -31,6 +31,7 @@ Usage examples
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import mimetypes
 import os
@@ -54,9 +55,10 @@ from typing import Callable
 DEFAULT_BASE_URL        = "http://127.0.0.1:8080"
 DEFAULT_TOTAL_REQUESTS  = int(os.environ.get("MC_STRESS_TOTAL",       "200"))
 DEFAULT_CONCURRENCY     = int(os.environ.get("MC_STRESS_CONCURRENCY", "20"))
-DEFAULT_TIMEOUT         = float(os.environ.get("MC_STRESS_TIMEOUT",   "30"))
+DEFAULT_TIMEOUT         = float(os.environ.get("MC_STRESS_TIMEOUT",   "120"))
 DEFAULT_FILES_PER_REQUEST = int(os.environ.get("MC_STRESS_FILES_PER_REQUEST", "10"))
-UPLOAD_ENDPOINT         = "/api/metrocount/process/bulk"
+DEFAULT_UPLOAD_ENDPOINT = os.environ.get("MC_STRESS_ENDPOINT", "/api/metrocount/process/bulk/async")
+DEFAULT_ACCEPTED_STATUSES = os.environ.get("MC_STRESS_ACCEPTED", "200,202")
 ROLLING_WINDOW          = 60   # requests kept for rolling latency avg
 DISPLAY_REFRESH_HZ      = 4    # live-display updates per second
 
@@ -343,6 +345,7 @@ def _do_request(
     files_per_request: int,
     project_ref:      str | None,
     accepted:         set[int],
+    upload_endpoint:  str,
 ) -> Result:
     names = []
     files = []
@@ -359,25 +362,82 @@ def _do_request(
     actual_ft = "mixed" if len(set(names)) > 1 else names[0]
 
     body, bnd = _multipart_bulk(files, project_ref)
-    url = base_url.rstrip("/") + UPLOAD_ENDPOINT
-    req = urllib.request.Request(url=url, method="POST", data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
+
+    endpoints = [upload_endpoint]
+    if upload_endpoint.endswith("/bulk/async"):
+        endpoints.append(upload_endpoint[: -len("/async")])
 
     t0 = time.perf_counter()
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            code = int(r.getcode())
-            ok   = code in accepted
-            return Result(index, ok, code, (time.perf_counter()-t0)*1000, actual_ft,
-                          None if ok else f"unexpected {code}")
-    except urllib.error.HTTPError as e:
-        code = int(e.code)
-        ok   = code in accepted
-        return Result(index, ok, code, (time.perf_counter()-t0)*1000, actual_ft,
-                      None if ok else f"HTTPError {code}")
-    except Exception as e:
-        return Result(index, False, None, (time.perf_counter()-t0)*1000, actual_ft,
-                      f"{type(e).__name__}: {e}")
+    for idx, endpoint in enumerate(endpoints):
+        url = base_url.rstrip("/") + endpoint
+        req = urllib.request.Request(
+            url=url,
+            method="POST",
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={bnd}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                code = int(r.getcode())
+                ok = code in accepted
+                err_msg: str | None = None
+                if ok:
+                    try:
+                        raw = r.read()
+                        if raw:
+                            payload = json.loads(raw.decode("utf-8", errors="replace"))
+                            if isinstance(payload, dict) and "total_files" in payload and (
+                                "queued_files" in payload or "failed_files" in payload
+                            ):
+                                total = int(payload.get("total_files") or 0)
+                                queued = int(payload.get("queued_files") or 0)
+                                failed = int(payload.get("failed_files") or 0)
+                                if total > 0 and (failed > 0 or queued < total):
+                                    ok = False
+                                    err_msg = f"partial queue acceptance queued={queued}/{total} failed={failed}"
+                    except Exception:
+                        # If body isn't JSON (e.g., sync endpoint), preserve HTTP-status-based result.
+                        pass
+                return Result(
+                    index,
+                    ok,
+                    code,
+                    (time.perf_counter() - t0) * 1000,
+                    actual_ft,
+                    None if ok else (err_msg or f"unexpected {code}"),
+                )
+        except urllib.error.HTTPError as e:
+            code = int(e.code)
+            is_last = idx == len(endpoints) - 1
+            if code == 404 and not is_last:
+                continue
+            ok = code in accepted
+            return Result(
+                index,
+                ok,
+                code,
+                (time.perf_counter() - t0) * 1000,
+                actual_ft,
+                None if ok else f"HTTPError {code}",
+            )
+        except Exception as e:
+            return Result(
+                index,
+                False,
+                None,
+                (time.perf_counter() - t0) * 1000,
+                actual_ft,
+                f"{type(e).__name__}: {e}",
+            )
+
+    return Result(
+        index,
+        False,
+        None,
+        (time.perf_counter() - t0) * 1000,
+        actual_ft,
+        "No endpoint candidate succeeded",
+    )
 
 # ─────────────────────────────────────────────
 #  Live monitor
@@ -579,6 +639,7 @@ def _rq(args: argparse.Namespace, file_type_override: str | None = None) -> dict
         files_per_request = args.files_per_request,
         project_ref = args.project_ref,
         accepted    = {int(s.strip()) for s in args.accepted_statuses.split(",") if s.strip()},
+        upload_endpoint = args.endpoint,
     )
 
 
@@ -865,6 +926,8 @@ examples:
 """,
     )
     p.add_argument("--base-url",          default=DEFAULT_BASE_URL)
+    p.add_argument("--endpoint",          default=DEFAULT_UPLOAD_ENDPOINT,
+                   help="Upload endpoint path (default /api/metrocount/process/bulk/async)")
     p.add_argument("--mode",              default="burst",  choices=list(MODES))
     p.add_argument("--total-requests",    type=int,   default=DEFAULT_TOTAL_REQUESTS)
     p.add_argument("--concurrency",       type=int,   default=DEFAULT_CONCURRENCY)
@@ -874,7 +937,7 @@ examples:
     p.add_argument("--files-per-request", type=int, default=DEFAULT_FILES_PER_REQUEST,
                    help="Number of files per /process/bulk HTTP request (default 10)")
     p.add_argument("--project-ref",       default=None)
-    p.add_argument("--accepted-statuses", default="200",
+    p.add_argument("--accepted-statuses", default=DEFAULT_ACCEPTED_STATUSES,
                    help="Comma-separated HTTP codes treated as success (e.g. '200,202')")
     # Mode-specific
     p.add_argument("--ramp-steps",   type=int,   default=5,
@@ -895,6 +958,7 @@ def main() -> int:
     print(f"{BOLD}{CYN}  MetroCount Upload Stress Tester{RST}")
     print(f"{BOLD}{CYN}{'━' * W}{RST}")
     print(f"  base_url          {CYN}{args.base_url}{RST}")
+    print(f"  endpoint          {CYN}{args.endpoint}{RST}")
     print(f"  mode              {YLW}{args.mode}{RST}")
     print(f"  total_requests    {args.total_requests}")
     print(f"  concurrency       {args.concurrency}")
