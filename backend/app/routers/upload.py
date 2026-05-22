@@ -33,6 +33,7 @@ router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
+# Rate limits (SlowAPI) — disabled when settings.rate_limit_disabled=True
 _RL_LIMITS = f"{settings.rate_limit_limits_per_min}/minute"
 _RL_RESUMABLE_INIT = f"{settings.rate_limit_resumable_init_per_min}/minute"
 _RL_MULTIPART = f"{settings.rate_limit_multipart_per_min}/minute"
@@ -530,45 +531,25 @@ async def plot_uploaded_file_async(
     body: PlotRequest,
     db: Session = Depends(get_db),
 ) -> AsyncJobAcceptedResponse:
+    plot_payload = {
+        "gcs_uri": body.gcs_uri,
+        "object_name": body.object_name,
+        "destination_prefix": body.destination_prefix,
+        "plot_project_code": body.plot_project_code,
+    }
     run = create_async_job(
         db,
         job_type=AsyncJobType.UPLOAD_PLOT,
         correlation_id=_cid(request),
-        idempotency_key=build_idempotency_key(
-            AsyncJobType.UPLOAD_PLOT,
-            {
-                "gcs_uri": body.gcs_uri,
-                "object_name": body.object_name,
-                "destination_prefix": body.destination_prefix,
-                "plot_project_code": body.plot_project_code,
-            },
-        ),
-        payload={
-            "gcs_uri": body.gcs_uri,
-            "object_name": body.object_name,
-            "destination_prefix": body.destination_prefix,
-            "plot_project_code": body.plot_project_code,
-        },
+        idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT, plot_payload),
+        payload=plot_payload,
     )
     envelope = AsyncJobEnvelope(
         job_id=str(run.trans_id),
         job_type=AsyncJobType.UPLOAD_PLOT,
         correlation_id=_cid(request),
-        idempotency_key=build_idempotency_key(
-            AsyncJobType.UPLOAD_PLOT,
-            {
-                "gcs_uri": body.gcs_uri,
-                "object_name": body.object_name,
-                "destination_prefix": body.destination_prefix,
-                "plot_project_code": body.plot_project_code,
-            },
-        ),
-        payload={
-            "gcs_uri": body.gcs_uri,
-            "object_name": body.object_name,
-            "destination_prefix": body.destination_prefix,
-            "plot_project_code": body.plot_project_code,
-        },
+        idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT, plot_payload),
+        payload=plot_payload,
     )
     try:
         db.commit()
