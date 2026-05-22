@@ -1,0 +1,26 @@
+{
+  "started_at": "2026-05-22 23:07:56 CST",
+  "finished_at": "2026-05-22 23:08:00 CST",
+  "duration_sec": 3.591,
+  "duration_min": 0.0598,
+  "duration_hr": 0.000997,
+  "duration_human": "3.59 sec  (3.59 sec | 0.06 min | 0.0010 hr)",
+  "requests_per_sec": 55.699,
+  "total_requests": 200,
+  "success_count": 200,
+  "success_rate_pct": 100.0,
+  "latency_ms": {
+    "min": 22.610599000472575,
+    "avg": 102.36,
+    "p50": 100.64287400018657,
+    "p95": 117.43690300045273,
+    "p99": 158.4556160005377
+  },
+  "by_scenario": {
+    "resumable_init": {
+      "count": 200,
+      "success_pct": 100.0,
+      "avg_latency_ms": 102.36
+    }
+  }
+}

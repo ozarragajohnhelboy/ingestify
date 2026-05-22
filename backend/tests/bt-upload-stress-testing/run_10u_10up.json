@@ -1,0 +1,26 @@
+{
+  "started_at": "2026-05-23 00:44:47 CST",
+  "finished_at": "2026-05-23 00:44:51 CST",
+  "duration_sec": 4.803,
+  "duration_min": 0.0801,
+  "duration_hr": 0.001334,
+  "duration_human": "4.80 sec  (4.80 sec | 0.08 min | 0.0013 hr)",
+  "requests_per_sec": 20.819,
+  "total_requests": 100,
+  "success_count": 100,
+  "success_rate_pct": 100.0,
+  "latency_ms": {
+    "min": 122.68808499902661,
+    "avg": 336.12,
+    "p50": 331.30059500035713,
+    "p95": 516.7646009995224,
+    "p99": 520.3046610004094
+  },
+  "by_scenario": {
+    "bt_upload": {
+      "count": 100,
+      "success_pct": 100.0,
+      "avg_latency_ms": 336.12
+    }
+  }
+}

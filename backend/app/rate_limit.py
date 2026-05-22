@@ -19,6 +19,8 @@ def client_ip(request: Request) -> str:
 
 
 class _LimiterProxy:
+    """Wraps SlowAPI limiter; no-ops @limiter.limit when rate_limit_disabled=True (stress tests)."""
+
     def __init__(self, inner: Limiter, *, disabled: bool) -> None:
         self._inner = inner
         self._disabled = disabled
