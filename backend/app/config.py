@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     worker_prefetch_status: int = 24
     worker_max_retries: int = 2
     worker_retry_delay_ms: int = 10000
+    async_job_timeout_queued_sec: int = 900
+    async_job_timeout_processing_sec: int = 1800
+    async_job_timeout_retrying_sec: int = 1200
+    async_job_timeout_validating_sec: int = 600
     rabbitmq_heartbeat_sec: int = 30
     rabbitmq_blocked_connection_timeout_sec: int = 120
     rabbitmq_connection_attempts: int = 3
