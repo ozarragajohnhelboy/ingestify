@@ -81,7 +81,8 @@ class Settings(BaseSettings):
     # Per-IP requests per minute (SlowAPI). Override via env e.g. RATE_LIMIT_RESUMABLE_INIT_PER_MIN=400
     rate_limit_resumable_init_per_min: int = 300
     rate_limit_limits_per_min: int = 120
-    rate_limit_multipart_per_min: int = 30
+    rate_limit_multipart_per_min: int = 120
+    rate_limit_metrocount_existing_per_min: int = 300
     rate_limit_gcs_browse_per_min: int = 60
     rate_limit_gcs_resolve_per_min: int = 40
     rate_limit_plot_per_min: int = 300

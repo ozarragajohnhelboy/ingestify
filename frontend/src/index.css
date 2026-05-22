@@ -45,3 +45,85 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #2a4060;
 }
+
+@keyframes mcProgressSweep {
+  0% {
+    transform: translateX(-140%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes mcProgressPulse {
+  0%,
+  100% {
+    box-shadow: inset 0 0 0 rgba(56, 189, 248, 0), 0 0 8px rgba(37, 99, 235, 0.18);
+  }
+  50% {
+    box-shadow: inset 0 0 0 rgba(56, 189, 248, 0), 0 0 13px rgba(14, 165, 233, 0.28);
+  }
+}
+
+.mc-upload-progress {
+  --mc-track-bg: linear-gradient(90deg, rgba(15, 23, 42, 0.82), rgba(30, 64, 175, 0.16));
+  --mc-track-border: rgba(56, 189, 248, 0.28);
+  --mc-value-color: #38bdf8;
+  --mc-value-shadow: 0 0 8px rgba(56, 189, 248, 0.42);
+  --mc-fill-gradient: linear-gradient(90deg, #2563eb 0%, #0ea5e9 45%, #22d3ee 100%);
+  --mc-sheen: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.62), rgba(255, 255, 255, 0));
+}
+
+.mc-upload-progress--dark {
+  --mc-track-bg: linear-gradient(90deg, rgba(15, 23, 42, 0.88), rgba(30, 64, 175, 0.2));
+  --mc-track-border: rgba(56, 189, 248, 0.28);
+  --mc-value-color: #38bdf8;
+  --mc-value-shadow: 0 0 8px rgba(56, 189, 248, 0.35);
+  --mc-fill-gradient: linear-gradient(90deg, #2563eb 0%, #0ea5e9 45%, #22d3ee 100%);
+  --mc-sheen: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.56), rgba(255, 255, 255, 0));
+}
+
+.mc-upload-progress--light {
+  --mc-track-bg: linear-gradient(90deg, rgba(226, 238, 255, 0.95), rgba(219, 234, 254, 0.92));
+  --mc-track-border: rgba(59, 130, 246, 0.32);
+  --mc-value-color: #1d4ed8;
+  --mc-value-shadow: none;
+  --mc-fill-gradient: linear-gradient(90deg, #3b82f6 0%, #0ea5e9 48%, #14b8a6 100%);
+  --mc-sheen: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0));
+}
+
+.mc-upload-progress__value {
+  color: var(--mc-value-color);
+  text-shadow: var(--mc-value-shadow);
+}
+
+.mc-upload-progress__track {
+  position: relative;
+  height: 11px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--mc-track-bg);
+  border: 1px solid var(--mc-track-border);
+}
+
+.mc-upload-progress__fill {
+  position: relative;
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  background: var(--mc-fill-gradient);
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: mcProgressPulse 2.4s ease-in-out infinite;
+}
+
+.mc-upload-progress__fill::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 28%;
+  min-width: 22px;
+  background: var(--mc-sheen);
+  filter: blur(0.4px);
+  animation: mcProgressSweep 1.45s linear infinite;
+}

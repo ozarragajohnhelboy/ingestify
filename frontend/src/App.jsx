@@ -60,6 +60,16 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
 
 export default function App() {
   const u = useBtUpload();
+  const uploadPct =
+    u.uploadProgress && u.uploadProgress.total > 0
+      ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
+      : 0;
+  const metrocountProgressLabel =
+    uploadPct < 8
+      ? "Queuing files..."
+      : uploadPct < 97
+        ? "Uploading and processing..."
+        : "Finalizing results...";
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
@@ -596,24 +606,38 @@ export default function App() {
                   </div>
                 )}
                 {!u.isTrjUpload && u.loading && u.uploadProgress && u.uploadProgress.total > 0 && (
-                  <div className="mt-4 space-y-1.5">
+                  <div
+                    className={`mt-4 space-y-1.5 ${
+                      u.isMetrocountUpload
+                        ? `mc-upload-progress ${u.d ? "mc-upload-progress--dark" : "mc-upload-progress--light"}`
+                        : ""
+                    }`}
+                  >
                     <div className={`flex justify-between text-xs font-medium ${u.theme.textSub}`}>
-                      <span>{u.isMetrocountUpload ? "Uploading..." : "Upload to DB"}</span>
-                      <span className="tabular-nums text-blue-400">
-                        {((100 * u.uploadProgress.done) / u.uploadProgress.total).toFixed(1)}%
+                      <span>{u.isMetrocountUpload ? metrocountProgressLabel : "Upload to DB"}</span>
+                      <span className={`tabular-nums ${u.isMetrocountUpload ? "mc-upload-progress__value" : "text-blue-400"}`}>
+                        {uploadPct.toFixed(1)}%
                       </span>
                     </div>
                     <div
-                      className={`h-2.5 rounded-full overflow-hidden ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`}
+                      className={
+                        u.isMetrocountUpload
+                          ? "mc-upload-progress__track"
+                          : `h-2.5 rounded-full overflow-hidden ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`
+                      }
                       role="progressbar"
                       aria-valuemin={0}
                       aria-valuemax={100}
-                      aria-valuenow={Math.round((100 * u.uploadProgress.done) / u.uploadProgress.total)}
+                      aria-valuenow={Math.round(uploadPct)}
                     >
                       <div
-                        className="h-full bg-blue-500 transition-[width] duration-300 ease-out"
+                        className={
+                          u.isMetrocountUpload
+                            ? "mc-upload-progress__fill"
+                            : "h-full bg-blue-500 transition-[width] duration-300 ease-out"
+                        }
                         style={{
-                          width: `${Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total)}%`,
+                          width: `${uploadPct}%`,
                         }}
                       />
                     </div>
