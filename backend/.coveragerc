@@ -1,0 +1,30 @@
+[run]
+branch = false
+source =
+    app/services/upload_paths
+    app/services/upload_sync
+    app/services/project_identity
+    app/services/vehicle_type_constants
+    app/services/vehicle_type_lookup
+    app/services/worker_failures
+    app/services/worker_observability
+    app/services/async_contracts
+    app/services/csv_movement_columns
+    app/processors/metrocount
+
+[report]
+fail_under = 70
+show_missing = true
+precision = 1
+skip_covered = false
+include =
+    app/services/upload_paths.py
+    app/services/upload_sync.py
+    app/services/project_identity.py
+    app/services/vehicle_type_constants.py
+    app/services/vehicle_type_lookup.py
+    app/services/worker_failures.py
+    app/services/worker_observability.py
+    app/services/async_contracts.py
+    app/services/csv_movement_columns.py
+    app/processors/metrocount.py
