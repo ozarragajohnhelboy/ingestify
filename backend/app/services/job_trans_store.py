@@ -184,16 +184,21 @@ def sync_project_identity_from_source(db: Session, run: DimJobTrans, object_name
     if not project_code or not run.proj_id:
         return
 
-    def _lock_run() -> None:
-        db.scalars(
-            select(DimJobTrans)
-            .where(DimJobTrans.id == run.id)
-            .with_for_update()
+    with db.no_autoflush:
+        project = db.scalars(
+            select(DimProj)
+            .where(DimProj.proj_id == run.proj_id)
         ).first()
+    if not project:
+        return
+
+    if project.project_code == project_code:
+        if run._payload_get("project_code") != project.project_code:
+            run._payload_set("project_code", project.project_code)
+            db.flush()
+        return
 
     with db.no_autoflush:
-        # Parallel chunk workers can touch the same project/run rows. Lock the
-        # project first, and only lock the parent run if it actually changes.
         project = db.scalars(
             select(DimProj)
             .where(DimProj.proj_id == run.proj_id)
@@ -203,14 +208,17 @@ def sync_project_identity_from_source(db: Session, run: DimJobTrans, object_name
         return
 
     changed = False
-    if project.project_code != project_code:
+    if project.project_code == project_code:
+        if run._payload_get("project_code") != project.project_code:
+            run._payload_set("project_code", project.project_code)
+            changed = True
+    else:
         existing = db.scalars(
             select(DimProj)
             .where(DimProj.project_code == project_code)
             .with_for_update()
         ).first()
         if existing and existing.proj_id != project.proj_id:
-            _lock_run()
             run.proj_id = existing.proj_id
             project = existing
             changed = True
@@ -219,7 +227,6 @@ def sync_project_identity_from_source(db: Session, run: DimJobTrans, object_name
             changed = True
 
     if run._payload_get("project_code") != project.project_code:
-        _lock_run()
         run._payload_set("project_code", project.project_code)
         changed = True
 
