@@ -1,5 +1,7 @@
 backend/__pycache__/
 backend/.pytest_cache/
+backend/htmlcov/
+backend/.coverage
 backend/.venv/
 backend/venv/
 *.pyc
