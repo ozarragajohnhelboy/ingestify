@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models.generator import DimJobTrans
-from app.services.async_contracts import AsyncJobStatus, AsyncJobType, AsyncJobStatusResponse
+from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus, AsyncJobType, AsyncJobStatusResponse
 from app.services import job_trans_store
+from app.services.rabbitmq_client import publish_message
 
 
 def _utcnow() -> datetime:
@@ -126,6 +127,83 @@ def maybe_fail_stale_async_job(db: Session, *, job_id: str, now: datetime | None
         error_code="JOB_STALE_TIMEOUT",
         error_stage=f"watchdog:{status.value}",
     )
+    return True
+
+
+def maybe_requeue_stale_trj_job(db: Session, *, job_id: str, now: datetime | None = None) -> bool:
+    row = get_async_job(db, job_id=job_id)
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+
+    payload = row.payload or {}
+    if payload.get("job_type") != AsyncJobType.TRJ_INGEST.value:
+        return False
+
+    try:
+        status = AsyncJobStatus(row.status)
+    except ValueError:
+        return False
+
+    requeue_statuses = {
+        AsyncJobStatus.QUEUED,
+        AsyncJobStatus.DB_QUEUED,
+        AsyncJobStatus.DB_PROCESSING,
+        AsyncJobStatus.RETRYING,
+    }
+    if status not in requeue_statuses:
+        return False
+
+    settings = get_settings()
+    timeout_seconds = max(0, int(getattr(settings, "trj_stale_requeue_sec", 600)))
+    if timeout_seconds <= 0:
+        return False
+
+    current = now or _utcnow()
+    reference = _parse_iso_datetime(payload.get("updated_at")) or _parse_iso_datetime(payload.get("requested_at"))
+    if reference is None:
+        return False
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+
+    elapsed_seconds = int((current - reference).total_seconds())
+    if elapsed_seconds < timeout_seconds:
+        return False
+
+    retry_count = int(payload.get("retry_count") or 0) + 1
+    set_async_job_status(
+        db,
+        job_id=job_id,
+        status=AsyncJobStatus.RETRYING,
+        error=(
+            f"TRJ job requeued by watchdog after {elapsed_seconds}s without progress "
+            f"in '{status.value}'."
+        ),
+        retry_reason="watchdog",
+        error_code="TRJ_STALE_REQUEUED",
+        error_stage=f"watchdog:{status.value}",
+        retry_count=retry_count,
+    )
+
+    envelope = AsyncJobEnvelope(
+        job_id=job_id,
+        job_type=AsyncJobType.TRJ_INGEST,
+        correlation_id=str(payload.get("request_id") or "watchdog"),
+        idempotency_key=str(payload.get("idempotency_key") or build_idempotency_key(
+            AsyncJobType.TRJ_INGEST,
+            {
+                "project_id": payload.get("project_id"),
+                "location_id": payload.get("location_id"),
+                "source_prefix": payload.get("source_prefix"),
+            },
+        )),
+        retry_count=retry_count,
+        retry_reason="watchdog",
+        error_code="TRJ_STALE_REQUEUED",
+        error_stage=f"watchdog:{status.value}",
+    )
+    db.flush()
+    queue_name = settings.queue_db if status in {AsyncJobStatus.DB_QUEUED, AsyncJobStatus.DB_PROCESSING} else settings.queue_transaction
+    publish_message(queue_name, envelope.model_dump(mode="json"))
     return True
 
 
