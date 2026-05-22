@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import csv
+import io
+import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +45,7 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
     "count_value",
 }
 _TRJ_BULK_INSERT_CHUNK_SIZE = 1000
+_MC_COPY_INSERT_CHUNK_SIZE = 5000
 
 # ── Manual-count CSV: movement → compass entry/exit (db_plotter via apply_csv_entry_exit_for_row) ──
 #
@@ -537,23 +541,105 @@ def insert_mc_txt_transactions(
     dim: DimJobTrans,
     rows: list[dict],
 ) -> int:
-    if not rows:
+    return insert_mc_txt_transactions_bulk(db, row_groups=[(dim, rows)])
+
+
+def _mc_row_mapping(*, dim: DimJobTrans, row: dict, sequence_index: int) -> dict:
+    return {
+        "id": uuid.uuid4(),
+        "trans_id": dim.trans_id,
+        "loc_id": None,
+        "sequence_index": sequence_index,
+        "interval_start": row.get("interval_start"),
+        "movement": row.get("movement"),
+        "entry_name": row.get("entry_name"),
+        "exit_name": row.get("exit_name"),
+        "types": row.get("types"),
+        "lane": row.get("lane"),
+        "count_value": row.get("count_value"),
+        "payload": _clean_job_payload(row.get("payload")),
+    }
+
+
+def _mc_bulk_mappings(row_groups: list[tuple[DimJobTrans, list[dict]]]) -> list[dict]:
+    mappings: list[dict] = []
+    for dim, rows in row_groups:
+        for idx, row in enumerate(rows):
+            mappings.append(_mc_row_mapping(dim=dim, row=row, sequence_index=idx))
+    return mappings
+
+
+def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
+    if not mappings:
         return 0
-    transactions = [
-        JobTrans(
-            trans_id=dim.trans_id,
-            loc_id=None,
-            sequence_index=idx,
-            interval_start=row.get("interval_start"),
-            movement=row.get("movement"),
-            entry_name=row.get("entry_name"),
-            exit_name=row.get("exit_name"),
-            types=row.get("types"),
-            lane=row.get("lane"),
-            count_value=row.get("count_value"),
-            payload=_clean_job_payload(row.get("payload")),
-        )
-        for idx, row in enumerate(rows)
-    ]
-    db.add_all(transactions)
-    return len(transactions)
+    bind = db.get_bind()
+    if bind.dialect.name != "postgresql":
+        return 0
+
+    raw_conn = db.connection().connection
+    if not hasattr(raw_conn, "cursor"):
+        return 0
+
+    inserted = 0
+    copy_sql = (
+        "COPY tbl_job_trans "
+        "(id, trans_id, loc_id, sequence_index, interval_start, movement, entry_name, exit_name, types, lane, count_value, payload) "
+        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
+    )
+
+    for start in range(0, len(mappings), _MC_COPY_INSERT_CHUNK_SIZE):
+        chunk = mappings[start : start + _MC_COPY_INSERT_CHUNK_SIZE]
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        for row in chunk:
+            interval_start = row.get("interval_start")
+            writer.writerow(
+                [
+                    str(row["id"]),
+                    str(row["trans_id"]),
+                    "",
+                    row.get("sequence_index"),
+                    interval_start.isoformat() if interval_start else "",
+                    row.get("movement") or "",
+                    row.get("entry_name") or "",
+                    row.get("exit_name") or "",
+                    json.dumps(row.get("types"), default=str) if row.get("types") is not None else "",
+                    row.get("lane") if row.get("lane") is not None else "",
+                    row.get("count_value") if row.get("count_value") is not None else "",
+                    json.dumps(row.get("payload"), default=str) if row.get("payload") is not None else "",
+                ]
+            )
+        buffer.seek(0)
+
+        cursor = raw_conn.cursor()
+        try:
+            cursor.copy_expert(copy_sql, buffer)
+        finally:
+            cursor.close()
+        inserted += len(chunk)
+    return inserted
+
+
+def _insert_mc_with_bulk_mappings(db: Session, mappings: list[dict]) -> int:
+    if not mappings:
+        return 0
+    for start in range(0, len(mappings), _MC_COPY_INSERT_CHUNK_SIZE):
+        chunk = mappings[start : start + _MC_COPY_INSERT_CHUNK_SIZE]
+        db.bulk_insert_mappings(JobTrans, chunk)
+    return len(mappings)
+
+
+def insert_mc_txt_transactions_bulk(
+    db: Session,
+    *,
+    row_groups: list[tuple[DimJobTrans, list[dict]]],
+) -> int:
+    mappings = _mc_bulk_mappings(row_groups)
+    if not mappings:
+        return 0
+
+    inserted = _insert_mc_with_copy(db, mappings)
+    if inserted == len(mappings):
+        return inserted
+
+    return _insert_mc_with_bulk_mappings(db, mappings)
