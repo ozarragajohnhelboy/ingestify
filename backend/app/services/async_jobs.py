@@ -51,6 +51,10 @@ def _stale_timeout_seconds(status: AsyncJobStatus, job_type: AsyncJobType | None
             return min(timeout, 600)
         if status == AsyncJobStatus.RETRYING:
             return min(timeout, 450)
+    # TRJ jobs may wait out local/browser internet interruptions and can run
+    # much longer than the generic watchdog window.
+    if job_type == AsyncJobType.TRJ_INGEST:
+        return 0
     return timeout
 
 
@@ -241,6 +245,23 @@ def set_async_job_status(
         db.flush()
 
 
+def set_async_job_progress(
+    db: Session,
+    *,
+    job_id: str,
+    progress: dict[str, Any],
+    flush: bool = True,
+) -> None:
+    uid = uuid.UUID(job_id)
+    row = db.scalars(select(DimJobTrans).where(DimJobTrans.trans_id == uid)).first()
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+    row._payload_set("updated_at", _utcnow().isoformat())
+    row._payload_set("progress", progress)
+    if flush:
+        db.flush()
+
+
 def list_failed_async_jobs(
     db: Session,
     *,
@@ -282,5 +303,6 @@ def get_async_job_status(db: Session, *, job_id: str) -> AsyncJobStatusResponse:
         requested_at=_parse_iso_datetime(requested_at),
         updated_at=_parse_iso_datetime(updated_at),
         result=payload.get("result"),
+        progress=payload.get("progress"),
         error=payload.get("error"),
     )

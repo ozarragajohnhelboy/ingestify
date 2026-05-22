@@ -56,4 +56,5 @@ class AsyncJobStatusResponse(BaseModel):
     requested_at: datetime | None = None
     updated_at: datetime | None = None
     result: dict[str, Any] | None = None
+    progress: dict[str, Any] | None = None
     error: str | None = None

@@ -527,7 +527,13 @@ export function useBtUpload() {
             location_id: locationId.trim(),
             source_prefix: destinationPrefix,
           },
-          requestId
+          requestId,
+          (status) => {
+            const percent = Number(status?.progress?.percent);
+            if (Number.isFinite(percent)) {
+              setTrjProgress((prev) => Math.max(prev, Math.min(99, percent)));
+            }
+          }
         );
 
         setResult({

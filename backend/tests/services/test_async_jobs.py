@@ -97,3 +97,24 @@ def test_is_async_job_stale_caps_timeout_for_metrocount(monkeypatch) -> None:
     assert stale is False
     assert elapsed == 550
     assert timeout == 600
+
+
+def test_is_async_job_stale_disabled_for_trj(monkeypatch) -> None:
+    class _S:
+        async_job_timeout_queued_sec = 30
+        async_job_timeout_processing_sec = 60
+        async_job_timeout_retrying_sec = 45
+        async_job_timeout_validating_sec = 15
+
+    monkeypatch.setattr(async_jobs, "get_settings", lambda: _S())
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    stale, elapsed, timeout = async_jobs.is_async_job_stale(
+        status=async_jobs.AsyncJobStatus.DB_PROCESSING,
+        requested_at=now - timedelta(hours=3),
+        updated_at=now - timedelta(hours=2),
+        job_type=async_jobs.AsyncJobType.TRJ_INGEST,
+        now=now,
+    )
+    assert stale is False
+    assert elapsed is None
+    assert timeout == 0

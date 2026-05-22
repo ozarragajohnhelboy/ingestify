@@ -68,8 +68,10 @@ async def stream_job_status(job_id: str, request: Request):
                 session.close()
 
             payload = status.model_dump(mode="json")
-            if payload.get("status") != previous_status:
-                previous_status = payload.get("status")
+            progress_key = json.dumps(payload.get("progress"), sort_keys=True, default=str)
+            next_status = (payload.get("status"), progress_key)
+            if next_status != previous_status:
+                previous_status = next_status
                 yield format_event("status", payload)
 
             if payload.get("status") in {"completed", "failed"}:

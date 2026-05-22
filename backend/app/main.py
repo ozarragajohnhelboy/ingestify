@@ -42,6 +42,8 @@ async def lifespan(app: FastAPI):
         if engine is not None:
             try:
                 with engine.begin() as conn:
+                    conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+                    conn.execute(text("SET LOCAL statement_timeout = '15s'"))
                     created_indexes = ensure_async_job_indexes(conn)
                     seeded = ensure_vehicle_types_ready(conn)
                 logger.info("Startup: ensured %d async-job index(es)", created_indexes)
