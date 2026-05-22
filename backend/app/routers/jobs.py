@@ -10,7 +10,12 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db, get_session_factory
 from app.services.async_contracts import AsyncJobStatusResponse, AsyncJobType
-from app.services.async_jobs import get_async_job_status, list_failed_async_jobs, maybe_fail_stale_async_job
+from app.services.async_jobs import (
+    get_async_job_status,
+    list_failed_async_jobs,
+    maybe_fail_stale_async_job,
+    maybe_requeue_stale_trj_job,
+)
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -38,7 +43,7 @@ def read_failed_jobs(
 @router.get("/{job_id}", response_model=AsyncJobStatusResponse)
 def read_job_status(job_id: str, db: Session = Depends(get_db)) -> AsyncJobStatusResponse:
     try:
-        if maybe_fail_stale_async_job(db, job_id=job_id):
+        if maybe_requeue_stale_trj_job(db, job_id=job_id) or maybe_fail_stale_async_job(db, job_id=job_id):
             db.commit()
         return get_async_job_status(db, job_id=job_id)
     except ValueError as exc:
@@ -58,7 +63,7 @@ async def stream_job_status(job_id: str, request: Request):
 
             session = get_session_factory()()
             try:
-                if maybe_fail_stale_async_job(session, job_id=job_id):
+                if maybe_requeue_stale_trj_job(session, job_id=job_id) or maybe_fail_stale_async_job(session, job_id=job_id):
                     session.commit()
                 status = get_async_job_status(session, job_id=job_id)
             except ValueError as exc:

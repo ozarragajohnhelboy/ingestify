@@ -168,6 +168,7 @@ export async function ingestTrjToDatabase(payload, requestId, onProgress) {
       headers: correlationHeaders(requestId),
     });
     const status = await waitForJob(data.job_id, requestId, 60 * 60 * 1000, 1500, {
+      forcePolling: true,
       resilient: true,
       onUpdate: onProgress,
     });
