@@ -4,12 +4,14 @@
 
 import { getBaseName, getExtension } from "../lib/uploadClassification.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
-import { processMetrocountTxt } from "../api/metrocount.js";
+import { processMetrocountBulk } from "../api/metrocount.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 
 const CLASS_MOVEMENT_PAIR_OPTIONS = new Set(["NT/ST", "ST/NT", "ET/WT", "WT/ET"]);
 const TWO_TUBE_HEADER_LINE1_RE = /\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b/;
 const TWO_TUBE_HEADER_LINE2_RE = /^(?:\d{4}\s+){4,}24000000\s*$/;
+const MC_BULK_MAX_FILES_PER_REQUEST = 24;
+const MC_BULK_GROUP_CONCURRENCY = 3;
 
 function looksLikeTwoTubeHeader(lines) {
   const sample = lines.slice(0, 6);
@@ -279,32 +281,126 @@ export async function uploadMetrocountQueue({
     const errorItems = [];
     const dbRows = [];
     const projectRef = projectId.trim() || undefined;
+
+    const byMovement = new Map();
     for (const item of txtItems) {
-      try {
-          const movementOverride = item.requiresMovementChoice ? item.classMovementPair : undefined;
-        const data = await processMetrocountTxt(item.file, projectRef, requestId, movementOverride);
-        uploaded.push({
-          filename: item.fileName || item.file.name,
-          gcs_path: data.source_trans_id || data.existing_trans_id || data.run_trans_id || "",
-          size_bytes: item.file.size,
+      const movementOverride = item.requiresMovementChoice ? item.classMovementPair : "";
+      const key = movementOverride || "__none__";
+      if (!byMovement.has(key)) byMovement.set(key, []);
+      byMovement.get(key).push(item);
+    }
+
+    const groupTasks = [];
+    for (const [movementKey, items] of byMovement.entries()) {
+      for (let i = 0; i < items.length; i += MC_BULK_MAX_FILES_PER_REQUEST) {
+        groupTasks.push({
+          movementOverride: movementKey === "__none__" ? undefined : movementKey,
+          items: items.slice(i, i + MC_BULK_MAX_FILES_PER_REQUEST),
         });
-        dbRows.push({
-          fileName: item.fileName || item.file.name,
-          kind: data.kind,
-          db_saved: data.db_saved,
-          duplicate_skipped: data.duplicate_skipped,
-          inserted_count: data.inserted_count,
-          run_trans_id: data.run_trans_id,
-          source_trans_id: data.source_trans_id,
-          existing_trans_id: data.existing_trans_id,
-        });
-      } catch (err) {
-        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-        errorItems.push({ path: item.fileName || item.file.name, summary, technical });
-      } finally {
-        doneBytes += item.file.size;
-        setUploadProgress(totalBytes > 0 ? { done: doneBytes, total: totalBytes } : null);
       }
+    }
+
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(MC_BULK_GROUP_CONCURRENCY, groupTasks.length) }, async () => {
+      while (true) {
+        const at = cursor;
+        cursor += 1;
+        if (at >= groupTasks.length) return;
+
+        const task = groupTasks[at];
+        const files = task.items.map((item) => item.file);
+        try {
+          const batch = await processMetrocountBulk(files, projectRef, requestId, task.movementOverride);
+          const rows = Array.isArray(batch?.files) ? batch.files : [];
+          const rowBySource = new Map();
+          for (const row of rows) {
+            const source = String(row.source_file || "");
+            rowBySource.set(source, row);
+            rowBySource.set(getBaseName(source), row);
+          }
+
+          for (const item of task.items) {
+            const row = rowBySource.get(item.file.name) || rowBySource.get(item.fileName || "");
+            if (!row) {
+              errorItems.push({
+                path: item.fileName || item.file.name,
+                summary: "MetroCount bulk response missing file result.",
+                technical: "Expected per-file result was not returned by the API.",
+              });
+            } else {
+              uploaded.push({
+                filename: item.fileName || item.file.name,
+                gcs_path: row.source_trans_id || row.existing_trans_id || row.run_trans_id || "",
+                size_bytes: item.file.size,
+              });
+              dbRows.push({
+                fileName: item.fileName || item.file.name,
+                kind: row.kind,
+                db_saved: row.db_saved,
+                duplicate_skipped: row.duplicate_skipped,
+                inserted_count: row.inserted_count,
+                run_trans_id: row.run_trans_id,
+                source_trans_id: row.source_trans_id,
+                existing_trans_id: row.existing_trans_id,
+              });
+            }
+          }
+        } catch (batchErr) {
+          // Fallback isolation for better operator visibility: retry each file as a single-file bulk call.
+          for (const item of task.items) {
+            try {
+              const single = await processMetrocountBulk([item.file], projectRef, requestId, task.movementOverride, {
+                maxAttempts: 2,
+              });
+              const row = Array.isArray(single?.files) ? single.files[0] : null;
+              if (!row) {
+                errorItems.push({
+                  path: item.fileName || item.file.name,
+                  summary: "MetroCount upload failed.",
+                  technical: "No file result returned in isolated fallback upload.",
+                });
+              } else {
+                uploaded.push({
+                  filename: item.fileName || item.file.name,
+                  gcs_path: row.source_trans_id || row.existing_trans_id || row.run_trans_id || "",
+                  size_bytes: item.file.size,
+                });
+                dbRows.push({
+                  fileName: item.fileName || item.file.name,
+                  kind: row.kind,
+                  db_saved: row.db_saved,
+                  duplicate_skipped: row.duplicate_skipped,
+                  inserted_count: row.inserted_count,
+                  run_trans_id: row.run_trans_id,
+                  source_trans_id: row.source_trans_id,
+                  existing_trans_id: row.existing_trans_id,
+                });
+              }
+            } catch (singleErr) {
+              const parsedErr = singleErr || batchErr;
+              const { summary, technical } = friendlyTopLevelApiError(parsedErr, requestId);
+              errorItems.push({ path: item.fileName || item.file.name, summary, technical });
+            }
+          }
+        } finally {
+          const chunkBytes = task.items.reduce((sum, item) => sum + item.file.size, 0);
+          doneBytes += chunkBytes;
+          setUploadProgress(totalBytes > 0 ? { done: doneBytes, total: totalBytes } : null);
+        }
+      }
+    });
+
+    await Promise.all(workers);
+
+    // Keep deterministic UI rows.
+    uploaded.sort((a, b) => String(a.filename).localeCompare(String(b.filename)));
+    dbRows.sort((a, b) => String(a.fileName).localeCompare(String(b.fileName)));
+    errorItems.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+
+    if (errorItems.length === txtItems.length) {
+      setRetryQueue(txtItems);
+    } else {
+      setRetryQueue([]);
     }
     setResult({
       uploaded,
