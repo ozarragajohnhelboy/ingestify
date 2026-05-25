@@ -448,7 +448,15 @@ export default function App() {
                             </div>
                           )}
                         </div>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                            item.predictedKind === "unknown"
+                              ? u.d
+                                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                                : "border-amber-300 bg-amber-50 text-amber-700"
+                              : u.theme.textSub
+                          }`}
+                        >
                           {u.kindBadgeLabel(item.predictedKind)}
                         </span>
                         <button
