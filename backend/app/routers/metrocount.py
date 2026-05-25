@@ -233,6 +233,7 @@ def _prepare_metrocount_file_for_bulk_insert(
                 "request_id": getattr(request.state, "correlation_id", "unknown"),
                 "location_id": None,
             },
+            created_by=getattr(request.state, "created_by", None),
         )
 
         existing = job_trans_store.find_existing_source_by_hash(
@@ -580,8 +581,10 @@ async def process_txt_file_async(
             "movement_override": movement_override,
             "content_hash": content_hash,
             "content_b64": encoded_payload,
+            "created_by": getattr(request.state, "created_by", None),
         },
         project_ref=effective_project_ref,
+        created_by=getattr(request.state, "created_by", None),
     )
     envelope = AsyncJobEnvelope(
         job_id=str(run.trans_id),
@@ -761,8 +764,10 @@ async def process_txt_files_bulk_async(
                 "movement_override": movement_override,
                 "content_hash": content_hash,
                 "content_b64": encoded_payload,
+                "created_by": getattr(request.state, "created_by", None),
             },
             project_ref=effective_project_ref,
+            created_by=getattr(request.state, "created_by", None),
         )
         accepted.append(
             MetroCountBulkAcceptedFile(

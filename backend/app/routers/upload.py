@@ -543,6 +543,7 @@ async def plot_uploaded_file_async(
         correlation_id=_cid(request),
         idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT, plot_payload),
         payload=plot_payload,
+        created_by=getattr(request.state, "created_by", None),
     )
     envelope = AsyncJobEnvelope(
         job_id=str(run.trans_id),
