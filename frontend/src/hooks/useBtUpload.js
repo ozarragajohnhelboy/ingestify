@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
-import { fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans } from "../api/upload.js";
+import { detectTrjFiles, fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans } from "../api/upload.js";
 import { checkMetrocountExisting } from "../api/metrocount.js";
 import {
   metrocountFileKey,
@@ -65,6 +65,12 @@ export function useBtUpload() {
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [trjProgress, setTrjProgress] = useState(0);
+  const [trjDetection, setTrjDetection] = useState({
+    status: "idle",
+    count: 0,
+    message: "",
+    sourcePrefix: "",
+  });
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
   /** False when backend CSV content validation failed for the current selection. */
   const [csvValidationOk, setCsvValidationOk] = useState(true);
@@ -188,6 +194,65 @@ export function useBtUpload() {
     setClientHint("");
     setUploadProgress(null);
   };
+
+  useEffect(() => {
+    if (!isTrjUpload) {
+      setTrjDetection({ status: "idle", count: 0, message: "", sourcePrefix: "" });
+      return;
+    }
+
+    if (!destinationReady || !destinationPrefix) {
+      setTrjDetection({ status: "idle", count: 0, message: "", sourcePrefix: "" });
+      return;
+    }
+
+    let cancelled = false;
+    const requestId = newRequestId();
+    setTrjDetection({
+      status: "checking",
+      count: 0,
+      message: "Checking GCS for TRJ files...",
+      sourcePrefix: destinationPrefix,
+    });
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await detectTrjFiles(
+          {
+            project_id: projectId.trim(),
+            location_id: locationId.trim(),
+            source_prefix: destinationPrefix,
+          },
+          requestId
+        );
+        if (cancelled) return;
+        const count = Number(data?.trj_file_count || 0);
+        setTrjDetection({
+          status: count > 0 ? "ready" : "empty",
+          count,
+          message:
+            data?.message ||
+            (count > 0
+              ? `${count} TRJ file${count === 1 ? "" : "s"} detected.`
+              : "No existing TRJ files found in GCS."),
+          sourcePrefix: data?.source_prefix || destinationPrefix,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setTrjDetection({
+          status: "error",
+          count: 0,
+          message: err?.message || "Could not check GCS for TRJ files.",
+          sourcePrefix: destinationPrefix,
+        });
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [destinationPrefix, destinationReady, isTrjUpload, locationId, projectId]);
 
   const onSwitchUploadTab = (tabId) => {
     if (tabId === activeUploadTab) return;
@@ -556,7 +621,7 @@ export function useBtUpload() {
     await waitForCreatedBy();
 
     if (isTrjUpload) {
-      if (!destinationReady || !destinationPrefix) return;
+      if (!destinationReady || !destinationPrefix || !trjFilesReady) return;
 
       const requestId = newRequestId();
       setLoading(true);
@@ -872,7 +937,7 @@ export function useBtUpload() {
 
   const busy = loading;
   const canUpload = isTrjUpload
-    ? destinationReady && !busy
+    ? destinationReady && trjFilesReady && !busy
     : isMetrocountUpload
       ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !busy
       : fileItems.length > 0 && destinationReady && generatedPlanReady && !busy;
@@ -893,6 +958,8 @@ export function useBtUpload() {
     isTrjUpload,
     isBtUpload,
     trjProgress,
+    trjDetection,
+    trjFilesReady,
     projectId,
     setProjectId,
     locationId,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -12,7 +12,12 @@ from app.config import get_settings
 from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
 from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
 from app.services.rabbitmq_client import publish_message
-from app.services.trj_ingest import ingest_trj_files_to_database
+from app.services.trj_ingest import (
+    build_trj_source_prefix,
+    find_trj_blobs,
+    ingest_trj_files_to_database,
+    no_trj_files_message,
+)
 
 router = APIRouter(prefix="/api/trj-ingest", tags=["trj-ingest"])
 logger = logging.getLogger(__name__)
@@ -76,6 +81,15 @@ class TrjIngestResponse(BaseModel):
     total_detected_trj_file_count: int = 0
     run_id: str
     run_trans_id: str
+    message: str
+
+
+class TrjDetectResponse(BaseModel):
+    project_id: str
+    location_id: str
+    bucket: str
+    source_prefix: str
+    trj_file_count: int
     message: str
 
 """
@@ -157,6 +171,43 @@ def ingest_trj_endpoint(
         ) from exc
 
 
+@router.get("/detect", response_model=TrjDetectResponse)
+@limiter.limit(_RL_TRJ_INGEST)
+def detect_trj_files_endpoint(
+    request: Request,
+    project_id: str = Query(..., min_length=1),
+    location_id: str = Query(..., min_length=1),
+    source_prefix: str | None = None,
+) -> TrjDetectResponse:
+    settings = get_settings()
+    final_source_prefix = (
+        source_prefix
+        or build_trj_source_prefix(
+            project_id=project_id,
+            location_id=location_id,
+        )
+    )
+    blobs = find_trj_blobs(source_prefix=final_source_prefix)
+    count = len(blobs)
+    if count == 0:
+        message = no_trj_files_message(
+            project_id=project_id,
+            location_id=location_id,
+            source_prefix=final_source_prefix,
+        )
+    else:
+        message = f"{count} TRJ file{'s' if count != 1 else ''} detected."
+
+    return TrjDetectResponse(
+        project_id=project_id,
+        location_id=location_id,
+        bucket=settings.gcs_bucket_name,
+        source_prefix=final_source_prefix,
+        trj_file_count=count,
+        message=message,
+    )
+
+
 @router.post("/async", response_model=AsyncJobAcceptedResponse, status_code=202)
 @limiter.limit(_RL_TRJ_INGEST)
 def ingest_trj_endpoint_async(
@@ -164,6 +215,23 @@ def ingest_trj_endpoint_async(
     body: TrjIngestRequest,
     db: Session = Depends(get_db),
 ) -> AsyncJobAcceptedResponse:
+    source_prefix = (
+        body.source_prefix
+        or build_trj_source_prefix(
+            project_id=body.project_id,
+            location_id=body.location_id,
+        )
+    )
+    if not find_trj_blobs(source_prefix=source_prefix):
+        raise HTTPException(
+            status_code=404,
+            detail=no_trj_files_message(
+                project_id=body.project_id,
+                location_id=body.location_id,
+                source_prefix=source_prefix,
+            ),
+        )
+
     run = create_async_job(
         db,
         job_type=AsyncJobType.TRJ_INGEST,

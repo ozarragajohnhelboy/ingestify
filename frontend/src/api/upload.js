@@ -184,6 +184,23 @@ export async function plotUploadedFile(body, requestId) {
  * @param {string | undefined} requestId
  * @param {(status: unknown) => void} [onProgress]
  */
+export async function detectTrjFiles(payload, requestId) {
+  try {
+    const { data } = await api.get("/trj-ingest/detect", {
+      headers: correlationHeaders(requestId),
+      params: {
+        project_id: payload.project_id,
+        location_id: payload.location_id,
+        source_prefix: payload.source_prefix,
+      },
+      timeout: 120000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
 export async function ingestTrjToDatabase(payload, requestId, onProgress) {
   try {
     const { data } = await api.post("/trj-ingest/async", payload, {
@@ -194,6 +211,9 @@ export async function ingestTrjToDatabase(payload, requestId, onProgress) {
       resilient: true,
       onUpdate: onProgress,
     });
+    if (String(status?.status || "").toLowerCase() === "failed") {
+      throw new Error(status?.error || "TRJ ingest failed.");
+    }
     return status.result || {};
   } catch (err) {
     throw new Error(formatApiError(err));
