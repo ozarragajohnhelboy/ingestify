@@ -116,6 +116,7 @@ def ingest_trj_files_to_database(
     location_id: str,
     source_prefix: str | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    created_by: str | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
@@ -156,6 +157,7 @@ def ingest_trj_files_to_database(
         trans_type="trj_ingest_run",
         proj_id=project.proj_id if project else None,
         source="trj_upload_app",
+        created_by=created_by,
     )
 
     trj_ingest_job.status = "processing"

@@ -240,6 +240,7 @@ def create_async_job(
             "result": None,
             "error": None,
             **payload,
+            **({"created_by": created_by} if created_by else {}),
         },
     )
     run.status = AsyncJobStatus.QUEUED.value

@@ -47,6 +47,20 @@ export async function fetchUploadLimits(requestId) {
 }
 
 /**
+ * Validate manual-count CSV contents (same parser as DB plot).
+ * @param {{ object_name: string; content_b64: string; truncated?: boolean }[]} items
+ * @param {string | undefined} requestId
+ */
+export async function validateUploadCsvs(items, requestId) {
+  const { data } = await api.post(
+    "/upload/validate-csvs",
+    { items },
+    { headers: correlationHeaders(requestId), timeout: 120000 }
+  );
+  return data;
+}
+
+/**
  * Compare planned upload paths with objects already in GCS under destination_prefix.
  *
  * @param {{ destination_prefix: string; planned_paths: string[] }} payload

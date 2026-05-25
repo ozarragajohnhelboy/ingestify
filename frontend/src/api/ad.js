@@ -21,6 +21,7 @@ const AGENT_TIMEOUT_MS = 1500;
 const api = axios.create({ baseURL: "/api", timeout: 10000 });
 
 let _createdBy = null;
+let _ready = null;
 
 export function getCreatedBy() {
   return _createdBy;
@@ -62,6 +63,21 @@ async function fetchFromBackend() {
  */
 export async function fetchAdUser() {
   const fromAgent = await fetchFromAgent();
-  if (fromAgent && fromAgent.sam_account_name) return fromAgent;
-  return fetchFromBackend();
+  if (fromAgent && fromAgent.sam_account_name) {
+    setCreatedByHeader(fromAgent.sam_account_name);
+    return fromAgent;
+  }
+  const fromBackend = await fetchFromBackend();
+  if (fromBackend?.sam_account_name) {
+    setCreatedByHeader(fromBackend.sam_account_name);
+  }
+  return fromBackend;
+}
+
+/** Resolves user identity as soon as this module loads (before first upload). */
+_ready = fetchAdUser();
+
+/** Await before uploads so X-Created-By is always set when the agent is available. */
+export function waitForCreatedBy() {
+  return _ready;
 }

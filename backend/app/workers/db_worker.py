@@ -107,6 +107,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 location_id=str(payload.get("location_id") or ""),
                 source_prefix=payload.get("source_prefix"),
                 progress_callback=lambda progress: _record_trj_progress(envelope.job_id, progress),
+                created_by=created_by,
             )
             session.commit()
             _complete_trj_job(envelope.job_id, result)
@@ -118,6 +119,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 object_name=str(payload.get("object_name") or ""),
                 destination_prefix=str(payload.get("destination_prefix") or ""),
                 plot_project_code=payload.get("plot_project_code"),
+                created_by=created_by,
             )
             session.commit()
             return result

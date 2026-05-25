@@ -33,7 +33,14 @@ def classify_for_plot(object_name: str) -> str | None:
     return None
 
 
-def execute_plot_job(*, gcs_uri: str, object_name: str, destination_prefix: str, plot_project_code: str | None = None) -> dict[str, Any]:
+def execute_plot_job(
+    *,
+    gcs_uri: str,
+    object_name: str,
+    destination_prefix: str,
+    plot_project_code: str | None = None,
+    created_by: str | None = None,
+) -> dict[str, Any]:
     t0 = time.perf_counter()
     plot_type = classify_for_plot(object_name)
 
@@ -81,9 +88,16 @@ def execute_plot_job(*, gcs_uri: str, object_name: str, destination_prefix: str,
                 filename,
                 destination_prefix,
                 plot_project_code=plot_project_code,
+                created_by=created_by,
             )
         else:
-            result = plot_csv_file(file_bytes, filename, object_name, destination_prefix)
+            result = plot_csv_file(
+                file_bytes,
+                filename,
+                object_name,
+                destination_prefix,
+                created_by=created_by,
+            )
 
         return {
             **result,
