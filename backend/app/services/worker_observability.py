@@ -5,6 +5,8 @@ from typing import Any
 
 def _error_code_for_exception(exc: Exception) -> str:
     name = exc.__class__.__name__.lower()
+    if isinstance(exc, FileNotFoundError):
+        return "VALIDATION_ERROR"
     if "validation" in name:
         return "VALIDATION_ERROR"
     if "timeout" in name:

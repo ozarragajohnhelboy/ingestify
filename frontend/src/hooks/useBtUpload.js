@@ -160,6 +160,7 @@ export function useBtUpload() {
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isSafePathSegment(locationId);
   const destinationReady = projectIdValid && locationIdValid;
+  const trjFilesReady = trjDetection.status === "ready" && trjDetection.count > 0;
   const btFolderValid = useMemo(
     () => (isBtUpload && fileItems.length > 0 ? validateBtFolderStructure(fileItems).ok : true),
     [isBtUpload, fileItems]
