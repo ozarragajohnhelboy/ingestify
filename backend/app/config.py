@@ -81,10 +81,13 @@ class Settings(BaseSettings):
     # Per-IP requests per minute (SlowAPI). Override via env e.g. RATE_LIMIT_RESUMABLE_INIT_PER_MIN=400
     rate_limit_resumable_init_per_min: int = 300
     rate_limit_limits_per_min: int = 120
-    rate_limit_multipart_per_min: int = 30
+    rate_limit_multipart_per_min: int = 120
+    rate_limit_metrocount_existing_per_min: int = 300
     rate_limit_gcs_browse_per_min: int = 60
     rate_limit_gcs_resolve_per_min: int = 40
     rate_limit_plot_per_min: int = 300
+    # Set RATE_LIMIT_DISABLED=true to disable SlowAPI (stress testing). Default false = limits on.
+    rate_limit_disabled: bool = False
 
     # Async worker pipeline (RabbitMQ)
     async_jobs_enabled: bool = False
@@ -100,7 +103,13 @@ class Settings(BaseSettings):
     worker_prefetch_db: int = 4
     worker_prefetch_status: int = 24
     worker_max_retries: int = 2
+    trj_worker_max_retries: int = 360
+    trj_stale_requeue_sec: int = 600
     worker_retry_delay_ms: int = 10000
+    async_job_timeout_queued_sec: int = 900
+    async_job_timeout_processing_sec: int = 1800
+    async_job_timeout_retrying_sec: int = 1200
+    async_job_timeout_validating_sec: int = 600
     rabbitmq_heartbeat_sec: int = 30
     rabbitmq_blocked_connection_timeout_sec: int = 120
     rabbitmq_connection_attempts: int = 3

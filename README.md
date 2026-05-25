@@ -9,3 +9,45 @@ An uploader application for BT’s manual count that directly uploads to GCS and
 - Job status API: `GET /api/jobs/{job_id}`
 
 Set `BACKEND_BASE_URL`, `TRJ_SOURCE_PREFIX`, `TRJ_PROJECT_ID`, and `TRJ_LOCATION_ID` if you want to point the run at a live environment with existing GCS/TRJ data.
+
+## Backend unit tests & coverage (70% gate)
+
+From `backend/`:
+
+```bash
+pip install -r requirements.txt
+python -m pytest
+python scripts/coverage_report.py
+```
+
+Or use the helper script:
+
+```bash
+# Linux / macOS
+./scripts/run_tests.sh
+
+# Windows PowerShell
+.\scripts\run_tests.ps1
+```
+
+**What you get**
+
+| Output | Purpose |
+|--------|---------|
+| Terminal | Line coverage %; fails if below **70%** |
+| `.pytest_cache/coverage.json` | Stats for `coverage_report.py` (WSL-safe path) |
+| `scripts/coverage_report.py` | PASS/FAIL banner vs 70% |
+
+**Scope** (see `backend/.coveragerc` `include=` list): unit-tested business logic only — upload paths/sync, project identity, vehicle types, MetroCount processor, worker failure helpers, etc. **Not in the 70% gate:** HTTP routers, worker processes, `alg_parity`, `db_plotter`, GCS/TRJ/plot jobs (covered by separate tests but integration-heavy).
+
+### BT Upload stress testing (optional, local)
+
+Folder: `backend/tests/bt-upload-stress-testing/` — load tests for `/api/upload/*` only. Not part of unit-test coverage.
+
+```bash
+cd backend
+pip install -r tests/bt-upload-stress-testing/requirements-stress.txt
+./tests/bt-upload-stress-testing/run_stress.sh --scenario limits,diff -c 10 -n 50
+```
+
+See `backend/tests/bt-upload-stress-testing/README.md` for scenarios (`resumable_init`, `plot_async`, etc.).

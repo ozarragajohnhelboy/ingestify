@@ -16,7 +16,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.rate_limit import limiter
 from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
-from app.services.async_jobs import build_idempotency_key, create_async_job
+from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
 from app.services.db_plotter import plot_csv_file, plot_locations_list
 from app.services.gcs_client import (
     create_resumable_upload_session_url,
@@ -33,6 +33,7 @@ router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
+# Rate limits (SlowAPI) — disabled when settings.rate_limit_disabled=True
 _RL_LIMITS = f"{settings.rate_limit_limits_per_min}/minute"
 _RL_RESUMABLE_INIT = f"{settings.rate_limit_resumable_init_per_min}/minute"
 _RL_MULTIPART = f"{settings.rate_limit_multipart_per_min}/minute"
@@ -530,45 +531,44 @@ async def plot_uploaded_file_async(
     body: PlotRequest,
     db: Session = Depends(get_db),
 ) -> AsyncJobAcceptedResponse:
+    plot_payload = {
+        "gcs_uri": body.gcs_uri,
+        "object_name": body.object_name,
+        "destination_prefix": body.destination_prefix,
+        "plot_project_code": body.plot_project_code,
+    }
     run = create_async_job(
         db,
         job_type=AsyncJobType.UPLOAD_PLOT,
         correlation_id=_cid(request),
-        idempotency_key=build_idempotency_key(
-            AsyncJobType.UPLOAD_PLOT,
-            {
-                "gcs_uri": body.gcs_uri,
-                "object_name": body.object_name,
-                "destination_prefix": body.destination_prefix,
-                "plot_project_code": body.plot_project_code,
-            },
-        ),
+        idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT, plot_payload),
+        payload=plot_payload,
     )
     envelope = AsyncJobEnvelope(
         job_id=str(run.trans_id),
         job_type=AsyncJobType.UPLOAD_PLOT,
         correlation_id=_cid(request),
-        idempotency_key=build_idempotency_key(
-            AsyncJobType.UPLOAD_PLOT,
-            {
-                "gcs_uri": body.gcs_uri,
-                "object_name": body.object_name,
-                "destination_prefix": body.destination_prefix,
-                "plot_project_code": body.plot_project_code,
-            },
-        ),
-        payload={
-            "gcs_uri": body.gcs_uri,
-            "object_name": body.object_name,
-            "destination_prefix": body.destination_prefix,
-            "plot_project_code": body.plot_project_code,
-        },
+        idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT, plot_payload),
+        payload=plot_payload,
     )
     try:
-        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
         db.commit()
+        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
     except Exception as exc:
         db.rollback()
+        try:
+            set_async_job_status(
+                db,
+                job_id=str(run.trans_id),
+                status=AsyncJobStatus.FAILED,
+                error=f"Queue unavailable for async processing: {exc}",
+                error_stage="enqueue",
+                error_code="QUEUE_CONNECTION_ERROR",
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("Upload plot async enqueue failure status update failed")
         logger.exception("Upload plot async enqueue failed")
         raise _err(503, "QUEUE_UNAVAILABLE", f"Queue unavailable for async processing: {exc}", request) from exc
 

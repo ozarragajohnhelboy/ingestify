@@ -123,22 +123,6 @@ export function useBtUpload() {
   const isTrjUpload = activeUploadTab === "trj";
   const isBtUpload = activeUploadTab === "bt";
 
-  useEffect(() => {
-    if (!isTrjUpload || !loading) return;
-
-    setTrjProgress(0);
-    const timer = window.setInterval(() => {
-      setTrjProgress((prev) => {
-        if (prev >= 95) return prev;
-        if (prev < 40) return prev + 4;
-        if (prev < 70) return prev + 2;
-        return prev + 1;
-      });
-    }, 200);
-
-    return () => window.clearInterval(timer);
-  }, [isTrjUpload, loading]);
-
   const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
   const manualCountProject = useMemo(
     () => (isBtUpload ? inferDominantManualCountProject(fileItems) : null),
@@ -527,7 +511,13 @@ export function useBtUpload() {
             location_id: locationId.trim(),
             source_prefix: destinationPrefix,
           },
-          requestId
+          requestId,
+          (status) => {
+            const percent = Number(status?.progress?.percent);
+            if (Number.isFinite(percent)) {
+              setTrjProgress((prev) => Math.max(prev, Math.min(99, percent)));
+            }
+          }
         );
 
         setResult({

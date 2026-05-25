@@ -4,12 +4,41 @@
 
 import { getBaseName, getExtension } from "../lib/uploadClassification.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
-import { processMetrocountTxt } from "../api/metrocount.js";
+import { processMetrocountBulkAsync } from "../api/metrocount.js";
+import { waitForJob } from "../api/jobs.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 
 const CLASS_MOVEMENT_PAIR_OPTIONS = new Set(["NT/ST", "ST/NT", "ET/WT", "WT/ET"]);
 const TWO_TUBE_HEADER_LINE1_RE = /\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b/;
 const TWO_TUBE_HEADER_LINE2_RE = /^(?:\d{4}\s+){4,}24000000\s*$/;
+const MC_BULK_MAX_FILES_PER_REQUEST = 24;
+const MC_BULK_GROUP_CONCURRENCY = 3;
+const MC_PROGRESS_HOLD_PCT = 97;
+const MC_PROGRESS_FINAL_TICK_MS = 40;
+const MC_PROGRESS_FINAL_PAUSE_MS = 140;
+
+function delay(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function animateMetrocountProgressToFull(totalBytes, completedBytes, setUploadProgress) {
+  if (!(totalBytes > 0)) return;
+  const startPct = Math.max(0, Math.min(100, (100 * completedBytes) / totalBytes));
+  const remaining = Math.max(0, 100 - startPct);
+  if (remaining <= 0.05) {
+    setUploadProgress({ done: totalBytes, total: totalBytes });
+    await delay(MC_PROGRESS_FINAL_PAUSE_MS);
+    return;
+  }
+
+  const steps = Math.max(4, Math.ceil(remaining / 2));
+  for (let step = 1; step <= steps; step += 1) {
+    const pct = startPct + (remaining * step) / steps;
+    setUploadProgress({ done: (pct / 100) * totalBytes, total: totalBytes });
+    await delay(MC_PROGRESS_FINAL_TICK_MS);
+  }
+  await delay(MC_PROGRESS_FINAL_PAUSE_MS);
+}
 
 function looksLikeTwoTubeHeader(lines) {
   const sample = lines.slice(0, 6);
@@ -273,38 +302,203 @@ export async function uploadMetrocountQueue({
   const skipped = [...metrocountPlan.skipped];
   const totalBytes = txtItems.reduce((acc, item) => acc + item.file.size, 0);
   let doneBytes = 0;
+  let queuedBytes = 0;
+  const queuedItems = new Set();
+  const completedItems = new Set();
+  const itemProgressKey = (item) => String(item.fileName || item.file?.name || "");
+  const refreshProgress = ({ holdBeforeFinish = true } = {}) => {
+    if (totalBytes <= 0) return;
+    const donePct = Math.max(0, Math.min(100, (100 * doneBytes) / totalBytes));
+    // Show partial progress for accepted jobs while they are still processing.
+    const queuedPct = Math.max(0, Math.min(100, (100 * queuedBytes) / totalBytes)) * 0.72;
+    const blendedPct = Math.max(donePct, Math.min(100, donePct + queuedPct));
+    const shownPct = holdBeforeFinish ? Math.min(MC_PROGRESS_HOLD_PCT, blendedPct) : blendedPct;
+    setUploadProgress({ done: (shownPct / 100) * totalBytes, total: totalBytes });
+  };
+  const markItemQueued = (item) => {
+    const key = itemProgressKey(item);
+    if (!key || queuedItems.has(key) || completedItems.has(key)) return;
+    queuedItems.add(key);
+    queuedBytes += item.file.size;
+    refreshProgress();
+  };
+  const markItemDone = (item, { holdBeforeFinish = true } = {}) => {
+    const key = itemProgressKey(item);
+    if (!key || completedItems.has(key)) return;
+    completedItems.add(key);
+    if (queuedItems.delete(key)) {
+      queuedBytes = Math.max(0, queuedBytes - item.file.size);
+    }
+    doneBytes += item.file.size;
+    refreshProgress({ holdBeforeFinish });
+  };
   setUploadProgress(totalBytes > 0 ? { done: 0, total: totalBytes } : null);
   try {
     const uploaded = [];
     const errorItems = [];
     const dbRows = [];
     const projectRef = projectId.trim() || undefined;
+
+    const byMovement = new Map();
     for (const item of txtItems) {
-      try {
-          const movementOverride = item.requiresMovementChoice ? item.classMovementPair : undefined;
-        const data = await processMetrocountTxt(item.file, projectRef, requestId, movementOverride);
-        uploaded.push({
-          filename: item.fileName || item.file.name,
-          gcs_path: data.source_trans_id || data.existing_trans_id || data.run_trans_id || "",
-          size_bytes: item.file.size,
+      const movementOverride = item.requiresMovementChoice ? item.classMovementPair : "";
+      const key = movementOverride || "__none__";
+      if (!byMovement.has(key)) byMovement.set(key, []);
+      byMovement.get(key).push(item);
+    }
+
+    const groupTasks = [];
+    for (const [movementKey, items] of byMovement.entries()) {
+      for (let i = 0; i < items.length; i += MC_BULK_MAX_FILES_PER_REQUEST) {
+        groupTasks.push({
+          movementOverride: movementKey === "__none__" ? undefined : movementKey,
+          items: items.slice(i, i + MC_BULK_MAX_FILES_PER_REQUEST),
         });
-        dbRows.push({
-          fileName: item.fileName || item.file.name,
-          kind: data.kind,
-          db_saved: data.db_saved,
-          duplicate_skipped: data.duplicate_skipped,
-          inserted_count: data.inserted_count,
-          run_trans_id: data.run_trans_id,
-          source_trans_id: data.source_trans_id,
-          existing_trans_id: data.existing_trans_id,
-        });
-      } catch (err) {
-        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-        errorItems.push({ path: item.fileName || item.file.name, summary, technical });
-      } finally {
-        doneBytes += item.file.size;
-        setUploadProgress(totalBytes > 0 ? { done: doneBytes, total: totalBytes } : null);
       }
+    }
+
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(MC_BULK_GROUP_CONCURRENCY, groupTasks.length) }, async () => {
+      while (true) {
+        const at = cursor;
+        cursor += 1;
+        if (at >= groupTasks.length) return;
+
+        const task = groupTasks[at];
+        const files = task.items.map((item) => item.file);
+        try {
+          const enqueue = await processMetrocountBulkAsync(files, projectRef, requestId, task.movementOverride);
+          const acceptedRows = Array.isArray(enqueue?.files) ? enqueue.files : [];
+          const byFileName = new Map(acceptedRows.map((row) => [String(row.file_name || ""), row]));
+
+          const queuedJobs = [];
+          for (const item of task.items) {
+            const fileName = item.fileName || item.file.name;
+            const accepted = byFileName.get(fileName);
+            if (!accepted) {
+              errorItems.push({
+                path: fileName,
+                summary: "MetroCount async bulk response missing file result.",
+                technical: "Expected accepted-file item was not returned by enqueue endpoint.",
+              });
+              markItemDone(item);
+              continue;
+            }
+            if (accepted.status !== "queued" || !accepted.job_id) {
+              errorItems.push({
+                path: fileName,
+                summary: "MetroCount enqueue failed.",
+                technical: accepted.error || "Job could not be queued.",
+              });
+              markItemDone(item);
+              continue;
+            }
+            markItemQueued(item);
+            queuedJobs.push({ item, jobId: accepted.job_id });
+          }
+
+          await Promise.all(
+            queuedJobs.map(async ({ item, jobId }) => {
+              try {
+                const status = await waitForJob(jobId, requestId, 900000, 1000);
+                if (String(status?.status || "").toLowerCase() === "failed") {
+                  errorItems.push({
+                    path: item.fileName || item.file.name,
+                    summary: "MetroCount job failed.",
+                    technical: status?.error || "Async job reported failure.",
+                  });
+                  return;
+                }
+                const row = status?.result || {};
+                uploaded.push({
+                  filename: item.fileName || item.file.name,
+                  gcs_path: row.source_trans_id || row.existing_trans_id || row.run_trans_id || "",
+                  size_bytes: item.file.size,
+                });
+                dbRows.push({
+                  fileName: item.fileName || item.file.name,
+                  kind: row.kind,
+                  db_saved: row.db_saved,
+                  duplicate_skipped: row.duplicate_skipped,
+                  inserted_count: row.inserted_count,
+                  run_trans_id: row.run_trans_id,
+                  source_trans_id: row.source_trans_id,
+                  existing_trans_id: row.existing_trans_id,
+                });
+              } catch (jobErr) {
+                const { summary, technical } = friendlyTopLevelApiError(jobErr, requestId);
+                errorItems.push({ path: item.fileName || item.file.name, summary, technical });
+              } finally {
+                markItemDone(item);
+              }
+            })
+          );
+        } catch (batchErr) {
+          // Fallback isolation for better operator visibility: enqueue one file per request.
+          for (const item of task.items) {
+            try {
+              const single = await processMetrocountBulkAsync([item.file], projectRef, requestId, task.movementOverride);
+              const accepted = Array.isArray(single?.files) ? single.files[0] : null;
+              if (!accepted || accepted.status !== "queued" || !accepted.job_id) {
+                errorItems.push({
+                  path: item.fileName || item.file.name,
+                  summary: "MetroCount enqueue failed.",
+                  technical: accepted?.error || "No queued job returned in isolated fallback upload.",
+                });
+                markItemDone(item);
+              } else {
+                markItemQueued(item);
+                const status = await waitForJob(accepted.job_id, requestId, 900000, 1000);
+                if (String(status?.status || "").toLowerCase() === "failed") {
+                  errorItems.push({
+                    path: item.fileName || item.file.name,
+                    summary: "MetroCount job failed.",
+                    technical: status?.error || "Async job reported failure.",
+                  });
+                  markItemDone(item);
+                  continue;
+                }
+                const row = status?.result || {};
+                uploaded.push({
+                  filename: item.fileName || item.file.name,
+                  gcs_path: row.source_trans_id || row.existing_trans_id || row.run_trans_id || "",
+                  size_bytes: item.file.size,
+                });
+                dbRows.push({
+                  fileName: item.fileName || item.file.name,
+                  kind: row.kind,
+                  db_saved: row.db_saved,
+                  duplicate_skipped: row.duplicate_skipped,
+                  inserted_count: row.inserted_count,
+                  run_trans_id: row.run_trans_id,
+                  source_trans_id: row.source_trans_id,
+                  existing_trans_id: row.existing_trans_id,
+                });
+                markItemDone(item);
+              }
+            } catch (singleErr) {
+              const parsedErr = singleErr || batchErr;
+              const { summary, technical } = friendlyTopLevelApiError(parsedErr, requestId);
+              errorItems.push({ path: item.fileName || item.file.name, summary, technical });
+              markItemDone(item);
+            }
+          }
+        }
+      }
+    });
+
+    await Promise.all(workers);
+    await animateMetrocountProgressToFull(totalBytes, doneBytes, setUploadProgress);
+
+    // Keep deterministic UI rows.
+    uploaded.sort((a, b) => String(a.filename).localeCompare(String(b.filename)));
+    dbRows.sort((a, b) => String(a.fileName).localeCompare(String(b.fileName)));
+    errorItems.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+
+    if (errorItems.length === txtItems.length) {
+      setRetryQueue(txtItems);
+    } else {
+      setRetryQueue([]);
     }
     setResult({
       uploaded,
@@ -319,13 +513,6 @@ export async function uploadMetrocountQueue({
       setPostUploadMinimalUi(true);
       setFileItems([]);
       setFolderLabel("");
-    }
-    try {
-      const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
-      const failedBanner = await buildFailedJobsBanner("metrocount_process");
-      if (failedBanner) setBannerAlert(failedBanner);
-    } catch {
-      // Non-blocking: failed-job sweep is best-effort.
     }
   } catch (err) {
     const { summary, technical } = friendlyTopLevelApiError(err, requestId);

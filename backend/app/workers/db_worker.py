@@ -12,6 +12,7 @@ from app.services.async_jobs import (
     find_completed_async_job_by_idempotency_key,
     get_async_job,
     get_async_job_payload,
+    set_async_job_progress,
     set_async_job_status,
 )
 from app.services.metrocount_jobs import process_metrocount_payload
@@ -21,6 +22,42 @@ from app.services.upload_plot_jobs import execute_plot_job
 from app.services.worker_failures import failure_status_message, record_failure_and_maybe_requeue
 
 logger = logging.getLogger(__name__)
+
+
+def _record_trj_progress(job_id: str, progress: dict) -> None:
+    session = get_session_factory()()
+    try:
+        set_async_job_progress(session, job_id=job_id, progress=progress)
+        session.commit()
+    except Exception:
+        session.rollback()
+        logger.exception("TRJ progress update failed for job %s", job_id)
+    finally:
+        session.close()
+
+
+def _complete_trj_job(job_id: str, result: dict) -> None:
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        session = get_session_factory()()
+        try:
+            set_async_job_status(
+                session,
+                job_id=job_id,
+                status=AsyncJobStatus.COMPLETED,
+                result=result,
+            )
+            session.commit()
+            return
+        except Exception as exc:
+            last_exc = exc
+            session.rollback()
+            logger.exception("TRJ completion update failed for job %s", job_id)
+            time.sleep(1 + attempt)
+        finally:
+            session.close()
+    if last_exc:
+        raise last_exc
 
 
 def _process_job(envelope: AsyncJobEnvelope) -> dict:
@@ -67,8 +104,10 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 project_id=str(payload.get("project_id") or ""),
                 location_id=str(payload.get("location_id") or ""),
                 source_prefix=payload.get("source_prefix"),
+                progress_callback=lambda progress: _record_trj_progress(envelope.job_id, progress),
             )
             session.commit()
+            _complete_trj_job(envelope.job_id, result)
             return result
 
         if envelope.job_type == AsyncJobType.UPLOAD_PLOT:
@@ -104,6 +143,9 @@ def main() -> None:
                 try:
                     envelope = AsyncJobEnvelope.model_validate(json.loads(body.decode("utf-8")))
                     result = _process_job(envelope)
+                    if envelope.job_type == AsyncJobType.TRJ_INGEST:
+                        ch.basic_ack(delivery_tag=method.delivery_tag)
+                        return
                     status_msg = {
                         "job_id": envelope.job_id,
                         "job_type": envelope.job_type.value,
@@ -120,6 +162,11 @@ def main() -> None:
                     try:
                         payload = json.loads(body.decode("utf-8"))
                         envelope = AsyncJobEnvelope.model_validate(payload)
+                        current = get_async_job(session, job_id=envelope.job_id)
+                        if envelope.job_type == AsyncJobType.TRJ_INGEST and current is not None and current.status == AsyncJobStatus.COMPLETED.value:
+                            session.rollback()
+                            ch.basic_ack(delivery_tag=method.delivery_tag)
+                            return
                         requeued = record_failure_and_maybe_requeue(
                             session,
                             job_id=envelope.job_id,

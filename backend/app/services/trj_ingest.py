@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
@@ -115,6 +115,7 @@ def ingest_trj_files_to_database(
     project_id: str,
     location_id: str,
     source_prefix: str | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
@@ -149,6 +150,7 @@ def ingest_trj_files_to_database(
     blobs_to_process = blobs
 
     skipped_objects: list[str] = []
+    total_files = len(blobs_to_process)
 
     trj_ingest_job = DimJobTrans(
         trans_type="trj_ingest_run",
@@ -174,7 +176,18 @@ def ingest_trj_files_to_database(
     ingested_objects: list[str] = []
 
     try:
-        for blob in blobs_to_process:
+        if progress_callback:
+            progress_callback(
+                {
+                    "stage": "processing",
+                    "processed_files": 0,
+                    "total_files": total_files,
+                    "trajectory_count": 0,
+                    "percent": 0,
+                }
+            )
+
+        for index, blob in enumerate(blobs_to_process, start=1):
             object_name = str(blob.name)
             file_name = Path(object_name).name
             source = {
@@ -212,6 +225,17 @@ def ingest_trj_files_to_database(
             total_rows += trajectory_count
             ingested_files += 1
             ingested_objects.append(object_name)
+            if progress_callback:
+                progress_callback(
+                    {
+                        "stage": "processing",
+                        "processed_files": ingested_files,
+                        "total_files": total_files,
+                        "current_file": file_name,
+                        "trajectory_count": total_rows,
+                        "percent": round((index / total_files) * 100, 2) if total_files else 100,
+                    }
+                )
 
         trj_ingest_job.status = "completed"
         trj_ingest_job.row_count = total_rows
@@ -224,6 +248,16 @@ def ingest_trj_files_to_database(
         }
 
         db.flush()
+        if progress_callback:
+            progress_callback(
+                {
+                    "stage": "completed",
+                    "processed_files": ingested_files,
+                    "total_files": total_files,
+                    "trajectory_count": total_rows,
+                    "percent": 100,
+                }
+            )
 
         if ingested_files == 0:
             message = "No new TRJ files ingested. All detected TRJ files were already processed."
@@ -248,13 +282,14 @@ def ingest_trj_files_to_database(
         }
 
     except Exception:
-        trj_ingest_job.status = "failed"
-        trj_ingest_job.extra_params = {
-            **(trj_ingest_job.extra_params or {}),
-            "trj_file_count": ingested_files,
-            "trajectory_count": total_rows,
-            "skipped_file_count": len(skipped_objects),
-            "total_detected_trj_file_count": len(blobs),
-        }
-        db.flush()
+        # Let the caller roll back and record the async job failure. If the
+        # original exception came from PostgreSQL, this transaction is already
+        # aborted, and another flush here would mask the real error.
+        logger.exception(
+            "TRJ ingest failed after %s/%s files and %s rows for prefix %s",
+            ingested_files,
+            len(blobs),
+            total_rows,
+            final_source_prefix,
+        )
         raise

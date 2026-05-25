@@ -1,5 +1,8 @@
 backend/__pycache__/
 backend/.pytest_cache/
+backend/htmlcov/
+backend/.coverage
+backend/tests/bt-upload-stress-testing/last_run.json
 backend/.venv/
 backend/venv/
 *.pyc

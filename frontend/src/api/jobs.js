@@ -9,10 +9,12 @@ function correlationHeaders(requestId) {
   return requestId ? { "X-Request-ID": requestId } : {};
 }
 
-function waitForJobViaSse(jobId, timeoutMs = 600000) {
+function waitForJobViaSse(jobId, timeoutMs = 600000, options = {}) {
   return new Promise((resolve, reject) => {
     const source = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    let settled = false;
     const timer = setTimeout(() => {
+      settled = true;
       source.close();
       reject(new Error(`Timed out waiting for job ${jobId}`));
     }, timeoutMs);
@@ -22,7 +24,17 @@ function waitForJobViaSse(jobId, timeoutMs = 600000) {
       source.close();
     };
 
+    source.addEventListener("status", (event) => {
+      if (!options.onUpdate) return;
+      try {
+        options.onUpdate(JSON.parse(event.data));
+      } catch {
+        // Ignore malformed progress updates; terminal handling below still applies.
+      }
+    });
+
     source.addEventListener("done", (event) => {
+      settled = true;
       cleanup();
       try {
         resolve(JSON.parse(event.data));
@@ -32,6 +44,10 @@ function waitForJobViaSse(jobId, timeoutMs = 600000) {
     });
 
     source.addEventListener("error", (event) => {
+      if (options.resilient && !event?.data) {
+        return;
+      }
+      settled = true;
       cleanup();
       try {
         const payload = event?.data ? JSON.parse(event.data) : null;
@@ -43,6 +59,9 @@ function waitForJobViaSse(jobId, timeoutMs = 600000) {
     });
 
     source.onerror = () => {
+      if (options.resilient && !settled) {
+        return;
+      }
       cleanup();
       reject(new Error("SSE disconnected"));
     };
@@ -60,10 +79,10 @@ export async function listFailedJobs(jobType, limit = 25) {
   return data;
 }
 
-export async function waitForJob(jobId, requestId, timeoutMs = 600000, pollIntervalMs = 1500) {
-  if (typeof EventSource !== "undefined") {
+export async function waitForJob(jobId, requestId, timeoutMs = 600000, pollIntervalMs = 1500, options = {}) {
+  if (!options.forcePolling && typeof EventSource !== "undefined") {
     try {
-      return await waitForJobViaSse(jobId, timeoutMs);
+      return await waitForJobViaSse(jobId, timeoutMs, options);
     } catch {
       // Fall back to polling for environments where SSE is blocked/interrupted.
     }
@@ -71,11 +90,16 @@ export async function waitForJob(jobId, requestId, timeoutMs = 600000, pollInter
 
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
-    const { data } = await api.get(`/jobs/${jobId}`, {
-      headers: correlationHeaders(requestId),
-    });
-    if (data.status === "completed" || data.status === "failed") {
-      return data;
+    try {
+      const { data } = await api.get(`/jobs/${jobId}`, {
+        headers: correlationHeaders(requestId),
+      });
+      if (options.onUpdate) options.onUpdate(data);
+      if (data.status === "completed" || data.status === "failed") {
+        return data;
+      }
+    } catch (err) {
+      if (!options.resilient) throw err;
     }
     await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
   }

@@ -160,13 +160,18 @@ export async function plotUploadedFile(body, requestId) {
  *   source_prefix?: string;
  * }} payload
  * @param {string | undefined} requestId
+ * @param {(status: unknown) => void} [onProgress]
  */
-export async function ingestTrjToDatabase(payload, requestId) {
+export async function ingestTrjToDatabase(payload, requestId, onProgress) {
   try {
     const { data } = await api.post("/trj-ingest/async", payload, {
       headers: correlationHeaders(requestId),
     });
-    const status = await waitForJob(data.job_id, requestId);
+    const status = await waitForJob(data.job_id, requestId, 60 * 60 * 1000, 1500, {
+      forcePolling: true,
+      resilient: true,
+      onUpdate: onProgress,
+    });
     return status.result || {};
   } catch (err) {
     throw new Error(formatApiError(err));

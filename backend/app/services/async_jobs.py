@@ -9,13 +9,202 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.generator import DimJobTrans
-from app.services.async_contracts import AsyncJobStatus, AsyncJobType, AsyncJobStatusResponse
+from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus, AsyncJobType, AsyncJobStatusResponse
 from app.services import job_trans_store
+from app.services.rabbitmq_client import publish_message
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _parse_iso_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _stale_timeout_seconds(status: AsyncJobStatus, job_type: AsyncJobType | None = None) -> int:
+    settings = get_settings()
+    if status in {AsyncJobStatus.QUEUED, AsyncJobStatus.DB_QUEUED}:
+        timeout = max(0, int(settings.async_job_timeout_queued_sec))
+    elif status == AsyncJobStatus.DB_PROCESSING:
+        timeout = max(0, int(settings.async_job_timeout_processing_sec))
+    elif status == AsyncJobStatus.RETRYING:
+        timeout = max(0, int(settings.async_job_timeout_retrying_sec))
+    elif status in {AsyncJobStatus.VALIDATING, AsyncJobStatus.STATUS_QUEUED}:
+        timeout = max(0, int(settings.async_job_timeout_validating_sec))
+    else:
+        timeout = 0
+
+    # MetroCount uploads are expected to complete quickly and should fail fast when stalled.
+    if job_type == AsyncJobType.METROCOUNT_PROCESS and timeout > 0:
+        if status in {AsyncJobStatus.QUEUED, AsyncJobStatus.DB_QUEUED, AsyncJobStatus.VALIDATING, AsyncJobStatus.STATUS_QUEUED}:
+            return min(timeout, 300)
+        if status == AsyncJobStatus.DB_PROCESSING:
+            return min(timeout, 600)
+        if status == AsyncJobStatus.RETRYING:
+            return min(timeout, 450)
+    # TRJ jobs may wait out local/browser internet interruptions and can run
+    # much longer than the generic watchdog window.
+    if job_type == AsyncJobType.TRJ_INGEST:
+        return 0
+    return timeout
+
+
+def is_async_job_stale(
+    *,
+    status: AsyncJobStatus,
+    requested_at: datetime | None,
+    updated_at: datetime | None,
+    job_type: AsyncJobType | None = None,
+    now: datetime | None = None,
+) -> tuple[bool, int | None, int]:
+    timeout_seconds = _stale_timeout_seconds(status, job_type)
+    if timeout_seconds <= 0:
+        return False, None, timeout_seconds
+
+    current = now or _utcnow()
+    reference = updated_at or requested_at
+    if reference is None:
+        return False, None, timeout_seconds
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+
+    elapsed_seconds = int((current - reference).total_seconds())
+    if elapsed_seconds < timeout_seconds:
+        return False, elapsed_seconds, timeout_seconds
+    return True, elapsed_seconds, timeout_seconds
+
+
+def maybe_fail_stale_async_job(db: Session, *, job_id: str, now: datetime | None = None) -> bool:
+    row = get_async_job(db, job_id=job_id)
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+
+    try:
+        status = AsyncJobStatus(row.status)
+    except ValueError:
+        return False
+
+    if status in {AsyncJobStatus.COMPLETED, AsyncJobStatus.FAILED}:
+        return False
+
+    payload = row.payload or {}
+    raw_job_type = payload.get("job_type")
+    try:
+        job_type = AsyncJobType(raw_job_type) if raw_job_type else None
+    except ValueError:
+        job_type = None
+
+    stale, elapsed, timeout = is_async_job_stale(
+        status=status,
+        requested_at=_parse_iso_datetime(payload.get("requested_at")),
+        updated_at=_parse_iso_datetime(payload.get("updated_at")),
+        job_type=job_type,
+        now=now,
+    )
+    if not stale:
+        return False
+
+    elapsed_text = f"{elapsed}s" if elapsed is not None else "unknown duration"
+    set_async_job_status(
+        db,
+        job_id=job_id,
+        status=AsyncJobStatus.FAILED,
+        error=(
+            f"Job auto-failed by stale watchdog after {elapsed_text} in '{status.value}' "
+            f"(timeout={timeout}s)."
+        ),
+        retry_reason="watchdog",
+        error_code="JOB_STALE_TIMEOUT",
+        error_stage=f"watchdog:{status.value}",
+    )
+    return True
+
+
+def maybe_requeue_stale_trj_job(db: Session, *, job_id: str, now: datetime | None = None) -> bool:
+    row = get_async_job(db, job_id=job_id)
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+
+    payload = row.payload or {}
+    if payload.get("job_type") != AsyncJobType.TRJ_INGEST.value:
+        return False
+
+    try:
+        status = AsyncJobStatus(row.status)
+    except ValueError:
+        return False
+
+    requeue_statuses = {
+        AsyncJobStatus.QUEUED,
+        AsyncJobStatus.DB_QUEUED,
+        AsyncJobStatus.DB_PROCESSING,
+        AsyncJobStatus.RETRYING,
+    }
+    if status not in requeue_statuses:
+        return False
+
+    settings = get_settings()
+    timeout_seconds = max(0, int(getattr(settings, "trj_stale_requeue_sec", 600)))
+    if timeout_seconds <= 0:
+        return False
+
+    current = now or _utcnow()
+    reference = _parse_iso_datetime(payload.get("updated_at")) or _parse_iso_datetime(payload.get("requested_at"))
+    if reference is None:
+        return False
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+
+    elapsed_seconds = int((current - reference).total_seconds())
+    if elapsed_seconds < timeout_seconds:
+        return False
+
+    retry_count = int(payload.get("retry_count") or 0) + 1
+    set_async_job_status(
+        db,
+        job_id=job_id,
+        status=AsyncJobStatus.RETRYING,
+        error=(
+            f"TRJ job requeued by watchdog after {elapsed_seconds}s without progress "
+            f"in '{status.value}'."
+        ),
+        retry_reason="watchdog",
+        error_code="TRJ_STALE_REQUEUED",
+        error_stage=f"watchdog:{status.value}",
+        retry_count=retry_count,
+    )
+
+    envelope = AsyncJobEnvelope(
+        job_id=job_id,
+        job_type=AsyncJobType.TRJ_INGEST,
+        correlation_id=str(payload.get("request_id") or "watchdog"),
+        idempotency_key=str(payload.get("idempotency_key") or build_idempotency_key(
+            AsyncJobType.TRJ_INGEST,
+            {
+                "project_id": payload.get("project_id"),
+                "location_id": payload.get("location_id"),
+                "source_prefix": payload.get("source_prefix"),
+            },
+        )),
+        retry_count=retry_count,
+        retry_reason="watchdog",
+        error_code="TRJ_STALE_REQUEUED",
+        error_stage=f"watchdog:{status.value}",
+    )
+    db.flush()
+    queue_name = settings.queue_db if status in {AsyncJobStatus.DB_QUEUED, AsyncJobStatus.DB_PROCESSING} else settings.queue_transaction
+    publish_message(queue_name, envelope.model_dump(mode="json"))
+    return True
 
 
 def build_idempotency_key(job_type: AsyncJobType, payload: dict[str, Any]) -> str:
@@ -134,6 +323,23 @@ def set_async_job_status(
         db.flush()
 
 
+def set_async_job_progress(
+    db: Session,
+    *,
+    job_id: str,
+    progress: dict[str, Any],
+    flush: bool = True,
+) -> None:
+    uid = uuid.UUID(job_id)
+    row = db.scalars(select(DimJobTrans).where(DimJobTrans.trans_id == uid)).first()
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+    row._payload_set("updated_at", _utcnow().isoformat())
+    row._payload_set("progress", progress)
+    if flush:
+        db.flush()
+
+
 def list_failed_async_jobs(
     db: Session,
     *,
@@ -163,16 +369,6 @@ def get_async_job_status(db: Session, *, job_id: str) -> AsyncJobStatusResponse:
     requested_at = payload.get("requested_at")
     updated_at = payload.get("updated_at")
 
-    def _parse_iso(v: Any) -> datetime | None:
-        if isinstance(v, datetime):
-            return v
-        if isinstance(v, str):
-            try:
-                return datetime.fromisoformat(v)
-            except ValueError:
-                return None
-        return None
-
     return AsyncJobStatusResponse(
         job_id=str(row.trans_id),
         job_type=AsyncJobType(payload.get("job_type")),
@@ -182,8 +378,9 @@ def get_async_job_status(db: Session, *, job_id: str) -> AsyncJobStatusResponse:
         retry_reason=payload.get("retry_reason"),
         error_code=payload.get("error_code"),
         error_stage=payload.get("error_stage"),
-        requested_at=_parse_iso(requested_at),
-        updated_at=_parse_iso(updated_at),
+        requested_at=_parse_iso_datetime(requested_at),
+        updated_at=_parse_iso_datetime(updated_at),
         result=payload.get("result"),
+        progress=payload.get("progress"),
         error=payload.get("error"),
     )
