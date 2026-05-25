@@ -259,9 +259,25 @@ export default function App() {
                   )}
                 </div>
               )}
-              {!u.isMetrocountUpload && u.destinationPrefix && u.destinationReady && (
+              {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationPrefix && u.destinationReady && (
                 <div className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${u.theme.success}`}>
                   Destination is ready. The generated structure will be created automatically.
+                </div>
+              )}
+              {u.isTrjUpload && u.destinationPrefix && u.destinationReady && (
+                <div
+                  className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${
+                    u.trjDetection.status === "ready"
+                      ? u.theme.success
+                      : u.trjDetection.status === "empty" || u.trjDetection.status === "error"
+                        ? u.theme.errBox
+                        : u.theme.warning
+                  }`}
+                >
+                  {u.trjDetection.message ||
+                    (u.trjDetection.status === "checking"
+                      ? "Checking GCS for TRJ files..."
+                      : "Enter Project ID and Location / Custom ID to check GCS.")}
                 </div>
               )}
             </div>
@@ -595,6 +611,14 @@ export default function App() {
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Process stays disabled until both Project ID and Location / Custom ID are valid.
+                  </p>
+                )}
+                {u.isTrjUpload && u.destinationReady && u.trjDetection.status === "checking" && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Checking GCS before processing.</p>
+                )}
+                {u.isTrjUpload && u.destinationReady && u.trjDetection.status === "empty" && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Process stays disabled because no existing TRJ files were found for this project and location.
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
