@@ -36,6 +36,20 @@ _RL_EXISTING = f"{settings.rate_limit_metrocount_existing_per_min}/minute"
 logger = logging.getLogger(__name__)
 
 
+def _validate_metrocount_payload_or_raise(*, file_name: str, payload: bytes) -> None:
+    suffix = Path(file_name).suffix.lower() or ".txt"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(payload)
+        tmp_path = Path(tmp.name)
+    try:
+        validation_errors, _, _ = validate_mc_upload_file(tmp_path, original_filename=file_name)
+        if validation_errors:
+            # Surface the first actionable validation error during enqueue.
+            raise HTTPException(status_code=400, detail=validation_errors[0])
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def _project_ref_from_filename(file_name: str) -> str | None:
     return extract_mc_site_id_from_filename(file_name)
 
@@ -528,6 +542,14 @@ async def process_txt_file_async(
     max_bytes = int(settings.upload_max_file_mb) * 1024 * 1024
     if len(payload) > max_bytes:
         raise HTTPException(status_code=400, detail=f"File exceeds max size of {settings.upload_max_file_mb} MB")
+    if b"\x00" in payload:
+        raise HTTPException(status_code=400, detail="Binary/corrupt TXT is not supported")
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="TXT must be UTF-8/ASCII readable") from exc
+    _validate_metrocount_payload_or_raise(file_name=file.filename, payload=payload)
+
     content_hash = hashlib.sha256(payload).hexdigest()
     encoded_payload = base64.b64encode(payload).decode("ascii")
 
@@ -691,6 +713,19 @@ async def process_txt_files_bulk_async(
                     job_id="",
                     status=AsyncJobStatus.FAILED,
                     error="TXT must be UTF-8/ASCII readable",
+                )
+            )
+            continue
+
+        try:
+            _validate_metrocount_payload_or_raise(file_name=file_name, payload=payload)
+        except HTTPException as exc:
+            accepted.append(
+                MetroCountBulkAcceptedFile(
+                    file_name=file_name,
+                    job_id="",
+                    status=AsyncJobStatus.FAILED,
+                    error=str(exc.detail),
                 )
             )
             continue
