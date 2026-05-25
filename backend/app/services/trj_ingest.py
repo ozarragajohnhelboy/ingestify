@@ -50,6 +50,14 @@ def build_trj_source_prefix(
 
     return f"{base_prefix}/{project_id}/{location_id}"
 
+
+def no_trj_files_message(*, project_id: str, location_id: str, source_prefix: str) -> str:
+    return (
+        "No existing TRJ files found in GCS for "
+        f"Project ID {project_id} and Location / Custom ID {location_id}. "
+        f"Expected path: {source_prefix}"
+    )
+
 """
 Description: Finds all TRJ files in the configured GCS bucket under the given source prefix.
 Input: source_prefix: The GCS prefix/folder where TRJ files should be searched.
@@ -63,6 +71,8 @@ def find_trj_blobs(
     bucket_name = settings.gcs_bucket_name
 
     prefix = _normalize_prefix(source_prefix)
+    if prefix:
+        prefix = f"{prefix}/"
     client = get_gcs_client()
 
     blobs = [
@@ -140,7 +150,13 @@ def ingest_trj_files_to_database(
     blobs = find_trj_blobs(source_prefix=final_source_prefix)
 
     if not blobs:
-        raise FileNotFoundError(f"No TRJ files found under: {final_source_prefix}")
+        raise FileNotFoundError(
+            no_trj_files_message(
+                project_id=project_id,
+                location_id=location_id,
+                source_prefix=final_source_prefix,
+            )
+        )
 
     project = job_trans_store.ensure_project(db, project_id)
 
