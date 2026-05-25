@@ -139,3 +139,29 @@ def test_detect_two_tube_volume_from_loose_header_pattern(tmp_path) -> None:
     )
 
     assert detect_mc_txt_kind(path) == "volume"
+
+
+def test_validate_rejects_unknown_txt_format(tmp_path) -> None:
+    path = tmp_path / "00004785.txt"
+    path.write_text(
+        "just some text that is not metrocount class or volume",
+        encoding="utf-8",
+    )
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="00004785.txt")
+    assert kind is None
+    assert "Unknown MetroCount TXT format" in errors
+    assert warnings == []
+
+
+def test_validate_rejects_unknown_prn_format(tmp_path) -> None:
+    path = tmp_path / "00004785.prn"
+    path.write_text(
+        "nonsense prn payload without metrocount structure",
+        encoding="utf-8",
+    )
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="00004785.prn")
+    assert kind is None
+    assert "Unknown MetroCount TXT format" in errors
+    assert warnings == []

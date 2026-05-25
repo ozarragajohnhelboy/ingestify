@@ -250,6 +250,7 @@ def ingest_trj_endpoint_async(
             "source_prefix": body.source_prefix,
         },
         project_ref=body.project_id,
+        created_by=getattr(request.state, "created_by", None),
     )
     envelope = AsyncJobEnvelope(
         job_id=str(run.trans_id),

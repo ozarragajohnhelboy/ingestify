@@ -82,6 +82,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
         set_async_job_status(session, job_id=envelope.job_id, status=AsyncJobStatus.DB_PROCESSING)
         session.commit()
         payload = get_async_job_payload(session, job_id=envelope.job_id)
+        created_by: str | None = payload.get("created_by") or (getattr(current, "created_by", None) if current else None)
 
         if envelope.job_type == AsyncJobType.METROCOUNT_PROCESS:
             payload_bytes = base64.b64decode(str(payload.get("content_b64") or "").encode("ascii"))
@@ -94,6 +95,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 movement_dir_2=payload.get("movement_dir_2"),
                 movement_override=payload.get("movement_override"),
                 request_id=envelope.correlation_id,
+                created_by=created_by,
             )
             session.commit()
             return result

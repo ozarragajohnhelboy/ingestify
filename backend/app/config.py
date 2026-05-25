@@ -121,6 +121,14 @@ class Settings(BaseSettings):
     db_secret_name: str = ""
     database_url: str = ""
 
+    # Windows Active Directory (LDAP). Set via env or .env file.
+    # WINDOWS_USER is passed from the host OS via docker-compose (USERNAME env var).
+    windows_user: str = ""
+    ad_dc: str = "samba-ad.ad.one-nds.net"
+    ad_base_dn: str = "DC=ad,DC=one-nds,DC=net"
+    ad_bind_user: str = ""       # Optional service account DN for LDAP bind
+    ad_bind_password: str = ""   # Optional service account password
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
