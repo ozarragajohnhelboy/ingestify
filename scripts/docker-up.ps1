@@ -13,6 +13,9 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 
 & (Join-Path $PSScriptRoot "ensure-user-agent.ps1") -RepoRoot $repoRoot
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "[docker-up] user-agent did not start; continuing with docker compose (uploads may lack created_by)"
+}
 
 Push-Location $repoRoot
 try {

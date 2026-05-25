@@ -79,6 +79,13 @@ via `scripts/docker-up.*`.
 
 ## Troubleshooting
 
+* **`docker compose` / `docker-up.ps1` fails on Windows (user-agent / port 9876)**
+  * Run **PowerShell as Administrator** once:
+    ```powershell
+    netsh http add urlacl url=http://+:9876/ user=$env:USERDOMAIN\$env:USERNAME
+    ```
+  * Then re-run: `.\scripts\ensure-user-agent.ps1` or `.\scripts\docker-up.ps1 up -d --build`
+  * Old installs: delete `%LOCALAPPDATA%\bt-user-agent` and run ensure again to get the latest script.
 * **Port 9876 in use** — end `powershell` processes running `bt-user-agent.ps1` in Task Manager, or reboot.
 * **No username in app header** — rebuild frontend after `ad.js` changes; hard-refresh `Ctrl+Shift+R`.
 * **WSL docker-up** — must run `./scripts/docker-up.sh`, not plain `docker compose up`, so Windows agent starts via `powershell.exe`.

@@ -8,18 +8,10 @@ name: bt-upload-app
 #   One-time:     ./scripts/install-docker-compose-hook.sh && source ~/.bashrc
 #   Or first run: ./scripts/docker-up.sh up -d --build
 #
-# user-agent-init below checks the agent is up before backend starts.
+# Agent check runs on the Windows host via scripts/ensure-user-agent.ps1 (docker-up.ps1),
+# not inside Docker (containers cannot start PowerShell on the host).
 
 services:
-  user-agent-init:
-    image: curlimages/curl:8.5.0
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - ./desktop/user-agent/check-agent.sh:/check-agent.sh:ro
-    entrypoint: ["/bin/sh", "/check-agent.sh"]
-    restart: "no"
-
   rabbitmq:
     image: rabbitmq:3.13-management
     ports:
@@ -47,9 +39,6 @@ services:
       WINDOWS_USER: ${WINDOWS_USER:-${USERNAME:-}}
     volumes:
       - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
-    depends_on:
-      user-agent-init:
-        condition: service_completed_successfully
     healthcheck:
       test:
         [

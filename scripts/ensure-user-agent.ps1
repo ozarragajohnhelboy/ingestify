@@ -19,6 +19,30 @@ $marker      = Join-Path $installDir ".installed"
 $startupDir  = [Environment]::GetFolderPath("Startup")
 $shortcut    = Join-Path $startupDir "BT User Agent.lnk"
 $healthUrl   = "http://127.0.0.1:9876/health"
+$urlAclUrl    = "http://+:9876/"
+
+function Ensure-HttpUrlAcl {
+    # Required so Docker (host.docker.internal) can reach the agent on Windows.
+    $user = "$env:USERDOMAIN\$env:USERNAME"
+    $show = netsh http show urlacl 2>$null | Out-String
+    if ($show -match [regex]::Escape($urlAclUrl)) {
+        return $true
+    }
+    try {
+        $null = netsh http add urlacl url=$urlAclUrl user=$user 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "[user-agent] URL ACL added for $urlAclUrl ($user)"
+            return $true
+        }
+    } catch {}
+    Write-Warning @"
+[user-agent] Could not register URL ACL for $urlAclUrl (needs Admin once on some PCs).
+  Run PowerShell as Administrator, then:
+    netsh http add urlacl url=$urlAclUrl user=$user
+  Browser uploads still work on 127.0.0.1; Docker user-agent-init may fail until fixed.
+"@
+    return $false
+}
 
 function Test-AgentHealthy {
     try {
@@ -61,6 +85,7 @@ if (-not (Test-Path $sourcePs1)) {
 $needsInstall = (-not (Test-Path $marker)) -or (-not (Test-Path $installed))
 if ($needsInstall) {
     Write-Host "[user-agent] First-time install to $installDir"
+    Ensure-HttpUrlAcl | Out-Null
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
     Copy-Item -Path $sourcePs1 -Destination $installed -Force
 
@@ -77,6 +102,7 @@ if ($needsInstall) {
     Write-Host "[user-agent] Startup shortcut: $shortcut"
 } else {
     Write-Host "[user-agent] Already installed; starting agent only"
+    Ensure-HttpUrlAcl | Out-Null
 }
 
 if (Start-AgentProcess) {
