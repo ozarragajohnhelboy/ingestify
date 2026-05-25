@@ -1,8 +1,7 @@
 # BT Upload App — local user-identity helper (pure PowerShell, no Python).
-# Listens on http://127.0.0.1:9876/whoami and returns the current Windows account.
+# Listens on port 9876 for browser (127.0.0.1) and Docker (host.docker.internal via http://+:9876/).
 
 $ErrorActionPreference = "Stop"
-$HostPort = "http://127.0.0.1:9876/"
 
 function Get-UserInfo {
     $username = $env:USERNAME
@@ -38,10 +37,30 @@ function Send-Response {
     $Response.Close()
 }
 
-$listener = New-Object System.Net.HttpListener
-$listener.Prefixes.Add($HostPort)
-$listener.Start()
-Write-Host "[bt-user-agent] Listening on ${HostPort} as $env:USERDOMAIN\$env:USERNAME"
+function New-AgentListener {
+    $listener = New-Object System.Net.HttpListener
+    $prefixes = @(
+        "http://127.0.0.1:9876/",
+        "http://+:9876/"
+    )
+    $added = @()
+    foreach ($prefix in $prefixes) {
+        try {
+            $listener.Prefixes.Add($prefix)
+            $added += $prefix
+        } catch {
+            Write-Warning "[bt-user-agent] Could not bind $prefix ($($_.Exception.Message))"
+        }
+    }
+    if ($added.Count -eq 0) {
+        throw "No HTTP prefixes could be registered. Run install/ensure-user-agent.ps1 (may need Admin once for URL ACL)."
+    }
+    $listener.Start()
+    Write-Host "[bt-user-agent] Listening on $($added -join ', ') as $env:USERDOMAIN\$env:USERNAME"
+    return $listener
+}
+
+$listener = New-AgentListener
 
 try {
     while ($listener.IsListening) {

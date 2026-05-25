@@ -12,8 +12,8 @@ It must run on the **Windows host** (not inside a container).
 | **After that** (agent in Startup) | `docker compose up -d --build` — OK if username already shows in the app header |
 | **Want plain `docker compose` always** (WSL) | One-time: `./scripts/install-docker-compose-hook.sh` then `source ~/.bashrc` |
 
-`docker-compose.yml` includes `user-agent-init` (checks port 9876 before backend starts).
-It cannot *start* the agent from inside Docker — use the hook or `docker-up.sh` once.
+The user-agent runs on the Windows host (not in Docker). Use `docker-up` scripts or the WSL hook once per PC.
+On Windows, if the agent fails to bind, run `ensure-user-agent.ps1` as Administrator once (see `desktop/user-agent/README.md`).
 
 If the header has no username after `docker compose up`, run once:
 `powershell.exe -File scripts/ensure-user-agent.ps1` (from repo root on Windows path).
