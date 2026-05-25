@@ -38,26 +38,29 @@ function Send-Response {
 }
 
 function New-AgentListener {
-    $listener = New-Object System.Net.HttpListener
-    $prefixes = @(
-        "http://127.0.0.1:9876/",
-        "http://+:9876/"
+    $prefixGroups = @(
+        @("http://127.0.0.1:9876/", "http://+:9876/"),
+        @("http://127.0.0.1:9876/")
     )
-    $added = @()
-    foreach ($prefix in $prefixes) {
+
+    foreach ($prefixes in $prefixGroups) {
+        $listener = New-Object System.Net.HttpListener
         try {
-            $listener.Prefixes.Add($prefix)
-            $added += $prefix
+            foreach ($prefix in $prefixes) {
+                $listener.Prefixes.Add($prefix)
+            }
+            $listener.Start()
+            Write-Host "[bt-user-agent] Listening on $($prefixes -join ', ') as $env:USERDOMAIN\$env:USERNAME"
+            return $listener
         } catch {
-            Write-Warning "[bt-user-agent] Could not bind $prefix ($($_.Exception.Message))"
+            try {
+                $listener.Close()
+            } catch {}
+            Write-Warning "[bt-user-agent] Could not start on $($prefixes -join ', ') ($($_.Exception.Message))"
         }
     }
-    if ($added.Count -eq 0) {
-        throw "No HTTP prefixes could be registered. Run install/ensure-user-agent.ps1 (may need Admin once for URL ACL)."
-    }
-    $listener.Start()
-    Write-Host "[bt-user-agent] Listening on $($added -join ', ') as $env:USERDOMAIN\$env:USERNAME"
-    return $listener
+
+    throw "No HTTP prefixes could be registered. Run install/ensure-user-agent.ps1 (may need Admin once for URL ACL)."
 }
 
 $listener = New-AgentListener
