@@ -1,9 +1,10 @@
-﻿import { Fragment } from "react";
+﻿import { Fragment, useEffect, useState } from "react";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { CheckUploadedIcon, MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
+import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
 
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
@@ -60,6 +61,17 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
 
 export default function App() {
   const u = useBtUpload();
+  const [adUser, setAdUser] = useState(null);
+
+  // Fetch the Windows AD user once on mount and set as default header for all uploads.
+  useEffect(() => {
+    fetchAdUser().then((info) => {
+      if (info?.sam_account_name) {
+        setAdUser(info);
+        setCreatedByHeader(info.sam_account_name);
+      }
+    });
+  }, []);
   const uploadPct =
     u.uploadProgress && u.uploadProgress.total > 0
       ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
@@ -110,18 +122,32 @@ export default function App() {
             <span className={`text-sm font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</span>
             <span className={`ml-2 text-xs ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => u.setIsDarkMode((v) => !v)}
-            className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold border transition-all duration-200 ${
-              u.d
-                ? "bg-[#0a1525] border-[#1e3052] text-slate-300 hover:border-blue-600"
-                : "bg-slate-100 border-slate-200 text-slate-600 hover:border-blue-400"
-            }`}
-          >
-            {u.d ? <SunIcon /> : <MoonIcon />}
-            {u.d ? "Light" : "Dark"}
-          </button>
+          <div className="flex items-center gap-2">
+            {adUser?.sam_account_name && (
+              <span
+                className={`hidden sm:inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border font-mono ${
+                  u.d
+                    ? "bg-[#0a1525] border-[#1e3052] text-slate-400"
+                    : "bg-slate-100 border-slate-200 text-slate-500"
+                }`}
+                title={adUser.distinguished_name || adUser.sam_account_name}
+              >
+                {adUser.sam_account_name}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => u.setIsDarkMode((v) => !v)}
+              className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold border transition-all duration-200 ${
+                u.d
+                  ? "bg-[#0a1525] border-[#1e3052] text-slate-300 hover:border-blue-600"
+                  : "bg-slate-100 border-slate-200 text-slate-600 hover:border-blue-400"
+              }`}
+            >
+              {u.d ? <SunIcon /> : <MoonIcon />}
+              {u.d ? "Light" : "Dark"}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -448,7 +474,15 @@ export default function App() {
                             </div>
                           )}
                         </div>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                            item.predictedKind === "unknown"
+                              ? u.d
+                                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                                : "border-amber-300 bg-amber-50 text-amber-700"
+                              : u.theme.textSub
+                          }`}
+                        >
                           {u.kindBadgeLabel(item.predictedKind)}
                         </span>
                         <button

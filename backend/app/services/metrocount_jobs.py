@@ -54,6 +54,7 @@ def process_metrocount_payload(
     movement_dir_2: Literal["NT", "ST", "ET", "WT"] | None,
     movement_override: Literal["NT", "ST", "ET", "WT"] | None,
     request_id: str,
+    created_by: str | None = None,
 ) -> dict[str, Any]:
     if not filename:
         raise ValueError("Missing filename")
@@ -139,6 +140,7 @@ def process_metrocount_payload(
             project_ref=effective_project_ref,
             source="mc_txt_api",
             payload={"request_id": request_id, "location_id": None},
+            created_by=created_by,
         )
 
         existing = job_trans_store.find_existing_source_by_hash(

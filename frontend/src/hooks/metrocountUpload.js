@@ -118,7 +118,7 @@ export async function detectMetrocountKind(file) {
 export function kindBadgeLabel(kind) {
   if (kind === "class") return "CLASS";
   if (kind === "volume") return "VOLUME";
-  return "PENDING";
+  return "UNKNOWN";
 }
 
 /**
@@ -339,8 +339,23 @@ export async function uploadMetrocountQueue({
     const dbRows = [];
     const projectRef = projectId.trim() || undefined;
 
-    const byMovement = new Map();
+    const queueableItems = [];
     for (const item of txtItems) {
+      const kind = String(item.predictedKind || "").toLowerCase();
+      if (kind === "class" || kind === "volume") {
+        queueableItems.push(item);
+        continue;
+      }
+      errorItems.push({
+        path: item.fileName || item.file?.name || "unknown",
+        summary: "MetroCount enqueue skipped.",
+        technical: "File did not match known MetroCount class or volume patterns. Please verify file content and try again.",
+      });
+      markItemDone(item);
+    }
+
+    const byMovement = new Map();
+    for (const item of queueableItems) {
       const movementOverride = item.requiresMovementChoice ? item.classMovementPair : "";
       const key = movementOverride || "__none__";
       if (!byMovement.has(key)) byMovement.set(key, []);

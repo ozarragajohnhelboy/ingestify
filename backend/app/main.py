@@ -17,6 +17,7 @@ from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.rate_limit import limiter
 from app.routers import gcs_list, jobs, metrocount, ops, trj_ingest, upload
+from app.routers import ad as ad_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -76,7 +77,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID"],
+    expose_headers=["X-Request-ID", "X-Created-By"],
 )
 
 app.add_middleware(CorrelationIdMiddleware)
@@ -87,6 +88,7 @@ app.include_router(metrocount.router)
 app.include_router(trj_ingest.router)
 app.include_router(jobs.router)
 app.include_router(ops.router)
+app.include_router(ad_router.router)
 
 
 @app.get("/health", tags=["health"])
