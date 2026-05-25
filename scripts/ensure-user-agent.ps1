@@ -103,6 +103,7 @@ if ($needsInstall) {
 } else {
     Write-Host "[user-agent] Already installed; starting agent only"
     Ensure-HttpUrlAcl | Out-Null
+    Copy-Item -Path $sourcePs1 -Destination $installed -Force
 }
 
 if (Start-AgentProcess) {
