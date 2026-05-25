@@ -25,6 +25,7 @@ from app.services.gcs_client import (
     upload_blob,
 )
 from app.services.rabbitmq_client import publish_message
+from app.services.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
 from app.services.upload_plot_jobs import execute_plot_job
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
@@ -149,6 +150,29 @@ class RemoveOrphansRequest(BaseModel):
     project_code: str | None = Field(None, description="dim_proj.project_code for CSV DB cleanup")
 
 
+class ValidateCsvItem(BaseModel):
+    object_name: str = Field(..., description="Planned path, e.g. Manual-counts/Cars/file.csv")
+    content_b64: str = Field(..., description="Base64 file bytes (may be truncated for large files)")
+    truncated: bool = False
+
+
+class ValidateCsvResult(BaseModel):
+    object_name: str
+    ok: bool
+    errors: list[str] = Field(default_factory=list)
+    row_count: int = 0
+    truncated: bool = False
+
+
+class ValidateCsvsRequest(BaseModel):
+    items: list[ValidateCsvItem] = Field(..., min_length=1, max_length=30)
+
+
+class ValidateCsvsResponse(BaseModel):
+    results: list[ValidateCsvResult]
+    request_id: str
+
+
 class RemoveOrphansResponse(BaseModel):
     deleted_gcs: list[str]
     deleted_db: list[str]
@@ -231,6 +255,47 @@ async def upload_limits(request: Request) -> UploadLimitsResponse:
         max_concurrent_resumable=int(settings.upload_max_concurrent_resumable),
         bucket=settings.gcs_bucket_name,
     )
+
+
+@router.post("/validate-csvs", response_model=ValidateCsvsResponse)
+@limiter.limit(_RL_LIMITS)
+async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest) -> ValidateCsvsResponse:
+    """Parse manual-count CSVs with the same logic as DB plot (pre-upload check)."""
+    results: list[ValidateCsvResult] = []
+    for item in body.items:
+        name = (item.object_name or "").replace("\\", "/").strip()
+        if not name.startswith("Manual-counts/") or not name.lower().endswith(".csv"):
+            results.append(
+                ValidateCsvResult(
+                    object_name=name or item.object_name,
+                    ok=False,
+                    errors=["Path must be a manual-count CSV under Manual-counts/<folder>/."],
+                )
+            )
+            continue
+        try:
+            raw = decode_validation_b64(item.content_b64)
+        except ValueError as exc:
+            results.append(
+                ValidateCsvResult(object_name=name, ok=False, errors=[str(exc)], truncated=item.truncated)
+            )
+            continue
+        ok, errors, row_count = validate_manual_count_csv_bytes(raw, object_name=name)
+        if item.truncated and ok:
+            errors = [
+                *errors,
+                "Only the first 5 MB was pre-checked; the full file is validated again during upload.",
+            ]
+        results.append(
+            ValidateCsvResult(
+                object_name=name,
+                ok=ok,
+                errors=errors,
+                row_count=row_count,
+                truncated=item.truncated,
+            )
+        )
+    return ValidateCsvsResponse(results=results, request_id=_cid(request))
 
 
 @router.post("/resumable/init", response_model=ResumableInitResponse)
@@ -418,7 +483,7 @@ def _classify_for_plot(object_name: str) -> str | None:
     return None
 
 
-def _execute_plot_job(body: PlotRequest) -> dict[str, Any]:
+def _execute_plot_job(body: PlotRequest, *, created_by: str | None = None) -> dict[str, Any]:
     """Plot one uploaded object. Never raises; returns result fields for API models."""
     t0 = time.perf_counter()
     plot_type = _classify_for_plot(body.object_name)
@@ -467,9 +532,16 @@ def _execute_plot_job(body: PlotRequest) -> dict[str, Any]:
                 filename,
                 body.destination_prefix,
                 plot_project_code=body.plot_project_code,
+                created_by=created_by,
             )
         else:
-            result = plot_csv_file(file_bytes, filename, body.object_name, body.destination_prefix)
+            result = plot_csv_file(
+                file_bytes,
+                filename,
+                body.object_name,
+                body.destination_prefix,
+                created_by=created_by,
+            )
 
         return {
             **result,
@@ -497,11 +569,9 @@ async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotRespons
     Called by the frontend after each eligible file finishes uploading.
     GCS errors or DB errors are returned as plotted=False (never raise 5xx).
     """
-    outcome = execute_plot_job(
-        gcs_uri=body.gcs_uri,
-        object_name=body.object_name,
-        destination_prefix=body.destination_prefix,
-        plot_project_code=body.plot_project_code,
+    outcome = _execute_plot_job(
+        body,
+        created_by=getattr(request.state, "created_by", None),
     )
     _log_event(
         request,

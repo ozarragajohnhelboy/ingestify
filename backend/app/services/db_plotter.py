@@ -432,6 +432,7 @@ def _update_dim_job_trans_source(
     proj_id: str,
     file_name: str,
     dim_payload: dict[str, Any],
+    created_by: str | None = None,
 ) -> None:
     """Refresh dim_job_trans when the same CSV file is uploaded again."""
     conn.execute(
@@ -441,7 +442,8 @@ def _update_dim_job_trans_source(
                 file_name = :file_name,
                 parsing_method = 'dynamic_csv_interval_parser',
                 parse_date = NOW(),
-                payload = CAST(:payload AS jsonb)
+                payload = CAST(:payload AS jsonb),
+                created_by = COALESCE(:created_by, created_by)
             WHERE trans_id = CAST(:trans_id AS uuid)
         """),
         {
@@ -449,6 +451,7 @@ def _update_dim_job_trans_source(
             "proj_id": proj_id,
             "file_name": file_name,
             "payload": json.dumps(dim_payload, default=str),
+            "created_by": created_by,
         },
     )
 
@@ -460,13 +463,14 @@ def _insert_dim_job_trans_source(
     proj_id: str,
     file_name: str,
     dim_payload: dict[str, Any],
+    created_by: str | None = None,
 ) -> None:
     """One dim_job_trans row per uploaded CSV file (source_file metadata)."""
     conn.execute(
         text("""
             INSERT INTO dim_job_trans (
                 id, trans_id, trans_type, proj_id, source,
-                file_name, parsing_method, parse_date, payload
+                file_name, parsing_method, parse_date, payload, created_by
             ) VALUES (
                 gen_random_uuid(),
                 CAST(:trans_id AS uuid),
@@ -476,7 +480,8 @@ def _insert_dim_job_trans_source(
                 :file_name,
                 'dynamic_csv_interval_parser',
                 NOW(),
-                CAST(:payload AS jsonb)
+                CAST(:payload AS jsonb),
+                :created_by
             )
         """),
         {
@@ -484,6 +489,7 @@ def _insert_dim_job_trans_source(
             "proj_id": proj_id,
             "file_name": file_name,
             "payload": json.dumps(dim_payload, default=str),
+            "created_by": created_by,
         },
     )
 
@@ -501,7 +507,7 @@ def _insert_tbl_job_trans_batch(
                 id, trans_id, loc_id, vehicle_type_id, sequence_index,
                 start_frame, end_frame,
                 entry_name, exit_name, types,
-                interval_start, movement, count_value, payload
+                interval_start, movement, count_value, payload, created_by
             ) VALUES (
                 gen_random_uuid(),
                 CAST(:trans_id AS uuid),
@@ -516,7 +522,8 @@ def _insert_tbl_job_trans_batch(
                 :interval_start,
                 :movement,
                 :count_value,
-                CAST(:payload AS jsonb)
+                CAST(:payload AS jsonb),
+                :created_by
             )
         """),
         batch,
@@ -550,6 +557,7 @@ def plot_locations_list(
     destination_prefix: str,
     *,
     plot_project_code: str | None = None,
+    created_by: str | None = None,
 ) -> dict:
     """Plot every location row to dim_loc; street overflow JSON to tbl_proj_details."""
     engine = get_engine()
@@ -673,6 +681,7 @@ def _build_csv_tbl_batch(
     loc_id: str | None,
     data_rows: list[dict[str, Any]],
     object_name: str,
+    created_by: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build tbl_job_trans insert rows for a parsed manual-count CSV."""
     type_resolver = VehicleTypeResolver(conn)
@@ -699,6 +708,7 @@ def _build_csv_tbl_batch(
                 "movement": row.get("movement") or _movement(row.get("entry_name"), row.get("exit_name")),
                 "count_value": row.get("count_value"),
                 "payload": json.dumps(row.get("payload"), default=str) if row.get("payload") else None,
+                "created_by": created_by,
             }
         )
     return batch
@@ -709,6 +719,8 @@ def plot_csv_file(
     filename: str,
     object_name: str,
     destination_prefix: str,
+    *,
+    created_by: str | None = None,
 ) -> dict:
     """
     Downloaded CSV bytes → parse → dim_job_trans (file) + tbl_job_trans (intervals).
@@ -787,6 +799,7 @@ def plot_csv_file(
                     proj_id=proj_id,
                     file_name=file_name,
                     dim_payload=dim_payload,
+                    created_by=created_by,
                 )
                 logger.info(
                     "plot_csv_file: replacing existing CSV plot trans_id=%s file=%s (deleted %d rows)",
@@ -801,6 +814,7 @@ def plot_csv_file(
                     proj_id=proj_id,
                     file_name=file_name,
                     dim_payload=dim_payload,
+                    created_by=created_by,
                 )
 
             if location_index and not loc_id:
@@ -817,6 +831,7 @@ def plot_csv_file(
                 loc_id=loc_id,
                 data_rows=data_rows,
                 object_name=object_name,
+                created_by=created_by,
             )
             _insert_tbl_job_trans_batch(conn, batch)
 

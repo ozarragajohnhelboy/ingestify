@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { waitForCreatedBy } from "../api/ad.js";
 import { detectTrjFiles, fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans } from "../api/upload.js";
 import { checkMetrocountExisting } from "../api/metrocount.js";
 import {
@@ -36,6 +37,12 @@ import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UPLOAD_TABS } from "../lib/uploadConstants.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
+import {
+  buildCsvValidationPayload,
+  formatCsvValidationAlert,
+  validateBtFolderStructure,
+} from "../lib/btFolderValidation.js";
+import { validateUploadCsvs } from "../api/upload.js";
 
 function resolveProjectCodeForDb(manualCountProject, projectPathSegments) {
   if (manualCountProject) return manualCountProject;
@@ -65,6 +72,8 @@ export function useBtUpload() {
     sourcePrefix: "",
   });
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
+  /** False when backend CSV content validation failed for the current selection. */
+  const [csvValidationOk, setCsvValidationOk] = useState(true);
 
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -151,8 +160,15 @@ export function useBtUpload() {
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isSafePathSegment(locationId);
   const destinationReady = projectIdValid && locationIdValid;
-  const trjFilesReady = trjDetection.status === "ready" && trjDetection.count > 0;
-  const generatedPlanReady = isMetrocountUpload ? metrocountPlan.tasks.length > 0 : generatedPlan.totalClassified > 0;
+  const btFolderValid = useMemo(
+    () => (isBtUpload && fileItems.length > 0 ? validateBtFolderStructure(fileItems).ok : true),
+    [isBtUpload, fileItems]
+  );
+  const generatedPlanReady = isMetrocountUpload
+    ? metrocountPlan.tasks.length > 0
+    : isBtUpload
+      ? btFolderValid && generatedPlan.totalClassified > 0
+      : generatedPlan.totalClassified > 0;
 
   /**
    * Project codes found in the selected filenames that differ from the
@@ -250,6 +266,7 @@ export function useBtUpload() {
     setUploadReviewDiff(null);
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
+    setCsvValidationOk(true);
     resetUploadSession();
     if (tabId === "metrocount") {
       setProjectId("");
@@ -257,16 +274,58 @@ export function useBtUpload() {
     }
   };
 
+  const runBtCsvContentValidation = async (items) => {
+    if (!items.length) return;
+    const structural = validateBtFolderStructure(items);
+    if (!structural.ok || structural.plottableCsv === 0) return;
+
+    const requestId = newRequestId();
+    try {
+      const payloadItems = await buildCsvValidationPayload(items);
+      if (!payloadItems.length) return;
+      const data = await validateUploadCsvs(payloadItems, requestId);
+      const alert = formatCsvValidationAlert(data);
+      if (alert) {
+        setCsvValidationOk(false);
+        setBannerAlert(alert);
+      } else {
+        setCsvValidationOk(true);
+      }
+    } catch (err) {
+      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+      setBannerAlert({
+        summary: `Could not validate CSV contents. ${summary}`,
+        technical,
+      });
+    }
+  };
+
   const applyPickedItems = (items, rootName) => {
-    setFolderLabel(rootName);
-    setFileItems(items);
     setPostUploadMinimalUi(false);
     setRetryQueue([]);
     if (!items.length) {
+      setFolderLabel("");
+      setFileItems([]);
       setClientHint("No files found in this folder.");
+      setBannerAlert(null);
       return;
     }
+
+    const structural = validateBtFolderStructure(items);
+    if (!structural.ok) {
+      setFolderLabel("");
+      setFileItems([]);
+      setClientHint("");
+      setBannerAlert({ summary: structural.summary });
+      return;
+    }
+
+    setFolderLabel(rootName);
+    setFileItems(items);
     setClientHint("");
+    setBannerAlert(null);
+    setCsvValidationOk(true);
+    void runBtCsvContentValidation(items);
   };
 
 
@@ -559,6 +618,8 @@ export function useBtUpload() {
   };
 
   const _runUpload = async (reviewChoices = null) => {
+    await waitForCreatedBy();
+
     if (isTrjUpload) {
       if (!destinationReady || !destinationPrefix || !trjFilesReady) return;
 
@@ -947,6 +1008,7 @@ export function useBtUpload() {
     folderSummary,
     generatedPlan,
     generatedPlanReady,
+    btFolderValid,
     projectMismatchCodes,
     postUploadMinimalUi,
     bannerAlert,
