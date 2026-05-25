@@ -1,30 +1,67 @@
 /**
- * AD identity API — fetches current user info from /api/ad/me.
- * Stores the sAMAccountName in a module-level ref so API interceptors can read it.
+ * AD identity API.
+ *
+ * Resolution order (first hit wins):
+ *   1) Local helper agent at http://127.0.0.1:9876/whoami
+ *      Each user installs `desktop/user-agent` on their own PC; it
+ *      exposes the Windows account name on a loopback port so the
+ *      identity is correct even when the backend is shared.
+ *   2) Backend /api/ad/me — server-side fallback that reads the
+ *      WINDOWS_USER env var and (optionally) enriches via LDAP.
+ *
+ * The first non-empty `sam_account_name` is stored in a module-level
+ * ref so the upload/metrocount API interceptors can attach it as the
+ * `X-Created-By` request header.
  */
 import axios from "axios";
 
+const AGENT_URL = "http://127.0.0.1:9876/whoami";
+const AGENT_TIMEOUT_MS = 1500;
+
 const api = axios.create({ baseURL: "/api", timeout: 10000 });
 
-// Module-level ref read by interceptors in other API files.
 let _createdBy = null;
 
-/** Returns the current sAMAccountName, or null if not yet resolved. */
 export function getCreatedBy() {
   return _createdBy;
 }
 
-/** Call once after fetching the AD user; all subsequent upload requests will include the header. */
 export function setCreatedByHeader(samAccountName) {
   _createdBy = samAccountName || null;
 }
 
-/** Fetch current user from backend (driven by WINDOWS_USER env var + LDAP). */
-export async function fetchAdUser() {
+async function fetchFromAgent() {
+  try {
+    const { data } = await axios.get(AGENT_URL, { timeout: AGENT_TIMEOUT_MS });
+    const username = (data && data.username) ? String(data.username).trim() : "";
+    if (!username) return null;
+    const computer = data?.computer ? String(data.computer) : "";
+    return {
+      sam_account_name: username,
+      distinguished_name: computer ? `${username}@${computer}` : null,
+      member_of: [],
+      source: "agent",
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFromBackend() {
   try {
     const { data } = await api.get("/ad/me");
-    return data; // { sam_account_name, distinguished_name, member_of }
+    return { ...data, source: "backend" };
   } catch {
-    return { sam_account_name: null, distinguished_name: null, member_of: [] };
+    return { sam_account_name: null, distinguished_name: null, member_of: [], source: "none" };
   }
+}
+
+/**
+ * Resolve the current user. Tries the local helper agent first, then
+ * the backend `/api/ad/me`. Always resolves to an object — never throws.
+ */
+export async function fetchAdUser() {
+  const fromAgent = await fetchFromAgent();
+  if (fromAgent && fromAgent.sam_account_name) return fromAgent;
+  return fetchFromBackend();
 }

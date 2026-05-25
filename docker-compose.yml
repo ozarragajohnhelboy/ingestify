@@ -1,6 +1,25 @@
 name: bt-upload-app
 
+# User identity (Windows PC, not inside containers):
+#   - Browser reads http://127.0.0.1:9876/whoami on the host.
+#   - docker-compose.yml CANNOT run host scripts before "docker compose up".
+#
+# To use plain:  docker compose up -d --build
+#   One-time:     ./scripts/install-docker-compose-hook.sh && source ~/.bashrc
+#   Or first run: ./scripts/docker-up.sh up -d --build
+#
+# user-agent-init below checks the agent is up before backend starts.
+
 services:
+  user-agent-init:
+    image: curlimages/curl:8.5.0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./desktop/user-agent/check-agent.sh:/check-agent.sh:ro
+    entrypoint: ["/bin/sh", "/check-agent.sh"]
+    restart: "no"
+
   rabbitmq:
     image: rabbitmq:3.13-management
     ports:
@@ -24,9 +43,13 @@ services:
     environment:
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
       GCS_KEY_FILE: /run/secrets/gcs-key.json
-      WINDOWS_USER: ${USERNAME:-}   # Windows logged-in user forwarded for AD tracking
+      # Set WINDOWS_USER in .env when using WSL (bash has no USERNAME; use Windows sAMAccountName).
+      WINDOWS_USER: ${WINDOWS_USER:-${USERNAME:-}}
     volumes:
       - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    depends_on:
+      user-agent-init:
+        condition: service_completed_successfully
     healthcheck:
       test:
         [
