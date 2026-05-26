@@ -447,6 +447,7 @@ export async function uploadMetrocountQueue({
                   run_trans_id: row.run_trans_id,
                   source_trans_id: row.source_trans_id,
                   existing_trans_id: row.existing_trans_id,
+                  validation_report: row.validation_report || null,
                 });
               } catch (jobErr) {
                 const { summary, technical } = friendlyTopLevelApiError(jobErr, requestId);
@@ -506,6 +507,7 @@ export async function uploadMetrocountQueue({
                   run_trans_id: row.run_trans_id,
                   source_trans_id: row.source_trans_id,
                   existing_trans_id: row.existing_trans_id,
+                  validation_report: row.validation_report || null,
                 });
                 markItemDone(item);
               }

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
 import { detectTrjFiles, fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans, validateJobTransData } from "../api/upload.js";
-import { checkMetrocountExisting } from "../api/metrocount.js";
+import { checkMetrocountExisting, validateMetrocountBulk } from "../api/metrocount.js";
 import {
   metrocountFileKey,
   kindBadgeLabel,
@@ -85,6 +85,12 @@ export function useBtUpload() {
   const [dbValidationLoading, setDbValidationLoading] = useState(false);
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
+  const [metrocountPrevalidation, setMetrocountPrevalidation] = useState({
+    status: "idle",
+    okFiles: 0,
+    failedFiles: 0,
+    files: [],
+  });
 
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -156,6 +162,10 @@ export function useBtUpload() {
   );
   const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
+  const metrocountValidationSignature = useMemo(
+    () => metrocountPlan.tasks.map((item) => metrocountFileKey(item.file)).sort().join("|"),
+    [metrocountPlan]
+  );
   const metrocountMissingMovementCount = useMemo(
     () =>
       metrocountPlan.tasks.filter(
@@ -262,6 +272,60 @@ export function useBtUpload() {
     setUploadProgress(null);
     resetDbValidation();
   };
+
+  useEffect(() => {
+    if (!isMetrocountUpload) {
+      setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
+      return;
+    }
+
+    const files = metrocountPlan.tasks.map((item) => item.file).filter(Boolean);
+    if (!files.length) {
+      setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
+      return;
+    }
+
+    let cancelled = false;
+    const requestId = newRequestId();
+    setMetrocountPrevalidation((prev) => ({ ...prev, status: "checking", okFiles: 0, failedFiles: 0, files: [] }));
+
+    void validateMetrocountBulk(files, requestId)
+      .then((data) => {
+        if (cancelled) return;
+        const rows = Array.isArray(data?.files) ? data.files : [];
+        const okFiles = rows.filter((row) => row?.ok).length;
+        const failedFiles = rows.length - okFiles;
+        setMetrocountPrevalidation({
+          status: "ready",
+          okFiles,
+          failedFiles,
+          files: rows,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+        setMetrocountPrevalidation({
+          status: "error",
+          okFiles: 0,
+          failedFiles: files.length,
+          files: files.map((file) => ({
+            file_name: file.name,
+            kind: null,
+            ok: false,
+            errors: [summary || "Could not complete pre-upload validation."],
+          })),
+        });
+        setBannerAlert({
+          summary: `Could not run MetroCount pre-upload validation. ${summary}`,
+          technical,
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isMetrocountUpload, metrocountValidationSignature]);
 
   useEffect(() => {
     if (!isTrjUpload) {
@@ -686,6 +750,14 @@ export function useBtUpload() {
 
   const onPrepareMetrocountUpload = async () => {
     if (!metrocountPlan.tasks.length || loading) return;
+    if (metrocountPrevalidation.status === "checking") {
+      setBannerAlert({ summary: "Pre-upload MetroCount validation is still running." });
+      return;
+    }
+    if (metrocountPrevalidation.failedFiles > 0) {
+      setBannerAlert({ summary: "Fix MetroCount pre-upload validation errors before uploading." });
+      return;
+    }
     const requestId = newRequestId();
     try {
       const fileNames = metrocountPlan.tasks.map((item) => item.fileName || item.file?.name).filter(Boolean);
@@ -1042,7 +1114,11 @@ export function useBtUpload() {
   const canUpload = isTrjUpload
     ? destinationReady && trjFilesReady && !busy
     : isMetrocountUpload
-      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !busy
+      ? metrocountPlan.tasks.length > 0 &&
+        metrocountMissingMovementCount === 0 &&
+        metrocountPrevalidation.status === "ready" &&
+        metrocountPrevalidation.failedFiles === 0 &&
+        !busy
       : fileItems.length > 0 &&
         destinationReady &&
         generatedPlanReady &&
@@ -1080,6 +1156,7 @@ export function useBtUpload() {
     filePickMode,
     setFilePickMode,
     metrocountPlan,
+    metrocountPrevalidation,
     metrocountMissingMovementCount,
     metrocountFileKey,
     kindBadgeLabel,

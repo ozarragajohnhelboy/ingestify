@@ -144,3 +144,34 @@ export async function checkMetrocountExisting(fileNames, projectRef, requestId) 
 
   throw new Error("MetroCount existing-file check exhausted retries");
 }
+
+export async function validateMetrocountBulk(files, requestId, options = {}) {
+  const {
+    maxAttempts = 2,
+    initialBackoffMs = 250,
+  } = options;
+
+  const form = new FormData();
+  for (const file of files || []) {
+    form.append("files", file);
+  }
+
+  let attempt = 0;
+  while (attempt < maxAttempts) {
+    try {
+      const { data } = await api.post("/metrocount/validate/bulk", form, {
+        headers: { ...correlationHeaders(requestId) },
+      });
+      return data;
+    } catch (err) {
+      attempt += 1;
+      if (attempt >= maxAttempts || !isTransientAxiosError(err)) {
+        throw err;
+      }
+      const delayMs = initialBackoffMs * (2 ** (attempt - 1));
+      await sleep(delayMs + Math.floor(Math.random() * 120));
+    }
+  }
+
+  throw new Error("MetroCount pre-upload validation exhausted retries");
+}
