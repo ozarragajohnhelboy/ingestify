@@ -66,9 +66,11 @@ export async function validateUploadCsvs(items, requestId) {
  * @param {string | undefined} requestId
  */
 export async function validateJobTransData(payload, requestId) {
+  const fileCount = payload?.object_names?.length || 1;
+  const timeoutMs = Math.min(600000, 120000 + fileCount * 15000);
   const { data } = await api.post("/upload/validate-job-trans", payload, {
     headers: correlationHeaders(requestId),
-    timeout: 120000,
+    timeout: timeoutMs,
   });
   return data;
 }
@@ -178,12 +180,17 @@ export const uploadFolderMultipart = (formData, requestId) =>
  * @param {string | undefined} requestId
  */
 export async function plotUploadedFile(body, requestId) {
-  const { data } = await api.post("/upload/plot/async", body, {
+  const { data } = await api.post("/upload/plot", body, {
     headers: correlationHeaders(requestId),
     timeout: 600000,
   });
-  const status = await waitForJob(data.job_id, requestId);
-  return status.result || {};
+  return {
+    plotted: Boolean(data.plotted),
+    object_name: body.object_name,
+    table: data.table,
+    rows_inserted: data.rows_inserted,
+    skipped_reason: data.skipped_reason,
+  };
 }
 
 /**

@@ -1,10 +1,12 @@
 ﻿import { Fragment, useEffect, useState } from "react";
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
+import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
+import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
 
@@ -63,6 +65,7 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
 
 export default function App() {
   const u = useBtUpload();
+  const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   const [adUser, setAdUser] = useState(null);
 
   // Fetch the Windows AD user once on mount and set as default header for all uploads.
@@ -324,6 +327,14 @@ export default function App() {
           theme={u.theme}
         />
       )}
+      {showReloadConfirm && (
+        <ReloadConfirmModal
+          onConfirm={confirmReload}
+          onCancel={cancelReload}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       <header
         className={`sticky top-0 z-50 border-b backdrop-blur-xl ${
           u.d ? "bg-[#0a1525]/90 border-[#1e3052]" : "bg-white/90 border-slate-200"
@@ -404,6 +415,19 @@ export default function App() {
               d={u.d}
             />
           ) : null}
+          {u.isBtUpload && u.dbValidationOpen ? (
+            <BtDbValidationPanel
+              projectId={u.projectId}
+              locationId={u.locationId}
+              result={u.dbValidationResult}
+              loading={u.dbValidationLoading}
+              onClose={u.onCloseDbValidation}
+              onRecheck={u.onRecheckDbValidation}
+              theme={u.theme}
+              d={u.d}
+            />
+          ) : (
+            <>
           <div className="flex items-center gap-2 mb-2">
             <div className="h-2 w-2 rounded-full bg-blue-500" />
             <h2 className={`text-lg font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</h2>
@@ -427,16 +451,6 @@ export default function App() {
           </p>
 
           <div className="space-y-5">
-            {u.isBtUpload && u.dbValidationOpen ? (
-              <BtDbValidationPanel
-                result={u.dbValidationResult}
-                loading={u.dbValidationLoading}
-                error={u.dbValidationError}
-                onClose={u.onCloseDbValidation}
-                theme={u.theme}
-                d={u.d}
-              />
-            ) : null}
             <div className="grid gap-4 sm:grid-cols-2">
               {!u.isMetrocountUpload && (
               <div>
@@ -1110,9 +1124,11 @@ export default function App() {
               </p>
             )}
           </div>
+            </>
+          )}
         </section>
 
-        {u.result && (
+        {u.result && !(u.isBtUpload && u.dbValidationOpen) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
             {!u.isTrjUpload && !u.isMetrocountUpload && u.folderSummary && !u.postUploadMinimalUi && (
