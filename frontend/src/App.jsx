@@ -475,15 +475,48 @@ export default function App() {
                   className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${
                     u.trjDetection.status === "ready"
                       ? u.theme.success
-                      : u.trjDetection.status === "empty" || u.trjDetection.status === "error"
+                      : u.trjDetection.status === "empty" || u.trjDetection.status === "error" || u.trjDetection.status === "invalid"
                         ? u.theme.errBox
                         : u.theme.warning
                   }`}
                 >
-                  {u.trjDetection.message ||
+                  {u.trjDetection.status === "invalid" ? (
+                    <div className="space-y-2">
+                      <p className="font-semibold">
+                        {u.trjDetection.count} valid TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.
+                      </p>
+                      <div>
+                        <p className="font-semibold">
+                          {u.trjDetection.invalidFiles.length} invalid TRJ file
+                          {u.trjDetection.invalidFiles.length === 1 ? "" : "s"} found:
+                        </p>
+                        <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto text-xs">
+                          {u.trjDetection.invalidFiles.map((file) => (
+                            <li key={file.object_name || file.file_name} className="font-mono break-all">
+                              {file.file_name} - {file.reason || "cannot decode TRJ payload"}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  ) : u.trjDetection.status === "ready" && u.trjDetection.folderCounts?.length > 0 ? (
+                    <div className="space-y-1">
+                      {u.trjDetection.folderCounts.map((row) => (
+                        <p key={row.folder}>
+                          {row.folder} folder: {row.trj_file_count} TRJ file
+                          {row.trj_file_count === 1 ? "" : "s"}
+                        </p>
+                      ))}
+                      <p className="font-semibold">
+                        {u.trjDetection.count} total TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.
+                      </p>
+                    </div>
+                  ) : (
+                    u.trjDetection.message ||
                     (u.trjDetection.status === "checking"
                       ? "Checking GCS for TRJ files..."
-                      : "Enter Project ID and Location / Custom ID to check GCS.")}
+                      : "Enter Project ID and Location / Custom ID to check GCS.")
+                  )}
                 </div>
               )}
             </div>
@@ -865,6 +898,11 @@ export default function App() {
                 {u.isTrjUpload && u.destinationReady && u.trjDetection.status === "empty" && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Process stays disabled because no existing TRJ files were found for this project and location.
+                  </p>
+                )}
+                {u.isTrjUpload && u.destinationReady && u.trjDetection.status === "invalid" && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Process stays disabled until invalid TRJ files are removed or replaced.
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
