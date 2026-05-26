@@ -97,6 +97,10 @@ export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme }) {
 
   const canProceed = uploadCount > 0 || removeSelected.size > 0;
 
+  const overwrites = diff?.overwrites || [];
+  const removed = diff?.removed || [];
+  const newFiles = diff?.new_files || [];
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center px-4 py-6"
@@ -117,53 +121,58 @@ export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme }) {
 
         {diff ? (
           <>
-            <section className="space-y-2">
-              <h3 className={`text-xs font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                Already exist — overwrite?
-              </h3>
-              <p className={`text-xs ${theme.textSub}`}>
-                Checked files will be replaced with your new versions.
-              </p>
-              <CheckboxList
-                items={diff.overwrites || []}
-                selected={overwriteSelected}
-                onToggle={setOverwriteSelected}
-                onSelectAll={setOverwriteSelected}
-                d={d}
-                theme={theme}
-                emptyLabel="No name conflicts — nothing to overwrite."
-              />
-            </section>
+            {overwrites.length > 0 ? (
+              <section className="space-y-2">
+                <h3 className={`text-xs font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                  Already exist — overwrite?
+                </h3>
+                <p className={`text-xs ${theme.textSub}`}>
+                  Checked files will be replaced with your new versions.
+                </p>
+                <CheckboxList
+                  items={overwrites}
+                  selected={overwriteSelected}
+                  onToggle={setOverwriteSelected}
+                  onSelectAll={setOverwriteSelected}
+                  d={d}
+                  theme={theme}
+                  emptyLabel=""
+                />
+              </section>
+            ) : null}
 
-            <section className="space-y-2">
-              <h3 className={`text-xs font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                Previously uploaded — not in your selection
-              </h3>
-              <p className={`text-xs ${theme.textSub}`}>
-                These files were uploaded before but are not in your current selection. Check any
-                you want to remove.
-              </p>
-              <CheckboxList
-                items={diff.removed || []}
-                selected={removeSelected}
-                onToggle={setRemoveSelected}
-                onSelectAll={setRemoveSelected}
-                d={d}
-                theme={theme}
-                emptyLabel="No extra files — nothing missing from your selection."
-              />
-            </section>
+            {removed.length > 0 ? (
+              <section className="space-y-2">
+                <h3 className={`text-xs font-bold uppercase tracking-wider ${theme.textMuted}`}>
+                  Previously uploaded — not in your selection
+                </h3>
+                <p className={`text-xs ${theme.textSub}`}>
+                  These files were uploaded before but are not in your current selection. Check any
+                  you want to remove.
+                </p>
+                <CheckboxList
+                  items={removed}
+                  selected={removeSelected}
+                  onToggle={setRemoveSelected}
+                  onSelectAll={setRemoveSelected}
+                  d={d}
+                  theme={theme}
+                  emptyLabel=""
+                />
+              </section>
+            ) : null}
 
-            <section className="space-y-2">
-              <h3 className={`text-xs font-bold uppercase tracking-wider text-emerald-500/90`}>
-                New files
-              </h3>
-              <PathList
-                paths={diff.new_files || []}
-                theme={theme}
-                emptyLabel="No new files — only overwrites or removals."
-              />
-            </section>
+            {newFiles.length > 0 ? (
+              <section className="space-y-2">
+                <h3 className={`text-xs font-bold uppercase tracking-wider text-emerald-500/90`}>
+                  New files
+                </h3>
+                <p className={`text-xs ${theme.textSub}`}>
+                  These files are not in GCS yet and will be uploaded when you proceed.
+                </p>
+                <PathList paths={newFiles} theme={theme} emptyLabel="" />
+              </section>
+            ) : null}
           </>
         ) : null}
 

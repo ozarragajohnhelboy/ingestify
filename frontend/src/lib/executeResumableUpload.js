@@ -102,7 +102,12 @@ export async function executeResumableUpload(
   const failedRows = [];
   for (const o of outcomes) {
     if (o.ok) {
-      uploaded.push({ filename: o.filename, gcs_path: o.gcs_path, size_bytes: o.size_bytes });
+      uploaded.push({
+        filename: o.filename,
+        relativePath: o.row?.relativePath || "",
+        gcs_path: o.gcs_path,
+        size_bytes: o.size_bytes,
+      });
     } else {
       errorItems.push({ path: o.filename, summary: o.summary, technical: o.technical });
       failedRows.push(o.row);

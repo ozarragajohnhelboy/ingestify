@@ -26,6 +26,7 @@ from app.services.gcs_client import (
 )
 from app.services.rabbitmq_client import publish_message
 from app.services.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
+from app.services.bt_job_trans_validate import validate_job_trans_batch
 from app.services.upload_plot_jobs import execute_plot_job
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
@@ -173,6 +174,48 @@ class ValidateCsvsResponse(BaseModel):
     request_id: str
 
 
+class ValidateJobTransRequest(BaseModel):
+    project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
+    destination_prefix: str = Field(..., description="GCS prefix used for upload")
+    object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
+
+
+class JobTransIssueItem(BaseModel):
+    interval: str | None = None
+    time: str | None = None
+    column: str | None = None
+    value: str | None = None
+
+
+class JobTransFileIssues(BaseModel):
+    missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
+    empty_cells: list[JobTransIssueItem] = Field(default_factory=list)
+    invalid_numeric_cells: list[JobTransIssueItem] = Field(default_factory=list)
+    null_count_values: list[JobTransIssueItem] = Field(default_factory=list)
+    db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
+
+
+class ValidateJobTransFileResult(BaseModel):
+    object_name: str
+    file_name: str
+    ok: bool
+    skipped: bool = False
+    skip_reason: str | None = None
+    trans_id: str | None = None
+    issues: JobTransFileIssues = Field(default_factory=JobTransFileIssues)
+    issue_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ValidateJobTransResponse(BaseModel):
+    ok: bool
+    project_code: str
+    files_checked: int
+    files_with_issues: int
+    total_issues: int
+    results: list[ValidateJobTransFileResult]
+    request_id: str
+
+
 class RemoveOrphansResponse(BaseModel):
     deleted_gcs: list[str]
     deleted_db: list[str]
@@ -296,6 +339,38 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
             )
         )
     return ValidateCsvsResponse(results=results, request_id=_cid(request))
+
+
+@router.post("/validate-job-trans", response_model=ValidateJobTransResponse)
+@limiter.limit(_RL_LIMITS)
+async def validate_job_trans_data(request: Request, body: ValidateJobTransRequest) -> ValidateJobTransResponse:
+    """Post-upload validation of tbl_job_trans data (interval gaps, empty cells, invalid counts)."""
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    project_code = body.project_code.strip()
+    if not project_code:
+        raise _err(400, "INVALID_PROJECT", "Project code is required.", request)
+
+    object_names: list[str] = []
+    for path in body.object_names:
+        norm = path.replace("\\", "/").strip().lstrip("/")
+        if unsafe_relative_path(norm):
+            raise _err(400, "INVALID_PATH", f"Invalid object path: {path}", request)
+        if not norm.lower().startswith("manual-counts/") or not norm.lower().endswith(".csv"):
+            continue
+        object_names.append(norm)
+
+    if not object_names:
+        raise _err(400, "NO_CSV_FILES", "No manual-count CSV paths to validate.", request)
+
+    payload = validate_job_trans_batch(
+        project_code=project_code,
+        destination_prefix=prefix,
+        object_names=object_names,
+    )
+    return ValidateJobTransResponse(**payload, request_id=_cid(request))
 
 
 @router.post("/resumable/init", response_model=ResumableInitResponse)
