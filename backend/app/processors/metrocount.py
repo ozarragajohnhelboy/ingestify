@@ -596,13 +596,30 @@ def _validate_class_file(
     row_keys: set[tuple[str, str, str]] = set()
     hour_dirs: dict[tuple[str, str], set[str]] = {}
     totals_by_hour: dict[tuple[str, str, str], int] = {}
+    malformed_samples: list[str] = []
     prev_ts: datetime | None = None
     dates: set[str] = set()
     for line in non_empty_lines:
         if line.startswith("*"):
             continue
+        candidate = re.match(r"^(\d{6})\s+(\d{4})\s+([12])\s+(.+)$", line)
         strict_match = _CLASS_DATA_ROW_STRICT_RE.match(line)
         loose_match = _CLASS_DATA_ROW_RE.match(line)
+        if candidate:
+            hour_key = (candidate.group(1), candidate.group(2))
+            hour_dirs.setdefault(hour_key, set()).add(candidate.group(3))
+
+        if candidate and not loose_match:
+            if len(malformed_samples) < 3:
+                malformed_samples.append(line)
+            continue
+
+        if candidate and loose_match and not strict_match:
+            counts_tokens = candidate.group(4).split()
+            if len(counts_tokens) == 13 and any(not re.fullmatch(r"\d{4}", token) for token in counts_tokens):
+                if len(malformed_samples) < 3:
+                    malformed_samples.append(line)
+
         if loose_match and not strict_match:
             errors.append("Class data row counts must be 4-digit zero-padded integers")
             continue
@@ -638,6 +655,13 @@ def _validate_class_file(
                 )
         prev_ts = ts
 
+    if malformed_samples:
+        errors.append(
+            "Class file has non-numeric or malformed count values in data rows (examples: "
+            + " | ".join(malformed_samples)
+            + ")"
+        )
+
     if len(dates) > 2:
         warnings.append("Class file spans more than 2 dates")
 
@@ -657,7 +681,28 @@ def _validate_volume_file(
     errors: list[str],
     warnings: list[str],
 ) -> None:
+    malformed_samples: list[str] = []
+
     if any(_TWO_TUBE_ROW_RE.match(line) for line in non_empty_lines):
+        candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(\S+)\s+(\S+)\s*$")
+        for line in non_empty_lines:
+            if line.startswith("*"):
+                continue
+            candidate = candidate_re.match(line)
+            strict = _TWO_TUBE_ROW_RE.match(line)
+            if candidate and not strict:
+                lane1_token = candidate.group(4).strip()
+                lane2_token = candidate.group(5).strip()
+                if not lane1_token.isdigit() or not lane2_token.isdigit():
+                    if len(malformed_samples) < 3:
+                        malformed_samples.append(line)
+        if malformed_samples:
+            errors.append(
+                "Two-tube volume has non-numeric or malformed lane count values (examples: "
+                + " | ".join(malformed_samples)
+                + ")"
+            )
+
         parsed_two_tube = parse_mc_volume_two_tube_file(path)
         if not parsed_two_tube:
             errors.append("Unable to parse two-tube volume rows")
@@ -681,6 +726,27 @@ def _validate_volume_file(
     if "event list report" not in lower_text:
         errors.append("Volume file missing Event List Report header")
 
+    data_candidate_re = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*([^,]*),\s*([^,]*)\s*$")
+    for line in non_empty_lines:
+        candidate = data_candidate_re.match(line)
+        if not candidate:
+            continue
+        strict = _DATA_ROW_RE.match(line)
+        if strict:
+            continue
+        a_token = candidate.group(3).strip()
+        b_token = candidate.group(4).strip()
+        if (not a_token.isdigit()) or (not b_token.isdigit()):
+            if len(malformed_samples) < 3:
+                malformed_samples.append(line)
+
+    if malformed_samples:
+        errors.append(
+            "Volume file has non-numeric or malformed count values in data rows (examples: "
+            + " | ".join(malformed_samples)
+            + ")"
+        )
+
     parsed = parse_mc_volume_txt_file(path)
     if not parsed:
         errors.append("Unable to parse volume data rows")
@@ -698,7 +764,6 @@ def _validate_volume_file(
 
     seen_times: set[datetime] = set()
     prev_ts: datetime | None = None
-    sum_a = 0
     survey_start = parsed.get("survey_start") or parsed.get("filter_start")
     survey_end = parsed.get("survey_end") or parsed.get("filter_end")
     for row in parsed.get("rows", []):
@@ -730,19 +795,12 @@ def _validate_volume_file(
             warnings.append(
                 f"Volume hourly count exceeds threshold 5000 at {ts.isoformat()} (A={a_val}, B={b_val})"
             )
-        sum_a += a_val
         if survey_start and survey_end:
             start_utc = survey_start.replace(tzinfo=timezone.utc)
             end_utc = survey_end.replace(tzinfo=timezone.utc)
             if not (start_utc <= ts <= end_utc + timedelta(hours=1)):
                 errors.append("Volume rows fall outside Survey Duration")
                 break
-
-    profile_events = parsed.get("profile_events")
-    if profile_events is not None and abs(float(profile_events) - float(sum_a)) > 1.0:
-        warnings.append(
-            f"Volume footer event total {float(profile_events):.0f} does not match computed channel A sum {float(sum_a):.0f}"
-        )
 
 
 def validate_mc_filename(filename: str) -> str | None:
