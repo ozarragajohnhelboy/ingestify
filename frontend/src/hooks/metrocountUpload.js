@@ -350,6 +350,8 @@ export async function uploadMetrocountQueue({
         path: item.fileName || item.file?.name || "unknown",
         summary: "MetroCount enqueue skipped.",
         technical: "File did not match known MetroCount class or volume patterns. Please verify file content and try again.",
+        kind: kind,
+        source_format: String(getExtension(item.fileName || item.file?.name || "") || "").replace(".", ""),
       });
       markItemDone(item);
     }
@@ -395,6 +397,8 @@ export async function uploadMetrocountQueue({
                 path: fileName,
                 summary: "MetroCount async bulk response missing file result.",
                 technical: "Expected accepted-file item was not returned by enqueue endpoint.",
+                kind: String(item.predictedKind || "").toLowerCase(),
+                source_format: String(getExtension(fileName) || "").replace(".", ""),
               });
               markItemDone(item);
               continue;
@@ -404,6 +408,8 @@ export async function uploadMetrocountQueue({
                 path: fileName,
                 summary: "MetroCount enqueue failed.",
                 technical: accepted.error || "Job could not be queued.",
+                kind: String(item.predictedKind || "").toLowerCase(),
+                source_format: String(getExtension(fileName) || "").replace(".", ""),
               });
               markItemDone(item);
               continue;
@@ -421,6 +427,8 @@ export async function uploadMetrocountQueue({
                     path: item.fileName || item.file.name,
                     summary: "MetroCount job failed.",
                     technical: status?.error || "Async job reported failure.",
+                    kind: String(item.predictedKind || "").toLowerCase(),
+                    source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
                   });
                   return;
                 }
@@ -442,7 +450,13 @@ export async function uploadMetrocountQueue({
                 });
               } catch (jobErr) {
                 const { summary, technical } = friendlyTopLevelApiError(jobErr, requestId);
-                errorItems.push({ path: item.fileName || item.file.name, summary, technical });
+                errorItems.push({
+                  path: item.fileName || item.file.name,
+                  summary,
+                  technical,
+                  kind: String(item.predictedKind || "").toLowerCase(),
+                  source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
+                });
               } finally {
                 markItemDone(item);
               }
@@ -459,6 +473,8 @@ export async function uploadMetrocountQueue({
                   path: item.fileName || item.file.name,
                   summary: "MetroCount enqueue failed.",
                   technical: accepted?.error || "No queued job returned in isolated fallback upload.",
+                  kind: String(item.predictedKind || "").toLowerCase(),
+                  source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
                 });
                 markItemDone(item);
               } else {
@@ -469,6 +485,8 @@ export async function uploadMetrocountQueue({
                     path: item.fileName || item.file.name,
                     summary: "MetroCount job failed.",
                     technical: status?.error || "Async job reported failure.",
+                    kind: String(item.predictedKind || "").toLowerCase(),
+                    source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
                   });
                   markItemDone(item);
                   continue;
@@ -494,7 +512,13 @@ export async function uploadMetrocountQueue({
             } catch (singleErr) {
               const parsedErr = singleErr || batchErr;
               const { summary, technical } = friendlyTopLevelApiError(parsedErr, requestId);
-              errorItems.push({ path: item.fileName || item.file.name, summary, technical });
+              errorItems.push({
+                path: item.fileName || item.file.name,
+                summary,
+                technical,
+                kind: String(item.predictedKind || "").toLowerCase(),
+                source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
+              });
               markItemDone(item);
             }
           }

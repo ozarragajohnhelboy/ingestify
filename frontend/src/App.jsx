@@ -83,6 +83,90 @@ export default function App() {
         ? "Uploading and processing..."
         : "Finalizing results...";
 
+  const normalizeMetrocountKind = (kind) => {
+    const value = String(kind || "").toLowerCase();
+    if (value === "class") return "CLASS";
+    if (value === "volume") return "VOLUME";
+    return "UNKNOWN";
+  };
+
+  const metrocountSourceFormat = (fileName, fallbackFormat) => {
+    const raw = String(fallbackFormat || "").replace(/^\./, "").trim();
+    if (raw) return raw.toUpperCase();
+    const match = String(fileName || "").toLowerCase().match(/\.([a-z0-9]+)$/);
+    return match ? match[1].toUpperCase() : "TXT/PRN";
+  };
+
+  const metrocountErrorMessage = (summary, technical) => {
+    const safeSummary = String(summary || "").trim();
+    const safeTechnical = String(technical || "").trim();
+    const genericSummary = new Set([
+      "metrocount enqueue skipped.",
+      "metrocount enqueue failed.",
+      "metrocount job failed.",
+      "metrocount async bulk response missing file result.",
+    ]);
+
+    const techLines = safeTechnical
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const bestTechLine = techLines.find((line) => !/^request id\s*:/i.test(line)) || techLines[0] || "";
+
+    if (bestTechLine) {
+      if (safeSummary && !genericSummary.has(safeSummary.toLowerCase())) {
+        return `${safeSummary} ${bestTechLine}`;
+      }
+      return bestTechLine;
+    }
+    if (safeSummary) return safeSummary;
+    return "Upload failed.";
+  };
+
+  const metrocountResultRows = u.isMetrocountUpload
+    ? [
+        ...(Array.isArray(u.result?.dbRows)
+          ? u.result.dbRows.map((row, i) => ({
+              id: `ok-${row.fileName}-${i}`,
+              fileName: row.fileName,
+              status: row.db_saved ? "Saved" : row.duplicate_skipped ? "Duplicate skipped" : "Not saved",
+              kind: normalizeMetrocountKind(row.kind),
+              sourceFormat: metrocountSourceFormat(row.fileName),
+              isFailed: false,
+              error: "",
+            }))
+          : []),
+        ...(Array.isArray(u.result?.errorItems)
+          ? u.result.errorItems.map((item, i) => ({
+              id: `err-${item.path}-${i}`,
+              fileName: item.path,
+              status: "Failed",
+              kind: normalizeMetrocountKind(item.kind),
+              sourceFormat: metrocountSourceFormat(item.path, item.source_format),
+              isFailed: true,
+              error: metrocountErrorMessage(item.summary, item.technical),
+            }))
+          : []),
+        ...(Array.isArray(u.result?.skipped)
+          ? u.result.skipped.map((entry, i) => {
+              const raw = String(entry || "").trim();
+              const matched = raw.match(/^([^:]+):\s*(.+)$/);
+              const fileName = matched?.[1]?.trim() || `validation-${i + 1}`;
+              const reason = matched?.[2]?.trim() || raw || "Validation failed.";
+              return {
+                id: `skip-${fileName}-${i}`,
+                fileName,
+                status: "Validation failed",
+                kind: "UNKNOWN",
+                sourceFormat: metrocountSourceFormat(fileName),
+                isFailed: true,
+                error: reason,
+              };
+            })
+          : []),
+      ].sort((a, b) => String(a.fileName || "").localeCompare(String(b.fileName || "")))
+    : [];
+
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
@@ -728,7 +812,7 @@ export default function App() {
               </p>
             )}
 
-            {u.result.uploaded?.length > 0 && (
+            {u.result.uploaded?.length > 0 && !u.isMetrocountUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
                   {u.isMetrocountUpload ? "Saved to database" : "Uploaded file types"}
@@ -769,32 +853,70 @@ export default function App() {
               </div>
             )}
 
-            {u.isMetrocountUpload && Array.isArray(u.result.dbRows) && u.result.dbRows.length > 0 && (
+            {u.isMetrocountUpload && metrocountResultRows.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.cardInner}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-2">MetroCount DB status</p>
-                <ul className="space-y-2 max-h-64 overflow-y-auto">
-                  {u.result.dbRows.map((row, i) => (
-                    <li key={`${row.fileName}-${i}`} className={`rounded-lg border px-3 py-2 ${u.theme.cardInner}`}>
-                      <div className="flex items-center gap-2">
-                        <p className={`font-mono text-xs break-all flex-1 ${u.theme.text}`}>{row.fileName}</p>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>
-                          {String(row.kind || "unknown").toUpperCase()}
+                <p className="text-xs font-semibold uppercase tracking-wider mb-2">MetroCount file results</p>
+                <ul className="space-y-2 max-h-72 overflow-y-auto">
+                  {metrocountResultRows.map((row) => (
+                    <li
+                      key={row.id}
+                      className={`rounded-lg border px-3 py-2 ${
+                        row.isFailed
+                          ? u.d
+                            ? "border-red-700/60 bg-red-950/35"
+                            : "border-red-300/90 bg-red-50"
+                          : u.d
+                            ? "border-emerald-700/60 bg-emerald-950/35"
+                            : "border-emerald-300/90 bg-emerald-50"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className={`font-mono text-xs break-all min-w-0 flex-1 ${u.theme.text}`}>{row.fileName}</p>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>{row.sourceFormat}</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>{row.kind}</span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                            row.isFailed
+                              ? u.d
+                                ? "border-red-500/70 bg-red-900/40 text-red-100"
+                                : "border-red-400 bg-red-100 text-red-800"
+                              : u.d
+                                ? "border-emerald-500/70 bg-emerald-900/40 text-emerald-100"
+                                : "border-emerald-400 bg-emerald-100 text-emerald-800"
+                          }`}
+                        >
+                          {row.status}
                         </span>
                       </div>
-                      <p className={`text-xs mt-1 ${u.theme.textSub}`}>
-                        {row.db_saved
-                          ? `saved (${row.inserted_count} rows, ${row.kind})`
-                          : row.duplicate_skipped
-                            ? "duplicate skipped"
-                            : "not saved"}
-                      </p>
+                      {row.isFailed && row.error ? (
+                        <p className={`text-xs mt-1.5 leading-snug ${u.d ? "text-red-100/95" : "text-red-900"}`}>{row.error}</p>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
+                {u.retryQueue.length > 0 ? (
+                  <button
+                    type="button"
+                    disabled={!u.canRetryFailed}
+                    onClick={u.onRetryFailed}
+                    className={`mt-4 inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition-all duration-200 ${
+                      u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
+                    }`}
+                  >
+                    {u.loading ? (
+                      <>
+                        <Spinner size={15} />
+                        Retrying…
+                      </>
+                    ) : (
+                      `Retry failed files (${u.retryQueue.length})`
+                    )}
+                  </button>
+                ) : null}
               </div>
             )}
 
-            {!u.isTrjUpload && u.result.skipped?.length > 0 && (
+            {!u.isTrjUpload && !u.isMetrocountUpload && u.result.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
                 <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
@@ -826,7 +948,7 @@ export default function App() {
               </div>
             )}
 
-            {(u.result.errorItems?.length ?? 0) > 0 && (
+            {(u.result.errorItems?.length ?? 0) > 0 && !u.isMetrocountUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-1">Could not upload</p>
                 <p className={`text-xs mb-3 leading-relaxed ${u.theme.textSub}`}>
