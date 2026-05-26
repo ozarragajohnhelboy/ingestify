@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
 import { detectTrjFiles, fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans, validateJobTransData } from "../api/upload.js";
-import { checkMetrocountExisting } from "../api/metrocount.js";
+import { checkMetrocountExisting, validateMetrocountBulk } from "../api/metrocount.js";
 import {
   metrocountFileKey,
   kindBadgeLabel,
@@ -85,6 +85,12 @@ export function useBtUpload() {
   const [dbValidationLoading, setDbValidationLoading] = useState(false);
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
+  const [metrocountPrevalidation, setMetrocountPrevalidation] = useState({
+    status: "idle",
+    okFiles: 0,
+    failedFiles: 0,
+    files: [],
+  });
 
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -156,6 +162,10 @@ export function useBtUpload() {
   );
   const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
+  const metrocountValidationSignature = useMemo(
+    () => metrocountPlan.tasks.map((item) => metrocountFileKey(item.file)).sort().join("|"),
+    [metrocountPlan]
+  );
   const metrocountMissingMovementCount = useMemo(
     () =>
       metrocountPlan.tasks.filter(
@@ -1104,7 +1114,11 @@ export function useBtUpload() {
   const canUpload = isTrjUpload
     ? destinationReady && trjFilesReady && !busy
     : isMetrocountUpload
-      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !busy
+      ? metrocountPlan.tasks.length > 0 &&
+        metrocountMissingMovementCount === 0 &&
+        metrocountPrevalidation.status === "ready" &&
+        metrocountPrevalidation.failedFiles === 0 &&
+        !busy
       : fileItems.length > 0 &&
         destinationReady &&
         generatedPlanReady &&

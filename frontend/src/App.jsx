@@ -1,4 +1,4 @@
-﻿import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
@@ -132,6 +132,7 @@ export default function App() {
       message: "Validation checks passed.",
       checks: [],
       issues: [],
+      groupedIssues: [],
       passedCount: 0,
       warningCount: 0,
       errorCount: 0,
@@ -157,6 +158,18 @@ export default function App() {
         message: String(item.message || "").trim(),
       }))
       .filter((item) => item.message);
+    const groupedMap = new Map();
+    for (const issue of issues) {
+      const key = issue.category || "general";
+      if (!groupedMap.has(key)) groupedMap.set(key, []);
+      groupedMap.get(key).push(issue);
+    }
+    const groupedIssues = Array.from(groupedMap.entries()).map(([category, entries]) => ({
+      category,
+      entries,
+      errorCount: entries.filter((entry) => entry.severity === "error").length,
+      warningCount: entries.filter((entry) => entry.severity === "warning").length,
+    }));
     const errorCount = Number(report.error_count || 0);
     const warningCount = Number(report.warning_count || 0);
     const passedCount = checks.filter((item) => item.status === "pass").length;
@@ -168,6 +181,7 @@ export default function App() {
         message: summary || firstMessage || "Validation errors were detected.",
         checks,
         issues,
+        groupedIssues,
         passedCount,
         warningCount,
         errorCount,
@@ -180,6 +194,7 @@ export default function App() {
         message: summary || firstMessage || "Validation warnings were detected.",
         checks,
         issues,
+        groupedIssues,
         passedCount,
         warningCount,
         errorCount,
@@ -191,10 +206,20 @@ export default function App() {
       message: summary || "Validation checks passed.",
       checks,
       issues,
+      groupedIssues,
       passedCount,
       warningCount,
       errorCount,
     };
+  };
+
+  const metrocountCategoryLabel = (category) => {
+    const value = String(category || "general").toLowerCase();
+    if (value === "column_mapping") return "Mapping";
+    if (value === "timestamps") return "Timestamps";
+    if (value === "values") return "Values";
+    if (value === "source") return "Source";
+    return "General";
   };
 
   const metrocountCheckTone = (status) => {
@@ -245,6 +270,7 @@ export default function App() {
               isFailed: true,
               validation: null,
               error: metrocountErrorMessage(item.summary, item.technical),
+              technical: String(item.technical || "").trim(),
             }))
           : []),
         ...(Array.isArray(u.result?.skipped)
@@ -262,6 +288,7 @@ export default function App() {
                 isFailed: true,
                 validation: null,
                 error: reason,
+                technical: "",
               };
             })
           : []),
@@ -766,31 +793,93 @@ export default function App() {
                 }`}
               >
                 <p className="text-xs font-semibold uppercase tracking-wider mb-2">Pre-upload validation</p>
+                <div className="flex flex-wrap gap-2 text-[11px] mb-2">
+                  <span className={`rounded-full border px-2 py-0.5 ${u.theme.textSub}`}>
+                    Status: {u.metrocountPrevalidation.status === "checking" ? "Checking" : u.metrocountPrevalidation.status === "ready" ? "Ready" : u.metrocountPrevalidation.status === "error" ? "Error" : "Idle"}
+                  </span>
+                  <span className={`rounded-full border px-2 py-0.5 ${u.theme.textSub}`}>
+                    Passed: {u.metrocountPrevalidation.okFiles}
+                  </span>
+                  <span className={`rounded-full border px-2 py-0.5 ${u.theme.textSub}`}>
+                    Failed: {u.metrocountPrevalidation.failedFiles}
+                  </span>
+                </div>
                 {u.metrocountPrevalidation.status === "checking" ? (
                   <p className={u.theme.textSub}>Checking MetroCount file completeness before upload.</p>
-                ) : u.metrocountPrevalidation.failedFiles > 0 ? (
-                  <>
-                    <p className={u.theme.textSub}>
-                      Upload is disabled until {u.metrocountPrevalidation.failedFiles} file
-                      {u.metrocountPrevalidation.failedFiles === 1 ? "" : "s"} pass pre-upload validation.
-                    </p>
-                    <ul className="mt-2 space-y-2 max-h-36 overflow-y-auto">
-                      {u.metrocountPrevalidation.files.filter((row) => !row.ok).map((row) => (
+                ) : u.metrocountPrevalidation.status === "ready" ? (
+                  <div className="space-y-2">
+                    {u.metrocountPrevalidation.failedFiles > 0 ? (
+                      <p className={u.theme.textSub}>
+                        Upload is disabled until {u.metrocountPrevalidation.failedFiles} file
+                        {u.metrocountPrevalidation.failedFiles === 1 ? "" : "s"} pass pre-upload validation.
+                      </p>
+                    ) : (
+                      <p className={u.theme.textSub}>
+                        All {u.metrocountPrevalidation.okFiles} file{u.metrocountPrevalidation.okFiles === 1 ? "" : "s"} passed pre-upload validation.
+                      </p>
+                    )}
+                    <ul className="space-y-2 max-h-64 overflow-y-auto">
+                      {u.metrocountPrevalidation.files.map((row) => (
+                        <li
+                          key={row.file_name}
+                          className={`rounded-lg border px-3 py-2 ${
+                            row.ok
+                              ? u.d
+                                ? "border-emerald-700/50 bg-emerald-950/30"
+                                : "border-emerald-300 bg-emerald-50"
+                              : u.d
+                                ? "border-red-700/50 bg-red-950/30"
+                                : "border-red-300 bg-red-50"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className={`font-mono text-xs break-all min-w-0 flex-1 ${u.theme.text}`}>{row.file_name}</p>
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>
+                              {normalizeMetrocountKind(row.kind)}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                                row.ok
+                                  ? u.d
+                                    ? "border-emerald-500/70 bg-emerald-900/40 text-emerald-100"
+                                    : "border-emerald-400 bg-emerald-100 text-emerald-800"
+                                  : u.d
+                                    ? "border-red-500/70 bg-red-900/40 text-red-100"
+                                    : "border-red-400 bg-red-100 text-red-800"
+                              }`}
+                            >
+                              {row.ok ? "Passed" : "Failed"}
+                            </span>
+                          </div>
+                          {!row.ok && Array.isArray(row.errors) && row.errors.length > 0 ? (
+                            <ul className="mt-2 space-y-1">
+                              {row.errors.map((error, index) => (
+                                <li key={`${row.file_name}-${index}`} className={`text-xs leading-snug ${u.d ? "text-red-100/95" : "text-red-900"}`}>
+                                  {error}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : u.metrocountPrevalidation.status === "error" ? (
+                  <div className="space-y-2">
+                    <p className={u.theme.textSub}>Pre-upload validation could not complete for one or more files.</p>
+                    <ul className="space-y-2 max-h-56 overflow-y-auto">
+                      {u.metrocountPrevalidation.files.map((row) => (
                         <li key={row.file_name} className="rounded-lg border border-red-400/40 px-3 py-2">
                           <p className={`font-mono text-xs break-all ${u.theme.text}`}>{row.file_name}</p>
-                          {(row.errors || []).slice(0, 2).map((error, index) => (
-                            <p key={`${row.file_name}-${index}`} className={`mt-1 text-xs ${u.d ? "text-red-100/95" : "text-red-900"}`}>
+                          {(row.errors || []).map((error, index) => (
+                            <p key={`${row.file_name}-error-${index}`} className={`mt-1 text-xs ${u.d ? "text-red-100/95" : "text-red-900"}`}>
                               {error}
                             </p>
                           ))}
                         </li>
                       ))}
                     </ul>
-                  </>
-                ) : u.metrocountPrevalidation.status === "ready" ? (
-                  <p className={u.theme.textSub}>
-                    All {u.metrocountPrevalidation.okFiles} file{u.metrocountPrevalidation.okFiles === 1 ? "" : "s"} passed pre-upload validation.
-                  </p>
+                  </div>
                 ) : null}
               </div>
             )}
@@ -1065,104 +1154,238 @@ export default function App() {
             )}
 
             {u.isMetrocountUpload && metrocountResultRows.length > 0 && (
-              <div className={`rounded-xl border p-4 ${u.theme.cardInner}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-2">MetroCount file results</p>
-                <ul className="space-y-2 max-h-72 overflow-y-auto">
+              <div className="space-y-3">
+                {/* Summary bar */}
+                <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>
+                      File Results
+                    </span>
+                    <span className={`text-[11px] rounded-full border px-2 py-0.5 ${u.theme.textMuted}`}>
+                      {metrocountResultRows.length} file{metrocountResultRows.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(() => {
+                      const failed = metrocountResultRows.filter((r) => r.isFailed).length;
+                      const withErrors = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "error").length;
+                      const withWarnings = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "warning").length;
+                      const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
+                      return (
+                        <>
+                          {passed > 0 && (
+                            <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-emerald-600/50 text-emerald-300 bg-emerald-950/30" : "border-emerald-300 text-emerald-700 bg-emerald-50"}`}>
+                              {passed} passed
+                            </span>
+                          )}
+                          {withWarnings > 0 && (
+                            <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-amber-600/50 text-amber-300 bg-amber-950/30" : "border-amber-300 text-amber-700 bg-amber-50"}`}>
+                              {withWarnings} warning{withWarnings === 1 ? "" : "s"}
+                            </span>
+                          )}
+                          {(withErrors + failed) > 0 && (
+                            <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-red-600/50 text-red-300 bg-red-950/30" : "border-red-300 text-red-700 bg-red-50"}`}>
+                              {withErrors + failed} error{(withErrors + failed) === 1 ? "" : "s"}
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                {/* Per-file cards — scrollable panel */}
+                <div className={`space-y-4 mc-results-scroll ${u.d ? "mc-results-scroll--dark" : "mc-results-scroll--light"}`}>
                   {metrocountResultRows.map((row) => (
-                    <li
+                    <div
                       key={row.id}
-                      className={`rounded-lg border px-3 py-2 ${
+                      className={`rounded-2xl border overflow-hidden ${
                         row.isFailed
-                          ? u.d
-                            ? "border-red-700/60 bg-red-950/35"
-                            : "border-red-300/90 bg-red-50"
-                          : u.d
-                            ? "border-emerald-700/60 bg-emerald-950/35"
-                            : "border-emerald-300/90 bg-emerald-50"
+                          ? u.d ? "border-red-800/50" : "border-red-200"
+                          : row.validation?.status === "error"
+                            ? u.d ? "border-red-800/50" : "border-red-200"
+                            : row.validation?.status === "warning"
+                              ? u.d ? "border-amber-700/40" : "border-amber-200"
+                              : u.d ? "border-emerald-800/40" : "border-emerald-200"
                       }`}
                     >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className={`font-mono text-xs break-all min-w-0 flex-1 ${u.theme.text}`}>{row.fileName}</p>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>{row.sourceFormat}</span>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded border ${u.theme.textSub}`}>{row.kind}</span>
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
-                            row.isFailed
-                              ? u.d
-                                ? "border-red-500/70 bg-red-900/40 text-red-100"
-                                : "border-red-400 bg-red-100 text-red-800"
-                              : u.d
-                                ? "border-emerald-500/70 bg-emerald-900/40 text-emerald-100"
-                                : "border-emerald-400 bg-emerald-100 text-emerald-800"
+                      {/* Card header strip */}
+                      <div
+                        className={`flex flex-wrap items-center gap-2 px-4 py-3 ${
+                          row.isFailed
+                            ? u.d ? "bg-red-950/40" : "bg-red-50"
+                            : row.validation?.status === "error"
+                              ? u.d ? "bg-red-950/40" : "bg-red-50"
+                              : row.validation?.status === "warning"
+                                ? u.d ? "bg-amber-950/30" : "bg-amber-50"
+                                : u.d ? "bg-emerald-950/30" : "bg-emerald-50"
+                        }`}
+                      >
+                        {/* Status dot */}
+                        <div
+                          className={`flex-shrink-0 h-2 w-2 rounded-full mt-0.5 ${
+                            row.isFailed || row.validation?.status === "error"
+                              ? "bg-red-500"
+                              : row.validation?.status === "warning"
+                                ? "bg-amber-500"
+                                : "bg-emerald-500"
                           }`}
-                        >
-                          {row.status}
-                        </span>
-                        {!row.isFailed && row.validation ? (
+                        />
+                        <p className={`font-mono text-xs font-semibold break-all min-w-0 flex-1 ${u.theme.text}`}>
+                          {row.fileName}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
+                            {row.sourceFormat}
+                          </span>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
+                            {row.kind}
+                          </span>
+                          {/* DB save status */}
                           <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
-                              row.validation.status === "error"
-                                ? u.d
-                                  ? "border-red-500/70 bg-red-900/40 text-red-100"
-                                  : "border-red-400 bg-red-100 text-red-800"
-                                : row.validation.status === "warning"
-                                  ? u.d
-                                    ? "border-amber-500/70 bg-amber-900/40 text-amber-100"
-                                    : "border-amber-400 bg-amber-100 text-amber-800"
-                                  : u.d
-                                    ? "border-yellow-500/70 bg-yellow-900/35 text-yellow-100"
-                                    : "border-yellow-400 bg-yellow-100 text-yellow-800"
+                            className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                              row.isFailed
+                                ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
+                                : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
                             }`}
                           >
-                            {row.validation.label}
+                            {row.status}
                           </span>
-                        ) : null}
-                      </div>
-                      {row.isFailed && row.error ? (
-                        <p className={`text-xs mt-1.5 leading-snug ${u.d ? "text-red-100/95" : "text-red-900"}`}>{row.error}</p>
-                      ) : !row.isFailed && row.validation ? (
-                        <div className="mt-2 space-y-2">
-                          <p className={`text-xs leading-snug ${metrocountValidationTextTone(row.validation.status)}`}>
-                            {row.validation.message}
-                          </p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {row.validation.checks.map((check) => (
-                              <span
-                                key={`${row.id}-${check.key}`}
-                                className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${metrocountCheckTone(check.status)}`}
-                              >
-                                {check.label}: {check.status === "pass" ? "Passed" : check.status === "error" ? "Error" : "Warning"}
-                              </span>
-                            ))}
-                          </div>
-                          <div className={`text-[11px] ${u.theme.textSub}`}>
-                            {row.validation.passedCount} passed
-                            {row.validation.warningCount ? `, ${row.validation.warningCount} warning${row.validation.warningCount === 1 ? "" : "s"}` : ""}
-                            {row.validation.errorCount ? `, ${row.validation.errorCount} error${row.validation.errorCount === 1 ? "" : "s"}` : ""}
-                          </div>
-                          {row.validation.issues.length > 0 ? (
-                            <ul className="space-y-1">
-                              {row.validation.issues.slice(0, 3).map((issue) => (
-                                <li
-                                  key={`${row.id}-${issue.id}`}
-                                  className={`text-xs leading-snug ${metrocountValidationTextTone(issue.severity)}`}
-                                >
-                                  {issue.message}
-                                </li>
-                              ))}
-                            </ul>
+                          {/* Validation status badge */}
+                          {!row.isFailed && row.validation ? (
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                                row.validation.status === "error"
+                                  ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
+                                  : row.validation.status === "warning"
+                                    ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
+                                    : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
+                              }`}
+                            >
+                              {row.validation.label}
+                            </span>
                           ) : null}
                         </div>
+                      </div>
+
+                      {/* Card body */}
+                      {row.isFailed ? (
+                        <div className={`px-4 py-4 space-y-3 ${u.d ? "bg-[#070d1a]/60" : "bg-white/80"}`}>
+                          <p className={`text-sm leading-relaxed ${u.d ? "text-red-200" : "text-red-800"}`}>
+                            {row.error}
+                          </p>
+                          {row.technical ? (
+                            <details className={`text-xs ${u.theme.textMuted}`}>
+                              <summary className={`cursor-pointer select-none font-semibold text-blue-400 hover:underline`}>
+                                Technical details
+                              </summary>
+                              <pre
+                                className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-3 font-mono text-[11px] leading-relaxed ${
+                                  u.d ? "border-[#1e3052] bg-[#04080f]" : "border-slate-200 bg-slate-50"
+                                }`}
+                              >
+                                {row.technical}
+                              </pre>
+                            </details>
+                          ) : null}
+                        </div>
+                      ) : row.validation ? (
+                        <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
+                          {/* 4-check grid */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {row.validation.checks.map((check) => (
+                              <div
+                                key={`${row.id}-${check.key}`}
+                                className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status)}`}
+                              >
+                                <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                                  {check.label}
+                                </span>
+                                <span className="text-[12px] font-semibold">
+                                  {check.status === "pass" ? "✓ Passed" : check.status === "error" ? "✗ Error" : "⚠ Warning"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Summary line */}
+                          <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
+                            <span>{row.validation.message}</span>
+                            <span className={`flex gap-2 ${u.theme.textMuted}`}>
+                              <span>{row.validation.passedCount} passed</span>
+                              {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
+                              {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
+                            </span>
+                          </div>
+
+                          {/* Grouped issue sections */}
+                          {row.validation.groupedIssues.length > 0 ? (
+                            <div className="space-y-2.5">
+                              {row.validation.groupedIssues.map((group) => {
+                                const worstSeverity = group.errorCount > 0 ? "error" : "warning";
+                                return (
+                                  <div
+                                    key={`${row.id}-${group.category}`}
+                                    className={`rounded-xl border-l-4 pl-3 pr-4 py-3 ${
+                                      u.d ? "bg-[#04080f]/80" : "bg-white"
+                                    } ${
+                                      worstSeverity === "error"
+                                        ? u.d ? "border-l-red-500" : "border-l-red-400"
+                                        : u.d ? "border-l-amber-500" : "border-l-amber-400"
+                                    } border border-t-0 border-b-0 border-r-0 ${
+                                      u.d ? "border-white/5" : "border-slate-100"
+                                    }`}
+                                    style={{ borderLeftWidth: "3px", borderTopWidth: "1px", borderRightWidth: "1px", borderBottomWidth: "1px" }}
+                                  >
+                                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                                      <span className={`text-[11px] font-bold uppercase tracking-wider ${u.theme.text}`}>
+                                        {metrocountCategoryLabel(group.category)}
+                                      </span>
+                                      <span
+                                        className={`text-[10px] rounded-full border px-2 py-0.5 font-semibold ${
+                                          worstSeverity === "error"
+                                            ? u.d ? "border-red-600/50 text-red-300 bg-red-950/40" : "border-red-200 text-red-700 bg-red-50"
+                                            : u.d ? "border-amber-600/40 text-amber-300 bg-amber-950/30" : "border-amber-200 text-amber-700 bg-amber-50"
+                                        }`}
+                                      >
+                                        {group.entries.length} finding{group.entries.length === 1 ? "" : "s"}
+                                      </span>
+                                    </div>
+                                    <ul className="space-y-1.5">
+                                      {group.entries.map((issue) => (
+                                        <li
+                                          key={`${row.id}-${issue.id}`}
+                                          className={`text-xs leading-relaxed flex gap-1.5 ${metrocountValidationTextTone(issue.severity)}`}
+                                        >
+                                          <span className="flex-shrink-0 mt-px">{issue.severity === "error" ? "✗" : "⚠"}</span>
+                                          <span>{issue.message}</span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className={`flex items-center gap-2 rounded-xl border px-4 py-3 ${u.d ? "border-emerald-800/30 bg-emerald-950/20" : "border-emerald-200 bg-emerald-50"}`}>
+                              <span className="text-emerald-500 text-sm">✓</span>
+                              <p className={`text-xs ${u.d ? "text-emerald-300" : "text-emerald-700"}`}>
+                                No issues detected — all checks passed.
+                              </p>
+                            </div>
+                          )}
+                        </div>
                       ) : null}
-                    </li>
+                    </div>
                   ))}
-                </ul>
+                </div>
+
                 {u.retryQueue.length > 0 ? (
                   <button
                     type="button"
                     disabled={!u.canRetryFailed}
                     onClick={u.onRetryFailed}
-                    className={`mt-4 inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition-all duration-200 ${
+                    className={`inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition-all duration-200 ${
                       u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
                     }`}
                   >

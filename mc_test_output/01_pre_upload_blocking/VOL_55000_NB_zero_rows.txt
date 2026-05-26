@@ -1,0 +1,30 @@
+
+MetroCount Traffic Executive
+Event List Report
+
+EventList-1234 -- English (ENU)
+
+Datasets: 
+Site:	[55000] TEST ROAD
+Attribute:	ABCD1234
+Input A:	1 - North bound, A trigger first. - Lane= 1, Added to totals. (/2.000)
+Input B:	0 - Unused or unknown. - Lane= 0, Added to totals. (/2.000)
+Survey Duration:	14:00 Sunday, March 29, 2026 => 9:00 Tuesday, March 31, 2026,
+Zone:	
+File:	55000 0 test.EC0 (Plus )
+Identifier:	ABCD1234 MC5900-X13 (c)MetroCount 09Nov16  
+Algorithm:	Event Count (v5.08)
+Data type:	Axle sensors - Paired (Class/Speed/Count)
+
+Profile:
+Filter time:	0:00 Monday, March 30, 2026 => 0:00 Tuesday, March 31, 2026 (1)
+Separation:	GapX > 0 sec
+Name:	Default Profile
+Scheme:	Count events divided by setup divisor
+Units:	Non metric (ft, mi, ft/s, mph, lb, ton)
+
+
+Column Legend: Date,Time,A,B
+
+
+In profile:	Events = 0.00 / 0.00 (0.00%)

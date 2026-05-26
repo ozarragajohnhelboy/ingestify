@@ -1,0 +1,4 @@
+Site Survey Export
+Column1,Column2,Column3
+Value1,Value2,Value3
+This file has nothing to do with traffic counting.

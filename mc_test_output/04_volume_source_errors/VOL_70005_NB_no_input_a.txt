@@ -1,0 +1,54 @@
+
+MetroCount Traffic Executive
+Event List Report
+
+EventList-1234 -- English (ENU)
+
+Datasets: 
+Site:	[70005] TEST RD
+Attribute:	ABCD1234
+Input B:	0 - Unused or unknown. - Lane= 0, Added to totals. (/2.000)
+Survey Duration:	14:00 Monday, November 17, 2025 => 9:00 Wednesday, November 19, 2025,
+Zone:	
+File:	70005 0 test.EC0 (Plus )
+Identifier:	ABCD1234 MC5900-X13 (c)MetroCount 09Nov16  
+Algorithm:	Event Count (v5.08)
+Data type:	Axle sensors - Paired (Class/Speed/Count)
+
+Profile:
+Filter time:	0:00 Tuesday, November 18, 2025 => 0:00 Wednesday, November 19, 2025 (1)
+Separation:	GapX > 0 sec
+Name:	Default Profile
+Scheme:	Count events divided by setup divisor
+Units:	Non metric (ft, mi, ft/s, mph, lb, ton)
+
+
+Column Legend: Date,Time,A,B
+
+* Tuesday, November 18, 2025
+2025-11-18,00:00,       9,       0
+2025-11-18,01:00,      41,       0
+2025-11-18,02:00,      40,       0
+2025-11-18,03:00,       0,       0
+2025-11-18,04:00,      59,       0
+2025-11-18,05:00,       2,       0
+2025-11-18,06:00,      42,       0
+2025-11-18,07:00,      24,       0
+2025-11-18,08:00,      17,       0
+2025-11-18,09:00,       9,       0
+2025-11-18,10:00,      44,       0
+2025-11-18,11:00,      21,       0
+2025-11-18,12:00,      57,       0
+2025-11-18,13:00,      25,       0
+2025-11-18,14:00,      36,       0
+2025-11-18,15:00,       0,       0
+2025-11-18,16:00,      32,       0
+2025-11-18,17:00,      45,       0
+2025-11-18,18:00,      60,       0
+2025-11-18,19:00,      49,       0
+2025-11-18,20:00,      31,       0
+2025-11-18,21:00,      30,       0
+2025-11-18,22:00,      27,       0
+2025-11-18,23:00,      25,       0
+
+In profile:	Events = 362.50 / 362.50 (100.00%)

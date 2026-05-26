@@ -1,0 +1,562 @@
+[
+  {
+    "category": "00_valid_baseline",
+    "filename": "00012345_EB.txt",
+    "path": "00_valid_baseline/00012345_EB.txt",
+    "file_type": "class",
+    "description": "Valid FHWA class file — EB direction, full 24 h",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid class file"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "00012345_WB.txt",
+    "path": "00_valid_baseline/00012345_WB.txt",
+    "file_type": "class",
+    "description": "Valid FHWA class file — WB direction, full 24 h",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid class file"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "00067890_NB.txt",
+    "path": "00_valid_baseline/00067890_NB.txt",
+    "file_type": "class",
+    "description": "Valid FHWA class file — NB direction, full 24 h",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid class file"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "00067890_SB.txt",
+    "path": "00_valid_baseline/00067890_SB.txt",
+    "file_type": "class",
+    "description": "Valid FHWA class file — SB direction, full 24 h",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid class file"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "00099001_NB.prn",
+    "path": "00_valid_baseline/00099001_NB.prn",
+    "file_type": "class",
+    "description": "Valid FHWA class file with .prn extension",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid class .prn extension accepted"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "VOL_55555_NB.txt",
+    "path": "00_valid_baseline/VOL_55555_NB.txt",
+    "file_type": "volume",
+    "description": "Valid MetroCount volume file — NB direction",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid volume file"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "VOL_55555_SB.txt",
+    "path": "00_valid_baseline/VOL_55555_SB.txt",
+    "file_type": "volume",
+    "description": "Valid MetroCount volume file — SB direction",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid volume file"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "VOL_55555_EB.txt",
+    "path": "00_valid_baseline/VOL_55555_EB.txt",
+    "file_type": "volume",
+    "description": "Valid MetroCount volume file — EB direction",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid volume file"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "VOL_55555_WB.txt",
+    "path": "00_valid_baseline/VOL_55555_WB.txt",
+    "file_type": "volume",
+    "description": "Valid MetroCount volume file — WB direction",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid volume file"
+  },
+  {
+    "category": "00_valid_baseline",
+    "filename": "00018040_valid.prn",
+    "path": "00_valid_baseline/00018040_valid.prn",
+    "file_type": "peek_prn",
+    "description": "Valid Peek legacy .prn two-direction volume file",
+    "expected_outcome": "pass",
+    "expected_outcome_label": "✅ PASS          — no issues expected",
+    "triggered_check": "Baseline: valid Peek .prn format"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "empty_file.txt",
+    "path": "01_pre_upload_blocking/empty_file.txt",
+    "file_type": "class",
+    "description": "Completely empty file (0 bytes)",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Empty file fails pre-validation"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "wrong_extension.csv",
+    "path": "01_pre_upload_blocking/wrong_extension.csv",
+    "file_type": "class",
+    "description": "Valid class content but saved with .csv extension",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "File extension not .txt or .prn fails pre-validation"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "binary_corrupt.txt",
+    "path": "01_pre_upload_blocking/binary_corrupt.txt",
+    "file_type": "class",
+    "description": "File containing raw binary / corrupt bytes",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Binary/corrupt content fails pre-validation"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "non_utf8_encoding.txt",
+    "path": "01_pre_upload_blocking/non_utf8_encoding.txt",
+    "file_type": "class",
+    "description": "File encoded in Latin-1 with non-ASCII byte sequences",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Non-UTF-8 or non-ASCII-readable text fails pre-validation"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "unknown_format.txt",
+    "path": "01_pre_upload_blocking/unknown_format.txt",
+    "file_type": "class",
+    "description": "Plain text file with no MetroCount class or volume markers",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Unknown MetroCount pattern (cannot detect class or volume) fails pre-validation"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "00011111_EB.txt",
+    "path": "01_pre_upload_blocking/00011111_EB.txt",
+    "file_type": "class",
+    "description": "Class file with proper header/footer but absolutely no data rows",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Parsed file with zero source rows fails pre-validation"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "VOL_55000_NB_zero_rows.txt",
+    "path": "01_pre_upload_blocking/VOL_55000_NB_zero_rows.txt",
+    "file_type": "volume",
+    "description": "Volume file with full header but no hourly data rows at all",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Parsed file with zero source rows fails pre-validation"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "00022222_EB.txt",
+    "path": "01_pre_upload_blocking/00022222_EB.txt",
+    "file_type": "class",
+    "description": "Class file with an invalid hour value (9999) in one row",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Any row with missing or invalid timestamp fails pre-validation"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "00033333_EB.txt",
+    "path": "01_pre_upload_blocking/00033333_EB.txt",
+    "file_type": "class",
+    "description": "Class file where timestamp 0800 + direction 1 appears twice",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Duplicate timestamps fail pre-validation — class key is timestamp + direction"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "VOL_66000_NB_dup_ts.txt",
+    "path": "01_pre_upload_blocking/VOL_66000_NB_dup_ts.txt",
+    "file_type": "volume",
+    "description": "Volume file where 08:00 appears twice",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Duplicate timestamps fail pre-validation — volume key is timestamp only"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "00044444.txt",
+    "path": "01_pre_upload_blocking/00044444.txt",
+    "file_type": "class",
+    "description": "Class file with no directional suffix in filename (no _EB/_WB/_NB/_SB)",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Class file without bound in filename requires movement mapping selection; upload disabled until all required class mappings are chosen"
+  },
+  {
+    "category": "01_pre_upload_blocking",
+    "filename": "00055000_EB.txt",
+    "path": "01_pre_upload_blocking/00055000_EB.txt",
+    "file_type": "class",
+    "description": "Class file with a row that has only 3 count columns (missing/null counts at 1100 dir=1)",
+    "expected_outcome": "pre_upload_fail",
+    "expected_outcome_label": "🔴 PRE-UPLOAD FAIL — upload should be blocked",
+    "triggered_check": "Any normalized row with null count_value fails pre-validation"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_no_begin.txt",
+    "path": "02_class_source_errors/00077777_EB_no_begin.txt",
+    "file_type": "class",
+    "description": "Class file with the *BEGIN header line removed entirely",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Missing BEGIN header"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_no_class_hdr.txt",
+    "path": "02_class_source_errors/00077777_EB_no_class_hdr.txt",
+    "file_type": "class",
+    "description": "Class file with both *CLASS column-header lines removed",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Missing CLASS header line"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_no_end.txt",
+    "path": "02_class_source_errors/00077777_EB_no_end.txt",
+    "file_type": "class",
+    "description": "Class file with the *END footer line removed",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Missing END line"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_end_mismatch.txt",
+    "path": "02_class_source_errors/00077777_EB_end_mismatch.txt",
+    "file_type": "class",
+    "description": "Class file where *END site ID (99999999) does not match *BEGIN site ID",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "END footer mismatch with BEGIN header"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_siteid_mismatch.txt",
+    "path": "02_class_source_errors/00077777_EB_siteid_mismatch.txt",
+    "file_type": "class",
+    "description": "Class file where header site ID (00099999) does not match filename site ID (00077777)",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Header site ID mismatch with filename site ID"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_dup_row.txt",
+    "path": "02_class_source_errors/00077777_EB_dup_row.txt",
+    "file_type": "class",
+    "description": "Class file with hour 1200 direction 2 appearing twice",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Duplicate class row for same date/time/direction"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_bad_datetime.txt",
+    "path": "02_class_source_errors/00077777_EB_bad_datetime.txt",
+    "file_type": "class",
+    "description": "Class file with malformed date field 'BADDATE' at hour 0900 dir 1",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Invalid class date/time row"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_negative_counts.txt",
+    "path": "02_class_source_errors/00077777_EB_negative_counts.txt",
+    "file_type": "class",
+    "description": "Class file with a negative count value (-50) in class 2 at hour 1500 dir 1",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Negative class counts"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_bad_padding.txt",
+    "path": "02_class_source_errors/00077777_EB_bad_padding.txt",
+    "file_type": "class",
+    "description": "Class file with 3-digit padding '000' (should be '0000') at hour 1000 dir 2 class 4",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "4-digit zero-padding rule violation in class count cells"
+  },
+  {
+    "category": "02_class_source_errors",
+    "filename": "00077777_EB_nonnumeric.txt",
+    "path": "02_class_source_errors/00077777_EB_nonnumeric.txt",
+    "file_type": "class",
+    "description": "Class file with non-numeric count cell 'ABCD' at hour 1700 dir 1 class 3",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Non-numeric, symbol, null-like, or malformed class count rows"
+  },
+  {
+    "category": "03_class_source_warnings",
+    "filename": "00088888_EB_not_chronological.txt",
+    "path": "03_class_source_warnings/00088888_EB_not_chronological.txt",
+    "file_type": "class",
+    "description": "Class file with hourly rows written in a shuffled / non-chronological order",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Not chronological rows warning"
+  },
+  {
+    "category": "03_class_source_warnings",
+    "filename": "00088888_EB_interval_gap.txt",
+    "path": "03_class_source_warnings/00088888_EB_interval_gap.txt",
+    "file_type": "class",
+    "description": "Class file missing hours 1000-1300 — creates a 4-hour gap in the series",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Unexpected interval gap warning with minutes and timestamps"
+  },
+  {
+    "category": "03_class_source_warnings",
+    "filename": "00088888_EB_missing_one_dir.txt",
+    "path": "03_class_source_warnings/00088888_EB_missing_one_dir.txt",
+    "file_type": "class",
+    "description": "Class file with direction 2 completely absent at hour 1400",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Missing one direction at an hour warning"
+  },
+  {
+    "category": "03_class_source_warnings",
+    "filename": "00088888_EB_spans_3_dates.txt",
+    "path": "03_class_source_warnings/00088888_EB_spans_3_dates.txt",
+    "file_type": "class",
+    "description": "Class file containing rows across three dates: Nov 17, 18, and 19 2025",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Spans more than two dates warning"
+  },
+  {
+    "category": "03_class_source_warnings",
+    "filename": "00088888_EB_high_volume.txt",
+    "path": "03_class_source_warnings/00088888_EB_high_volume.txt",
+    "file_type": "class",
+    "description": "Class file with an unrealistically high hourly total (5000+ vehicles) at hour 1700",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Hourly directional total over threshold warning"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70001_NB_no_mc_hdr.txt",
+    "path": "04_volume_source_errors/VOL_70001_NB_no_mc_hdr.txt",
+    "file_type": "volume",
+    "description": "Volume file missing the 'MetroCount Traffic Executive' top-line header",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Missing MetroCount Traffic Executive header"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70002_NB_no_el_hdr.txt",
+    "path": "04_volume_source_errors/VOL_70002_NB_no_el_hdr.txt",
+    "file_type": "volume",
+    "description": "Volume file missing the 'Event List Report' second header line",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Missing Event List Report header"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70003_NB_unparseable.txt",
+    "path": "04_volume_source_errors/VOL_70003_NB_unparseable.txt",
+    "file_type": "volume",
+    "description": "Volume file where all data rows are completely garbled / unparseable",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Unable to parse volume rows"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70004_NB_no_site.txt",
+    "path": "04_volume_source_errors/VOL_70004_NB_no_site.txt",
+    "file_type": "volume",
+    "description": "Volume file with the 'Site:' metadata line removed",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Missing Site header"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70005_NB_no_input_a.txt",
+    "path": "04_volume_source_errors/VOL_70005_NB_no_input_a.txt",
+    "file_type": "volume",
+    "description": "Volume file with the 'Input A:' direction line removed",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Missing Input A line"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70006_NB_invalid_ts.txt",
+    "path": "04_volume_source_errors/VOL_70006_NB_invalid_ts.txt",
+    "file_type": "volume",
+    "description": "Volume file with 'INVALID-DATE' as the date value at row 10:00",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Invalid timestamp row"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70007_NB_not_on_hour.txt",
+    "path": "04_volume_source_errors/VOL_70007_NB_not_on_hour.txt",
+    "file_type": "volume",
+    "description": "Volume file with a timestamp at 12:30 (should be on the hour: 12:00)",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Timestamp not on the hour"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70008_NB_dup_ts.txt",
+    "path": "04_volume_source_errors/VOL_70008_NB_dup_ts.txt",
+    "file_type": "volume",
+    "description": "Volume file where timestamp 09:00 appears twice",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Duplicate timestamp"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70009_NB_negative.txt",
+    "path": "04_volume_source_errors/VOL_70009_NB_negative.txt",
+    "file_type": "volume",
+    "description": "Volume file with a negative count (-20) at hour 15:00",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Negative counts"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70010_NB_outside_survey.txt",
+    "path": "04_volume_source_errors/VOL_70010_NB_outside_survey.txt",
+    "file_type": "volume",
+    "description": "Volume file with rows 00:00-23:00 but Survey Duration only spans 06:00-18:00",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Rows outside Survey Duration when survey/filter range exists"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70011_NB_bad_dir_code.txt",
+    "path": "04_volume_source_errors/VOL_70011_NB_bad_dir_code.txt",
+    "file_type": "volume",
+    "description": "Volume file with direction code 99 in Input A (valid codes: 1 NB, 2 EB, 3 SB, 4 WB)",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Two-tube invalid direction code"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70012_NB_nonnumeric.txt",
+    "path": "04_volume_source_errors/VOL_70012_NB_nonnumeric.txt",
+    "file_type": "volume",
+    "description": "Volume file with non-numeric count 'XXXX' at hour 07:00",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Non-numeric, symbol, null-like, or malformed volume count rows"
+  },
+  {
+    "category": "04_volume_source_errors",
+    "filename": "VOL_70013_NB_twotube_dup_ts.txt",
+    "path": "04_volume_source_errors/VOL_70013_NB_twotube_dup_ts.txt",
+    "file_type": "volume",
+    "description": "Two-tube volume file where 14:00 row appears twice (A and B channels)",
+    "expected_outcome": "post_error",
+    "expected_outcome_label": "🟠 POST-UPLOAD ERROR — error in validation report",
+    "triggered_check": "Two-tube duplicate timestamps"
+  },
+  {
+    "category": "05_volume_source_warnings",
+    "filename": "VOL_80001_NB_no_survey_dur.txt",
+    "path": "05_volume_source_warnings/VOL_80001_NB_no_survey_dur.txt",
+    "file_type": "volume",
+    "description": "Volume file with the Survey Duration: line removed entirely",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Missing parseable Survey Duration header warning"
+  },
+  {
+    "category": "05_volume_source_warnings",
+    "filename": "VOL_80002_NB_not_chronological.txt",
+    "path": "05_volume_source_warnings/VOL_80002_NB_not_chronological.txt",
+    "file_type": "volume",
+    "description": "Volume file with hourly rows written in a randomised / non-chronological order",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Not chronological rows warning"
+  },
+  {
+    "category": "05_volume_source_warnings",
+    "filename": "VOL_80003_NB_interval_gap.txt",
+    "path": "05_volume_source_warnings/VOL_80003_NB_interval_gap.txt",
+    "file_type": "volume",
+    "description": "Volume file missing hours 11:00-14:00 (4-hour gap in the hourly series)",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Unexpected interval gap warning with start/end and minute gap"
+  },
+  {
+    "category": "05_volume_source_warnings",
+    "filename": "VOL_80004_NB_high_count.txt",
+    "path": "05_volume_source_warnings/VOL_80004_NB_high_count.txt",
+    "file_type": "volume",
+    "description": "Volume file with an unrealistically high count (9999) at hour 16:00",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Hourly count above threshold warning with values"
+  },
+  {
+    "category": "05_volume_source_warnings",
+    "filename": "VOL_80005_NB_footer_mismatch.txt",
+    "path": "05_volume_source_warnings/VOL_80005_NB_footer_mismatch.txt",
+    "file_type": "volume",
+    "description": "Volume file where footer 'In profile: Events' total is 500 higher than actual row sum",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "Footer events total mismatch warning"
+  },
+  {
+    "category": "05_volume_source_warnings",
+    "filename": "VOL_80006_NB_all_zeros.txt",
+    "path": "05_volume_source_warnings/VOL_80006_NB_all_zeros.txt",
+    "file_type": "volume",
+    "description": "Volume file where every hourly count is 0 — likely a sensor or upload error",
+    "expected_outcome": "post_warning",
+    "expected_outcome_label": "🟡 POST-UPLOAD WARNING — warning in validation report",
+    "triggered_check": "All-zero normalized counts reported as warning"
+  }
+]
