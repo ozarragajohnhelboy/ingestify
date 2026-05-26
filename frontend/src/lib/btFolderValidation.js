@@ -8,6 +8,84 @@ import {
   getBaseName,
   getExtension,
 } from "./uploadClassification.js";
+import { validateUploadCsvs } from "../api/upload.js";
+
+/** Video extensions not allowed in BT Upload folder selection. */
+const BLOCKED_VIDEO_EXTENSIONS = new Set([
+  ".mp4",
+  ".mov",
+  ".avi",
+  ".mkv",
+  ".webm",
+  ".wmv",
+  ".flv",
+  ".m4v",
+  ".mpeg",
+  ".mpg",
+  ".3gp",
+  ".ogv",
+  ".ts",
+  ".mts",
+  ".m2ts",
+  ".f4v",
+  ".asf",
+]);
+
+/** Audio / music extensions not allowed in BT Upload folder selection. */
+const BLOCKED_AUDIO_EXTENSIONS = new Set([
+  ".mp3",
+  ".wav",
+  ".flac",
+  ".aac",
+  ".ogg",
+  ".oga",
+  ".wma",
+  ".m4a",
+  ".opus",
+  ".aiff",
+  ".aif",
+  ".mid",
+  ".midi",
+  ".ape",
+  ".wv",
+  ".weba",
+  ".caf",
+]);
+
+/**
+ * @param {import("./uploadClassification.js").FileItem} item
+ * @returns {"video" | "audio" | null}
+ */
+export function blockedMediaKind(item) {
+  const name = getBaseName(item.relativePath || item.file?.name || "");
+  const ext = getExtension(name);
+  if (BLOCKED_VIDEO_EXTENSIONS.has(ext)) return "video";
+  if (BLOCKED_AUDIO_EXTENSIONS.has(ext)) return "audio";
+
+  const mime = String(item.file?.type || "").toLowerCase();
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+
+  return null;
+}
+
+/**
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ */
+export function findBlockedMediaInSelection(fileItems) {
+  if (!fileItems?.length) return [];
+  return fileItems
+    .map((item) => {
+      const kind = blockedMediaKind(item);
+      if (!kind) return null;
+      return {
+        kind,
+        relativePath: item.relativePath || item.file?.name || "",
+        fileName: getBaseName(item.relativePath || item.file?.name || ""),
+      };
+    })
+    .filter(Boolean);
+}
 
 /**
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
@@ -20,6 +98,29 @@ export function validateBtFolderStructure(fileItems) {
       plottableCsv: 0,
       plottableExcel: 0,
       csvFiles: 0,
+    };
+  }
+
+  const blockedMedia = findBlockedMediaInSelection(fileItems);
+  if (blockedMedia.length > 0) {
+    const videoCount = blockedMedia.filter((f) => f.kind === "video").length;
+    const audioCount = blockedMedia.filter((f) => f.kind === "audio").length;
+    const parts = [];
+    if (videoCount) parts.push(`${videoCount} video`);
+    if (audioCount) parts.push(`${audioCount} audio`);
+    const preview = blockedMedia
+      .slice(0, 6)
+      .map((f) => f.relativePath)
+      .join("\n");
+    const more = blockedMedia.length > 6 ? `\n(+${blockedMedia.length - 6} more)` : "";
+    return {
+      ok: false,
+      summary: `BT Upload does not accept video or audio files (${parts.join(", ")}). Remove files such as .mp4, .mov, .mp3, .wav, etc. from this folder and try again.`,
+      technical: `${preview}${more}`,
+      plottableCsv: 0,
+      plottableExcel: 0,
+      csvFiles: 0,
+      blockedMediaCount: blockedMedia.length,
     };
   }
 
@@ -78,6 +179,90 @@ export function plottableCsvUploadRows(fileItems) {
 
 const MAX_VALIDATE_FILES = 24;
 const MAX_BYTES_PER_FILE = 5 * 1024 * 1024;
+const LOCAL_READ_MAX_BYTES = MAX_BYTES_PER_FILE;
+
+/**
+ * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @returns {Promise<{ label: string; error: string }[]>}
+ */
+export async function validatePlottableCsvsLocally(fileItems) {
+  const rows = plottableCsvUploadRows(fileItems);
+  const failures = [];
+
+  for (const row of rows) {
+    const label =
+      getBaseName(row.relativePath || "") ||
+      getBaseName(row.generatedPath || "") ||
+      row.generatedPath ||
+      "CSV file";
+    const file = row.file;
+    if (!file || file.size === 0) {
+      failures.push({ label, error: "File is empty." });
+      continue;
+    }
+
+    const readLen = Math.min(file.size, LOCAL_READ_MAX_BYTES);
+    const bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
+
+    if (bytes.includes(0)) {
+      failures.push({ label, error: "Corrupted or invalid CSV (binary content detected)." });
+      continue;
+    }
+
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      failures.push({ label, error: "Corrupted or unreadable CSV (not valid UTF-8 text)." });
+      continue;
+    }
+
+    if (!text.trim()) {
+      failures.push({ label, error: "File is empty." });
+      continue;
+    }
+
+    if (file.size <= LOCAL_READ_MAX_BYTES) {
+      const lines = text.replace(/\r\n/g, "\n").split("\n");
+      let seenTime = false;
+      let dataRows = 0;
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const firstCell = trimmed.split(",")[0].replace(/^"|"$/g, "").trim().toUpperCase();
+        if (firstCell === "TIME") {
+          seenTime = true;
+          continue;
+        }
+        if (seenTime) dataRows += 1;
+      }
+      if (!seenTime) {
+        failures.push({ label, error: "Invalid CSV format (missing TIME row)." });
+      } else if (dataRows === 0) {
+        failures.push({
+          label,
+          error: "No count data in file (empty after header or no data rows).",
+        });
+      }
+    }
+  }
+
+  return failures;
+}
+
+/**
+ * @param {{ label: string; error: string }[]} failures
+ */
+export function formatLocalCsvValidationAlert(failures) {
+  if (!failures.length) return null;
+  const lines = failures.slice(0, 5).map((f) => `${f.label}: ${f.error}`);
+  const more = failures.length > 5 ? ` (+${failures.length - 5} more)` : "";
+  return {
+    summary: `${failures.length} manual-count CSV file(s) are empty or corrupted.${more}`,
+    technical: lines.join("\n"),
+  };
+}
 
 /**
  * @param {File} file
@@ -99,8 +284,10 @@ export async function readFileBase64Limited(file, maxBytes = MAX_BYTES_PER_FILE)
  * Build payload for POST /api/upload/validate-csvs (capped file count/size).
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  */
-export async function buildCsvValidationPayload(fileItems) {
-  const rows = plottableCsvUploadRows(fileItems).slice(0, MAX_VALIDATE_FILES);
+/**
+ * @param {ReturnType<typeof plottableCsvUploadRows>} rows
+ */
+export async function buildCsvValidationPayloadFromRows(rows) {
   const items = [];
   for (const row of rows) {
     items.push({
@@ -110,6 +297,33 @@ export async function buildCsvValidationPayload(fileItems) {
     });
   }
   return items;
+}
+
+/** @param {import("./uploadClassification.js").FileItem[]} fileItems */
+export async function buildCsvValidationPayload(fileItems) {
+  return buildCsvValidationPayloadFromRows(
+    plottableCsvUploadRows(fileItems).slice(0, MAX_VALIDATE_FILES)
+  );
+}
+
+/**
+ * Validate every plottable manual-count CSV (batched API calls).
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {string | undefined} requestId
+ */
+export async function validateAllPlottableCsvs(fileItems, requestId) {
+  const rows = plottableCsvUploadRows(fileItems);
+  const allResults = [];
+
+  for (let offset = 0; offset < rows.length; offset += MAX_VALIDATE_FILES) {
+    const batch = rows.slice(offset, offset + MAX_VALIDATE_FILES);
+    const items = await buildCsvValidationPayloadFromRows(batch);
+    if (!items.length) continue;
+    const data = await validateUploadCsvs(items, requestId);
+    allResults.push(...(data?.results || []));
+  }
+
+  return { results: allResults };
 }
 
 /**
@@ -125,7 +339,7 @@ export function formatCsvValidationAlert(data) {
   });
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
   return {
-    summary: `${bad.length} manual-count CSV file(s) failed validation.${more}`,
+    summary: `${bad.length} manual-count CSV file(s) are empty, corrupted, or invalid.${more}`,
     technical: lines.join("\n"),
   };
 }
