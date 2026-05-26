@@ -185,8 +185,6 @@ def _prepare_metrocount_file_for_bulk_insert(
             tmp_path,
             original_filename=file_name,
         )
-        if validation_errors:
-            raise HTTPException(status_code=400, detail={"message": "MetroCount validation failed", "errors": validation_errors})
 
         filename_movement = extract_mc_movement_from_filename(file_name)
         class_movement_pair: str | None = None
@@ -230,7 +228,11 @@ def _prepare_metrocount_file_for_bulk_insert(
         # Return the user-uploaded filename (not the temporary path) so UI can map per-file results.
         result["source_file"] = file_name
         result["kind"] = detected_kind or result.get("kind")
-        result["meta"] = {**(result.get("meta") or {}), "validation_warnings": validation_warnings}
+        result["meta"] = {
+            **(result.get("meta") or {}),
+            "validation_warnings": validation_warnings,
+            "validation_errors": validation_errors,
+        }
 
         parsed = parse_mc_txt_file(tmp_path)
         if not parsed or not parsed.get("rows"):
@@ -276,7 +278,10 @@ def _prepare_metrocount_file_for_bulk_insert(
         result["validation_report"] = build_mc_validation_report(
             parsed={**parsed, "kind": parsed.get("kind") or result.get("kind")},
             normalized_rows=normalized_rows,
-            validation_warnings=validation_warnings,
+            validation_warnings=[
+                *[f"[error] {message}" for message in validation_errors],
+                *[f"[warning] {message}" for message in validation_warnings],
+            ],
         )
 
         derived_project_ref = _project_ref_from_filename(file_name)

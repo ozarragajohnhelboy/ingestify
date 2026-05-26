@@ -480,7 +480,7 @@ def validate_mc_preupload_file(
     *,
     original_filename: str | None = None,
 ) -> tuple[list[str], Literal["class", "volume"] | None]:
-    errors, _warnings, kind = validate_mc_upload_file(path, original_filename=original_filename)
+    kind = detect_mc_txt_kind(path)
     deduped_errors: list[str] = []
     seen_errors: set[str] = set()
 
@@ -491,16 +491,19 @@ def validate_mc_preupload_file(
         seen_errors.add(msg)
         deduped_errors.append(msg)
 
-    for error in errors:
-        add_error(error)
-
     # Enforce filename conventions at pre-upload time so users get feedback before enqueue.
     if original_filename:
         filename_error = validate_mc_filename(original_filename)
         if filename_error:
             add_error(filename_error)
 
+    lines = _read_lines(path)
+    non_empty = [line.strip() for line in lines if line.strip()]
+    if not non_empty:
+        add_error("File has no readable content")
+
     if kind is None:
+        add_error("Unknown MetroCount TXT format")
         return deduped_errors, kind
 
     parsed = parse_mc_txt_file(path)
@@ -513,53 +516,38 @@ def validate_mc_preupload_file(
         add_error("File has no data rows for upload")
         return deduped_errors, kind
 
-    normalized_rows = normalize_mc_txt_rows(
-        {**parsed, "kind": kind, "source_file": original_filename or Path(path).name}
-    )
-    if not normalized_rows:
-        add_error("File has no normalized rows to upload")
-
-    null_count_rows = 0
-    invalid_timestamp_rows = 0
-    duplicate_count = 0
-    class_seen: set[tuple[str, str]] = set()
-    volume_seen: set[str] = set()
-
-    for row in normalized_rows:
-        if row.get("count_value") is None:
-            null_count_rows += 1
-        ts = _coerce_dt(row.get("interval_start"))
-        if ts is None:
-            invalid_timestamp_rows += 1
-
-    if kind == _KIND_CLASS:
-        for row in parsed_rows:
-            ts = _coerce_dt(row.get("interval_start"))
-            direction = str(row.get("direction") or "")
-            if ts is None:
-                continue
-            key = (ts.isoformat(), direction)
-            if key in class_seen:
-                duplicate_count += 1
-            class_seen.add(key)
-    else:
-        for row in parsed_rows:
-            ts = _coerce_dt(row.get("interval_start"))
-            if ts is None:
-                continue
-            key = ts.isoformat()
-            if key in volume_seen:
-                duplicate_count += 1
-            volume_seen.add(key)
-
-    if null_count_rows:
-        add_error(f"{null_count_rows} row(s) have null count values")
-    if invalid_timestamp_rows:
-        add_error(f"{invalid_timestamp_rows} row(s) have missing or invalid timestamps")
-    if duplicate_count:
-        add_error(f"{duplicate_count} duplicate timestamp row(s) were detected")
+    if not _parsed_rows_have_count_values(parsed, kind):
+        add_error("File has completely empty count fields")
 
     return deduped_errors, kind
+
+
+def _parsed_rows_have_count_values(parsed: dict[str, Any], kind: Literal["class", "volume"] | None) -> bool:
+    rows = list(parsed.get("rows") or [])
+    if not rows:
+        return False
+
+    if kind == _KIND_CLASS:
+        for row in rows:
+            counts = row.get("class_counts") or []
+            if any(isinstance(value, (int, float)) for value in counts):
+                return True
+        return False
+
+    if parsed.get("format") == "two_tube":
+        for row in rows:
+            lane_1 = row.get("lane_1")
+            lane_2 = row.get("lane_2")
+            if isinstance(lane_1, (int, float)) or isinstance(lane_2, (int, float)):
+                return True
+        return False
+
+    for row in rows:
+        channel_a = row.get("channel_a")
+        channel_b = row.get("channel_b")
+        if isinstance(channel_a, (int, float)) or isinstance(channel_b, (int, float)):
+            return True
+    return False
 
 
 def _validate_class_file(
@@ -1082,8 +1070,41 @@ def build_mc_validation_report(
         seen.add(key)
         issues.append({"severity": sev, "category": cat, "message": msg})
 
+    def add_validator_message(message: str) -> None:
+        text = str(message or "").strip()
+        if not text:
+            return
+
+        severity = "warning"
+        lowered = text.lower()
+        if lowered.startswith("[error]"):
+            severity = "error"
+            text = text[len("[error]"):].strip()
+            lowered = text.lower()
+        elif lowered.startswith("[warning]"):
+            severity = "warning"
+            text = text[len("[warning]"):].strip()
+            lowered = text.lower()
+
+        category = "source"
+        data_terms = (
+            "count",
+            "timestamp",
+            "duplicate",
+            "non-numeric",
+            "malformed",
+            "negative",
+            "outside survey duration",
+            "row time must be on the hour",
+            "data row",
+        )
+        if any(term in lowered for term in data_terms):
+            category = "values"
+
+        add_issue(severity, category, text)
+
     for warning in validation_warnings or []:
-        add_issue("warning", "source", warning)
+        add_validator_message(warning)
 
     kind = str(parsed.get("kind") or "").lower()
     parsed_rows = list(parsed.get("rows") or [])
