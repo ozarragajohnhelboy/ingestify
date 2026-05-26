@@ -45,7 +45,6 @@ import {
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
-
 function resolveProjectCodeForDb(manualCountProject, projectPathSegments) {
   if (manualCountProject) return manualCountProject;
   if (projectPathSegments?.length) return projectPathSegments.join("-");
@@ -85,6 +84,7 @@ export function useBtUpload() {
   const [dbValidationLoading, setDbValidationLoading] = useState(false);
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
+  const dbValidationGen = useRef(0);
   const [metrocountPrevalidation, setMetrocountPrevalidation] = useState({
     status: "idle",
     okFiles: 0,
@@ -214,12 +214,60 @@ export function useBtUpload() {
   const showDbValidationTab =
     isBtUpload && postUploadMinimalUi && plottableUploadedCsvs.length > 0 && Boolean(destinationPrefix);
 
+  const hasActiveSession = useMemo(() => {
+    if (loading || csvValidating || dbValidationLoading) return true;
+    if (fileItems.length > 0) return true;
+    if (projectId.trim() || locationId.trim()) return true;
+    if (result) return true;
+    if (retryQueue.length > 0) return true;
+    if (showConfirmModal || showMetrocountExistingModal) return true;
+    if (trjDetection.status === "checking") return true;
+    if (metrocountPrevalidation.status === "checking") return true;
+    return false;
+  }, [
+    loading,
+    csvValidating,
+    dbValidationLoading,
+    fileItems.length,
+    projectId,
+    locationId,
+    result,
+    retryQueue.length,
+    showConfirmModal,
+    showMetrocountExistingModal,
+    trjDetection.status,
+    metrocountPrevalidation.status,
+  ]);
+
   const dbValidationIssueCount = dbValidationResult?.total_issues ?? 0;
   const dbValidationHasIssues = dbValidationResult
-    ? !dbValidationResult.ok && (dbValidationResult.files_checked || 0) > 0
+    ? dbValidationResult.files_with_issues > 0
+      ? true
+      : !dbValidationLoading && (dbValidationResult.files_checked || 0) > 0
+        ? false
+        : null
     : null;
 
+  const buildDbValidationSummary = (fileResults, totalFiles) => {
+    const checked = fileResults.filter((file) => !file.skipped);
+    const filesWithIssues = checked.filter((file) => !file.ok).length;
+    const totalIssues = checked.reduce(
+      (sum, file) => sum + Object.values(file.issue_counts || {}).reduce((a, b) => a + b, 0),
+      0
+    );
+    return {
+      ok: checked.length > 0 && filesWithIssues === 0,
+      project_code: projectPathSegments?.join("-") || "",
+      files_checked: checked.length,
+      files_with_issues: filesWithIssues,
+      total_issues: totalIssues,
+      total_files: totalFiles,
+      results: checked,
+    };
+  };
+
   const resetDbValidation = () => {
+    dbValidationGen.current += 1;
     setDbValidationOpen(false);
     setDbValidationLoading(false);
     setDbValidationResult(null);
@@ -230,36 +278,70 @@ export function useBtUpload() {
     const csvFiles = (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
+    const gen = ++dbValidationGen.current;
+    const objectNames = csvFiles.map((item) => item.filename);
+    const projectCode = projectPathSegments.join("-");
+    const requestId = newRequestId();
+    const BATCH_SIZE = 24;
+
     setDbValidationLoading(true);
     setDbValidationError(null);
-    const requestId = newRequestId();
+    setDbValidationResult(buildDbValidationSummary([], objectNames.length));
+
+    const publish = (fileResults) => {
+      if (gen !== dbValidationGen.current) return;
+      setDbValidationResult(buildDbValidationSummary(fileResults, objectNames.length));
+    };
+
     try {
-      const data = await validateJobTransData(
-        {
-          project_code: projectPathSegments.join("-"),
-          destination_prefix: destinationPrefix,
-          object_names: csvFiles.map((item) => item.filename),
-        },
-        requestId
-      );
-      setDbValidationResult(data);
+      const allResults = [];
+      for (let offset = 0; offset < objectNames.length; offset += BATCH_SIZE) {
+        if (gen !== dbValidationGen.current) return;
+        const batch = objectNames.slice(offset, offset + BATCH_SIZE);
+        const data = await validateJobTransData(
+          {
+            project_code: projectCode,
+            destination_prefix: destinationPrefix,
+            object_names: batch,
+          },
+          requestId
+        );
+        const batchResults = data?.results || [];
+        allResults.push(...batchResults);
+        publish(allResults);
+      }
     } catch (err) {
-      setDbValidationResult(null);
+      if (gen !== dbValidationGen.current) return;
+      publish([]);
+      setDbValidationResult({
+        ok: false,
+        project_code: projectCode,
+        files_checked: 0,
+        files_with_issues: 1,
+        total_issues: 1,
+        total_files: objectNames.length,
+        results: [],
+      });
       setDbValidationError(friendlyTopLevelApiError(err, requestId));
     } finally {
-      setDbValidationLoading(false);
+      if (gen === dbValidationGen.current) setDbValidationLoading(false);
     }
   };
 
   const onToggleDbValidation = () => {
     const next = !dbValidationOpen;
     setDbValidationOpen(next);
-    if (next && !dbValidationLoading && (!dbValidationResult || dbValidationError)) {
+    if (next && !dbValidationLoading && (!dbValidationResult?.results?.length || dbValidationError)) {
       void runDbValidation();
     }
   };
 
   const onCloseDbValidation = () => setDbValidationOpen(false);
+
+  const onRecheckDbValidation = () => {
+    if (dbValidationLoading) return;
+    void runDbValidation();
+  };
 
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
@@ -1196,6 +1278,7 @@ export function useBtUpload() {
     btFolderValid,
     projectMismatchCodes,
     postUploadMinimalUi,
+    hasActiveSession,
     bannerAlert,
     csvValidationOk,
     csvValidating,
@@ -1208,6 +1291,7 @@ export function useBtUpload() {
     dbValidationHasIssues,
     onToggleDbValidation,
     onCloseDbValidation,
+    onRecheckDbValidation,
     loading,
     uploadProgress,
     canUpload,

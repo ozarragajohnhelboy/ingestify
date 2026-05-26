@@ -1,9 +1,8 @@
-"""Post-upload validation of manual-count CSV data in tbl_job_trans."""
+"""Post-upload validation of manual-count data in tbl_job_trans (database only)."""
 
 from __future__ import annotations
 
-import csv
-import io
+import json
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -11,10 +10,13 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.config import get_settings
 from app.db import get_engine
-from app.services.alg_parity import floor_to_15_min, parse_interval_start
-from app.services.gcs_client import download_blob_bytes
+from app.services.alg_parity import (
+    floor_to_15_min,
+    get_manual_count_project_base,
+    get_project_base,
+    resolve_manual_count_project_code,
+)
 
 _INTERVAL_STEP = timedelta(minutes=15)
 _COUNT_CELL_RE = re.compile(r"^-?\d+$")
@@ -47,90 +49,97 @@ def _find_missing_intervals(times: list[datetime]) -> list[str]:
     return missing
 
 
-def _scan_csv_quality(
-    file_bytes: bytes,
+def _find_trans_id(
+    conn: Any,
     *,
-    object_name: str,
+    project_code: str,
     filename: str,
-) -> dict[str, list[dict[str, str]]]:
-    """Scan raw CSV for interval gaps and bad movement cells."""
-    missing_intervals: list[dict[str, str]] = []
-    empty_cells: list[dict[str, str]] = []
-    invalid_numeric_cells: list[dict[str, str]] = []
+    object_name: str,
+    destination_prefix: str,
+) -> str | None:
+    name = Path(object_name.replace("\\", "/")).name
+    norm_object = object_name.replace("\\", "/").lstrip("/")
 
-    text_data = file_bytes.decode("utf-8-sig")
-    reader = csv.reader(io.StringIO(text_data))
-    headers: list[str] | None = None
-    parsed_times: list[datetime] = []
+    codes: list[str] = []
+    file_base = get_manual_count_project_base(name)
+    if file_base:
+        codes.append(file_base)
+    resolved, _ = resolve_manual_count_project_code(name, destination_prefix, file_label="CSV")
+    if resolved:
+        codes.append(resolved)
+    path_base = get_project_base(destination_prefix.replace("/", "-"))
+    if path_base:
+        codes.append(path_base)
+    match = re.search(r"\d{2}-\d{6}", project_code or "")
+    if match:
+        codes.append(match.group(0))
+    if project_code.strip():
+        codes.append(project_code.strip())
 
-    for raw_row in reader:
-        if not raw_row:
-            continue
-        if headers is None:
-            if (raw_row[0] or "").strip().upper() == "TIME":
-                headers = [(cell or "").strip().upper() for cell in raw_row]
-            continue
+    for code in dict.fromkeys(codes):
+        row = conn.execute(
+            text(
+                """
+                SELECT d.trans_id::text
+                FROM dim_job_trans d
+                JOIN dim_proj p ON p.proj_id = d.proj_id
+                WHERE p.project_code = :code
+                  AND d.file_name = :fn
+                  AND d.source = 'csv'
+                  AND d.trans_type = 'source_file'
+                ORDER BY d.created_at DESC
+                LIMIT 1
+                """
+            ),
+            {"code": code, "fn": name},
+        ).fetchone()
+        if row:
+            return row[0]
 
-        row = {header: raw_row[idx] if idx < len(raw_row) else "" for idx, header in enumerate(headers or [])}
-        time_raw = (row.get("TIME") or "").strip()
-        interval_start = parse_interval_start(time_raw)
-        if interval_start is None:
-            continue
-        parsed_times.append(interval_start)
-
-        for movement in (headers or [])[1:]:
-            movement = (movement or "").strip().upper()
-            if not movement:
-                continue
-            raw_value = row.get(movement, "")
-            cell = (raw_value or "").strip()
-            if not cell:
-                empty_cells.append(
-                    {
-                        "time": time_raw or _fmt_interval(interval_start),
-                        "column": movement,
-                        "value": "",
-                    }
-                )
-                continue
-            if not _COUNT_CELL_RE.fullmatch(cell):
-                invalid_numeric_cells.append(
-                    {
-                        "time": time_raw or _fmt_interval(interval_start),
-                        "column": movement,
-                        "value": cell,
-                    }
-                )
-
-    for gap in _find_missing_intervals(parsed_times):
-        missing_intervals.append({"interval": gap})
-
-    return {
-        "missing_intervals": missing_intervals[:_MAX_ISSUES_PER_FILE],
-        "empty_cells": empty_cells[:_MAX_ISSUES_PER_FILE],
-        "invalid_numeric_cells": invalid_numeric_cells[:_MAX_ISSUES_PER_FILE],
-    }
-
-
-def _find_trans_id(conn: Any, *, project_code: str, filename: str) -> str | None:
     row = conn.execute(
         text(
             """
-            SELECT d.trans_id::text
-            FROM dim_job_trans d
-            JOIN dim_proj p ON p.proj_id = d.proj_id
-            WHERE p.project_code = :code
-              AND d.file_name = :fn
-              AND d.source = 'csv'
-              AND d.trans_type = 'source_file'
-              AND d.payload->>'status' = 'downloaded'
-            ORDER BY d.created_at DESC
+            SELECT trans_id::text
+            FROM dim_job_trans
+            WHERE file_name = :fn
+              AND source = 'csv'
+              AND trans_type = 'source_file'
+              AND payload->>'object_name' = :obj
+            ORDER BY created_at DESC
             LIMIT 1
             """
         ),
-        {"code": project_code, "fn": filename},
+        {"fn": name, "obj": norm_object},
     ).fetchone()
-    return row[0] if row else None
+    if row:
+        return row[0]
+
+    return None
+
+
+def _db_distinct_intervals(conn: Any, trans_id: str) -> list[datetime]:
+    rows = conn.execute(
+        text(
+            """
+            SELECT DISTINCT interval_start
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+              AND interval_start IS NOT NULL
+            ORDER BY interval_start
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchall()
+    out: list[datetime] = []
+    for (interval_start,) in rows:
+        if isinstance(interval_start, datetime):
+            out.append(_norm_interval(interval_start))
+    return out
+
+
+def _db_missing_interval_gaps(conn: Any, trans_id: str) -> list[dict[str, str]]:
+    times = _db_distinct_intervals(conn, trans_id)
+    return [{"interval": gap} for gap in _find_missing_intervals(times)[:_MAX_ISSUES_PER_FILE]]
 
 
 def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
@@ -163,40 +172,69 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
     return out
 
 
-def _db_missing_intervals(conn: Any, trans_id: str, expected_times: list[datetime]) -> list[dict[str, str]]:
+def _db_payload_cell_issues(conn: Any, trans_id: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Empty / non-numeric source cells from tbl_job_trans.payload (no GCS read)."""
     rows = conn.execute(
         text(
             """
-            SELECT DISTINCT interval_start
+            SELECT interval_start, movement, payload
             FROM tbl_job_trans
             WHERE trans_id = CAST(:tid AS uuid)
-            ORDER BY interval_start
+            ORDER BY interval_start, movement
+            LIMIT 5000
             """
         ),
         {"tid": trans_id},
     ).fetchall()
-    db_times: list[datetime] = []
-    for (interval_start,) in rows:
-        if isinstance(interval_start, datetime):
-            db_times.append(_norm_interval(interval_start))
-    expected = sorted({_norm_interval(t) for t in expected_times})
-    if not expected:
-        return []
-    expected_set = set(expected)
-    db_set = set(db_times)
-    missing = sorted(expected_set - db_set)
-    return [{"interval": _fmt_interval(t)} for t in missing[:_MAX_ISSUES_PER_FILE]]
 
+    empty_cells: list[dict[str, str]] = []
+    invalid_numeric_cells: list[dict[str, str]] = []
+    seen_empty: set[tuple[str, str]] = set()
+    seen_invalid: set[tuple[str, str]] = set()
 
-def _download_csv_bytes(*, destination_prefix: str, object_name: str) -> bytes:
-    settings = get_settings()
-    bucket = settings.gcs_bucket_name.strip()
-    if not bucket:
-        raise RuntimeError("GCS bucket is not configured.")
-    prefix = destination_prefix.strip().strip("/")
-    rel = object_name.lstrip("/").replace("\\", "/")
-    blob = f"{prefix}/{rel}" if prefix else rel
-    return download_blob_bytes(bucket, blob)
+    for interval_start, movement, payload_raw in rows:
+        movement_key = str(movement or "").strip().upper()
+        if not movement_key:
+            continue
+
+        payload = payload_raw
+        if isinstance(payload_raw, str):
+            try:
+                payload = json.loads(payload_raw)
+            except json.JSONDecodeError:
+                payload = {}
+        if not isinstance(payload, dict):
+            continue
+
+        source_row = payload.get("source_row")
+        if not isinstance(source_row, dict):
+            continue
+
+        cell = str(source_row.get(movement_key, "")).strip()
+        ts = interval_start
+        if isinstance(ts, datetime) and ts.tzinfo is not None:
+            ts = ts.replace(tzinfo=None)
+        time_label = (
+            str(payload.get("time") or "").strip()
+            or (ts.strftime("%m/%d/%Y %H:%M") if isinstance(ts, datetime) else str(ts))
+        )
+
+        if not cell:
+            key = (time_label, movement_key)
+            if key not in seen_empty and len(empty_cells) < _MAX_ISSUES_PER_FILE:
+                seen_empty.add(key)
+                empty_cells.append({"time": time_label, "column": movement_key, "value": ""})
+            continue
+
+        if not _COUNT_CELL_RE.fullmatch(cell):
+            key = (time_label, movement_key)
+            if key not in seen_invalid and len(invalid_numeric_cells) < _MAX_ISSUES_PER_FILE:
+                seen_invalid.add(key)
+                invalid_numeric_cells.append(
+                    {"time": time_label, "column": movement_key, "value": cell}
+                )
+
+    return empty_cells, invalid_numeric_cells
 
 
 def validate_job_trans_file(
@@ -205,7 +243,8 @@ def validate_job_trans_file(
     destination_prefix: str,
     object_name: str,
 ) -> dict[str, Any]:
-    """Validate one plotted manual-count CSV against source bytes and tbl_job_trans."""
+    """Validate one plotted manual-count file using tbl_job_trans only (no GCS)."""
+    _ = destination_prefix
     name = Path(object_name.replace("\\", "/")).name
     if not name.lower().endswith(".csv"):
         return {
@@ -230,75 +269,34 @@ def validate_job_trans_file(
             "issue_counts": {},
         }
 
-    try:
-        file_bytes = _download_csv_bytes(destination_prefix=destination_prefix, object_name=object_name)
-    except Exception as exc:
-        return {
-            "object_name": object_name,
-            "file_name": name,
-            "ok": False,
-            "skipped": True,
-            "skip_reason": f"Could not read uploaded CSV from storage: {exc}",
-            "issues": {},
-            "issue_counts": {},
-        }
-
-    try:
-        csv_issues = _scan_csv_quality(file_bytes, object_name=object_name, filename=name)
-    except UnicodeDecodeError:
-        return {
-            "object_name": object_name,
-            "file_name": name,
-            "ok": False,
-            "skipped": False,
-            "issues": {
-                "invalid_numeric_cells": [
-                    {"time": "", "column": "", "value": "File is not valid UTF-8 text."}
-                ]
-            },
-            "issue_counts": {"invalid_numeric_cells": 1},
-        }
-
-    parsed_times: list[datetime] = []
-    text_data = file_bytes.decode("utf-8-sig")
-    reader = csv.reader(io.StringIO(text_data))
-    headers: list[str] | None = None
-    for raw_row in reader:
-        if not raw_row:
-            continue
-        if headers is None:
-            if (raw_row[0] or "").strip().upper() == "TIME":
-                headers = [(cell or "").strip().upper() for cell in raw_row]
-            continue
-        row = {header: raw_row[idx] if idx < len(raw_row) else "" for idx, header in enumerate(headers or [])}
-        interval_start = parse_interval_start(row.get("TIME", ""))
-        if interval_start is not None:
-            parsed_times.append(interval_start)
-
     with engine.connect() as conn:
-        trans_id = _find_trans_id(conn, project_code=project_code, filename=name)
+        trans_id = _find_trans_id(
+            conn,
+            project_code=project_code,
+            filename=name,
+            object_name=object_name,
+            destination_prefix=destination_prefix,
+        )
         if not trans_id:
             return {
                 "object_name": object_name,
                 "file_name": name,
                 "ok": False,
                 "skipped": True,
-                "skip_reason": "No tbl_job_trans plot found for this file yet.",
-                "issues": csv_issues,
-                "issue_counts": {k: len(v) for k, v in csv_issues.items()},
+                "skip_reason": "No database plot found for this file yet.",
+                "issues": {},
+                "issue_counts": {},
             }
 
-        db_issues = {
+        empty_cells, invalid_numeric_cells = _db_payload_cell_issues(conn, trans_id)
+        issues = {
+            "missing_intervals": _db_missing_interval_gaps(conn, trans_id),
+            "empty_cells": empty_cells,
+            "invalid_numeric_cells": invalid_numeric_cells,
             "null_count_values": _db_null_counts(conn, trans_id),
-            "db_missing_intervals": _db_missing_intervals(conn, trans_id, parsed_times),
+            "db_missing_intervals": [],
         }
 
-    issues = {
-        "missing_intervals": csv_issues["missing_intervals"],
-        "empty_cells": csv_issues["empty_cells"],
-        "invalid_numeric_cells": csv_issues["invalid_numeric_cells"],
-        **db_issues,
-    }
     issue_counts = {key: len(val) for key, val in issues.items()}
     total_issues = sum(issue_counts.values())
     return {
@@ -318,7 +316,7 @@ def validate_job_trans_batch(
     destination_prefix: str,
     object_names: list[str],
 ) -> dict[str, Any]:
-    """Validate a batch of uploaded manual-count CSV files."""
+    """Validate a batch of uploaded manual-count CSV files (database only)."""
     results = [
         validate_job_trans_file(
             project_code=project_code,
