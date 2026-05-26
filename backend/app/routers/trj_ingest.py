@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from google.api_core.exceptions import NotFound
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -11,7 +14,9 @@ from app.rate_limit import limiter
 from app.config import get_settings
 from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
 from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
+from app.services.gcs_client import get_gcs_client
 from app.services.rabbitmq_client import publish_message
+from app.services.raw_ingest import load_trj_payload_bytes
 from app.services.trj_ingest import (
     build_trj_source_prefix,
     find_trj_blobs,
@@ -84,13 +89,144 @@ class TrjIngestResponse(BaseModel):
     message: str
 
 
+class TrjFolderCount(BaseModel):
+    folder: str
+    trj_file_count: int
+
+
+class TrjInvalidFile(BaseModel):
+    file_name: str
+    object_name: str
+    reason: str
+
+
 class TrjDetectResponse(BaseModel):
     project_id: str
     location_id: str
     bucket: str
     source_prefix: str
     trj_file_count: int
+    total_detected_trj_file_count: int
+    folder_counts: list[TrjFolderCount] = Field(default_factory=list)
+    invalid_trj_files: list[TrjInvalidFile] = Field(default_factory=list)
     message: str
+
+
+def _trj_folder_counts(*, source_prefix: str, blobs: list) -> list[TrjFolderCount]:
+    prefix = str(source_prefix or "").strip().replace("\\", "/").strip("/")
+    if prefix:
+        prefix = f"{prefix}/"
+
+    visible_folders = _detect_trj_child_folders(source_prefix=source_prefix)
+    counts: dict[str, int] = {folder: 0 for folder in visible_folders}
+    for blob in blobs:
+        name = str(getattr(blob, "name", "") or "")
+        if prefix and not name.startswith(prefix):
+            return []
+        relative_name = name[len(prefix) :] if prefix else name
+        parts = [part for part in relative_name.split("/") if part]
+        if len(parts) < 2:
+            return []
+        folder = parts[0].strip()
+        counts[folder] = counts.get(folder, 0) + 1
+
+    if not counts:
+        return []
+
+    return [
+        TrjFolderCount(folder=folder, trj_file_count=counts[folder])
+        for folder in sorted(counts)
+    ]
+
+
+def _detect_trj_child_folders(*, source_prefix: str) -> list[str]:
+    settings = get_settings()
+    bucket_name = settings.gcs_bucket_name
+    prefix = str(source_prefix or "").strip().replace("\\", "/").strip("/")
+    if prefix:
+        prefix = f"{prefix}/"
+
+    client = get_gcs_client()
+    list_kwargs = {
+        "prefix": prefix,
+        "delimiter": "/",
+        "max_results": 2000,
+    }
+    try:
+        try:
+            iterator = client.list_blobs(bucket_name, include_trailing_delimiter=True, **list_kwargs)
+        except TypeError:
+            iterator = client.list_blobs(bucket_name, **list_kwargs)
+        direct_objects = list(iterator)
+    except NotFound:
+        return []
+
+    folders: set[str] = set()
+    for child_prefix in iterator.prefixes or []:
+        child = str(child_prefix)
+        if not child.startswith(prefix):
+            continue
+        first_segment = child[len(prefix) :].strip("/").split("/")[0]
+        if first_segment:
+            folders.add(first_segment)
+
+    for blob in direct_objects:
+        name = str(getattr(blob, "name", "") or "")
+        if not name.startswith(prefix):
+            continue
+        parts = [part for part in name[len(prefix) :].split("/") if part]
+        if len(parts) >= 2:
+            folders.add(parts[0])
+
+    try:
+        recursive_blobs = client.list_blobs(bucket_name, prefix=prefix, max_results=5000)
+    except NotFound:
+        recursive_blobs = []
+
+    for blob in recursive_blobs:
+        name = str(getattr(blob, "name", "") or "")
+        if not name.startswith(prefix):
+            continue
+        parts = [part for part in name[len(prefix) :].split("/") if part]
+        if len(parts) >= 2:
+            folders.add(parts[0])
+
+    return sorted(folders)
+
+
+def _validate_trj_blobs_for_detection(blobs: list[Any]) -> tuple[list[Any], list[TrjInvalidFile]]:
+    valid_blobs: list[Any] = []
+    invalid_files: list[TrjInvalidFile] = []
+
+    for blob in blobs:
+        object_name = str(getattr(blob, "name", "") or "")
+        file_name = Path(object_name).name or object_name
+        try:
+            if int(getattr(blob, "size", 0) or 0) == 0:
+                raise ValueError("empty TRJ file")
+            payload = load_trj_payload_bytes(
+                blob.download_as_bytes(),
+                suffix=Path(object_name).suffix,
+            )
+            if not isinstance(payload, dict):
+                raise ValueError("decoded payload is not an object")
+            valid_blobs.append(blob)
+        except Exception:
+            reason = "empty TRJ file" if int(getattr(blob, "size", 0) or 0) == 0 else "cannot decode TRJ payload"
+            invalid_files.append(
+                TrjInvalidFile(
+                    file_name=file_name,
+                    object_name=object_name,
+                    reason=reason,
+                )
+            )
+
+    return valid_blobs, invalid_files
+
+
+def _invalid_trj_message(invalid_files: list[TrjInvalidFile]) -> str:
+    count = len(invalid_files)
+    return f"{count} invalid TRJ file{'s' if count != 1 else ''} found."
 
 """
 Description: API endpoint used to ingest TRJ files into the database.
@@ -188,22 +324,33 @@ def detect_trj_files_endpoint(
         )
     )
     blobs = find_trj_blobs(source_prefix=final_source_prefix)
-    count = len(blobs)
-    if count == 0:
+    valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs)
+    valid_count = len(valid_blobs)
+    total_count = len(blobs)
+    folder_counts = _trj_folder_counts(source_prefix=final_source_prefix, blobs=valid_blobs) if valid_count else []
+    if total_count == 0:
         message = no_trj_files_message(
             project_id=project_id,
             location_id=location_id,
             source_prefix=final_source_prefix,
         )
+    elif invalid_files:
+        message = (
+            f"{valid_count} valid TRJ file{'s' if valid_count != 1 else ''} detected. "
+            f"{_invalid_trj_message(invalid_files)}"
+        )
     else:
-        message = f"{count} TRJ file{'s' if count != 1 else ''} detected."
+        message = f"{valid_count} TRJ file{'s' if valid_count != 1 else ''} detected."
 
     return TrjDetectResponse(
         project_id=project_id,
         location_id=location_id,
         bucket=settings.gcs_bucket_name,
         source_prefix=final_source_prefix,
-        trj_file_count=count,
+        trj_file_count=valid_count,
+        total_detected_trj_file_count=total_count,
+        folder_counts=folder_counts,
+        invalid_trj_files=invalid_files,
         message=message,
     )
 
@@ -222,7 +369,8 @@ def ingest_trj_endpoint_async(
             location_id=body.location_id,
         )
     )
-    if not find_trj_blobs(source_prefix=source_prefix):
+    blobs = find_trj_blobs(source_prefix=source_prefix)
+    if not blobs:
         raise HTTPException(
             status_code=404,
             detail=no_trj_files_message(
@@ -230,6 +378,15 @@ def ingest_trj_endpoint_async(
                 location_id=body.location_id,
                 source_prefix=source_prefix,
             ),
+        )
+    _valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs)
+    if invalid_files:
+        names = ", ".join(file.file_name for file in invalid_files[:5])
+        if len(invalid_files) > 5:
+            names = f"{names}, and {len(invalid_files) - 5} more"
+        raise HTTPException(
+            status_code=400,
+            detail=f"{_invalid_trj_message(invalid_files)} Remove or replace invalid file(s): {names}",
         )
 
     run = create_async_job(
