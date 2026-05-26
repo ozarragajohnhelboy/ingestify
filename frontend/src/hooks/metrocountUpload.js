@@ -47,7 +47,7 @@ function looksLikeTwoTubeHeader(lines) {
 
 function movementFromFilename(fileName) {
   const stem = getBaseName(fileName).replace(/\.[^/.]+$/, "").trim();
-  const parts = stem.split(/\s+/).filter(Boolean);
+  const parts = stem.split(/[\s_-]+/).filter(Boolean);
   if (parts.length < 2) return null;
   const token = parts[1].toUpperCase();
   // Accept N/S/E/W with optional B (bound suffix like NB, EB) and optional digit (NB1, E2)

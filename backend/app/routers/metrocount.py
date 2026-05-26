@@ -162,9 +162,6 @@ def _prepare_metrocount_file_for_bulk_insert(
         raise HTTPException(status_code=400, detail="Missing filename")
     if Path(file_name).suffix.lower() not in {".txt", ".prn"}:
         raise HTTPException(status_code=400, detail="Only .txt or .prn MetroCount files are supported")
-    filename_error = validate_mc_filename(file_name)
-    if filename_error:
-        raise HTTPException(status_code=400, detail=filename_error)
     if not payload:
         raise HTTPException(status_code=400, detail="Empty file")
 
@@ -570,6 +567,17 @@ async def validate_txt_files_bulk(
                     kind=None,
                     ok=False,
                     errors=["Only .txt or .prn MetroCount files are supported"],
+                )
+            )
+            continue
+        filename_error = validate_mc_filename(file_name)
+        if filename_error:
+            results.append(
+                MetroCountPrevalidationFile(
+                    file_name=file_name,
+                    kind=None,
+                    ok=False,
+                    errors=[filename_error],
                 )
             )
             continue

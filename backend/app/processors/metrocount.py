@@ -494,6 +494,12 @@ def validate_mc_preupload_file(
     for error in errors:
         add_error(error)
 
+    # Enforce filename conventions at pre-upload time so users get feedback before enqueue.
+    if original_filename:
+        filename_error = validate_mc_filename(original_filename)
+        if filename_error:
+            add_error(filename_error)
+
     if kind is None:
         return deduped_errors, kind
 
@@ -744,7 +750,7 @@ def validate_mc_filename(filename: str) -> str | None:
     if suffix not in {".txt", ".prn"}:
         return "Filename must end in .txt or .prn"
     if extract_mc_site_id_from_filename(filename) is None:
-        return "Filename must begin with a numeric site ID (example: 00004785.txt or 00004785.prn)"
+        return "Filename must begin with a numeric site ID (examples: 00004785.txt, 00004785_EB.txt, 00004785-EB.prn)"
     return None
 
 
@@ -752,17 +758,21 @@ def extract_mc_site_id_from_filename(filename: str) -> str | None:
     stem = Path(filename or "").stem.strip()
     if not stem:
         return None
-    first_word = stem.split()[0]
-    if not first_word.isdigit():
+    first_token = re.split(r"[\s_-]+", stem, maxsplit=1)[0]
+    if not first_token.isdigit():
         return None
-    return str(int(first_word))
+    return str(int(first_token))
+
+
+def _mc_filename_tokens(filename: str | None) -> list[str]:
+    stem = Path(filename or "").stem.strip()
+    if not stem:
+        return []
+    return [token for token in re.split(r"[\s_-]+", stem) if token]
 
 
 def extract_mc_movement_from_filename(filename: str | None) -> str | None:
-    stem = Path(filename or "").stem.strip()
-    if not stem:
-        return None
-    parts = stem.split()
+    parts = _mc_filename_tokens(filename)
     if len(parts) < 2:
         return None
     token = parts[1].strip().upper()
@@ -780,10 +790,7 @@ def extract_mc_movement_from_filename(filename: str | None) -> str | None:
 
 
 def extract_mc_lane_from_filename(filename: str | None) -> int | None:
-    stem = Path(filename or "").stem.strip()
-    if not stem:
-        return None
-    parts = stem.split()
+    parts = _mc_filename_tokens(filename)
     if len(parts) < 2:
         return None
     token = parts[1].strip().upper()
