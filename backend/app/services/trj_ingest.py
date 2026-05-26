@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+from google.api_core.exceptions import NotFound
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
@@ -75,11 +76,14 @@ def find_trj_blobs(
         prefix = f"{prefix}/"
     client = get_gcs_client()
 
-    blobs = [
-        blob
-        for blob in client.list_blobs(bucket_name, prefix=prefix)
-        if str(blob.name).lower().endswith(".trj")
-    ]
+    try:
+        blobs = [
+            blob
+            for blob in client.list_blobs(bucket_name, prefix=prefix)
+            if str(blob.name).lower().endswith(".trj")
+        ]
+    except NotFound:
+        blobs = []
 
     blobs.sort(key=lambda blob: blob.name)
     return blobs

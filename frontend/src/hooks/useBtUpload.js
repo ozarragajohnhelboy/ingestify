@@ -70,6 +70,9 @@ export function useBtUpload() {
   const [trjDetection, setTrjDetection] = useState({
     status: "idle",
     count: 0,
+    totalCount: 0,
+    folderCounts: [],
+    invalidFiles: [],
     message: "",
     sourcePrefix: "",
   });
@@ -168,7 +171,7 @@ export function useBtUpload() {
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isSafePathSegment(locationId);
   const destinationReady = projectIdValid && locationIdValid;
-  const trjFilesReady = trjDetection.status === "ready" && trjDetection.count > 0;
+  const trjFilesReady = trjDetection.status === "ready" && trjDetection.count > 0 && trjDetection.invalidFiles.length === 0;
   const btFolderValid = useMemo(
     () => (isBtUpload && fileItems.length > 0 ? validateBtFolderStructure(fileItems).ok : true),
     [isBtUpload, fileItems]
@@ -262,12 +265,12 @@ export function useBtUpload() {
 
   useEffect(() => {
     if (!isTrjUpload) {
-      setTrjDetection({ status: "idle", count: 0, message: "", sourcePrefix: "" });
+      setTrjDetection({ status: "idle", count: 0, totalCount: 0, folderCounts: [], invalidFiles: [], message: "", sourcePrefix: "" });
       return;
     }
 
     if (!destinationReady || !destinationPrefix) {
-      setTrjDetection({ status: "idle", count: 0, message: "", sourcePrefix: "" });
+      setTrjDetection({ status: "idle", count: 0, totalCount: 0, folderCounts: [], invalidFiles: [], message: "", sourcePrefix: "" });
       return;
     }
 
@@ -276,6 +279,9 @@ export function useBtUpload() {
     setTrjDetection({
       status: "checking",
       count: 0,
+      totalCount: 0,
+      folderCounts: [],
+      invalidFiles: [],
       message: "Checking GCS for TRJ files...",
       sourcePrefix: destinationPrefix,
     });
@@ -292,9 +298,13 @@ export function useBtUpload() {
         );
         if (cancelled) return;
         const count = Number(data?.trj_file_count || 0);
+        const invalidFiles = Array.isArray(data?.invalid_trj_files) ? data.invalid_trj_files : [];
         setTrjDetection({
-          status: count > 0 ? "ready" : "empty",
+          status: invalidFiles.length > 0 ? "invalid" : count > 0 ? "ready" : "empty",
           count,
+          totalCount: Number(data?.total_detected_trj_file_count || count),
+          folderCounts: Array.isArray(data?.folder_counts) ? data.folder_counts : [],
+          invalidFiles,
           message:
             data?.message ||
             (count > 0
@@ -307,6 +317,9 @@ export function useBtUpload() {
         setTrjDetection({
           status: "error",
           count: 0,
+          totalCount: 0,
+          folderCounts: [],
+          invalidFiles: [],
           message: err?.message || "Could not check GCS for TRJ files.",
           sourcePrefix: destinationPrefix,
         });
