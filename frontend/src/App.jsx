@@ -1,7 +1,9 @@
 ﻿import { Fragment, useEffect, useState } from "react";
+import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
-import { CheckUploadedIcon, MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
+import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
+import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
@@ -363,7 +365,18 @@ export default function App() {
           </div>
         </section>
 
-        <section className={`rounded-2xl border p-6 transition-all duration-200 ${u.theme.card}`}>
+        <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
+          {u.showDbValidationTab ? (
+            <BtDbValidationTab
+              open={u.dbValidationOpen}
+              onClick={u.onToggleDbValidation}
+              loading={u.dbValidationLoading}
+              hasIssues={u.dbValidationHasIssues}
+              issueCount={u.dbValidationIssueCount}
+              theme={u.theme}
+              d={u.d}
+            />
+          ) : null}
           <div className="flex items-center gap-2 mb-2">
             <div className="h-2 w-2 rounded-full bg-blue-500" />
             <h2 className={`text-lg font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</h2>
@@ -387,6 +400,16 @@ export default function App() {
           </p>
 
           <div className="space-y-5">
+            {u.isBtUpload && u.dbValidationOpen ? (
+              <BtDbValidationPanel
+                result={u.dbValidationResult}
+                loading={u.dbValidationLoading}
+                error={u.dbValidationError}
+                onClose={u.onCloseDbValidation}
+                theme={u.theme}
+                d={u.d}
+              />
+            ) : null}
             <div className="grid gap-4 sm:grid-cols-2">
               {!u.isMetrocountUpload && (
               <div>
@@ -854,6 +877,20 @@ export default function App() {
                     Upload stays disabled until there is at least one file ready for the generated structure.
                   </p>
                 )}
+                {!u.isMetrocountUpload && !u.isTrjUpload && u.fileItems.length > 0 && u.csvValidating && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Checking manual-count CSV files for empty or corrupted data…
+                  </p>
+                )}
+                {!u.isMetrocountUpload &&
+                  !u.isTrjUpload &&
+                  u.fileItems.length > 0 &&
+                  !u.csvValidating &&
+                  !u.csvValidationOk && (
+                    <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                      Upload stays disabled until all manual-count CSV files contain valid count data.
+                    </p>
+                  )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && !u.fileItems.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select a folder to upload first.</p>
                 )}
@@ -966,25 +1003,12 @@ export default function App() {
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
                   {u.isMetrocountUpload ? "Saved to database" : "Uploaded file types"}
                 </p>
-                <ul className="space-y-2.5">
-                  {u.uploadedTypeRows.map((row) => (
-                    <li
-                      key={row.ext}
-                      className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 ${
-                        u.d ? "border-emerald-800/40 bg-[#0a1525]/50" : "border-emerald-200/80 bg-white/60"
-                      }`}
-                    >
-                      <span className="flex-shrink-0 text-emerald-500 mt-0.5" title="Uploaded" aria-label="Uploaded">
-                        <CheckUploadedIcon />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className={`font-mono text-sm break-all ${u.theme.text}`}>
-                          {row.ext} <span className="tabular-nums">({row.count})</span> uploaded
-                        </p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                <UploadedFilesByType
+                  groups={u.uploadedByExtension}
+                  pickedFolderLabel={u.folderLabel}
+                  theme={u.theme}
+                  d={u.d}
+                />
               </div>
             )}
 

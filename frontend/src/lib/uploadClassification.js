@@ -16,6 +16,22 @@ export function getPathInsideSelectedRoot(path) {
   return parts.length > 1 ? parts.slice(1).join("/") : getBaseName(path);
 }
 
+/**
+ * Results UI: show picked root + inner path without repeating the root segment
+ * (webkitRelativePath and directory pickers already include the root folder name).
+ *
+ * @param {string} sourceFolder  parent directory from relativePath
+ * @param {string} [pickedFolderLabel]  selected root folder name
+ */
+export function formatFromFolderDisplayPath(sourceFolder, pickedFolderLabel) {
+  const src = String(sourceFolder || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const label = String(pickedFolderLabel || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!label) return src;
+  if (!src) return label;
+  if (src === label || src.startsWith(`${label}/`)) return src;
+  return `${label}/${src}`;
+}
+
 export function isSafePathSegment(value) {
   const trimmed = value.trim();
   return Boolean(trimmed) && !/[\\/]/.test(trimmed) && trimmed !== "." && trimmed !== "..";
@@ -177,4 +193,38 @@ export function summarizeUploadedByExtension(uploaded) {
   return Array.from(counts.entries())
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([ext, count]) => ({ ext, count }));
+}
+
+/**
+ * Group uploaded files by extension for expandable result dropdowns.
+ * @param {{ filename?: string; relativePath?: string }[] | undefined} uploaded
+ */
+export function groupUploadedByExtension(uploaded) {
+  if (!Array.isArray(uploaded) || !uploaded.length) return [];
+
+  /** @type {Map<string, { fileName: string; path: string; sourceFolder: string }[]>} */
+  const groups = new Map();
+
+  for (const item of uploaded) {
+    const path = String(item.filename || "").replace(/\\/g, "/");
+    const fileName = getBaseName(path);
+    const ext = getExtension(fileName) || "(no extension)";
+    const relative = String(item.relativePath || "").replace(/\\/g, "/");
+    const sourceFolder = relative.includes("/") ? relative.split("/").slice(0, -1).join("/") : "";
+
+    if (!groups.has(ext)) groups.set(ext, []);
+    groups.get(ext).push({
+      fileName,
+      path,
+      sourceFolder,
+    });
+  }
+
+  return Array.from(groups.entries())
+    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+    .map(([ext, files]) => ({
+      ext,
+      count: files.length,
+      files: files.sort((a, b) => a.fileName.localeCompare(b.fileName)),
+    }));
 }

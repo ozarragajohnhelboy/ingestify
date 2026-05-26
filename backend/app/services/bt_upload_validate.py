@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import base64
 import binascii
+import csv
 from pathlib import Path
 
 from app.services.alg_parity import parse_csv_for_plot
+
+_BINARY_SCAN_BYTES = 65536
+
+
+def _binary_corruption_message(file_bytes: bytes) -> str | None:
+    if b"\x00" in file_bytes[: min(len(file_bytes), _BINARY_SCAN_BYTES)]:
+        return "Corrupted or invalid CSV (binary content detected)."
+    return None
 
 
 def validate_manual_count_csv_bytes(
@@ -25,13 +34,25 @@ def validate_manual_count_csv_bytes(
     if not file_bytes.strip():
         return False, ["File is empty."], 0
 
+    corrupt = _binary_corruption_message(file_bytes)
+    if corrupt:
+        return False, [corrupt], 0
+
     try:
         _header, rows = parse_csv_for_plot(file_bytes, object_name=object_name, filename=name)
+    except UnicodeDecodeError:
+        return False, ["Corrupted or unreadable CSV (not valid UTF-8 text)."], 0
+    except csv.Error as exc:
+        return False, [f"Corrupted or malformed CSV: {exc}"], 0
     except Exception as exc:
-        return False, [str(exc)], 0
+        msg = str(exc).strip() or "Could not parse CSV."
+        lowered = msg.lower()
+        if "codec" in lowered or "decode" in lowered or "utf-8" in lowered:
+            msg = "Corrupted or unreadable CSV (not valid UTF-8 text)."
+        return False, [msg], 0
 
     if not rows:
-        errors.append("No count rows found after the header (check TIME and movement columns).")
+        errors.append("No count data in file (empty after header or invalid TIME / movement columns).")
         return False, errors, 0
 
     return True, [], len(rows)
