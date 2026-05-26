@@ -92,8 +92,6 @@ def process_metrocount_payload(
             tmp_path,
             original_filename=filename,
         )
-        if validation_errors:
-            raise ValueError(f"MetroCount validation failed: {validation_errors}")
 
         filename_movement = extract_mc_movement_from_filename(filename)
         class_movement_pair: str | None = None
@@ -128,7 +126,11 @@ def process_metrocount_payload(
             raise ValueError("Unable to classify or parse MetroCount TXT")
 
         result["kind"] = detected_kind or result.get("kind")
-        result["meta"] = {**(result.get("meta") or {}), "validation_warnings": validation_warnings}
+        result["meta"] = {
+            **(result.get("meta") or {}),
+            "validation_warnings": validation_warnings,
+            "validation_errors": validation_errors,
+        }
 
         parsed = parse_mc_txt_file(tmp_path)
         if not parsed or not parsed.get("rows"):
@@ -147,7 +149,10 @@ def process_metrocount_payload(
         result["validation_report"] = build_mc_validation_report(
             {**parsed, "kind": parsed.get("kind") or result.get("kind")},
             normalized_rows,
-            validation_warnings=validation_warnings,
+            validation_warnings=[
+                *[f"[error] {message}" for message in validation_errors],
+                *[f"[warning] {message}" for message in validation_warnings],
+            ],
         )
 
         derived_project_ref = _project_ref_from_filename(filename)

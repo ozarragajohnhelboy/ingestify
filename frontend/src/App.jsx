@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+﻿import { Fragment, useEffect, useState } from "react";
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
@@ -805,7 +805,7 @@ export default function App() {
                   </span>
                 </div>
                 {u.metrocountPrevalidation.status === "checking" ? (
-                  <p className={u.theme.textSub}>Checking MetroCount file completeness before upload.</p>
+                  <p className={u.theme.textSub}>Checking MetroCount file acceptability (type, format, and empty counts) before upload.</p>
                 ) : u.metrocountPrevalidation.status === "ready" ? (
                   <div className="space-y-2">
                     {u.metrocountPrevalidation.failedFiles > 0 ? (
@@ -1026,12 +1026,12 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && u.metrocountPrevalidation.status === "checking" && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled while pre-upload validation is checking for missing values, nulls, and duplicates.
+                    Upload stays disabled while pre-upload validation checks acceptable MetroCount format and empty-count files.
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountPrevalidation.failedFiles > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until all MetroCount files pass pre-upload data validation.
+                    Upload stays disabled until all MetroCount files pass pre-upload acceptability checks.
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountMissingMovementCount > 0 && (

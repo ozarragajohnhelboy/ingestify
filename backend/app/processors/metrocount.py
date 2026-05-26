@@ -480,7 +480,7 @@ def validate_mc_preupload_file(
     *,
     original_filename: str | None = None,
 ) -> tuple[list[str], Literal["class", "volume"] | None]:
-    errors, _warnings, kind = validate_mc_upload_file(path, original_filename=original_filename)
+    kind = detect_mc_txt_kind(path)
     deduped_errors: list[str] = []
     seen_errors: set[str] = set()
 
@@ -491,10 +491,19 @@ def validate_mc_preupload_file(
         seen_errors.add(msg)
         deduped_errors.append(msg)
 
-    for error in errors:
-        add_error(error)
+    # Enforce filename conventions at pre-upload time so users get feedback before enqueue.
+    if original_filename:
+        filename_error = validate_mc_filename(original_filename)
+        if filename_error:
+            add_error(filename_error)
+
+    lines = _read_lines(path)
+    non_empty = [line.strip() for line in lines if line.strip()]
+    if not non_empty:
+        add_error("File has no readable content")
 
     if kind is None:
+        add_error("Unknown MetroCount TXT format")
         return deduped_errors, kind
 
     parsed = parse_mc_txt_file(path)
@@ -507,53 +516,38 @@ def validate_mc_preupload_file(
         add_error("File has no data rows for upload")
         return deduped_errors, kind
 
-    normalized_rows = normalize_mc_txt_rows(
-        {**parsed, "kind": kind, "source_file": original_filename or Path(path).name}
-    )
-    if not normalized_rows:
-        add_error("File has no normalized rows to upload")
-
-    null_count_rows = 0
-    invalid_timestamp_rows = 0
-    duplicate_count = 0
-    class_seen: set[tuple[str, str]] = set()
-    volume_seen: set[str] = set()
-
-    for row in normalized_rows:
-        if row.get("count_value") is None:
-            null_count_rows += 1
-        ts = _coerce_dt(row.get("interval_start"))
-        if ts is None:
-            invalid_timestamp_rows += 1
-
-    if kind == _KIND_CLASS:
-        for row in parsed_rows:
-            ts = _coerce_dt(row.get("interval_start"))
-            direction = str(row.get("direction") or "")
-            if ts is None:
-                continue
-            key = (ts.isoformat(), direction)
-            if key in class_seen:
-                duplicate_count += 1
-            class_seen.add(key)
-    else:
-        for row in parsed_rows:
-            ts = _coerce_dt(row.get("interval_start"))
-            if ts is None:
-                continue
-            key = ts.isoformat()
-            if key in volume_seen:
-                duplicate_count += 1
-            volume_seen.add(key)
-
-    if null_count_rows:
-        add_error(f"{null_count_rows} row(s) have null count values")
-    if invalid_timestamp_rows:
-        add_error(f"{invalid_timestamp_rows} row(s) have missing or invalid timestamps")
-    if duplicate_count:
-        add_error(f"{duplicate_count} duplicate timestamp row(s) were detected")
+    if not _parsed_rows_have_count_values(parsed, kind):
+        add_error("File has completely empty count fields")
 
     return deduped_errors, kind
+
+
+def _parsed_rows_have_count_values(parsed: dict[str, Any], kind: Literal["class", "volume"] | None) -> bool:
+    rows = list(parsed.get("rows") or [])
+    if not rows:
+        return False
+
+    if kind == _KIND_CLASS:
+        for row in rows:
+            counts = row.get("class_counts") or []
+            if any(isinstance(value, (int, float)) for value in counts):
+                return True
+        return False
+
+    if parsed.get("format") == "two_tube":
+        for row in rows:
+            lane_1 = row.get("lane_1")
+            lane_2 = row.get("lane_2")
+            if isinstance(lane_1, (int, float)) or isinstance(lane_2, (int, float)):
+                return True
+        return False
+
+    for row in rows:
+        channel_a = row.get("channel_a")
+        channel_b = row.get("channel_b")
+        if isinstance(channel_a, (int, float)) or isinstance(channel_b, (int, float)):
+            return True
+    return False
 
 
 def _validate_class_file(
@@ -590,13 +584,30 @@ def _validate_class_file(
     row_keys: set[tuple[str, str, str]] = set()
     hour_dirs: dict[tuple[str, str], set[str]] = {}
     totals_by_hour: dict[tuple[str, str, str], int] = {}
+    malformed_samples: list[str] = []
     prev_ts: datetime | None = None
     dates: set[str] = set()
     for line in non_empty_lines:
         if line.startswith("*"):
             continue
+        candidate = re.match(r"^(\d{6})\s+(\d{4})\s+([12])\s+(.+)$", line)
         strict_match = _CLASS_DATA_ROW_STRICT_RE.match(line)
         loose_match = _CLASS_DATA_ROW_RE.match(line)
+        if candidate:
+            hour_key = (candidate.group(1), candidate.group(2))
+            hour_dirs.setdefault(hour_key, set()).add(candidate.group(3))
+
+        if candidate and not loose_match:
+            if len(malformed_samples) < 3:
+                malformed_samples.append(line)
+            continue
+
+        if candidate and loose_match and not strict_match:
+            counts_tokens = candidate.group(4).split()
+            if len(counts_tokens) == 13 and any(not re.fullmatch(r"\d{4}", token) for token in counts_tokens):
+                if len(malformed_samples) < 3:
+                    malformed_samples.append(line)
+
         if loose_match and not strict_match:
             errors.append("Class data row counts must be 4-digit zero-padded integers")
             continue
@@ -632,6 +643,13 @@ def _validate_class_file(
                 )
         prev_ts = ts
 
+    if malformed_samples:
+        errors.append(
+            "Class file has non-numeric or malformed count values in data rows (examples: "
+            + " | ".join(malformed_samples)
+            + ")"
+        )
+
     if len(dates) > 2:
         warnings.append("Class file spans more than 2 dates")
 
@@ -651,7 +669,28 @@ def _validate_volume_file(
     errors: list[str],
     warnings: list[str],
 ) -> None:
+    malformed_samples: list[str] = []
+
     if any(_TWO_TUBE_ROW_RE.match(line) for line in non_empty_lines):
+        candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(\S+)\s+(\S+)\s*$")
+        for line in non_empty_lines:
+            if line.startswith("*"):
+                continue
+            candidate = candidate_re.match(line)
+            strict = _TWO_TUBE_ROW_RE.match(line)
+            if candidate and not strict:
+                lane1_token = candidate.group(4).strip()
+                lane2_token = candidate.group(5).strip()
+                if not lane1_token.isdigit() or not lane2_token.isdigit():
+                    if len(malformed_samples) < 3:
+                        malformed_samples.append(line)
+        if malformed_samples:
+            errors.append(
+                "Two-tube volume has non-numeric or malformed lane count values (examples: "
+                + " | ".join(malformed_samples)
+                + ")"
+            )
+
         parsed_two_tube = parse_mc_volume_two_tube_file(path)
         if not parsed_two_tube:
             errors.append("Unable to parse two-tube volume rows")
@@ -675,6 +714,27 @@ def _validate_volume_file(
     if "event list report" not in lower_text:
         errors.append("Volume file missing Event List Report header")
 
+    data_candidate_re = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*([^,]*),\s*([^,]*)\s*$")
+    for line in non_empty_lines:
+        candidate = data_candidate_re.match(line)
+        if not candidate:
+            continue
+        strict = _DATA_ROW_RE.match(line)
+        if strict:
+            continue
+        a_token = candidate.group(3).strip()
+        b_token = candidate.group(4).strip()
+        if (not a_token.isdigit()) or (not b_token.isdigit()):
+            if len(malformed_samples) < 3:
+                malformed_samples.append(line)
+
+    if malformed_samples:
+        errors.append(
+            "Volume file has non-numeric or malformed count values in data rows (examples: "
+            + " | ".join(malformed_samples)
+            + ")"
+        )
+
     parsed = parse_mc_volume_txt_file(path)
     if not parsed:
         errors.append("Unable to parse volume data rows")
@@ -692,7 +752,6 @@ def _validate_volume_file(
 
     seen_times: set[datetime] = set()
     prev_ts: datetime | None = None
-    sum_a = 0
     survey_start = parsed.get("survey_start") or parsed.get("filter_start")
     survey_end = parsed.get("survey_end") or parsed.get("filter_end")
     for row in parsed.get("rows", []):
@@ -724,7 +783,6 @@ def _validate_volume_file(
             warnings.append(
                 f"Volume hourly count exceeds threshold 5000 at {ts.isoformat()} (A={a_val}, B={b_val})"
             )
-        sum_a += a_val
         if survey_start and survey_end:
             start_utc = survey_start.replace(tzinfo=timezone.utc)
             end_utc = survey_end.replace(tzinfo=timezone.utc)
@@ -732,19 +790,13 @@ def _validate_volume_file(
                 errors.append("Volume rows fall outside Survey Duration")
                 break
 
-    profile_events = parsed.get("profile_events")
-    if profile_events is not None and abs(float(profile_events) - float(sum_a)) > 1.0:
-        warnings.append(
-            f"Volume footer event total {float(profile_events):.0f} does not match computed channel A sum {float(sum_a):.0f}"
-        )
-
 
 def validate_mc_filename(filename: str) -> str | None:
     suffix = Path(filename or "").suffix.lower()
     if suffix not in {".txt", ".prn"}:
         return "Filename must end in .txt or .prn"
     if extract_mc_site_id_from_filename(filename) is None:
-        return "Filename must begin with a numeric site ID (example: 00004785.txt or 00004785.prn)"
+        return "Filename must begin with a numeric site ID (examples: 00004785.txt, 00004785_EB.txt, 00004785-EB.prn)"
     return None
 
 
@@ -752,17 +804,21 @@ def extract_mc_site_id_from_filename(filename: str) -> str | None:
     stem = Path(filename or "").stem.strip()
     if not stem:
         return None
-    first_word = stem.split()[0]
-    if not first_word.isdigit():
+    first_token = re.split(r"[\s_-]+", stem, maxsplit=1)[0]
+    if not first_token.isdigit():
         return None
-    return str(int(first_word))
+    return str(int(first_token))
+
+
+def _mc_filename_tokens(filename: str | None) -> list[str]:
+    stem = Path(filename or "").stem.strip()
+    if not stem:
+        return []
+    return [token for token in re.split(r"[\s_-]+", stem) if token]
 
 
 def extract_mc_movement_from_filename(filename: str | None) -> str | None:
-    stem = Path(filename or "").stem.strip()
-    if not stem:
-        return None
-    parts = stem.split()
+    parts = _mc_filename_tokens(filename)
     if len(parts) < 2:
         return None
     token = parts[1].strip().upper()
@@ -780,10 +836,7 @@ def extract_mc_movement_from_filename(filename: str | None) -> str | None:
 
 
 def extract_mc_lane_from_filename(filename: str | None) -> int | None:
-    stem = Path(filename or "").stem.strip()
-    if not stem:
-        return None
-    parts = stem.split()
+    parts = _mc_filename_tokens(filename)
     if len(parts) < 2:
         return None
     token = parts[1].strip().upper()
@@ -1017,8 +1070,41 @@ def build_mc_validation_report(
         seen.add(key)
         issues.append({"severity": sev, "category": cat, "message": msg})
 
+    def add_validator_message(message: str) -> None:
+        text = str(message or "").strip()
+        if not text:
+            return
+
+        severity = "warning"
+        lowered = text.lower()
+        if lowered.startswith("[error]"):
+            severity = "error"
+            text = text[len("[error]"):].strip()
+            lowered = text.lower()
+        elif lowered.startswith("[warning]"):
+            severity = "warning"
+            text = text[len("[warning]"):].strip()
+            lowered = text.lower()
+
+        category = "source"
+        data_terms = (
+            "count",
+            "timestamp",
+            "duplicate",
+            "non-numeric",
+            "malformed",
+            "negative",
+            "outside survey duration",
+            "row time must be on the hour",
+            "data row",
+        )
+        if any(term in lowered for term in data_terms):
+            category = "values"
+
+        add_issue(severity, category, text)
+
     for warning in validation_warnings or []:
-        add_issue("warning", "source", warning)
+        add_validator_message(warning)
 
     kind = str(parsed.get("kind") or "").lower()
     parsed_rows = list(parsed.get("rows") or [])
