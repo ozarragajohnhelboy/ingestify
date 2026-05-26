@@ -15,11 +15,13 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db, get_session_factory
 from app.processors.metrocount import (
+    build_mc_validation_report,
     extract_mc_movement_from_filename,
     extract_mc_site_id_from_filename,
     normalize_mc_txt_rows,
     parse_mc_txt_file,
     process_mc_txt_file,
+    validate_mc_preupload_file,
     validate_mc_filename,
     validate_mc_upload_file,
 )
@@ -42,7 +44,7 @@ def _validate_metrocount_payload_or_raise(*, file_name: str, payload: bytes) -> 
         tmp.write(payload)
         tmp_path = Path(tmp.name)
     try:
-        validation_errors, _, _ = validate_mc_upload_file(tmp_path, original_filename=file_name)
+        validation_errors, _ = validate_mc_preupload_file(tmp_path, original_filename=file_name)
         if validation_errors:
             # Surface the first actionable validation error during enqueue.
             raise HTTPException(status_code=400, detail=validation_errors[0])
@@ -85,6 +87,7 @@ class MetroCountProcessResponse(BaseModel):
     source_trans_id: str | None = None
     existing_trans_id: str | None = None
     overwritten: bool = False
+    validation_report: dict[str, Any] | None = None
 
 
 class MetroCountExistingCheckRequest(BaseModel):
@@ -128,6 +131,20 @@ class MetroCountBulkProcessAcceptedResponse(BaseModel):
     queue: str
     request_id: str
     files: list[MetroCountBulkAcceptedFile]
+
+
+class MetroCountPrevalidationFile(BaseModel):
+    file_name: str
+    kind: Literal["class", "volume"] | None = None
+    ok: bool
+    errors: list[str]
+
+
+class MetroCountPrevalidationResponse(BaseModel):
+    total_files: int
+    ok_files: int
+    failed_files: int
+    files: list[MetroCountPrevalidationFile]
 
 
 def _prepare_metrocount_file_for_bulk_insert(
@@ -222,6 +239,49 @@ def _prepare_metrocount_file_for_bulk_insert(
         if not parsed or not parsed.get("rows"):
             raise HTTPException(status_code=400, detail="File parsed but has no data rows")
 
+        if parsed.get("kind") == "class":
+            site_name = parsed.get("site_name") or Path(file_name).stem
+            normalized_rows = normalize_mc_txt_rows(
+                {**parsed, "kind": "class", "site_name": site_name, "source_file": file_name},
+                class_movement_pair=class_movement_pair,
+                class_movement_override=class_movement_override,
+            )
+            parser_name = "metrocount_txt_class"
+            capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
+            dim_payload = {
+                "kind": "class",
+                "site_name": site_name,
+                "header_lines_raw": parsed.get("header_lines_raw"),
+                "footer_lines_raw": parsed.get("footer_lines_raw"),
+                "raw_text": parsed.get("raw_text"),
+                "interval_count": len(parsed.get("rows", [])),
+            }
+        else:
+            normalized_rows = normalize_mc_txt_rows({**parsed, "kind": "volume", "source_file": file_name})
+            parser_name = "metrocount_txt_volume"
+            capture_date = parsed.get("filter_start")
+            dim_payload = {
+                "kind": "volume",
+                "format": parsed.get("format") or "standard",
+                "site_id": parsed.get("site_id"),
+                "site_name": parsed.get("site_name"),
+                "channel_a_desc": parsed.get("channel_a_desc"),
+                "channel_b_desc": parsed.get("channel_b_desc"),
+                "direction_token": parsed.get("direction_token"),
+                "filter_start": parsed.get("filter_start").isoformat() if parsed.get("filter_start") else None,
+                "filter_end": parsed.get("filter_end").isoformat() if parsed.get("filter_end") else None,
+                "header_lines_raw": parsed.get("header_lines_raw"),
+                "footer_lines_raw": parsed.get("footer_lines_raw"),
+                "raw_text": parsed.get("raw_text"),
+                "interval_count": len(parsed.get("rows", [])),
+            }
+
+        result["validation_report"] = build_mc_validation_report(
+            parsed={**parsed, "kind": parsed.get("kind") or result.get("kind")},
+            normalized_rows=normalized_rows,
+            validation_warnings=validation_warnings,
+        )
+
         derived_project_ref = _project_ref_from_filename(file_name)
         effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
 
@@ -278,43 +338,6 @@ def _prepare_metrocount_file_for_bulk_insert(
             "object_etag": content_hash,
             "file_size_bytes": len(payload),
         }
-
-        if parsed.get("kind") == "class":
-            site_name = parsed.get("site_name") or Path(file_name).stem
-            normalized_rows = normalize_mc_txt_rows(
-                {**parsed, "kind": "class", "site_name": site_name, "source_file": file_name},
-                class_movement_pair=class_movement_pair,
-                class_movement_override=class_movement_override,
-            )
-            parser_name = "metrocount_txt_class"
-            capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
-            dim_payload = {
-                "kind": "class",
-                "site_name": site_name,
-                "header_lines_raw": parsed.get("header_lines_raw"),
-                "footer_lines_raw": parsed.get("footer_lines_raw"),
-                "raw_text": parsed.get("raw_text"),
-                "interval_count": len(parsed.get("rows", [])),
-            }
-        else:
-            normalized_rows = normalize_mc_txt_rows({**parsed, "kind": "volume", "source_file": file_name})
-            parser_name = "metrocount_txt_volume"
-            capture_date = parsed.get("filter_start")
-            dim_payload = {
-                "kind": "volume",
-                "format": parsed.get("format") or "standard",
-                "site_id": parsed.get("site_id"),
-                "site_name": parsed.get("site_name"),
-                "channel_a_desc": parsed.get("channel_a_desc"),
-                "channel_b_desc": parsed.get("channel_b_desc"),
-                "direction_token": parsed.get("direction_token"),
-                "filter_start": parsed.get("filter_start").isoformat() if parsed.get("filter_start") else None,
-                "filter_end": parsed.get("filter_end").isoformat() if parsed.get("filter_end") else None,
-                "header_lines_raw": parsed.get("header_lines_raw"),
-                "footer_lines_raw": parsed.get("footer_lines_raw"),
-                "raw_text": parsed.get("raw_text"),
-                "interval_count": len(parsed.get("rows", [])),
-            }
 
         source_dim = job_trans_store.create_dim_job_trans(
             db,
@@ -519,6 +542,89 @@ async def check_existing_files(
 
     existing_sorted = sorted(found_by_filename.values(), key=lambda row: row.file_name.lower())
     return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
+
+
+@router.post("/validate/bulk", response_model=MetroCountPrevalidationResponse)
+@limiter.limit(_RL_PROCESS)
+async def validate_txt_files_bulk(
+    request: Request,
+    files: Annotated[list[UploadFile], File(...)],
+) -> MetroCountPrevalidationResponse:
+    del request
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required")
+
+    results: list[MetroCountPrevalidationFile] = []
+    for upload in files:
+        file_name = upload.filename or ""
+        payload = await upload.read()
+        suffix = Path(file_name).suffix.lower() or ".txt"
+
+        if not file_name:
+            results.append(MetroCountPrevalidationFile(file_name="", kind=None, ok=False, errors=["Missing filename"]))
+            continue
+        if suffix not in {".txt", ".prn"}:
+            results.append(
+                MetroCountPrevalidationFile(
+                    file_name=file_name,
+                    kind=None,
+                    ok=False,
+                    errors=["Only .txt or .prn MetroCount files are supported"],
+                )
+            )
+            continue
+        if not payload:
+            results.append(MetroCountPrevalidationFile(file_name=file_name, kind=None, ok=False, errors=["Empty file"]))
+            continue
+        if b"\x00" in payload:
+            results.append(
+                MetroCountPrevalidationFile(
+                    file_name=file_name,
+                    kind=None,
+                    ok=False,
+                    errors=["Binary/corrupt TXT is not supported"],
+                )
+            )
+            continue
+        try:
+            payload.decode("utf-8")
+        except UnicodeDecodeError:
+            results.append(
+                MetroCountPrevalidationFile(
+                    file_name=file_name,
+                    kind=None,
+                    ok=False,
+                    errors=["TXT must be UTF-8/ASCII readable"],
+                )
+            )
+            continue
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(payload)
+            tmp_path = Path(tmp.name)
+
+        try:
+            errors, kind = validate_mc_preupload_file(tmp_path, original_filename=file_name)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        results.append(
+            MetroCountPrevalidationFile(
+                file_name=file_name,
+                kind=kind,
+                ok=len(errors) == 0,
+                errors=errors,
+            )
+        )
+
+    ok_files = sum(1 for row in results if row.ok)
+    failed_files = len(results) - ok_files
+    return MetroCountPrevalidationResponse(
+        total_files=len(results),
+        ok_files=ok_files,
+        failed_files=failed_files,
+        files=results,
+    )
 
 
 @router.post("/process/async", response_model=MetroCountProcessAcceptedResponse, status_code=202)

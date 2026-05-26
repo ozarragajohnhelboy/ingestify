@@ -123,10 +123,107 @@ export default function App() {
     return "Upload failed.";
   };
 
+  const metrocountValidationSummary = (report) => {
+    const fallback = {
+      status: "pass",
+      label: "Validation pass",
+      message: "Validation checks passed.",
+      checks: [],
+      issues: [],
+      passedCount: 0,
+      warningCount: 0,
+      errorCount: 0,
+    };
+    if (!report || typeof report !== "object") return fallback;
+    const status = String(report.status || "pass").toLowerCase();
+    const summary = String(report.summary || "").trim();
+    const messages = Array.isArray(report.messages) ? report.messages : [];
+    const firstMessage = String(messages[0]?.message || "").trim();
+    const checksObject = report.checks && typeof report.checks === "object" ? report.checks : {};
+    const checks = [
+      { key: "column_mapping", label: "Mapping", status: String(checksObject.column_mapping || "pass").toLowerCase() },
+      { key: "timestamps", label: "Timestamps", status: String(checksObject.timestamps || "pass").toLowerCase() },
+      { key: "values", label: "Values", status: String(checksObject.values || "pass").toLowerCase() },
+      { key: "source", label: "Source", status: String(checksObject.source || "pass").toLowerCase() },
+    ];
+    const issues = messages
+      .filter((item) => item && typeof item === "object")
+      .map((item, index) => ({
+        id: `${item.category || "issue"}-${index}`,
+        severity: String(item.severity || "warning").toLowerCase(),
+        category: String(item.category || "general"),
+        message: String(item.message || "").trim(),
+      }))
+      .filter((item) => item.message);
+    const errorCount = Number(report.error_count || 0);
+    const warningCount = Number(report.warning_count || 0);
+    const passedCount = checks.filter((item) => item.status === "pass").length;
+
+    if (status === "error") {
+      return {
+        status: "error",
+        label: "Validation error",
+        message: summary || firstMessage || "Validation errors were detected.",
+        checks,
+        issues,
+        passedCount,
+        warningCount,
+        errorCount,
+      };
+    }
+    if (status === "warning") {
+      return {
+        status: "warning",
+        label: "Validation warning",
+        message: summary || firstMessage || "Validation warnings were detected.",
+        checks,
+        issues,
+        passedCount,
+        warningCount,
+        errorCount,
+      };
+    }
+    return {
+      status: "pass",
+      label: "Validation pass",
+      message: summary || "Validation checks passed.",
+      checks,
+      issues,
+      passedCount,
+      warningCount,
+      errorCount,
+    };
+  };
+
+  const metrocountCheckTone = (status) => {
+    const value = String(status || "pass").toLowerCase();
+    if (value === "error") {
+      return u.d
+        ? "border-red-500/70 bg-red-900/40 text-red-100"
+        : "border-red-400 bg-red-100 text-red-800";
+    }
+    if (value === "warning") {
+      return u.d
+        ? "border-amber-500/70 bg-amber-900/40 text-amber-100"
+        : "border-amber-400 bg-amber-100 text-amber-800";
+    }
+    return u.d
+      ? "border-emerald-500/70 bg-emerald-900/35 text-emerald-100"
+      : "border-emerald-400 bg-emerald-100 text-emerald-800";
+  };
+
+  const metrocountValidationTextTone = (status) => {
+    const value = String(status || "pass").toLowerCase();
+    if (value === "error") return u.d ? "text-red-100/95" : "text-red-900";
+    if (value === "warning") return u.d ? "text-amber-100/95" : "text-amber-900";
+    return u.d ? "text-emerald-100/95" : "text-emerald-900";
+  };
+
   const metrocountResultRows = u.isMetrocountUpload
     ? [
         ...(Array.isArray(u.result?.dbRows)
           ? u.result.dbRows.map((row, i) => ({
+              validation: metrocountValidationSummary(row.validation_report),
               id: `ok-${row.fileName}-${i}`,
               fileName: row.fileName,
               status: row.db_saved ? "Saved" : row.duplicate_skipped ? "Duplicate skipped" : "Not saved",
@@ -144,6 +241,7 @@ export default function App() {
               kind: normalizeMetrocountKind(item.kind),
               sourceFormat: metrocountSourceFormat(item.path, item.source_format),
               isFailed: true,
+              validation: null,
               error: metrocountErrorMessage(item.summary, item.technical),
             }))
           : []),
@@ -160,6 +258,7 @@ export default function App() {
                 kind: "UNKNOWN",
                 sourceFormat: metrocountSourceFormat(fileName),
                 isFailed: true,
+                validation: null,
                 error: reason,
               };
             })
@@ -600,6 +699,46 @@ export default function App() {
               </div>
             )}
 
+            {u.isMetrocountUpload && u.metrocountPlan.tasks.length > 0 && (
+              <div
+                className={`rounded-xl border p-3 text-sm ${
+                  u.metrocountPrevalidation.status === "checking"
+                    ? u.theme.warning
+                    : u.metrocountPrevalidation.failedFiles > 0
+                      ? u.theme.errBox
+                      : u.theme.success
+                }`}
+              >
+                <p className="text-xs font-semibold uppercase tracking-wider mb-2">Pre-upload validation</p>
+                {u.metrocountPrevalidation.status === "checking" ? (
+                  <p className={u.theme.textSub}>Checking MetroCount file completeness before upload.</p>
+                ) : u.metrocountPrevalidation.failedFiles > 0 ? (
+                  <>
+                    <p className={u.theme.textSub}>
+                      Upload is disabled until {u.metrocountPrevalidation.failedFiles} file
+                      {u.metrocountPrevalidation.failedFiles === 1 ? "" : "s"} pass pre-upload validation.
+                    </p>
+                    <ul className="mt-2 space-y-2 max-h-36 overflow-y-auto">
+                      {u.metrocountPrevalidation.files.filter((row) => !row.ok).map((row) => (
+                        <li key={row.file_name} className="rounded-lg border border-red-400/40 px-3 py-2">
+                          <p className={`font-mono text-xs break-all ${u.theme.text}`}>{row.file_name}</p>
+                          {(row.errors || []).slice(0, 2).map((error, index) => (
+                            <p key={`${row.file_name}-${index}`} className={`mt-1 text-xs ${u.d ? "text-red-100/95" : "text-red-900"}`}>
+                              {error}
+                            </p>
+                          ))}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : u.metrocountPrevalidation.status === "ready" ? (
+                  <p className={u.theme.textSub}>
+                    All {u.metrocountPrevalidation.okFiles} file{u.metrocountPrevalidation.okFiles === 1 ? "" : "s"} passed pre-upload validation.
+                  </p>
+                ) : null}
+              </div>
+            )}
+
             {u.clientHint && (
               <div
                 className={`rounded-xl border px-4 py-3 text-sm ${
@@ -720,6 +859,16 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && !u.metrocountPlan.tasks.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select one or more MetroCount TXT files first.</p>
+                )}
+                {u.isMetrocountUpload && u.metrocountPrevalidation.status === "checking" && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled while pre-upload validation is checking for missing values, nulls, and duplicates.
+                  </p>
+                )}
+                {u.isMetrocountUpload && u.metrocountPrevalidation.failedFiles > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until all MetroCount files pass pre-upload data validation.
+                  </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountMissingMovementCount > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -887,9 +1036,61 @@ export default function App() {
                         >
                           {row.status}
                         </span>
+                        {!row.isFailed && row.validation ? (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                              row.validation.status === "error"
+                                ? u.d
+                                  ? "border-red-500/70 bg-red-900/40 text-red-100"
+                                  : "border-red-400 bg-red-100 text-red-800"
+                                : row.validation.status === "warning"
+                                  ? u.d
+                                    ? "border-amber-500/70 bg-amber-900/40 text-amber-100"
+                                    : "border-amber-400 bg-amber-100 text-amber-800"
+                                  : u.d
+                                    ? "border-yellow-500/70 bg-yellow-900/35 text-yellow-100"
+                                    : "border-yellow-400 bg-yellow-100 text-yellow-800"
+                            }`}
+                          >
+                            {row.validation.label}
+                          </span>
+                        ) : null}
                       </div>
                       {row.isFailed && row.error ? (
                         <p className={`text-xs mt-1.5 leading-snug ${u.d ? "text-red-100/95" : "text-red-900"}`}>{row.error}</p>
+                      ) : !row.isFailed && row.validation ? (
+                        <div className="mt-2 space-y-2">
+                          <p className={`text-xs leading-snug ${metrocountValidationTextTone(row.validation.status)}`}>
+                            {row.validation.message}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {row.validation.checks.map((check) => (
+                              <span
+                                key={`${row.id}-${check.key}`}
+                                className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${metrocountCheckTone(check.status)}`}
+                              >
+                                {check.label}: {check.status === "pass" ? "Passed" : check.status === "error" ? "Error" : "Warning"}
+                              </span>
+                            ))}
+                          </div>
+                          <div className={`text-[11px] ${u.theme.textSub}`}>
+                            {row.validation.passedCount} passed
+                            {row.validation.warningCount ? `, ${row.validation.warningCount} warning${row.validation.warningCount === 1 ? "" : "s"}` : ""}
+                            {row.validation.errorCount ? `, ${row.validation.errorCount} error${row.validation.errorCount === 1 ? "" : "s"}` : ""}
+                          </div>
+                          {row.validation.issues.length > 0 ? (
+                            <ul className="space-y-1">
+                              {row.validation.issues.slice(0, 3).map((issue) => (
+                                <li
+                                  key={`${row.id}-${issue.id}`}
+                                  className={`text-xs leading-snug ${metrocountValidationTextTone(issue.severity)}`}
+                                >
+                                  {issue.message}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
                       ) : null}
                     </li>
                   ))}

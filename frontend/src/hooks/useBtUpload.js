@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
 import { detectTrjFiles, fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans } from "../api/upload.js";
-import { checkMetrocountExisting } from "../api/metrocount.js";
+import { checkMetrocountExisting, validateMetrocountBulk } from "../api/metrocount.js";
 import {
   metrocountFileKey,
   kindBadgeLabel,
@@ -74,6 +74,12 @@ export function useBtUpload() {
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
   /** False when backend CSV content validation failed for the current selection. */
   const [csvValidationOk, setCsvValidationOk] = useState(true);
+  const [metrocountPrevalidation, setMetrocountPrevalidation] = useState({
+    status: "idle",
+    okFiles: 0,
+    failedFiles: 0,
+    files: [],
+  });
 
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -184,6 +190,10 @@ export function useBtUpload() {
     () => summarizeUploadedByExtension(result?.uploaded),
     [result?.uploaded]
   );
+  const metrocountValidationSignature = useMemo(
+    () => (isMetrocountUpload ? metrocountPlan.tasks.map((item) => metrocountFileKey(item.file)).sort().join("|") : ""),
+    [isMetrocountUpload, metrocountPlan]
+  );
 
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
@@ -195,6 +205,60 @@ export function useBtUpload() {
     setClientHint("");
     setUploadProgress(null);
   };
+
+  useEffect(() => {
+    if (!isMetrocountUpload) {
+      setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
+      return;
+    }
+
+    const files = metrocountPlan.tasks.map((item) => item.file).filter(Boolean);
+    if (!files.length) {
+      setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
+      return;
+    }
+
+    let cancelled = false;
+    const requestId = newRequestId();
+    setMetrocountPrevalidation((prev) => ({ ...prev, status: "checking", okFiles: 0, failedFiles: 0, files: [] }));
+
+    void validateMetrocountBulk(files, requestId)
+      .then((data) => {
+        if (cancelled) return;
+        const rows = Array.isArray(data?.files) ? data.files : [];
+        const okFiles = rows.filter((row) => row?.ok).length;
+        const failedFiles = rows.length - okFiles;
+        setMetrocountPrevalidation({
+          status: "ready",
+          okFiles,
+          failedFiles,
+          files: rows,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+        setMetrocountPrevalidation({
+          status: "error",
+          okFiles: 0,
+          failedFiles: files.length,
+          files: files.map((file) => ({
+            file_name: file.name,
+            kind: null,
+            ok: false,
+            errors: [summary || "Could not complete pre-upload validation."],
+          })),
+        });
+        setBannerAlert({
+          summary: `Could not run MetroCount pre-upload validation. ${summary}`,
+          technical,
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isMetrocountUpload, metrocountValidationSignature]);
 
   useEffect(() => {
     if (!isTrjUpload) {
@@ -268,6 +332,7 @@ export function useBtUpload() {
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
     setCsvValidationOk(true);
+    setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
     resetUploadSession();
     if (tabId === "metrocount") {
       setProjectId("");
@@ -587,6 +652,14 @@ export function useBtUpload() {
 
   const onPrepareMetrocountUpload = async () => {
     if (!metrocountPlan.tasks.length || loading) return;
+    if (metrocountPrevalidation.status === "checking") {
+      setBannerAlert({ summary: "Pre-upload MetroCount validation is still running." });
+      return;
+    }
+    if (metrocountPrevalidation.failedFiles > 0) {
+      setBannerAlert({ summary: "Fix MetroCount pre-upload validation errors before uploading." });
+      return;
+    }
     const requestId = newRequestId();
     try {
       const fileNames = metrocountPlan.tasks.map((item) => item.fileName || item.file?.name).filter(Boolean);
@@ -940,7 +1013,11 @@ export function useBtUpload() {
   const canUpload = isTrjUpload
     ? destinationReady && trjFilesReady && !busy
     : isMetrocountUpload
-      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !busy
+      ? metrocountPlan.tasks.length > 0 &&
+        metrocountMissingMovementCount === 0 &&
+        metrocountPrevalidation.status === "ready" &&
+        metrocountPrevalidation.failedFiles === 0 &&
+        !busy
       : fileItems.length > 0 && destinationReady && generatedPlanReady && !busy;
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
@@ -973,6 +1050,7 @@ export function useBtUpload() {
     filePickMode,
     setFilePickMode,
     metrocountPlan,
+    metrocountPrevalidation,
     metrocountMissingMovementCount,
     metrocountFileKey,
     kindBadgeLabel,
