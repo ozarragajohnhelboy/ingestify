@@ -1,4 +1,5 @@
 ﻿import { Fragment, useEffect, useState } from "react";
+import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
@@ -181,7 +182,18 @@ export default function App() {
           </div>
         </section>
 
-        <section className={`rounded-2xl border p-6 transition-all duration-200 ${u.theme.card}`}>
+        <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
+          {u.showDbValidationTab ? (
+            <BtDbValidationTab
+              open={u.dbValidationOpen}
+              onClick={u.onToggleDbValidation}
+              loading={u.dbValidationLoading}
+              hasIssues={u.dbValidationHasIssues}
+              issueCount={u.dbValidationIssueCount}
+              theme={u.theme}
+              d={u.d}
+            />
+          ) : null}
           <div className="flex items-center gap-2 mb-2">
             <div className="h-2 w-2 rounded-full bg-blue-500" />
             <h2 className={`text-lg font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</h2>
@@ -205,6 +217,16 @@ export default function App() {
           </p>
 
           <div className="space-y-5">
+            {u.isBtUpload && u.dbValidationOpen ? (
+              <BtDbValidationPanel
+                result={u.dbValidationResult}
+                loading={u.dbValidationLoading}
+                error={u.dbValidationError}
+                onClose={u.onCloseDbValidation}
+                theme={u.theme}
+                d={u.d}
+              />
+            ) : null}
             <div className="grid gap-4 sm:grid-cols-2">
               {!u.isMetrocountUpload && (
               <div>

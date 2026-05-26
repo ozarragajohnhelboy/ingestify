@@ -61,6 +61,19 @@ export async function validateUploadCsvs(items, requestId) {
 }
 
 /**
+ * Post-upload tbl_job_trans validation (Part 2).
+ * @param {{ project_code: string; destination_prefix: string; object_names: string[] }} payload
+ * @param {string | undefined} requestId
+ */
+export async function validateJobTransData(payload, requestId) {
+  const { data } = await api.post("/upload/validate-job-trans", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 120000,
+  });
+  return data;
+}
+
+/**
  * Compare planned upload paths with objects already in GCS under destination_prefix.
  *
  * @param {{ destination_prefix: string; planned_paths: string[] }} payload

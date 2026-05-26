@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
-import { detectTrjFiles, fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans } from "../api/upload.js";
+import { detectTrjFiles, fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans, validateJobTransData } from "../api/upload.js";
 import { checkMetrocountExisting } from "../api/metrocount.js";
 import {
   metrocountFileKey,
@@ -25,6 +25,7 @@ import {
 import {
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
+  dbPlotType,
   detectProjectIdMismatch,
   getBaseName,
   getExtension,
@@ -77,6 +78,10 @@ export function useBtUpload() {
   const [csvValidationOk, setCsvValidationOk] = useState(true);
   const [csvValidating, setCsvValidating] = useState(false);
   const csvValidationGen = useRef(0);
+  const [dbValidationOpen, setDbValidationOpen] = useState(false);
+  const [dbValidationLoading, setDbValidationLoading] = useState(false);
+  const [dbValidationResult, setDbValidationResult] = useState(null);
+  const [dbValidationError, setDbValidationError] = useState(null);
 
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -188,6 +193,61 @@ export function useBtUpload() {
     [result?.uploaded]
   );
 
+  const plottableUploadedCsvs = useMemo(
+    () => (result?.uploaded || []).filter((item) => dbPlotType(item.filename) === "csv"),
+    [result?.uploaded]
+  );
+
+  const showDbValidationTab =
+    isBtUpload && postUploadMinimalUi && plottableUploadedCsvs.length > 0 && Boolean(destinationPrefix);
+
+  const dbValidationIssueCount = dbValidationResult?.total_issues ?? 0;
+  const dbValidationHasIssues = dbValidationResult
+    ? !dbValidationResult.ok && (dbValidationResult.files_checked || 0) > 0
+    : null;
+
+  const resetDbValidation = () => {
+    setDbValidationOpen(false);
+    setDbValidationLoading(false);
+    setDbValidationResult(null);
+    setDbValidationError(null);
+  };
+
+  const runDbValidation = async (uploadedList = plottableUploadedCsvs) => {
+    const csvFiles = (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
+    if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
+
+    setDbValidationLoading(true);
+    setDbValidationError(null);
+    const requestId = newRequestId();
+    try {
+      const data = await validateJobTransData(
+        {
+          project_code: projectPathSegments.join("-"),
+          destination_prefix: destinationPrefix,
+          object_names: csvFiles.map((item) => item.filename),
+        },
+        requestId
+      );
+      setDbValidationResult(data);
+    } catch (err) {
+      setDbValidationResult(null);
+      setDbValidationError(friendlyTopLevelApiError(err, requestId));
+    } finally {
+      setDbValidationLoading(false);
+    }
+  };
+
+  const onToggleDbValidation = () => {
+    const next = !dbValidationOpen;
+    setDbValidationOpen(next);
+    if (next && !dbValidationLoading && (!dbValidationResult || dbValidationError)) {
+      void runDbValidation();
+    }
+  };
+
+  const onCloseDbValidation = () => setDbValidationOpen(false);
+
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
 
@@ -197,6 +257,7 @@ export function useBtUpload() {
     setRetryQueue([]);
     setClientHint("");
     setUploadProgress(null);
+    resetDbValidation();
   };
 
   useEffect(() => {
@@ -867,6 +928,7 @@ export function useBtUpload() {
                   }
                 : prev
             );
+            void runDbValidation(uploaded);
             const locFail = plotStats.failures?.find((f) => /locations?\s*list/i.test(f.object_name));
             if (locFail) {
               setBannerAlert({
@@ -884,6 +946,8 @@ export function useBtUpload() {
           .catch((err) => {
             console.warn("[db-plot]", err?.message || err);
           });
+      } else if (uploaded.some((item) => dbPlotType(item.filename) === "csv")) {
+        void runDbValidation(uploaded);
       }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
@@ -1045,6 +1109,15 @@ export function useBtUpload() {
     bannerAlert,
     csvValidationOk,
     csvValidating,
+    showDbValidationTab,
+    dbValidationOpen,
+    dbValidationLoading,
+    dbValidationResult,
+    dbValidationError,
+    dbValidationIssueCount,
+    dbValidationHasIssues,
+    onToggleDbValidation,
+    onCloseDbValidation,
     loading,
     uploadProgress,
     canUpload,
