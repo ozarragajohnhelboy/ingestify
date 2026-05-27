@@ -1,6 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
-import { detectTrjFiles, fetchDataVisual, fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans, validateJobTransData } from "../api/upload.js";
+import {
+  detectTrjFiles,
+  fetchDataVisual,
+  fetchUploadDiff,
+  fetchUploadLimits,
+  ingestTrjToDatabase,
+  removeUploadOrphans,
+  validateJobTransData,
+  validateTrjJobTransData,
+} from "../api/upload.js";
 import { checkMetrocountExisting, validateMetrocountBulk } from "../api/metrocount.js";
 import {
   metrocountFileKey,
@@ -219,8 +228,11 @@ export function useBtUpload() {
     [result?.uploaded]
   );
 
-  const showDbValidationTab =
+  const showBtDbValidationTab =
     isBtUpload && postUploadMinimalUi && plottableUploadedCsvs.length > 0 && Boolean(destinationPrefix);
+  const showTrjDbValidationTab =
+    isTrjUpload && Boolean(result?.ingest_summary?.run_trans_id) && destinationReady;
+  const showDbValidationTab = showBtDbValidationTab || showTrjDbValidationTab;
 
   const hasActiveSession = useMemo(() => {
     if (loading || csvValidating || dbValidationLoading) return true;
@@ -249,9 +261,9 @@ export function useBtUpload() {
 
   const dbValidationIssueCount = dbValidationResult?.total_issues ?? 0;
   const dbValidationHasIssues = dbValidationResult
-    ? dbValidationResult.files_with_issues > 0
+    ? (dbValidationResult.total_issues || 0) > 0
       ? true
-      : !dbValidationLoading && (dbValidationResult.files_checked || 0) > 0
+      : !dbValidationLoading && ((dbValidationResult.files_checked || 0) > 0 || dbValidationResult.run_trans_id)
         ? false
         : null
     : null;
@@ -336,14 +348,38 @@ export function useBtUpload() {
     }
   };
 
+  const runTrjDbValidation = async () => {
+    if (!projectId.trim() || !locationId.trim()) return;
+
+    setDbValidationLoading(true);
+    setDbValidationError(null);
+    const requestId = newRequestId();
+    try {
+      const data = await validateTrjJobTransData(
+        {
+          project_id: projectId.trim(),
+          location_id: locationId.trim(),
+        },
+        requestId
+      );
+      setDbValidationResult(data);
+    } catch (err) {
+      setDbValidationResult(null);
+      setDbValidationError(friendlyTopLevelApiError(err, requestId));
+    } finally {
+      setDbValidationLoading(false);
+    }
+  };
+
   const onToggleDbValidation = () => {
     const next = !dbValidationOpen;
     setDbValidationOpen(next);
     if (next) {
       // Close Data Visual when opening DB Check
       setDataVisualOpen(false);
-      if (!dbValidationLoading && (!dbValidationResult?.results?.length || dbValidationError)) {
-        void runDbValidation();
+      if (!dbValidationLoading && (!dbValidationResult || dbValidationError)) {
+        if (isTrjUpload) void runTrjDbValidation();
+        else void runDbValidation();
       }
     }
   };
@@ -352,7 +388,8 @@ export function useBtUpload() {
 
   const onRecheckDbValidation = () => {
     if (dbValidationLoading) return;
-    void runDbValidation();
+    if (isTrjUpload) void runTrjDbValidation();
+    else void runDbValidation();
   };
 
   // ── Data Visual ────────────────────────────────────────────────────
@@ -986,6 +1023,7 @@ export function useBtUpload() {
         });
         setTrjProgress(100);
         setPostUploadMinimalUi(false);
+        void runTrjDbValidation();
         try {
           const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
           const failedBanner = await buildFailedJobsBanner("trj_ingest");
@@ -1358,6 +1396,7 @@ export function useBtUpload() {
     csvValidationOk,
     csvValidating,
     showDbValidationTab,
+    showBtDbValidationTab,
     dbValidationOpen,
     dbValidationLoading,
     dbValidationResult,

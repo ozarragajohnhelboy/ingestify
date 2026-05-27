@@ -76,6 +76,19 @@ export async function validateJobTransData(payload, requestId) {
 }
 
 /**
+ * DB-only TRJ validation for the latest completed ingest run.
+ * @param {{ project_id: string; location_id: string }} payload
+ * @param {string | undefined} requestId
+ */
+export async function validateTrjJobTransData(payload, requestId) {
+  const { data } = await api.post("/trj-ingest/validate-job-trans", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 120000,
+  });
+  return data;
+}
+
+/**
  * Compare planned upload paths with objects already in GCS under destination_prefix.
  *
  * @param {{ destination_prefix: string; planned_paths: string[] }} payload

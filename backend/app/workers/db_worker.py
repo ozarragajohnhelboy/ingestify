@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import time
+
+from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import get_session_factory
@@ -22,6 +25,37 @@ from app.services.upload_plot_jobs import execute_plot_job
 from app.services.worker_failures import failure_status_message, record_failure_and_maybe_requeue
 
 logger = logging.getLogger(__name__)
+
+
+def _trj_job_lock_keys(job_id: str) -> tuple[int, int]:
+    digest = hashlib.sha256(job_id.encode("utf-8")).digest()
+
+    def _signed_int32(raw: bytes) -> int:
+        value = int.from_bytes(raw, byteorder="big", signed=False)
+        return value - 2**32 if value >= 2**31 else value
+
+    return _signed_int32(digest[:4]), _signed_int32(digest[4:8])
+
+
+def _try_acquire_trj_job_lock(session, job_id: str) -> tuple[bool, tuple[int, int]]:
+    key1, key2 = _trj_job_lock_keys(job_id)
+    acquired = session.execute(
+        text("SELECT pg_try_advisory_lock(:key1, :key2)"),
+        {"key1": key1, "key2": key2},
+    ).scalar()
+    return bool(acquired), (key1, key2)
+
+
+def _release_trj_job_lock(session, keys: tuple[int, int] | None) -> None:
+    if keys is None:
+        return
+    try:
+        session.execute(
+            text("SELECT pg_advisory_unlock(:key1, :key2)"),
+            {"key1": keys[0], "key2": keys[1]},
+        )
+    except Exception:
+        logger.exception("Failed to release TRJ advisory lock")
 
 
 def _record_trj_progress(job_id: str, progress: dict) -> None:
@@ -62,10 +96,19 @@ def _complete_trj_job(job_id: str, result: dict) -> None:
 
 def _process_job(envelope: AsyncJobEnvelope) -> dict:
     session = get_session_factory()()
+    trj_lock_keys: tuple[int, int] | None = None
     try:
         current = get_async_job(session, job_id=envelope.job_id)
         if current is not None and current.status == AsyncJobStatus.COMPLETED.value:
             return current.payload.get("result") if current.payload else {}
+
+        if envelope.job_type == AsyncJobType.TRJ_INGEST:
+            acquired, lock_keys = _try_acquire_trj_job_lock(session, envelope.job_id)
+            if not acquired:
+                logger.info("Skipping duplicate concurrent TRJ DB message for job %s", envelope.job_id)
+                session.rollback()
+                return {}
+            trj_lock_keys = lock_keys
 
         if envelope.job_type != AsyncJobType.TRJ_INGEST:
             duplicate = find_completed_async_job_by_idempotency_key(
@@ -129,6 +172,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
         session.rollback()
         raise
     finally:
+        _release_trj_job_lock(session, trj_lock_keys)
         session.close()
 
 
@@ -148,7 +192,13 @@ def main() -> None:
                     envelope = AsyncJobEnvelope.model_validate(json.loads(body.decode("utf-8")))
                     result = _process_job(envelope)
                     if envelope.job_type == AsyncJobType.TRJ_INGEST:
-                        ch.basic_ack(delivery_tag=method.delivery_tag)
+                        try:
+                            ch.basic_ack(delivery_tag=method.delivery_tag)
+                        except Exception:
+                            logger.exception(
+                                "TRJ job %s finished, but RabbitMQ ack failed; broker may redeliver.",
+                                envelope.job_id,
+                            )
                         return
                     status_msg = {
                         "job_id": envelope.job_id,
