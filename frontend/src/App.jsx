@@ -1,5 +1,6 @@
 ﻿import { Fragment, useEffect, useState } from "react";
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
+import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
@@ -405,17 +406,39 @@ export default function App() {
 
         <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
           {u.showDbValidationTab ? (
-            <BtDbValidationTab
-              open={u.dbValidationOpen}
-              onClick={u.onToggleDbValidation}
-              loading={u.dbValidationLoading}
-              hasIssues={u.dbValidationHasIssues}
-              issueCount={u.dbValidationIssueCount}
+            <div className="absolute left-0 top-8 z-20 flex flex-col gap-2 -translate-x-[calc(100%-6px)]">
+              <BtDbValidationTab
+                open={u.dbValidationOpen}
+                onClick={u.onToggleDbValidation}
+                loading={u.dbValidationLoading}
+                hasIssues={u.dbValidationHasIssues}
+                issueCount={u.dbValidationIssueCount}
+                theme={u.theme}
+                d={u.d}
+              />
+              <BtDataVisualTab
+                open={u.dataVisualOpen}
+                onClick={u.onToggleDataVisual}
+                loading={u.dataVisualLoading}
+                d={u.d}
+              />
+            </div>
+          ) : null}
+          {u.isBtUpload && u.dataVisualOpen ? (
+            <BtDataVisualPanel
+              projectId={u.projectId}
+              locationId={u.locationId}
+              result={u.dataVisualResult}
+              loading={u.dataVisualLoading}
+              error={u.dataVisualError}
+              dbCheckLoading={u.dbValidationLoading}
+              dbCheckHasIssues={u.dbValidationHasIssues}
+              onClose={u.onCloseDataVisual}
+              onRecheck={u.onRefreshDataVisual}
               theme={u.theme}
               d={u.d}
             />
-          ) : null}
-          {u.isBtUpload && u.dbValidationOpen ? (
+          ) : u.isBtUpload && u.dbValidationOpen ? (
             <BtDbValidationPanel
               projectId={u.projectId}
               locationId={u.locationId}
@@ -1128,7 +1151,7 @@ export default function App() {
           )}
         </section>
 
-        {u.result && !(u.isBtUpload && u.dbValidationOpen) && (
+        {u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
             {!u.isTrjUpload && !u.isMetrocountUpload && u.folderSummary && !u.postUploadMinimalUi && (
