@@ -425,12 +425,14 @@ export default function App() {
                 theme={u.theme}
                 d={u.d}
               />
-              <BtDataVisualTab
-                open={u.dataVisualOpen}
-                onClick={u.onToggleDataVisual}
-                loading={u.dataVisualLoading}
-                d={u.d}
-              />
+              {u.showBtDbValidationTab ? (
+                <BtDataVisualTab
+                  open={u.dataVisualOpen}
+                  onClick={u.onToggleDataVisual}
+                  loading={u.dataVisualLoading}
+                  d={u.d}
+                />
+              ) : null}
             </div>
           ) : null}
           {u.isBtUpload && u.dataVisualOpen ? (
