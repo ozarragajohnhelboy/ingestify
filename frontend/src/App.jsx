@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+﻿import { Fragment, useEffect, useState } from "react";
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
@@ -268,6 +268,8 @@ export default function App() {
               isFailed: false,
               error: "",
               rows: Array.isArray(row.rows) ? row.rows : [],
+              run_trans_id: row.run_trans_id || null,
+              source_trans_id: row.source_trans_id || null,
             }))
           : []),
         ...(Array.isArray(u.result?.errorItems)

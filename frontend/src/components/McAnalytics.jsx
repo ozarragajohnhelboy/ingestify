@@ -72,7 +72,7 @@ function ClassTip({ active, payload, label, d }) {
 /**
  * McAnalytics — data visualization panel for MetroCount upload results.
  *
- * @param {Array} analyticsRows  Array of { id, fileName, kind, rows } from successful uploads.
+ * @param {Array} analyticsRows  Array of { id, fileName, kind, rows, run_trans_id, source_trans_id } from successful uploads.
  * @param {boolean} d            Dark mode flag.
  */
 export default function McAnalytics({ analyticsRows, d }) {
@@ -174,7 +174,12 @@ export default function McAnalytics({ analyticsRows, d }) {
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const hour = new Date(r.interval_start).getHours();
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      // Backend stores UTC timestamps that represent local traffic counter time
+      let hour = dt.getUTCHours();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({
@@ -182,7 +187,7 @@ export default function McAnalytics({ analyticsRows, d }) {
       hourNum: h,
       count,
     }));
-  }, [rows]);
+  }, [rows, kind]);
 
   // ── Class Distribution ─────────────────────────────────────────────
   const classData = useMemo(() => {
@@ -201,11 +206,16 @@ export default function McAnalytics({ analyticsRows, d }) {
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
-      grid[dt.getHours()][dt.getDay()] += r.count_value ?? 0;
+      // Use UTC methods to avoid browser timezone conversion
+      let hour = dt.getUTCHours();
+      let day = dt.getUTCDay();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
+      grid[hour][day] += r.count_value ?? 0;
     }
     const max = Math.max(...grid.flat(), 1);
     return { grid, max };
-  }, [rows]);
+  }, [rows, kind]);
 
   // ── Direction Comparison (for class files) ─────────────────────────
   const directionComparisonData = useMemo(() => {
@@ -260,7 +270,11 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (!r.interval_start) continue;
       const dir = r.payload?.direction;
       if (!dir) continue;
-      const hour = new Date(r.interval_start).getHours();
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      let hour = dt.getUTCHours();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
       if (dir === 1) byHour[hour].dir1 += r.count_value ?? 0;
       else if (dir === 2) byHour[hour].dir2 += r.count_value ?? 0;
     }
@@ -277,7 +291,9 @@ export default function McAnalytics({ analyticsRows, d }) {
     const byDay = new Array(7).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const dow = new Date(r.interval_start).getDay();
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      const dow = dt.getUTCDay();
       byDay[dow] += r.count_value ?? 0;
     }
     return byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], count }));
@@ -288,22 +304,184 @@ export default function McAnalytics({ analyticsRows, d }) {
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const hour = new Date(r.interval_start).getHours();
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      let hour = dt.getUTCHours();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count })).sort((a, b) => b.count - a.count);
-  }, [rows]);
+  }, [rows, kind]);
 
   // ── Hourly Volume Data (all 24 hours, 12am-11pm) ───────────────────
   const hourlyVolumeData = useMemo(() => {
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const hour = new Date(r.interval_start).getHours();
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      let hour = dt.getUTCHours();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
-  }, [rows]);
+  }, [rows, kind]);
+
+  // ── Data Quality Analysis ──────────────────────────────────────────
+  const dataQuality = useMemo(() => {
+    const issues = {
+      missingTimestamps: 0,
+      nullValues: 0,
+      negativeValues: 0,
+      nonNumericalValues: 0,
+      duplicateTimestamps: [],
+      zeroValues: 0,
+      extremeValues: [],
+    };
+    const seenTimestamps = new Map();
+    
+    // Smart threshold using IQR method (adapts to data distribution)
+    const allCounts = rows.map(r => r.count_value ?? 0).filter(v => typeof v === 'number' && !isNaN(v) && v > 0);
+    let extremeThreshold = 0;
+    if (allCounts.length >= 4) {
+      const sorted = [...allCounts].sort((a, b) => a - b);
+      const q1Index = Math.floor(sorted.length * 0.25);
+      const q3Index = Math.floor(sorted.length * 0.75);
+      const q1 = sorted[q1Index];
+      const q3 = sorted[q3Index];
+      const iqr = q3 - q1;
+      // Use 5×IQR for super extreme outliers (more conservative detection)
+      extremeThreshold = q3 + (5 * iqr);
+    }
+
+    for (const r of rawRows) {
+      // Missing or null timestamps
+      if (!r.interval_start) {
+        issues.missingTimestamps++;
+        continue;
+      }
+      
+      // Duplicate timestamps (must have same timestamp, movement, AND direction)
+      // For class files: direction is in payload.direction
+      // For volume files: direction is typically not present, use lane instead
+      const direction = r.payload?.direction;
+      const tsKey = direction 
+        ? `${r.interval_start}-${r.movement}-${direction}`
+        : `${r.interval_start}-${r.movement}-${r.lane}`;
+      if (seenTimestamps.has(tsKey)) {
+        issues.duplicateTimestamps.push({
+          timestamp: r.interval_start,
+          movement: r.movement,
+          lane: r.lane,
+          direction: direction || null,
+        });
+      }
+      seenTimestamps.set(tsKey, true);
+      
+      const val = r.count_value;
+      
+      // Null/undefined values
+      if (val == null) {
+        issues.nullValues++;
+        continue;
+      }
+      
+      // Non-numerical values
+      if (typeof val !== 'number' || isNaN(val)) {
+        issues.nonNumericalValues++;
+        continue;
+      }
+      
+      // Negative values
+      if (val < 0) {
+        issues.negativeValues++;
+      }
+      
+      // Zero values
+      if (val === 0) {
+        issues.zeroValues++;
+      }
+      
+      // Extreme values (using adaptive IQR-based threshold)
+      if (val > extremeThreshold && extremeThreshold > 0) {
+        issues.extremeValues.push({
+          timestamp: r.interval_start,
+          value: val,
+          threshold: Math.round(extremeThreshold),
+        });
+      }
+    }
+
+    const totalIssues = 
+      issues.missingTimestamps + 
+      issues.nullValues + 
+      issues.negativeValues + 
+      issues.nonNumericalValues + 
+      issues.duplicateTimestamps.length + 
+      issues.extremeValues.length;
+
+    return { 
+      ...issues, 
+      totalIssues,
+      totalRows: rawRows.length,
+      qualityScore: rawRows.length > 0 
+        ? Math.max(0, Math.round(((rawRows.length - totalIssues) / rawRows.length) * 100))
+        : 100,
+    };
+  }, [rawRows, rows]);
+
+  // ── Anomaly Detection (Volume Over Time) ───────────────────────────
+  const volumeAnomalies = useMemo(() => {
+    if (timeData.length < 3) return { anomalies: [], data: timeData };
+    
+    const counts = timeData.map(d => d.count);
+    const avg = counts.reduce((s, v) => s + v, 0) / counts.length;
+    const stdDev = Math.sqrt(counts.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / counts.length);
+    
+    const anomalies = [];
+    const spikeThreshold = avg + (2.5 * stdDev);
+    const dropThreshold = Math.max(0, avg - (2.5 * stdDev));
+    
+    for (let i = 1; i < timeData.length; i++) {
+      const curr = timeData[i].count;
+      const prev = timeData[i - 1].count;
+      const diff = curr - prev;
+      const pctChange = prev > 0 ? (diff / prev) * 100 : 0;
+      
+      // Detect sudden spikes (>150% increase or above threshold)
+      if ((pctChange > 150 || curr > spikeThreshold) && curr > avg * 1.5) {
+        anomalies.push({
+          index: i,
+          label: timeData[i].label,
+          type: 'spike',
+          value: curr,
+          change: diff,
+          pctChange: Math.round(pctChange),
+        });
+      }
+      // Detect sudden drops (>70% decrease or below threshold)
+      else if ((pctChange < -70 || curr < dropThreshold) && prev > avg) {
+        anomalies.push({
+          index: i,
+          label: timeData[i].label,
+          type: 'drop',
+          value: curr,
+          change: diff,
+          pctChange: Math.round(pctChange),
+        });
+      }
+    }
+    
+    return { 
+      anomalies, 
+      data: timeData.map((d, i) => ({
+        ...d,
+        isAnomaly: anomalies.some(a => a.index === i),
+      })),
+    };
+  }, [timeData]);
 
   // ── Styles ─────────────────────────────────────────────────────────
   const card = d ? "rounded-xl border bg-slate-800/50 border-slate-700/50" : "rounded-xl border bg-white border-slate-200";
@@ -449,11 +627,12 @@ export default function McAnalytics({ analyticsRows, d }) {
               { id: "distribution", label: "Distribution" },
               ...(kind === "class" && direction === "all" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
               { id: "details", label: "Details" },
+              { id: "quality", label: "Data Quality", badge: dataQuality.totalIssues > 0 ? dataQuality.totalIssues : null },
             ].map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setChartTab(tab.id)}
-                className={`flex-1 px-4 py-2 text-xs font-semibold transition-all duration-150 ${
+                className={`flex-1 px-4 py-2 text-xs font-semibold transition-all duration-150 relative ${
                   chartTab === tab.id
                     ? d
                       ? "bg-slate-700 text-slate-100"
@@ -464,6 +643,13 @@ export default function McAnalytics({ analyticsRows, d }) {
                 }`}
               >
                 {tab.label}
+                {tab.badge != null && (
+                  <span className={`ml-1.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                    d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-700"
+                  }`}>
+                    {tab.badge}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -471,11 +657,20 @@ export default function McAnalytics({ analyticsRows, d }) {
           {/* ── Overview Tab ──────────────────────────────────────────── */}
           {chartTab === "overview" && (
             <div className="space-y-4">
-              {/* Time Series */}
+              {/* Time Series with Anomaly Detection */}
               <div className={`${card} p-4`}>
-                <p className={secTitle}>Volume Over Time</p>
+                <div className="flex items-center justify-between mb-3">
+                  <p className={secTitle}>Volume Over Time</p>
+                  {volumeAnomalies.anomalies.length > 0 && (
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                      d ? "bg-amber-900/30 border-amber-600/50 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-700"
+                    }`}>
+                      {volumeAnomalies.anomalies.length} anomal{volumeAnomalies.anomalies.length === 1 ? 'y' : 'ies'} detected
+                    </span>
+                  )}
+                </div>
                 <ResponsiveContainer width="100%" height={240}>
-                  <AreaChart data={timeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                  <AreaChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
                     <defs>
                       <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
@@ -495,7 +690,24 @@ export default function McAnalytics({ analyticsRows, d }) {
                       tickLine={false}
                       axisLine={false}
                     />
-                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Tooltip content={(props) => {
+                      if (!props.active || !props.payload?.length) return null;
+                      const data = props.payload[0].payload;
+                      const anomaly = volumeAnomalies.anomalies.find(a => a.label === data.label);
+                      return (
+                        <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                          <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{data.label}</p>
+                          <p style={{ color: props.payload[0].color }}>
+                            <strong>{Number(data.count).toLocaleString()}</strong> vehicles
+                          </p>
+                          {anomaly && (
+                            <p className={`mt-1 text-[10px] font-semibold ${anomaly.type === 'spike' ? 'text-red-500' : 'text-orange-500'}`}>
+                              ⚠ {anomaly.type === 'spike' ? 'Spike' : 'Drop'}: {anomaly.pctChange > 0 ? '+' : ''}{anomaly.pctChange}%
+                            </p>
+                          )}
+                        </div>
+                      );
+                    }} />
                     <Area
                       type="monotone"
                       dataKey="count"
@@ -503,11 +715,46 @@ export default function McAnalytics({ analyticsRows, d }) {
                       stroke={accentStroke}
                       strokeWidth={2}
                       fill="url(#mcAreaGrad)"
-                      dot={false}
+                      dot={(props) => {
+                        const { cx, cy, payload } = props;
+                        if (!payload.isAnomaly) return null;
+                        const anomaly = volumeAnomalies.anomalies.find(a => a.label === payload.label);
+                        return (
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={5}
+                            fill={anomaly?.type === 'spike' ? '#ef4444' : '#f97316'}
+                            stroke={d ? '#1e293b' : '#ffffff'}
+                            strokeWidth={2}
+                          />
+                        );
+                      }}
                       activeDot={{ r: 4, fill: accentStroke }}
                     />
                   </AreaChart>
                 </ResponsiveContainer>
+                {volumeAnomalies.anomalies.length > 0 && (
+                  <div className={`mt-3 pt-3 border-t space-y-1 ${d ? "border-slate-700/50" : "border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
+                      Detected Anomalies:
+                    </p>
+                    <div className="space-y-1.5 max-h-24 overflow-y-auto">
+                      {volumeAnomalies.anomalies.map((anomaly, idx) => (
+                        <div key={idx} className={`text-[11px] flex items-center gap-2 ${d ? "text-slate-300" : "text-slate-700"}`}>
+                          <span className={`w-2 h-2 rounded-full ${anomaly.type === 'spike' ? 'bg-red-500' : 'bg-orange-500'}`} />
+                          <span className="font-medium">{anomaly.label}</span>
+                          <span className={d ? "text-slate-400" : "text-slate-500"}>
+                            {anomaly.type === 'spike' ? '↑' : '↓'} {anomaly.pctChange > 0 ? '+' : ''}{anomaly.pctChange}%
+                          </span>
+                          <span className={`ml-auto font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                            {anomaly.value.toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Heatmap */}
@@ -574,6 +821,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                         tick={{ fill: axisColor, fontSize: 10 }}
                         tickLine={false}
                         axisLine={false}
+                        interval={0}
                       />
                       <YAxis
                         tick={{ fill: axisColor, fontSize: 10 }}
@@ -598,6 +846,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                       tick={{ fill: axisColor, fontSize: 10 }}
                       tickLine={false}
                       axisLine={false}
+                      interval={0}
                     />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
@@ -737,7 +986,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                       tick={{ fill: axisColor, fontSize: 9 }}
                       tickLine={false}
                       axisLine={false}
-                      interval={2}
+                      interval={1}
                     />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
@@ -749,6 +998,147 @@ export default function McAnalytics({ analyticsRows, d }) {
                   </BarChart>
                 </ResponsiveContainer>
               </div>
+            </div>
+          )}
+
+          {/* ── Data Quality Tab ──────────────────────────────────────── */}
+          {chartTab === "quality" && (
+            <div className="space-y-4">
+              {/* Quality Score Overview */}
+              <div className={`${card} p-4`}>
+                <div className="flex items-center justify-between mb-4">
+                  <p className={secTitle}>Data Quality Score</p>
+                  <span className={`text-3xl font-bold ${
+                    dataQuality.qualityScore >= 95 ? (d ? "text-green-400" : "text-green-600") :
+                    dataQuality.qualityScore >= 85 ? (d ? "text-yellow-400" : "text-yellow-600") :
+                    (d ? "text-red-400" : "text-red-600")
+                  }`}>
+                    {dataQuality.qualityScore}%
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Rows</p>
+                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.totalRows.toLocaleString()}</p>
+                  </div>
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Issues</p>
+                    <p className={`text-lg font-bold ${dataQuality.totalIssues > 0 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-green-400" : "text-green-600")}`}>
+                      {dataQuality.totalIssues.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Clean Rows</p>
+                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                      {(dataQuality.totalRows - dataQuality.totalIssues).toLocaleString()}
+                    </p>
+                  </div>
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Zero Values</p>
+                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.zeroValues.toLocaleString()}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Issue Breakdown */}
+              <div className={`${card} p-4`}>
+                <p className={secTitle}>Issue Breakdown</p>
+                <div className="space-y-2">
+                  {[
+                    { label: "Missing Timestamps", count: dataQuality.missingTimestamps, color: d ? "#ef4444" : "#dc2626" },
+                    { label: "Null Values", count: dataQuality.nullValues, color: d ? "#f59e0b" : "#d97706" },
+                    { label: "Non-Numerical Values", count: dataQuality.nonNumericalValues, color: d ? "#f97316" : "#ea580c" },
+                    { label: "Negative Values", count: dataQuality.negativeValues, color: d ? "#ec4899" : "#db2777" },
+                    { label: "Duplicate Timestamps", count: dataQuality.duplicateTimestamps.length, color: d ? "#8b5cf6" : "#7c3aed" },
+                    { label: "Extreme Values", count: dataQuality.extremeValues.length, color: d ? "#06b6d4" : "#0891b2" },
+                  ].map((issue, idx) => {
+                    const maxCount = Math.max(
+                      dataQuality.missingTimestamps,
+                      dataQuality.nullValues,
+                      dataQuality.nonNumericalValues,
+                      dataQuality.negativeValues,
+                      dataQuality.duplicateTimestamps.length,
+                      dataQuality.extremeValues.length,
+                      1
+                    );
+                    const pct = (issue.count / maxCount) * 100;
+                    return (
+                      <div key={idx} className="flex items-center gap-3">
+                        <div className={`text-[11px] font-medium w-40 ${d ? "text-slate-300" : "text-slate-700"}`}>
+                          {issue.label}
+                        </div>
+                        <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
+                          <div
+                            className="absolute inset-y-0 left-0 transition-all duration-300"
+                            style={{ width: `${pct}%`, backgroundColor: issue.color }}
+                          />
+                          <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                            {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? '' : 's'}` : 'None'}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Extreme Values Details */}
+              {dataQuality.extremeValues.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Extreme Values Detected (Top 10)</p>
+                  <div className={`space-y-1.5 max-h-60 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`}>
+                    {dataQuality.extremeValues.slice(0, 10).map((item, idx) => (
+                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                        <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
+                        <div className="flex items-center gap-2">
+                          <span className={`font-semibold ${d ? "text-cyan-400" : "text-cyan-600"}`}>
+                            {item.value.toLocaleString()}
+                          </span>
+                          <span className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                            (threshold: {item.threshold.toLocaleString()})
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Duplicate Timestamps Details */}
+              {dataQuality.duplicateTimestamps.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Duplicate Timestamps (Top 10)</p>
+                  <div className={`space-y-1.5 max-h-60 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`}>
+                    {dataQuality.duplicateTimestamps.slice(0, 10).map((item, idx) => (
+                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                        <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
+                        <div className="flex items-center gap-2">
+                          <span className={d ? "text-slate-400" : "text-slate-600"}>
+                            {item.movement} / Lane {item.lane}{item.direction ? ` / Dir ${item.direction}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* No Issues Message */}
+              {dataQuality.totalIssues === 0 && (
+                <div className={`${card} px-4 py-10 text-center`}>
+                  <div className={`inline-flex items-center justify-center w-16 h-16 rounded-full mb-3 ${d ? "bg-green-500/20" : "bg-green-100"}`}>
+                    <svg className={`w-8 h-8 ${d ? "text-green-400" : "text-green-600"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  </div>
+                  <p className={`text-base font-semibold mb-1 ${d ? "text-slate-100" : "text-slate-900"}`}>
+                    Excellent Data Quality!
+                  </p>
+                  <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+                    No data quality issues detected in this file.
+                  </p>
+                </div>
+              )}
             </div>
           )}
         </>
