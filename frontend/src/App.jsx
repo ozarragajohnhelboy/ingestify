@@ -1,9 +1,10 @@
-﻿import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
+import McAnalytics from "./components/McAnalytics.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
@@ -68,6 +69,10 @@ export default function App() {
   const u = useBtUpload();
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   const [adUser, setAdUser] = useState(null);
+  const [mcResultTab, setMcResultTab] = useState("results");
+
+  // Reset analytics tab whenever a new upload result arrives.
+  useEffect(() => { setMcResultTab("results"); }, [u.result]);
 
   // Fetch the Windows AD user once on mount and set as default header for all uploads.
   useEffect(() => {
@@ -262,6 +267,7 @@ export default function App() {
               sourceFormat: metrocountSourceFormat(row.fileName),
               isFailed: false,
               error: "",
+              rows: Array.isArray(row.rows) ? row.rows : [],
             }))
           : []),
         ...(Array.isArray(u.result?.errorItems)
@@ -1181,8 +1187,45 @@ export default function App() {
               />
             ) : null}
 
-            {u.isMetrocountUpload && metrocountResultRows.length > 0 && (
+            {u.isMetrocountUpload && metrocountResultRows.length > 0 && (() => {
+              const analyticsRows = metrocountResultRows.filter(
+                (r) => !r.isFailed && Array.isArray(r.rows) && r.rows.length > 0
+              );
+              return (
               <div className="space-y-3">
+                {/* Results / Analytics tab selector */}
+                <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
+                  {[
+                    { id: "results", label: "File Results" },
+                    { id: "analytics", label: "Analytics", disabled: analyticsRows.length === 0 },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      disabled={tab.disabled}
+                      onClick={() => setMcResultTab(tab.id)}
+                      className={`flex-1 text-xs font-semibold py-2 px-3 transition-colors ${
+                        tab.disabled
+                          ? u.d ? "text-slate-600 cursor-not-allowed" : "text-slate-300 cursor-not-allowed"
+                          : mcResultTab === tab.id
+                            ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
+                            : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                      }`}
+                    >
+                      {tab.label}
+                      {tab.id === "analytics" && analyticsRows.length > 0 && (
+                        <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
+                          mcResultTab === "analytics"
+                            ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
+                            : u.d ? "border-slate-600/50 text-slate-500" : "border-slate-200 text-slate-400"
+                        }`}>{analyticsRows.length}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+
+                {/* ── Results tab ─────────────────────────────────────── */}
+                {mcResultTab === "results" && (
+                <div className="space-y-3">
                 {/* Summary bar */}
                 <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
                   <div className="flex items-center gap-2">
@@ -1427,8 +1470,16 @@ export default function App() {
                     )}
                   </button>
                 ) : null}
+                </div>
+                )}
+
+                {/* ── Analytics tab ──────────────────────────────────── */}
+                {mcResultTab === "analytics" && (
+                  <McAnalytics analyticsRows={analyticsRows} d={u.d} />
+                )}
               </div>
-            )}
+              );
+            })()}
 
             {!u.isTrjUpload && !u.isMetrocountUpload && u.result.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
