@@ -17,6 +17,7 @@ from app.services.async_jobs import build_idempotency_key, create_async_job, set
 from app.services.gcs_client import get_gcs_client
 from app.services.rabbitmq_client import publish_message
 from app.services.raw_ingest import load_trj_payload_bytes
+from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
 from app.services.trj_ingest import (
     build_trj_source_prefix,
     find_trj_blobs,
@@ -110,6 +111,61 @@ class TrjDetectResponse(BaseModel):
     folder_counts: list[TrjFolderCount] = Field(default_factory=list)
     invalid_trj_files: list[TrjInvalidFile] = Field(default_factory=list)
     message: str
+
+
+class TrjValidateJobTransRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    location_id: str = Field(..., min_length=1)
+
+
+class TrjValidationIssueItem(BaseModel):
+    interval: str | None = None
+    file_name: str | None = None
+    count: str | None = None
+    expected: str | None = None
+    actual: str | None = None
+    detail: str | None = None
+
+
+class TrjValidationFileIssues(BaseModel):
+    empty_intervals: list[TrjValidationIssueItem] = Field(default_factory=list)
+    null_intervals: list[TrjValidationIssueItem] = Field(default_factory=list)
+    null_movements: list[TrjValidationIssueItem] = Field(default_factory=list)
+    null_count_values: list[TrjValidationIssueItem] = Field(default_factory=list)
+    unexpected_count_values: list[TrjValidationIssueItem] = Field(default_factory=list)
+    missing_entry_exit: list[TrjValidationIssueItem] = Field(default_factory=list)
+    row_count_mismatches: list[TrjValidationIssueItem] = Field(default_factory=list)
+
+
+class TrjValidationRunIssues(BaseModel):
+    missing_latest_run: list[TrjValidationIssueItem] = Field(default_factory=list)
+    missing_intervals: list[TrjValidationIssueItem] = Field(default_factory=list)
+    db_missing_intervals: list[TrjValidationIssueItem] = Field(default_factory=list)
+    files_without_capture_time: list[TrjValidationIssueItem] = Field(default_factory=list)
+
+
+class TrjValidateJobTransFileResult(BaseModel):
+    object_name: str
+    file_name: str
+    trans_id: str
+    capture_interval: str | None = None
+    row_count: int = 0
+    ok: bool
+    issues: TrjValidationFileIssues = Field(default_factory=TrjValidationFileIssues)
+    issue_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class TrjValidateJobTransResponse(BaseModel):
+    ok: bool
+    project_code: str
+    location_id: str
+    run_trans_id: str | None = None
+    run_created_at: Any | None = None
+    files_checked: int
+    files_with_issues: int
+    total_issues: int
+    run_issues: TrjValidationRunIssues = Field(default_factory=TrjValidationRunIssues)
+    results: list[TrjValidateJobTransFileResult] = Field(default_factory=list)
 
 
 def _trj_folder_counts(*, source_prefix: str, blobs: list) -> list[TrjFolderCount]:
@@ -227,6 +283,31 @@ def _validate_trj_blobs_for_detection(blobs: list[Any]) -> tuple[list[Any], list
 def _invalid_trj_message(invalid_files: list[TrjInvalidFile]) -> str:
     count = len(invalid_files)
     return f"{count} invalid TRJ file{'s' if count != 1 else ''} found."
+
+
+@router.post("/validate-job-trans", response_model=TrjValidateJobTransResponse)
+@limiter.limit(_RL_TRJ_INGEST)
+def validate_trj_job_trans_endpoint(
+    request: Request,
+    body: TrjValidateJobTransRequest,
+) -> TrjValidateJobTransResponse:
+    project_id = str(body.project_id or "").strip()
+    location_id = str(body.location_id or "").strip()
+    if not project_id:
+        raise HTTPException(status_code=400, detail="Project ID is required.")
+    if not location_id:
+        raise HTTPException(status_code=400, detail="Location / Custom ID is required.")
+
+    try:
+        payload = validate_latest_trj_job_trans(
+            project_code=project_id,
+            location_id=location_id,
+        )
+    except Exception as exc:
+        logger.exception("TRJ DB validation failed")
+        raise HTTPException(status_code=500, detail=f"TRJ DB validation failed: {exc}") from exc
+
+    return TrjValidateJobTransResponse(**payload)
 
 """
 Description: API endpoint used to ingest TRJ files into the database.
