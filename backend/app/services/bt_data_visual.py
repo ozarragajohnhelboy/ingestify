@@ -1,0 +1,215 @@
+"""Fetch and shape tbl_job_trans data for the Data Visual chart."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import text
+
+from app.db import get_engine
+from app.services.alg_parity import (
+    floor_to_15_min,
+    get_manual_count_project_base,
+    resolve_manual_count_project_code,
+    get_project_base,
+)
+
+_SUDDEN_DROP_RATIO = 0.40  # flag if count drops to ≤40 % of previous interval's count
+_SUDDEN_DROP_MIN_PREV = 3   # only flag if previous count was at least this value
+_MAX_INTERVALS = 2000        # hard cap to keep response small
+
+
+def _norm(dt: datetime) -> datetime:
+    ts = floor_to_15_min(dt)
+    return ts.replace(tzinfo=None) if ts.tzinfo else ts
+
+
+def _fmt(dt: datetime) -> str:
+    return _norm(dt).strftime("%m/%d/%Y %H:%M")
+
+
+def _find_trans_ids(
+    conn: Any,
+    *,
+    project_code: str,
+    object_names: list[str],
+    destination_prefix: str,
+) -> dict[str, str]:
+    """Return {object_name: trans_id} for all found files."""
+    result: dict[str, str] = {}
+    for object_name in object_names:
+        name = Path(object_name.replace("\\", "/")).name
+        if not name.lower().endswith(".csv"):
+            continue
+
+        codes: list[str] = []
+        file_base = get_manual_count_project_base(name)
+        if file_base:
+            codes.append(file_base)
+        resolved, _ = resolve_manual_count_project_code(name, destination_prefix, file_label="CSV")
+        if resolved:
+            codes.append(resolved)
+        path_base = get_project_base(destination_prefix.replace("/", "-"))
+        if path_base:
+            codes.append(path_base)
+        m = re.search(r"\d{2}-\d{6}", project_code or "")
+        if m:
+            codes.append(m.group(0))
+        if project_code.strip():
+            codes.append(project_code.strip())
+
+        trans_id = None
+        for code in dict.fromkeys(codes):
+            row = conn.execute(
+                text("""
+                    SELECT d.trans_id::text
+                    FROM dim_job_trans d
+                    JOIN dim_proj p ON p.proj_id = d.proj_id
+                    WHERE p.project_code = :code
+                      AND d.file_name = :fn
+                      AND d.source = 'csv'
+                      AND d.trans_type = 'source_file'
+                    ORDER BY d.created_at DESC
+                    LIMIT 1
+                """),
+                {"code": code, "fn": name},
+            ).fetchone()
+            if row:
+                trans_id = row[0]
+                break
+
+        if not trans_id:
+            norm_obj = object_name.replace("\\", "/").lstrip("/")
+            row = conn.execute(
+                text("""
+                    SELECT trans_id::text
+                    FROM dim_job_trans
+                    WHERE file_name = :fn
+                      AND source = 'csv'
+                      AND trans_type = 'source_file'
+                      AND payload->>'object_name' = :obj
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                """),
+                {"fn": name, "obj": norm_obj},
+            ).fetchone()
+            if row:
+                trans_id = row[0]
+
+        if trans_id:
+            result[object_name] = trans_id
+
+    return result
+
+
+def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        text("""
+            SELECT interval_start, movement, count_value
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+              AND interval_start IS NOT NULL
+              AND movement IS NOT NULL
+            ORDER BY interval_start, movement
+            LIMIT :lim
+        """),
+        {"tid": trans_id, "lim": _MAX_INTERVALS * 20},
+    ).fetchall()
+    out = []
+    for interval_start, movement, count_value in rows:
+        if not movement:
+            continue
+        out.append({
+            "interval_start": _norm(interval_start) if isinstance(interval_start, datetime) else None,
+            "movement": str(movement).strip().upper(),
+            "count_value": int(count_value) if count_value is not None else 0,
+        })
+    return out
+
+
+def _detect_sudden_drops(values: list[int]) -> list[bool]:
+    flags = [False] * len(values)
+    for i in range(1, len(values)):
+        prev = values[i - 1]
+        curr = values[i]
+        if prev >= _SUDDEN_DROP_MIN_PREV and curr <= prev * _SUDDEN_DROP_RATIO:
+            flags[i] = True
+    return flags
+
+
+def get_data_visual_series(
+    *,
+    project_code: str,
+    destination_prefix: str,
+    object_names: list[str],
+) -> dict[str, Any]:
+    engine = get_engine()
+    if engine is None:
+        return {"ok": False, "error": "Database is not configured.", "files": []}
+
+    with engine.connect() as conn:
+        trans_map = _find_trans_ids(
+            conn,
+            project_code=project_code,
+            object_names=object_names,
+            destination_prefix=destination_prefix,
+        )
+
+        if not trans_map:
+            return {
+                "ok": False,
+                "error": "No database records found for the uploaded files.",
+                "files": [],
+            }
+
+        files_out = []
+        for object_name, trans_id in trans_map.items():
+            file_name = Path(object_name.replace("\\", "/")).name
+            raw_rows = _get_series_for_trans(conn, trans_id)
+            if not raw_rows:
+                continue
+
+            # Gather ordered unique intervals and movements
+            interval_set: dict[datetime, None] = {}
+            movement_set: dict[str, None] = {}
+            for r in raw_rows:
+                if r["interval_start"]:
+                    interval_set[r["interval_start"]] = None
+                movement_set[r["movement"]] = None
+
+            intervals_sorted = sorted(interval_set.keys())
+            movements = list(movement_set.keys())
+
+            # Build {movement: {interval_start: count_value}}
+            lookup: dict[str, dict[datetime, int]] = {m: {} for m in movements}
+            for r in raw_rows:
+                if r["interval_start"]:
+                    lookup[r["movement"]][r["interval_start"]] = r["count_value"]
+
+            # Build series per movement
+            series: dict[str, dict] = {}
+            for movement in movements:
+                values = [lookup[movement].get(iv, 0) for iv in intervals_sorted]
+                drops = _detect_sudden_drops(values)
+                series[movement] = {
+                    "values": values,
+                    "sudden_drops": drops,
+                }
+
+            files_out.append({
+                "object_name": object_name,
+                "file_name": file_name,
+                "trans_id": trans_id,
+                "intervals": [_fmt(iv) for iv in intervals_sorted],
+                "movements": movements,
+                "series": series,
+            })
+
+    return {
+        "ok": True,
+        "project_code": project_code,
+        "files": files_out,
+    }

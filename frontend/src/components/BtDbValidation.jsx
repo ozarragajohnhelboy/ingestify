@@ -189,7 +189,7 @@ export function BtDbValidationPanel({
  */
 export function BtDbValidationTab({ open, onClick, loading, hasIssues, issueCount, theme, d }) {
   const base =
-    "absolute left-0 top-8 z-20 -translate-x-[calc(100%-6px)] flex flex-col items-center justify-center gap-1 rounded-l-xl rounded-r-md border px-2 py-3 text-[10px] font-bold uppercase tracking-wider shadow-lg transition-all duration-150";
+    "flex flex-col items-center justify-center gap-1 rounded-l-xl rounded-r-md border px-2 py-3 text-[10px] font-bold uppercase tracking-wider shadow-lg transition-all duration-150 w-[42px]";
   const tone = open
     ? "border-blue-500 bg-blue-600 text-white"
     : hasIssues === false

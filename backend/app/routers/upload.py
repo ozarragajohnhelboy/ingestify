@@ -27,6 +27,7 @@ from app.services.gcs_client import (
 from app.services.rabbitmq_client import publish_message
 from app.services.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
 from app.services.bt_job_trans_validate import validate_job_trans_batch
+from app.services.bt_data_visual import get_data_visual_series
 from app.services.upload_plot_jobs import execute_plot_job
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
@@ -216,6 +217,33 @@ class ValidateJobTransResponse(BaseModel):
     request_id: str
 
 
+class DataVisualRequest(BaseModel):
+    project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
+    destination_prefix: str = Field(..., description="GCS prefix used for upload")
+    object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
+
+
+class DataVisualMovementSeries(BaseModel):
+    values: list[int]
+    sudden_drops: list[bool]
+
+
+class DataVisualFile(BaseModel):
+    object_name: str
+    file_name: str
+    trans_id: str
+    intervals: list[str]
+    movements: list[str]
+    series: dict[str, DataVisualMovementSeries]
+
+
+class DataVisualResponse(BaseModel):
+    ok: bool
+    project_code: str
+    files: list[DataVisualFile]
+    request_id: str
+
+
 class RemoveOrphansResponse(BaseModel):
     deleted_gcs: list[str]
     deleted_db: list[str]
@@ -371,6 +399,61 @@ async def validate_job_trans_data(request: Request, body: ValidateJobTransReques
         object_names=object_names,
     )
     return ValidateJobTransResponse(**payload, request_id=_cid(request))
+
+
+@router.post("/data-visual", response_model=DataVisualResponse)
+@limiter.limit(_RL_LIMITS)
+async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisualResponse:
+    """Return tbl_job_trans time-series data grouped by movement for line chart rendering."""
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    project_code = body.project_code.strip()
+    if not project_code:
+        raise _err(400, "INVALID_PROJECT", "Project code is required.", request)
+
+    object_names: list[str] = []
+    for path in body.object_names:
+        norm = path.replace("\\", "/").strip().lstrip("/")
+        if unsafe_relative_path(norm):
+            raise _err(400, "INVALID_PATH", f"Invalid object path: {path}", request)
+        if not norm.lower().startswith("manual-counts/") or not norm.lower().endswith(".csv"):
+            continue
+        object_names.append(norm)
+
+    if not object_names:
+        raise _err(400, "NO_CSV_FILES", "No manual-count CSV paths to visualise.", request)
+
+    result = get_data_visual_series(
+        project_code=project_code,
+        destination_prefix=prefix,
+        object_names=object_names,
+    )
+
+    files_out = []
+    for f in result.get("files", []):
+        series_out = {
+            mv: DataVisualMovementSeries(values=s["values"], sudden_drops=s["sudden_drops"])
+            for mv, s in f["series"].items()
+        }
+        files_out.append(
+            DataVisualFile(
+                object_name=f["object_name"],
+                file_name=f["file_name"],
+                trans_id=f["trans_id"],
+                intervals=f["intervals"],
+                movements=f["movements"],
+                series=series_out,
+            )
+        )
+
+    return DataVisualResponse(
+        ok=result.get("ok", False),
+        project_code=result.get("project_code", project_code),
+        files=files_out,
+        request_id=_cid(request),
+    )
 
 
 @router.post("/resumable/init", response_model=ResumableInitResponse)

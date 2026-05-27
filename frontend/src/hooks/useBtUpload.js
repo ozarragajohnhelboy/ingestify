@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
 import {
   detectTrjFiles,
+  fetchDataVisual,
   fetchUploadDiff,
   fetchUploadLimits,
   ingestTrjToDatabase,
@@ -93,6 +94,14 @@ export function useBtUpload() {
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
   const dbValidationGen = useRef(0);
+
+  // Data Visual tab state
+  const [dataVisualOpen, setDataVisualOpen] = useState(false);
+  const [dataVisualLoading, setDataVisualLoading] = useState(false);
+  const [dataVisualResult, setDataVisualResult] = useState(null);
+  const [dataVisualError, setDataVisualError] = useState(null);
+  const dataVisualGen = useRef(0);
+
   const [metrocountPrevalidation, setMetrocountPrevalidation] = useState({
     status: "idle",
     okFiles: 0,
@@ -365,9 +374,13 @@ export function useBtUpload() {
   const onToggleDbValidation = () => {
     const next = !dbValidationOpen;
     setDbValidationOpen(next);
-    if (next && !dbValidationLoading && (!dbValidationResult || dbValidationError)) {
-      if (isTrjUpload) void runTrjDbValidation();
-      else void runDbValidation();
+    if (next) {
+      // Close Data Visual when opening DB Check
+      setDataVisualOpen(false);
+      if (!dbValidationLoading && (!dbValidationResult || dbValidationError)) {
+        if (isTrjUpload) void runTrjDbValidation();
+        else void runDbValidation();
+      }
     }
   };
 
@@ -377,6 +390,68 @@ export function useBtUpload() {
     if (dbValidationLoading) return;
     if (isTrjUpload) void runTrjDbValidation();
     else void runDbValidation();
+  };
+
+  // ── Data Visual ────────────────────────────────────────────────────
+
+  const resetDataVisual = () => {
+    dataVisualGen.current += 1;
+    setDataVisualOpen(false);
+    setDataVisualLoading(false);
+    setDataVisualResult(null);
+    setDataVisualError(null);
+  };
+
+  const runDataVisual = async (uploadedList = plottableUploadedCsvs) => {
+    const csvFiles = (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
+    if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
+
+    const gen = ++dataVisualGen.current;
+    const objectNames = csvFiles.map((item) => item.filename);
+    const projectCode = projectPathSegments.join("-");
+    const requestId = newRequestId();
+
+    setDataVisualLoading(true);
+    setDataVisualError(null);
+    setDataVisualResult(null);
+
+    try {
+      const data = await fetchDataVisual(
+        {
+          project_code: projectCode,
+          destination_prefix: destinationPrefix,
+          object_names: objectNames,
+        },
+        requestId
+      );
+      if (gen !== dataVisualGen.current) return;
+      setDataVisualResult(data);
+    } catch (err) {
+      if (gen !== dataVisualGen.current) return;
+      setDataVisualError(friendlyTopLevelApiError(err, requestId));
+    } finally {
+      if (gen === dataVisualGen.current) setDataVisualLoading(false);
+    }
+  };
+
+  const onToggleDataVisual = () => {
+    const next = !dataVisualOpen;
+    setDataVisualOpen(next);
+    if (next) {
+      // Close DB Check when opening Data Visual
+      setDbValidationOpen(false);
+      const dbCheckPassed = !dbValidationLoading && dbValidationHasIssues === false;
+      if (dbCheckPassed && !dataVisualLoading && !dataVisualResult) {
+        void runDataVisual();
+      }
+    }
+  };
+
+  const onCloseDataVisual = () => setDataVisualOpen(false);
+
+  const onRefreshDataVisual = () => {
+    if (dataVisualLoading || dbValidationLoading || dbValidationHasIssues !== false) return;
+    void runDataVisual();
   };
 
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
@@ -389,6 +464,7 @@ export function useBtUpload() {
     setClientHint("");
     setUploadProgress(null);
     resetDbValidation();
+    resetDataVisual();
   };
 
   useEffect(() => {
@@ -1320,6 +1396,7 @@ export function useBtUpload() {
     csvValidationOk,
     csvValidating,
     showDbValidationTab,
+    showBtDbValidationTab,
     dbValidationOpen,
     dbValidationLoading,
     dbValidationResult,
@@ -1329,6 +1406,14 @@ export function useBtUpload() {
     onToggleDbValidation,
     onCloseDbValidation,
     onRecheckDbValidation,
+    // Data Visual tab
+    dataVisualOpen,
+    dataVisualLoading,
+    dataVisualResult,
+    dataVisualError,
+    onToggleDataVisual,
+    onCloseDataVisual,
+    onRefreshDataVisual,
     loading,
     uploadProgress,
     canUpload,

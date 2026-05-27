@@ -119,6 +119,21 @@ export async function fetchUploadDiff(payload, requestId) {
  */
 
 /**
+ * Fetch tbl_job_trans time-series data grouped by movement for the Data Visual chart.
+ * @param {{ project_code: string; destination_prefix: string; object_names: string[] }} payload
+ * @param {string | undefined} requestId
+ */
+export async function fetchDataVisual(payload, requestId) {
+  const fileCount = payload?.object_names?.length || 1;
+  const timeoutMs = Math.min(600000, 60000 + fileCount * 10000);
+  const { data } = await api.post("/upload/data-visual", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: timeoutMs,
+  });
+  return data;
+}
+
+/**
  * Remove files from GCS (and plotted CSV rows from DB) that are no longer in the upload batch.
  *
  * @param {{ destination_prefix: string; object_names: string[]; project_code?: string | null }} payload
