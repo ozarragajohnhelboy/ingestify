@@ -4,6 +4,7 @@ import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
+import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
@@ -1168,6 +1169,17 @@ export default function App() {
                 </p>
               </div>
             )}
+
+            {u.isTrjUpload && u.dbValidationOpen ? (
+              <TrjDbValidationPanel
+                result={u.dbValidationResult}
+                loading={u.dbValidationLoading}
+                error={u.dbValidationError}
+                onClose={u.onCloseDbValidation}
+                theme={u.theme}
+                d={u.d}
+              />
+            ) : null}
 
             {u.isMetrocountUpload && metrocountResultRows.length > 0 && (
               <div className="space-y-3">
