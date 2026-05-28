@@ -16,5 +16,5 @@ export const GENERATED_FOLDERS = [
 export const UPLOAD_TABS = [
   { id: "bt", label: "BT Upload", short: "BT", subtitle: "" },
   { id: "trj", label: "TRJ Upload", short: "TRJ", subtitle: "" },
-  { id: "metrocount", label: "Metrocount TXT Upload", short: "Metrocount TXT", subtitle: "" },
+  { id: "metrocount", label: "Metrocount .txt Upload", short: "Metrocount", subtitle: "" },
 ];

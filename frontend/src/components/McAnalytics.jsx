@@ -68,23 +68,42 @@ function detectSuddenShifts(series) {
       drops: [],
       anomalies: [],
       data: Array.isArray(series) ? series : [],
-      thresholds: {
-        avg: 0,
-        stdDev: 0,
-        spikeThreshold: 0,
-        dropThreshold: 0,
-        risePctThreshold: 200,
-        dropPctThreshold: -80,
-        sigmaMultiplier: 4,
-      },
+      thresholds: {},
     };
   }
 
   const counts = series.map((d) => Number(d.count) || 0);
-  const avg = counts.reduce((s, v) => s + v, 0) / counts.length;
-  const stdDev = Math.sqrt(counts.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / counts.length);
-  const spikeThreshold = avg + (4 * stdDev);
-  const dropThreshold = Math.max(0, avg - (4 * stdDev));
+
+  // ── Median + MAD baseline (robust against outliers) ──────────────────
+  // Sort a copy to find the middle value (median). Unlike the mean, one big
+  // spike won't drag the baseline up and hide other anomalies.
+  const sorted = [...counts].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 === 0
+    ? (sorted[mid - 1] + sorted[mid]) / 2
+    : sorted[mid];
+
+  // MAD = median of |each value − median|. It's the "spread" equivalent of
+  // stdDev but is not thrown off by extreme outliers.
+  const deviations = counts.map((v) => Math.abs(v - median)).sort((a, b) => a - b);
+  const mad = deviations.length % 2 === 0
+    ? (deviations[mid - 1] + deviations[mid]) / 2
+    : deviations[mid];
+
+  // Scale MAD to be comparable to stdDev (1.4826 is the standard constant).
+  const madScaled = mad * 1.4826;
+
+  // ── Dynamic thresholds ────────────────────────────────────────────────
+  // Require a value to be 3.5 scaled-MADs above/below the median to be flagged.
+  // Minimum floor of 10 prevents flagging noise when the whole dataset is tiny.
+  const spikeThreshold = Math.max(median + 3.5 * madScaled, 10);
+  const dropThreshold  = Math.max(0, median - 3.5 * madScaled);
+
+  // ── Minimum sample size guard ─────────────────────────────────────────
+  // If fewer than 6 hours have any traffic at all, the dataset is too sparse
+  // for the sigma-based check to be meaningful — skip it entirely.
+  const nonZeroCount = counts.filter((v) => v > 0).length;
+  const sigmaCheckEnabled = nonZeroCount >= 6;
 
   const anomalies = [];
   const rises = [];
@@ -93,27 +112,63 @@ function detectSuddenShifts(series) {
   for (let i = 1; i < series.length; i++) {
     const curr = Number(series[i].count) || 0;
     const prev = Number(series[i - 1].count) || 0;
-    const diff = curr - prev;
-    const pctChange = prev > 0 ? (diff / prev) * 100 : 0;
+    const rawDiff = curr - prev; // kept only for display in the anomaly item
 
-    if ((pctChange > 200 || curr > spikeThreshold) && curr > avg * 2) {
+    // ── Centered neighbor baseline ────────────────────────────────────────
+    // Use the average of the hour before AND the hour after as the reference
+    // point instead of just the previous hour. This prevents a distorted
+    // prev (already elevated or already low) from skewing the % calculation.
+    // Falls back to prev alone when curr is the last point in the series.
+    const next = i + 1 < series.length ? (Number(series[i + 1].count) || 0) : null;
+    const neighborAvg = next !== null ? (prev + next) / 2 : prev;
+
+    // contextDiff measures how far curr sits from its surrounding neighborhood.
+    const contextDiff = curr - neighborAvg;
+
+    // ── FIX 1: Minimum absolute change ───────────────────────────────────
+    // A change of fewer than 5 vehicles vs the neighborhood is noise.
+    if (Math.abs(contextDiff) < 5) continue;
+
+    // ── FIX 2: Near-zero context guard ───────────────────────────────────
+    // If the neighborhood average and current value are both below 10, we are
+    // in a dead period (e.g. 2am–4am). 0→2 or 1→3 is not a traffic event.
+    if (neighborAvg < 10 && curr < 10) continue;
+
+    // ── FIX 3: Safe percentage calculation ───────────────────────────────
+    // Compute % change relative to the neighbor average, not just prev.
+    // Only when neighborAvg is large enough to be meaningful (> 5).
+    const pctChange = neighborAvg > 5 ? (contextDiff / neighborAvg) * 100 : 0;
+
+    // ── Rise detection ────────────────────────────────────────────────────
+    // Flag if the centered jump is >200% OR the value blows past the spike
+    // threshold, AND curr is at least double the dataset median.
+    const isRise = (pctChange > 200 || (sigmaCheckEnabled && curr > spikeThreshold))
+      && curr > median * 2;
+
+    // ── Drop detection ────────────────────────────────────────────────────
+    // Flag if the centered fall is >80% OR collapses below the drop threshold,
+    // AND the neighborhood was meaningfully above the median baseline.
+    const isDrop = (pctChange < -80 || (sigmaCheckEnabled && curr < dropThreshold))
+      && neighborAvg > median * 1.2;
+
+    if (isRise) {
       const item = {
         index: i,
         label: series[i].label,
         type: "spike",
         value: curr,
-        change: diff,
+        change: rawDiff,
         pctChange: Math.round(pctChange),
       };
       rises.push(item);
       anomalies.push(item);
-    } else if ((pctChange < -80 || curr < dropThreshold) && prev > avg * 1.2) {
+    } else if (isDrop) {
       const item = {
         index: i,
         label: series[i].label,
         type: "drop",
         value: curr,
-        change: diff,
+        change: rawDiff,
         pctChange: Math.round(pctChange),
       };
       drops.push(item);
@@ -130,13 +185,13 @@ function detectSuddenShifts(series) {
       isAnomaly: anomalies.some((a) => a.index === i),
     })),
     thresholds: {
-      avg,
-      stdDev,
+      median,
+      mad,
+      madScaled,
       spikeThreshold,
       dropThreshold,
-      risePctThreshold: 200,
-      dropPctThreshold: -80,
-      sigmaMultiplier: 4,
+      sigmaCheckEnabled,
+      nonZeroCount,
     },
   };
 }
@@ -1070,6 +1125,35 @@ export default function McAnalytics({ analyticsRows, d }) {
               )}
 
               
+              {/* Hourly Distribution — volume files, shown first */}
+              {kind === "volume" && (
+              <div className={`${card} p-4 lg:col-span-2`}>
+                <p className={secTitle}>Hourly Distribution (24-Hour)</p>
+                <ResponsiveContainer width="100%" height={220}>
+                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="hour"
+                      tick={{ fill: axisColor, fontSize: 9 }}
+                      tickLine={false}
+                      axisLine={false}
+                      interval={0}
+                      angle={-45}
+                      textAnchor="end"
+                      height={60}
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              )}
+
               {/* Day of Week Distribution */}
               <div className={`${card} p-4`}>
                 <p className={secTitle}>Day of Week Distribution</p>
@@ -1093,7 +1177,6 @@ export default function McAnalytics({ analyticsRows, d }) {
                   </BarChart>
                 </ResponsiveContainer>
               </div>
-
               {/* Class Mix by Time Interval */}
               {kind === "class" && classIntervalSeries.keys.length > 0 && (
                 <div className={`${card} p-4 lg:col-span-2`}>
@@ -1145,40 +1228,8 @@ export default function McAnalytics({ analyticsRows, d }) {
                   </ResponsiveContainer>
                 </div>
               )}
-
-
-              {/* Hourly Distribution */}
-              {kind === "volume" && (
-              <div className={`${card} p-4 lg:col-span-2`}>
-                <p className={secTitle}>Hourly Distribution (24-Hour)</p>
-                <ResponsiveContainer width="100%" height={220}>
-                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                    <XAxis
-                      dataKey="hour"
-                      tick={{ fill: axisColor, fontSize: 9 }}
-                      tickLine={false}
-                      axisLine={false}
-                      interval={0}
-                      angle={-45}
-                      textAnchor="end"
-                      height={60}
-                    />
-                    <YAxis
-                      tick={{ fill: axisColor, fontSize: 10 }}
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-                    <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-              )}
             </div>
           )}
-
-          {/* ── Comparison Tab (class files with both directions) ─────── */}
           {chartTab === "comparison" && kind === "class" && direction === "all" && (
             <div className="space-y-4">
               {/* Direction Comparison */}
