@@ -195,6 +195,48 @@ def _interval_times_for_run(conn: Any, run_trans_id: str) -> list[datetime]:
     return [ts for (ts,) in rows if isinstance(ts, datetime)]
 
 
+def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[dict[str, Any]]]:
+    rows = conn.execute(
+        text(
+            """
+            SELECT
+              d.trans_id::text,
+              t.interval_start,
+              t.movement,
+              t.entry_name,
+              t.exit_name,
+              t.types,
+              COUNT(t.id) AS count_value
+            FROM dim_job_trans d
+            JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+            WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
+              AND d.trans_type = 'source_file'
+              AND d.source = 'trj'
+              AND t.interval_start IS NOT NULL
+            GROUP BY d.trans_id, t.interval_start, t.movement, t.entry_name, t.exit_name, t.types
+            ORDER BY d.trans_id, t.interval_start, t.movement
+            """
+        ),
+        {"run_trans_id": run_trans_id},
+    ).fetchall()
+
+    by_file: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        trans_id = str(row[0])
+        interval_start = row[1]
+        by_file.setdefault(trans_id, []).append(
+            {
+                "interval_start": interval_start.isoformat() if isinstance(interval_start, datetime) else interval_start,
+                "movement": row[2],
+                "entry_name": row[3],
+                "exit_name": row[4],
+                "types": row[5] or [],
+                "count_value": int(row[6] or 0),
+            }
+        )
+    return by_file
+
+
 def _file_issues(file_row: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
     interval = _coerce_datetime(file_row.get("capture_date"))
     interval_label = _fmt_interval(interval) if interval else ""
@@ -309,6 +351,7 @@ def validate_latest_trj_job_trans(
 
         files = _trj_files_for_run(conn, run["trans_id"])
         interval_times = _interval_times_for_run(conn, run["trans_id"])
+        analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
 
     capture_times = [
         ts
@@ -347,6 +390,7 @@ def validate_latest_trj_job_trans(
                 "trans_id": file_row["trans_id"],
                 "capture_interval": _fmt_interval(capture_date) if capture_date else None,
                 "row_count": file_row["row_count"],
+                "rows": analytics_rows_by_file.get(file_row["trans_id"], []),
                 "ok": total == 0,
                 "issues": issues,
                 "issue_counts": issue_counts,

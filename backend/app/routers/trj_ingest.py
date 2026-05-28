@@ -144,12 +144,22 @@ class TrjValidationRunIssues(BaseModel):
     files_without_capture_time: list[TrjValidationIssueItem] = Field(default_factory=list)
 
 
+class TrjAnalyticsRow(BaseModel):
+    interval_start: Any | None = None
+    movement: str | None = None
+    entry_name: str | None = None
+    exit_name: str | None = None
+    types: list[Any] = Field(default_factory=list)
+    count_value: int = 0
+
+
 class TrjValidateJobTransFileResult(BaseModel):
     object_name: str
     file_name: str
     trans_id: str
     capture_interval: str | None = None
     row_count: int = 0
+    rows: list[TrjAnalyticsRow] = Field(default_factory=list)
     ok: bool
     issues: TrjValidationFileIssues = Field(default_factory=TrjValidationFileIssues)
     issue_counts: dict[str, int] = Field(default_factory=dict)

@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import {
   AreaChart,
   Area,
+  LineChart,
+  Line,
   BarChart,
   Bar,
   XAxis,
@@ -21,6 +23,11 @@ const FHWA_NAMES = [
   "5-Axle Single", "5-Axle Multi", "6-Axle Multi",
   "7-Axle", "8-Axle", "9+ Axle",
 ];
+const CLASS_COLORS = [
+  "#38bdf8", "#a78bfa", "#34d399", "#f59e0b", "#f472b6",
+  "#60a5fa", "#fb7185", "#22d3ee", "#c084fc", "#84cc16",
+  "#f97316", "#14b8a6", "#e879f9",
+];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -30,11 +37,34 @@ function fmtHour(h) {
   return h < 12 ? `${h}a` : `${h - 12}p`;
 }
 
+function fmtIntervalLabel(ts, includeDate = false) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!match) return String(ts || "");
+  const [, , month, day, hourRaw, minute] = match;
+  const hour = Number(hourRaw);
+  const suffix = hour < 12 ? "AM" : "PM";
+  const hour12 = hour % 12 || 12;
+  const time = `${hour12}:${minute} ${suffix}`;
+  return includeDate ? `${Number(month)}/${Number(day)} ${time}` : time;
+}
+
+function fmtIntervalDate(ts, withYear = false) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return String(ts || "");
+  const [, year, month, day] = match;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(withYear ? { year: "numeric" } : {}),
+  });
+}
+
 function StatCard({ label, value, sub, d }) {
   return (
     <div className={`rounded-xl border px-4 py-3 ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
       <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
-      <p className={`text-sm font-bold leading-tight truncate ${d ? "text-slate-100" : "text-slate-900"}`}>{value}</p>
+      <p className={`text-sm font-bold leading-tight break-words ${d ? "text-slate-100" : "text-slate-900"}`}>{value}</p>
       {sub && <p className={`text-[11px] mt-0.5 truncate ${d ? "text-slate-400" : "text-slate-500"}`}>{sub}</p>}
     </div>
   );
@@ -56,7 +86,10 @@ function ChartTip({ active, payload, label, d }) {
 
 function ClassTip({ active, payload, label, d }) {
   if (!active || !payload?.length) return null;
-  const num = parseInt((label ?? "").replace("C", ""), 10);
+  const num = parseInt(String(label ?? "").replace(/^FHWA/i, "").replace(/^C/i, ""), 10);
+  const title = Number.isFinite(num) && num >= 1 && num <= FHWA_NAMES.length
+    ? `FHWA ${num} - ${FHWA_NAMES[num - 1]}`
+    : String(label ?? "");
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>
@@ -74,8 +107,9 @@ function ClassTip({ active, payload, label, d }) {
  *
  * @param {Array} analyticsRows  Array of { id, fileName, kind, rows, run_trans_id, source_trans_id } from successful uploads.
  * @param {boolean} d            Dark mode flag.
+ * @param {"hourly"|"raw"} timeMode  Time aggregation mode.
  */
-export default function McAnalytics({ analyticsRows, d }) {
+export default function McAnalytics({ analyticsRows, d, timeMode = "hourly" }) {
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
@@ -132,6 +166,16 @@ export default function McAnalytics({ analyticsRows, d }) {
     const peak = entries.length ? entries.reduce((m, e) => (e[1] > m[1] ? e : m), entries[0]) : null;
     const first = entries[0]?.[0];
     const last = entries.at(-1)?.[0];
+    if (timeMode === "raw") {
+      const dateRange =
+        first && last
+          ? first.slice(0, 10) === last.slice(0, 10)
+            ? fmtIntervalDate(first, true)
+            : `${fmtIntervalDate(first, true)} to ${fmtIntervalDate(last, true)}`
+          : "-";
+      const peakLabel = peak ? fmtIntervalLabel(peak[0], true) : "-";
+      return { total, avg, peakLabel, peakCount: peak?.[1] ?? 0, dateRange };
+    }
     const fmt = (ts, opts) => (ts ? new Date(ts).toLocaleDateString("en-US", opts) : "—");
     const dateRange =
       first && last
@@ -143,7 +187,7 @@ export default function McAnalytics({ analyticsRows, d }) {
       ? new Date(peak[0]).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })
       : "—";
     return { total, avg, peakLabel, peakCount: peak?.[1] ?? 0, dateRange };
-  }, [rows]);
+  }, [rows, timeMode]);
 
   // ── Time Series ────────────────────────────────────────────────────
   const timeData = useMemo(() => {
@@ -154,7 +198,17 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
-    
+    if (timeMode === "raw") {
+      const firstDay = String(sorted[0][0] || "").slice(0, 10);
+      const lastDay = String(sorted.at(-1)[0] || "").slice(0, 10);
+      const includeDate = firstDay !== lastDay;
+      return sorted.map(([ts, count]) => ({
+        label: fmtIntervalLabel(ts, includeDate),
+        ts,
+        count,
+      }));
+    }
+     
     const spanMs = +new Date(sorted.at(-1)[0]) - +new Date(sorted[0][0]);
     
     // For spans > 7 days, group by day
@@ -187,21 +241,58 @@ export default function McAnalytics({ analyticsRows, d }) {
       hourNum: h,
       count,
     }));
-  }, [rows, kind]);
+  }, [rows, kind, timeMode]);
 
   // ── Class Distribution ─────────────────────────────────────────────
   const classData = useMemo(() => {
-    if (kind !== "class") return [];
-    const totals = new Array(13).fill(0);
+    const totals = new Map();
     for (const r of rows) {
-      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
-      if (n >= 1 && n <= 13) totals[n - 1] += r.count_value ?? 0;
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim();
+        if (!/^FHWA\d+$/i.test(key)) continue;
+        if (!key) continue;
+        totals.set(key, (totals.get(key) ?? 0) + (r.count_value ?? 0));
+      }
     }
-    return totals.map((count, i) => ({ label: `C${i + 1}`, count }));
-  }, [rows, kind]);
+    return [...totals.entries()]
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => {
+        const an = Number(String(a.label).replace(/^FHWA/i, ""));
+        const bn = Number(String(b.label).replace(/^FHWA/i, ""));
+        if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
+        if (Number.isFinite(an)) return -1;
+        if (Number.isFinite(bn)) return 1;
+        return String(a.label).localeCompare(String(b.label));
+      });
+  }, [rows]);
 
   // ── Heatmap: grid[hour][dayOfWeek] ────────────────────────────────
   const heatmap = useMemo(() => {
+    if (timeMode === "raw") {
+      const byDate = new Map();
+      for (const r of rows) {
+        const match = String(r.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2})/);
+        if (!match) continue;
+        const [, year, month, day, hourRaw] = match;
+        const key = `${year}-${month}-${day}`;
+        const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+        if (!byDate.has(key)) {
+          byDate.set(key, {
+            key,
+            label: DAYS[date.getUTCDay()],
+            dateLabel: `${Number(month)}/${Number(day)}`,
+            values: new Array(24).fill(0),
+          });
+        }
+        let hour = Number(hourRaw);
+        if (kind === "class") hour = (hour + 1) % 24;
+        byDate.get(key).values[hour] += r.count_value ?? 0;
+      }
+      const heatRows = [...byDate.values()].sort((a, b) => a.key.localeCompare(b.key));
+      const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
+      return { rows: heatRows, max };
+    }
+
     const grid = Array.from({ length: 24 }, () => new Array(7).fill(0));
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -214,10 +305,73 @@ export default function McAnalytics({ analyticsRows, d }) {
       grid[hour][day] += r.count_value ?? 0;
     }
     const max = Math.max(...grid.flat(), 1);
-    return { grid, max };
-  }, [rows, kind]);
+    return {
+      rows: DAYS.map((day, dow) => ({
+        key: day,
+        label: day,
+        dateLabel: "",
+        values: Array.from({ length: 24 }, (_, h) => grid[h][dow]),
+      })),
+      max,
+    };
+  }, [rows, kind, timeMode]);
 
   // ── Direction Comparison (for class files) ─────────────────────────
+  const classTypeKeys = useMemo(() => {
+    const keys = new Set();
+    for (const r of rows) {
+      for (const type of r.types || []) {
+        const key = String(type || "").trim().toUpperCase();
+        if (/^FHWA\d+$/.test(key)) keys.add(key);
+      }
+    }
+    return [...keys].sort((a, b) => Number(a.replace(/^FHWA/i, "")) - Number(b.replace(/^FHWA/i, "")));
+  }, [rows]);
+
+  const classTimeData = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, { ts: r.interval_start });
+      const item = byTs.get(r.interval_start);
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim().toUpperCase();
+        if (!/^FHWA\d+$/.test(key)) continue;
+        item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
+      }
+    }
+    const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+    const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
+    const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
+    const includeDate = firstDay !== lastDay;
+    return sorted.map((item) => ({ ...item, label: fmtIntervalLabel(item.ts, includeDate) }));
+  }, [rows]);
+
+  const classHeatmap = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, {});
+      const item = byTs.get(r.interval_start);
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim().toUpperCase();
+        if (!/^FHWA\d+$/.test(key)) continue;
+        item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
+      }
+    }
+    const sortedTs = [...byTs.keys()].sort();
+    const firstDay = String(sortedTs[0] || "").slice(0, 10);
+    const lastDay = String(sortedTs.at(-1) || "").slice(0, 10);
+    const includeDate = firstDay !== lastDay;
+    const columns = sortedTs.map((ts) => ({ ts, label: fmtIntervalLabel(ts, includeDate) }));
+    const heatRows = classTypeKeys.map((type) => ({
+      type,
+      values: columns.map((col) => byTs.get(col.ts)?.[type] ?? 0),
+    }));
+    const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
+    return { columns, rows: heatRows, max };
+  }, [rows, classTypeKeys]);
+
   const directionComparisonData = useMemo(() => {
     if (kind !== "class" || direction !== "all") return [];
     const byTs = new Map();
@@ -288,6 +442,28 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   // ── Day of Week Comparison ─────────────────────────────────────────
   const dayOfWeekData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byDate = new Map();
+      for (const r of rows) {
+        const match = String(r.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!match) continue;
+        const [, year, month, day] = match;
+        const key = `${year}-${month}-${day}`;
+        const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+        if (!byDate.has(key)) {
+          byDate.set(key, {
+            key,
+            day: DAYS_FULL[date.getUTCDay()],
+            short: DAYS[date.getUTCDay()],
+            dateLabel: `${Number(month)}/${Number(day)}`,
+            count: 0,
+          });
+        }
+        byDate.get(key).count += r.count_value ?? 0;
+      }
+      return [...byDate.values()].sort((a, b) => a.key.localeCompare(b.key));
+    }
+
     const byDay = new Array(7).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -297,10 +473,29 @@ export default function McAnalytics({ analyticsRows, d }) {
       byDay[dow] += r.count_value ?? 0;
     }
     return byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], count }));
-  }, [rows]);
+  }, [rows, timeMode]);
 
   // ── Peak Hours Analysis ────────────────────────────────────────────
   const peakHoursData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byTs = new Map();
+      for (const r of rows) {
+        if (!r.interval_start) continue;
+        byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+      }
+      const sortedKeys = [...byTs.keys()].sort();
+      const firstDay = String(sortedKeys[0] || "").slice(0, 10);
+      const lastDay = String(sortedKeys.at(-1) || "").slice(0, 10);
+      const includeDate = firstDay !== lastDay;
+      return [...byTs.entries()]
+        .map(([ts, count]) => ({
+          hour: fmtIntervalLabel(ts, includeDate),
+          hourNum: ts,
+          count,
+        }))
+        .sort((a, b) => b.count - a.count);
+    }
+
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -312,10 +507,27 @@ export default function McAnalytics({ analyticsRows, d }) {
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count })).sort((a, b) => b.count - a.count);
-  }, [rows, kind]);
+  }, [rows, kind, timeMode]);
 
   // ── Hourly Volume Data (all 24 hours, 12am-11pm) ───────────────────
   const hourlyVolumeData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byTs = new Map();
+      for (const r of rows) {
+        if (!r.interval_start) continue;
+        byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+      }
+      const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
+      const firstDay = String(sorted[0]?.[0] || "").slice(0, 10);
+      const lastDay = String(sorted.at(-1)?.[0] || "").slice(0, 10);
+      const includeDate = firstDay !== lastDay;
+      return sorted.map(([ts, count]) => ({
+        hour: fmtIntervalLabel(ts, includeDate),
+        hourNum: ts,
+        count,
+      }));
+    }
+
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -327,7 +539,7 @@ export default function McAnalytics({ analyticsRows, d }) {
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
-  }, [rows, kind]);
+  }, [rows, kind, timeMode]);
 
   // ── Data Quality Analysis ──────────────────────────────────────────
   const dataQuality = useMemo(() => {
@@ -497,9 +709,9 @@ export default function McAnalytics({ analyticsRows, d }) {
   const heatLow = d ? "rgba(30,41,59,0.4)" : "rgba(241,245,249,0.8)";
   const heatHigh = d ? [56, 189, 248] : [37, 99, 235];
 
-  function heatBg(val) {
+  function heatBg(val, max = heatmap.max) {
     if (!val) return heatLow;
-    const alpha = Math.min(1, 0.1 + (val / heatmap.max) * 0.9);
+    const alpha = Math.min(1, 0.1 + (val / max) * 0.9);
     return `rgba(${heatHigh[0]},${heatHigh[1]},${heatHigh[2]},${alpha.toFixed(2)})`;
   }
 
@@ -657,6 +869,7 @@ export default function McAnalytics({ analyticsRows, d }) {
           {/* ── Overview Tab ──────────────────────────────────────────── */}
           {chartTab === "overview" && (
             <div className="space-y-4">
+              <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-300" : "text-slate-700"}`}>Volume</p>
               {/* Time Series with Anomaly Detection */}
               <div className={`${card} p-4`}>
                 <div className="flex items-center justify-between mb-3">
@@ -670,7 +883,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                   )}
                 </div>
                 <ResponsiveContainer width="100%" height={240}>
-                  <AreaChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                  <AreaChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 52, left: -10 }}>
                     <defs>
                       <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
@@ -683,6 +896,9 @@ export default function McAnalytics({ analyticsRows, d }) {
                       tick={{ fill: axisColor, fontSize: 10 }}
                       tickLine={false}
                       axisLine={false}
+                      angle={-90}
+                      textAnchor="end"
+                      height={64}
                       interval="preserveStartEnd"
                     />
                     <YAxis
@@ -770,13 +986,14 @@ export default function McAnalytics({ analyticsRows, d }) {
                         </div>
                       ))}
                     </div>
-                    {DAYS.map((day, dow) => (
-                      <div key={day} className="flex gap-[3px] items-center">
+                    {heatmap.rows.map((row) => (
+                      <div key={row.key} className="flex gap-[3px] items-center">
                         <div className={`w-9 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
-                          {day}
+                          {row.label}
                         </div>
                         {Array.from({ length: 24 }, (_, h) => {
-                          const val = heatmap.grid[h][dow];
+                          const val = row.values[h];
+                          const day = row.label;
                           return (
                             <div
                               key={h}
@@ -803,6 +1020,93 @@ export default function McAnalytics({ analyticsRows, d }) {
                   </div>
                 </div>
               </div>
+
+              {classTypeKeys.length > 0 && (
+                <>
+                  <p className={`pt-2 text-xs font-bold uppercase tracking-wider ${d ? "text-slate-300" : "text-slate-700"}`}>Class</p>
+                  <div className={`${card} p-4`}>
+                    <p className={secTitle}>Class Over Time</p>
+                    <ResponsiveContainer width="100%" height={260}>
+                      <LineChart data={classTimeData} margin={{ top: 4, right: 12, bottom: 52, left: -10 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fill: axisColor, fontSize: 10 }}
+                          tickLine={false}
+                          axisLine={false}
+                          angle={-90}
+                          textAnchor="end"
+                          height={64}
+                          interval="preserveStartEnd"
+                        />
+                        <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                        <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                        {classTypeKeys.map((type, idx) => (
+                          <Line
+                            key={type}
+                            type="monotone"
+                            dataKey={type}
+                            name={type}
+                            stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
+                            strokeWidth={2}
+                            dot={false}
+                            connectNulls
+                          />
+                        ))}
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  <div className={`${card} p-4`}>
+                    <p className={secTitle}>Class Traffic Pattern</p>
+                    <div className="overflow-x-auto">
+                      <div className="inline-flex flex-col gap-[3px] min-w-max">
+                        <div className="flex gap-[3px] mb-1">
+                          <div className="w-14" />
+                          {classHeatmap.columns.map((col, idx) => {
+                            const showLabel = idx === 0 || idx === classHeatmap.columns.length - 1 || idx % Math.max(1, Math.ceil(classHeatmap.columns.length / 8)) === 0;
+                            return (
+                              <div key={col.ts} className={`w-6 h-6 flex items-center justify-center text-[9px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
+                                {showLabel && <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-2">{col.label}</span>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {classHeatmap.rows.map((row) => (
+                          <div key={row.type} className="flex gap-[3px] items-center">
+                            <div className={`w-14 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
+                              {row.type}
+                            </div>
+                            {classHeatmap.columns.map((col, idx) => {
+                              const val = row.values[idx];
+                              return (
+                                <div
+                                  key={col.ts}
+                                  title={`${row.type} ${col.label} -> ${val.toLocaleString()}`}
+                                  className="w-6 h-6 rounded-[3px] transition-opacity"
+                                  style={{ backgroundColor: heatBg(val, classHeatmap.max) }}
+                                />
+                              );
+                            })}
+                          </div>
+                        ))}
+                        <div className="flex items-center gap-2 mt-2 pl-14">
+                          <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
+                          <div
+                            className="w-20 h-2 rounded-full"
+                            style={{
+                              background: d
+                                ? `linear-gradient(to right, rgba(30,41,59,0.4), rgba(${heatHigh.join(",")},0.5), rgba(${heatHigh.join(",")},1))`
+                                : `linear-gradient(to right, rgba(241,245,249,0.8), rgba(${heatHigh.join(",")},0.4), rgba(${heatHigh.join(",")},1))`,
+                            }}
+                          />
+                          <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({classHeatmap.max.toLocaleString()})</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -810,7 +1114,7 @@ export default function McAnalytics({ analyticsRows, d }) {
           {chartTab === "distribution" && (
             <div className="grid gap-4 grid-cols-1 lg:grid-cols-2">
               {/* Class Distribution */}
-              {kind === "class" && (
+              {classData.length > 0 && (
                 <div className={`${card} p-4`}>
                   <p className={secTitle}>Class Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
@@ -821,6 +1125,9 @@ export default function McAnalytics({ analyticsRows, d }) {
                         tick={{ fill: axisColor, fontSize: 10 }}
                         tickLine={false}
                         axisLine={false}
+                        angle={-90}
+                        textAnchor="end"
+                        height={58}
                         interval={0}
                       />
                       <YAxis
@@ -828,7 +1135,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                         tickLine={false}
                         axisLine={false}
                       />
-                      <Tooltip content={(props) => <ClassTip {...props} d={d} />} />
+                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
                       <Bar dataKey="count" name="vehicles" fill={barColor} radius={[3, 3, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
@@ -837,7 +1144,7 @@ export default function McAnalytics({ analyticsRows, d }) {
 
               {/* Day of Week Distribution */}
               <div className={`${card} p-4`}>
-                <p className={secTitle}>Day of Week Distribution</p>
+                <p className={secTitle}>{timeMode === "raw" ? "Date Distribution" : "Day of Week Distribution"}</p>
                 <ResponsiveContainer width="100%" height={240}>
                   <BarChart data={dayOfWeekData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
@@ -944,7 +1251,7 @@ export default function McAnalytics({ analyticsRows, d }) {
             <div className="space-y-4">
               {/* Peak Hours Analysis */}
               <div className={`${card} p-4`}>
-                <p className={secTitle}>Top 10 Peak Hours</p>
+                <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
                 <div className="space-y-2">
                   {peakHoursData.slice(0, 10).map((item, idx) => {
                     const maxCount = peakHoursData[0]?.count || 1;
@@ -954,7 +1261,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                         <div className={`text-[11px] font-semibold w-7 text-right ${d ? "text-slate-400" : "text-slate-500"}`}>
                           #{idx + 1}
                         </div>
-                        <div className={`text-xs font-medium w-12 ${d ? "text-slate-300" : "text-slate-700"}`}>
+                        <div className={`text-xs font-medium ${timeMode === "raw" ? "w-24" : "w-12"} ${d ? "text-slate-300" : "text-slate-700"}`}>
                           {item.hour}
                         </div>
                         <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
@@ -977,16 +1284,19 @@ export default function McAnalytics({ analyticsRows, d }) {
 
               {/* Hourly Distribution */}
               <div className={`${card} p-4`}>
-                <p className={secTitle}>Hourly Distribution (24-Hour)</p>
-                <ResponsiveContainer width="100%" height={200}>
-                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
+                <ResponsiveContainer width="100%" height={240}>
+                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
                       dataKey="hour"
                       tick={{ fill: axisColor, fontSize: 9 }}
                       tickLine={false}
                       axisLine={false}
-                      interval={1}
+                      angle={timeMode === "raw" ? -90 : 0}
+                      textAnchor={timeMode === "raw" ? "end" : "middle"}
+                      height={timeMode === "raw" ? 70 : 30}
+                      interval={timeMode === "raw" ? "preserveStartEnd" : 1}
                     />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
