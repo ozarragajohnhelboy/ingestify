@@ -377,9 +377,12 @@ export function useBtUpload() {
     if (next) {
       // Close Data Visual when opening DB Check
       setDataVisualOpen(false);
-      if (!dbValidationLoading && (!dbValidationResult || dbValidationError)) {
-        if (isTrjUpload) void runTrjDbValidation();
-        else void runDbValidation();
+      if (!dbValidationLoading) {
+        if (isTrjUpload) {
+          void runTrjDbValidation();
+        } else if (!dbValidationResult || dbValidationError) {
+          void runDbValidation();
+        }
       }
     }
   };
