@@ -49,14 +49,106 @@ export function BtDataVisualTab({ open, onClick, loading, d }) {
   );
 }
 
+/** Custom select with scrollable list (~10 visible rows). */
+function ScrollableSelect({
+  label,
+  value,
+  options,
+  onChange,
+  d,
+  theme,
+  className = "",
+  maxVisible = 10,
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
+  const selected = options.find((opt) => String(opt.value) === String(value));
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e) => {
+      if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const triggerCls = d
+    ? "bg-[#0a1525] border-[#1e3052] text-slate-200"
+    : "bg-white border-slate-300 text-slate-900";
+  const menuCls = d
+    ? "bg-[#0a1525] border-[#1e3052] shadow-lg shadow-black/40"
+    : "bg-white border-slate-300 shadow-lg";
+
+  const maxHeightPx = maxVisible * 32;
+
+  return (
+    <div ref={rootRef} className={`relative ${className}`}>
+      {label ? (
+        <label className={`block text-[11px] font-semibold mb-1 ${theme.textSub}`}>{label}</label>
+      ) : null}
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm ${triggerCls}`}
+      >
+        <span className="truncate">{selected?.label ?? "Select…"}</span>
+        <span className={`text-[10px] flex-shrink-0 ${theme.textMuted}`}>{open ? "▲" : "▼"}</span>
+      </button>
+      {open ? (
+        <ul
+          role="listbox"
+          className={`absolute left-0 right-0 z-30 mt-1 overflow-y-auto rounded-lg border py-1 ${menuCls}`}
+          style={{ maxHeight: `${maxHeightPx}px` }}
+        >
+          {options.map((opt) => {
+            const active = String(opt.value) === String(value);
+            return (
+              <li key={String(opt.value)}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                  className={`w-full px-3 py-2 text-left text-sm truncate ${
+                    active
+                      ? d
+                        ? "bg-violet-900/50 text-violet-200"
+                        : "bg-violet-100 text-violet-800"
+                      : d
+                      ? "text-slate-200 hover:bg-[#1e3052]/80"
+                      : "text-slate-900 hover:bg-slate-100"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Tiny pure-SVG line chart                                             */
 /* ------------------------------------------------------------------ */
 
-const PAD = { top: 20, right: 16, bottom: 48, left: 54 };
+const PAD = { top: 20, right: 16, bottom: 48, left: 40 };
 const CHART_H = 260;
-const CHART_W = 680; // viewBox width (scales via CSS)
-const INNER_W = CHART_W - PAD.left - PAD.right;
 const INNER_H = CHART_H - PAD.top - PAD.bottom;
 
 function LineChart({ intervals, values, suddenDrops, theme, d }) {
@@ -71,12 +163,15 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
   }
 
   const n = intervals.length;
+  const chartW = Math.max(680, PAD.left + PAD.right + Math.max(n - 1, 1) * 36);
+  const innerW = chartW - PAD.left - PAD.right;
+  const slotW = innerW / Math.max(n, 1);
   const maxVal = Math.max(...values, 1);
   const minVal = 0;
   const range = maxVal - minVal || 1;
 
   // X helpers
-  const xOf = (i) => PAD.left + (i / Math.max(n - 1, 1)) * INNER_W;
+  const xOf = (i) => PAD.left + (i / Math.max(n - 1, 1)) * innerW;
   // Y helpers (0 at bottom)
   const yOf = (v) => PAD.top + INNER_H - ((v - minVal) / range) * INNER_H;
 
@@ -90,12 +185,8 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
     return { val, y: yOf(val) };
   });
 
-  // X axis ticks — show every Nth label to avoid clutter
-  const maxXLabels = 12;
-  const step = Math.max(1, Math.ceil(n / maxXLabels));
-  const xTicks = intervals
-    .map((label, i) => ({ label, i }))
-    .filter(({ i }) => i % step === 0 || i === n - 1);
+  // X axis ticks — show each interval (15-minute granularity)
+  const xTicks = intervals.map((label, i) => ({ label, i }));
 
   // Drop segments (coloured red between i-1 and i)
   const dropSegments = (suddenDrops || [])
@@ -113,8 +204,9 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
   return (
     <div ref={containerRef} className="w-full overflow-x-auto">
       <svg
-        viewBox={`0 0 ${CHART_W} ${CHART_H}`}
-        className="w-full min-w-[320px]"
+        viewBox={`0 0 ${chartW} ${CHART_H}`}
+        className="block h-auto"
+        style={{ width: `${chartW}px`, minWidth: "680px" }}
         preserveAspectRatio="xMidYMid meet"
         role="img"
         aria-label="Vehicle count line chart"
@@ -125,7 +217,7 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
             key={val}
             x1={PAD.left}
             y1={y}
-            x2={CHART_W - PAD.right}
+            x2={chartW - PAD.right}
             y2={y}
             stroke={gridColor}
             strokeWidth="0.75"
@@ -178,7 +270,7 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
         <line
           x1={PAD.left}
           y1={PAD.top + INNER_H}
-          x2={CHART_W - PAD.right}
+          x2={chartW - PAD.right}
           y2={PAD.top + INNER_H}
           stroke={axisColor}
           strokeWidth="1"
@@ -253,9 +345,9 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
         {values.map((v, i) => (
           <rect
             key={`tip-${i}`}
-            x={xOf(i) - INNER_W / n / 2}
+            x={xOf(i) - slotW / 2}
             y={PAD.top}
-            width={INNER_W / n}
+            width={slotW}
             height={INNER_H}
             fill="transparent"
             className="cursor-crosshair"
@@ -264,19 +356,6 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
           </rect>
         ))}
 
-        {/* Y axis label */}
-        <text
-          x={13}
-          y={PAD.top + INNER_H / 2}
-          textAnchor="middle"
-          fontSize="9"
-          fill={textColor}
-          transform={`rotate(-90, 13, ${PAD.top + INNER_H / 2})`}
-          fontFamily="sans-serif"
-          letterSpacing="0.5"
-        >
-          COUNT / 15 MIN
-        </text>
       </svg>
     </div>
   );
@@ -371,11 +450,13 @@ export function BtDataVisualPanel({
   const files = result?.files || [];
   const [selectedFile, setSelectedFile] = useState(0);
   const [selectedMovement, setSelectedMovement] = useState(null);
+  const [visualType, setVisualType] = useState("line");
 
   // Reset selections when result changes
   useEffect(() => {
     setSelectedFile(0);
     setSelectedMovement(null);
+    setVisualType("line");
   }, [result]);
 
   const file = files[selectedFile] ?? null;
@@ -509,60 +590,62 @@ export function BtDataVisualPanel({
 
       {/* Chart area */}
       {!blockedByDbCheck && !loading && !error && files.length > 0 && (
-        <div className="flex flex-col gap-4">
-          {/* File picker (if multiple) */}
-          {files.length > 1 && (
-            <div className="flex flex-wrap gap-2">
-              {files.map((f, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => {
-                    setSelectedFile(idx);
-                    setSelectedMovement(null);
-                  }}
-                  className={`text-xs font-medium px-3 py-1.5 rounded-full border transition-colors ${
-                    selectedFile === idx
-                      ? d
-                        ? "bg-violet-900/50 border-violet-500/70 text-violet-200"
-                        : "bg-violet-100 border-violet-400 text-violet-800"
-                      : d
-                      ? "border-[#1e3052] text-slate-400 hover:border-violet-500/50 hover:text-violet-300"
-                      : "border-slate-200 text-slate-500 hover:border-violet-300 hover:text-violet-600"
-                  }`}
-                >
-                  {f.file_name}
-                </button>
-              ))}
-            </div>
-          )}
+        <div className="flex w-full flex-col gap-4 items-start">
+          <div className="flex w-full flex-wrap items-end gap-3">
+            {/* File dropdown */}
+            {files.length > 1 ? (
+              <ScrollableSelect
+                label="File"
+                value={selectedFile}
+                maxVisible={10}
+                options={files.map((f, idx) => ({
+                  value: idx,
+                  label: f.file_name,
+                }))}
+                onChange={(val) => {
+                  setSelectedFile(Number(val));
+                  setSelectedMovement(null);
+                }}
+                d={d}
+                theme={theme}
+                className="w-full max-w-xs min-w-[220px] sm:w-auto sm:flex-1 sm:max-w-md"
+              />
+            ) : null}
 
-          {/* Direction / movement switcher */}
-          {movements.length > 0 && (
-            <div className="flex flex-wrap gap-2 items-center">
-              <span className={`text-xs ${theme.textSub} mr-1`}>Direction:</span>
-              {movements.map((mv) => (
-                <button
-                  key={mv}
-                  onClick={() => setSelectedMovement(mv)}
-                  className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-                    mv === activeMovement
-                      ? d
-                        ? "bg-indigo-900/50 border-indigo-500/70 text-indigo-200"
-                        : "bg-indigo-100 border-indigo-400 text-indigo-800"
-                      : d
-                      ? "border-[#1e3052] text-slate-400 hover:border-indigo-500/50 hover:text-indigo-300"
-                      : "border-slate-200 text-slate-500 hover:border-indigo-300 hover:text-indigo-600"
-                  }`}
-                >
-                  {mv}
-                </button>
-              ))}
-            </div>
-          )}
+            {/* Visual type — right of File */}
+            <ScrollableSelect
+              label="Visual Type"
+              value={visualType}
+              maxVisible={10}
+              options={[
+                { value: "line", label: "Line Graph" },
+                { value: "heatmap", label: "Heat Map" },
+                { value: "peak", label: "Peak Hours by Stat" },
+              ]}
+              onChange={(val) => setVisualType(val)}
+              d={d}
+              theme={theme}
+              className="w-full max-w-xs min-w-[180px] sm:w-auto"
+            />
+
+            {/* Direction */}
+            {movements.length > 0 ? (
+              <ScrollableSelect
+                label="Direction"
+                value={activeMovement || ""}
+                maxVisible={10}
+                options={movements.map((mv) => ({ value: mv, label: mv }))}
+                onChange={(val) => setSelectedMovement(val)}
+                d={d}
+                theme={theme}
+                className="w-full max-w-[120px] sm:w-auto"
+              />
+            ) : null}
+          </div>
 
           {/* Chart title */}
           {file && activeMovement && (
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex w-full items-center justify-between gap-2">
               <p className={`text-xs font-semibold ${theme.text}`}>
                 {file.file_name} — {activeMovement}
                 <span className={`ml-2 font-normal ${theme.textSub}`}>
@@ -583,10 +666,10 @@ export function BtDataVisualPanel({
             </div>
           )}
 
-          {/* SVG Chart */}
-          {activeMovement && intervals.length > 0 && (
+          {/* SVG Chart (Line Graph only for now) */}
+          {visualType === "line" && activeMovement && intervals.length > 0 && (
             <div
-              className={`rounded-xl border p-3 pt-4 ${
+              className={`w-full rounded-xl border p-2 pt-3 ${
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
@@ -600,33 +683,47 @@ export function BtDataVisualPanel({
             </div>
           )}
 
-          {/* Legend */}
-          <div className="flex flex-wrap gap-4 text-xs">
-            <span className="flex items-center gap-1.5">
-              <span
-                className="inline-block w-6 h-0.5 rounded"
-                style={{ backgroundColor: d ? "#818cf8" : "#6366f1" }}
-              />
-              <span className={theme.textSub}>Count / interval</span>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span
-                className="inline-block w-6 h-0.5 rounded"
-                style={{ backgroundColor: "#ef4444" }}
-              />
-              <span className={d ? "text-red-400" : "text-red-600"}>Sudden drop (≥60%)</span>
-            </span>
-          </div>
+          {visualType === "line" ? (
+            <>
+              {/* Legend */}
+              <div className="flex flex-wrap gap-4 text-xs">
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className="inline-block w-6 h-0.5 rounded"
+                    style={{ backgroundColor: d ? "#818cf8" : "#6366f1" }}
+                  />
+                  <span className={theme.textSub}>Count / interval</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className="inline-block w-6 h-0.5 rounded"
+                    style={{ backgroundColor: "#ef4444" }}
+                  />
+                  <span className={d ? "text-red-400" : "text-red-600"}>Sudden drop (≥60%)</span>
+                </span>
+              </div>
 
-          {/* Drops list */}
-          {activeMovement && (
-            <DropList
-              intervals={intervals}
-              values={values}
-              suddenDrops={suddenDrops}
-              theme={theme}
-              d={d}
-            />
+              {/* Drops list */}
+              {activeMovement && (
+                <DropList
+                  intervals={intervals}
+                  values={values}
+                  suddenDrops={suddenDrops}
+                  theme={theme}
+                  d={d}
+                />
+              )}
+            </>
+          ) : (
+            <div
+              className={`rounded-xl border p-4 text-sm ${
+                d ? "bg-[#081020] border-[#1e3052] text-slate-300" : "bg-white border-slate-200 text-slate-600"
+              }`}
+            >
+              {visualType === "heatmap"
+                ? "Heat Map view is coming soon."
+                : "Peak Hours by Stat view is coming soon."}
+            </div>
           )}
         </div>
       )}

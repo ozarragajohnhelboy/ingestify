@@ -455,8 +455,11 @@ export default function App() {
               locationId={u.locationId}
               result={u.dbValidationResult}
               loading={u.dbValidationLoading}
+              acknowledgedMap={u.dbValidationAck}
               onClose={u.onCloseDbValidation}
               onRecheck={u.onRecheckDbValidation}
+              onToggleAcknowledge={u.onToggleDbValidationAck}
+              onAcknowledgeAll={u.onAcknowledgeAllMissingIntervals}
               theme={u.theme}
               d={u.d}
             />
@@ -494,7 +497,7 @@ export default function App() {
                 <input
                   type="text"
                   value={u.projectId}
-                  onChange={(e) => u.setProjectId(e.target.value)}
+                  onChange={(e) => u.setProjectId(e.target.value.replace(/\s+/g, ""))}
                   placeholder="e.g. 26-360050"
                   className={`${u.inputCls} ${
                     u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
@@ -524,7 +527,7 @@ export default function App() {
                   <input
                     type="text"
                     value={u.locationId}
-                    onChange={(e) => u.setLocationId(e.target.value)}
+                  onChange={(e) => u.setLocationId(e.target.value.replace(/\s+/g, ""))}
                     placeholder="e.g. 360050 or 001"
                     className={`${u.inputCls} ${
                       u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
