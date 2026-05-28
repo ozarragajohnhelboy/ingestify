@@ -25,9 +25,109 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 function fmtHour(h) {
-  if (h === 0) return "12a";
-  if (h === 12) return "12p";
-  return h < 12 ? `${h}a` : `${h - 12}p`;
+  if (h === 0) return "12am";
+  if (h === 12) return "12pm";
+  return h < 12 ? `${h}am` : `${h - 12}pm`;
+}
+
+function inferMovementConfigFromFileName(fileName) {
+  const safe = String(fileName || "").trim();
+  if (!safe) return { hasBound: false, movementOptions: [] };
+
+  const stem = safe.replace(/\.[^/.]+$/, "");
+  const parts = stem.split(/[\s_-]+/).filter(Boolean);
+  const token = (parts[1] || "").toUpperCase();
+  const match = token.match(/^([NSEW])B?\d*$/);
+  if (!match) return { hasBound: false, movementOptions: [] };
+
+  const bound = match[1];
+  if (bound === "N" || bound === "S") {
+    return { hasBound: true, movementOptions: ["NT", "ST"] };
+  }
+  if (bound === "E" || bound === "W") {
+    return { hasBound: true, movementOptions: ["ET", "WT"] };
+  }
+  return { hasBound: false, movementOptions: [] };
+}
+
+function detectSuddenShifts(series) {
+  if (!Array.isArray(series) || series.length < 3) {
+    return {
+      rises: [],
+      drops: [],
+      anomalies: [],
+      data: Array.isArray(series) ? series : [],
+      thresholds: {
+        avg: 0,
+        stdDev: 0,
+        spikeThreshold: 0,
+        dropThreshold: 0,
+        risePctThreshold: 200,
+        dropPctThreshold: -80,
+        sigmaMultiplier: 4,
+      },
+    };
+  }
+
+  const counts = series.map((d) => Number(d.count) || 0);
+  const avg = counts.reduce((s, v) => s + v, 0) / counts.length;
+  const stdDev = Math.sqrt(counts.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / counts.length);
+  const spikeThreshold = avg + (4 * stdDev);
+  const dropThreshold = Math.max(0, avg - (4 * stdDev));
+
+  const anomalies = [];
+  const rises = [];
+  const drops = [];
+
+  for (let i = 1; i < series.length; i++) {
+    const curr = Number(series[i].count) || 0;
+    const prev = Number(series[i - 1].count) || 0;
+    const diff = curr - prev;
+    const pctChange = prev > 0 ? (diff / prev) * 100 : 0;
+
+    if ((pctChange > 200 || curr > spikeThreshold) && curr > avg * 2) {
+      const item = {
+        index: i,
+        label: series[i].label,
+        type: "spike",
+        value: curr,
+        change: diff,
+        pctChange: Math.round(pctChange),
+      };
+      rises.push(item);
+      anomalies.push(item);
+    } else if ((pctChange < -80 || curr < dropThreshold) && prev > avg * 1.2) {
+      const item = {
+        index: i,
+        label: series[i].label,
+        type: "drop",
+        value: curr,
+        change: diff,
+        pctChange: Math.round(pctChange),
+      };
+      drops.push(item);
+      anomalies.push(item);
+    }
+  }
+
+  return {
+    rises,
+    drops,
+    anomalies,
+    data: series.map((d, i) => ({
+      ...d,
+      isAnomaly: anomalies.some((a) => a.index === i),
+    })),
+    thresholds: {
+      avg,
+      stdDev,
+      spikeThreshold,
+      dropThreshold,
+      risePctThreshold: 200,
+      dropPctThreshold: -80,
+      sigmaMultiplier: 4,
+    },
+  };
 }
 
 function StatCard({ label, value, sub, d }) {
@@ -89,11 +189,17 @@ export default function McAnalytics({ analyticsRows, d }) {
   );
   const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
   const rawRows = useMemo(() => activeFile?.rows ?? [], [activeFile]);
-
-  const movements = useMemo(
-    () => [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort(),
-    [rawRows],
+  const fileMovementConfig = useMemo(
+    () => inferMovementConfigFromFileName(activeFile?.fileName),
+    [activeFile?.fileName],
   );
+
+  const movements = useMemo(() => {
+    const fromData = [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort();
+    if (!fileMovementConfig.hasBound) return fromData;
+    const fromFileName = fileMovementConfig.movementOptions.filter((m) => fromData.includes(m));
+    return fromFileName.length ? fromFileName : fromData;
+  }, [rawRows, fileMovementConfig]);
   const lanes = useMemo(
     () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
     [rawRows],
@@ -106,6 +212,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     () => kind === "class" ? [...new Set(rawRows.map((r) => r.payload?.direction).filter((v) => v != null))].sort((a, b) => a - b) : [],
     [rawRows, kind],
   );
+  const showTrafficDirFilter = kind === "class" && fileMovementConfig.hasBound && directions.length > 1;
 
   const rows = useMemo(
     () =>
@@ -129,7 +236,6 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
     const entries = [...perTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     const avg = entries.length ? Math.round(total / entries.length) : 0;
-    const peak = entries.length ? entries.reduce((m, e) => (e[1] > m[1] ? e : m), entries[0]) : null;
     const first = entries[0]?.[0];
     const last = entries.at(-1)?.[0];
     const fmt = (ts, opts) => (ts ? new Date(ts).toLocaleDateString("en-US", opts) : "—");
@@ -139,11 +245,23 @@ export default function McAnalytics({ analyticsRows, d }) {
           ? fmt(first, { month: "short", day: "numeric", year: "numeric" })
           : `${fmt(first, { month: "short", day: "numeric" })} – ${fmt(last, { month: "short", day: "numeric", year: "numeric" })}`
         : "—";
-    const peakLabel = peak
-      ? new Date(peak[0]).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })
-      : "—";
-    return { total, avg, peakLabel, peakCount: peak?.[1] ?? 0, dateRange };
-  }, [rows]);
+    
+    // Peak hour should match the hourly aggregation in charts (not raw timestamps)
+    // Calculate from hourly buckets to match Volume Over Time chart
+    const byHour = new Array(24).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const dt = new Date(r.interval_start);
+      let hour = dt.getUTCHours();
+      if (kind === "class") hour = (hour + 1) % 24;
+      byHour[hour] += r.count_value ?? 0;
+    }
+    const peakHourIdx = byHour.indexOf(Math.max(...byHour));
+    const peakCount = byHour[peakHourIdx];
+    const peakLabel = peakCount > 0 ? fmtHour(peakHourIdx) : "—";
+    
+    return { total, avg, peakLabel, peakCount, dateRange };
+  }, [rows, kind]);
 
   // ── Time Series ────────────────────────────────────────────────────
   const timeData = useMemo(() => {
@@ -329,6 +447,48 @@ export default function McAnalytics({ analyticsRows, d }) {
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
   }, [rows, kind]);
 
+  // ── Detail Insights (non-duplicative summary analytics) ───────────
+  const detailInsights = useMemo(() => {
+    if (!hourlyVolumeData.length) {
+      return {
+        busiest3h: null,
+        quietest3h: null,
+        largestRise: null,
+        largestDrop: null,
+        activeHours: 0,
+      };
+    }
+
+    let busiest3h = { start: 0, end: 2, count: -1 };
+    let quietest3h = { start: 0, end: 2, count: Number.POSITIVE_INFINITY };
+    for (let i = 0; i <= 21; i++) {
+      const sum3 = (hourlyVolumeData[i].count || 0) + (hourlyVolumeData[i + 1].count || 0) + (hourlyVolumeData[i + 2].count || 0);
+      if (sum3 > busiest3h.count) busiest3h = { start: i, end: i + 2, count: sum3 };
+      if (sum3 < quietest3h.count) quietest3h = { start: i, end: i + 2, count: sum3 };
+    }
+
+    let largestRise = null;
+    let largestDrop = null;
+    for (let i = 1; i < hourlyVolumeData.length; i++) {
+      const prev = hourlyVolumeData[i - 1].count || 0;
+      const curr = hourlyVolumeData[i].count || 0;
+      const delta = curr - prev;
+      if (!largestRise || delta > largestRise.delta) {
+        largestRise = { from: hourlyVolumeData[i - 1].hour, to: hourlyVolumeData[i].hour, delta };
+      }
+      if (!largestDrop || delta < largestDrop.delta) {
+        largestDrop = { from: hourlyVolumeData[i - 1].hour, to: hourlyVolumeData[i].hour, delta };
+      }
+    }
+
+    const activeHours = hourlyVolumeData.filter((h) => (h.count || 0) > 0).length;
+
+    return { busiest3h, quietest3h, largestRise, largestDrop, activeHours };
+  }, [hourlyVolumeData]);
+
+  // ── Sudden Shift Metrics (used in charts + data quality) ──────────
+  const suddenShiftMetrics = useMemo(() => detectSuddenShifts(timeData), [timeData]);
+
   // ── Data Quality Analysis ──────────────────────────────────────────
   const dataQuality = useMemo(() => {
     const issues = {
@@ -338,23 +498,10 @@ export default function McAnalytics({ analyticsRows, d }) {
       nonNumericalValues: 0,
       duplicateTimestamps: [],
       zeroValues: 0,
-      extremeValues: [],
+      suddenRiseCount: suddenShiftMetrics.rises.length,
+      suddenDropCount: suddenShiftMetrics.drops.length,
     };
     const seenTimestamps = new Map();
-    
-    // Smart threshold using IQR method (adapts to data distribution)
-    const allCounts = rows.map(r => r.count_value ?? 0).filter(v => typeof v === 'number' && !isNaN(v) && v > 0);
-    let extremeThreshold = 0;
-    if (allCounts.length >= 4) {
-      const sorted = [...allCounts].sort((a, b) => a - b);
-      const q1Index = Math.floor(sorted.length * 0.25);
-      const q3Index = Math.floor(sorted.length * 0.75);
-      const q1 = sorted[q1Index];
-      const q3 = sorted[q3Index];
-      const iqr = q3 - q1;
-      // Use 5×IQR for super extreme outliers (more conservative detection)
-      extremeThreshold = q3 + (5 * iqr);
-    }
 
     for (const r of rawRows) {
       // Missing or null timestamps
@@ -363,19 +510,29 @@ export default function McAnalytics({ analyticsRows, d }) {
         continue;
       }
       
-      // Duplicate timestamps (must have same timestamp, movement, AND direction)
-      // For class files: direction is in payload.direction
-      // For volume files: direction is typically not present, use lane instead
-      const direction = r.payload?.direction;
-      const tsKey = direction 
-        ? `${r.interval_start}-${r.movement}-${direction}`
-        : `${r.interval_start}-${r.movement}-${r.lane}`;
+      // Duplicate timestamps (must have same timestamp, movement, lane, AND direction)
+      // For class files: direction is in payload.direction (1 or 2)
+      // For volume files: direction is typically not present, use lane
+      const direction = r.payload?.direction || null;
+      // For CLASS files include FHWA class in duplicate detection
+      const classKey =
+        kind === "class"
+          ? (r.types || []).sort().join(",")
+          : "";
+
+      const tsKey = [
+        r.interval_start,
+        r.movement,
+        r.lane,
+        direction,
+        classKey,
+      ].join("|");
       if (seenTimestamps.has(tsKey)) {
         issues.duplicateTimestamps.push({
           timestamp: r.interval_start,
           movement: r.movement,
           lane: r.lane,
-          direction: direction || null,
+          direction: direction,
         });
       }
       seenTimestamps.set(tsKey, true);
@@ -403,15 +560,6 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (val === 0) {
         issues.zeroValues++;
       }
-      
-      // Extreme values (using adaptive IQR-based threshold)
-      if (val > extremeThreshold && extremeThreshold > 0) {
-        issues.extremeValues.push({
-          timestamp: r.interval_start,
-          value: val,
-          threshold: Math.round(extremeThreshold),
-        });
-      }
     }
 
     const totalIssues = 
@@ -420,7 +568,8 @@ export default function McAnalytics({ analyticsRows, d }) {
       issues.negativeValues + 
       issues.nonNumericalValues + 
       issues.duplicateTimestamps.length + 
-      issues.extremeValues.length;
+      issues.suddenRiseCount +
+      issues.suddenDropCount;
 
     return { 
       ...issues, 
@@ -430,58 +579,10 @@ export default function McAnalytics({ analyticsRows, d }) {
         ? Math.max(0, Math.round(((rawRows.length - totalIssues) / rawRows.length) * 100))
         : 100,
     };
-  }, [rawRows, rows]);
+  }, [rawRows, suddenShiftMetrics]);
 
   // ── Anomaly Detection (Volume Over Time) ───────────────────────────
-  const volumeAnomalies = useMemo(() => {
-    if (timeData.length < 3) return { anomalies: [], data: timeData };
-    
-    const counts = timeData.map(d => d.count);
-    const avg = counts.reduce((s, v) => s + v, 0) / counts.length;
-    const stdDev = Math.sqrt(counts.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / counts.length);
-    
-    const anomalies = [];
-    const spikeThreshold = avg + (2.5 * stdDev);
-    const dropThreshold = Math.max(0, avg - (2.5 * stdDev));
-    
-    for (let i = 1; i < timeData.length; i++) {
-      const curr = timeData[i].count;
-      const prev = timeData[i - 1].count;
-      const diff = curr - prev;
-      const pctChange = prev > 0 ? (diff / prev) * 100 : 0;
-      
-      // Detect sudden spikes (>150% increase or above threshold)
-      if ((pctChange > 150 || curr > spikeThreshold) && curr > avg * 1.5) {
-        anomalies.push({
-          index: i,
-          label: timeData[i].label,
-          type: 'spike',
-          value: curr,
-          change: diff,
-          pctChange: Math.round(pctChange),
-        });
-      }
-      // Detect sudden drops (>70% decrease or below threshold)
-      else if ((pctChange < -70 || curr < dropThreshold) && prev > avg) {
-        anomalies.push({
-          index: i,
-          label: timeData[i].label,
-          type: 'drop',
-          value: curr,
-          change: diff,
-          pctChange: Math.round(pctChange),
-        });
-      }
-    }
-    
-    return { 
-      anomalies, 
-      data: timeData.map((d, i) => ({
-        ...d,
-        isAnomaly: anomalies.some(a => a.index === i),
-      })),
-    };
-  }, [timeData]);
+  const volumeAnomalies = suddenShiftMetrics;
 
   // ── Styles ─────────────────────────────────────────────────────────
   const card = d ? "rounded-xl border bg-slate-800/50 border-slate-700/50" : "rounded-xl border bg-white border-slate-200";
@@ -580,7 +681,7 @@ export default function McAnalytics({ analyticsRows, d }) {
         )}
 
         {/* Direction Type filter (1 or 2 for class files) */}
-        {kind === "class" && directions.length > 1 && (
+        {showTrafficDirFilter && (
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Traffic Dir</span>
             {["all", ...directions.map(String)].map((dir) => (
@@ -610,7 +711,7 @@ export default function McAnalytics({ analyticsRows, d }) {
           {/* ── Stats Row ─────────────────────────────────────────────── */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <StatCard label="Total Count" value={stats.total.toLocaleString()} d={d} />
-            <StatCard label="Avg / Hour" value={stats.avg.toLocaleString()} d={d} />
+            <StatCard label="Avg Count/Hour" value={stats.avg.toLocaleString()} d={d} />
             <StatCard
               label="Peak Hour"
               value={stats.peakLabel}
@@ -683,7 +784,10 @@ export default function McAnalytics({ analyticsRows, d }) {
                       tick={{ fill: axisColor, fontSize: 10 }}
                       tickLine={false}
                       axisLine={false}
-                      interval="preserveStartEnd"
+                      interval={0}
+                      angle={-45}
+                      textAnchor="end"
+                      height={60}
                     />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
@@ -735,19 +839,23 @@ export default function McAnalytics({ analyticsRows, d }) {
                   </AreaChart>
                 </ResponsiveContainer>
                 {volumeAnomalies.anomalies.length > 0 && (
-                  <div className={`mt-3 pt-3 border-t space-y-1 ${d ? "border-slate-700/50" : "border-slate-200"}`}>
-                    <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
-                      Detected Anomalies:
+                  <div className={`mt-3 pt-3 border-t ${d ? "border-slate-700/50" : "border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-slate-500" : "text-slate-400"}`}>
+                      Detected Anomalies ({volumeAnomalies.anomalies.length})
                     </p>
-                    <div className="space-y-1.5 max-h-24 overflow-y-auto">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-32 overflow-y-auto">
                       {volumeAnomalies.anomalies.map((anomaly, idx) => (
-                        <div key={idx} className={`text-[11px] flex items-center gap-2 ${d ? "text-slate-300" : "text-slate-700"}`}>
-                          <span className={`w-2 h-2 rounded-full ${anomaly.type === 'spike' ? 'bg-red-500' : 'bg-orange-500'}`} />
-                          <span className="font-medium">{anomaly.label}</span>
-                          <span className={d ? "text-slate-400" : "text-slate-500"}>
-                            {anomaly.type === 'spike' ? '↑' : '↓'} {anomaly.pctChange > 0 ? '+' : ''}{anomaly.pctChange}%
-                          </span>
-                          <span className={`ml-auto font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                        <div key={idx} className={`rounded-lg border px-2.5 py-2 flex items-center gap-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${anomaly.type === 'spike' ? 'bg-red-500' : 'bg-orange-500'}`} />
+                            <span className={`text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                              {anomaly.label}
+                            </span>
+                            <span className={`text-[10px] px-1 py-0.5 rounded ${anomaly.type === 'spike' ? (d ? 'bg-red-500/20 text-red-300' : 'bg-red-100 text-red-700') : (d ? 'bg-orange-500/20 text-orange-300' : 'bg-orange-100 text-orange-700')}`}>
+                              {anomaly.type === 'spike' ? '↑' : '↓'}{Math.abs(anomaly.pctChange)}%
+                            </span>
+                          </div>
+                          <span className={`text-xs font-bold shrink-0 ${d ? "text-slate-100" : "text-slate-900"}`}>
                             {anomaly.value.toLocaleString()}
                           </span>
                         </div>
@@ -858,6 +966,33 @@ export default function McAnalytics({ analyticsRows, d }) {
                   </BarChart>
                 </ResponsiveContainer>
               </div>
+
+              {/* Hourly Distribution */}
+              <div className={`${card} p-4 lg:col-span-2`}>
+                <p className={secTitle}>Hourly Distribution (24-Hour)</p>
+                <ResponsiveContainer width="100%" height={220}>
+                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="hour"
+                      tick={{ fill: axisColor, fontSize: 9 }}
+                      tickLine={false}
+                      axisLine={false}
+                      interval={0}
+                      angle={-45}
+                      textAnchor="end"
+                      height={60}
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           )}
 
@@ -885,7 +1020,10 @@ export default function McAnalytics({ analyticsRows, d }) {
                       tick={{ fill: axisColor, fontSize: 10 }}
                       tickLine={false}
                       axisLine={false}
-                      interval="preserveStartEnd"
+                      interval={0}
+                      angle={-45}
+                      textAnchor="end"
+                      height={60}
                     />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
@@ -975,28 +1113,44 @@ export default function McAnalytics({ analyticsRows, d }) {
                 </div>
               </div>
 
-              {/* Hourly Distribution */}
-              <div className={`${card} p-4`}>
-                <p className={secTitle}>Hourly Distribution (24-Hour)</p>
-                <ResponsiveContainer width="100%" height={200}>
-                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                    <XAxis
-                      dataKey="hour"
-                      tick={{ fill: axisColor, fontSize: 9 }}
-                      tickLine={false}
-                      axisLine={false}
-                      interval={1}
-                    />
-                    <YAxis
-                      tick={{ fill: axisColor, fontSize: 10 }}
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-                    <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+              {/* Operational Insights */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className={`${card} px-4 py-3`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>Busiest 3-Hour Window</p>
+                  <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                    {detailInsights.busiest3h ? `${fmtHour(detailInsights.busiest3h.start)} - ${fmtHour(detailInsights.busiest3h.end)}` : "—"}
+                  </p>
+                  <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+                    {detailInsights.busiest3h ? `${detailInsights.busiest3h.count.toLocaleString()} vehicles` : "No data"}
+                  </p>
+                </div>
+                <div className={`${card} px-4 py-3`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>Quietest 3-Hour Window</p>
+                  <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                    {detailInsights.quietest3h ? `${fmtHour(detailInsights.quietest3h.start)} - ${fmtHour(detailInsights.quietest3h.end)}` : "—"}
+                  </p>
+                  <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+                    {detailInsights.quietest3h ? `${detailInsights.quietest3h.count.toLocaleString()} vehicles` : "No data"}
+                  </p>
+                </div>
+                <div className={`${card} px-4 py-3`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>Largest Hourly Rise</p>
+                  <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                    {detailInsights.largestRise ? `${detailInsights.largestRise.from} -> ${detailInsights.largestRise.to}` : "—"}
+                  </p>
+                  <p className={`text-xs ${d ? "text-emerald-400" : "text-emerald-600"}`}>
+                    {detailInsights.largestRise ? `+${detailInsights.largestRise.delta.toLocaleString()} vehicles` : "No data"}
+                  </p>
+                </div>
+                <div className={`${card} px-4 py-3`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>Largest Hourly Drop</p>
+                  <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                    {detailInsights.largestDrop ? `${detailInsights.largestDrop.from} -> ${detailInsights.largestDrop.to}` : "—"}
+                  </p>
+                  <p className={`text-xs ${d ? "text-rose-400" : "text-rose-600"}`}>
+                    {detailInsights.largestDrop ? `${detailInsights.largestDrop.delta.toLocaleString()} vehicles` : "No data"}
+                  </p>
+                </div>
               </div>
             </div>
           )}
@@ -1050,7 +1204,8 @@ export default function McAnalytics({ analyticsRows, d }) {
                     { label: "Non-Numerical Values", count: dataQuality.nonNumericalValues, color: d ? "#f97316" : "#ea580c" },
                     { label: "Negative Values", count: dataQuality.negativeValues, color: d ? "#ec4899" : "#db2777" },
                     { label: "Duplicate Timestamps", count: dataQuality.duplicateTimestamps.length, color: d ? "#8b5cf6" : "#7c3aed" },
-                    { label: "Extreme Values", count: dataQuality.extremeValues.length, color: d ? "#06b6d4" : "#0891b2" },
+                    { label: "Sudden Rise", count: dataQuality.suddenRiseCount, color: d ? "#ef4444" : "#dc2626" },
+                    { label: "Sudden Drop", count: dataQuality.suddenDropCount, color: d ? "#f97316" : "#ea580c" },
                   ].map((issue, idx) => {
                     const maxCount = Math.max(
                       dataQuality.missingTimestamps,
@@ -1058,7 +1213,8 @@ export default function McAnalytics({ analyticsRows, d }) {
                       dataQuality.nonNumericalValues,
                       dataQuality.negativeValues,
                       dataQuality.duplicateTimestamps.length,
-                      dataQuality.extremeValues.length,
+                      dataQuality.suddenRiseCount,
+                      dataQuality.suddenDropCount,
                       1
                     );
                     const pct = (issue.count / maxCount) * 100;
@@ -1082,20 +1238,50 @@ export default function McAnalytics({ analyticsRows, d }) {
                 </div>
               </div>
 
-              {/* Extreme Values Details */}
-              {dataQuality.extremeValues.length > 0 && (
+              <div className={`${card} p-4`}>
+                <p className={secTitle}>Sudden Shift Threshold</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Sudden Rise Trigger</p>
+                    <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                      {Math.round(suddenShiftMetrics.thresholds.spikeThreshold).toLocaleString()}+
+                    </p>
+                    <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+                      Also requires +{suddenShiftMetrics.thresholds.risePctThreshold}% jump vs previous hour and current value above {Math.round(suddenShiftMetrics.thresholds.avg * 2).toLocaleString()}.
+                    </p>
+                  </div>
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Sudden Drop Trigger</p>
+                    <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                      {Math.round(suddenShiftMetrics.thresholds.dropThreshold).toLocaleString()} or lower
+                    </p>
+                    <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
+                      Also requires {suddenShiftMetrics.thresholds.dropPctThreshold}% drop vs previous hour and previous value above {Math.round(suddenShiftMetrics.thresholds.avg * 1.2).toLocaleString()}.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Sudden Shift Details */}
+              {(suddenShiftMetrics.rises.length > 0 || suddenShiftMetrics.drops.length > 0) && (
                 <div className={`${card} p-4`}>
-                  <p className={secTitle}>Extreme Values Detected (Top 10)</p>
+                  <p className={secTitle}>Sudden Rise/Drop Detected (Top 10)</p>
                   <div className={`space-y-1.5 max-h-60 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`}>
-                    {dataQuality.extremeValues.slice(0, 10).map((item, idx) => (
+                    {[...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops]
+                      .sort((a, b) => Math.abs(b.pctChange) - Math.abs(a.pctChange))
+                      .slice(0, 10)
+                      .map((item, idx) => (
                       <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
-                        <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
+                        <span className="font-medium">{item.label}</span>
                         <div className="flex items-center gap-2">
+                          <span className={`font-semibold ${item.type === "spike" ? (d ? "text-rose-400" : "text-rose-600") : (d ? "text-orange-400" : "text-orange-600")}`}>
+                            {item.type === "spike" ? "Rise" : "Drop"}
+                          </span>
                           <span className={`font-semibold ${d ? "text-cyan-400" : "text-cyan-600"}`}>
                             {item.value.toLocaleString()}
                           </span>
                           <span className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                            (threshold: {item.threshold.toLocaleString()})
+                            ({item.pctChange > 0 ? "+" : ""}{item.pctChange}%)
                           </span>
                         </div>
                       </div>
