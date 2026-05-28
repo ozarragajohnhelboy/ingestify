@@ -154,16 +154,21 @@ function ChartTip({ active, payload, label, d }) {
   );
 }
 
-function ClassTip({ active, payload, label, d }) {
+function ClassTip({ active, payload, label, d, totalCount = 0 }) {
   if (!active || !payload?.length) return null;
   const num = parseInt((label ?? "").replace("C", ""), 10);
+  const value = Number(payload[0].value) || 0;
+  const pct = totalCount > 0 ? (value / totalCount) * 100 : 0;
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>
         FHWA {num} — {FHWA_NAMES[num - 1] ?? label}
       </p>
       <p style={{ color: payload[0].color }}>
-        <strong>{Number(payload[0].value).toLocaleString()}</strong> vehicles
+        <strong>{value.toLocaleString()}</strong> vehicles
+      </p>
+      <p className={`text-[10px] mt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
+        {pct.toFixed(1)}% of all class counts
       </p>
     </div>
   );
@@ -316,6 +321,40 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (n >= 1 && n <= 13) totals[n - 1] += r.count_value ?? 0;
     }
     return totals.map((count, i) => ({ label: `C${i + 1}`, count }));
+  }, [rows, kind]);
+
+  const classTotalCount = useMemo(
+    () => classData.reduce((sum, item) => sum + (item.count || 0), 0),
+    [classData]
+  );
+
+  // ── Class Distribution by Time Interval (FHWA1-FHWA13) ───────────
+  const classIntervalSeries = useMemo(() => {
+    if (kind !== "class") return { data: [], keys: [] };
+
+    const byHour = Array.from({ length: 24 }, () => new Array(13).fill(0));
+    for (const r of rows) {
+      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
+      if (!(n >= 1 && n <= 13)) continue;
+      if (!r.interval_start) continue;
+      const dt = new Date(r.interval_start);
+      let hour = dt.getUTCHours();
+      hour = (hour + 1) % 24;
+      const value = r.count_value ?? 0;
+      byHour[hour][n - 1] += value;
+    }
+
+    const keys = Array.from({ length: 13 }, (_, idx) => `FHWA${idx + 1}`);
+
+    const data = byHour.map((arr, hour) => {
+      const row = { label: fmtHour(hour), hourNum: hour };
+      for (let i = 0; i < 13; i++) {
+        row[`FHWA${i + 1}`] = arr[i];
+      }
+      return row;
+    });
+
+    return { data, keys };
   }, [rows, kind]);
 
   // ── Heatmap: grid[hour][dayOfWeek] ────────────────────────────────
@@ -493,6 +532,7 @@ export default function McAnalytics({ analyticsRows, d }) {
   const dataQuality = useMemo(() => {
     const issues = {
       missingTimestamps: 0,
+      missingIntervalTimestamps: [],
       nullValues: 0,
       negativeValues: 0,
       nonNumericalValues: 0,
@@ -502,12 +542,26 @@ export default function McAnalytics({ analyticsRows, d }) {
       suddenDropCount: suddenShiftMetrics.drops.length,
     };
     const seenTimestamps = new Map();
+    const hourlyKeys = new Set();
+    const observedDates = new Set();
 
     for (const r of rawRows) {
       // Missing or null timestamps
       if (!r.interval_start) {
         issues.missingTimestamps++;
         continue;
+      }
+
+      const dtForKey = new Date(r.interval_start);
+      if (!Number.isNaN(dtForKey.getTime())) {
+        const y = dtForKey.getUTCFullYear();
+        const m = String(dtForKey.getUTCMonth() + 1).padStart(2, "0");
+        const d = String(dtForKey.getUTCDate()).padStart(2, "0");
+        const h = String(dtForKey.getUTCHours()).padStart(2, "0");
+        const dateKey = `${y}-${m}-${d}`;
+        const hourKey = `${dateKey}T${h}:00:00+00:00`;
+        observedDates.add(dateKey);
+        hourlyKeys.add(hourKey);
       }
       
       // Duplicate timestamps (must have same timestamp, movement, lane, AND direction)
@@ -561,6 +615,19 @@ export default function McAnalytics({ analyticsRows, d }) {
         issues.zeroValues++;
       }
     }
+
+    // Missing timestamp intervals: verify each observed date has full 00:00..23:00 coverage.
+    for (const dateKey of observedDates) {
+      for (let h = 0; h < 24; h++) {
+        const hh = String(h).padStart(2, "0");
+        const expectedKey = `${dateKey}T${hh}:00:00+00:00`;
+        if (!hourlyKeys.has(expectedKey)) {
+          issues.missingIntervalTimestamps.push(expectedKey);
+        }
+      }
+    }
+
+    issues.missingTimestamps += issues.missingIntervalTimestamps.length;
 
     const totalIssues = 
       issues.missingTimestamps + 
@@ -673,8 +740,7 @@ export default function McAnalytics({ analyticsRows, d }) {
             >
               <option value="all">All Classes</option>
               {classTypes.map((ct) => {
-                const num = parseInt(ct.replace("FHWA", ""), 10);
-                return <option key={ct} value={ct}>C{num} - {FHWA_NAMES[num - 1]}</option>;
+                return <option key={ct} value={ct}>{ct}</option>;
               })}
             </select>
           </div>
@@ -916,7 +982,11 @@ export default function McAnalytics({ analyticsRows, d }) {
 
           {/* ── Distribution Tab ─────────────────────────────────────── */}
           {chartTab === "distribution" && (
-            <div className="grid gap-4 grid-cols-1 lg:grid-cols-2">
+            <div
+              className={`grid gap-4 grid-cols-1 ${
+                kind === "class" ? "lg:grid-cols-2" : ""
+              }`}
+            >
               {/* Class Distribution */}
               {kind === "class" && (
                 <div className={`${card} p-4`}>
@@ -936,13 +1006,14 @@ export default function McAnalytics({ analyticsRows, d }) {
                         tickLine={false}
                         axisLine={false}
                       />
-                      <Tooltip content={(props) => <ClassTip {...props} d={d} />} />
+                      <Tooltip content={(props) => <ClassTip {...props} d={d} totalCount={classTotalCount} />} />
                       <Bar dataKey="count" name="vehicles" fill={barColor} radius={[3, 3, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
               )}
 
+              
               {/* Day of Week Distribution */}
               <div className={`${card} p-4`}>
                 <p className={secTitle}>Day of Week Distribution</p>
@@ -967,7 +1038,61 @@ export default function McAnalytics({ analyticsRows, d }) {
                 </ResponsiveContainer>
               </div>
 
+              {/* Class Mix by Time Interval */}
+              {kind === "class" && classIntervalSeries.keys.length > 0 && (
+                <div className={`${card} p-4 lg:col-span-2`}>
+                  <p className={secTitle}>Class Type by Time Interval</p>
+                  <ResponsiveContainer width="100%" height={260}>
+                    <BarChart data={classIntervalSeries.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: axisColor, fontSize: 9 }}
+                        tickLine={false}
+                        axisLine={false}
+                        interval={0}
+                        angle={-45}
+                        textAnchor="end"
+                        height={60}
+                      />
+                      <YAxis
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                      <Legend wrapperStyle={{ fontSize: 10 }} />
+                      {classIntervalSeries.keys.map((key, idx) => (
+                        <Bar
+                          key={key}
+                          dataKey={key}
+                          stackId="class"
+                          name={key}
+                          fill={[
+                            d ? "#60a5fa" : "#2563eb",
+                            d ? "#34d399" : "#059669",
+                            d ? "#f59e0b" : "#d97706",
+                            d ? "#a78bfa" : "#7c3aed",
+                            d ? "#fb7185" : "#e11d48",
+                            d ? "#94a3b8" : "#475569",
+                            d ? "#22d3ee" : "#0891b2",
+                            d ? "#f472b6" : "#be185d",
+                            d ? "#facc15" : "#ca8a04",
+                            d ? "#4ade80" : "#16a34a",
+                            d ? "#c084fc" : "#9333ea",
+                            d ? "#f87171" : "#dc2626",
+                            d ? "#2dd4bf" : "#0f766e",
+                          ][idx % 13]}
+                        />
+                      ))}
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+
+
               {/* Hourly Distribution */}
+              {kind === "volume" && (
               <div className={`${card} p-4 lg:col-span-2`}>
                 <p className={secTitle}>Hourly Distribution (24-Hour)</p>
                 <ResponsiveContainer width="100%" height={220}>
@@ -993,6 +1118,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                   </BarChart>
                 </ResponsiveContainer>
               </div>
+              )}
             </div>
           )}
 
@@ -1207,16 +1333,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                     { label: "Sudden Rise", count: dataQuality.suddenRiseCount, color: d ? "#ef4444" : "#dc2626" },
                     { label: "Sudden Drop", count: dataQuality.suddenDropCount, color: d ? "#f97316" : "#ea580c" },
                   ].map((issue, idx) => {
-                    const maxCount = Math.max(
-                      dataQuality.missingTimestamps,
-                      dataQuality.nullValues,
-                      dataQuality.nonNumericalValues,
-                      dataQuality.negativeValues,
-                      dataQuality.duplicateTimestamps.length,
-                      dataQuality.suddenRiseCount,
-                      dataQuality.suddenDropCount,
-                      1
-                    );
+                    const maxCount = Math.max(dataQuality.totalRows, 1);
                     const pct = (issue.count / maxCount) * 100;
                     return (
                       <div key={idx} className="flex items-center gap-3">
@@ -1235,30 +1352,6 @@ export default function McAnalytics({ analyticsRows, d }) {
                       </div>
                     );
                   })}
-                </div>
-              </div>
-
-              <div className={`${card} p-4`}>
-                <p className={secTitle}>Sudden Shift Threshold</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
-                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Sudden Rise Trigger</p>
-                    <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
-                      {Math.round(suddenShiftMetrics.thresholds.spikeThreshold).toLocaleString()}+
-                    </p>
-                    <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
-                      Also requires +{suddenShiftMetrics.thresholds.risePctThreshold}% jump vs previous hour and current value above {Math.round(suddenShiftMetrics.thresholds.avg * 2).toLocaleString()}.
-                    </p>
-                  </div>
-                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
-                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Sudden Drop Trigger</p>
-                    <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
-                      {Math.round(suddenShiftMetrics.thresholds.dropThreshold).toLocaleString()} or lower
-                    </p>
-                    <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>
-                      Also requires {suddenShiftMetrics.thresholds.dropPctThreshold}% drop vs previous hour and previous value above {Math.round(suddenShiftMetrics.thresholds.avg * 1.2).toLocaleString()}.
-                    </p>
-                  </div>
                 </div>
               </div>
 
@@ -1297,7 +1390,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                   <div className={`space-y-1.5 max-h-60 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`}>
                     {dataQuality.duplicateTimestamps.slice(0, 10).map((item, idx) => (
                       <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
-                        <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
+                        <span className="font-medium">{String(item.timestamp)}</span>
                         <div className="flex items-center gap-2">
                           <span className={d ? "text-slate-400" : "text-slate-600"}>
                             {item.movement} / Lane {item.lane}{item.direction ? ` / Dir ${item.direction}` : ''}
