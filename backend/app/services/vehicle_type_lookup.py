@@ -23,6 +23,13 @@ _FOLDER_TITLE = {
     "BUSES": "Buses",
     "DUALS": "Duals",
     "TTST": "TTST",
+    "TOTALS": "Totals",
+    "RTOR": "RTOR",
+    "C-E-SCOOTER": "C-E-scooter",
+    "C-SCOOTER": "C-scooter",
+    "E-SCOOTER": "E-scooter",
+    "SCOOTER": "Scooter",
+    "OTHERS": "Others",
     **{f"CLASS-{n}": f"Class {n}" for n in range(1, 14)},
 }
 

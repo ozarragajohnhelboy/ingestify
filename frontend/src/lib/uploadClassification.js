@@ -148,6 +148,13 @@ export function classifyFileItem(item) {
     { folder: "Manual-counts/Peds", pattern: /\b(?:peds?|pedestrian)\b/ },
     { folder: "Manual-counts/Bikes", pattern: /\bbikes?\b/ },
     { folder: "Manual-counts/Cars", pattern: /\bcars?\b/ },
+    { folder: "Manual-counts/Totals", pattern: /\btotals?\b/ },
+    { folder: "Manual-counts/RTOR", pattern: /\brtor\b/ },
+    { folder: "Manual-counts/C-E-scooter", pattern: /\bc[\s-]?e[\s-]?scooter\b/ },
+    { folder: "Manual-counts/C-scooter", pattern: /\bc[\s-]?scooter\b/ },
+    { folder: "Manual-counts/E-scooter", pattern: /\be[\s-]?scooter\b/ },
+    { folder: "Manual-counts/Scooter", pattern: /\bscooter\b/ },
+    { folder: "Manual-counts/Others", pattern: /\bothers?\b/ },
   ];
 
   const match = manualRules.find((rule) => rule.pattern.test(searchableName));
