@@ -24,6 +24,17 @@ const FHWA_NAMES = [
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+function fmtTs(ts) {
+  if (!ts) return "—";
+  // Normalize both "2025-11-18T02:00:00+00:00" and "2025-11-18 23:00:00+00:00"
+  // to "2025-11-18 23:00:00"
+  return String(ts)
+    .replace("T", " ")           // replace T separator with space
+    .replace(/\+\d{2}:\d{2}$/, "") // strip +00:00 timezone
+    .replace(/Z$/, "")           // strip trailing Z
+    .trim();
+}
+
 function fmtHour(h) {
   if (h === 0) return "12am";
   if (h === 12) return "12pm";
@@ -186,6 +197,7 @@ export default function McAnalytics({ analyticsRows, d }) {
   const [lane, setLane] = useState("all");
   const [classType, setClassType] = useState("all");
   const [direction, setDirection] = useState("all");
+  const [dateFilter, setDateFilter] = useState("all");
   const [chartTab, setChartTab] = useState("overview");
 
   const activeFile = useMemo(
@@ -219,6 +231,17 @@ export default function McAnalytics({ analyticsRows, d }) {
   );
   const showTrafficDirFilter = kind === "class" && fileMovementConfig.hasBound && directions.length > 1;
 
+  // Available dates (for volume date filter)
+  const availableDates = useMemo(() => {
+    if (kind !== "volume") return [];
+    const dates = new Set();
+    for (const r of rawRows) {
+      if (!r.interval_start) continue;
+      dates.add(r.interval_start.slice(0, 10));
+    }
+    return [...dates].sort();
+  }, [rawRows, kind]);
+
   const rows = useMemo(
     () =>
       rawRows.filter((r) => {
@@ -226,9 +249,10 @@ export default function McAnalytics({ analyticsRows, d }) {
         if (lane !== "all" && String(r.lane) !== lane) return false;
         if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
         if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
+        if (dateFilter !== "all" && r.interval_start?.slice(0, 10) !== dateFilter) return false;
         return true;
       }),
-    [rawRows, movement, lane, classType, direction],
+    [rawRows, movement, lane, classType, direction, dateFilter],
   );
 
   // ── Stats ──────────────────────────────────────────────────────────
@@ -534,8 +558,11 @@ export default function McAnalytics({ analyticsRows, d }) {
       missingTimestamps: 0,
       missingIntervalTimestamps: [],
       nullValues: 0,
+      nullValueRows: [],
       negativeValues: 0,
+      negativeValueRows: [],
       nonNumericalValues: 0,
+      nonNumericalValueRows: [],
       duplicateTimestamps: [],
       zeroValues: 0,
       suddenRiseCount: suddenShiftMetrics.rises.length,
@@ -596,18 +623,21 @@ export default function McAnalytics({ analyticsRows, d }) {
       // Null/undefined values
       if (val == null) {
         issues.nullValues++;
+        issues.nullValueRows.push({ timestamp: r.interval_start, movement: r.movement, lane: r.lane });
         continue;
       }
       
       // Non-numerical values
       if (typeof val !== 'number' || isNaN(val)) {
         issues.nonNumericalValues++;
+        issues.nonNumericalValueRows.push({ timestamp: r.interval_start, movement: r.movement, lane: r.lane, value: String(val) });
         continue;
       }
       
       // Negative values
       if (val < 0) {
         issues.negativeValues++;
+        issues.negativeValueRows.push({ timestamp: r.interval_start, movement: r.movement, lane: r.lane, value: val });
       }
       
       // Zero values
@@ -688,14 +718,23 @@ export default function McAnalytics({ analyticsRows, d }) {
       {/* ── Filter Bar ──────────────────────────────────────────────── */}
       <div className={`${card} px-4 py-3 flex flex-wrap gap-x-4 gap-y-2 items-center`}>
         {/* File selector */}
-        {analyticsRows.length > 1 && (
+        {analyticsRows.length === 1 ? (
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`text-[10px] font-bold uppercase tracking-wider shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
+              File
+            </span>
+            <span className={`text-xs font-medium truncate max-w-[200px] ${d ? "text-slate-300" : "text-slate-700"}`}>
+              {activeFile?.fileName ?? "—"}
+            </span>
+          </div>
+        ) : analyticsRows.length > 1 ? (
           <div className="flex items-center gap-2 min-w-0">
             <span className={`text-[10px] font-bold uppercase tracking-wider shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
               File
             </span>
             <select
               value={activeFile?.id ?? ""}
-              onChange={(e) => { setFileId(e.target.value); setMovement("all"); setLane("all"); setClassType("all"); setDirection("all"); }}
+              onChange={(e) => { setFileId(e.target.value); setMovement("all"); setLane("all"); setClassType("all"); setDirection("all"); setDateFilter("all"); }}
               className={`text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[180px] truncate outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
             >
               {analyticsRows.map((f) => (
@@ -703,7 +742,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               ))}
             </select>
           </div>
-        )}
+        ) : null}
 
         {/* Direction filter */}
         {movements.length > 1 && (
@@ -729,7 +768,24 @@ export default function McAnalytics({ analyticsRows, d }) {
           </div>
         )}
 
-        {/* Class Type filter (for class files only) */}
+        {/* Date filter (for volume files with multi-day data) */}
+        {kind === "volume" && availableDates.length > 1 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Date</span>
+            <select
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
+            >
+              <option value="all">All Dates</option>
+              {availableDates.map((dt) => (
+                <option key={dt} value={dt}>
+                  {new Date(dt + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         {kind === "class" && classTypes.length > 0 && (
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Class</span>
@@ -1355,26 +1411,56 @@ export default function McAnalytics({ analyticsRows, d }) {
                 </div>
               </div>
 
-              {/* Sudden Shift Details */}
-              {(suddenShiftMetrics.rises.length > 0 || suddenShiftMetrics.drops.length > 0) && (
+              {/* ── Per-issue detail breakdowns ── */}
+
+              {/* Missing Timestamps Detail */}
+              {dataQuality.missingIntervalTimestamps.length > 0 && (
                 <div className={`${card} p-4`}>
-                  <p className={secTitle}>Sudden Rise/Drop Detected (Top 10)</p>
-                  <div className={`space-y-1.5 max-h-60 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`}>
-                    {[...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops]
-                      .sort((a, b) => Math.abs(b.pctChange) - Math.abs(a.pctChange))
-                      .slice(0, 10)
-                      .map((item, idx) => (
+                  <p className={secTitle}>Missing Timestamps ({dataQuality.missingIntervalTimestamps.length})</p>
+                  <div className={`space-y-1 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`} style={{ maxHeight: "calc(5 * 2.25rem)" }}>
+                    {dataQuality.missingIntervalTimestamps.map((ts, idx) => (
                       <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
-                        <span className="font-medium">{item.label}</span>
+                        <span className="font-medium">{fmtTs(ts)}</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded ${d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-600"}`}>
+                          Missing interval
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Null Values Detail */}
+              {dataQuality.nullValueRows.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Null Values ({dataQuality.nullValueRows.length})</p>
+                  <div className={`space-y-1 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`} style={{ maxHeight: "calc(5 * 2.25rem)" }}>
+                    {dataQuality.nullValueRows.map((row, idx) => (
+                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                        <span className="font-medium">{fmtTs(row.timestamp)}</span>
+                        <span className={`${d ? "text-slate-400" : "text-slate-500"}`}>
+                          {row.movement ?? "—"} / Lane {row.lane ?? "—"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Non-Numerical Values Detail */}
+              {dataQuality.nonNumericalValueRows.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Non-Numerical Values ({dataQuality.nonNumericalValueRows.length})</p>
+                  <div className={`space-y-1 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`} style={{ maxHeight: "calc(5 * 2.25rem)" }}>
+                    {dataQuality.nonNumericalValueRows.map((row, idx) => (
+                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                        <span className="font-medium">{fmtTs(row.timestamp)}</span>
                         <div className="flex items-center gap-2">
-                          <span className={`font-semibold ${item.type === "spike" ? (d ? "text-rose-400" : "text-rose-600") : (d ? "text-orange-400" : "text-orange-600")}`}>
-                            {item.type === "spike" ? "Rise" : "Drop"}
+                          <span className={`${d ? "text-slate-400" : "text-slate-500"}`}>
+                            {row.movement ?? "—"} / Lane {row.lane ?? "—"}
                           </span>
-                          <span className={`font-semibold ${d ? "text-cyan-400" : "text-cyan-600"}`}>
-                            {item.value.toLocaleString()}
-                          </span>
-                          <span className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                            ({item.pctChange > 0 ? "+" : ""}{item.pctChange}%)
+                          <span className={`font-semibold ${d ? "text-orange-400" : "text-orange-600"}`}>
+                            "{row.value}"
                           </span>
                         </div>
                       </div>
@@ -1383,19 +1469,68 @@ export default function McAnalytics({ analyticsRows, d }) {
                 </div>
               )}
 
+              {/* Negative Values Detail */}
+              {dataQuality.negativeValueRows.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Negative Values ({dataQuality.negativeValueRows.length})</p>
+                  <div className={`space-y-1 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`} style={{ maxHeight: "calc(5 * 2.25rem)" }}>
+                    {dataQuality.negativeValueRows.map((row, idx) => (
+                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                        <span className="font-medium">{fmtTs(row.timestamp)}</span>
+                        <div className="flex items-center gap-2">
+                          <span className={`${d ? "text-slate-400" : "text-slate-500"}`}>
+                            {row.movement ?? "—"} / Lane {row.lane ?? "—"}
+                          </span>
+                          <span className={`font-semibold ${d ? "text-pink-400" : "text-pink-600"}`}>
+                            {row.value.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Sudden Shift Details */}
+              {(suddenShiftMetrics.rises.length > 0 || suddenShiftMetrics.drops.length > 0) && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>
+                    Sudden Rise / Drop Detected ({suddenShiftMetrics.rises.length + suddenShiftMetrics.drops.length})
+                  </p>
+                  <div className={`space-y-1 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`} style={{ maxHeight: "calc(5 * 2.25rem)" }}>
+                    {[...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops]
+                      .sort((a, b) => Math.abs(b.pctChange) - Math.abs(a.pctChange))
+                      .map((item, idx) => (
+                        <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                          <span className="font-medium">{item.label}</span>
+                          <div className="flex items-center gap-2">
+                            <span className={`font-semibold ${item.type === "spike" ? (d ? "text-rose-400" : "text-rose-600") : (d ? "text-orange-400" : "text-orange-600")}`}>
+                              {item.type === "spike" ? "↑ Rise" : "↓ Drop"}
+                            </span>
+                            <span className={`font-semibold ${d ? "text-cyan-400" : "text-cyan-600"}`}>
+                              {item.value.toLocaleString()}
+                            </span>
+                            <span className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                              ({item.pctChange > 0 ? "+" : ""}{item.pctChange}%)
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
               {/* Duplicate Timestamps Details */}
               {dataQuality.duplicateTimestamps.length > 0 && (
                 <div className={`${card} p-4`}>
-                  <p className={secTitle}>Duplicate Timestamps (Top 10)</p>
-                  <div className={`space-y-1.5 max-h-60 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`}>
-                    {dataQuality.duplicateTimestamps.slice(0, 10).map((item, idx) => (
+                  <p className={secTitle}>Duplicate Timestamps ({dataQuality.duplicateTimestamps.length})</p>
+                  <div className={`space-y-1 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`} style={{ maxHeight: "calc(5 * 2.25rem)" }}>
+                    {dataQuality.duplicateTimestamps.map((item, idx) => (
                       <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
-                        <span className="font-medium">{String(item.timestamp)}</span>
-                        <div className="flex items-center gap-2">
-                          <span className={d ? "text-slate-400" : "text-slate-600"}>
-                            {item.movement} / Lane {item.lane}{item.direction ? ` / Dir ${item.direction}` : ''}
-                          </span>
-                        </div>
+                        <span className="font-medium">{fmtTs(item.timestamp)}</span>
+                        <span className={d ? "text-slate-400" : "text-slate-600"}>
+                          {item.movement} / Lane {item.lane}{item.direction ? ` / Dir ${item.direction}` : ''}
+                        </span>
                       </div>
                     ))}
                   </div>
