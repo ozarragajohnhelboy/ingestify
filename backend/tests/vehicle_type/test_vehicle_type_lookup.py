@@ -6,7 +6,7 @@ from app.services.alg_parity import (
     csv_type_code_for_folder,
     manual_count_folder_from_object_name,
 )
-from app.services.vehicle_type_lookup import VehicleTypeResolver
+from app.services.vehicle_type_lookup import VehicleTypeResolver, canonicalize_types_for_storage
 
 
 def test_csv_type_codes_match_alg_folders():
@@ -48,3 +48,30 @@ def test_resolver_canonicalizes_from_folder(_mock_ready):
 
     assert types == ["BT-CARS"]
     assert vehicle_type_id == "vt-uuid-cars"
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_canonicalize_bike_drops_fhwa(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-bikes", "BT-BIKES", "Bikes", ["BIKES", "BIKE"]),
+        ("vt-fhwa1", "FHWA1", None, ["FHWA1"]),
+    ]
+    conn.execute.return_value = load_result
+
+    out = canonicalize_types_for_storage(conn, ["BIKE", "FHWA1"])
+    assert out == ["BT-BIKES"]
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_canonicalize_fhwa_only(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-fhwa2", "FHWA2", None, ["FHWA2"]),
+    ]
+    conn.execute.return_value = load_result
+
+    out = canonicalize_types_for_storage(conn, ["FHWA2"])
+    assert out == ["FHWA2"]

@@ -699,7 +699,7 @@ export function BtDataVisualPanel({
                     className="inline-block w-6 h-0.5 rounded"
                     style={{ backgroundColor: "#ef4444" }}
                   />
-                  <span className={d ? "text-red-400" : "text-red-600"}>Sudden drop (≥60%)</span>
+                  <span className={d ? "text-red-400" : "text-red-600"}>Sudden drop</span>
                 </span>
               </div>
 

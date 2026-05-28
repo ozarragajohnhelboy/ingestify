@@ -17,8 +17,9 @@ from app.services.alg_parity import (
     get_project_base,
 )
 
-_SUDDEN_DROP_RATIO = 0.40  # flag if count drops to ≤40 % of previous interval's count
+_SUDDEN_DROP_RATIO = 0.40  # dip: count ≤ 40 % of previous interval (≥60 % drop)
 _SUDDEN_DROP_MIN_PREV = 3   # only flag if previous count was at least this value
+_SUDDEN_DROP_RECOVERY_RATIO = 0.50  # next interval must reach ≥50 % of pre-drop level
 _MAX_INTERVALS = 2000        # hard cap to keep response small
 
 
@@ -131,12 +132,36 @@ def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
 
 
 def _detect_sudden_drops(values: list[int]) -> list[bool]:
+    """Flag V-shaped dips: sharp drop vs previous interval, then recovery on the next.
+
+    Interval i is flagged when:
+      - values[i-1] >= _SUDDEN_DROP_MIN_PREV,
+      - values[i] <= values[i-1] * _SUDDEN_DROP_RATIO (≥60 % drop vs previous), and
+      - values[i+1] > values[i] and values[i+1] >= values[i-1] * _SUDDEN_DROP_RECOVERY_RATIO
+
+    Sustained lows (e.g. 90, 15, 15) are not flagged — only a spike that bounces back.
+
+    Examples (middle interval):
+      102, 10, 105 → flagged
+      90, 15, 15   → not flagged (next stayed low)
+      5, 3, 5      → not flagged (~40 % drop only)
+      2, 1, 2      → not flagged
+      5, 2, 5      → flagged
+    """
     flags = [False] * len(values)
-    for i in range(1, len(values)):
+    for i in range(1, len(values) - 1):
         prev = values[i - 1]
         curr = values[i]
-        if prev >= _SUDDEN_DROP_MIN_PREV and curr <= prev * _SUDDEN_DROP_RATIO:
-            flags[i] = True
+        nxt = values[i + 1]
+        if prev < _SUDDEN_DROP_MIN_PREV:
+            continue
+        if curr > prev * _SUDDEN_DROP_RATIO:
+            continue
+        if nxt <= curr:
+            continue
+        if nxt < prev * _SUDDEN_DROP_RECOVERY_RATIO:
+            continue
+        flags[i] = True
     return flags
 
 

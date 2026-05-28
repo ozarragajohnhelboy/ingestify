@@ -333,17 +333,29 @@ export function BtDbValidationPanel({
               <p className="font-semibold text-xs mb-2">
                 Apply acknowledgement to all missing-interval files?
               </p>
-              <ul className={`mb-3 max-h-28 overflow-y-auto text-xs space-y-1 ${theme.textSub}`}>
-                {unacknowledgedMissingOnlyFiles.map((f) => (
-                  <li key={f.object_name} className="space-y-0.5">
-                    <p className="font-mono break-all">{f.file_name}</p>
-                    {summarizeMissingIntervalLoss(f) ? (
-                      <p className={`font-mono ${d ? "text-blue-300/80" : "text-blue-700/80"}`}>
-                        {summarizeMissingIntervalLoss(f)}
+              <ul className={`mb-3 max-h-28 overflow-y-auto text-xs space-y-1.5 ${theme.textSub}`}>
+                {unacknowledgedMissingOnlyFiles.map((f) => {
+                  const lossSummary = summarizeMissingIntervalLoss(f);
+                  return (
+                    <li
+                      key={f.object_name}
+                      className="flex items-center justify-between gap-3"
+                    >
+                      <p className="font-mono min-w-0 flex-1 truncate" title={f.file_name}>
+                        {f.file_name}
                       </p>
-                    ) : null}
-                  </li>
-                ))}
+                      {lossSummary ? (
+                        <p
+                          className={`font-mono flex-shrink-0 whitespace-nowrap ${
+                            d ? "text-blue-300/80" : "text-blue-700/80"
+                          }`}
+                        >
+                          {lossSummary}
+                        </p>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ul>
               <div className="flex items-center gap-2">
                 <button
