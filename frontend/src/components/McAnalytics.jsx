@@ -126,21 +126,60 @@ function suddenThresholdFor(baseline, type) {
 
 function detectSuddenEdges(points) {
   const anomalies = [];
-  for (let index = 1; index < points.length; index++) {
-    const previous = points[index - 1]?.value;
-    const current = points[index]?.value;
-    if (!Number.isFinite(previous) || !Number.isFinite(current)) continue;
+  const rises = [];
+  const drops = [];
+  for (let i = 1; i < series.length; i++) {
+    const curr = Number(series[i].count) || 0;
+    const prev = Number(series[i - 1].count) || 0;
+    const rawDiff = curr - prev;
+    const next = i + 1 < series.length ? (Number(series[i + 1].count) || 0) : null;
+    const neighborAvg = next !== null ? (prev + next) / 2 : prev;
+    const contextDiff = curr - neighborAvg;
+    if (Math.abs(contextDiff) < 5) continue;
+    if (neighborAvg < 10 && curr < 10) continue;
+    const pctChange = neighborAvg > 5 ? (contextDiff / neighborAvg) * 100 : 0;
+    const absoluteDiff = Math.abs(contextDiff);
 
-    const diff = current - previous;
-    const absChange = Math.abs(diff);
-    const baseline = Math.max(previous, 0);
-    const pctChange = absChange / Math.max(baseline, 10);
-    const type = diff > 0 ? "spike" : "drop";
-    const surroundingDeltas = [];
-    for (let i = Math.max(1, index - 6); i <= Math.min(points.length - 1, index + 6); i++) {
-      if (i === index) continue;
-      const delta = Math.abs(points[i].value - points[i - 1].value);
-      if (Number.isFinite(delta)) surroundingDeltas.push(delta);
+    const downwardTrend =
+      next !== null &&
+      next < curr &&
+      curr < prev;
+
+    const upwardTrend =
+      next !== null &&
+      next > curr &&
+      curr > prev;
+
+    const meaningfulChange =
+      absoluteDiff > Math.max(10, median * 0.5);
+
+    const useSigma =
+      sigmaCheckEnabled &&
+      nonZeroCount >= 12;
+
+    const isRise =
+      !downwardTrend &&
+      meaningfulChange &&
+      (
+        pctChange > 100 ||
+        (useSigma && curr > spikeThreshold)
+      ) &&
+      curr > median * 1.5;
+
+    const isDrop =
+      !upwardTrend &&
+      meaningfulChange &&
+      (
+        pctChange < -60 ||
+        (useSigma && curr < dropThreshold)
+      ) &&
+      neighborAvg > median * 1.1;
+    if (isRise) {
+      const item = { index: i, label: series[i].label, type: "spike", value: curr, change: rawDiff, pctChange: Math.round(pctChange) };
+      rises.push(item); anomalies.push(item);
+    } else if (isDrop) {
+      const item = { index: i, label: series[i].label, type: "drop", value: curr, change: rawDiff, pctChange: Math.round(pctChange) };
+      drops.push(item); anomalies.push(item);
     }
     const localNoise = median(surroundingDeltas);
     const threshold = suddenThresholdFor(baseline, type);
