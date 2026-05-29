@@ -1,0 +1,1984 @@
+import { useMemo, useState } from "react";
+import {
+  AreaChart,
+  Area,
+  LineChart,
+  Line,
+  ComposedChart,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  Brush,
+  PieChart,
+  Pie,
+  Cell,
+  Legend,
+} from "recharts";
+
+const FHWA_NAMES = [
+  "Motorcycles", "Passenger Cars", "Pickups & Vans", "Buses",
+  "2-Axle Trucks", "3-Axle Trucks", "4-Axle Trucks",
+  "5-Axle Single", "5-Axle Multi", "6-Axle Multi",
+  "7-Axle", "8-Axle", "9+ Axle",
+];
+const CLASS_COLORS = [
+  "#38bdf8", "#a78bfa", "#34d399", "#f59e0b", "#f472b6",
+  "#60a5fa", "#fb7185", "#22d3ee", "#c084fc", "#84cc16",
+  "#f97316", "#14b8a6", "#e879f9",
+];
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const TRJ_DATA_QUALITY_SECTIONS = [
+  { scope: "run", key: "missing_latest_run", label: "Latest Run" },
+  { scope: "run", key: "missing_intervals", label: "Missing Files" },
+  { scope: "run", key: "db_missing_intervals", label: "Missing Data" },
+  { scope: "run", key: "files_without_capture_time", label: "File Timestamp" },
+  { scope: "file", key: "empty_intervals", label: "No Trajectory Data" },
+  { scope: "file", key: "null_intervals", label: "Missing Time" },
+  { scope: "file", key: "null_movements", label: "Missing Movement" },
+  { scope: "file", key: "null_count_values", label: "Missing Count" },
+  { scope: "file", key: "unexpected_count_values", label: "Invalid Count" },
+  { scope: "file", key: "missing_entry_exit", label: "Missing Entry/Exit" },
+  { scope: "file", key: "row_count_mismatches", label: "Count Mismatch" },
+];
+const QUALITY_IMPACT_WEIGHTS = {
+  "Latest Run": { weight: 50, cap: 50, impact: "Critical" },
+  "Missing Data": { weight: 0.75, cap: 30, impact: "Highest" },
+  "Missing Files": { weight: 0.65, cap: 20, impact: "Highest" },
+  "No Trajectory Data": { weight: 0.5, cap: 15, impact: "High" },
+  "Count Mismatch": { weight: 0.7, cap: 20, impact: "High" },
+  "Missing Count": { weight: 0.4, cap: 10, impact: "Medium" },
+  "Invalid Count": { weight: 0.45, cap: 12, impact: "Medium" },
+  "Missing Time": { weight: 0.4, cap: 10, impact: "Medium" },
+  "Missing Movement": { weight: 0.3, cap: 8, impact: "Medium" },
+  "Missing Entry/Exit": { weight: 0.3, cap: 8, impact: "Medium" },
+  "File Timestamp": { weight: 0.25, cap: 5, impact: "Low" },
+  "Volume Drops/Spikes": { weight: 0.1, cap: 8, impact: "Review" },
+  "Class Drops/Spikes": { weight: 0.08, cap: 6, impact: "Review" },
+};
+
+function fmtHour(h) {
+  if (h === 0) return "12a";
+  if (h === 12) return "12p";
+  return h < 12 ? `${h}a` : `${h - 12}p`;
+}
+
+function fmtClock(minutes) {
+  const normalized = ((minutes % 1440) + 1440) % 1440;
+  const hour = Math.floor(normalized / 60);
+  const minute = normalized % 60;
+  const suffix = hour < 12 ? "AM" : "PM";
+  const hour12 = hour % 12 || 12;
+  return `${hour12}:${String(minute).padStart(2, "0")} ${suffix}`;
+}
+
+function fmtQuarterRange(slot) {
+  const start = slot * 15;
+  return `${fmtClock(start)} - ${fmtClock(start + 15)}`;
+}
+
+function fmtIntervalLabel(ts, includeDate = false) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!match) return String(ts || "");
+  const [, , month, day, hourRaw, minute] = match;
+  const hour = Number(hourRaw);
+  const suffix = hour < 12 ? "AM" : "PM";
+  const hour12 = hour % 12 || 12;
+  const time = `${hour12}:${minute} ${suffix}`;
+  return includeDate ? `${Number(month)}/${Number(day)} ${time}` : time;
+}
+
+function fmtIntervalDate(ts, withYear = false) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return String(ts || "");
+  const [, year, month, day] = match;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(withYear ? { year: "numeric" } : {}),
+  });
+}
+
+function issueItemCount(items) {
+  return Array.isArray(items) ? items.length : 0;
+}
+
+function median(values) {
+  const nums = values.filter((value) => Number.isFinite(value));
+  if (!nums.length) return 0;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function suddenThresholdFor(baseline, type) {
+  if (baseline <= 50) return { abs: 35, pct: 0.7 };
+  if (baseline <= 100) return { abs: 50, pct: 0.5 };
+  if (baseline <= 200) return type === "spike" ? { abs: 75, pct: 0.45 } : { abs: 55, pct: 0.35 };
+  if (baseline <= 350) return type === "spike" ? { abs: 105, pct: 0.36 } : { abs: 80, pct: 0.28 };
+  return type === "spike" ? { abs: 135, pct: 0.3 } : { abs: 105, pct: 0.22 };
+}
+
+function detectSuddenEdges(points) {
+  const anomalies = [];
+  for (let index = 1; index < points.length; index++) {
+    const previous = points[index - 1]?.value;
+    const current = points[index]?.value;
+    if (!Number.isFinite(previous) || !Number.isFinite(current)) continue;
+
+    const diff = current - previous;
+    const absChange = Math.abs(diff);
+    const baseline = Math.max(previous, 0);
+    const pctChange = absChange / Math.max(baseline, 10);
+    const type = diff > 0 ? "spike" : "drop";
+    const surroundingDeltas = [];
+    for (let i = Math.max(1, index - 6); i <= Math.min(points.length - 1, index + 6); i++) {
+      if (i === index) continue;
+      const delta = Math.abs(points[i].value - points[i - 1].value);
+      if (Number.isFinite(delta)) surroundingDeltas.push(delta);
+    }
+    const localNoise = median(surroundingDeltas);
+    const threshold = suddenThresholdFor(baseline, type);
+    const jumpThreshold = Math.max(threshold.abs, localNoise * 2.75);
+    if (absChange < jumpThreshold || pctChange < threshold.pct) continue;
+
+    const candidate = {
+      index: points[index].index,
+      localIndex: index,
+      label: points[index].label,
+      type,
+      value: current,
+      baseline,
+      nextLevel: current,
+      change: diff,
+      absChange,
+      pctChange,
+      localNoise,
+    };
+    const last = anomalies.at(-1);
+    if (last && candidate.localIndex - last.localIndex <= 2 && candidate.type === last.type) {
+      if (candidate.absChange > last.absChange) anomalies[anomalies.length - 1] = candidate;
+      continue;
+    }
+    anomalies.push(candidate);
+  }
+  return anomalies;
+}
+
+function StatCard({ label, value, sub, d }) {
+  return (
+    <div className={`rounded-xl border px-4 py-3 ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+      <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
+      <p className={`text-sm font-bold leading-tight break-words ${d ? "text-slate-100" : "text-slate-900"}`}>{value}</p>
+      {sub && <p className={`text-[11px] mt-0.5 truncate ${d ? "text-slate-400" : "text-slate-500"}`}>{sub}</p>}
+    </div>
+  );
+}
+
+function ChartTip({ active, payload, label, d }) {
+  if (!active || !payload?.length) return null;
+  const visiblePayload = payload.filter((p) => !String(p.dataKey || "").includes("SuddenChange"));
+  if (!visiblePayload.length) return null;
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+      <p className={`font-semibold mb-0.5 max-w-[200px] truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
+      {visiblePayload.map((p, i) => (
+        <p key={i} style={{ color: p.color }}>
+          <strong>{Number(p.value).toLocaleString()}</strong> {p.name}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function ClassTip({ active, payload, label, d }) {
+  if (!active || !payload?.length) return null;
+  const num = parseInt(String(label ?? "").replace(/^FHWA/i, "").replace(/^C/i, ""), 10);
+  const title = Number.isFinite(num) && num >= 1 && num <= FHWA_NAMES.length
+    ? `FHWA ${num} - ${FHWA_NAMES[num - 1]}`
+    : String(label ?? "");
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+      <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>
+        FHWA {num} — {FHWA_NAMES[num - 1] ?? label}
+      </p>
+      <p style={{ color: payload[0].color }}>
+        <strong>{Number(payload[0].value).toLocaleString()}</strong> vehicles
+      </p>
+    </div>
+  );
+}
+
+/**
+ * TrjAnalytics — data visualization panel for TRJ upload results.
+ *
+ * @param {Array} analyticsRows  Array of { id, fileName, kind, rows, run_trans_id, source_trans_id } from successful uploads.
+ * @param {boolean} d            Dark mode flag.
+ * @param {"hourly"|"raw"} timeMode  Time aggregation mode.
+ * @param {object|null} validationResult  Optional TRJ DB validation result used to match File Results quality checks.
+ */
+export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", validationResult = null }) {
+  const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
+  const [movement, setMovement] = useState("all");
+  const [lane, setLane] = useState("all");
+  const [classType, setClassType] = useState("all");
+  const [direction, setDirection] = useState("all");
+  const [chartTab, setChartTab] = useState("overview");
+  const [overviewTab, setOverviewTab] = useState("volume");
+
+  const activeFile = useMemo(
+    () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
+    [analyticsRows, fileId],
+  );
+  const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
+  const rawRows = useMemo(() => activeFile?.rows ?? [], [activeFile]);
+
+  const movements = useMemo(
+    () => [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort(),
+    [rawRows],
+  );
+  const lanes = useMemo(
+    () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
+    [rawRows],
+  );
+  const classTypes = useMemo(
+    () => kind === "class" ? [...new Set(rawRows.flatMap((r) => r.types || []))].sort() : [],
+    [rawRows, kind],
+  );
+  const directions = useMemo(
+    () => kind === "class" ? [...new Set(rawRows.map((r) => r.payload?.direction).filter((v) => v != null))].sort((a, b) => a - b) : [],
+    [rawRows, kind],
+  );
+
+  const rows = useMemo(
+    () =>
+      rawRows.filter((r) => {
+        if (movement !== "all" && r.movement !== movement) return false;
+        if (lane !== "all" && String(r.lane) !== lane) return false;
+        if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
+        if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
+        return true;
+      }),
+    [rawRows, movement, lane, classType, direction],
+  );
+
+  // ── Stats ──────────────────────────────────────────────────────────
+  const stats = useMemo(() => {
+    const total = rows.reduce((s, r) => s + (r.count_value ?? 0), 0);
+    const perTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      perTs.set(r.interval_start, (perTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+    }
+    const entries = [...perTs.entries()].sort(([a], [b]) => a.localeCompare(b));
+    const avg = entries.length ? Math.round(total / entries.length) : 0;
+    const peak = entries.length ? entries.reduce((m, e) => (e[1] > m[1] ? e : m), entries[0]) : null;
+    const first = entries[0]?.[0];
+    const last = entries.at(-1)?.[0];
+    if (timeMode === "raw") {
+      const dateRange =
+        first && last
+          ? first.slice(0, 10) === last.slice(0, 10)
+            ? fmtIntervalDate(first, true)
+            : `${fmtIntervalDate(first, true)} to ${fmtIntervalDate(last, true)}`
+          : "-";
+      const peakLabel = peak ? fmtIntervalLabel(peak[0], true) : "-";
+      return { total, avg, peakLabel, peakCount: peak?.[1] ?? 0, dateRange };
+    }
+    const fmt = (ts, opts) => (ts ? new Date(ts).toLocaleDateString("en-US", opts) : "—");
+    const dateRange =
+      first && last
+        ? first.slice(0, 10) === last.slice(0, 10)
+          ? fmt(first, { month: "short", day: "numeric", year: "numeric" })
+          : `${fmt(first, { month: "short", day: "numeric" })} – ${fmt(last, { month: "short", day: "numeric", year: "numeric" })}`
+        : "—";
+    const peakLabel = peak
+      ? new Date(peak[0]).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })
+      : "—";
+    return { total, avg, peakLabel, peakCount: peak?.[1] ?? 0, dateRange };
+  }, [rows, timeMode]);
+
+  // ── Time Series ────────────────────────────────────────────────────
+  const timeData = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+    }
+    const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
+    if (!sorted.length) return [];
+    if (timeMode === "raw") {
+      const firstDay = String(sorted[0][0] || "").slice(0, 10);
+      const lastDay = String(sorted.at(-1)[0] || "").slice(0, 10);
+      const includeDate = firstDay !== lastDay;
+      return sorted.map(([ts, count]) => ({
+        label: fmtIntervalLabel(ts, includeDate),
+        ts,
+        count,
+      }));
+    }
+     
+    const spanMs = +new Date(sorted.at(-1)[0]) - +new Date(sorted[0][0]);
+    
+    // For spans > 7 days, group by day
+    if (spanMs > 7 * 86_400_000) {
+      const byDay = new Map();
+      for (const [ts, v] of sorted) {
+        const k = ts.slice(0, 10);
+        byDay.set(k, (byDay.get(k) ?? 0) + v);
+      }
+      return [...byDay.entries()].map(([day, count]) => ({
+        label: new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+        count,
+      }));
+    }
+    
+    // For hourly data, show all 24 hours (12am-11pm) with 0 for missing hours
+    const byHour = new Array(24).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      // Backend stores UTC timestamps that represent local traffic counter time
+      let hour = dt.getUTCHours();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
+      byHour[hour] += r.count_value ?? 0;
+    }
+    return byHour.map((count, h) => ({
+      label: fmtHour(h),
+      hourNum: h,
+      count,
+    }));
+  }, [rows, kind, timeMode]);
+
+  // ── Class Distribution ─────────────────────────────────────────────
+  const classData = useMemo(() => {
+    const totals = new Map();
+    for (const r of rows) {
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim();
+        if (!/^FHWA\d+$/i.test(key)) continue;
+        if (!key) continue;
+        totals.set(key, (totals.get(key) ?? 0) + (r.count_value ?? 0));
+      }
+    }
+    return [...totals.entries()]
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => {
+        const an = Number(String(a.label).replace(/^FHWA/i, ""));
+        const bn = Number(String(b.label).replace(/^FHWA/i, ""));
+        if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
+        if (Number.isFinite(an)) return -1;
+        if (Number.isFinite(bn)) return 1;
+        return String(a.label).localeCompare(String(b.label));
+      });
+  }, [rows]);
+
+  // ── Heatmap: grid[hour][dayOfWeek] ────────────────────────────────
+  const heatmap = useMemo(() => {
+    if (timeMode === "raw") {
+      const columns = Array.from({ length: 96 }, (_, slot) => ({
+        slot,
+        label: fmtQuarterRange(slot),
+      }));
+      const byDate = new Map();
+      for (const r of rows) {
+        const match = String(r.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+        if (!match) continue;
+        const [, year, month, day, hourRaw, minuteRaw] = match;
+        const key = `${year}-${month}-${day}`;
+        const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+        if (!byDate.has(key)) {
+          byDate.set(key, {
+            key,
+            label: DAYS[date.getUTCDay()],
+            dateLabel: `${Number(month)}/${Number(day)}`,
+            values: new Array(96).fill(0),
+          });
+        }
+        let hour = Number(hourRaw);
+        if (kind === "class") hour = (hour + 1) % 24;
+        const minute = Number(minuteRaw);
+        const slot = Math.max(0, Math.min(95, (hour * 4) + Math.floor(minute / 15)));
+        byDate.get(key).values[slot] += r.count_value ?? 0;
+      }
+      const heatRows = [...byDate.values()].sort((a, b) => a.key.localeCompare(b.key));
+      const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
+      return { columns, rows: heatRows, max };
+    }
+
+    const columns = Array.from({ length: 24 }, (_, h) => ({ slot: h, label: fmtHour(h) }));
+    const grid = Array.from({ length: 24 }, () => new Array(7).fill(0));
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      let hour = dt.getUTCHours();
+      let day = dt.getUTCDay();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
+      grid[hour][day] += r.count_value ?? 0;
+    }
+    const max = Math.max(...grid.flat(), 1);
+    return {
+      rows: DAYS.map((day, dow) => ({
+        key: day,
+        label: day,
+        dateLabel: "",
+        values: Array.from({ length: 24 }, (_, h) => grid[h][dow]),
+      })),
+      columns,
+      max,
+    };
+  }, [rows, kind, timeMode]);
+
+  // ── Direction Comparison (for class files) ─────────────────────────
+  const classTypeKeys = useMemo(() => {
+    const keys = new Set();
+    for (const r of rows) {
+      for (const type of r.types || []) {
+        const key = String(type || "").trim().toUpperCase();
+        if (/^FHWA\d+$/.test(key)) keys.add(key);
+      }
+    }
+    return [...keys].sort((a, b) => Number(a.replace(/^FHWA/i, "")) - Number(b.replace(/^FHWA/i, "")));
+  }, [rows]);
+
+  const classTimeData = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, { ts: r.interval_start });
+      const item = byTs.get(r.interval_start);
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim().toUpperCase();
+        if (!/^FHWA\d+$/.test(key)) continue;
+        item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
+      }
+    }
+    const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+    const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
+    const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
+    const includeDate = firstDay !== lastDay;
+    return sorted.map((item) => ({ ...item, label: fmtIntervalLabel(item.ts, includeDate) }));
+  }, [rows]);
+
+  const classHeatmap = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, {});
+      const item = byTs.get(r.interval_start);
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim().toUpperCase();
+        if (!/^FHWA\d+$/.test(key)) continue;
+        item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
+      }
+    }
+    const sortedTs = [...byTs.keys()].sort();
+    const firstDay = String(sortedTs[0] || "").slice(0, 10);
+    const lastDay = String(sortedTs.at(-1) || "").slice(0, 10);
+    const includeDate = firstDay !== lastDay;
+    const columns = sortedTs.map((ts) => ({ ts, label: fmtIntervalLabel(ts, includeDate) }));
+    const heatRows = classTypeKeys.map((type) => ({
+      type,
+      values: columns.map((col) => byTs.get(col.ts)?.[type] ?? 0),
+    }));
+    const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
+    return { columns, rows: heatRows, max };
+  }, [rows, classTypeKeys]);
+
+  const speedTimeData = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      const speed = Number(r.speed_value);
+      if (!r.interval_start || !Number.isFinite(speed)) continue;
+      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, { ts: r.interval_start });
+      const item = byTs.get(r.interval_start);
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim().toUpperCase();
+        if (!/^FHWA\d+$/.test(key)) continue;
+        const weight = Math.max(1, Number(r.count_value) || 0);
+        const bucket = item[`${key}__speed`] || { total: 0, weight: 0 };
+        bucket.total += speed * weight;
+        bucket.weight += weight;
+        item[`${key}__speed`] = bucket;
+      }
+    }
+    const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+    const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
+    const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
+    const includeDate = firstDay !== lastDay;
+    return sorted.map((item) => {
+      const output = { ts: item.ts, label: fmtIntervalLabel(item.ts, includeDate) };
+      for (const type of classTypeKeys) {
+        const bucket = item[`${type}__speed`];
+        if (bucket?.weight) output[type] = Number((bucket.total / bucket.weight).toFixed(1));
+      }
+      return output;
+    });
+  }, [rows, classTypeKeys]);
+
+  const speedHeatmap = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      const speed = Number(r.speed_value);
+      if (!r.interval_start || !Number.isFinite(speed)) continue;
+      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, {});
+      const item = byTs.get(r.interval_start);
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim().toUpperCase();
+        if (!/^FHWA\d+$/.test(key)) continue;
+        const weight = Math.max(1, Number(r.count_value) || 0);
+        const bucket = item[key] || { total: 0, weight: 0 };
+        bucket.total += speed * weight;
+        bucket.weight += weight;
+        item[key] = bucket;
+      }
+    }
+    const sortedTs = [...byTs.keys()].sort();
+    const firstDay = String(sortedTs[0] || "").slice(0, 10);
+    const lastDay = String(sortedTs.at(-1) || "").slice(0, 10);
+    const includeDate = firstDay !== lastDay;
+    const columns = sortedTs.map((ts) => ({ ts, label: fmtIntervalLabel(ts, includeDate) }));
+    const heatRows = classTypeKeys.map((type) => ({
+      type,
+      values: columns.map((col) => {
+        const bucket = byTs.get(col.ts)?.[type];
+        return bucket?.weight ? Number((bucket.total / bucket.weight).toFixed(1)) : 0;
+      }),
+    }));
+    const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
+    return { columns, rows: heatRows, max };
+  }, [rows, classTypeKeys]);
+
+  const directionComparisonData = useMemo(() => {
+    if (kind !== "class" || direction !== "all") return [];
+    const byTs = new Map();
+    for (const r of rawRows.filter(row => {
+      if (movement !== "all" && row.movement !== movement) return false;
+      if (lane !== "all" && String(row.lane) !== lane) return false;
+      if (classType !== "all" && (!row.types || !row.types.includes(classType))) return false;
+      return true;
+    })) {
+      if (!r.interval_start) continue;
+      const dir = r.payload?.direction;
+      if (!dir) continue;
+      const key = r.interval_start;
+      if (!byTs.has(key)) byTs.set(key, { ts: key, dir1: 0, dir2: 0 });
+      const entry = byTs.get(key);
+      if (dir === 1) entry.dir1 += r.count_value ?? 0;
+      else if (dir === 2) entry.dir2 += r.count_value ?? 0;
+    }
+    const sorted = [...byTs.values()].sort((a, b) => a.ts.localeCompare(b.ts));
+    if (!sorted.length) return [];
+    
+    const spanMs = +new Date(sorted.at(-1).ts) - +new Date(sorted[0].ts);
+    
+    // For spans > 7 days, group by day
+    if (spanMs > 7 * 86_400_000) {
+      const byDay = new Map();
+      for (const item of sorted) {
+        const k = item.ts.slice(0, 10);
+        if (!byDay.has(k)) byDay.set(k, { day: k, dir1: 0, dir2: 0 });
+        const entry = byDay.get(k);
+        entry.dir1 += item.dir1;
+        entry.dir2 += item.dir2;
+      }
+      return [...byDay.values()].map(({ day, dir1, dir2 }) => ({
+        label: new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+        dir1,
+        dir2,
+      }));
+    }
+    
+    // For hourly data, show all 24 hours (12am-11pm) with 0 for missing hours
+    const byHour = Array.from({ length: 24 }, () => ({ dir1: 0, dir2: 0 }));
+    const filteredRows = rawRows.filter(row => {
+      if (movement !== "all" && row.movement !== movement) return false;
+      if (lane !== "all" && String(row.lane) !== lane) return false;
+      if (classType !== "all" && (!row.types || !row.types.includes(classType))) return false;
+      return true;
+    });
+    for (const r of filteredRows) {
+      if (!r.interval_start) continue;
+      const dir = r.payload?.direction;
+      if (!dir) continue;
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      let hour = dt.getUTCHours();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
+      if (dir === 1) byHour[hour].dir1 += r.count_value ?? 0;
+      else if (dir === 2) byHour[hour].dir2 += r.count_value ?? 0;
+    }
+    return byHour.map(({ dir1, dir2 }, h) => ({
+      label: fmtHour(h),
+      hourNum: h,
+      dir1,
+      dir2,
+    }));
+  }, [rawRows, kind, movement, lane, classType, direction]);
+
+  // ── Day of Week Comparison ─────────────────────────────────────────
+  const dayOfWeekData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byDate = new Map();
+      for (const r of rows) {
+        const match = String(r.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!match) continue;
+        const [, year, month, day] = match;
+        const key = `${year}-${month}-${day}`;
+        const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+        if (!byDate.has(key)) {
+          byDate.set(key, {
+            key,
+            day: DAYS_FULL[date.getUTCDay()],
+            short: DAYS[date.getUTCDay()],
+            dateLabel: `${Number(month)}/${Number(day)}`,
+            count: 0,
+          });
+        }
+        byDate.get(key).count += r.count_value ?? 0;
+      }
+      return [...byDate.values()].sort((a, b) => a.key.localeCompare(b.key));
+    }
+
+    const byDay = new Array(7).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      const dow = dt.getUTCDay();
+      byDay[dow] += r.count_value ?? 0;
+    }
+    return byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], count }));
+  }, [rows, timeMode]);
+
+  // ── Peak Hours Analysis ────────────────────────────────────────────
+  const peakHoursData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byTs = new Map();
+      for (const r of rows) {
+        if (!r.interval_start) continue;
+        byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+      }
+      const sortedKeys = [...byTs.keys()].sort();
+      const firstDay = String(sortedKeys[0] || "").slice(0, 10);
+      const lastDay = String(sortedKeys.at(-1) || "").slice(0, 10);
+      const includeDate = firstDay !== lastDay;
+      return [...byTs.entries()]
+        .map(([ts, count]) => ({
+          hour: fmtIntervalLabel(ts, includeDate),
+          hourNum: ts,
+          count,
+        }))
+        .sort((a, b) => b.count - a.count);
+    }
+
+    const byHour = new Array(24).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      let hour = dt.getUTCHours();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
+      byHour[hour] += r.count_value ?? 0;
+    }
+    return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count })).sort((a, b) => b.count - a.count);
+  }, [rows, kind, timeMode]);
+
+  // ── Hourly Volume Data (all 24 hours, 12am-11pm) ───────────────────
+  const hourlyVolumeData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byTs = new Map();
+      for (const r of rows) {
+        if (!r.interval_start) continue;
+        byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+      }
+      const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
+      const firstDay = String(sorted[0]?.[0] || "").slice(0, 10);
+      const lastDay = String(sorted.at(-1)?.[0] || "").slice(0, 10);
+      const includeDate = firstDay !== lastDay;
+      return sorted.map(([ts, count]) => ({
+        hour: fmtIntervalLabel(ts, includeDate),
+        hourNum: ts,
+        count,
+      }));
+    }
+
+    const byHour = new Array(24).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const dt = new Date(r.interval_start);
+      // Use UTC methods to avoid browser timezone conversion
+      let hour = dt.getUTCHours();
+      // Backend subtracts 1 hour for class files, add it back
+      if (kind === "class") hour = (hour + 1) % 24;
+      byHour[hour] += r.count_value ?? 0;
+    }
+    return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
+  }, [rows, kind, timeMode]);
+
+  // ── Data Quality Analysis ──────────────────────────────────────────
+  const dataQuality = useMemo(() => {
+    const qualityRows = rows;
+    const totalRows = qualityRows.reduce((sum, r) => sum + (Number(r.count_value) || 0), 0);
+
+    if (validationResult) {
+      const issueBreakdown = TRJ_DATA_QUALITY_SECTIONS.map((section, idx) => {
+        const count =
+          section.scope === "run"
+            ? issueItemCount(validationResult.run_issues?.[section.key])
+            : (validationResult.results || []).reduce(
+                (sum, file) => sum + issueItemCount(file.issues?.[section.key]),
+                0,
+              );
+        return {
+          label: section.label,
+          count,
+          color: [
+            d ? "#ef4444" : "#dc2626",
+            d ? "#f59e0b" : "#d97706",
+            d ? "#f97316" : "#ea580c",
+            d ? "#ec4899" : "#db2777",
+            d ? "#8b5cf6" : "#7c3aed",
+            d ? "#06b6d4" : "#0891b2",
+          ][idx % 6],
+        };
+      });
+      const totalIssues = Number(validationResult.total_issues || 0);
+      return {
+        missingTimestamps: issueBreakdown.find((item) => item.label === "Missing Time")?.count || 0,
+        nullValues: issueBreakdown.find((item) => item.label === "Missing Count")?.count || 0,
+        negativeValues: 0,
+        nonNumericalValues: issueBreakdown.find((item) => item.label === "Invalid Count")?.count || 0,
+        duplicateTimestamps: [],
+        zeroValues: 0,
+        extremeValues: [],
+        issueBreakdown,
+        totalIssues,
+        totalRows,
+        qualityScore: totalRows > 0
+          ? Math.max(0, Math.round(((totalRows - totalIssues) / totalRows) * 100))
+          : 100,
+      };
+    }
+
+    const issues = {
+      missingTimestamps: 0,
+      nullValues: 0,
+      negativeValues: 0,
+      nonNumericalValues: 0,
+      duplicateTimestamps: [],
+      zeroValues: 0,
+      extremeValues: [],
+    };
+    const seenTimestamps = new Map();
+    
+    // Smart threshold using IQR method (adapts to data distribution)
+    const allCounts = qualityRows.map(r => r.count_value ?? 0).filter(v => typeof v === 'number' && !isNaN(v) && v > 0);
+    let extremeThreshold = 0;
+    if (allCounts.length >= 4) {
+      const sorted = [...allCounts].sort((a, b) => a - b);
+      const q1Index = Math.floor(sorted.length * 0.25);
+      const q3Index = Math.floor(sorted.length * 0.75);
+      const q1 = sorted[q1Index];
+      const q3 = sorted[q3Index];
+      const iqr = q3 - q1;
+      // Use 5×IQR for super extreme outliers (more conservative detection)
+      extremeThreshold = q3 + (5 * iqr);
+    }
+
+    for (const r of qualityRows) {
+      // Missing or null timestamps
+      if (!r.interval_start) {
+        issues.missingTimestamps++;
+        continue;
+      }
+      
+      // Duplicate grouped records must match the full grouped identity.
+      // Shared timestamps are normal because one interval can contain many movements/classes.
+      const direction = r.payload?.direction;
+      const tsKey = [
+        r.interval_start,
+        r.movement ?? "",
+        r.entry_name ?? "",
+        r.exit_name ?? "",
+        r.lane ?? "",
+        direction ?? "",
+        JSON.stringify([...(r.types || [])].map((type) => String(type).trim().toUpperCase()).sort()),
+      ].join("|");
+      if (seenTimestamps.has(tsKey)) {
+        issues.duplicateTimestamps.push({
+          timestamp: r.interval_start,
+          movement: r.movement,
+          lane: r.lane,
+          direction: direction || null,
+        });
+      }
+      seenTimestamps.set(tsKey, true);
+      
+      const val = r.count_value;
+      
+      // Null/undefined values
+      if (val == null) {
+        issues.nullValues++;
+        continue;
+      }
+      
+      // Non-numerical values
+      if (typeof val !== 'number' || isNaN(val)) {
+        issues.nonNumericalValues++;
+        continue;
+      }
+      
+      // Negative values
+      if (val < 0) {
+        issues.negativeValues++;
+      }
+      
+      // Zero values
+      if (val === 0) {
+        issues.zeroValues++;
+      }
+      
+      // Extreme values (using adaptive IQR-based threshold)
+      if (val > extremeThreshold && extremeThreshold > 0) {
+        issues.extremeValues.push({
+          timestamp: r.interval_start,
+          value: val,
+          threshold: Math.round(extremeThreshold),
+        });
+      }
+    }
+
+    const totalIssues = 
+      issues.missingTimestamps + 
+      issues.nullValues + 
+      issues.negativeValues + 
+      issues.nonNumericalValues + 
+      issues.duplicateTimestamps.length + 
+      issues.extremeValues.length;
+
+    return { 
+      ...issues, 
+      totalIssues,
+      totalRows,
+      qualityScore: totalRows > 0 
+        ? Math.max(0, Math.round(((totalRows - totalIssues) / totalRows) * 100))
+        : 100,
+    };
+  }, [rows, validationResult, d]);
+
+  // ── Anomaly Detection (Volume Over Time) ───────────────────────────
+  const volumeAnomalies = useMemo(() => {
+    if (timeData.length < 3) {
+      return { anomalies: [], suddenDrops: [], suddenSpikes: [], changeSegments: [], data: timeData };
+    }
+
+    const points = timeData.map((point, index) => ({
+      index,
+      label: point.label,
+      value: Number(point.count),
+    }));
+    const anomalies = detectSuddenEdges(points).map((anomaly) => ({
+      ...anomaly,
+      baseline: Math.round(anomaly.baseline),
+      nextLevel: Math.round(anomaly.nextLevel),
+      change: Math.round(anomaly.change),
+      absChange: Math.round(anomaly.absChange),
+      pctChange: Math.round(anomaly.pctChange * 100),
+      localNoise: Number(anomaly.localNoise.toFixed(2)),
+    }));
+    
+    const changeSegments = anomalies
+      .filter((anomaly) => anomaly.index > 0)
+      .map((anomaly, idx) => ({ ...anomaly, key: `suddenChange${idx}` }));
+
+    return {
+      anomalies,
+      suddenDrops: anomalies.filter((anomaly) => anomaly.type === "drop"),
+      suddenSpikes: anomalies.filter((anomaly) => anomaly.type === "spike"),
+      changeSegments,
+      data: timeData.map((point, i) => {
+        const anomaly = anomalies.find((item) => item.index === i);
+        const output = {
+          ...point,
+          isAnomaly: Boolean(anomaly),
+          anomalyType: anomaly?.type || null,
+        };
+        for (const segment of changeSegments) {
+          if (i === segment.index || i === segment.index - 1) {
+            output[segment.key] = point.count;
+          }
+        }
+        return output;
+      }),
+    };
+  }, [timeData]);
+
+  // ── Styles ─────────────────────────────────────────────────────────
+  const classAnomalies = useMemo(() => {
+    if (classTimeData.length < 3 || !classTypeKeys.length) {
+      return { anomalies: [], suddenDrops: [], suddenSpikes: [], changeSegments: [], data: classTimeData };
+    }
+
+    const chartData = classTimeData.map((point) => {
+      const output = { ...point };
+      for (const type of classTypeKeys) output[type] = Number(point[type] ?? 0);
+      return output;
+    });
+    const anomalies = [];
+
+    for (const type of classTypeKeys) {
+      const points = chartData.map((point, index) => ({
+        index,
+        label: point.label,
+        value: Number(point[type] ?? 0),
+      }));
+      anomalies.push(
+        ...detectSuddenEdges(points).map((anomaly) => ({
+          ...anomaly,
+          classType: type,
+          baseline: Math.round(anomaly.baseline),
+          nextLevel: Math.round(anomaly.nextLevel),
+          change: Math.round(anomaly.change),
+          absChange: Math.round(anomaly.absChange),
+          pctChange: Math.round(anomaly.pctChange * 100),
+          localNoise: Number(anomaly.localNoise.toFixed(2)),
+        })),
+      );
+    }
+
+    anomalies.sort((a, b) => a.index - b.index || a.classType.localeCompare(b.classType));
+    const changeSegments = anomalies
+      .filter((anomaly) => anomaly.index > 0)
+      .map((anomaly, idx) => ({ ...anomaly, key: `${anomaly.classType}SuddenChange${idx}` }));
+
+    for (const segment of changeSegments) {
+      chartData[segment.index - 1][segment.key] = chartData[segment.index - 1][segment.classType];
+      chartData[segment.index][segment.key] = chartData[segment.index][segment.classType];
+    }
+
+    return {
+      anomalies,
+      suddenDrops: anomalies.filter((anomaly) => anomaly.type === "drop"),
+      suddenSpikes: anomalies.filter((anomaly) => anomaly.type === "spike"),
+      changeSegments,
+      data: chartData,
+    };
+  }, [classTimeData, classTypeKeys]);
+
+  const card = d ? "rounded-xl border bg-slate-800/50 border-slate-700/50" : "rounded-xl border bg-white border-slate-200";
+  const accentColor = d ? "#38bdf8" : "#3b82f6";
+  const accentStroke = d ? "#0ea5e9" : "#2563eb";
+  const barColor = d ? "#818cf8" : "#6366f1";
+  const axisColor = d ? "#64748b" : "#94a3b8";
+  const gridColor = d ? "rgba(71,85,105,0.2)" : "rgba(148,163,184,0.15)";
+  const secTitle = `text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-500" : "text-slate-400"}`;
+  const chipBase = "text-[11px] px-2.5 py-0.5 rounded-full border font-medium cursor-pointer select-none transition-all duration-150";
+  const chipOn = d ? "bg-sky-500/20 border-sky-400/60 text-sky-300" : "bg-blue-100 border-blue-300 text-blue-700";
+  const chipOff = d ? "border-slate-600/50 text-slate-400 hover:border-slate-500 hover:text-slate-300" : "border-slate-200 text-slate-500 hover:border-slate-300";
+  const heatLow = d ? "rgba(30,41,59,0.35)" : "rgba(241,245,249,0.8)";
+  const heatGradient = d
+    ? "linear-gradient(to right, #0f3b2e, #16a34a, #eab308, #f97316, #ef4444)"
+    : "linear-gradient(to right, #dcfce7, #22c55e, #eab308, #f97316, #dc2626)";
+
+  function heatColorAt(t) {
+    const stops = [
+      [34, 197, 94],
+      [234, 179, 8],
+      [249, 115, 22],
+      [239, 68, 68],
+    ];
+    const clamped = Math.max(0, Math.min(1, t));
+    const scaled = clamped * (stops.length - 1);
+    const idx = Math.min(stops.length - 2, Math.floor(scaled));
+    const local = scaled - idx;
+    const from = stops[idx];
+    const to = stops[idx + 1];
+    const rgb = from.map((channel, i) => Math.round(channel + (to[i] - channel) * local));
+    return `rgb(${rgb.join(",")})`;
+  }
+
+  function heatBg(val, max = heatmap.max) {
+    if (!val) return heatLow;
+    return heatColorAt(max > 0 ? val / max : 0);
+  }
+
+  const qualityIssueBreakdown = [
+    ...(dataQuality.issueBreakdown || [
+      { label: "Missing Timestamps", count: dataQuality.missingTimestamps, color: d ? "#ef4444" : "#dc2626" },
+      { label: "Null Values", count: dataQuality.nullValues, color: d ? "#f59e0b" : "#d97706" },
+      { label: "Non-Numerical Values", count: dataQuality.nonNumericalValues, color: d ? "#f97316" : "#ea580c" },
+      { label: "Negative Values", count: dataQuality.negativeValues, color: d ? "#ec4899" : "#db2777" },
+      { label: "Duplicate Timestamps", count: dataQuality.duplicateTimestamps.length, color: d ? "#8b5cf6" : "#7c3aed" },
+      { label: "Extreme Values", count: dataQuality.extremeValues.length, color: d ? "#06b6d4" : "#0891b2" },
+    ]),
+    { label: "Volume Drops/Spikes", count: volumeAnomalies.anomalies.length, color: d ? "#ef4444" : "#dc2626" },
+    { label: "Class Drops/Spikes", count: classAnomalies.anomalies.length, color: d ? "#f97316" : "#ea580c" },
+  ];
+  const displayedTotalIssues = qualityIssueBreakdown.reduce((sum, issue) => sum + (Number(issue.count) || 0), 0);
+  const weightedQualityBreakdown = qualityIssueBreakdown.map((issue) => {
+    const impact = QUALITY_IMPACT_WEIGHTS[issue.label] || { weight: 0.25, cap: 10, impact: "Low" };
+    const penalty = Math.min(impact.cap, (Number(issue.count) || 0) * impact.weight);
+    return { ...issue, ...impact, penalty };
+  });
+  const displayedTotalPenalty = weightedQualityBreakdown.reduce((sum, issue) => sum + issue.penalty, 0);
+  const displayedQualityScore = displayedTotalIssues > 0
+    ? Math.max(0, Number((100 - displayedTotalPenalty).toFixed(1)))
+    : 100;
+  const displayedCleanRows = Math.max(0, dataQuality.totalRows - displayedTotalIssues);
+  const noData = rows.length === 0;
+
+  if (!analyticsRows.length) {
+    return (
+      <div className={`${card} px-4 py-10 text-center`}>
+        <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+          No analytics data available — only successfully processed files with count data appear here.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* ── Filter Bar ──────────────────────────────────────────────── */}
+      <div className={`${card} px-4 py-3 flex flex-wrap gap-x-4 gap-y-2 items-center`}>
+        {/* File selector */}
+        {analyticsRows.length > 1 && (
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`text-[10px] font-bold uppercase tracking-wider shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
+              File
+            </span>
+            <select
+              value={activeFile?.id ?? ""}
+              onChange={(e) => { setFileId(e.target.value); setMovement("all"); setLane("all"); setClassType("all"); setDirection("all"); }}
+              className={`text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[180px] truncate outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
+            >
+              {analyticsRows.map((f) => (
+                <option key={f.id} value={f.id}>{f.fileName}</option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Direction filter */}
+        {movements.length > 1 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Dir</span>
+            {["all", ...movements].map((m) => (
+              <button key={m} onClick={() => setMovement(m)} className={`${chipBase} ${movement === m ? chipOn : chipOff}`}>
+                {m === "all" ? "All" : m}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Lane filter */}
+        {lanes.length > 1 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Lane</span>
+            {["all", ...lanes.map(String)].map((l) => (
+              <button key={l} onClick={() => setLane(l)} className={`${chipBase} ${lane === l ? chipOn : chipOff}`}>
+                {l === "all" ? "All" : `L${l}`}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Class Type filter (for class files only) */}
+        {kind === "class" && classTypes.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Class</span>
+            <select
+              value={classType}
+              onChange={(e) => setClassType(e.target.value)}
+              className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
+            >
+              <option value="all">All Classes</option>
+              {classTypes.map((ct) => {
+                const num = parseInt(ct.replace("FHWA", ""), 10);
+                return <option key={ct} value={ct}>C{num} - {FHWA_NAMES[num - 1]}</option>;
+              })}
+            </select>
+          </div>
+        )}
+
+        {/* Direction Type filter (1 or 2 for class files) */}
+        {kind === "class" && directions.length > 1 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Traffic Dir</span>
+            {["all", ...directions.map(String)].map((dir) => (
+              <button key={dir} onClick={() => setDirection(dir)} className={`${chipBase} ${direction === dir ? chipOn : chipOff}`}>
+                {dir === "all" ? "Both" : `Dir ${dir}`}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Kind badge */}
+        <span className={`ml-auto text-[10px] px-2.5 py-0.5 rounded-full border font-semibold shrink-0 ${
+          kind === "class"
+            ? d ? "bg-violet-900/30 border-violet-600/50 text-violet-300" : "bg-violet-50 border-violet-200 text-violet-700"
+            : d ? "bg-sky-900/30 border-sky-600/50 text-sky-300" : "bg-sky-50 border-sky-200 text-sky-700"
+        }`}>
+          {kind.toUpperCase()}
+        </span>
+      </div>
+
+      {noData ? (
+        <div className={`${card} px-4 py-10 text-center`}>
+          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>No data matches the current filters.</p>
+        </div>
+      ) : (
+        <>
+          {/* ── Stats Row ─────────────────────────────────────────────── */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <StatCard label="Total Count" value={stats.total.toLocaleString()} d={d} />
+            <StatCard label="Avg / Hour" value={stats.avg.toLocaleString()} d={d} />
+            <StatCard
+              label="Peak Hour"
+              value={stats.peakLabel}
+              sub={stats.peakCount ? `${stats.peakCount.toLocaleString()} vehicles` : undefined}
+              d={d}
+            />
+            <StatCard label="Date Range" value={stats.dateRange} d={d} />
+          </div>
+
+          {/* ── Chart View Tabs ────────────────────────────────────────── */}
+          <div className={`flex gap-1 rounded-xl border overflow-hidden ${d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}>
+            {[
+              { id: "overview", label: "Overview" },
+              { id: "distribution", label: "Distribution" },
+              ...(kind === "class" && direction === "all" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
+              { id: "details", label: "Details" },
+              { id: "quality", label: "Data Quality", badge: displayedTotalIssues > 0 ? displayedTotalIssues : null },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setChartTab(tab.id)}
+                className={`flex-1 px-4 py-2 text-xs font-semibold transition-all duration-150 relative ${
+                  chartTab === tab.id
+                    ? d
+                      ? "bg-slate-700 text-slate-100"
+                      : "bg-white text-slate-900 shadow-sm"
+                    : d
+                    ? "text-slate-400 hover:text-slate-200"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {tab.label}
+                {tab.badge != null && (
+                  <span className={`ml-1.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                    d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-700"
+                  }`}>
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          {/* ── Overview Tab ──────────────────────────────────────────── */}
+          {chartTab === "overview" && (
+            <div className="space-y-4">
+              <div className={`flex gap-1 rounded-xl border overflow-hidden ${d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}>
+                {[
+                  { id: "volume", label: "Volume", enabled: true },
+                  { id: "class", label: "Class", enabled: classTypeKeys.length > 0 },
+                  { id: "speed", label: "Speed", enabled: speedTimeData.length > 0 },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    disabled={!tab.enabled}
+                    onClick={() => tab.enabled && setOverviewTab(tab.id)}
+                    className={`flex-1 px-4 py-2 text-xs font-semibold transition-all duration-150 ${
+                      overviewTab === tab.id
+                        ? d
+                          ? "bg-slate-700 text-slate-100"
+                          : "bg-white text-slate-900 shadow-sm"
+                        : tab.enabled
+                        ? d
+                          ? "text-slate-400 hover:text-slate-200"
+                          : "text-slate-600 hover:text-slate-900"
+                        : d
+                        ? "text-slate-600 cursor-not-allowed"
+                        : "text-slate-300 cursor-not-allowed"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {overviewTab === "volume" && (
+                <>
+              {/* Time Series with Anomaly Detection */}
+              <div className={`${card} p-4`}>
+                <div className="flex items-center justify-between mb-3">
+                  <p className={secTitle}>Volume Over Time</p>
+                  {volumeAnomalies.anomalies.length > 0 && (
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                      d ? "bg-red-900/30 border-red-600/50 text-red-300" : "bg-red-50 border-red-200 text-red-700"
+                    }`}>
+                      {volumeAnomalies.anomalies.length} sudden change{volumeAnomalies.anomalies.length === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </div>
+                <ResponsiveContainer width="100%" height={270}>
+                  <ComposedChart data={volumeAnomalies.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
+                    <defs>
+                      <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
+                        <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                      angle={-90}
+                      textAnchor="end"
+                      height={64}
+                      interval="preserveStartEnd"
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip content={(props) => {
+                      if (!props.active || !props.payload?.length) return null;
+                      const data = props.payload[0].payload;
+                      const anomaly = volumeAnomalies.anomalies.find(a => a.label === data.label);
+                      return (
+                        <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                          <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{data.label}</p>
+                          <p style={{ color: props.payload[0].color }}>
+                            <strong>{Number(data.count).toLocaleString()}</strong> vehicles
+                          </p>
+                          {anomaly && (
+                            <p className="mt-1 text-[10px] font-semibold text-red-500">
+                              Sudden {anomaly.type}: {anomaly.pctChange}% {anomaly.type === "drop" ? "below" : "above"} baseline {anomaly.baseline.toLocaleString()}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    }} />
+                    <Area
+                      type="monotone"
+                      dataKey="count"
+                      name="vehicles"
+                      stroke={accentStroke}
+                      strokeWidth={2}
+                      fill="url(#mcAreaGrad)"
+                      dot={false}
+                      activeDot={{ r: 4, fill: accentStroke }}
+                    />
+                    {volumeAnomalies.changeSegments.map((segment) => (
+                      <Line
+                        key={segment.key}
+                        type="linear"
+                        dataKey={segment.key}
+                        stroke="#ef4444"
+                        strokeWidth={4}
+                        fill="none"
+                        dot={false}
+                        activeDot={false}
+                        connectNulls={false}
+                        isAnimationActive={false}
+                        legendType="none"
+                      />
+                    ))}
+                    <Brush
+                      dataKey="label"
+                      height={22}
+                      y={232}
+                      stroke={accentStroke}
+                      travellerWidth={8}
+                      fill={d ? "#0f172a" : "#f8fafc"}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+                <div className={`mt-3 pt-3 border-t space-y-2 ${d ? "border-slate-700/50" : "border-slate-200"}`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
+                    Sudden Change Review
+                  </p>
+                  {volumeAnomalies.anomalies.length > 0 ? (
+                    <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                      {volumeAnomalies.anomalies.map((anomaly, idx) => (
+                        <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
+                          <span className="w-2 h-2 rounded-full bg-red-500" />
+                          <span className="font-medium">{anomaly.label}</span>
+                          <span className={`uppercase text-[9px] font-bold ${anomaly.type === "drop" ? "text-red-400" : "text-orange-400"}`}>
+                            {anomaly.type}
+                          </span>
+                          <span className={d ? "text-slate-400" : "text-slate-500"}>
+                            local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
+                          </span>
+                          <span className="ml-auto font-semibold text-red-400">
+                            {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                      No sudden changes detected using baseline, absolute change, percentage change, and robust score checks.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Heatmap */}
+              <div className={`${card} p-4`}>
+                <p className={secTitle}>Traffic Pattern — Hour × Day of Week</p>
+                <div className="overflow-x-auto">
+                  <div className="inline-flex flex-col gap-[3px] min-w-max">
+                    <div className="flex gap-[3px]">
+                      <div className="w-9" />
+                      {heatmap.columns.map((col) => (
+                        <div key={col.slot} className={`${timeMode === "raw" ? "w-7 h-24 flex items-end justify-center text-[8px]" : "w-7 text-center text-[9px]"} leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
+                          {timeMode === "raw" ? (
+                            <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-4">{col.label}</span>
+                          ) : col.slot % 3 === 0 ? col.label : ""}
+                        </div>
+                      ))}
+                    </div>
+                    {heatmap.rows.map((row) => (
+                      <div key={row.key} className="flex gap-[3px] items-center">
+                        <div className={`w-9 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
+                          {row.label}
+                        </div>
+                        {heatmap.columns.map((col, idx) => {
+                          const val = row.values[idx];
+                          const day = row.label;
+                          const h = col.slot;
+                          return (
+                            <div
+                              key={col.slot}
+                              title={`${day} ${fmtHour(h)} → ${val.toLocaleString()}`}
+                              className="w-7 h-6 rounded-[3px] transition-opacity"
+                              style={{ backgroundColor: heatBg(val) }}
+                            />
+                          );
+                        })}
+                      </div>
+                    ))}
+                    <div className="flex items-center gap-2 mt-2 pl-9">
+                      <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
+                      <div
+                        className="w-20 h-2 rounded-full"
+                        style={{ background: heatGradient }}
+                      />
+                      <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({heatmap.max.toLocaleString()})</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+                </>
+              )}
+
+              {overviewTab === "class" && classTypeKeys.length > 0 && (
+                <>
+                  <div className={`${card} p-4`}>
+                    <div className="flex items-center justify-between mb-3">
+                      <p className={secTitle}>Class Over Time</p>
+                      {classAnomalies.anomalies.length > 0 && (
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                          d ? "bg-red-900/30 border-red-600/50 text-red-300" : "bg-red-50 border-red-200 text-red-700"
+                        }`}>
+                          {classAnomalies.anomalies.length} sudden change{classAnomalies.anomalies.length === 1 ? "" : "s"}
+                        </span>
+                      )}
+                    </div>
+                    <ResponsiveContainer width="100%" height={290}>
+                      <ComposedChart data={classAnomalies.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fill: axisColor, fontSize: 10 }}
+                          tickLine={false}
+                          axisLine={false}
+                          angle={-90}
+                          textAnchor="end"
+                          height={64}
+                          interval="preserveStartEnd"
+                        />
+                        <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                        <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                        {classTypeKeys.map((type, idx) => (
+                          <Line
+                            key={type}
+                            type="monotone"
+                            dataKey={type}
+                            name={type}
+                            stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
+                            strokeWidth={2}
+                            dot={false}
+                            connectNulls
+                          />
+                        ))}
+                        {classAnomalies.changeSegments.map((segment) => (
+                          <Line
+                            key={segment.key}
+                            type="linear"
+                            dataKey={segment.key}
+                            stroke="#ef4444"
+                            strokeWidth={4}
+                            dot={false}
+                            activeDot={false}
+                            connectNulls={false}
+                            isAnimationActive={false}
+                            legendType="none"
+                          />
+                        ))}
+                        <Brush
+                          dataKey="label"
+                          height={22}
+                          y={252}
+                          stroke={accentStroke}
+                          travellerWidth={8}
+                          fill={d ? "#0f172a" : "#f8fafc"}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                    <div className={`mt-3 pt-3 border-t space-y-2 ${d ? "border-slate-700/50" : "border-slate-200"}`}>
+                      <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
+                        Class Sudden Change Review
+                      </p>
+                      {classAnomalies.anomalies.length > 0 ? (
+                        <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                          {classAnomalies.anomalies.map((anomaly, idx) => (
+                            <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
+                              <span className="w-2 h-2 rounded-full bg-red-500" />
+                              <span className="font-semibold">{anomaly.classType}</span>
+                              <span className="font-medium">{anomaly.label}</span>
+                              <span className={`uppercase text-[9px] font-bold ${anomaly.type === "drop" ? "text-red-400" : "text-orange-400"}`}>
+                                {anomaly.type}
+                              </span>
+                              <span className={d ? "text-slate-400" : "text-slate-500"}>
+                                local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
+                              </span>
+                              <span className="ml-auto font-semibold text-red-400">
+                                {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                          No class sudden changes detected.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className={`${card} p-4`}>
+                    <p className={secTitle}>Class Traffic Pattern</p>
+                    <div className="overflow-x-auto">
+                      <div className="inline-flex flex-col gap-[3px] min-w-max">
+                        <div className="flex gap-[3px] mb-2">
+                          <div className="w-14" />
+                          {classHeatmap.columns.map((col) => {
+                            return (
+                              <div key={col.ts} className={`w-6 h-10 flex items-end justify-center text-[8px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {classHeatmap.rows.map((row) => (
+                          <div key={row.type} className="flex gap-[3px] items-center">
+                            <div className={`w-14 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
+                              {row.type}
+                            </div>
+                            {classHeatmap.columns.map((col, idx) => {
+                              const val = row.values[idx];
+                              return (
+                                <div
+                                  key={col.ts}
+                                  title={`${row.type} ${col.label} -> ${val.toLocaleString()}`}
+                                  className="w-6 h-6 rounded-[3px] transition-opacity"
+                                  style={{ backgroundColor: heatBg(val, classHeatmap.max) }}
+                                />
+                              );
+                            })}
+                          </div>
+                        ))}
+                        <div className="flex items-center gap-2 mt-2 pl-14">
+                          <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
+                          <div
+                            className="w-20 h-2 rounded-full"
+                            style={{ background: heatGradient }}
+                          />
+                          <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({classHeatmap.max.toLocaleString()})</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                </>
+              )}
+
+              {overviewTab === "speed" && speedTimeData.length > 0 && (
+                <>
+                      <div className={`${card} p-4`}>
+                        <p className={secTitle}>Speed Over Time</p>
+                        <ResponsiveContainer width="100%" height={290}>
+                          <LineChart data={speedTimeData} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                            <XAxis
+                              dataKey="label"
+                              tick={{ fill: axisColor, fontSize: 10 }}
+                              tickLine={false}
+                              axisLine={false}
+                              angle={-90}
+                              textAnchor="end"
+                              height={64}
+                              interval="preserveStartEnd"
+                            />
+                            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                            <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                            {classTypeKeys.map((type, idx) => (
+                              <Line
+                                key={type}
+                                type="monotone"
+                                dataKey={type}
+                                name={`${type} speed`}
+                                stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
+                                strokeWidth={2}
+                                dot={false}
+                                connectNulls
+                              />
+                            ))}
+                            <Brush
+                              dataKey="label"
+                              height={22}
+                              y={252}
+                              stroke={accentStroke}
+                              travellerWidth={8}
+                              fill={d ? "#0f172a" : "#f8fafc"}
+                            />
+                          </LineChart>
+                        </ResponsiveContainer>
+                      </div>
+
+                      <div className={`${card} p-4`}>
+                        <p className={secTitle}>Speed Traffic Pattern</p>
+                        <div className="overflow-x-auto">
+                          <div className="inline-flex flex-col gap-[3px] min-w-max">
+                            <div className="flex gap-[3px] mb-2">
+                              <div className="w-14" />
+                              {speedHeatmap.columns.map((col) => (
+                                <div key={col.ts} className={`w-6 h-10 flex items-end justify-center text-[8px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
+                                  <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
+                                </div>
+                              ))}
+                            </div>
+                            {speedHeatmap.rows.map((row) => (
+                              <div key={row.type} className="flex gap-[3px] items-center">
+                                <div className={`w-14 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
+                                  {row.type}
+                                </div>
+                                {speedHeatmap.columns.map((col, idx) => {
+                                  const val = row.values[idx];
+                                  return (
+                                    <div
+                                      key={col.ts}
+                                      title={`${row.type} ${col.label} -> ${val.toLocaleString()} speed`}
+                                      className="w-6 h-6 rounded-[3px] transition-opacity"
+                                      style={{ backgroundColor: heatBg(val, speedHeatmap.max) }}
+                                    />
+                                  );
+                                })}
+                              </div>
+                            ))}
+                            <div className="flex items-center gap-2 mt-2 pl-14">
+                              <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
+                              <div
+                                className="w-20 h-2 rounded-full"
+                                style={{ background: heatGradient }}
+                              />
+                              <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({speedHeatmap.max.toLocaleString()})</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* ── Distribution Tab ─────────────────────────────────────── */}
+          {chartTab === "distribution" && (
+            <div className="grid gap-4 grid-cols-1 lg:grid-cols-2">
+              {/* Class Distribution */}
+              {classData.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Class Distribution</p>
+                  <ResponsiveContainer width="100%" height={240}>
+                    <BarChart data={classData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                        angle={-90}
+                        textAnchor="end"
+                        height={58}
+                        interval={0}
+                      />
+                      <YAxis
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                      <Bar dataKey="count" name="vehicles" fill={barColor} radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+
+              {/* Day of Week Distribution */}
+              <div className={`${card} p-4`}>
+                <p className={secTitle}>{timeMode === "raw" ? "Date Distribution" : "Day of Week Distribution"}</p>
+                <ResponsiveContainer width="100%" height={240}>
+                  <BarChart data={dayOfWeekData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="short"
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                      interval={0}
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Bar dataKey="count" name="vehicles" fill={d ? "#10b981" : "#059669"} radius={[3, 3, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {/* ── Comparison Tab (class files with both directions) ─────── */}
+          {chartTab === "comparison" && kind === "class" && direction === "all" && (
+            <div className="space-y-4">
+              {/* Direction Comparison */}
+              <div className={`${card} p-4`}>
+                <p className={secTitle}>Direction 1 vs Direction 2</p>
+                <ResponsiveContainer width="100%" height={260}>
+                  <AreaChart data={directionComparisonData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                    <defs>
+                      <linearGradient id="dir1Grad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.3} />
+                        <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
+                      </linearGradient>
+                      <linearGradient id="dir2Grad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.3} />
+                        <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                      interval="preserveStartEnd"
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Area
+                      type="monotone"
+                      dataKey="dir1"
+                      name="Direction 1"
+                      stroke="#f59e0b"
+                      strokeWidth={2}
+                      fill="url(#dir1Grad)"
+                      dot={false}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="dir2"
+                      name="Direction 2"
+                      stroke="#8b5cf6"
+                      strokeWidth={2}
+                      fill="url(#dir2Grad)"
+                      dot={false}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+
+              {/* Direction Stats Comparison */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className={`${card} px-4 py-3`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-amber-500" : "text-amber-600"}`}>
+                    Direction 1
+                  </p>
+                  <p className={`text-2xl font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                    {directionComparisonData.reduce((sum, item) => sum + item.dir1, 0).toLocaleString()}
+                  </p>
+                  <p className={`text-xs mt-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total vehicles</p>
+                </div>
+                <div className={`${card} px-4 py-3`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-purple-500" : "text-purple-600"}`}>
+                    Direction 2
+                  </p>
+                  <p className={`text-2xl font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                    {directionComparisonData.reduce((sum, item) => sum + item.dir2, 0).toLocaleString()}
+                  </p>
+                  <p className={`text-xs mt-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total vehicles</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ── Details Tab ──────────────────────────────────────────── */}
+          {chartTab === "details" && (
+            <div className="space-y-4">
+              {/* Peak Hours Analysis */}
+              <div className={`${card} p-4`}>
+                <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
+                <div className="space-y-2">
+                  {peakHoursData.slice(0, 10).map((item, idx) => {
+                    const maxCount = peakHoursData[0]?.count || 1;
+                    const pct = (item.count / maxCount) * 100;
+                    return (
+                      <div key={idx} className="flex items-center gap-3">
+                        <div className={`text-[11px] font-semibold w-7 text-right ${d ? "text-slate-400" : "text-slate-500"}`}>
+                          #{idx + 1}
+                        </div>
+                        <div className={`text-xs font-medium ${timeMode === "raw" ? "w-24" : "w-12"} ${d ? "text-slate-300" : "text-slate-700"}`}>
+                          {item.hour}
+                        </div>
+                        <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
+                          <div
+                            className="absolute inset-y-0 left-0 transition-all duration-300"
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor: d ? "#3b82f6" : "#2563eb",
+                            }}
+                          />
+                          <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                            {item.count.toLocaleString()} vehicles
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Hourly Distribution */}
+              <div className={`${card} p-4`}>
+                <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
+                <ResponsiveContainer width="100%" height={240}>
+                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="hour"
+                      tick={{ fill: axisColor, fontSize: 9 }}
+                      tickLine={false}
+                      axisLine={false}
+                      angle={timeMode === "raw" ? -90 : 0}
+                      textAnchor={timeMode === "raw" ? "end" : "middle"}
+                      height={timeMode === "raw" ? 70 : 30}
+                      interval={timeMode === "raw" ? "preserveStartEnd" : 1}
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {/* ── Data Quality Tab ──────────────────────────────────────── */}
+          {chartTab === "quality" && (
+            <div className="space-y-4">
+              {/* Quality Score Overview */}
+              <div className={`${card} p-4`}>
+                <div className="flex items-center justify-between mb-4">
+                  <p className={secTitle}>Data Quality Score</p>
+                  <span className={`text-3xl font-bold ${
+                    displayedQualityScore >= 95 ? (d ? "text-green-400" : "text-green-600") :
+                    displayedQualityScore >= 85 ? (d ? "text-yellow-400" : "text-yellow-600") :
+                    (d ? "text-red-400" : "text-red-600")
+                  }`}>
+                    {displayedQualityScore}%
+                  </span>
+                </div>
+                <p className={`-mt-3 mb-4 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                  Weighted by traffic-count impact. Missing files and missing saved data reduce the score more than review-only anomalies.
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Rows</p>
+                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.totalRows.toLocaleString()}</p>
+                  </div>
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Issues</p>
+                    <p className={`text-lg font-bold ${displayedTotalIssues > 0 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-green-400" : "text-green-600")}`}>
+                      {displayedTotalIssues.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Clean Rows</p>
+                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                      {displayedCleanRows.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Zero Values</p>
+                    <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.zeroValues.toLocaleString()}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Issue Breakdown */}
+              <div className={`${card} p-4`}>
+                <p className={secTitle}>Issue Breakdown</p>
+                <div className="space-y-2">
+                  {qualityIssueBreakdown.map((issue, idx, issues) => {
+                    const maxCount = Math.max(...issues.map((item) => item.count), 1);
+                    const pct = (issue.count / maxCount) * 100;
+                    return (
+                      <div key={idx} className="flex items-center gap-3">
+                        <div className={`text-[11px] font-medium w-40 ${d ? "text-slate-300" : "text-slate-700"}`}>
+                          {issue.label}
+                        </div>
+                        <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
+                          <div
+                            className="absolute inset-y-0 left-0 transition-all duration-300"
+                            style={{ width: `${pct}%`, backgroundColor: issue.color }}
+                          />
+                          <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                            {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? '' : 's'}` : 'None'}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Scoring Weights */}
+              <div className={`${card} p-4`}>
+                <div className="flex items-center justify-between mb-3">
+                  <p className={secTitle}>Scoring Weights</p>
+                  <span className={`text-[11px] font-semibold ${d ? "text-slate-300" : "text-slate-700"}`}>
+                    Penalty: {displayedTotalPenalty.toFixed(1)} pts
+                  </span>
+                </div>
+                <p className={`mb-3 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                  Formula: 100 - sum(min(issue count x weight, max penalty)).
+                </p>
+                <div className="space-y-1.5">
+                  {weightedQualityBreakdown.filter((issue) => issue.count > 0).map((issue) => (
+                    <div key={issue.label} className={`grid grid-cols-[1fr_auto_auto_auto] gap-2 rounded-md px-2 py-1.5 text-[11px] ${d ? "bg-slate-700/30 text-slate-300" : "bg-slate-50 text-slate-700"}`}>
+                      <span className="font-medium">{issue.label}</span>
+                      <span>{issue.impact}</span>
+                      <span>{issue.count.toLocaleString()} x {issue.weight}</span>
+                      <span className="font-semibold text-red-400">-{issue.penalty.toFixed(1)}</span>
+                    </div>
+                  ))}
+                  {displayedTotalIssues === 0 && (
+                    <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>No weighted penalties.</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Extreme Values Details */}
+              {dataQuality.extremeValues.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Extreme Values Detected (Top 10)</p>
+                  <div className={`space-y-1.5 max-h-60 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`}>
+                    {dataQuality.extremeValues.slice(0, 10).map((item, idx) => (
+                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                        <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
+                        <div className="flex items-center gap-2">
+                          <span className={`font-semibold ${d ? "text-cyan-400" : "text-cyan-600"}`}>
+                            {item.value.toLocaleString()}
+                          </span>
+                          <span className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                            (threshold: {item.threshold.toLocaleString()})
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Duplicate Timestamps Details */}
+              {dataQuality.duplicateTimestamps.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Duplicate Timestamps (Top 10)</p>
+                  <div className={`space-y-1.5 max-h-60 overflow-y-auto ${d ? "text-slate-300" : "text-slate-700"}`}>
+                    {dataQuality.duplicateTimestamps.slice(0, 10).map((item, idx) => (
+                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                        <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
+                        <div className="flex items-center gap-2">
+                          <span className={d ? "text-slate-400" : "text-slate-600"}>
+                            {item.movement} / Lane {item.lane}{item.direction ? ` / Dir ${item.direction}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* No Issues Message */}
+              {displayedTotalIssues === 0 && (
+                <div className={`${card} px-4 py-10 text-center`}>
+                  <div className={`inline-flex items-center justify-center w-16 h-16 rounded-full mb-3 ${d ? "bg-green-500/20" : "bg-green-100"}`}>
+                    <svg className={`w-8 h-8 ${d ? "text-green-400" : "text-green-600"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  </div>
+                  <p className={`text-base font-semibold mb-1 ${d ? "text-slate-100" : "text-slate-900"}`}>
+                    Excellent Data Quality!
+                  </p>
+                  <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+                    No data quality issues detected in this file.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

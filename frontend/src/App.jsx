@@ -6,6 +6,7 @@ import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
+import TrjAnalytics from "./components/TrjAnalytics.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
@@ -1350,7 +1351,7 @@ export default function App() {
                     d={u.d}
                   />
                 ) : (
-                  <McAnalytics analyticsRows={trjAnalyticsRows} d={u.d} timeMode="raw" validationResult={u.dbValidationResult} />
+                  <TrjAnalytics analyticsRows={trjAnalyticsRows} d={u.d} validationResult={u.dbValidationResult} />
                 )}
               </div>
             ) : null}

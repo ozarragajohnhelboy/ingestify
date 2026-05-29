@@ -5,6 +5,7 @@ from app.services.trj_job_trans_validate import (
     _find_missing_intervals,
     _find_source_file_for_interval,
     _find_missing_trj_file_windows,
+    _latest_trj_run,
 )
 
 
@@ -89,3 +90,35 @@ def test_trj_missing_interval_can_identify_source_file_window() -> None:
         datetime(2025, 10, 4, 5, 30),
     )
     assert source_file == "20251004_052404B.mp4.trj"
+
+
+def test_latest_trj_run_falls_back_to_latest_source_file_parent() -> None:
+    class _Result:
+        def __init__(self, row):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class _Conn:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, statement, params):
+            self.calls.append((str(statement), params))
+            if len(self.calls) == 1:
+                return _Result(None)
+            return _Result(("run-123", datetime(2026, 5, 30, 1, 2, 3), {"status": "completed"}))
+
+    conn = _Conn()
+
+    run = _latest_trj_run(conn, project_code="25-360104", location_id="160208")
+
+    assert run == {
+        "trans_id": "run-123",
+        "created_at": datetime(2026, 5, 30, 1, 2, 3),
+        "payload": {"status": "completed"},
+    }
+    assert len(conn.calls) == 2
+    assert conn.calls[1][1]["path_fragment"] == "25-360104/160208/"
+    assert "ORDER BY MAX(f.created_at) DESC" in conn.calls[1][0]
