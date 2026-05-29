@@ -590,7 +590,7 @@ export default function App() {
             )}
           </p>
 
-          <div className="space-y-5">
+          {!u.isMetrocountUpload || !u.postUploadMinimalUi ? <div className="space-y-5"> 
             <div className="grid gap-4 sm:grid-cols-2">
               {!u.isMetrocountUpload && (
               <div>
@@ -703,7 +703,7 @@ export default function App() {
               )}
             </div>
 
-            {u.isMetrocountUpload && (
+            {u.isMetrocountUpload && !u.postUploadMinimalUi && (
             <div>
               <label className={u.labelCls}>MetroCount TXT file</label>
               <input ref={u.folderInputRef} type="file" className="hidden" onChange={u.onPickFolderLegacy} />
@@ -1258,7 +1258,7 @@ export default function App() {
               </div>
             )}
 
-            {u.postUploadMinimalUi && (
+            {u.postUploadMinimalUi && !u.isMetrocountUpload && (
               <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
                 {u.isMetrocountUpload
                   ? <>Select more MetroCount TXT files (click or drag above) to show <strong className={u.theme.text}>Upload</strong> again.</>
@@ -1266,14 +1266,25 @@ export default function App() {
                 }
               </p>
             )}
-          </div>
+          </div> : null}
             </>
           )}
         </section>
 
-        {u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (
+        {u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
-            <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
+            <div className="flex items-center justify-between gap-3">
+              <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
+              {u.isMetrocountUpload ? (
+                <button
+                  type="button"
+                  onClick={u.showMetrocountUpload}
+                  className={`text-xs font-semibold rounded-lg border px-3 py-1.5 transition-colors ${u.d ? "border-slate-600 text-slate-200 hover:bg-slate-700" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}
+                >
+                  Back to upload
+                </button>
+              ) : null}
+            </div>
             {!u.isTrjUpload && !u.isMetrocountUpload && u.folderSummary && !u.postUploadMinimalUi && (
               <p className={`text-xs leading-relaxed ${u.theme.textMuted}`}>
                 Your selection was <strong className={u.theme.text}>{u.folderSummary.totalFiles}</strong> file
