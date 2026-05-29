@@ -1554,51 +1554,152 @@ export default function App() {
                                 </div>
 
                                 {row.validation.groupedIssues.length > 0 ? (
-                                  <div className="space-y-2.5">
-                                    {row.validation.groupedIssues.map((group) => {
-                                      const worstSeverity = group.errorCount > 0 ? "error" : "warning";
-                                      return (
-                                        <div
-                                          key={`${row.id}-${group.category}`}
-                                          className={`rounded-xl border-l-4 pl-3 pr-4 py-3 ${
-                                            u.d ? "bg-[#04080f]/80" : "bg-white"
-                                          } ${
-                                            worstSeverity === "error"
-                                              ? u.d ? "border-l-red-500" : "border-l-red-400"
-                                              : u.d ? "border-l-amber-500" : "border-l-amber-400"
-                                          } border border-t-0 border-b-0 border-r-0 ${
-                                            u.d ? "border-white/5" : "border-slate-100"
-                                          }`}
-                                          style={{ borderLeftWidth: "3px", borderTopWidth: "1px", borderRightWidth: "1px", borderBottomWidth: "1px" }}
-                                        >
-                                          <div className="flex flex-wrap items-center gap-2 mb-2">
-                                            <span className={`text-[11px] font-bold uppercase tracking-wider ${u.theme.text}`}>
-                                              {metrocountCategoryLabel(group.category)}
-                                            </span>
-                                            <span
-                                              className={`text-[10px] rounded-full border px-2 py-0.5 font-semibold ${
-                                                worstSeverity === "error"
-                                                  ? u.d ? "border-red-600/50 text-red-300 bg-red-950/40" : "border-red-200 text-red-700 bg-red-50"
-                                                  : u.d ? "border-amber-600/40 text-amber-300 bg-amber-950/30" : "border-amber-200 text-amber-700 bg-amber-50"
-                                              }`}
-                                            >
-                                              {group.entries.length} finding{group.entries.length === 1 ? "" : "s"}
-                                            </span>
+                                  <div className="space-y-3">
+                                    {(() => {
+                                      const parseIssues = (issues) => {
+                                        const result = { duplicates: [], gaps: [], nonNumeric: [], negative: [], missing: [], invalid: [], notOnHour: [], outsideDuration: [], other: [] };
+                                        issues.forEach(g => {
+                                          g.entries.forEach(issue => {
+                                            const msg = issue.message;
+                                            const msgLower = msg.toLowerCase();
+                                            const severity = issue.severity;
+                                            
+                                            // Extract timestamps wherever they appear
+                                            const timestampMatch = msg.match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/g);
+                                            const classDateMatch = msg.match(/(\d{6})\s+(\d{4})/); // YYMMDD HHMM format
+                                            
+                                            if (msgLower.includes('gap') || msgLower.includes('non-chronological')) {
+                                              // New format: "Gap 240min: TS1 → TS2"
+                                              const newGapMatch = msg.match(/Gap (\d+)min: ([^\u2192]+)\u2192(.+)/);
+                                              // Old format: "Volume rows have unexpected gap of X minutes between TS1 and TS2"
+                                              const oldGapMatch = timestampMatch && timestampMatch.length >= 2;
+                                              const minutesMatch = msgLower.includes('non-chronological') ? null : (newGapMatch ? parseInt(newGapMatch[1]) : null);
+                                              
+                                              if (newGapMatch) {
+                                                const mins = parseInt(newGapMatch[1]);
+                                                const ts1 = newGapMatch[2].trim();
+                                                const ts2 = newGapMatch[3].trim();
+                                                if (mins === 0 || ts1 === ts2) {
+                                                  result.duplicates.push({ severity, value: ts1 });
+                                                } else {
+                                                  result.gaps.push({ severity, value: `${ts1} to ${ts2}` });
+                                                }
+                                              } else if (oldGapMatch) {
+                                                const ts1 = timestampMatch[0];
+                                                const ts2 = timestampMatch[1];
+                                                if (ts1 === ts2) {
+                                                  result.duplicates.push({ severity, value: ts1 });
+                                                } else if (!msgLower.includes('non-chronological')) {
+                                                  result.gaps.push({ severity, value: `${ts1} to ${ts2}` });
+                                                } else {
+                                                  result.other.push({ severity, value: `${ts1} → ${ts2}` });
+                                                }
+                                              } else {
+                                                result.gaps.push({ severity, value: msg });
+                                              }
+                                            } else if (msgLower.includes('duplicate')) {
+                                              if (timestampMatch && timestampMatch.length > 0) {
+                                                timestampMatch.forEach(ts => result.duplicates.push({ severity, value: ts }));
+                                              } else if (classDateMatch) {
+                                                const dirMatch = msg.match(/direction\s+(\d+)/);
+                                                const dir = dirMatch ? ` dir ${dirMatch[1]}` : '';
+                                                result.duplicates.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}${dir}` });
+                                              }
+                                              // No-timestamp duplicate summaries are covered by gap→duplicate routing; skip.
+                                            } else if (msgLower.includes('non-numeric') || msgLower.includes('malformed count')) {
+                                              const examplesMatch = msg.match(/:\s*(.+)$/);
+                                              if (examplesMatch) {
+                                                const raw = examplesMatch[1].replace(/\)\s*$/, ''); // strip trailing )
+                                                const examples = raw.split(/\s*\|\s*/).map(e => e.trim()).filter(Boolean);
+                                                examples.forEach(ex => result.nonNumeric.push({ severity, value: ex }));
+                                              } else {
+                                                result.nonNumeric.push({ severity, value: msg });
+                                              }
+                                            } else if (msgLower.includes('negative')) {
+                                              if (timestampMatch && timestampMatch.length > 0) {
+                                                const valMatch = msg.match(/A=(-?\d+),\s*B=(-?\d+)/);
+                                                if (valMatch) {
+                                                  result.negative.push({ severity, value: `${timestampMatch[0]} → A=${valMatch[1]}, B=${valMatch[2]}` });
+                                                } else {
+                                                  result.negative.push({ severity, value: msg });
+                                                }
+                                              } else if (classDateMatch) {
+                                                const dirMatch = msg.match(/direction\s+(\d+)/);
+                                                const dir = dirMatch ? ` dir ${dirMatch[1]}` : '';
+                                                result.negative.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}${dir}` });
+                                              } else {
+                                                result.negative.push({ severity, value: msg });
+                                              }
+                                            } else if (msgLower.includes('not on the hour')) {
+                                              if (timestampMatch && timestampMatch.length > 0) {
+                                                result.notOnHour.push({ severity, value: timestampMatch[0] });
+                                              } else {
+                                                result.notOnHour.push({ severity, value: msg });
+                                              }
+                                            } else if (msgLower.includes('outside survey duration')) {
+                                              if (timestampMatch && timestampMatch.length > 0) {
+                                                result.outsideDuration.push({ severity, value: timestampMatch[0] });
+                                              } else {
+                                                result.outsideDuration.push({ severity, value: msg });
+                                              }
+                                            } else if (msgLower.includes('high count')) {
+                                              if (timestampMatch && timestampMatch.length > 0) {
+                                                const valMatch = msg.match(/A=(\d+),\s*B=(\d+)/);
+                                                if (valMatch) {
+                                                  result.other.push({ severity, value: `High count at ${timestampMatch[0]}: A=${valMatch[1]}, B=${valMatch[2]}` });
+                                                } else {
+                                                  result.other.push({ severity, value: msg });
+                                                }
+                                              } else {
+                                                result.other.push({ severity, value: msg });
+                                              }
+                                            } else if (msgLower.includes('missing')) {
+                                              result.missing.push({ severity, value: msg });
+                                            } else if (msgLower.includes('invalid')) {
+                                              if (timestampMatch && timestampMatch.length > 0) {
+                                                result.invalid.push({ severity, value: timestampMatch[0] });
+                                              } else if (classDateMatch) {
+                                                result.invalid.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}` });
+                                              } else {
+                                                result.invalid.push({ severity, value: msg });
+                                              }
+                                            } else {
+                                              result.other.push({ severity, value: msg });
+                                            }
+                                          });
+                                        });
+                                        return result;
+                                      };
+                                      const parsed = parseIssues(row.validation.groupedIssues);
+                                      const renderSection = (title, items, icon) => {
+                                        if (items.length === 0) return null;
+                                        const hasError = items.some(i => i.severity === 'error');
+                                        return (
+                                          <div key={title} className={`rounded-lg border px-3 py-2 ${u.d ? 'bg-slate-800/30 border-slate-700/50' : 'bg-slate-50 border-slate-200'}`}>
+                                            <div className="flex items-center gap-2 mb-1.5">
+                                              <span className={hasError ? 'text-red-500' : 'text-amber-500'}>{icon}</span>
+                                              <span className={`text-xs font-semibold ${u.theme.text}`}>{title}:</span>
+                                            </div>
+                                            <ul className="space-y-0.5 pl-5">
+                                              {items.map((item, idx) => <li key={idx} className={`text-xs font-mono ${u.d ? 'text-slate-300' : 'text-slate-700'}`}>{item.value}</li>)}
+                                            </ul>
                                           </div>
-                                          <ul className="space-y-1.5">
-                                            {group.entries.map((issue) => (
-                                              <li
-                                                key={`${row.id}-${issue.id}`}
-                                                className={`text-xs leading-relaxed flex gap-1.5 ${metrocountValidationTextTone(issue.severity)}`}
-                                              >
-                                                <span className="flex-shrink-0 mt-px">{issue.severity === "error" ? "✗" : "⚠"}</span>
-                                                <span>{issue.message}</span>
-                                              </li>
-                                            ))}
-                                          </ul>
-                                        </div>
+                                        );
+                                      };
+                                      return (
+                                        <>
+                                          {renderSection('Duplicate Timestamps', parsed.duplicates, '✗')}
+                                          {renderSection('Time Gaps', parsed.gaps, '⚠')}
+                                          {renderSection('Non-Numeric Values', parsed.nonNumeric, '✗')}
+                                          {renderSection('Negative Values', parsed.negative, '✗')}
+                                          {renderSection('Timestamps Not On Hour', parsed.notOnHour, '✗')}
+                                          {renderSection('Timestamps Outside Survey Duration', parsed.outsideDuration, '✗')}
+                                          {renderSection('Missing Data', parsed.missing, '⚠')}
+                                          {renderSection('Invalid Data', parsed.invalid, '✗')}
+                                          {renderSection('Other Issues', parsed.other, '⚠')}
+                                        </>
                                       );
-                                    })}
+                                    })()}
                                   </div>
                                 ) : (
                                   <div className={`flex items-center gap-2 rounded-xl border px-4 py-3 ${u.d ? "border-emerald-800/30 bg-emerald-950/20" : "border-emerald-200 bg-emerald-50"}`}>

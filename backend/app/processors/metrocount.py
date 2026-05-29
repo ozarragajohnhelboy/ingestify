@@ -618,14 +618,14 @@ def _validate_class_file(
         direction_token = strict_match.group(3)
         counts = [int(value) for value in strict_match.group(4).split()]
         if any(val < 0 for val in counts):
-            errors.append("Class counts cannot be negative")
+            errors.append(f"Negative class counts at {date_token} {time_token} direction {direction_token}")
         ts = _parse_class_dt(date_token, time_token)
         if ts is None:
-            errors.append("Class row has invalid date/time")
+            errors.append(f"Invalid date/time in class row: {date_token} {time_token}")
             continue
         key = (date_token, time_token, direction_token)
         if key in row_keys:
-            errors.append("Duplicate class row for the same date/time/direction")
+            errors.append(f"Duplicate class row: {date_token} {time_token} direction {direction_token}")
         row_keys.add(key)
         dates.add(date_token)
         hour_key = (date_token, time_token)
@@ -635,31 +635,30 @@ def _validate_class_file(
             delta = ts - prev_ts
             if delta.total_seconds() < 0:
                 warnings.append(
-                    f"Class rows are not in chronological order near {prev_ts.isoformat()} and {ts.isoformat()}"
+                    f"Non-chronological: {prev_ts.isoformat()} → {ts.isoformat()}"
                 )
             elif delta.total_seconds() not in {0, 3600}:
                 warnings.append(
-                    f"Class rows have unexpected gap of {int(delta.total_seconds() // 60)} minutes between {prev_ts.isoformat()} and {ts.isoformat()}"
+                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} → {ts.isoformat()}"
                 )
         prev_ts = ts
 
     if malformed_samples:
         errors.append(
-            "Class file has non-numeric or malformed count values in data rows (examples: "
+            "Non-numeric class counts detected: "
             + " | ".join(malformed_samples)
-            + ")"
         )
 
     if len(dates) > 2:
-        warnings.append("Class file spans more than 2 dates")
+        warnings.append("Spans more than 2 dates")
 
     for hour_key, dirs in hour_dirs.items():
         if not {"1", "2"}.issubset(dirs):
-            warnings.append(f"Class file missing one direction at {hour_key[0]} {hour_key[1]}")
+            warnings.append(f"Missing direction at {hour_key[0]} {hour_key[1]}")
 
     for total in totals_by_hour.values():
         if total > 5000:
-            warnings.append(f"Class hourly directional total {total} exceeds threshold 5000")
+            warnings.append(f"High hourly total: {total}")
             break
 
 
@@ -686,9 +685,8 @@ def _validate_volume_file(
                         malformed_samples.append(line)
         if malformed_samples:
             errors.append(
-                "Two-tube volume has non-numeric or malformed lane count values (examples: "
+                "Non-numeric lane counts: "
                 + " | ".join(malformed_samples)
-                + ")"
             )
 
         parsed_two_tube = parse_mc_volume_two_tube_file(path)
@@ -704,15 +702,15 @@ def _validate_volume_file(
                 errors.append("Two-tube volume row has invalid timestamp")
                 continue
             if ts in seen_times:
-                errors.append("Two-tube volume has duplicate timestamps")
+                errors.append(f"Duplicate timestamp (two-tube): {ts.isoformat()}")
             seen_times.add(ts)
         return
 
     lower_text = "\n".join(non_empty_lines).lower()
     if "metrocount traffic executive" not in lower_text:
-        errors.append("Volume file missing MetroCount Traffic Executive header")
+        errors.append("Missing MetroCount Traffic Executive header")
     if "event list report" not in lower_text:
-        errors.append("Volume file missing Event List Report header")
+        errors.append("Missing Event List Report header")
 
     data_candidate_re = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*([^,]*),\s*([^,]*)\s*$")
     for line in non_empty_lines:
@@ -730,9 +728,8 @@ def _validate_volume_file(
 
     if malformed_samples:
         errors.append(
-            "Volume file has non-numeric or malformed count values in data rows (examples: "
+            "Non-numeric count values: "
             + " | ".join(malformed_samples)
-            + ")"
         )
 
     parsed = parse_mc_volume_txt_file(path)
@@ -741,14 +738,14 @@ def _validate_volume_file(
         return
 
     if not parsed.get("site_id"):
-        errors.append("Volume file missing Site header")
+        errors.append("Missing Site header")
     if not parsed.get("channel_a_desc") or parsed.get("channel_a_desc") == "A":
-        errors.append("Volume file missing Input A line")
+        errors.append("Missing Input A line")
     if (
         (parsed.get("survey_start") is None or parsed.get("survey_end") is None)
         and (parsed.get("filter_start") is None or parsed.get("filter_end") is None)
     ):
-        warnings.append("Volume file is missing a parseable Survey Duration header")
+        warnings.append("Missing Survey Duration header")
 
     seen_times: set[datetime] = set()
     prev_ts: datetime | None = None
@@ -757,37 +754,37 @@ def _validate_volume_file(
     for row in parsed.get("rows", []):
         ts = row.get("interval_start")
         if not isinstance(ts, datetime):
-            errors.append("Volume row has invalid timestamp")
+            errors.append("Invalid timestamp detected")
             continue
         if ts.minute != 0:
-            errors.append("Volume row time must be on the hour")
+            errors.append(f"Timestamp not on the hour: {ts.isoformat()}")
         if ts in seen_times:
-            errors.append("Volume file has duplicate timestamps")
+            errors.append(f"Duplicate timestamp: {ts.isoformat()}")
         seen_times.add(ts)
         if prev_ts is not None:
             delta = ts - prev_ts
             if delta.total_seconds() < 0:
                 warnings.append(
-                    f"Volume rows are not in chronological order near {prev_ts.isoformat()} and {ts.isoformat()}"
+                    f"Non-chronological: {prev_ts.isoformat()} → {ts.isoformat()}"
                 )
             elif delta.total_seconds() != 3600:
                 warnings.append(
-                    f"Volume rows have unexpected gap of {int(delta.total_seconds() // 60)} minutes between {prev_ts.isoformat()} and {ts.isoformat()}"
+                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} → {ts.isoformat()}"
                 )
         prev_ts = ts
         a_val = int(row.get("channel_a") or 0)
         b_val = int(row.get("channel_b") or 0)
         if a_val < 0 or b_val < 0:
-            errors.append("Volume counts cannot be negative")
+            errors.append(f"Negative count at {ts.isoformat()}: A={a_val}, B={b_val}")
         if a_val > 5000 or b_val > 5000:
             warnings.append(
-                f"Volume hourly count exceeds threshold 5000 at {ts.isoformat()} (A={a_val}, B={b_val})"
+                f"High count at {ts.isoformat()}: A={a_val}, B={b_val}"
             )
         if survey_start and survey_end:
             start_utc = survey_start.replace(tzinfo=timezone.utc)
             end_utc = survey_end.replace(tzinfo=timezone.utc)
             if not (start_utc <= ts <= end_utc + timedelta(hours=1)):
-                errors.append("Volume rows fall outside Survey Duration")
+                errors.append(f"Timestamp outside survey duration: {ts.isoformat()}")
                 break
 
 
