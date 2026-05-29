@@ -1,0 +1,10 @@
+/**
+ * Hardcoded feature flags (flip to true when ready to release).
+ * BT upload UAT: upload-only — DB Check and Data Visual off.
+ */
+export const BT_DB_CHECK_ENABLED = false;
+export const BT_DATA_VISUAL_ENABLED = false;
+
+/** Post-upload minimal UI (hide Upload, show side tabs) — only when a BT post-upload feature is on. */
+export const BT_POST_UPLOAD_MINIMAL_UI_ENABLED =
+  BT_DB_CHECK_ENABLED || BT_DATA_VISUAL_ENABLED;

@@ -7,9 +7,11 @@ from app.services.alg_parity import (
     apply_manual_count_folder_types,
     bike_entry_exit_from_movement,
     build_locations_result,
+    infer_vehicle_types,
     locations_dim_loc_payload,
     locations_result_to_dim_loc_fields,
     locations_result_payload,
+    manual_count_folder_from_object_name,
     parse_location_index,
     parse_locations_list_bytes,
     parse_locations_list_location_number,
@@ -326,3 +328,28 @@ def test_apply_folder_types_sets_manual_count_folder_on_existing_types():
         rows, "Manual-counts/Peds/26-430064 Peds_Peds-001.csv"
     )
     assert out[0]["manual_count_folder"] == "PEDS"
+
+
+def test_ht_filename_maps_to_trucks_folder_and_bt_trucks_type():
+    path = "moved-from-storage/26-360050/001/Manual-counts/Trucks/26-430064 HT-001.csv"
+    assert manual_count_folder_from_object_name(path) == "TRUCKS"
+    assert infer_vehicle_types("26-430064 HT-001.csv", {}, object_name=path) == ["BT-TRUCKS"]
+    rows = apply_manual_count_folder_types(
+        [{"movement": "NT", "types": None, "payload": {}}],
+        path,
+    )
+    assert rows[0]["types"] == ["BT-TRUCKS"]
+    assert rows[0]["manual_count_folder"] == "TRUCKS"
+
+
+def test_ht_token_in_filename_without_trucks_folder_in_path():
+    assert manual_count_folder_from_object_name("26-430064 HT-001.csv") == "TRUCKS"
+    assert infer_vehicle_types("26-430064 HT-001.csv", {}) == ["BT-TRUCKS"]
+
+
+def test_golf_cart_filename_maps_to_golf_cart_folder_and_bt_golf_cart():
+    path = "moved-from-storage/26-360050/001/Manual-counts/Golf-cart/26-430064 Golf-cart-001.csv"
+    assert manual_count_folder_from_object_name(path) == "GOLF-CART"
+    assert infer_vehicle_types("26-430064 Golf-cart-001.csv", {}, object_name=path) == [
+        "BT-GOLF-CART"
+    ]

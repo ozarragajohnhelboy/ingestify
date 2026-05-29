@@ -474,7 +474,7 @@ export default function App() {
                 theme={u.theme}
                 d={u.d}
               />
-              {u.showBtDbValidationTab ? (
+              {u.showBtDataVisualTab ? (
                 <BtDataVisualTab
                   open={u.dataVisualOpen}
                   onClick={u.onToggleDataVisual}
@@ -484,7 +484,7 @@ export default function App() {
               ) : null}
             </div>
           ) : null}
-          {u.isBtUpload && u.dataVisualOpen ? (
+          {u.showBtDataVisualTab && u.dataVisualOpen ? (
             <BtDataVisualPanel
               projectId={u.projectId}
               locationId={u.locationId}
@@ -498,14 +498,17 @@ export default function App() {
               theme={u.theme}
               d={u.d}
             />
-          ) : u.isBtUpload && u.dbValidationOpen ? (
+          ) : u.showBtDbValidationTab && u.dbValidationOpen ? (
             <BtDbValidationPanel
               projectId={u.projectId}
               locationId={u.locationId}
               result={u.dbValidationResult}
               loading={u.dbValidationLoading}
+              acknowledgedMap={u.dbValidationAck}
               onClose={u.onCloseDbValidation}
               onRecheck={u.onRecheckDbValidation}
+              onToggleAcknowledge={u.onToggleDbValidationAck}
+              onAcknowledgeAll={u.onAcknowledgeAllMissingIntervals}
               theme={u.theme}
               d={u.d}
             />
@@ -573,7 +576,7 @@ export default function App() {
                   <input
                     type="text"
                     value={u.locationId}
-                    onChange={(e) => u.setLocationId(e.target.value)}
+                  onChange={(e) => u.setLocationId(e.target.value)}
                     placeholder="e.g. 360050 or 001"
                     className={`${u.inputCls} ${
                       u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
