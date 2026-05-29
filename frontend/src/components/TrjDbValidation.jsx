@@ -142,7 +142,7 @@ function StatusCards({ result, issueRows, theme, d }) {
   const cards = [
     {
       label: "Latest run",
-      value: result.run_trans_id ? "✓ VALIDATED" : "Not found",
+      value: result.run_trans_id ? "VALIDATED" : "Not found",
       tone: result.run_trans_id ? "text-emerald-500" : "text-amber-400",
     },
     { label: "Files checked", value: result.files_checked || 0, tone: theme.text },
