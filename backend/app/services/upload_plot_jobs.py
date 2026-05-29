@@ -1,36 +1,21 @@
 from __future__ import annotations
 
 import logging
-import re
 import time
 from pathlib import Path
 from typing import Any
 
 from app.config import get_settings
+from app.services.bt_upload_paths import classify_bt_plot_path
 from app.services.db_plotter import plot_csv_file, plot_locations_list
 from app.services.gcs_client import download_blob_bytes
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
-_EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
-_LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
-
 
 def classify_for_plot(object_name: str) -> str | None:
-    path = object_name.replace("\\", "/")
-    if not path.startswith("Manual-counts/"):
-        return None
-    parts = path.split("/")
-    name = parts[-1]
-    ext = Path(name).suffix.lower()
-    searchable_name = re.sub(r"[^a-z0-9]+", " ", name.lower())
-
-    if len(parts) == 2 and ext in _EXCEL_EXTS and _LOCATIONS_LIST_RE.search(searchable_name):
-        return "excel"
-    if len(parts) == 3 and ext == ".csv":
-        return "csv"
-    return None
+    return classify_bt_plot_path(object_name)
 
 
 def execute_plot_job(

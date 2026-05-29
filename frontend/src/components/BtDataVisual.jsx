@@ -768,7 +768,6 @@ function DropList({ intervals, values, suddenDrops, theme, d }) {
 
 export function BtDataVisualPanel({
   projectId,
-  locationId,
   result,
   loading,
   error,
@@ -877,15 +876,12 @@ export function BtDataVisualPanel({
 
       {/* Meta */}
       <div
-        className={`flex flex-wrap gap-4 text-xs px-3 py-2.5 rounded-lg border ${
+        className={`text-xs px-3 py-2.5 rounded-lg border ${
           d ? "bg-[#081020] border-[#1e3052]" : "bg-slate-50 border-slate-200"
         }`}
       >
         <span className={theme.textSub}>
           Project ID: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
-        </span>
-        <span className={theme.textSub}>
-          Location ID: <span className={`font-semibold ${theme.text}`}>{locationId || "—"}</span>
         </span>
       </div>
 

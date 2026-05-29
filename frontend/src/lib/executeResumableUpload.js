@@ -3,6 +3,15 @@ import { mapPool, uploadFileResumable } from "./gcsResumable.js";
 import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
 import { friendlyUploadFailure } from "./uploadErrors.js";
 
+/**
+ * @typedef {Object} UploadConfig
+ * @property {(generatedPath: string) => "csv" | "excel" | null} [plotTypeFn]
+ *   Override the plot-type resolver.  Defaults to the standard `dbPlotType`.
+ * @property {(generatedPath: string) => boolean} [isLocationsListFn]
+ *   Override the Locations-List detection used to inject `plot_project_code`.
+ *   Defaults to the standard `isLocationsListPlotPath`.
+ */
+
 /** Max concurrent /plot calls (separate from GCS upload concurrency). */
 const PLOT_CONCURRENT = 2;
 
@@ -13,6 +22,7 @@ const PLOT_CONCURRENT = 2;
  * @param {string} destinationPrefix
  * @param {(progress: { done: number; total: number }) => void} onProgress
  * @param {string | null} [manualCountProject]
+ * @param {UploadConfig} [uploadConfig]
  */
 export async function executeResumableUpload(
   rows,
@@ -20,8 +30,11 @@ export async function executeResumableUpload(
   requestId,
   destinationPrefix,
   onProgress,
-  manualCountProject = null
+  manualCountProject = null,
+  uploadConfig = {}
 ) {
+  const resolvedPlotTypeFn = uploadConfig.plotTypeFn ?? dbPlotType;
+  const resolvedIsLocListFn = uploadConfig.isLocationsListFn ?? isLocationsListPlotPath;
   const refreshedConcurrent = limits.max_concurrent_resumable;
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
@@ -45,8 +58,8 @@ export async function executeResumableUpload(
 
   const sortedRows = [...rows].sort(
     (a, b) =>
-      plotJobSortKey({ object_name: a.generatedPath }) -
-        plotJobSortKey({ object_name: b.generatedPath }) ||
+      plotJobSortKey(a.generatedPath, resolvedIsLocListFn) -
+        plotJobSortKey(b.generatedPath, resolvedIsLocListFn) ||
       a.generatedPath.localeCompare(b.generatedPath)
   );
 
@@ -66,13 +79,13 @@ export async function executeResumableUpload(
         onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
       });
 
-      if (dbPlotType(row.generatedPath)) {
+      if (resolvedPlotTypeFn(row.generatedPath)) {
         const body = {
           gcs_uri: init.gcs_uri,
           object_name: row.generatedPath,
           destination_prefix: destinationPrefix,
         };
-        if (manualCountProject && isLocationsListPlotPath(row.generatedPath)) {
+        if (manualCountProject && resolvedIsLocListFn(row.generatedPath)) {
           body.plot_project_code = manualCountProject;
         }
         plotPromises.push(
@@ -116,9 +129,9 @@ export async function executeResumableUpload(
   return { uploaded, errorItems, failedRows, plotPromises };
 }
 
-function plotJobSortKey(job) {
-  if (isLocationsListPlotPath(job.object_name)) return 0;
-  if (/\.csv$/i.test(job.object_name)) return 1;
+function plotJobSortKey(generatedPath, isLocListFn = isLocationsListPlotPath) {
+  if (isLocListFn(generatedPath)) return 0;
+  if (/\.csv$/i.test(generatedPath)) return 1;
   return 2;
 }
 

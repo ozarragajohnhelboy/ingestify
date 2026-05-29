@@ -32,12 +32,16 @@ import {
   settlePlotPromises,
 } from "../lib/executeResumableUpload.js";
 import {
+  btDbPlotType,
+  buildBtDestinationPrefix,
+  buildBtGeneratedUploadPlan,
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
   dbPlotType,
   detectProjectIdMismatch,
   getBaseName,
   getExtension,
+  isBtLocationsListPath,
   inferDominantManualCountProject,
   isSafePathSegment,
   parseProjectInput,
@@ -183,7 +187,10 @@ export function useBtUpload() {
     () => (isBtUpload ? inferDominantManualCountProject(fileItems) : null),
     [fileItems, isBtUpload]
   );
-  const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
+  const generatedPlan = useMemo(
+    () => (isBtUpload ? buildBtGeneratedUploadPlan(fileItems) : buildGeneratedUploadPlan(fileItems)),
+    [isBtUpload, fileItems]
+  );
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
   const metrocountValidationSignature = useMemo(
     () => metrocountPlan.tasks.map((item) => metrocountFileKey(item.file)).sort().join("|"),
@@ -198,12 +205,16 @@ export function useBtUpload() {
   );
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const destinationPrefix = useMemo(
-    () => buildDestinationPrefix(projectPathSegments, locationId),
-    [projectPathSegments, locationId]
+    () =>
+      isBtUpload
+        ? buildBtDestinationPrefix(projectPathSegments)
+        : buildDestinationPrefix(projectPathSegments, locationId),
+    [isBtUpload, projectPathSegments, locationId]
   );
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isSafePathSegment(locationId);
-  const destinationReady = projectIdValid && locationIdValid;
+  // BT upload only needs a valid project ID; TRJ and others need both.
+  const destinationReady = isBtUpload ? projectIdValid : projectIdValid && locationIdValid;
   const trjFilesReady = trjDetection.status === "ready" && trjDetection.count > 0 && trjDetection.invalidFiles.length === 0;
   const btFolderValid = useMemo(
     () => (isBtUpload && fileItems.length > 0 ? validateBtFolderStructure(fileItems).ok : true),
@@ -230,8 +241,11 @@ export function useBtUpload() {
   );
 
   const plottableUploadedCsvs = useMemo(
-    () => (result?.uploaded || []).filter((item) => dbPlotType(item.filename) === "csv"),
-    [result?.uploaded]
+    () =>
+      (result?.uploaded || []).filter(
+        (item) => (isBtUpload ? btDbPlotType : dbPlotType)(item.filename) === "csv"
+      ),
+    [isBtUpload, result?.uploaded]
   );
 
   const showBtDbValidationTab =
@@ -364,7 +378,8 @@ export function useBtUpload() {
 
   const runDbValidation = async (uploadedList = plottableUploadedCsvs) => {
     if (!BT_DB_CHECK_ENABLED) return;
-    const csvFiles = (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
+    const plotFn = isBtUpload ? btDbPlotType : dbPlotType;
+    const csvFiles = (uploadedList || []).filter((item) => plotFn(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
     const gen = ++dbValidationGen.current;
@@ -478,7 +493,8 @@ export function useBtUpload() {
 
   const runDataVisual = async (uploadedList = plottableUploadedCsvs) => {
     if (!BT_DATA_VISUAL_ENABLED) return;
-    const csvFiles = (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
+    const plotFn = isBtUpload ? btDbPlotType : dbPlotType;
+    const csvFiles = (uploadedList || []).filter((item) => plotFn(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
     const gen = ++dataVisualGen.current;
@@ -691,7 +707,13 @@ export function useBtUpload() {
   const runBtCsvContentValidation = async (items) => {
     if (!items.length) return;
     const structural = validateBtFolderStructure(items);
-    if (!structural.ok || structural.plottableCsv === 0) return;
+    if (!structural.ok) return;
+    if (structural.plottableCsv === 0) {
+      // No Flowed/CSV/ files to validate — upload is still allowed.
+      setCsvValidationOk(true);
+      setCsvValidating(false);
+      return;
+    }
 
     const gen = ++csvValidationGen.current;
     setCsvValidating(true);
@@ -1246,13 +1268,17 @@ export function useBtUpload() {
         return;
       }
 
+      const btUploadConfig = isBtUpload
+        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        : {};
       const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
         tasks,
         limits,
         requestId,
         destinationPrefix,
         setUploadProgress,
-        manualCountProject
+        manualCountProject,
+        btUploadConfig
       );
 
       setResult({
@@ -1330,6 +1356,9 @@ export function useBtUpload() {
         setUploadLimits(limits);
       }
 
+      const btRetryConfig = isBtUpload
+        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        : {};
       const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
         await executeResumableUpload(
           retried,
@@ -1337,7 +1366,8 @@ export function useBtUpload() {
           requestId,
           destinationPrefix,
           setUploadProgress,
-          manualCountProject
+          manualCountProject,
+          btRetryConfig
         );
 
       setResult((prev) => {

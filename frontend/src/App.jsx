@@ -487,7 +487,6 @@ export default function App() {
           {u.showBtDataVisualTab && u.dataVisualOpen ? (
             <BtDataVisualPanel
               projectId={u.projectId}
-              locationId={u.locationId}
               result={u.dataVisualResult}
               loading={u.dataVisualLoading}
               error={u.dataVisualError}
@@ -501,7 +500,6 @@ export default function App() {
           ) : u.showBtDbValidationTab && u.dbValidationOpen ? (
             <BtDbValidationPanel
               projectId={u.projectId}
-              locationId={u.locationId}
               result={u.dbValidationResult}
               loading={u.dbValidationLoading}
               acknowledgedMap={u.dbValidationAck}
@@ -529,9 +527,9 @@ export default function App() {
               </>
             ) : (
               <>
-                Enter the target <strong className={u.theme.text}>Project ID</strong> and{" "}
-                <strong className={u.theme.text}>Location / Custom ID</strong>. This tool can upload your folder directly
-                to GCS.
+                Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be
+                uploaded under <span className="font-mono">moved-from-storage/&lt;project&gt;/</span>{" "}
+                preserving their original folder structure.
               </>
             )}
           </p>
@@ -568,7 +566,7 @@ export default function App() {
                 )}
               </div>
               )}
-              {!u.isMetrocountUpload && (
+              {u.isTrjUpload && (
                 <div>
                   <label className={u.labelCls}>
                     Location / Custom ID <span className="text-red-400">*</span>
@@ -576,13 +574,13 @@ export default function App() {
                   <input
                     type="text"
                     value={u.locationId}
-                  onChange={(e) => u.setLocationId(e.target.value)}
+                    onChange={(e) => u.setLocationId(e.target.value)}
                     placeholder="e.g. 360050 or 001"
                     className={`${u.inputCls} ${
-                      u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
+                      u.loading ? "cursor-not-allowed opacity-60" : ""
                     }`}
                     autoComplete="off"
-                    disabled={u.isTrjUpload && u.loading}
+                    disabled={u.loading}
                   />
                   {u.locationId.trim() && !u.locationIdValid && (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -592,9 +590,10 @@ export default function App() {
                   )}
                 </div>
               )}
-              {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationPrefix && u.destinationReady && (
+              {u.isBtUpload && u.destinationPrefix && u.destinationReady && (
                 <div className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${u.theme.success}`}>
-                  Destination is ready. The generated structure will be created automatically.
+                  Destination ready:{" "}
+                  <span className="font-mono">{u.destinationPrefix}/</span>
                 </div>
               )}
               {u.isTrjUpload && u.destinationPrefix && u.destinationReady && (
@@ -1094,9 +1093,14 @@ export default function App() {
                     Process stays disabled until invalid TRJ files are removed or replaced.
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
+                {!u.isBtUpload && !u.isMetrocountUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
+                  </p>
+                )}
+                {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until Project ID is a valid folder name.
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && (

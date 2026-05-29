@@ -24,7 +24,10 @@ def test_list_managed_objects_skips_unsafe_and_non_managed(monkeypatch) -> None:
     monkeypatch.setattr("app.services.gcs_client.get_gcs_client", lambda: client)
 
     out = upload_sync.list_managed_objects("bucket", "prefix")
-    assert out == {"Manual-counts/Cars/a.csv": 10}
+    assert out == {
+        "Manual-counts/Cars/a.csv": 10,
+        "other/x.csv": 2,
+    }
 
 
 def test_list_managed_objects_empty_prefix_returns_empty() -> None:
