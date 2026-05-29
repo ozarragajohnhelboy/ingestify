@@ -62,7 +62,6 @@ function summarizeMissingIntervalLoss(file) {
  */
 export function BtDbValidationPanel({
   projectId,
-  locationId,
   result,
   loading,
   acknowledgedMap = {},
@@ -139,16 +138,10 @@ export function BtDbValidationPanel({
         </div>
       </div>
 
-      {/* Project / Location meta */}
-      <div className={`grid gap-3 sm:grid-cols-2 rounded-lg border px-3 py-3 ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
-        <div>
-          <p className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>Project ID</p>
-          <p className={`mt-1 font-mono text-sm ${theme.text}`}>{projectId.trim() || "—"}</p>
-        </div>
-        <div>
-          <p className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>Location / Custom ID</p>
-          <p className={`mt-1 font-mono text-sm ${theme.text}`}>{locationId.trim() || "—"}</p>
-        </div>
+      {/* Project meta */}
+      <div className={`rounded-lg border px-3 py-3 ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
+        <p className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>Project ID</p>
+        <p className={`mt-1 font-mono text-sm ${theme.text}`}>{projectId.trim() || "—"}</p>
       </div>
 
       {/* Loading spinner */}

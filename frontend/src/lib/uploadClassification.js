@@ -58,6 +58,16 @@ export function buildDestinationPrefix(projectPathSegments, locationId) {
     : "";
 }
 
+/**
+ * BT-only destination prefix — no Location/Custom ID segment.
+ * Resolves to  moved-from-storage/{project}  or  moved-from-storage/{project}/{sub}
+ */
+export function buildBtDestinationPrefix(projectPathSegments) {
+  return projectPathSegments?.length
+    ? `${GENERATED_ROOT_PREFIX}/${projectPathSegments.join("/")}`
+    : "";
+}
+
 export function isLocationsListExcel(fileName, ext) {
   if (!EXCEL_EXTENSIONS.has(ext)) return false;
   const searchable = fileName.toLowerCase().replace(/[^a-z0-9]+/g, " ");
@@ -70,6 +80,48 @@ export function isLocationsListPlotPath(generatedPath) {
   if (!/^Manual-counts\/[^/]+$/i.test(norm)) return false;
   const fileName = getBaseName(norm);
   return isLocationsListExcel(fileName, getExtension(fileName));
+}
+
+/**
+ * BT new-flow variant: Locations List Excel from *any* path (not just Manual-counts/).
+ * @param {string} generatedPath  the original relative path preserved from the upload root
+ */
+export function isBtLocationsListPath(generatedPath) {
+  const fileName = getBaseName(generatedPath.replace(/\\/g, "/"));
+  return isLocationsListExcel(fileName, getExtension(fileName));
+}
+
+/**
+ * BT new-flow plot-type resolver.
+ * - "excel"  →  any Locations List Excel file (from any subfolder)
+ * - "csv"    →  any .csv file whose path contains a Flowed/CSV/ segment
+ * - null     →  not plottable
+ *
+ * @param {string} generatedPath  original relative path from the selected root folder
+ * @returns {"excel" | "csv" | null}
+ */
+export function btDbPlotType(generatedPath) {
+  const norm = generatedPath.replace(/\\/g, "/");
+  const fileName = getBaseName(norm);
+  const ext = getExtension(fileName);
+  if (isLocationsListExcel(fileName, ext)) return "excel";
+  if (/\/flowed\/csv\//i.test(norm) && ext === ".csv") return "csv";
+  return null;
+}
+
+/**
+ * BT new-flow upload plan: preserve each file's original relative path under the
+ * selected root folder instead of mapping it into a Manual-counts/<Type>/ structure.
+ *
+ * @param {import("./uploadClassification.js").FileItem[]} items
+ */
+export function buildBtGeneratedUploadPlan(items) {
+  const uploadItems = items.map((item) => {
+    const fileName = getBaseName(item.relativePath);
+    const innerPath = getPathInsideSelectedRoot(item.relativePath);
+    return { ...item, generatedPath: innerPath, generatedFolder: null, fileName };
+  });
+  return { uploadItems, totalClassified: uploadItems.length };
 }
 
 /** @param {string} fileName */

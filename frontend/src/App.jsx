@@ -14,6 +14,12 @@ import { METROCOUNT_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
 
+/** Centered app column — ~75% viewport width, capped on ultrawide screens. */
+const APP_SHELL = "w-[75%] max-w-[1500px] min-w-[min(100%,320px)] mx-auto px-4 sm:px-6";
+/** Drop / pick area — taller min height so the box is not overly flat at wide widths. */
+const PICK_AREA_CLASS =
+  "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
+
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
   const remaining = Math.max(0, existingFiles.length - preview.length);
@@ -441,7 +447,7 @@ export default function App() {
           u.d ? "bg-[#0a1525]/90 border-[#1e3052]" : "bg-white/90 border-slate-200"
         } shadow-sm`}
       >
-        <div className="mx-auto max-w-3xl px-6 h-14 flex items-center justify-between">
+        <div className={`${APP_SHELL} h-14 flex items-center justify-between`}>
           <div>
             <span className={`text-sm font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</span>
             <span className={`ml-2 text-xs ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
@@ -475,7 +481,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-3xl px-6 py-8 space-y-5">
+      <main className={`${APP_SHELL} py-8 space-y-5`}>
         <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {UPLOAD_TABS.map((tab) => {
@@ -529,7 +535,6 @@ export default function App() {
           {u.showBtDataVisualTab && u.dataVisualOpen ? (
             <BtDataVisualPanel
               projectId={u.projectId}
-              locationId={u.locationId}
               result={u.dataVisualResult}
               loading={u.dataVisualLoading}
               error={u.dataVisualError}
@@ -543,7 +548,6 @@ export default function App() {
           ) : u.showBtDbValidationTab && u.dbValidationOpen ? (
             <BtDbValidationPanel
               projectId={u.projectId}
-              locationId={u.locationId}
               result={u.dbValidationResult}
               loading={u.dbValidationLoading}
               acknowledgedMap={u.dbValidationAck}
@@ -571,9 +575,9 @@ export default function App() {
               </>
             ) : (
               <>
-                Enter the target <strong className={u.theme.text}>Project ID</strong> and{" "}
-                <strong className={u.theme.text}>Location / Custom ID</strong>. This tool can upload your folder directly
-                to GCS.
+                Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be
+                uploaded under <span className="font-mono">moved-from-storage/&lt;project&gt;/</span>{" "}
+                preserving their original folder structure.
               </>
             )}
           </p>
@@ -610,7 +614,7 @@ export default function App() {
                 )}
               </div>
               )}
-              {!u.isMetrocountUpload && (
+              {u.isTrjUpload && (
                 <div>
                   <label className={u.labelCls}>
                     Location / Custom ID <span className="text-red-400">*</span>
@@ -618,13 +622,13 @@ export default function App() {
                   <input
                     type="text"
                     value={u.locationId}
-                  onChange={(e) => u.setLocationId(e.target.value)}
+                    onChange={(e) => u.setLocationId(e.target.value)}
                     placeholder="e.g. 360050 or 001"
                     className={`${u.inputCls} ${
-                      u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
+                      u.loading ? "cursor-not-allowed opacity-60" : ""
                     }`}
                     autoComplete="off"
-                    disabled={u.isTrjUpload && u.loading}
+                    disabled={u.loading}
                   />
                   {u.locationId.trim() && !u.locationIdValid && (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -634,9 +638,10 @@ export default function App() {
                   )}
                 </div>
               )}
-              {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationPrefix && u.destinationReady && (
+              {u.isBtUpload && u.destinationPrefix && u.destinationReady && (
                 <div className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${u.theme.success}`}>
-                  Destination is ready. The generated structure will be created automatically.
+                  Destination ready:{" "}
+                  <span className="font-mono">{u.destinationPrefix}/</span>
                 </div>
               )}
               {u.isTrjUpload && u.destinationPrefix && u.destinationReady && (
@@ -698,7 +703,7 @@ export default function App() {
                 type="button"
                 onClick={u.onSelectFolder}
                 aria-label="Choose TXT file or drag TXT files here"
-                className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
+                className={`${PICK_AREA_CLASS} ${
                   u.folderDragActive
                     ? u.d
                       ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
@@ -780,7 +785,7 @@ export default function App() {
                     ? "Choose files or drag files here"
                     : "Choose folder or drag a folder here"
                 }
-                className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
+                className={`${PICK_AREA_CLASS} ${
                   u.folderDragActive
                     ? u.d
                       ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
@@ -1136,9 +1141,14 @@ export default function App() {
                     Process stays disabled until invalid TRJ files are removed or replaced.
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
+                {!u.isBtUpload && !u.isMetrocountUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
+                  </p>
+                )}
+                {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until Project ID is a valid folder name.
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && (

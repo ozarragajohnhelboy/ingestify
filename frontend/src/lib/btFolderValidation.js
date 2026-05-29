@@ -3,8 +3,8 @@
  */
 
 import {
-  buildGeneratedUploadPlan,
-  dbPlotType,
+  btDbPlotType,
+  buildBtGeneratedUploadPlan,
   getBaseName,
   getExtension,
 } from "./uploadClassification.js";
@@ -124,7 +124,7 @@ export function validateBtFolderStructure(fileItems) {
     };
   }
 
-  const plan = buildGeneratedUploadPlan(fileItems);
+  const plan = buildBtGeneratedUploadPlan(fileItems);
   let plottableCsv = 0;
   let plottableExcel = 0;
   let csvFiles = 0;
@@ -134,31 +134,9 @@ export function validateBtFolderStructure(fileItems) {
   }
 
   for (const row of plan.uploadItems) {
-    const plotType = dbPlotType(row.generatedPath);
+    const plotType = btDbPlotType(row.generatedPath);
     if (plotType === "csv") plottableCsv += 1;
     else if (plotType === "excel") plottableExcel += 1;
-  }
-
-  if (csvFiles === 0 && plottableExcel === 0) {
-    return {
-      ok: false,
-      summary:
-        "This folder has no CSV files. BT Upload needs manual-count CSV files (for example Cars, Bikes, Buses).",
-      plottableCsv,
-      plottableExcel,
-      csvFiles,
-    };
-  }
-
-  if (plottableCsv === 0 && plottableExcel === 0) {
-    return {
-      ok: false,
-      summary:
-        'No recognizable manual-count CSV files. Names should include the count type and location, e.g. "26-430064 Cars-001.csv". Other files alone (images, WTD, etc.) are not enough.',
-      plottableCsv,
-      plottableExcel,
-      csvFiles,
-    };
   }
 
   return {
@@ -173,8 +151,8 @@ export function validateBtFolderStructure(fileItems) {
 
 /** @param {import("./uploadClassification.js").FileItem[]} fileItems */
 export function plottableCsvUploadRows(fileItems) {
-  const plan = buildGeneratedUploadPlan(fileItems);
-  return plan.uploadItems.filter((row) => dbPlotType(row.generatedPath) === "csv");
+  const plan = buildBtGeneratedUploadPlan(fileItems);
+  return plan.uploadItems.filter((row) => btDbPlotType(row.generatedPath) === "csv");
 }
 
 const MAX_VALIDATE_FILES = 24;
