@@ -206,7 +206,8 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
               t.entry_name,
               t.exit_name,
               t.types,
-              COUNT(t.id) AS count_value
+              COUNT(t.id) AS count_value,
+              AVG(t.speed) FILTER (WHERE t.speed IS NOT NULL) AS speed_value
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
@@ -232,6 +233,7 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
                 "exit_name": row[4],
                 "types": row[5] or [],
                 "count_value": int(row[6] or 0),
+                "speed_value": float(row[7]) if row[7] is not None else None,
             }
         )
     return by_file

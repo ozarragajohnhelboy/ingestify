@@ -1340,7 +1340,7 @@ export default function App() {
                     d={u.d}
                   />
                 ) : (
-                  <McAnalytics analyticsRows={trjAnalyticsRows} d={u.d} timeMode="raw" />
+                  <McAnalytics analyticsRows={trjAnalyticsRows} d={u.d} timeMode="raw" validationResult={u.dbValidationResult} />
                 )}
               </div>
             ) : null}
