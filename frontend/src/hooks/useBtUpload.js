@@ -1549,6 +1549,7 @@ export function useBtUpload() {
     setMetrocountQueueMovement: (itemKey, movement) =>
       setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems),
     clearMetrocountQueue: () => clearMetrocountQueue(setFileItems, setFolderLabel, setPostUploadMinimalUi),
+    showMetrocountUpload: () => setPostUploadMinimalUi(false),
     folderInputRef,
     fileInputRef,
     folderLabel,
