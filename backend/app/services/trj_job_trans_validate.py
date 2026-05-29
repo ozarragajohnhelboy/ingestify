@@ -104,6 +104,9 @@ def _coerce_datetime(value: Any) -> datetime | None:
 
 
 def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[str, Any] | None:
+    project_code = str(project_code or "").strip()
+    location_id = str(location_id or "").strip()
+    path_fragment = f"{project_code}/{location_id}/".lower()
     row = conn.execute(
         text(
             """
@@ -113,14 +116,59 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
             WHERE p.project_code = :project_code
               AND d.trans_type = 'trj_ingest_run'
               AND d.source = 'trj_upload_app'
-              AND d.payload->>'status' = 'completed'
-              AND d.payload->'extra_params'->>'location_id' = :location_id
+              AND (
+                d.payload->>'status' = 'completed'
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_job_trans f
+                  JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                  WHERE f.parent_trans_id = d.trans_id
+                    AND f.trans_type = 'source_file'
+                    AND f.source = 'trj'
+                  LIMIT 1
+                )
+              )
+              AND (
+                d.payload->'extra_params'->>'location_id' = :location_id
+                OR POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(d.payload->>'source_prefix', ''), '\\', '/'))) > 0
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_job_trans f
+                  WHERE f.parent_trans_id = d.trans_id
+                    AND f.trans_type = 'source_file'
+                    AND f.source = 'trj'
+                    AND POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                  LIMIT 1
+                )
+              )
             ORDER BY d.created_at DESC
             LIMIT 1
             """
         ),
-        {"project_code": project_code, "location_id": location_id},
+        {"project_code": project_code, "location_id": location_id, "path_fragment": path_fragment},
     ).fetchone()
+    if not row:
+        row = conn.execute(
+            text(
+                """
+                SELECT
+                  d.trans_id::text,
+                  d.created_at,
+                  d.payload
+                FROM dim_job_trans f
+                JOIN dim_job_trans d ON d.trans_id = f.parent_trans_id
+                JOIN dim_proj p ON p.proj_id = f.proj_id
+                WHERE p.project_code = :project_code
+                  AND f.trans_type = 'source_file'
+                  AND f.source = 'trj'
+                  AND POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                GROUP BY d.trans_id, d.created_at, d.payload
+                ORDER BY MAX(f.created_at) DESC, d.created_at DESC
+                LIMIT 1
+                """
+            ),
+            {"project_code": project_code, "path_fragment": path_fragment},
+        ).fetchone()
     if not row:
         return None
     return {"trans_id": row[0], "created_at": row[1], "payload": row[2] or {}}
