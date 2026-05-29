@@ -53,6 +53,72 @@ const BLOCKED_AUDIO_EXTENSIONS = new Set([
 ]);
 
 /**
+ * File types present in a standard BT project upload (reference: 26-450017).
+ * Only these extensions are accepted when selecting a folder.
+ */
+export const BT_ALLOWED_EXTENSIONS = [
+  ".csv",
+  ".jpg",
+  ".jpeg",
+  ".kmz",
+  ".pdf",
+  ".png",
+  ".txt",
+  ".xls",
+  ".xlsm",
+  ".xlsx",
+  ".zraw",
+];
+
+const BT_ALLOWED_EXTENSION_SET = new Set(BT_ALLOWED_EXTENSIONS);
+
+/**
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ */
+export function findDisallowedBtFileTypes(fileItems) {
+  if (!fileItems?.length) return [];
+  const out = [];
+  for (const item of fileItems) {
+    const relativePath = item.relativePath || item.file?.name || "";
+    const fileName = getBaseName(relativePath);
+    const ext = getExtension(fileName);
+    if (BT_ALLOWED_EXTENSION_SET.has(ext)) continue;
+    out.push({
+      relativePath,
+      fileName,
+      extension: ext || "(no extension)",
+    });
+  }
+  return out;
+}
+
+function formatExtensionCounts(items) {
+  const counts = new Map();
+  for (const item of items) {
+    const key = item.extension;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([ext, count]) => `${ext} (${count})`)
+    .join(", ");
+}
+
+function formatDisallowedFileTypesAlert(disallowed) {
+  const preview = disallowed
+    .slice(0, 8)
+    .map((f) => f.relativePath)
+    .join("\n");
+  const more = disallowed.length > 8 ? `\n(+${disallowed.length - 8} more)` : "";
+  const allowed = BT_ALLOWED_EXTENSIONS.join(", ");
+  return {
+    summary: `BT Upload does not accept unsupported file types (${formatExtensionCounts(disallowed)}). Only these types are allowed: ${allowed}. Remove the unsupported files from this folder and try again.`,
+    technical: `${preview}${more}`,
+    disallowedCount: disallowed.length,
+  };
+}
+
+/**
  * @param {import("./uploadClassification.js").FileItem} item
  * @returns {"video" | "audio" | null}
  */
@@ -95,6 +161,17 @@ export function validateBtFolderStructure(fileItems) {
     return {
       ok: false,
       summary: "No files found in this folder.",
+      plottableCsv: 0,
+      plottableExcel: 0,
+      csvFiles: 0,
+    };
+  }
+
+  const disallowed = findDisallowedBtFileTypes(fileItems);
+  if (disallowed.length > 0) {
+    return {
+      ok: false,
+      ...formatDisallowedFileTypesAlert(disallowed),
       plottableCsv: 0,
       plottableExcel: 0,
       csvFiles: 0,
