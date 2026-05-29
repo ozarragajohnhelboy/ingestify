@@ -138,6 +138,7 @@ export function useBtUpload() {
   const folderInputRef = useRef(null);
   /** Separate hidden input used for individual-file picking (no webkitdirectory). */
   const fileInputRef = useRef(null);
+
   const [folderDragActive, setFolderDragActive] = useState(false);
 
   const supportsDirectoryPicker =
@@ -220,10 +221,14 @@ export function useBtUpload() {
   // BT upload only needs a valid project ID; TRJ and others need both.
   const destinationReady = isBtUpload ? projectIdValid : projectIdValid && locationIdValid;
   const trjFilesReady = trjDetection.status === "ready" && trjDetection.count > 0 && trjDetection.invalidFiles.length === 0;
-  const btFolderValid = useMemo(
-    () => (isBtUpload && fileItems.length > 0 ? validateBtFolderStructure(fileItems).ok : true),
+  const btFolderValidation = useMemo(
+    () =>
+      isBtUpload && fileItems.length > 0
+        ? validateBtFolderStructure(fileItems)
+        : { ok: true, summary: null },
     [isBtUpload, fileItems]
   );
+  const btFolderValid = btFolderValidation.ok;
   const generatedPlanReady = isMetrocountUpload
     ? metrocountPlan.tasks.length > 0
     : isBtUpload
@@ -772,20 +777,19 @@ export function useBtUpload() {
     }
 
     const structural = validateBtFolderStructure(items);
+    setFolderLabel(rootName);
+    setFileItems(items);
+    setClientHint("");
     if (!structural.ok) {
-      setFolderLabel("");
-      setFileItems([]);
-      setClientHint("");
       setBannerAlert({
         summary: structural.summary,
         technical: structural.technical || undefined,
       });
+      setCsvValidationOk(false);
+      setCsvValidating(false);
       return;
     }
 
-    setFolderLabel(rootName);
-    setFileItems(items);
-    setClientHint("");
     setBannerAlert(null);
     setCsvValidationOk(false);
     setCsvValidating(true);
@@ -933,6 +937,22 @@ export function useBtUpload() {
     folderInputRef.current?.click();
   };
 
+  const onClearSelection = () => {
+    setFolderLabel("");
+    setFileItems([]);
+    setPostUploadMinimalUi(false);
+    setFolderDragActive(false);
+    setCsvValidationOk(true);
+    setCsvValidating(false);
+    csvValidationGen.current += 1;
+    setShowPreUploadCheck(false);
+    setPreUploadMissingItems([]);
+    setShowConfirmModal(false);
+    setConfirmModalKind(null);
+    setUploadReviewDiff(null);
+    resetUploadSession();
+  };
+
   /** Handle individual-file selection from the hidden <input type="file" multiple> element. */
   const onPickFilesLegacy = (e) => {
     const list = Array.from(e.target.files || []);
@@ -1036,12 +1056,14 @@ export function useBtUpload() {
     if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk) {
       return;
     }
-    // Run completeness check first — show warning modal if any expected items are missing.
-    const missing = checkBtUploadCompleteness(fileItems);
-    if (missing.length > 0) {
-      setPreUploadMissingItems(missing);
-      setShowPreUploadCheck(true);
-      return;
+    // Folder pick mode only — skip missing-folder warning when uploading individual files.
+    if (filePickMode === "folder") {
+      const missing = checkBtUploadCompleteness(fileItems);
+      if (missing.length > 0) {
+        setPreUploadMissingItems(missing);
+        setShowPreUploadCheck(true);
+        return;
+      }
     }
     void _runPrepareBtUpload();
   };
@@ -1541,10 +1563,12 @@ export function useBtUpload() {
     onSelectFiles,
     onFolderDrop,
     onFilesDrop,
+    onClearSelection,
     folderSummary,
     generatedPlan,
     generatedPlanReady,
     btFolderValid,
+    btFolderValidation,
     projectIdMajorityMismatch,
     postUploadMinimalUi,
     hasActiveSession,

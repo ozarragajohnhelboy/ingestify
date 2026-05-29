@@ -326,10 +326,6 @@ function normBtPath(p) {
   return (p || "").replace(/\\/g, "/").toLowerCase();
 }
 
-function btBasename(p) {
-  return getBaseName(normBtPath(p));
-}
-
 /**
  * When the user picks a folder, paths may be `file.pdf` or `26-450017/file.pdf`.
  * Returns the shared first-segment prefix (with trailing slash) when present.
@@ -352,13 +348,6 @@ function stripRootPrefix(p, rootPrefix) {
   return rootPrefix && n.startsWith(rootPrefix) ? n.slice(rootPrefix.length) : n;
 }
 
-/** Path is inside a named top-level folder (e.g. "Data Archive BT"). */
-function isUnderTopFolder(p, folderName, rootPrefix) {
-  const rel = stripRootPrefix(p, rootPrefix);
-  const prefix = `${folderName.toLowerCase()}/`;
-  return rel.startsWith(prefix);
-}
-
 /** True when at least one selected file lives under the given folder path. */
 function hasFolder({ paths, rootPrefix }, folderRelPath) {
   const target = folderRelPath.toLowerCase().replace(/\\/g, "/").replace(/\/?$/, "/");
@@ -366,207 +355,23 @@ function hasFolder({ paths, rootPrefix }, folderRelPath) {
 }
 
 /**
- * Match a specific expected file by location + filename pattern.
- * @param {BtCompletenessContext} ctx
- * @param {{ atRoot?: boolean, underFolder?: string, namePattern: RegExp, extPattern?: RegExp }} spec
- */
-function hasFile(ctx, { atRoot = false, underFolder = null, namePattern, extPattern = null }) {
-  return ctx.paths.some((p) => {
-    const rel = stripRootPrefix(p, ctx.rootPrefix);
-    if (atRoot && rel.includes("/")) return false;
-    if (underFolder) {
-      const folder = underFolder.toLowerCase().replace(/\\/g, "/").replace(/\/?$/, "/");
-      if (!rel.startsWith(folder)) return false;
-    }
-    const base = btBasename(p);
-    const dotIx = base.lastIndexOf(".");
-    const stem = dotIx > 0 ? base.slice(0, dotIx) : base;
-    // When extPattern is set, match name against stem (without extension).
-    const nameTarget = extPattern ? stem : base;
-    if (!namePattern.test(nameTarget)) return false;
-    if (extPattern && !extPattern.test(p)) return false;
-    return true;
-  });
-}
-
-/**
  * @typedef {{ paths: string[], rootPrefix: string }} BtCompletenessContext
  */
 
-/**
- * Expected standard files in a BT project upload (based on typical 26-450017 layout).
- * Each entry checks for one specific file pattern — not "any file of this type".
- *
- * @type {{ key: string, label: string, description: string, test: (ctx: BtCompletenessContext) => boolean }[]}
- */
-export const BT_EXPECTED_CHECKS = [
-  // ── Project root files ──
+/** Standard folders expected in a typical BT project upload (26-450017 layout). */
+export const BT_EXPECTED_FOLDER_CHECKS = [
   {
-    key: "cover_sheet",
-    label: "Cover Sheet",
-    description: "Cover Sheet PDF at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /cover.?sheet/i,
-        extPattern: /\.pdf$/i,
-      }),
-  },
-  {
-    key: "locations_list",
-    label: "Locations List",
-    description: "Locations List Excel at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /locations[_\s-]*list/i,
-        extPattern: /\.(xls|xlsx)$/i,
-      }),
-  },
-  {
-    key: "map_kmz",
-    label: "Project Map (.kmz)",
-    description: "Project map KMZ at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /(?:_map\b|map v\d)/i,
-        extPattern: /\.kmz$/i,
-      }),
-  },
-  {
-    key: "tmc_google_map_kmz",
-    label: "TMC Google Map (.kmz)",
-    description: "TMC Google Map KMZ at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /tmc.*google.?map|google.?map.*tmc/i,
-        extPattern: /\.kmz$/i,
-      }),
-  },
-  {
-    key: "notes_txt",
-    label: "Notes.txt",
-    description: "Notes.txt file at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /^notes$/i,
-        extPattern: /\.txt$/i,
-      }),
-  },
-  {
-    key: "notes_png",
-    label: "Notes.png",
-    description: "Notes.png image at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /^notes$/i,
-        extPattern: /\.png$/i,
-      }),
-  },
-
-  // ── Data Archive BT files ──
-  {
-    key: "data_archive_bt",
+    key: "folder_data_archive_bt",
     label: "Data Archive BT folder",
     description: "Main count-data folder (Data Archive BT/)",
-    test: ({ paths, rootPrefix }) =>
-      paths.some((p) => isUnderTopFolder(p, "Data Archive BT", rootPrefix)),
+    test: (ctx) => hasFolder(ctx, "Data Archive BT"),
   },
   {
-    key: "flowed_csv",
-    label: "Flowed/CSV files",
-    description:
-      "Plottable CSV files inside Data Archive BT/Flowed/CSV/ (used for data plotting)",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Data Archive BT/Flowed/CSV",
-        namePattern: /.+/,
-        extPattern: /\.csv$/i,
-      }),
-  },
-  {
-    key: "spotcheck",
-    label: "Spotcheck file",
-    description: "Spotcheck Excel in Data Archive BT/Raw/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Data Archive BT/Raw",
-        namePattern: /spotcheck/i,
-        extPattern: /\.(xls|xlsx)$/i,
-      }),
-  },
-  {
-    key: "raw_wtd",
-    label: "Raw WTD data (.zraw)",
-    description: "Raw sensor files (.zraw) inside Data Archive BT/Raw/WTD/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Data Archive BT/Raw/WTD",
-        namePattern: /.+/,
-        extPattern: /\.zraw$/i,
-      }),
-  },
-
-  // ── Notes BT files ──
-  {
-    key: "notes_bt",
+    key: "folder_notes_bt",
     label: "Notes BT folder",
     description: "Field notes folder (Notes BT/)",
-    test: ({ paths, rootPrefix }) =>
-      paths.some((p) => isUnderTopFolder(p, "Notes BT", rootPrefix)),
+    test: (ctx) => hasFolder(ctx, "Notes BT"),
   },
-  {
-    key: "count_notations",
-    label: "Count Notations",
-    description: "Count Notations Excel inside Notes BT/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Notes BT",
-        namePattern: /count.?notations/i,
-        extPattern: /\.(xls|xlsx)$/i,
-      }),
-  },
-  {
-    key: "screenshot_001",
-    label: "Screenshot — Location 001",
-    description: "North-facing photo for location 001 in Notes BT/Screenshots/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Notes BT/Screenshots",
-        namePattern: /-001.*north|001.*north/i,
-        extPattern: /\.(jpe?g|png)$/i,
-      }),
-  },
-  {
-    key: "screenshot_002",
-    label: "Screenshot — Location 002",
-    description: "North-facing photo for location 002 in Notes BT/Screenshots/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Notes BT/Screenshots",
-        namePattern: /-002.*north|002.*north/i,
-        extPattern: /\.(jpe?g|png)$/i,
-      }),
-  },
-  {
-    key: "screenshot_003",
-    label: "Screenshot — Location 003",
-    description: "North-facing photo for location 003 in Notes BT/Screenshots/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Notes BT/Screenshots",
-        namePattern: /-003.*north|003.*north/i,
-        extPattern: /\.(jpe?g|png)$/i,
-      }),
-  },
-];
-
-/** Standard subfolders expected in a typical BT project upload (26-450017 layout). */
-export const BT_EXPECTED_FOLDER_CHECKS = [
   {
     key: "folder_export",
     label: "Export folder",
@@ -617,11 +422,11 @@ export const BT_EXPECTED_FOLDER_CHECKS = [
   },
 ];
 
-/** All file + folder completeness checks combined. */
-export const BT_ALL_EXPECTED_CHECKS = [...BT_EXPECTED_CHECKS, ...BT_EXPECTED_FOLDER_CHECKS];
+/** Folder completeness checks used before upload. */
+export const BT_ALL_EXPECTED_CHECKS = BT_EXPECTED_FOLDER_CHECKS;
 
 /**
- * Check a BT upload selection for missing standard files/folders.
+ * Check a BT upload selection for missing standard folders.
  *
  * @param {{ relativePath: string }[]} items
  * @returns {{ key: string, label: string, description: string }[]}  missing items (empty = all present)

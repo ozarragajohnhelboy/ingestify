@@ -829,12 +829,37 @@ export default function App() {
                     ? "Click to browse, or drag individual files here."
                     : "Click to browse, or drag a folder from your computer onto this area."}
                 </p>
-                {u.folderLabel ? (
-                  <p className={`mt-2 text-sm font-mono ${u.theme.textSub}`}>
-                    {u.folderLabel} — {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
-                  </p>
-                ) : null}
               </button>
+
+              {u.fileItems.length > 0 && (
+                <div
+                  className={`mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 ${
+                    u.d ? "border-[#1e3052] bg-[#0a1525]/50" : "border-slate-200 bg-slate-50"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-sm font-semibold truncate ${u.theme.text}`}>
+                      {u.folderLabel || u.folderSummary?.rootName || "Selected files"}
+                    </p>
+                    <p className={`text-xs ${u.theme.textSub}`}>
+                      {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"} selected
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={u.onClearSelection}
+                    aria-label="Remove selected folder or files"
+                    title="Remove selection"
+                    className={`flex-shrink-0 flex items-center justify-center w-7 h-7 rounded-md text-sm font-bold transition-colors ${
+                      u.d
+                        ? "text-slate-400 hover:bg-red-950/50 hover:text-red-300"
+                        : "text-slate-500 hover:bg-red-50 hover:text-red-600"
+                    }`}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
 
               {!u.supportsDirectoryPicker && u.filePickMode === "folder" && (
                 <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -1111,6 +1136,7 @@ export default function App() {
 
             {!u.postUploadMinimalUi && (
               <div className={`border-t pt-5 ${u.theme.divider}`}>
+                {!(u.isBtUpload && u.fileItems.length > 0 && !u.btFolderValid) && (
                 <button
                   type="button"
                   disabled={!u.canUpload}
@@ -1128,6 +1154,7 @@ export default function App() {
                     u.isTrjUpload ? "Process" : "Upload"
                   )}
                 </button>
+                )}
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Process stays disabled until both Project ID and Location / Custom ID are valid.
@@ -1156,7 +1183,12 @@ export default function App() {
                     Upload stays disabled until Project ID is a valid folder name.
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && (
+                {u.isBtUpload && u.fileItems.length > 0 && !u.btFolderValid && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until unsupported file types are removed from the selected folder.
+                  </p>
+                )}
+                {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && u.btFolderValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until there is at least one file ready for the generated structure.
                   </p>
