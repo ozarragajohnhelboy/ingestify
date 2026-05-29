@@ -161,7 +161,7 @@ export default function App() {
       { key: "values", label: "Values", status: String(checksObject.values || "pass").toLowerCase() },
       { key: "source", label: "Source", status: String(checksObject.source || "pass").toLowerCase() },
     ];
-    const issues = messages
+    const issuesRaw = messages
       .filter((item) => item && typeof item === "object")
       .map((item, index) => ({
         id: `${item.category || "issue"}-${index}`,
@@ -170,6 +170,47 @@ export default function App() {
         message: String(item.message || "").trim(),
       }))
       .filter((item) => item.message);
+
+    const conceptFromMessage = (message) => {
+      const text = String(message || "").toLowerCase();
+      if (text.includes("duplicate timestamp")) return "duplicate_timestamp";
+      if (text.includes("unexpected timestamp gap") || text.includes("gap of")) return "timestamp_gap";
+      if (text.includes("non-numeric") || text.includes("malformed count")) return "non_numeric_value";
+      if (text.includes("missing timestamp")) return "missing_timestamp";
+      if (text.includes("invalid timestamp")) return "invalid_timestamp";
+      if (text.includes("empty count") || text.includes("null count")) return "empty_count";
+      return "general";
+    };
+
+    const isSummaryLikeIssue = (message) => {
+      const text = String(message || "").toLowerCase();
+      return (
+        text.includes(" key(s) were detected") ||
+        text.includes(" unexpected timestamp gap(s) detected") ||
+        text.endsWith("were detected.") ||
+        text.endsWith("detected.")
+      );
+    };
+
+    const groupedByConcept = new Map();
+    for (const issue of issuesRaw) {
+      const concept = conceptFromMessage(issue.message);
+      if (!groupedByConcept.has(concept)) groupedByConcept.set(concept, []);
+      groupedByConcept.get(concept).push(issue);
+    }
+
+    const issues = [];
+    for (const conceptIssues of groupedByConcept.values()) {
+      const detailed = conceptIssues.filter((issue) => !isSummaryLikeIssue(issue.message));
+      const selected = detailed.length > 0 ? detailed : conceptIssues;
+      const seenMsgs = new Set();
+      for (const issue of selected) {
+        const key = issue.message.toLowerCase();
+        if (seenMsgs.has(key)) continue;
+        seenMsgs.add(key);
+        issues.push(issue);
+      }
+    }
     const groupedMap = new Map();
     for (const issue of issues) {
       const key = issue.category || "general";
