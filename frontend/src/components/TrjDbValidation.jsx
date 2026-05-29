@@ -197,7 +197,7 @@ function ValidationSummary({ rows, theme, d }) {
 }
 
 function IssueTable({ issueRows, theme, d }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const tableCls = d ? "border-[#1e3052] bg-[#070d1a]/60" : "border-slate-200 bg-white/70";
   const rows = issueRows.slice(0, 24);
   if (!issueRows.length) return null;
