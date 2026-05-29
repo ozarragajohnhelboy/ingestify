@@ -47,7 +47,7 @@ _CSV_BT_SEED: list[dict] = [
         "source_system": "csv",
         "category": "truck",
         "manual_count_folder": "Trucks",
-        "legacy_codes": ["TRUCKS", "TRUCK"],
+        "legacy_codes": ["TRUCKS", "TRUCK", "HT"],
         "sort_order": 103,
     },
     {
@@ -152,6 +152,15 @@ _CSV_BT_SEED: list[dict] = [
         "manual_count_folder": "Others",
         "legacy_codes": ["OTHERS", "OTHER"],
         "sort_order": 206,
+    },
+    {
+        "type_code": "BT-GOLF-CART",
+        "display_name": "BT Golf Cart",
+        "source_system": "csv",
+        "category": "micro_mobility",
+        "manual_count_folder": "Golf-cart",
+        "legacy_codes": ["GOLF-CART", "GOLFCART", "GOLF CART"],
+        "sort_order": 207,
     },
 ]
 

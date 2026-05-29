@@ -45,6 +45,11 @@ import {
 } from "../lib/uploadClassification.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UPLOAD_TABS } from "../lib/uploadConstants.js";
+import {
+  BT_DB_CHECK_ENABLED,
+  BT_DATA_VISUAL_ENABLED,
+  BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
+} from "../lib/featureFlags.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
 import {
@@ -230,7 +235,17 @@ export function useBtUpload() {
   );
 
   const showBtDbValidationTab =
-    isBtUpload && postUploadMinimalUi && plottableUploadedCsvs.length > 0 && Boolean(destinationPrefix);
+    BT_DB_CHECK_ENABLED &&
+    isBtUpload &&
+    postUploadMinimalUi &&
+    plottableUploadedCsvs.length > 0 &&
+    Boolean(destinationPrefix);
+  const showBtDataVisualTab =
+    BT_DATA_VISUAL_ENABLED &&
+    isBtUpload &&
+    postUploadMinimalUi &&
+    plottableUploadedCsvs.length > 0 &&
+    Boolean(destinationPrefix);
   const showTrjDbValidationTab =
     isTrjUpload && Boolean(result?.ingest_summary?.run_trans_id) && destinationReady;
   const showDbValidationTab = showBtDbValidationTab || showTrjDbValidationTab;
@@ -348,6 +363,7 @@ export function useBtUpload() {
   };
 
   const runDbValidation = async (uploadedList = plottableUploadedCsvs) => {
+    if (!BT_DB_CHECK_ENABLED) return;
     const csvFiles = (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
@@ -458,6 +474,7 @@ export function useBtUpload() {
   };
 
   const runDataVisual = async (uploadedList = plottableUploadedCsvs) => {
+    if (!BT_DATA_VISUAL_ENABLED) return;
     const csvFiles = (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
@@ -490,6 +507,7 @@ export function useBtUpload() {
   };
 
   const onToggleDataVisual = () => {
+    if (!BT_DATA_VISUAL_ENABLED) return;
     const next = !dataVisualOpen;
     setDataVisualOpen(next);
     if (next) {
@@ -1197,7 +1215,7 @@ export function useBtUpload() {
           });
           setLoading(false);
           setUploadProgress(null);
-          if (removedAny) setPostUploadMinimalUi(true);
+          if (removedAny && BT_POST_UPLOAD_MINIMAL_UI_ENABLED) setPostUploadMinimalUi(true);
           return;
         }
         setBannerAlert({
@@ -1248,7 +1266,9 @@ export function useBtUpload() {
       setRetryQueue(failedRows);
       setLoading(false);
       setUploadProgress(null);
-      if (uploaded.length > 0) setPostUploadMinimalUi(true);
+      if (uploaded.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
+        setPostUploadMinimalUi(true);
+      }
 
       if (plotPromises?.length) {
         void settlePlotPromises(plotPromises)
@@ -1345,7 +1365,9 @@ export function useBtUpload() {
       setRetryQueue(failedRows);
       setLoading(false);
       setUploadProgress(null);
-      if (newOk.length > 0) setPostUploadMinimalUi(true);
+      if (newOk.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
+        setPostUploadMinimalUi(true);
+      }
 
       if (plotPromises?.length) {
         void settlePlotPromises(plotPromises).catch((err) =>
@@ -1452,6 +1474,7 @@ export function useBtUpload() {
     csvValidating,
     showDbValidationTab,
     showBtDbValidationTab,
+    showBtDataVisualTab,
     dbValidationOpen,
     dbValidationLoading,
     dbValidationResult,

@@ -425,7 +425,7 @@ export default function App() {
                 theme={u.theme}
                 d={u.d}
               />
-              {u.showBtDbValidationTab ? (
+              {u.showBtDataVisualTab ? (
                 <BtDataVisualTab
                   open={u.dataVisualOpen}
                   onClick={u.onToggleDataVisual}
@@ -435,7 +435,7 @@ export default function App() {
               ) : null}
             </div>
           ) : null}
-          {u.isBtUpload && u.dataVisualOpen ? (
+          {u.showBtDataVisualTab && u.dataVisualOpen ? (
             <BtDataVisualPanel
               projectId={u.projectId}
               locationId={u.locationId}
@@ -449,7 +449,7 @@ export default function App() {
               theme={u.theme}
               d={u.d}
             />
-          ) : u.isBtUpload && u.dbValidationOpen ? (
+          ) : u.showBtDbValidationTab && u.dbValidationOpen ? (
             <BtDbValidationPanel
               projectId={u.projectId}
               locationId={u.locationId}

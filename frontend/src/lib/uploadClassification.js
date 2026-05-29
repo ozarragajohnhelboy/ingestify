@@ -143,7 +143,7 @@ export function classifyFileItem(item) {
   const manualRules = [
     { folder: "Manual-counts/TTST", pattern: /\bttst\b/ },
     { folder: "Manual-counts/Duals", pattern: /\bduals?\b/ },
-    { folder: "Manual-counts/Trucks", pattern: /\btrucks?\b/ },
+    { folder: "Manual-counts/Trucks", pattern: /\b(?:trucks?|ht)\b/ },
     { folder: "Manual-counts/Buses", pattern: /\bbus(?:es)?\b/ },
     { folder: "Manual-counts/Peds", pattern: /\b(?:peds?|pedestrian)\b/ },
     { folder: "Manual-counts/Bikes", pattern: /\bbikes?\b/ },
@@ -154,6 +154,7 @@ export function classifyFileItem(item) {
     { folder: "Manual-counts/C-scooter", pattern: /\bc[\s-]?scooter\b/ },
     { folder: "Manual-counts/E-scooter", pattern: /\be[\s-]?scooter\b/ },
     { folder: "Manual-counts/Scooter", pattern: /\bscooter\b/ },
+    { folder: "Manual-counts/Golf-cart", pattern: /\bgolf[\s-]?cart\b/ },
     { folder: "Manual-counts/Others", pattern: /\bothers?\b/ },
   ];
 
