@@ -38,7 +38,8 @@ import {
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
   dbPlotType,
-  detectProjectIdMismatch,
+  checkProjectIdMajorityMismatch,
+  checkBtUploadCompleteness,
   getBaseName,
   getExtension,
   isBtLocationsListPath,
@@ -119,6 +120,9 @@ export function useBtUpload() {
     files: [],
   });
 
+  /** Pre-upload completeness check modal (BT only). */
+  const [showPreUploadCheck, setShowPreUploadCheck] = useState(false);
+  const [preUploadMissingItems, setPreUploadMissingItems] = useState([]);
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / removed files */
@@ -227,11 +231,13 @@ export function useBtUpload() {
       : generatedPlan.totalClassified > 0;
 
   /**
-   * Project codes found in the selected filenames that differ from the
-   * user-typed Project ID.  Only relevant for the BT upload tab.
+   * Typed Project ID vs majority project code in selected filenames (BT upload only).
    */
-  const projectMismatchCodes = useMemo(
-    () => (isBtUpload && fileItems.length > 0 ? detectProjectIdMismatch(fileItems, projectId) : new Set()),
+  const projectIdMajorityMismatch = useMemo(
+    () =>
+      isBtUpload && fileItems.length > 0
+        ? checkProjectIdMajorityMismatch(fileItems, projectId)
+        : null,
     [isBtUpload, fileItems, projectId]
   );
 
@@ -294,6 +300,8 @@ export function useBtUpload() {
     return (
       (c.missing_intervals || 0) > 0 &&
       (c.empty_cells || 0) === 0 &&
+      (c.decimal_count_cells || 0) === 0 &&
+      (c.negative_count_cells || 0) === 0 &&
       (c.invalid_numeric_cells || 0) === 0 &&
       (c.null_count_values || 0) === 0 &&
       (c.db_missing_intervals || 0) === 0
@@ -976,11 +984,11 @@ export function useBtUpload() {
 
   /**
    * BT upload: brief Uploading… while checking for existing files, then simple or review modal.
+   * @param {{ skipReadyConfirm?: boolean }} opts
+   *   skipReadyConfirm — user already acknowledged missing files via pre-upload check;
+   *   skip the "Ready to upload?" modal and upload directly when no overwrite review needed.
    */
-  const onPrepareBtUpload = async () => {
-    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk) {
-      return;
-    }
+  const _runPrepareBtUpload = async ({ skipReadyConfirm = false } = {}) => {
     setLoading(true);
     setBannerAlert(null);
     setResult(null);
@@ -998,8 +1006,21 @@ export function useBtUpload() {
 
       setLoading(false);
       setUploadReviewDiff(diff);
-      setConfirmModalKind(uploadDiffNeedsReview(diff) ? "review" : "ready");
-      setShowConfirmModal(true);
+
+      if (uploadDiffNeedsReview(diff)) {
+        setConfirmModalKind("review");
+        setShowConfirmModal(true);
+      } else if (skipReadyConfirm) {
+        await _runUpload({
+          diff,
+          overwriteSelected: new Set(),
+          removeSelected: new Set(),
+        });
+        setUploadReviewDiff(null);
+      } else {
+        setConfirmModalKind("ready");
+        setShowConfirmModal(true);
+      }
     } catch (err) {
       setLoading(false);
       setUploadProgress(null);
@@ -1009,6 +1030,31 @@ export function useBtUpload() {
         technical,
       });
     }
+  };
+
+  const onPrepareBtUpload = () => {
+    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk) {
+      return;
+    }
+    // Run completeness check first — show warning modal if any expected items are missing.
+    const missing = checkBtUploadCompleteness(fileItems);
+    if (missing.length > 0) {
+      setPreUploadMissingItems(missing);
+      setShowPreUploadCheck(true);
+      return;
+    }
+    void _runPrepareBtUpload();
+  };
+
+  const onProceedDespiteMissingItems = () => {
+    setShowPreUploadCheck(false);
+    setPreUploadMissingItems([]);
+    void _runPrepareBtUpload({ skipReadyConfirm: true });
+  };
+
+  const onCancelPreUploadCheck = () => {
+    setShowPreUploadCheck(false);
+    setPreUploadMissingItems([]);
   };
 
   const onUpload = () => {
@@ -1499,7 +1545,7 @@ export function useBtUpload() {
     generatedPlan,
     generatedPlanReady,
     btFolderValid,
-    projectMismatchCodes,
+    projectIdMajorityMismatch,
     postUploadMinimalUi,
     hasActiveSession,
     bannerAlert,
@@ -1532,6 +1578,11 @@ export function useBtUpload() {
     uploadProgress,
     canUpload,
     canRetryFailed,
+    // pre-upload completeness check modal
+    showPreUploadCheck,
+    preUploadMissingItems,
+    onProceedDespiteMissingItems,
+    onCancelPreUploadCheck,
     // confirm modal
     showConfirmModal,
     confirmModalKind,

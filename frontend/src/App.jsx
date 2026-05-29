@@ -3,7 +3,7 @@ import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidat
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
-import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
+import { ConfirmUploadModal, BtPreUploadCheckModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
@@ -407,6 +407,15 @@ export default function App() {
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
+      {u.isBtUpload && u.showPreUploadCheck && (
+        <BtPreUploadCheckModal
+          missingItems={u.preUploadMissingItems}
+          onProceed={u.onProceedDespiteMissingItems}
+          onCancel={u.onCancelPreUploadCheck}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
         <BtUploadReviewModal
           diff={u.uploadReviewDiff}
@@ -575,9 +584,7 @@ export default function App() {
               </>
             ) : (
               <>
-                Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be
-                uploaded under <span className="font-mono">moved-from-storage/&lt;project&gt;/</span>{" "}
-                preserving their original folder structure.
+                Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
               </>
             )}
           </p>
@@ -837,8 +844,8 @@ export default function App() {
             </div>
             )}
 
-            {/* Project ID mismatch alert — BT upload only */}
-            {u.isBtUpload && u.projectMismatchCodes.size > 0 && (
+            {/* Project ID mismatch alert — BT upload only (majority-based) */}
+            {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (
               <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
                 <div className="flex gap-2">
                   <span className="font-bold flex-shrink-0">⚠</span>
@@ -846,14 +853,11 @@ export default function App() {
                     <p className="font-semibold leading-snug">Project ID mismatch detected</p>
                     <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
                       The Project ID you entered (<span className="font-mono">{u.projectId.trim()}</span>) does not
-                      match the project code(s) found in your selected filenames:{" "}
-                      {[...u.projectMismatchCodes].map((c, i) => (
-                        <Fragment key={c}>
-                          {i > 0 && ", "}
-                          <span className="font-mono font-semibold">{c}</span>
-                        </Fragment>
-                      ))}
-                      . Please verify that you are uploading to the correct project before continuing.
+                      match the majority project code in your selected files:{" "}
+                      <span className="font-mono font-semibold">{u.projectIdMajorityMismatch.dominantCode}</span>
+                      {" "}({u.projectIdMajorityMismatch.dominantCount} of{" "}
+                      {u.projectIdMajorityMismatch.totalWithCode} files with a project code).
+                      Please verify that you are uploading to the correct project before continuing.
                     </p>
                   </div>
                 </div>
@@ -1074,7 +1078,7 @@ export default function App() {
                 </div>
                 <p className={`text-sm leading-relaxed border-t pt-3 ${u.theme.divider} ${u.theme.textSub}`}>
                   <strong className={u.theme.text}>Please review</strong> the file count and file types above before you
-                  upload. The tool will organize the files automatically.
+                  upload.
                 </p>
               </div>
             )}

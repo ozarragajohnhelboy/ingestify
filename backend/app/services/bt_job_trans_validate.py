@@ -19,8 +19,40 @@ from app.services.alg_parity import (
 )
 
 _INTERVAL_STEP = timedelta(minutes=15)
-_COUNT_CELL_RE = re.compile(r"^-?\d+$")
+_DECIMAL_COUNT_RE = re.compile(r"^-?\d+\.\d+$")
 _MAX_ISSUES_PER_FILE = 40
+
+
+def _count_cell_text(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, bool):
+        return str(raw)
+    if isinstance(raw, int):
+        return str(raw)
+    if isinstance(raw, float):
+        return str(raw)
+    return str(raw).strip()
+
+
+def classify_count_cell(raw: Any) -> str:
+    """Classify a CSV count cell: empty | integer | decimal | negative | invalid."""
+    text = _count_cell_text(raw)
+    if not text:
+        return "empty"
+
+    try:
+        val = float(text)
+    except ValueError:
+        return "invalid"
+
+    if val < 0:
+        return "negative"
+    if val != int(val):
+        return "decimal"
+    if _DECIMAL_COUNT_RE.fullmatch(text):
+        return "decimal"
+    return "integer"
 
 
 def _norm_interval(dt: datetime) -> datetime:
@@ -172,8 +204,10 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
     return out
 
 
-def _db_payload_cell_issues(conn: Any, trans_id: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    """Empty / non-numeric source cells from tbl_job_trans.payload (no GCS read)."""
+def _db_payload_cell_issues(
+    conn: Any, trans_id: str
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
+    """Empty / decimal / negative / non-numeric source cells from tbl_job_trans.payload (no GCS read)."""
     rows = conn.execute(
         text(
             """
@@ -188,8 +222,12 @@ def _db_payload_cell_issues(conn: Any, trans_id: str) -> tuple[list[dict[str, st
     ).fetchall()
 
     empty_cells: list[dict[str, str]] = []
+    decimal_count_cells: list[dict[str, str]] = []
+    negative_count_cells: list[dict[str, str]] = []
     invalid_numeric_cells: list[dict[str, str]] = []
     seen_empty: set[tuple[str, str]] = set()
+    seen_decimal: set[tuple[str, str]] = set()
+    seen_negative: set[tuple[str, str]] = set()
     seen_invalid: set[tuple[str, str]] = set()
 
     for interval_start, movement, payload_raw in rows:
@@ -210,7 +248,8 @@ def _db_payload_cell_issues(conn: Any, trans_id: str) -> tuple[list[dict[str, st
         if not isinstance(source_row, dict):
             continue
 
-        cell = str(source_row.get(movement_key, "")).strip()
+        raw_cell = source_row.get(movement_key, "")
+        cell = _count_cell_text(raw_cell)
         ts = interval_start
         if isinstance(ts, datetime) and ts.tzinfo is not None:
             ts = ts.replace(tzinfo=None)
@@ -219,22 +258,28 @@ def _db_payload_cell_issues(conn: Any, trans_id: str) -> tuple[list[dict[str, st
             or (ts.strftime("%m/%d/%Y %H:%M") if isinstance(ts, datetime) else str(ts))
         )
 
-        if not cell:
-            key = (time_label, movement_key)
+        kind = classify_count_cell(raw_cell)
+        key = (time_label, movement_key)
+        issue = {"time": time_label, "column": movement_key, "value": cell}
+
+        if kind == "empty":
             if key not in seen_empty and len(empty_cells) < _MAX_ISSUES_PER_FILE:
                 seen_empty.add(key)
-                empty_cells.append({"time": time_label, "column": movement_key, "value": ""})
-            continue
-
-        if not _COUNT_CELL_RE.fullmatch(cell):
-            key = (time_label, movement_key)
+                empty_cells.append({**issue, "value": ""})
+        elif kind == "decimal":
+            if key not in seen_decimal and len(decimal_count_cells) < _MAX_ISSUES_PER_FILE:
+                seen_decimal.add(key)
+                decimal_count_cells.append(issue)
+        elif kind == "negative":
+            if key not in seen_negative and len(negative_count_cells) < _MAX_ISSUES_PER_FILE:
+                seen_negative.add(key)
+                negative_count_cells.append(issue)
+        elif kind == "invalid":
             if key not in seen_invalid and len(invalid_numeric_cells) < _MAX_ISSUES_PER_FILE:
                 seen_invalid.add(key)
-                invalid_numeric_cells.append(
-                    {"time": time_label, "column": movement_key, "value": cell}
-                )
+                invalid_numeric_cells.append(issue)
 
-    return empty_cells, invalid_numeric_cells
+    return empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells
 
 
 def validate_job_trans_file(
@@ -288,10 +333,14 @@ def validate_job_trans_file(
                 "issue_counts": {},
             }
 
-        empty_cells, invalid_numeric_cells = _db_payload_cell_issues(conn, trans_id)
+        empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = _db_payload_cell_issues(
+            conn, trans_id
+        )
         issues = {
             "missing_intervals": [],
             "empty_cells": empty_cells,
+            "decimal_count_cells": decimal_count_cells,
+            "negative_count_cells": negative_count_cells,
             "invalid_numeric_cells": invalid_numeric_cells,
             "null_count_values": _db_null_counts(conn, trans_id),
             "db_missing_intervals": [],

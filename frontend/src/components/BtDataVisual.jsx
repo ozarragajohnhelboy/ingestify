@@ -430,9 +430,18 @@ function LineChart({ intervals, values, maValues, showRunningAvg, highlightIndex
 }
 
 /** Bar chart — same intervals/direction as line graph; count label on each bar. */
-function IntervalBarChart({ intervals, values, theme, d }) {
+function IntervalBarChart({ intervals, values, highlightIndex, onHighlightIndex, theme, d }) {
   const n = intervals?.length || 0;
   const { containerRef, chartW, needsScroll } = useChartWidth(n, "bar");
+
+  useEffect(() => {
+    if (highlightIndex == null || !containerRef.current || !needsScroll) return;
+    const el = containerRef.current;
+    const innerW = chartW - PAD.left - PAD.right;
+    const slotW = innerW / Math.max(n, 1);
+    const x = PAD.left + highlightIndex * slotW + slotW / 2;
+    el.scrollTo({ left: Math.max(0, x - el.clientWidth / 2), behavior: "smooth" });
+  }, [highlightIndex, chartW, n, needsScroll, containerRef]);
 
   if (!intervals || intervals.length === 0) {
     return (
@@ -464,6 +473,10 @@ function IntervalBarChart({ intervals, values, theme, d }) {
   const textColor = d ? "#94a3b8" : "#64748b";
   const valueLabelColor = d ? "#e2e8f0" : "#1e293b";
   const showValueLabels = slotW >= 20;
+  const hi = highlightIndex;
+  const hiValid = hi != null && hi >= 0 && hi < n;
+  const highlightColor = d ? "#fbbf24" : "#d97706";
+  const highlightBarColor = d ? "#f59e0b" : "#d97706";
 
   return (
     <div
@@ -506,19 +519,23 @@ function IntervalBarChart({ intervals, values, theme, d }) {
           </text>
         ))}
 
-        {intervals.map((label, i) => (
-          <text
-            key={`xl-${i}`}
-            x={barCenterX(i)}
-            y={PAD.top + INNER_H + 20}
-            textAnchor="middle"
-            fontSize={FONT_AXIS_X}
-            fill={textColor}
-            fontFamily="monospace"
-          >
-            {formatIntervalTime(label)}
-          </text>
-        ))}
+        {intervals.map((label, i) => {
+          const isHi = hiValid && hi === i;
+          return (
+            <text
+              key={`xl-${i}`}
+              x={barCenterX(i)}
+              y={PAD.top + INNER_H + 20}
+              textAnchor="middle"
+              fontSize={FONT_AXIS_X}
+              fill={isHi ? highlightColor : textColor}
+              fontWeight={isHi ? "700" : "400"}
+              fontFamily="monospace"
+            >
+              {formatIntervalTime(label)}
+            </text>
+          );
+        })}
 
         <line
           x1={PAD.left}
@@ -537,10 +554,34 @@ function IntervalBarChart({ intervals, values, theme, d }) {
           strokeWidth="1"
         />
 
+        {hiValid ? (
+          <>
+            <rect
+              x={PAD.left + hi * slotW}
+              y={PAD.top}
+              width={slotW}
+              height={INNER_H}
+              fill={d ? "rgba(251,191,36,0.14)" : "rgba(251,191,36,0.2)"}
+              rx="4"
+            />
+            <line
+              x1={barCenterX(hi)}
+              y1={PAD.top}
+              x2={barCenterX(hi)}
+              y2={PAD.top + INNER_H}
+              stroke={highlightColor}
+              strokeWidth="2"
+              strokeDasharray="5 4"
+              opacity="0.85"
+            />
+          </>
+        ) : null}
+
         {values.map((v, i) => {
           const h = (v / range) * INNER_H;
           const y = PAD.top + INNER_H - h;
           const labelY = Math.max(PAD.top + 14, y - 6);
+          const isHi = hiValid && hi === i;
           return (
             <g key={`bar-${i}`}>
               <rect
@@ -549,8 +590,10 @@ function IntervalBarChart({ intervals, values, theme, d }) {
                 width={barW}
                 height={Math.max(h, v > 0 ? 1 : 0)}
                 rx="3"
-                fill={barColor}
-                opacity={0.92}
+                fill={isHi ? highlightBarColor : barColor}
+                opacity={isHi ? 1 : 0.92}
+                stroke={isHi ? (d ? "#fff" : "#92400e") : "none"}
+                strokeWidth={isHi ? 1.5 : 0}
               >
                 <title>{`${intervals[i]} → count: ${v}`}</title>
               </rect>
@@ -561,7 +604,7 @@ function IntervalBarChart({ intervals, values, theme, d }) {
                   textAnchor="middle"
                   fontSize={FONT_AXIS_Y}
                   fontWeight="600"
-                  fill={valueLabelColor}
+                  fill={isHi ? highlightColor : valueLabelColor}
                   fontFamily="monospace"
                 >
                   {v}
@@ -570,6 +613,21 @@ function IntervalBarChart({ intervals, values, theme, d }) {
             </g>
           );
         })}
+
+        {values.map((v, i) => (
+          <rect
+            key={`tip-${i}`}
+            x={PAD.left + i * slotW}
+            y={PAD.top}
+            width={slotW}
+            height={INNER_H}
+            fill="transparent"
+            className="cursor-pointer"
+            onClick={() => onHighlightIndex?.(hi === i ? null : i)}
+          >
+            <title>{`${intervals[i]} → count: ${v}`}</title>
+          </rect>
+        ))}
       </svg>
     </div>
   );
@@ -1309,7 +1367,7 @@ export function BtDataVisualPanel({
                   {peakHourCount} peak time{peakHourCount !== 1 ? "s" : ""}
                 </span>
               ) : null}
-              {visualType === "line" && suddenDropCandidates.length > 0 ? (
+              {(visualType === "line" || visualType === "bar") && suddenDropCandidates.length > 0 ? (
                 <span
                   className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
                     d
@@ -1353,6 +1411,8 @@ export function BtDataVisualPanel({
               <IntervalBarChart
                 intervals={intervals}
                 values={values}
+                highlightIndex={highlightedIntervalIdx}
+                onHighlightIndex={setHighlightedIntervalIdx}
                 theme={theme}
                 d={d}
               />
@@ -1436,6 +1496,16 @@ export function BtDataVisualPanel({
                   <span className={theme.textSub}>Count / interval</span>
                 </span>
               </div>
+
+              {activeMovement ? (
+                <SuddenDropCheckList
+                  candidates={suddenDropCandidates}
+                  selectedIndex={highlightedIntervalIdx}
+                  onSelectIndex={setHighlightedIntervalIdx}
+                  theme={theme}
+                  d={d}
+                />
+              ) : null}
             </>
           ) : visualType === "peak" ? (
             <>
