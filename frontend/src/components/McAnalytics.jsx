@@ -1,18 +1,11 @@
 import { useMemo, useState } from "react";
 import {
-  AreaChart,
-  Area,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
+  AreaChart, Area,
+  BarChart, Bar,
+  LineChart, Line,
+  XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-  Legend,
+  PieChart, Pie, Cell, Legend,
 } from "recharts";
 
 const FHWA_NAMES = [
@@ -21,6 +14,7 @@ const FHWA_NAMES = [
   "5-Axle Single", "5-Axle Multi", "6-Axle Multi",
   "7-Axle", "8-Axle", "9+ Axle",
 ];
+const ALL_FHWA_CLASSES = Array.from({ length: 13 }, (_, i) => `FHWA${i + 1}`);
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -41,23 +35,18 @@ function fmtHour(h) {
   return h < 12 ? `${h}am` : `${h - 12}pm`;
 }
 
+
 function inferMovementConfigFromFileName(fileName) {
   const safe = String(fileName || "").trim();
   if (!safe) return { hasBound: false, movementOptions: [] };
-
   const stem = safe.replace(/\.[^/.]+$/, "");
   const parts = stem.split(/[\s_-]+/).filter(Boolean);
   const token = (parts[1] || "").toUpperCase();
   const match = token.match(/^([NSEW])B?\d*$/);
   if (!match) return { hasBound: false, movementOptions: [] };
-
   const bound = match[1];
-  if (bound === "N" || bound === "S") {
-    return { hasBound: true, movementOptions: ["NT", "ST"] };
-  }
-  if (bound === "E" || bound === "W") {
-    return { hasBound: true, movementOptions: ["ET", "WT"] };
-  }
+  if (bound === "N" || bound === "S") return { hasBound: true, movementOptions: ["NT", "ST"] };
+  if (bound === "E" || bound === "W") return { hasBound: true, movementOptions: ["ET", "WT"] };
   return { hasBound: false, movementOptions: [] };
 }
 
@@ -240,6 +229,30 @@ function ClassTip({ active, payload, label, d, totalCount = 0 }) {
   );
 }
 
+function ChartTypeToggle({ options, selected, onToggle, d }) {
+  return (
+    <div className="flex gap-0.5 shrink-0">
+      {options.map((opt) => {
+        const isOn = selected.includes(opt.value);
+        return (
+          <button
+            key={opt.value}
+            onClick={() => onToggle(opt.value)}
+            title={opt.label}
+            className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-all border ${
+              isOn
+                ? d ? "bg-sky-500/20 border-sky-500/50 text-sky-300" : "bg-blue-100 border-blue-300 text-blue-700"
+                : d ? "border-slate-700 text-slate-500 hover:text-slate-300 hover:border-slate-600" : "border-slate-200 text-slate-400 hover:text-slate-600 hover:border-slate-300"
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * McAnalytics — data visualization panel for MetroCount upload results.
  *
@@ -254,6 +267,22 @@ export default function McAnalytics({ analyticsRows, d }) {
   const [direction, setDirection] = useState("all");
   const [dateFilter, setDateFilter] = useState("all");
   const [chartTab, setChartTab] = useState("overview");
+  const [chartTypes, setChartTypes] = useState({
+    volumeOverTime:      ["area"],
+    hourlyDistribution:  ["bar"],
+    classDistribution:   ["bar"],
+    dayOfWeek:           ["bar"],
+    classInterval:       ["stackedBar"],
+    dirComparison:       ["area"],
+  });
+  function toggleChartType(key, type) {
+    setChartTypes((prev) => {
+      const cur = prev[key];
+      const isOn = cur.includes(type);
+      if (isOn && cur.length === 1) return prev; // keep at least one
+      return { ...prev, [key]: isOn ? cur.filter((t) => t !== type) : [...cur, type] };
+    });
+  }
 
   const activeFile = useMemo(
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
@@ -265,12 +294,13 @@ export default function McAnalytics({ analyticsRows, d }) {
     () => inferMovementConfigFromFileName(activeFile?.fileName),
     [activeFile?.fileName],
   );
-
   const movements = useMemo(() => {
     const fromData = [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort();
-    if (!fileMovementConfig.hasBound) return fromData;
-    const fromFileName = fileMovementConfig.movementOptions.filter((m) => fromData.includes(m));
-    return fromFileName.length ? fromFileName : fromData;
+    // Filename-inferred direction is authoritative for labels (EB → ET/WT, NB → NT/ST)
+    if (fileMovementConfig.hasBound && fileMovementConfig.movementOptions.length > 0) {
+      return fileMovementConfig.movementOptions;
+    }
+    return fromData;
   }, [rawRows, fileMovementConfig]);
   const lanes = useMemo(
     () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
@@ -284,8 +314,6 @@ export default function McAnalytics({ analyticsRows, d }) {
     () => kind === "class" ? [...new Set(rawRows.map((r) => r.payload?.direction).filter((v) => v != null))].sort((a, b) => a - b) : [],
     [rawRows, kind],
   );
-  const showTrafficDirFilter = kind === "class" && fileMovementConfig.hasBound && directions.length > 1;
-
   // Available dates (for volume date filter)
   const availableDates = useMemo(() => {
     if (kind !== "volume") return [];
@@ -336,8 +364,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
-      let hour = dt.getUTCHours();
-      if (kind === "class") hour = (hour + 1) % 24;
+      const hour = dt.getUTCHours();
       byHour[hour] += r.count_value ?? 0;
     }
     const peakHourIdx = byHour.indexOf(Math.max(...byHour));
@@ -379,9 +406,7 @@ export default function McAnalytics({ analyticsRows, d }) {
       const dt = new Date(r.interval_start);
       // Use UTC methods to avoid browser timezone conversion
       // Backend stores UTC timestamps that represent local traffic counter time
-      let hour = dt.getUTCHours();
-      // Backend subtracts 1 hour for class files, add it back
-      if (kind === "class") hour = (hour + 1) % 24;
+      const hour = dt.getUTCHours();
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({
@@ -417,8 +442,7 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (!(n >= 1 && n <= 13)) continue;
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
-      let hour = dt.getUTCHours();
-      hour = (hour + 1) % 24;
+      const hour = dt.getUTCHours();
       const value = r.count_value ?? 0;
       byHour[hour][n - 1] += value;
     }
@@ -442,16 +466,17 @@ export default function McAnalytics({ analyticsRows, d }) {
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
-      // Use UTC methods to avoid browser timezone conversion
-      let hour = dt.getUTCHours();
-      let day = dt.getUTCDay();
-      // Backend subtracts 1 hour for class files, add it back
-      if (kind === "class") hour = (hour + 1) % 24;
+      const hour = dt.getUTCHours();
+      const day = dt.getUTCDay();
       grid[hour][day] += r.count_value ?? 0;
     }
     const max = Math.max(...grid.flat(), 1);
-    return { grid, max };
-  }, [rows, kind]);
+    // Only show days that actually have data
+    const activeDays = Array.from({ length: 7 }, (_, dow) =>
+      grid.some((hourRow) => hourRow[dow] > 0)
+    );
+    return { grid, max, activeDays };
+  }, [rows]);
 
   // ── Direction Comparison (for class files) ─────────────────────────
   const directionComparisonData = useMemo(() => {
@@ -508,9 +533,7 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (!dir) continue;
       const dt = new Date(r.interval_start);
       // Use UTC methods to avoid browser timezone conversion
-      let hour = dt.getUTCHours();
-      // Backend subtracts 1 hour for class files, add it back
-      if (kind === "class") hour = (hour + 1) % 24;
+      const hour = dt.getUTCHours();
       if (dir === 1) byHour[hour].dir1 += r.count_value ?? 0;
       else if (dir === 2) byHour[hour].dir2 += r.count_value ?? 0;
     }
@@ -542,13 +565,11 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
       // Use UTC methods to avoid browser timezone conversion
-      let hour = dt.getUTCHours();
-      // Backend subtracts 1 hour for class files, add it back
-      if (kind === "class") hour = (hour + 1) % 24;
+      const hour = dt.getUTCHours();
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count })).sort((a, b) => b.count - a.count);
-  }, [rows, kind]);
+  }, [rows]);
 
   // ── Hourly Volume Data (all 24 hours, 12am-11pm) ───────────────────
   const hourlyVolumeData = useMemo(() => {
@@ -557,13 +578,11 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
       // Use UTC methods to avoid browser timezone conversion
-      let hour = dt.getUTCHours();
-      // Backend subtracts 1 hour for class files, add it back
-      if (kind === "class") hour = (hour + 1) % 24;
+      const hour = dt.getUTCHours();
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
-  }, [rows, kind]);
+  }, [rows]);
 
   // ── Detail Insights (non-duplicative summary analytics) ───────────
   const detailInsights = useMemo(() => {
@@ -841,7 +860,7 @@ export default function McAnalytics({ analyticsRows, d }) {
             </select>
           </div>
         )}
-        {kind === "class" && classTypes.length > 0 && (
+        {kind === "class" && (
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Class</span>
             <select
@@ -850,22 +869,10 @@ export default function McAnalytics({ analyticsRows, d }) {
               className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
             >
               <option value="all">All Classes</option>
-              {classTypes.map((ct) => {
-                return <option key={ct} value={ct}>{ct}</option>;
-              })}
+              {ALL_FHWA_CLASSES.map((ct) => (
+                <option key={ct} value={ct}>{ct}</option>
+              ))}
             </select>
-          </div>
-        )}
-
-        {/* Direction Type filter (1 or 2 for class files) */}
-        {showTrafficDirFilter && (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Traffic Dir</span>
-            {["all", ...directions.map(String)].map((dir) => (
-              <button key={dir} onClick={() => setDirection(dir)} className={`${chipBase} ${direction === dir ? chipOn : chipOff}`}>
-                {dir === "all" ? "Both" : `Dir ${dir}`}
-              </button>
-            ))}
           </div>
         )}
 
@@ -935,86 +942,82 @@ export default function McAnalytics({ analyticsRows, d }) {
           {/* ── Overview Tab ──────────────────────────────────────────── */}
           {chartTab === "overview" && (
             <div className="space-y-4">
-              {/* Time Series with Anomaly Detection */}
+              {/* Volume Over Time */}
               <div className={`${card} p-4`}>
                 <div className="flex items-center justify-between mb-3">
                   <p className={secTitle}>Volume Over Time</p>
-                  {volumeAnomalies.anomalies.length > 0 && (
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                      d ? "bg-amber-900/30 border-amber-600/50 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-700"
-                    }`}>
-                      {volumeAnomalies.anomalies.length} anomal{volumeAnomalies.anomalies.length === 1 ? 'y' : 'ies'} detected
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2 flex-wrap justify-end">
+                    {volumeAnomalies.anomalies.length > 0 && (
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                        d ? "bg-amber-900/30 border-amber-600/50 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-700"
+                      }`}>
+                        {volumeAnomalies.anomalies.length} anomal{volumeAnomalies.anomalies.length === 1 ? "y" : "ies"} detected
+                      </span>
+                    )}
+                    <ChartTypeToggle
+                      options={[{value:"area",label:"Area"},{value:"line",label:"Line"},{value:"bar",label:"Bar"}]}
+                      selected={chartTypes.volumeOverTime}
+                      onToggle={(t) => toggleChartType("volumeOverTime", t)}
+                      d={d}
+                    />
+                  </div>
                 </div>
-                <ResponsiveContainer width="100%" height={240}>
-                  <AreaChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
-                    <defs>
-                      <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
-                        <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: axisColor, fontSize: 10 }}
-                      tickLine={false}
-                      axisLine={false}
-                      interval={0}
-                      angle={-45}
-                      textAnchor="end"
-                      height={60}
-                    />
-                    <YAxis
-                      tick={{ fill: axisColor, fontSize: 10 }}
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                    <Tooltip content={(props) => {
-                      if (!props.active || !props.payload?.length) return null;
-                      const data = props.payload[0].payload;
-                      const anomaly = volumeAnomalies.anomalies.find(a => a.label === data.label);
-                      return (
-                        <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
-                          <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{data.label}</p>
-                          <p style={{ color: props.payload[0].color }}>
-                            <strong>{Number(data.count).toLocaleString()}</strong> vehicles
-                          </p>
-                          {anomaly && (
-                            <p className={`mt-1 text-[10px] font-semibold ${anomaly.type === 'spike' ? 'text-red-500' : 'text-orange-500'}`}>
-                              ⚠ {anomaly.type === 'spike' ? 'Spike' : 'Drop'}: {anomaly.pctChange > 0 ? '+' : ''}{anomaly.pctChange}%
-                            </p>
-                          )}
-                        </div>
-                      );
-                    }} />
-                    <Area
-                      type="monotone"
-                      dataKey="count"
-                      name="vehicles"
-                      stroke={accentStroke}
-                      strokeWidth={2}
-                      fill="url(#mcAreaGrad)"
-                      dot={(props) => {
-                        const { cx, cy, payload } = props;
-                        if (!payload.isAnomaly) return null;
-                        const anomaly = volumeAnomalies.anomalies.find(a => a.label === payload.label);
-                        return (
-                          <circle
-                            cx={cx}
-                            cy={cy}
-                            r={5}
-                            fill={anomaly?.type === 'spike' ? '#ef4444' : '#f97316'}
-                            stroke={d ? '#1e293b' : '#ffffff'}
-                            strokeWidth={2}
-                          />
-                        );
-                      }}
-                      activeDot={{ r: 4, fill: accentStroke }}
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
+                {chartTypes.volumeOverTime.map((type, ci) => {
+                  const anomalyTooltip = (props) => {
+                    if (!props.active || !props.payload?.length) return null;
+                    const pd = props.payload[0].payload;
+                    const anomaly = volumeAnomalies.anomalies.find((a) => a.label === pd.label);
+                    return (
+                      <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                        <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{pd.label}</p>
+                        <p style={{ color: props.payload[0].color }}><strong>{Number(pd.count).toLocaleString()}</strong> vehicles</p>
+                        {anomaly && <p className={`mt-1 text-[10px] font-semibold ${anomaly.type === "spike" ? "text-red-500" : "text-orange-500"}`}>⚠ {anomaly.type === "spike" ? "Spike" : "Drop"}: {anomaly.pctChange > 0 ? "+" : ""}{anomaly.pctChange}%</p>}
+                      </div>
+                    );
+                  };
+                  const anomalyDot = (props) => {
+                    const { cx, cy, payload } = props;
+                    if (!payload.isAnomaly) return null;
+                    const anomaly = volumeAnomalies.anomalies.find((a) => a.label === payload.label);
+                    return <circle cx={cx} cy={cy} r={5} fill={anomaly?.type === "spike" ? "#ef4444" : "#f97316"} stroke={d ? "#1e293b" : "#ffffff"} strokeWidth={2} />;
+                  };
+                  const sharedAxis = (
+                    <>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={type === "bar" ? false : undefined} />
+                      <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} angle={-45} textAnchor="end" height={60} />
+                      <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                      <Tooltip content={anomalyTooltip} />
+                    </>
+                  );
+                  return (
+                    <div key={type} className={ci > 0 ? `mt-4 pt-4 border-t ${d ? "border-slate-700/50" : "border-slate-200"}` : ""}>
+                      <ResponsiveContainer width="100%" height={240}>
+                        {type === "area" ? (
+                          <AreaChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                            <defs>
+                              <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
+                                <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
+                              </linearGradient>
+                            </defs>
+                            {sharedAxis}
+                            <Area type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2} fill="url(#mcAreaGrad)" dot={anomalyDot} activeDot={{ r: 4, fill: accentStroke }} />
+                          </AreaChart>
+                        ) : type === "line" ? (
+                          <LineChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                            {sharedAxis}
+                            <Line type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2} dot={anomalyDot} activeDot={{ r: 4, fill: accentStroke }} />
+                          </LineChart>
+                        ) : (
+                          <BarChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                            {sharedAxis}
+                            <Bar dataKey="count" name="vehicles" fill={accentColor} radius={[2, 2, 0, 0]} />
+                          </BarChart>
+                        )}
+                      </ResponsiveContainer>
+                    </div>
+                  );
+                })}
                 {volumeAnomalies.anomalies.length > 0 && (
                   <div className={`mt-3 pt-3 border-t ${d ? "border-slate-700/50" : "border-slate-200"}`}>
                     <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-slate-500" : "text-slate-400"}`}>
@@ -1024,17 +1027,13 @@ export default function McAnalytics({ analyticsRows, d }) {
                       {volumeAnomalies.anomalies.map((anomaly, idx) => (
                         <div key={idx} className={`rounded-lg border px-2.5 py-2 flex items-center gap-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
                           <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${anomaly.type === 'spike' ? 'bg-red-500' : 'bg-orange-500'}`} />
-                            <span className={`text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
-                              {anomaly.label}
-                            </span>
-                            <span className={`text-[10px] px-1 py-0.5 rounded ${anomaly.type === 'spike' ? (d ? 'bg-red-500/20 text-red-300' : 'bg-red-100 text-red-700') : (d ? 'bg-orange-500/20 text-orange-300' : 'bg-orange-100 text-orange-700')}`}>
-                              {anomaly.type === 'spike' ? '↑' : '↓'}{Math.abs(anomaly.pctChange)}%
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${anomaly.type === "spike" ? "bg-red-500" : "bg-orange-500"}`} />
+                            <span className={`text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>{anomaly.label}</span>
+                            <span className={`text-[10px] px-1 py-0.5 rounded ${anomaly.type === "spike" ? (d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-700") : (d ? "bg-orange-500/20 text-orange-300" : "bg-orange-100 text-orange-700")}`}>
+                              {anomaly.type === "spike" ? "↑" : "↓"}{Math.abs(anomaly.pctChange)}%
                             </span>
                           </div>
-                          <span className={`text-xs font-bold shrink-0 ${d ? "text-slate-100" : "text-slate-900"}`}>
-                            {anomaly.value.toLocaleString()}
-                          </span>
+                          <span className={`text-xs font-bold shrink-0 ${d ? "text-slate-100" : "text-slate-900"}`}>{anomaly.value.toLocaleString()}</span>
                         </div>
                       ))}
                     </div>
@@ -1042,7 +1041,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                 )}
               </div>
 
-              {/* Heatmap */}
+              {/* Heatmap — only rows with data are shown */}
               <div className={`${card} p-4`}>
                 <p className={secTitle}>Traffic Pattern — Hour × Day of Week</p>
                 <div className="overflow-x-auto">
@@ -1055,39 +1054,72 @@ export default function McAnalytics({ analyticsRows, d }) {
                         </div>
                       ))}
                     </div>
-                    {DAYS.map((day, dow) => (
-                      <div key={day} className="flex gap-[3px] items-center">
-                        <div className={`w-9 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
-                          {day}
+                    {DAYS.map((day, dow) => {
+                      if (!heatmap.activeDays[dow]) return null;
+                      return (
+                        <div key={day} className="flex gap-[3px] items-center">
+                          <div className={`w-9 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>{day}</div>
+                          {Array.from({ length: 24 }, (_, h) => {
+                            const val = heatmap.grid[h][dow];
+                            return (
+                              <div key={h} title={`${day} ${fmtHour(h)} → ${val.toLocaleString()}`} className="w-7 h-6 rounded-[3px] transition-opacity" style={{ backgroundColor: heatBg(val) }} />
+                            );
+                          })}
                         </div>
-                        {Array.from({ length: 24 }, (_, h) => {
-                          const val = heatmap.grid[h][dow];
-                          return (
-                            <div
-                              key={h}
-                              title={`${day} ${fmtHour(h)} → ${val.toLocaleString()}`}
-                              className="w-7 h-6 rounded-[3px] transition-opacity"
-                              style={{ backgroundColor: heatBg(val) }}
-                            />
-                          );
-                        })}
-                      </div>
-                    ))}
+                      );
+                    })}
                     <div className="flex items-center gap-2 mt-2 pl-9">
                       <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
-                      <div
-                        className="w-20 h-2 rounded-full"
-                        style={{
-                          background: d
-                            ? `linear-gradient(to right, rgba(30,41,59,0.4), rgba(${heatHigh.join(",")},0.5), rgba(${heatHigh.join(",")},1))`
-                            : `linear-gradient(to right, rgba(241,245,249,0.8), rgba(${heatHigh.join(",")},0.4), rgba(${heatHigh.join(",")},1))`,
-                        }}
-                      />
+                      <div className="w-20 h-2 rounded-full" style={{ background: d ? `linear-gradient(to right, rgba(30,41,59,0.4), rgba(${heatHigh.join(",")},0.5), rgba(${heatHigh.join(",")},1))` : `linear-gradient(to right, rgba(241,245,249,0.8), rgba(${heatHigh.join(",")},0.4), rgba(${heatHigh.join(",")},1))` }} />
                       <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({heatmap.max.toLocaleString()})</span>
                     </div>
                   </div>
                 </div>
               </div>
+
+              {/* Class Type by Time Interval (class files only) */}
+              {kind === "class" && classIntervalSeries.keys.length > 0 && (
+                <div className={`${card} p-4`}>
+                  <div className="flex items-center justify-between mb-3">
+                    <p className={secTitle}>Class Type by Time Interval</p>
+                    <ChartTypeToggle
+                      options={[{value:"stackedBar",label:"Stacked"},{value:"line",label:"Line"}]}
+                      selected={chartTypes.classInterval}
+                      onToggle={(t) => toggleChartType("classInterval", t)}
+                      d={d}
+                    />
+                  </div>
+                  {chartTypes.classInterval.map((type, ci) => (
+                    <div key={type} className={ci > 0 ? `mt-4 pt-4 border-t ${d ? "border-slate-700/50" : "border-slate-200"}` : ""}>
+                      <ResponsiveContainer width="100%" height={260}>
+                        {type === "stackedBar" ? (
+                          <BarChart data={classIntervalSeries.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                            <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} angle={-45} textAnchor="end" height={60} />
+                            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                            <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                            <Legend wrapperStyle={{ fontSize: 10 }} />
+                            {classIntervalSeries.keys.map((key, idx) => (
+                              <Bar key={key} dataKey={key} stackId="class" name={key} fill={[d?"#60a5fa":"#2563eb",d?"#34d399":"#059669",d?"#f59e0b":"#d97706",d?"#a78bfa":"#7c3aed",d?"#fb7185":"#e11d48",d?"#94a3b8":"#475569",d?"#22d3ee":"#0891b2",d?"#f472b6":"#be185d",d?"#facc15":"#ca8a04",d?"#4ade80":"#16a34a",d?"#c084fc":"#9333ea",d?"#f87171":"#dc2626",d?"#2dd4bf":"#0f766e"][idx%13]} />
+                            ))}
+                          </BarChart>
+                        ) : (
+                          <LineChart data={classIntervalSeries.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                            <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} angle={-45} textAnchor="end" height={60} />
+                            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                            <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                            <Legend wrapperStyle={{ fontSize: 10 }} />
+                            {classIntervalSeries.keys.map((key, idx) => (
+                              <Line key={key} type="monotone" dataKey={key} name={key} stroke={[d?"#60a5fa":"#2563eb",d?"#34d399":"#059669",d?"#f59e0b":"#d97706",d?"#a78bfa":"#7c3aed",d?"#fb7185":"#e11d48",d?"#94a3b8":"#475569",d?"#22d3ee":"#0891b2",d?"#f472b6":"#be185d",d?"#facc15":"#ca8a04",d?"#4ade80":"#16a34a",d?"#c084fc":"#9333ea",d?"#f87171":"#dc2626",d?"#2dd4bf":"#0f766e"][idx%13]} strokeWidth={1.5} dot={false} />
+                            ))}
+                          </LineChart>
+                        )}
+                      </ResponsiveContainer>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
