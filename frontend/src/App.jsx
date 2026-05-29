@@ -10,6 +10,7 @@ import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
+import { METROCOUNT_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
 
@@ -1348,293 +1349,287 @@ export default function App() {
               const analyticsRows = metrocountResultRows.filter(
                 (r) => !r.isFailed && Array.isArray(r.rows) && r.rows.length > 0
               );
+              const showAnalytics = METROCOUNT_ANALYTICS_ENABLED && analyticsRows.length > 0;
               return (
-              <div className="space-y-3">
-                {/* Results / Analytics tab selector */}
-                <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
-                  {[
-                    { id: "results", label: "File Results" },
-                    { id: "analytics", label: "Analytics", disabled: analyticsRows.length === 0 },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      disabled={tab.disabled}
-                      onClick={() => setMcResultTab(tab.id)}
-                      className={`flex-1 text-xs font-semibold py-2 px-3 transition-colors ${
-                        tab.disabled
-                          ? u.d ? "text-slate-600 cursor-not-allowed" : "text-slate-300 cursor-not-allowed"
-                          : mcResultTab === tab.id
-                            ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
-                            : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                      }`}
-                    >
-                      {tab.label}
-                      {tab.id === "analytics" && analyticsRows.length > 0 && (
-                        <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
-                          mcResultTab === "analytics"
-                            ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
-                            : u.d ? "border-slate-600/50 text-slate-500" : "border-slate-200 text-slate-400"
-                        }`}>{analyticsRows.length}</span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-
-                {/* ── Results tab ─────────────────────────────────────── */}
-                {mcResultTab === "results" && (
                 <div className="space-y-3">
-                {/* Summary bar */}
-                <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
-                  <div className="flex items-center gap-2">
-                    <span className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>
-                      File Results
-                    </span>
-                    <span className={`text-[11px] rounded-full border px-2 py-0.5 ${u.theme.textMuted}`}>
-                      {metrocountResultRows.length} file{metrocountResultRows.length === 1 ? "" : "s"}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {(() => {
-                      const failed = metrocountResultRows.filter((r) => r.isFailed).length;
-                      const withErrors = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "error").length;
-                      const withWarnings = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "warning").length;
-                      const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
-                      return (
-                        <>
-                          {passed > 0 && (
-                            <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-emerald-600/50 text-emerald-300 bg-emerald-950/30" : "border-emerald-300 text-emerald-700 bg-emerald-50"}`}>
-                              {passed} passed
-                            </span>
-                          )}
-                          {withWarnings > 0 && (
-                            <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-amber-600/50 text-amber-300 bg-amber-950/30" : "border-amber-300 text-amber-700 bg-amber-50"}`}>
-                              {withWarnings} warning{withWarnings === 1 ? "" : "s"}
-                            </span>
-                          )}
-                          {(withErrors + failed) > 0 && (
-                            <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-red-600/50 text-red-300 bg-red-950/30" : "border-red-300 text-red-700 bg-red-50"}`}>
-                              {withErrors + failed} error{(withErrors + failed) === 1 ? "" : "s"}
-                            </span>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                </div>
-
-                {/* Per-file cards — scrollable panel */}
-                <div className={`space-y-4 mc-results-scroll ${u.d ? "mc-results-scroll--dark" : "mc-results-scroll--light"}`}>
-                  {metrocountResultRows.map((row) => (
-                    <div
-                      key={row.id}
-                      className={`rounded-2xl border overflow-hidden ${
-                        row.isFailed
-                          ? u.d ? "border-red-800/50" : "border-red-200"
-                          : row.validation?.status === "error"
-                            ? u.d ? "border-red-800/50" : "border-red-200"
-                            : row.validation?.status === "warning"
-                              ? u.d ? "border-amber-700/40" : "border-amber-200"
-                              : u.d ? "border-emerald-800/40" : "border-emerald-200"
-                      }`}
-                    >
-                      {/* Card header strip */}
-                      <div
-                        className={`flex flex-wrap items-center gap-2 px-4 py-3 ${
-                          row.isFailed
-                            ? u.d ? "bg-red-950/40" : "bg-red-50"
-                            : row.validation?.status === "error"
-                              ? u.d ? "bg-red-950/40" : "bg-red-50"
-                              : row.validation?.status === "warning"
-                                ? u.d ? "bg-amber-950/30" : "bg-amber-50"
-                                : u.d ? "bg-emerald-950/30" : "bg-emerald-50"
+                  {/* Results / Analytics tab selector */}
+                  <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
+                    {[
+                      { id: "results", label: "File Results" },
+                      { id: "analytics", label: "Analytics", disabled: !showAnalytics },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        disabled={tab.disabled}
+                        onClick={() => setMcResultTab(tab.id)}
+                        className={`flex-1 text-xs font-semibold py-2 px-3 transition-colors ${
+                          tab.disabled
+                            ? u.d ? "text-slate-600 cursor-not-allowed" : "text-slate-300 cursor-not-allowed"
+                            : mcResultTab === tab.id
+                              ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
+                              : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
                         }`}
                       >
-                        {/* Status dot */}
-                        <div
-                          className={`flex-shrink-0 h-2 w-2 rounded-full mt-0.5 ${
-                            row.isFailed || row.validation?.status === "error"
-                              ? "bg-red-500"
-                              : row.validation?.status === "warning"
-                                ? "bg-amber-500"
-                                : "bg-emerald-500"
-                          }`}
-                        />
-                        <p className={`font-mono text-xs font-semibold break-all min-w-0 flex-1 ${u.theme.text}`}>
-                          {row.fileName}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
-                          <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
-                            {row.sourceFormat}
+                        {tab.label}
+                        {tab.id === "analytics" && showAnalytics && (
+                          <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
+                            mcResultTab === "analytics"
+                              ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
+                              : u.d ? "border-slate-600/50 text-slate-500" : "border-slate-200 text-slate-400"
+                          }`}>
+                            {analyticsRows.length}
                           </span>
-                          <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
-                            {row.kind}
+                        )}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* ── Results tab ─────────────────────────────────────── */}
+                  {mcResultTab === "results" && (
+                    <div className="space-y-3">
+                      {/* Summary bar */}
+                      <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                        <div className="flex items-center gap-2">
+                          <span className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>
+                            File Results
                           </span>
-                          {/* DB save status */}
-                          <span
-                            className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                              row.isFailed
-                                ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
-                                : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
-                            }`}
-                          >
-                            {row.status}
+                          <span className={`text-[11px] rounded-full border px-2 py-0.5 ${u.theme.textMuted}`}>
+                            {metrocountResultRows.length} file{metrocountResultRows.length === 1 ? "" : "s"}
                           </span>
-                          {/* Validation status badge */}
-                          {!row.isFailed && row.validation ? (
-                            <span
-                              className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                                row.validation.status === "error"
-                                  ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
-                                  : row.validation.status === "warning"
-                                    ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
-                                    : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
-                              }`}
-                            >
-                              {row.validation.label}
-                            </span>
-                          ) : null}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {(() => {
+                            const failed = metrocountResultRows.filter((r) => r.isFailed).length;
+                            const withErrors = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "error").length;
+                            const withWarnings = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "warning").length;
+                            const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
+                            return (
+                              <>
+                                {passed > 0 && (
+                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-emerald-600/50 text-emerald-300 bg-emerald-950/30" : "border-emerald-300 text-emerald-700 bg-emerald-50"}`}>
+                                    {passed} passed
+                                  </span>
+                                )}
+                                {withWarnings > 0 && (
+                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-amber-600/50 text-amber-300 bg-amber-950/30" : "border-amber-300 text-amber-700 bg-amber-50"}`}>
+                                    {withWarnings} warning{withWarnings === 1 ? "" : "s"}
+                                  </span>
+                                )}
+                                {(withErrors + failed) > 0 && (
+                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-red-600/50 text-red-300 bg-red-950/30" : "border-red-300 text-red-700 bg-red-50"}`}>
+                                    {withErrors + failed} error{(withErrors + failed) === 1 ? "" : "s"}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
 
-                      {/* Card body */}
-                      {row.isFailed ? (
-                        <div className={`px-4 py-4 space-y-3 ${u.d ? "bg-[#070d1a]/60" : "bg-white/80"}`}>
-                          <p className={`text-sm leading-relaxed ${u.d ? "text-red-200" : "text-red-800"}`}>
-                            {row.error}
-                          </p>
-                          {row.technical ? (
-                            <details className={`text-xs ${u.theme.textMuted}`}>
-                              <summary className={`cursor-pointer select-none font-semibold text-blue-400 hover:underline`}>
-                                Technical details
-                              </summary>
-                              <pre
-                                className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-3 font-mono text-[11px] leading-relaxed ${
-                                  u.d ? "border-[#1e3052] bg-[#04080f]" : "border-slate-200 bg-slate-50"
-                                }`}
-                              >
-                                {row.technical}
-                              </pre>
-                            </details>
-                          ) : null}
-                        </div>
-                      ) : row.validation ? (
-                        <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
-                          {/* 4-check grid */}
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                            {row.validation.checks.map((check) => (
+                      {/* Per-file cards — scrollable panel */}
+                      <div className={`space-y-4 mc-results-scroll ${u.d ? "mc-results-scroll--dark" : "mc-results-scroll--light"}`}>
+                        {metrocountResultRows.map((row) => (
+                          <div
+                            key={row.id}
+                            className={`rounded-2xl border overflow-hidden ${
+                              row.isFailed
+                                ? u.d ? "border-red-800/50" : "border-red-200"
+                                : row.validation?.status === "error"
+                                  ? u.d ? "border-red-800/50" : "border-red-200"
+                                  : row.validation?.status === "warning"
+                                    ? u.d ? "border-amber-700/40" : "border-amber-200"
+                                    : u.d ? "border-emerald-800/40" : "border-emerald-200"
+                            }`}
+                          >
+                            {/* Card header strip */}
+                            <div
+                              className={`flex flex-wrap items-center gap-2 px-4 py-3 ${
+                                row.isFailed
+                                  ? u.d ? "bg-red-950/40" : "bg-red-50"
+                                  : row.validation?.status === "error"
+                                    ? u.d ? "bg-red-950/40" : "bg-red-50"
+                                    : row.validation?.status === "warning"
+                                      ? u.d ? "bg-amber-950/30" : "bg-amber-50"
+                                      : u.d ? "bg-emerald-950/30" : "bg-emerald-50"
+                              }`}
+                            >
                               <div
-                                key={`${row.id}-${check.key}`}
-                                className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status)}`}
-                              >
-                                <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">
-                                  {check.label}
+                                className={`flex-shrink-0 h-2 w-2 rounded-full mt-0.5 ${
+                                  row.isFailed || row.validation?.status === "error"
+                                    ? "bg-red-500"
+                                    : row.validation?.status === "warning"
+                                      ? "bg-amber-500"
+                                      : "bg-emerald-500"
+                                }`}
+                              />
+                              <p className={`font-mono text-xs font-semibold break-all min-w-0 flex-1 ${u.theme.text}`}>
+                                {row.fileName}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
+                                <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
+                                  {row.sourceFormat}
                                 </span>
-                                <span className="text-[12px] font-semibold">
-                                  {check.status === "pass" ? "✓ Passed" : check.status === "error" ? "✗ Error" : "⚠ Warning"}
+                                <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
+                                  {row.kind}
                                 </span>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Summary line */}
-                          <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
-                            <span>{row.validation.message}</span>
-                            <span className={`flex gap-2 ${u.theme.textMuted}`}>
-                              <span>{row.validation.passedCount} passed</span>
-                              {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
-                              {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
-                            </span>
-                          </div>
-
-                          {/* Grouped issue sections */}
-                          {row.validation.groupedIssues.length > 0 ? (
-                            <div className="space-y-2.5">
-                              {row.validation.groupedIssues.map((group) => {
-                                const worstSeverity = group.errorCount > 0 ? "error" : "warning";
-                                return (
-                                  <div
-                                    key={`${row.id}-${group.category}`}
-                                    className={`rounded-xl border-l-4 pl-3 pr-4 py-3 ${
-                                      u.d ? "bg-[#04080f]/80" : "bg-white"
-                                    } ${
-                                      worstSeverity === "error"
-                                        ? u.d ? "border-l-red-500" : "border-l-red-400"
-                                        : u.d ? "border-l-amber-500" : "border-l-amber-400"
-                                    } border border-t-0 border-b-0 border-r-0 ${
-                                      u.d ? "border-white/5" : "border-slate-100"
+                                <span
+                                  className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                                    row.isFailed
+                                      ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
+                                      : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
+                                  }`}
+                                >
+                                  {row.status}
+                                </span>
+                                {!row.isFailed && row.validation ? (
+                                  <span
+                                    className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                                      row.validation.status === "error"
+                                        ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
+                                        : row.validation.status === "warning"
+                                          ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
+                                          : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
                                     }`}
-                                    style={{ borderLeftWidth: "3px", borderTopWidth: "1px", borderRightWidth: "1px", borderBottomWidth: "1px" }}
                                   >
-                                    <div className="flex flex-wrap items-center gap-2 mb-2">
-                                      <span className={`text-[11px] font-bold uppercase tracking-wider ${u.theme.text}`}>
-                                        {metrocountCategoryLabel(group.category)}
-                                      </span>
-                                      <span
-                                        className={`text-[10px] rounded-full border px-2 py-0.5 font-semibold ${
-                                          worstSeverity === "error"
-                                            ? u.d ? "border-red-600/50 text-red-300 bg-red-950/40" : "border-red-200 text-red-700 bg-red-50"
-                                            : u.d ? "border-amber-600/40 text-amber-300 bg-amber-950/30" : "border-amber-200 text-amber-700 bg-amber-50"
-                                        }`}
-                                      >
-                                        {group.entries.length} finding{group.entries.length === 1 ? "" : "s"}
+                                    {row.validation.label}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+
+                            {row.isFailed ? (
+                              <div className={`px-4 py-4 space-y-3 ${u.d ? "bg-[#070d1a]/60" : "bg-white/80"}`}>
+                                <p className={`text-sm leading-relaxed ${u.d ? "text-red-200" : "text-red-800"}`}>
+                                  {row.error}
+                                </p>
+                                {row.technical ? (
+                                  <details className={`text-xs ${u.theme.textMuted}`}>
+                                    <summary className="cursor-pointer select-none font-semibold text-blue-400 hover:underline">
+                                      Technical details
+                                    </summary>
+                                    <pre
+                                      className={`mt-2 whitespace-pre-wrap break-all rounded-lg border p-3 font-mono text-[11px] leading-relaxed ${
+                                        u.d ? "border-[#1e3052] bg-[#04080f]" : "border-slate-200 bg-slate-50"
+                                      }`}
+                                    >
+                                      {row.technical}
+                                    </pre>
+                                  </details>
+                                ) : null}
+                              </div>
+                            ) : row.validation ? (
+                              <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                  {row.validation.checks.map((check) => (
+                                    <div
+                                      key={`${row.id}-${check.key}`}
+                                      className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status)}`}
+                                    >
+                                      <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
+                                      <span className="text-[12px] font-semibold">
+                                        {check.status === "pass" ? "✓ Passed" : check.status === "error" ? "✗ Error" : "⚠ Warning"}
                                       </span>
                                     </div>
-                                    <ul className="space-y-1.5">
-                                      {group.entries.map((issue) => (
-                                        <li
-                                          key={`${row.id}-${issue.id}`}
-                                          className={`text-xs leading-relaxed flex gap-1.5 ${metrocountValidationTextTone(issue.severity)}`}
+                                  ))}
+                                </div>
+
+                                <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
+                                  <span>{row.validation.message}</span>
+                                  <span className={`flex gap-2 ${u.theme.textMuted}`}>
+                                    <span>{row.validation.passedCount} passed</span>
+                                    {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
+                                    {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
+                                  </span>
+                                </div>
+
+                                {row.validation.groupedIssues.length > 0 ? (
+                                  <div className="space-y-2.5">
+                                    {row.validation.groupedIssues.map((group) => {
+                                      const worstSeverity = group.errorCount > 0 ? "error" : "warning";
+                                      return (
+                                        <div
+                                          key={`${row.id}-${group.category}`}
+                                          className={`rounded-xl border-l-4 pl-3 pr-4 py-3 ${
+                                            u.d ? "bg-[#04080f]/80" : "bg-white"
+                                          } ${
+                                            worstSeverity === "error"
+                                              ? u.d ? "border-l-red-500" : "border-l-red-400"
+                                              : u.d ? "border-l-amber-500" : "border-l-amber-400"
+                                          } border border-t-0 border-b-0 border-r-0 ${
+                                            u.d ? "border-white/5" : "border-slate-100"
+                                          }`}
+                                          style={{ borderLeftWidth: "3px", borderTopWidth: "1px", borderRightWidth: "1px", borderBottomWidth: "1px" }}
                                         >
-                                          <span className="flex-shrink-0 mt-px">{issue.severity === "error" ? "✗" : "⚠"}</span>
-                                          <span>{issue.message}</span>
-                                        </li>
-                                      ))}
-                                    </ul>
+                                          <div className="flex flex-wrap items-center gap-2 mb-2">
+                                            <span className={`text-[11px] font-bold uppercase tracking-wider ${u.theme.text}`}>
+                                              {metrocountCategoryLabel(group.category)}
+                                            </span>
+                                            <span
+                                              className={`text-[10px] rounded-full border px-2 py-0.5 font-semibold ${
+                                                worstSeverity === "error"
+                                                  ? u.d ? "border-red-600/50 text-red-300 bg-red-950/40" : "border-red-200 text-red-700 bg-red-50"
+                                                  : u.d ? "border-amber-600/40 text-amber-300 bg-amber-950/30" : "border-amber-200 text-amber-700 bg-amber-50"
+                                              }`}
+                                            >
+                                              {group.entries.length} finding{group.entries.length === 1 ? "" : "s"}
+                                            </span>
+                                          </div>
+                                          <ul className="space-y-1.5">
+                                            {group.entries.map((issue) => (
+                                              <li
+                                                key={`${row.id}-${issue.id}`}
+                                                className={`text-xs leading-relaxed flex gap-1.5 ${metrocountValidationTextTone(issue.severity)}`}
+                                              >
+                                                <span className="flex-shrink-0 mt-px">{issue.severity === "error" ? "✗" : "⚠"}</span>
+                                                <span>{issue.message}</span>
+                                              </li>
+                                            ))}
+                                          </ul>
+                                        </div>
+                                      );
+                                    })}
                                   </div>
-                                );
-                              })}
-                            </div>
+                                ) : (
+                                  <div className={`flex items-center gap-2 rounded-xl border px-4 py-3 ${u.d ? "border-emerald-800/30 bg-emerald-950/20" : "border-emerald-200 bg-emerald-50"}`}>
+                                    <span className="text-emerald-500 text-sm">✓</span>
+                                    <p className={`text-xs ${u.d ? "text-emerald-300" : "text-emerald-700"}`}>
+                                      No issues detected — all checks passed.
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+
+                      {u.retryQueue.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={!u.canRetryFailed}
+                          onClick={u.onRetryFailed}
+                          className={`inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition-all duration-200 ${
+                            u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
+                          }`}
+                        >
+                          {u.loading ? (
+                            <>
+                              <Spinner size={15} />
+                              Retrying…
+                            </>
                           ) : (
-                            <div className={`flex items-center gap-2 rounded-xl border px-4 py-3 ${u.d ? "border-emerald-800/30 bg-emerald-950/20" : "border-emerald-200 bg-emerald-50"}`}>
-                              <span className="text-emerald-500 text-sm">✓</span>
-                              <p className={`text-xs ${u.d ? "text-emerald-300" : "text-emerald-700"}`}>
-                                No issues detected — all checks passed.
-                              </p>
-                            </div>
+                            `Retry failed files (${u.retryQueue.length})`
                           )}
-                        </div>
+                        </button>
                       ) : null}
                     </div>
-                  ))}
-                </div>
+                  )}
 
-                {u.retryQueue.length > 0 ? (
-                  <button
-                    type="button"
-                    disabled={!u.canRetryFailed}
-                    onClick={u.onRetryFailed}
-                    className={`inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition-all duration-200 ${
-                      u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
-                    }`}
-                  >
-                    {u.loading ? (
-                      <>
-                        <Spinner size={15} />
-                        Retrying…
-                      </>
-                    ) : (
-                      `Retry failed files (${u.retryQueue.length})`
-                    )}
-                  </button>
-                ) : null}
+                  {/* ── Analytics tab ──────────────────────────────────── */}
+                  {showAnalytics && mcResultTab === "analytics" && (
+                    <McAnalytics analyticsRows={analyticsRows} d={u.d} />
+                  )}
                 </div>
-                )}
-
-                {/* ── Analytics tab ──────────────────────────────────── */}
-                {mcResultTab === "analytics" && (
-                  <McAnalytics analyticsRows={analyticsRows} d={u.d} />
-                )}
-              </div>
               );
             })()}
 

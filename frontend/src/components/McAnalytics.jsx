@@ -171,8 +171,42 @@ function detectSuddenShifts(series) {
     if (Math.abs(contextDiff) < 5) continue;
     if (neighborAvg < 10 && curr < 10) continue;
     const pctChange = neighborAvg > 5 ? (contextDiff / neighborAvg) * 100 : 0;
-    const isRise = (pctChange > 100 || (sigmaCheckEnabled && curr > spikeThreshold)) && curr > median * 2;
-    const isDrop = (pctChange < -60 || (sigmaCheckEnabled && curr < dropThreshold)) && neighborAvg > median * 1.2;
+    const absoluteDiff = Math.abs(contextDiff);
+
+    const downwardTrend =
+      next !== null &&
+      next < curr &&
+      curr < prev;
+
+    const upwardTrend =
+      next !== null &&
+      next > curr &&
+      curr > prev;
+
+    const meaningfulChange =
+      absoluteDiff > Math.max(10, median * 0.5);
+
+    const useSigma =
+      sigmaCheckEnabled &&
+      nonZeroCount >= 12;
+
+    const isRise =
+      !downwardTrend &&
+      meaningfulChange &&
+      (
+        pctChange > 100 ||
+        (useSigma && curr > spikeThreshold)
+      ) &&
+      curr > median * 1.5;
+
+    const isDrop =
+      !upwardTrend &&
+      meaningfulChange &&
+      (
+        pctChange < -60 ||
+        (useSigma && curr < dropThreshold)
+      ) &&
+      neighborAvg > median * 1.1;
     if (isRise) {
       const item = { index: i, label: series[i].label, type: "spike", value: curr, change: rawDiff, pctChange: Math.round(pctChange) };
       rises.push(item); anomalies.push(item);
