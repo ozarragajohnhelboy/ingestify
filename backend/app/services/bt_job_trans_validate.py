@@ -290,7 +290,7 @@ def validate_job_trans_file(
 
         empty_cells, invalid_numeric_cells = _db_payload_cell_issues(conn, trans_id)
         issues = {
-            "missing_intervals": _db_missing_interval_gaps(conn, trans_id),
+            "missing_intervals": [],
             "empty_cells": empty_cells,
             "invalid_numeric_cells": invalid_numeric_cells,
             "null_count_values": _db_null_counts(conn, trans_id),

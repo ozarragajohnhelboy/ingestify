@@ -147,12 +147,146 @@ function ScrollableSelect({
 /* Tiny pure-SVG line chart                                             */
 /* ------------------------------------------------------------------ */
 
-const PAD = { top: 20, right: 16, bottom: 48, left: 40 };
-const CHART_H = 260;
+const PAD = { top: 28, right: 20, bottom: 58, left: 52 };
+const CHART_H = 442;
 const INNER_H = CHART_H - PAD.top - PAD.bottom;
+const CHART_MIN_W = 720;
+const SLOT_W = 40;
+const FONT_AXIS_Y = 12;
+const FONT_AXIS_X = 11;
 
-function LineChart({ intervals, values, suddenDrops, theme, d }) {
+/** Centered moving average: 2 intervals before + current + 2 intervals after. */
+function computeCenteredMA(values, before = 2, after = 2) {
+  return values.map((_, i) => {
+    const start = Math.max(0, i - before);
+    const end = Math.min(values.length - 1, i + after);
+    const slice = values.slice(start, end + 1);
+    return Math.round(slice.reduce((a, b) => a + b, 0) / slice.length);
+  });
+}
+
+const SUDDEN_DROP_PCT = 40;
+const SUDDEN_DROP_MIN_RUNNING_AVG = 10;
+
+/** Flag intervals where actual count is ≥40% below running avg (high-count only). */
+function detectSuddenDropCandidates(intervals, values, maValues) {
+  if (!intervals?.length || !maValues?.length) return [];
+
+  return intervals
+    .map((label, i) => {
+      const actual = values[i] ?? 0;
+      const runningAvg = maValues[i] ?? 0;
+      if (runningAvg < SUDDEN_DROP_MIN_RUNNING_AVG) return null;
+
+      const pctBelow = Math.round(((runningAvg - actual) / runningAvg) * 100);
+      if (pctBelow < SUDDEN_DROP_PCT) return null;
+
+      return {
+        index: i,
+        time: formatIntervalTime(label),
+        fullLabel: label,
+        actual,
+        runningAvg,
+        pctBelow,
+      };
+    })
+    .filter(Boolean);
+}
+
+function SuddenDropCheckList({ candidates, selectedIndex, onSelectIndex, theme, d }) {
+  if (candidates.length === 0) {
+    return (
+      <p className={`text-xs mt-1 ${theme.textSub}`}>
+        No intervals flagged — count is within {SUDDEN_DROP_PCT}% of running avg (high-count intervals only).
+      </p>
+    );
+  }
+
+  return (
+    <div className="mt-1 w-full">
+      <p className={`text-xs font-semibold mb-2 ${d ? "text-amber-300" : "text-amber-700"}`}>
+        Intervals to check for sudden drop ({candidates.length})
+      </p>
+      <p className={`text-xs mb-2 ${theme.textSub}`}>Click an interval to highlight it on the chart.</p>
+      <ul className="space-y-2">
+        {candidates.map((item) => {
+          const isSelected = selectedIndex === item.index;
+          return (
+            <li key={item.fullLabel}>
+              <button
+                type="button"
+                onClick={() => onSelectIndex(isSelected ? null : item.index)}
+                className={`w-full text-left text-xs px-3 py-2.5 rounded-lg border leading-relaxed transition-colors ${
+                  isSelected
+                    ? d
+                      ? "bg-amber-500/20 border-amber-400 ring-1 ring-amber-400/60 text-amber-50"
+                      : "bg-amber-100 border-amber-500 ring-1 ring-amber-400 text-amber-950"
+                    : d
+                      ? "bg-amber-950/25 border-amber-800/40 text-amber-100 hover:bg-amber-900/40 hover:border-amber-600/60"
+                      : "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100 hover:border-amber-300"
+                }`}
+              >
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className={`font-mono font-semibold ${d ? "text-amber-200" : "text-amber-800"}`}>
+                    {item.time}
+                  </span>
+                  <span className={d ? "text-amber-400/80" : "text-amber-700/80"}>·</span>
+                  <span>
+                    Count <span className="font-semibold font-mono">{item.actual}</span>
+                    {" vs "}
+                    running avg <span className="font-semibold font-mono">{item.runningAvg}</span>
+                  </span>
+                </div>
+                <p className={`mt-1 ${d ? "text-amber-300/90" : "text-amber-800/90"}`}>
+                  {item.pctBelow}% below running avg — please verify this interval for sudden drop.
+                </p>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** Stretch chart to container width; scroll only when many intervals need more space. */
+function useChartWidth(intervalCount, mode = "bar") {
   const containerRef = useRef(null);
+  const [containerW, setContainerW] = useState(CHART_MIN_W);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => setContainerW(el.clientWidth || CHART_MIN_W);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [intervalCount]);
+
+  const minContentW =
+    PAD.left +
+    PAD.right +
+    (mode === "line"
+      ? Math.max(intervalCount - 1, 1) * SLOT_W
+      : intervalCount * SLOT_W);
+  const chartW = Math.max(containerW, minContentW);
+  const needsScroll = minContentW > containerW;
+
+  return { containerRef, chartW, needsScroll };
+}
+
+function LineChart({ intervals, values, maValues, showRunningAvg, highlightIndex, onHighlightIndex, theme, d }) {
+  const n = intervals?.length || 0;
+  const { containerRef, chartW, needsScroll } = useChartWidth(n, "line");
+
+  useEffect(() => {
+    if (highlightIndex == null || !containerRef.current || !needsScroll) return;
+    const el = containerRef.current;
+    const innerW = chartW - PAD.left - PAD.right;
+    const x = PAD.left + (highlightIndex / Math.max(n - 1, 1)) * innerW;
+    el.scrollTo({ left: Math.max(0, x - el.clientWidth / 2), behavior: "smooth" });
+  }, [highlightIndex, chartW, n, needsScroll, containerRef]);
 
   if (!intervals || intervals.length === 0) {
     return (
@@ -162,56 +296,189 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
     );
   }
 
-  const n = intervals.length;
-  const chartW = Math.max(680, PAD.left + PAD.right + Math.max(n - 1, 1) * 36);
   const innerW = chartW - PAD.left - PAD.right;
   const slotW = innerW / Math.max(n, 1);
-  const maxVal = Math.max(...values, 1);
-  const minVal = 0;
-  const range = maxVal - minVal || 1;
+  const maxVal = Math.max(
+    ...values,
+    ...(showRunningAvg && maValues ? maValues : []),
+    1
+  );
+  const range = maxVal || 1;
 
-  // X helpers
   const xOf = (i) => PAD.left + (i / Math.max(n - 1, 1)) * innerW;
-  // Y helpers (0 at bottom)
-  const yOf = (v) => PAD.top + INNER_H - ((v - minVal) / range) * INNER_H;
+  const yOf = (v) => PAD.top + INNER_H - (v / range) * INNER_H;
 
-  // Build polyline points
-  const pts = values.map((v, i) => `${xOf(i)},${yOf(v)}`).join(" ");
+  const actualPts = values.map((v, i) => `${xOf(i)},${yOf(v)}`).join(" ");
+  const maPts = (maValues || []).map((v, i) => `${xOf(i)},${yOf(v)}`).join(" ");
 
-  // Y axis ticks
   const yTickCount = 5;
   const yTicks = Array.from({ length: yTickCount + 1 }, (_, i) => {
     const val = Math.round((maxVal / yTickCount) * i);
     return { val, y: yOf(val) };
   });
 
-  // X axis ticks — show each interval (15-minute granularity)
-  const xTicks = intervals.map((label, i) => ({ label, i }));
-
-  // Drop segments (coloured red between i-1 and i)
-  const dropSegments = (suddenDrops || [])
-    .map((drop, i) => (drop && i > 0 ? { i1: i - 1, i2: i } : null))
-    .filter(Boolean);
-
-  const lineColor = d ? "#818cf8" : "#6366f1"; // indigo
-  const dropColor = "#ef4444"; // red-500
+  const lineColor = d ? "#818cf8" : "#6366f1";
+  const maColor  = d ? "#fbbf24" : "#d97706";
   const gridColor = d ? "#1e3052" : "#e2e8f0";
   const axisColor = d ? "#475569" : "#94a3b8";
   const textColor = d ? "#94a3b8" : "#64748b";
   const dotFill = d ? "#0e1829" : "#fff";
-  const dropDotFill = d ? "#450a0a" : "#fee2e2";
+
+  const showMa = showRunningAvg && maValues?.length > 0;
+  const hi = highlightIndex;
+  const hiValid = hi != null && hi >= 0 && hi < n;
+  const highlightColor = d ? "#fbbf24" : "#d97706";
 
   return (
-    <div ref={containerRef} className="w-full overflow-x-auto">
+    <div
+      ref={containerRef}
+      className={`w-full ${needsScroll ? "overflow-x-auto" : ""}`}
+      style={{ minHeight: CHART_H }}
+    >
       <svg
         viewBox={`0 0 ${chartW} ${CHART_H}`}
         className="block h-auto"
-        style={{ width: `${chartW}px`, minWidth: "680px" }}
+        style={{ width: `${chartW}px`, height: `${CHART_H}px` }}
         preserveAspectRatio="xMidYMid meet"
         role="img"
         aria-label="Vehicle count line chart"
       >
-        {/* Grid lines */}
+        {yTicks.map(({ val, y }) => (
+          <line key={val} x1={PAD.left} y1={y} x2={chartW - PAD.right} y2={y}
+            stroke={gridColor} strokeWidth="0.75" strokeDasharray={val === 0 ? "none" : "3 3"} />
+        ))}
+        {yTicks.map(({ val, y }) => (
+          <text key={val} x={PAD.left - 8} y={y + 4} textAnchor="end"
+            fontSize={FONT_AXIS_Y} fill={textColor} fontFamily="monospace">{val}</text>
+        ))}
+        {intervals.map((label, i) => {
+          const timePart = label.split(" ")[1] || label;
+          const isHi = hiValid && hi === i;
+          return (
+            <text key={i} x={xOf(i)} y={PAD.top + INNER_H + 20} textAnchor="middle"
+              fontSize={FONT_AXIS_X}
+              fill={isHi ? highlightColor : textColor}
+              fontWeight={isHi ? "700" : "400"}
+              fontFamily="monospace">{timePart}</text>
+          );
+        })}
+        <line x1={PAD.left} y1={PAD.top} x2={PAD.left} y2={PAD.top + INNER_H}
+          stroke={axisColor} strokeWidth="1" />
+        <line x1={PAD.left} y1={PAD.top + INNER_H} x2={chartW - PAD.right} y2={PAD.top + INNER_H}
+          stroke={axisColor} strokeWidth="1" />
+        {hiValid ? (
+          <>
+            <rect
+              x={xOf(hi) - slotW / 2}
+              y={PAD.top}
+              width={slotW}
+              height={INNER_H}
+              fill={d ? "rgba(251,191,36,0.14)" : "rgba(251,191,36,0.2)"}
+              rx="4"
+            />
+            <line
+              x1={xOf(hi)}
+              y1={PAD.top}
+              x2={xOf(hi)}
+              y2={PAD.top + INNER_H}
+              stroke={highlightColor}
+              strokeWidth="2"
+              strokeDasharray="5 4"
+              opacity="0.85"
+            />
+          </>
+        ) : null}
+        <polygon
+          points={[
+            `${xOf(0)},${PAD.top + INNER_H}`,
+            ...values.map((v, i) => `${xOf(i)},${yOf(v)}`),
+            `${xOf(n - 1)},${PAD.top + INNER_H}`,
+          ].join(" ")}
+          fill={d ? "rgba(99,102,241,0.07)" : "rgba(99,102,241,0.06)"}
+        />
+        {/* Running average — dashed amber */}
+        {showMa ? (
+          <polyline points={maPts} fill="none" stroke={maColor}
+            strokeWidth="3" strokeDasharray="6 3"
+            strokeLinejoin="round" strokeLinecap="round" />
+        ) : null}
+        {/* Actual count — solid indigo */}
+        <polyline points={actualPts} fill="none" stroke={lineColor}
+          strokeWidth="3.5" strokeLinejoin="round" strokeLinecap="round" />
+        {n <= 50 && values.map((v, i) => {
+          const isHi = hiValid && hi === i;
+          return (
+            <circle key={`nd-${i}`} cx={xOf(i)} cy={yOf(v)}
+              r={isHi ? 8 : 4}
+              fill={isHi ? highlightColor : dotFill}
+              stroke={isHi ? (d ? "#fff" : "#92400e") : lineColor}
+              strokeWidth={isHi ? 2.5 : 2}
+            />
+          );
+        })}
+        {values.map((v, i) => (
+          <rect key={`tip-${i}`} x={xOf(i) - slotW / 2} y={PAD.top}
+            width={slotW} height={INNER_H} fill="transparent"
+            className="cursor-pointer"
+            onClick={() => onHighlightIndex?.(hi === i ? null : i)}>
+            <title>{`${intervals[i]}  →  count: ${v}${showMa && maValues ? `  |  avg: ${maValues[i]}` : ""}`}</title>
+          </rect>
+        ))}
+      </svg>
+    </div>
+  );
+}
+
+/** Bar chart — same intervals/direction as line graph; count label on each bar. */
+function IntervalBarChart({ intervals, values, theme, d }) {
+  const n = intervals?.length || 0;
+  const { containerRef, chartW, needsScroll } = useChartWidth(n, "bar");
+
+  if (!intervals || intervals.length === 0) {
+    return (
+      <p className={`text-sm text-center py-8 ${theme.textSub}`}>
+        No interval data available.
+      </p>
+    );
+  }
+
+  const innerW = chartW - PAD.left - PAD.right;
+  const slotW = innerW / Math.max(n, 1);
+  const barW = Math.min(34, Math.max(8, slotW * 0.65));
+  const maxVal = Math.max(...values, 1);
+  const range = maxVal || 1;
+
+  const yOf = (v) => PAD.top + INNER_H - (v / range) * INNER_H;
+  const barX = (i) => PAD.left + i * slotW + (slotW - barW) / 2;
+  const barCenterX = (i) => barX(i) + barW / 2;
+
+  const yTickCount = 5;
+  const yTicks = Array.from({ length: yTickCount + 1 }, (_, i) => {
+    const val = Math.round((maxVal / yTickCount) * i);
+    return { val, y: yOf(val) };
+  });
+
+  const barColor = d ? "#6366f1" : "#4f46e5";
+  const gridColor = d ? "#1e3052" : "#e2e8f0";
+  const axisColor = d ? "#475569" : "#94a3b8";
+  const textColor = d ? "#94a3b8" : "#64748b";
+  const valueLabelColor = d ? "#e2e8f0" : "#1e293b";
+  const showValueLabels = slotW >= 20;
+
+  return (
+    <div
+      ref={containerRef}
+      className={`w-full ${needsScroll ? "overflow-x-auto" : ""}`}
+      style={{ minHeight: CHART_H }}
+    >
+      <svg
+        viewBox={`0 0 ${chartW} ${CHART_H}`}
+        className="block h-auto"
+        style={{ width: `${chartW}px`, height: `${CHART_H}px` }}
+        preserveAspectRatio="xMidYMid meet"
+        role="img"
+        aria-label="Vehicle count bar chart"
+      >
         {yTicks.map(({ val, y }) => (
           <line
             key={val}
@@ -225,14 +492,13 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
           />
         ))}
 
-        {/* Y axis labels */}
         {yTicks.map(({ val, y }) => (
           <text
-            key={val}
-            x={PAD.left - 6}
+            key={`yl-${val}`}
+            x={PAD.left - 8}
             y={y + 4}
             textAnchor="end"
-            fontSize="10"
+            fontSize={FONT_AXIS_Y}
             fill={textColor}
             fontFamily="monospace"
           >
@@ -240,25 +506,20 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
           </text>
         ))}
 
-        {/* X axis labels */}
-        {xTicks.map(({ label, i }) => {
-          const timePart = label.split(" ")[1] || label;
-          return (
-            <text
-              key={i}
-              x={xOf(i)}
-              y={PAD.top + INNER_H + 16}
-              textAnchor="middle"
-              fontSize="9"
-              fill={textColor}
-              fontFamily="monospace"
-            >
-              {timePart}
-            </text>
-          );
-        })}
+        {intervals.map((label, i) => (
+          <text
+            key={`xl-${i}`}
+            x={barCenterX(i)}
+            y={PAD.top + INNER_H + 20}
+            textAnchor="middle"
+            fontSize={FONT_AXIS_X}
+            fill={textColor}
+            fontFamily="monospace"
+          >
+            {formatIntervalTime(label)}
+          </text>
+        ))}
 
-        {/* Axis lines */}
         <line
           x1={PAD.left}
           y1={PAD.top}
@@ -276,86 +537,39 @@ function LineChart({ intervals, values, suddenDrops, theme, d }) {
           strokeWidth="1"
         />
 
-        {/* Area fill (subtle) */}
-        <polygon
-          points={[
-            `${xOf(0)},${PAD.top + INNER_H}`,
-            ...values.map((v, i) => `${xOf(i)},${yOf(v)}`),
-            `${xOf(n - 1)},${PAD.top + INNER_H}`,
-          ].join(" ")}
-          fill={d ? "rgba(99,102,241,0.08)" : "rgba(99,102,241,0.07)"}
-        />
-
-        {/* Normal line */}
-        <polyline
-          points={pts}
-          fill="none"
-          stroke={lineColor}
-          strokeWidth="2"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-
-        {/* Drop segments in red */}
-        {dropSegments.map(({ i1, i2 }) => (
-          <line
-            key={`drop-${i1}`}
-            x1={xOf(i1)}
-            y1={yOf(values[i1])}
-            x2={xOf(i2)}
-            y2={yOf(values[i2])}
-            stroke={dropColor}
-            strokeWidth="2.5"
-            strokeLinecap="round"
-          />
-        ))}
-
-        {/* Dots on drop points */}
-        {(suddenDrops || []).map((drop, i) =>
-          drop ? (
-            <circle
-              key={`dd-${i}`}
-              cx={xOf(i)}
-              cy={yOf(values[i])}
-              r="4.5"
-              fill={dropDotFill}
-              stroke={dropColor}
-              strokeWidth="1.75"
-            />
-          ) : null
-        )}
-
-        {/* Normal dots (only when n is small enough) */}
-        {n <= 50 &&
-          values.map((v, i) =>
-            !(suddenDrops || [])[i] ? (
-              <circle
-                key={`nd-${i}`}
-                cx={xOf(i)}
-                cy={yOf(v)}
-                r="2.5"
-                fill={dotFill}
-                stroke={lineColor}
-                strokeWidth="1.25"
-              />
-            ) : null
-          )}
-
-        {/* Tooltip area — invisible rects per interval for hover title */}
-        {values.map((v, i) => (
-          <rect
-            key={`tip-${i}`}
-            x={xOf(i) - slotW / 2}
-            y={PAD.top}
-            width={slotW}
-            height={INNER_H}
-            fill="transparent"
-            className="cursor-crosshair"
-          >
-            <title>{`${intervals[i]}  →  count: ${v}${(suddenDrops || [])[i] ? "  ⚠ sudden drop" : ""}`}</title>
-          </rect>
-        ))}
-
+        {values.map((v, i) => {
+          const h = (v / range) * INNER_H;
+          const y = PAD.top + INNER_H - h;
+          const labelY = Math.max(PAD.top + 14, y - 6);
+          return (
+            <g key={`bar-${i}`}>
+              <rect
+                x={barX(i)}
+                y={y}
+                width={barW}
+                height={Math.max(h, v > 0 ? 1 : 0)}
+                rx="3"
+                fill={barColor}
+                opacity={0.92}
+              >
+                <title>{`${intervals[i]} → count: ${v}`}</title>
+              </rect>
+              {showValueLabels ? (
+                <text
+                  x={barCenterX(i)}
+                  y={labelY}
+                  textAnchor="middle"
+                  fontSize={FONT_AXIS_Y}
+                  fontWeight="600"
+                  fill={valueLabelColor}
+                  fontFamily="monospace"
+                >
+                  {v}
+                </text>
+              ) : null}
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
@@ -377,6 +591,9 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
     return peaks;
   }, [values]);
 
+  const n = intervals?.length || 0;
+  const { containerRef, chartW, needsScroll } = useChartWidth(n, "bar");
+
   if (!intervals || intervals.length === 0) {
     return (
       <p className={`text-sm text-center py-8 ${theme.textSub}`}>
@@ -385,11 +602,9 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
     );
   }
 
-  const n = intervals.length;
-  const chartW = Math.max(680, PAD.left + PAD.right + n * 36);
   const innerW = chartW - PAD.left - PAD.right;
   const slotW = innerW / Math.max(n, 1);
-  const barW = Math.min(28, Math.max(6, slotW * 0.65));
+  const barW = Math.min(34, Math.max(8, slotW * 0.65));
   const maxVal = Math.max(...values, 1);
   const range = maxVal || 1;
 
@@ -409,11 +624,15 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
   const textColor = d ? "#94a3b8" : "#64748b";
 
   return (
-    <div className="w-full overflow-x-auto">
+    <div
+      ref={containerRef}
+      className={`w-full ${needsScroll ? "overflow-x-auto" : ""}`}
+      style={{ minHeight: CHART_H }}
+    >
       <svg
         viewBox={`0 0 ${chartW} ${CHART_H}`}
         className="block h-auto"
-        style={{ width: `${chartW}px`, minWidth: "680px" }}
+        style={{ width: `${chartW}px`, height: `${CHART_H}px` }}
         preserveAspectRatio="xMidYMid meet"
         role="img"
         aria-label="Peak times bar chart"
@@ -434,10 +653,10 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
         {yTicks.map(({ val, y }) => (
           <text
             key={`yl-${val}`}
-            x={PAD.left - 6}
+            x={PAD.left - 8}
             y={y + 4}
             textAnchor="end"
-            fontSize="10"
+            fontSize={FONT_AXIS_Y}
             fill={textColor}
             fontFamily="monospace"
           >
@@ -449,9 +668,9 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
           <text
             key={`xl-${i}`}
             x={barX(i) + barW / 2}
-            y={PAD.top + INNER_H + 16}
+            y={PAD.top + INNER_H + 20}
             textAnchor="middle"
-            fontSize="9"
+            fontSize={FONT_AXIS_X}
             fill={textColor}
             fontFamily="monospace"
           >
@@ -487,7 +706,7 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
               y={y}
               width={barW}
               height={Math.max(h, v > 0 ? 1 : 0)}
-              rx="2"
+              rx="3"
               fill={isPeak ? barOrange : barBlue}
               opacity={isPeak ? 1 : 0.92}
             >
@@ -555,23 +774,33 @@ function HeatMapGrid({ intervals, movements, series, theme, d }) {
   const headerBg = d ? "#0a1525" : "#f8fafc";
   const borderClr = d ? "#1e3052" : "#e2e8f0";
   const stickyText = d ? "text-slate-300" : "text-slate-600";
+  const stickyHeaderStyle = {
+    backgroundColor: headerBg,
+    borderColor: borderClr,
+    // Cover sub-pixel gaps above sticky headers while scrolling (border-collapse artifact).
+    boxShadow: `0 -4px 0 0 ${headerBg}, 0 4px 0 0 ${headerBg}`,
+  };
+  const stickyTimeStyle = {
+    ...stickyHeaderStyle,
+    boxShadow: `0 -4px 0 0 ${headerBg}, 0 4px 0 0 ${headerBg}, 4px 0 0 0 ${headerBg}`,
+  };
 
   return (
-    <div className="w-full overflow-auto max-h-[min(520px,70vh)]">
-      <table className="border-collapse text-xs w-max min-w-full">
+    <div className="relative isolate w-full overflow-auto max-h-[min(520px,70vh)] [transform:translateZ(0)]">
+      <table className="border-separate border-spacing-0 text-xs w-max min-w-full">
         <thead>
           <tr>
             <th
-              className={`sticky left-0 top-0 z-20 px-2 py-2 text-left font-semibold border ${stickyText}`}
-              style={{ backgroundColor: headerBg, borderColor: borderClr }}
+              className={`sticky left-0 top-0 z-30 px-2 py-2 text-left font-semibold border ${stickyText}`}
+              style={stickyTimeStyle}
             >
               Time
             </th>
             {movements.map((mv) => (
               <th
                 key={mv}
-                className={`sticky top-0 z-10 px-2 py-2 text-center font-semibold font-mono border ${stickyText}`}
-                style={{ backgroundColor: headerBg, borderColor: borderClr, minWidth: 44 }}
+                className={`sticky top-0 z-20 px-2 py-2 text-center font-semibold font-mono border ${stickyText}`}
+                style={{ ...stickyHeaderStyle, minWidth: 44 }}
               >
                 {mv}
               </th>
@@ -583,7 +812,11 @@ function HeatMapGrid({ intervals, movements, series, theme, d }) {
             <tr key={label}>
               <td
                 className={`sticky left-0 z-10 px-2 py-1 font-mono whitespace-nowrap border ${stickyText}`}
-                style={{ backgroundColor: headerBg, borderColor: borderClr }}
+                style={{
+                  backgroundColor: headerBg,
+                  borderColor: borderClr,
+                  boxShadow: `4px 0 0 0 ${headerBg}`,
+                }}
               >
                 {formatIntervalTime(label)}
               </td>
@@ -702,67 +935,6 @@ function PeakHoursSummary({ intervals, values, theme, d }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Drop summary list                                                    */
-/* ------------------------------------------------------------------ */
-
-function DropList({ intervals, values, suddenDrops, theme, d }) {
-  const drops = useMemo(
-    () =>
-      (suddenDrops || [])
-        .map((flag, i) =>
-          flag && i > 0
-            ? {
-                time: intervals[i],
-                before: values[i - 1],
-                after: values[i],
-                pct: values[i - 1] > 0
-                  ? Math.round((1 - values[i] / values[i - 1]) * 100)
-                  : 100,
-              }
-            : null
-        )
-        .filter(Boolean),
-    [intervals, values, suddenDrops]
-  );
-
-  if (drops.length === 0) {
-    return (
-      <p className={`text-xs mt-3 ${theme.textSub}`}>
-        No sudden drops detected in this direction.
-      </p>
-    );
-  }
-
-  return (
-    <div className="mt-3">
-      <p className={`text-xs font-semibold mb-1.5 ${d ? "text-red-400" : "text-red-600"}`}>
-        Sudden drops detected ({drops.length})
-      </p>
-      <ul className="space-y-1">
-        {drops.map((dr, idx) => (
-          <li
-            key={idx}
-            className={`flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-lg border ${
-              d
-                ? "bg-red-950/30 border-red-800/40 text-red-300"
-                : "bg-red-50 border-red-200 text-red-700"
-            }`}
-          >
-            <svg className="w-3 h-3 flex-shrink-0" viewBox="0 0 12 12" fill="currentColor">
-              <path d="M6 1L1 10h10L6 1zm0 2.5 3.1 5.5H2.9L6 3.5zm-.5 2.5h1v2h-1zm0 2.5h1v1h-1z" />
-            </svg>
-            <span className="font-mono font-medium">{dr.time}</span>
-            <span className={d ? "text-red-400" : "text-red-500"}>
-              {dr.before} → {dr.after} ({dr.pct}% drop)
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
 /* Main panel                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -790,13 +962,25 @@ export function BtDataVisualPanel({
   const [selectedFile, setSelectedFile] = useState(0);
   const [selectedMovement, setSelectedMovement] = useState(null);
   const [visualType, setVisualType] = useState("line");
+  const [fromIdx, setFromIdx] = useState(null);
+  const [toIdx, setToIdx] = useState(null);
+  const [showRunningAvg, setShowRunningAvg] = useState(true);
+  const [highlightedIntervalIdx, setHighlightedIntervalIdx] = useState(null);
 
-  // Reset selections when result changes
+  // Reset all selections when result changes
   useEffect(() => {
     setSelectedFile(0);
     setSelectedMovement(null);
     setVisualType("line");
+    setFromIdx(null);
+    setToIdx(null);
+    setShowRunningAvg(true);
+    setHighlightedIntervalIdx(null);
   }, [result]);
+
+  useEffect(() => {
+    setHighlightedIntervalIdx(null);
+  }, [selectedFile, selectedMovement, fromIdx, toIdx, visualType]);
 
   const file = files[selectedFile] ?? null;
   const movements = file?.movements || [];
@@ -807,13 +991,31 @@ export function BtDataVisualPanel({
     : movements[0] ?? null;
 
   const series = activeMovement ? file?.series?.[activeMovement] : null;
-  const intervals = file?.intervals || [];
-  const values = series?.values || [];
-  const suddenDrops = series?.sudden_drops || [];
+  const allIntervals = file?.intervals || [];
+  const allValues = series?.values || [];
 
-  const totalDrops = useMemo(
-    () => (suddenDrops || []).filter(Boolean).length,
-    [suddenDrops]
+  // Apply time-range filter
+  const fStart = fromIdx ?? 0;
+  const fEnd   = toIdx   ?? Math.max(allIntervals.length - 1, 0);
+  const intervals = allIntervals.slice(fStart, fEnd + 1);
+  const values    = allValues.slice(fStart, fEnd + 1);
+
+  // Running average computed on full series first (better context at edges),
+  // then sliced to match the filtered window.
+  const maValues = useMemo(() => {
+    if (allValues.length === 0) return [];
+    return computeCenteredMA(allValues).slice(fStart, fEnd + 1);
+  }, [allValues, fStart, fEnd]);
+
+  const suddenDropCandidates = useMemo(
+    () => detectSuddenDropCandidates(intervals, values, maValues),
+    [intervals, values, maValues]
+  );
+
+  // Time options for the From/To dropdowns
+  const timeOptions = useMemo(
+    () => allIntervals.map((label, i) => ({ value: i, label: formatIntervalTime(label) })),
+    [allIntervals]
   );
 
   const peakHourCount = useMemo(() => {
@@ -960,6 +1162,8 @@ export function BtDataVisualPanel({
                 onChange={(val) => {
                   setSelectedFile(Number(val));
                   setSelectedMovement(null);
+                  setFromIdx(null);
+                  setToIdx(null);
                 }}
                 d={d}
                 theme={theme}
@@ -967,13 +1171,14 @@ export function BtDataVisualPanel({
               />
             ) : null}
 
-            {/* Visual type — right of File */}
+            {/* Visual type */}
             <ScrollableSelect
               label="Visual Type"
               value={visualType}
               maxVisible={10}
               options={[
                 { value: "line", label: "Line Graph" },
+                { value: "bar", label: "Bar Graph" },
                 { value: "heatmap", label: "Heat Map" },
                 { value: "peak", label: "Peak Times by Stat" },
               ]}
@@ -983,18 +1188,90 @@ export function BtDataVisualPanel({
               className="w-full max-w-xs min-w-[180px] sm:w-auto"
             />
 
-            {/* Direction — hidden for heat map (all directions shown at once) */}
+            {/* Direction — hidden for heat map */}
             {visualType !== "heatmap" && movements.length > 0 ? (
               <ScrollableSelect
                 label="Direction"
                 value={activeMovement || ""}
                 maxVisible={10}
                 options={movements.map((mv) => ({ value: mv, label: mv }))}
-                onChange={(val) => setSelectedMovement(val)}
+                onChange={(val) => {
+                  setSelectedMovement(val);
+                  setFromIdx(null);
+                  setToIdx(null);
+                }}
                 d={d}
                 theme={theme}
                 className="w-full max-w-[120px] sm:w-auto"
               />
+            ) : null}
+
+            {/* Time filter — From (non-heatmap only) */}
+            {visualType !== "heatmap" && timeOptions.length > 1 ? (
+              <ScrollableSelect
+                label="From"
+                value={fromIdx ?? 0}
+                maxVisible={10}
+                options={timeOptions}
+                onChange={(val) => {
+                  const idx = Number(val);
+                  setFromIdx(idx);
+                  if (toIdx !== null && idx > toIdx) setToIdx(idx);
+                }}
+                d={d}
+                theme={theme}
+                className="w-full max-w-[90px] sm:w-auto"
+              />
+            ) : null}
+
+            {/* Time filter — To (non-heatmap only) */}
+            {visualType !== "heatmap" && timeOptions.length > 1 ? (
+              <ScrollableSelect
+                label="To"
+                value={toIdx ?? timeOptions.length - 1}
+                maxVisible={10}
+                options={timeOptions}
+                onChange={(val) => {
+                  const idx = Number(val);
+                  setToIdx(idx);
+                  if (fromIdx !== null && idx < fromIdx) setFromIdx(idx);
+                }}
+                d={d}
+                theme={theme}
+                className="w-full max-w-[90px] sm:w-auto"
+              />
+            ) : null}
+
+            {/* Running avg toggle — line graph only */}
+            {visualType === "line" ? (
+              <label
+                className={`flex items-center gap-2 cursor-pointer select-none pb-0.5 ${
+                  d ? "text-slate-300" : "text-slate-700"
+                }`}
+              >
+                <span className={`text-xs font-medium ${theme.textSub}`}>Running avg</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showRunningAvg}
+                  onClick={() => setShowRunningAvg((v) => !v)}
+                  className={`relative inline-flex h-5 w-9 flex-shrink-0 rounded-full border transition-colors ${
+                    showRunningAvg
+                      ? d
+                        ? "bg-amber-500/80 border-amber-400"
+                        : "bg-amber-500 border-amber-500"
+                      : d
+                        ? "bg-[#1e3052] border-[#334155]"
+                        : "bg-slate-200 border-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      showRunningAvg ? "translate-x-4" : "translate-x-0.5"
+                    } mt-0.5`}
+                  />
+                </button>
+              </label>
             ) : null}
           </div>
 
@@ -1006,29 +1283,21 @@ export function BtDataVisualPanel({
                   <>
                     {file.file_name}
                     <span className={`ml-2 font-normal ${theme.textSub}`}>
-                      ({intervals.length} intervals × {movements.length} directions)
+                      ({allIntervals.length} intervals × {movements.length} directions)
                     </span>
                   </>
                 ) : (
                   <>
                     {file.file_name} — {activeMovement}
                     <span className={`ml-2 font-normal ${theme.textSub}`}>
-                      ({intervals.length} intervals)
+                      ({intervals.length} interval{intervals.length !== 1 ? "s" : ""}
+                      {intervals.length < allIntervals.length
+                        ? ` of ${allIntervals.length}`
+                        : ""})
                     </span>
                   </>
                 )}
               </p>
-              {visualType === "line" && totalDrops > 0 ? (
-                <span
-                  className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
-                    d
-                      ? "bg-red-900/40 text-red-300 border border-red-700/40"
-                      : "bg-red-100 text-red-700 border border-red-300"
-                  }`}
-                >
-                  {totalDrops} drop{totalDrops !== 1 ? "s" : ""} detected
-                </span>
-              ) : null}
               {visualType === "peak" && peakHourCount > 0 ? (
                 <span
                   className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
@@ -1040,20 +1309,50 @@ export function BtDataVisualPanel({
                   {peakHourCount} peak time{peakHourCount !== 1 ? "s" : ""}
                 </span>
               ) : null}
+              {visualType === "line" && suddenDropCandidates.length > 0 ? (
+                <span
+                  className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                    d
+                      ? "bg-amber-900/40 text-amber-300 border border-amber-700/40"
+                      : "bg-amber-100 text-amber-800 border border-amber-300"
+                  }`}
+                >
+                  {suddenDropCandidates.length} to check
+                </span>
+              ) : null}
             </div>
           )}
 
           {/* Line graph */}
           {visualType === "line" && activeMovement && intervals.length > 0 && (
             <div
-              className={`w-full rounded-xl border p-2 pt-3 ${
+              className={`w-full rounded-xl border p-3 pt-4 ${
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
               <LineChart
                 intervals={intervals}
                 values={values}
-                suddenDrops={suddenDrops}
+                maValues={maValues}
+                showRunningAvg={showRunningAvg}
+                highlightIndex={highlightedIntervalIdx}
+                onHighlightIndex={setHighlightedIntervalIdx}
+                theme={theme}
+                d={d}
+              />
+            </div>
+          )}
+
+          {/* Bar graph — same intervals/direction as line graph */}
+          {visualType === "bar" && activeMovement && intervals.length > 0 && (
+            <div
+              className={`w-full rounded-xl border p-3 pt-4 ${
+                d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
+              }`}
+            >
+              <IntervalBarChart
+                intervals={intervals}
+                values={values}
                 theme={theme}
                 d={d}
               />
@@ -1063,7 +1362,7 @@ export function BtDataVisualPanel({
           {/* Heat map — time rows × direction columns */}
           {visualType === "heatmap" && movements.length > 0 && intervals.length > 0 && (
             <div
-              className={`w-full rounded-xl border p-2 pt-3 ${
+              className={`w-full overflow-hidden rounded-xl border ${
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
@@ -1080,7 +1379,7 @@ export function BtDataVisualPanel({
           {/* Peak times bar chart */}
           {visualType === "peak" && activeMovement && intervals.length > 0 && (
             <div
-              className={`w-full rounded-xl border p-2 pt-3 ${
+              className={`w-full rounded-xl border p-3 pt-4 ${
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
@@ -1096,47 +1395,61 @@ export function BtDataVisualPanel({
           {visualType === "line" ? (
             <>
               {/* Legend */}
-              <div className="flex flex-wrap gap-4 text-xs">
+              <div className="flex flex-wrap gap-4 text-sm">
                 <span className="flex items-center gap-1.5">
                   <span
-                    className="inline-block w-6 h-0.5 rounded"
+                    className="inline-block w-7 h-0.5 rounded"
                     style={{ backgroundColor: d ? "#818cf8" : "#6366f1" }}
                   />
-                  <span className={theme.textSub}>Count / interval</span>
+                  <span className={theme.textSub}>Actual count</span>
                 </span>
-                <span className="flex items-center gap-1.5">
-                  <span
-                    className="inline-block w-6 h-0.5 rounded"
-                    style={{ backgroundColor: "#ef4444" }}
-                  />
-                  <span className={d ? "text-red-400" : "text-red-600"}>Sudden drop</span>
-                </span>
+                {showRunningAvg ? (
+                  <span className="flex items-center gap-1.5">
+                    <svg width="28" height="2" className="inline-block">
+                      <line x1="0" y1="1" x2="28" y2="1"
+                        stroke={d ? "#fbbf24" : "#d97706"}
+                        strokeWidth="2" strokeDasharray="6 3" />
+                    </svg>
+                    <span className={d ? "text-amber-400" : "text-amber-600"}>Running avg</span>
+                  </span>
+                ) : null}
               </div>
 
-              {/* Drops list */}
-              {activeMovement && (
-                <DropList
-                  intervals={intervals}
-                  values={values}
-                  suddenDrops={suddenDrops}
+              {activeMovement ? (
+                <SuddenDropCheckList
+                  candidates={suddenDropCandidates}
+                  selectedIndex={highlightedIntervalIdx}
+                  onSelectIndex={setHighlightedIntervalIdx}
                   theme={theme}
                   d={d}
                 />
-              )}
+              ) : null}
+            </>
+          ) : visualType === "bar" ? (
+            <>
+              <div className="flex flex-wrap gap-4 text-sm">
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className="inline-block w-3.5 h-3.5 rounded-sm"
+                    style={{ backgroundColor: d ? "#6366f1" : "#4f46e5" }}
+                  />
+                  <span className={theme.textSub}>Count / interval</span>
+                </span>
+              </div>
             </>
           ) : visualType === "peak" ? (
             <>
-              <div className="flex flex-wrap gap-4 text-xs">
+              <div className="flex flex-wrap gap-4 text-sm">
                 <span className="flex items-center gap-1.5">
                   <span
-                    className="inline-block w-3 h-3 rounded-sm"
+                    className="inline-block w-3.5 h-3.5 rounded-sm"
                     style={{ backgroundColor: d ? "#3b82f6" : "#2563eb" }}
                   />
                   <span className={theme.textSub}>Count / interval</span>
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span
-                    className="inline-block w-3 h-3 rounded-sm"
+                    className="inline-block w-3.5 h-3.5 rounded-sm"
                     style={{ backgroundColor: d ? "#f97316" : "#ea580c" }}
                   />
                   <span className={d ? "text-orange-400" : "text-orange-600"}>Peak time</span>

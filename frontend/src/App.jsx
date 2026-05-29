@@ -13,6 +13,12 @@ import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
 
+/** Centered app column — ~75% viewport width, capped on ultrawide screens. */
+const APP_SHELL = "w-[75%] max-w-[1500px] min-w-[min(100%,320px)] mx-auto px-4 sm:px-6";
+/** Drop / pick area — taller min height so the box is not overly flat at wide widths. */
+const PICK_AREA_CLASS =
+  "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
+
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
   const remaining = Math.max(0, existingFiles.length - preview.length);
@@ -399,7 +405,7 @@ export default function App() {
           u.d ? "bg-[#0a1525]/90 border-[#1e3052]" : "bg-white/90 border-slate-200"
         } shadow-sm`}
       >
-        <div className="mx-auto max-w-3xl px-6 h-14 flex items-center justify-between">
+        <div className={`${APP_SHELL} h-14 flex items-center justify-between`}>
           <div>
             <span className={`text-sm font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</span>
             <span className={`ml-2 text-xs ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
@@ -433,7 +439,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-3xl px-6 py-8 space-y-5">
+      <main className={`${APP_SHELL} py-8 space-y-5`}>
         <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {UPLOAD_TABS.map((tab) => {
@@ -655,7 +661,7 @@ export default function App() {
                 type="button"
                 onClick={u.onSelectFolder}
                 aria-label="Choose TXT file or drag TXT files here"
-                className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
+                className={`${PICK_AREA_CLASS} ${
                   u.folderDragActive
                     ? u.d
                       ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
@@ -737,7 +743,7 @@ export default function App() {
                     ? "Choose files or drag files here"
                     : "Choose folder or drag a folder here"
                 }
-                className={`w-full rounded-2xl border-2 border-dashed min-h-[148px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer ${
+                className={`${PICK_AREA_CLASS} ${
                   u.folderDragActive
                     ? u.d
                       ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
