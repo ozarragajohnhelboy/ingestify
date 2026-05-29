@@ -4,6 +4,16 @@ const ISSUE_SECTIONS = [
   { key: "missing_intervals", label: "Missing intervals", detail: (item) => item.interval },
   { key: "empty_cells", label: "Empty count cells", detail: (item) => `${item.time} · ${item.column}` },
   {
+    key: "decimal_count_cells",
+    label: "Decimal count cells",
+    detail: (item) => `${item.time} · ${item.column} = "${item.value}" (must be whole number)`,
+  },
+  {
+    key: "negative_count_cells",
+    label: "Negative count cells",
+    detail: (item) => `${item.time} · ${item.column} = "${item.value}" (must be zero or greater)`,
+  },
+  {
     key: "invalid_numeric_cells",
     label: "Non-numeric count cells",
     detail: (item) => `${item.time} · ${item.column} = "${item.value}"`,
@@ -23,6 +33,8 @@ function onlyMissingIntervals(file) {
   return (
     (c.missing_intervals || 0) > 0 &&
     (c.empty_cells || 0) === 0 &&
+    (c.decimal_count_cells || 0) === 0 &&
+    (c.negative_count_cells || 0) === 0 &&
     (c.invalid_numeric_cells || 0) === 0 &&
     (c.null_count_values || 0) === 0 &&
     (c.db_missing_intervals || 0) === 0
