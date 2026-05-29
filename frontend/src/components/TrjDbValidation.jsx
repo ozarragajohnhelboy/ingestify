@@ -248,7 +248,7 @@ function IssueTable({ issueRows, theme, d }) {
 /**
  * TRJ Upload validation part 2 - latest-run database-only quality results.
  */
-export function TrjDbValidationPanel({ result, loading, error, onClose, theme, d }) {
+export function TrjDbValidationPanel({ result, loading, error, onClose, onRecheck, theme, d }) {
   const [showAllFiles, setShowAllFiles] = useState(false);
   const boxCls = d ? "border-[#1e3052] bg-[#0a1525]/70" : "border-slate-200 bg-slate-50/90";
   const innerCls = d ? "border-[#1e3052] bg-[#070d1a]/60" : "border-slate-200 bg-white/70";
@@ -266,13 +266,25 @@ export function TrjDbValidationPanel({ result, loading, error, onClose, theme, d
             Reviews the latest TRJ upload and highlights missing files, missing time windows, and files that need attention.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className={`flex-shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold ${theme.textSub} hover:text-blue-400`}
-        >
-          Close
-        </button>
+        <div className="flex flex-shrink-0 items-center gap-2">
+          {onRecheck ? (
+            <button
+              type="button"
+              onClick={onRecheck}
+              disabled={loading}
+              className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${theme.textSub} hover:text-blue-400 disabled:cursor-not-allowed disabled:opacity-50`}
+            >
+              Recheck
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onClose}
+            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${theme.textSub} hover:text-blue-400`}
+          >
+            Close
+          </button>
+        </div>
       </div>
 
       {loading ? <p className={`text-sm ${theme.textMuted}`}>Checking latest TRJ database records...</p> : null}

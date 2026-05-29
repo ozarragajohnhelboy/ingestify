@@ -71,9 +71,11 @@ export default function App() {
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   const [adUser, setAdUser] = useState(null);
   const [mcResultTab, setMcResultTab] = useState("results");
+  const [trjResultTab, setTrjResultTab] = useState("results");
 
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
+  useEffect(() => { setTrjResultTab("results"); }, [u.dbValidationResult]);
 
   // Fetch the Windows AD user once on mount and set as default header for all uploads.
   useEffect(() => {
@@ -348,6 +350,53 @@ export default function App() {
           : []),
       ].sort((a, b) => String(a.fileName || "").localeCompare(String(b.fileName || "")))
     : [];
+  const trjAnalyticsRows =
+    u.isTrjUpload && Array.isArray(u.dbValidationResult?.results)
+      ? (() => {
+          const fileRows = u.dbValidationResult.results
+            .filter((row) => Array.isArray(row.rows) && row.rows.length > 0)
+            .map((row, i) => ({
+              id: `trj-${row.trans_id || row.file_name || i}`,
+              fileName: row.file_name || `TRJ file ${i + 1}`,
+              kind: "volume",
+              rows: row.rows,
+              run_trans_id: u.dbValidationResult.run_trans_id || null,
+              source_trans_id: row.trans_id || null,
+            }));
+          const allRows = fileRows.flatMap((row) => row.rows || []);
+          const dayRows = new Map();
+          for (const row of allRows) {
+            const match = String(row.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+            if (!match) continue;
+            const [, year, month, day] = match;
+            const key = `${year}-${month}-${day}`;
+            if (!dayRows.has(key)) {
+              dayRows.set(key, {
+                id: `trj-day-${key}`,
+                fileName: `${Number(month)}/${Number(day)} files`,
+                kind: "volume",
+                rows: [],
+                run_trans_id: u.dbValidationResult.run_trans_id || null,
+                source_trans_id: null,
+              });
+            }
+            dayRows.get(key).rows.push(row);
+          }
+          return allRows.length
+            ? [
+                {
+                  id: `trj-all-${u.dbValidationResult.run_trans_id || "latest"}`,
+                  fileName: "All TRJ files",
+                  kind: "volume",
+                  rows: allRows,
+                  run_trans_id: u.dbValidationResult.run_trans_id || null,
+                  source_trans_id: null,
+                },
+                ...[...dayRows.values()].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+              ]
+            : fileRows;
+        })()
+      : [];
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
@@ -466,7 +515,7 @@ export default function App() {
                 theme={u.theme}
                 d={u.d}
               />
-              {u.showBtDbValidationTab ? (
+              {u.showBtDataVisualTab ? (
                 <BtDataVisualTab
                   open={u.dataVisualOpen}
                   onClick={u.onToggleDataVisual}
@@ -476,7 +525,7 @@ export default function App() {
               ) : null}
             </div>
           ) : null}
-          {u.isBtUpload && u.dataVisualOpen ? (
+          {u.showBtDataVisualTab && u.dataVisualOpen ? (
             <BtDataVisualPanel
               projectId={u.projectId}
               locationId={u.locationId}
@@ -490,14 +539,17 @@ export default function App() {
               theme={u.theme}
               d={u.d}
             />
-          ) : u.isBtUpload && u.dbValidationOpen ? (
+          ) : u.showBtDbValidationTab && u.dbValidationOpen ? (
             <BtDbValidationPanel
               projectId={u.projectId}
               locationId={u.locationId}
               result={u.dbValidationResult}
               loading={u.dbValidationLoading}
+              acknowledgedMap={u.dbValidationAck}
               onClose={u.onCloseDbValidation}
               onRecheck={u.onRecheckDbValidation}
+              onToggleAcknowledge={u.onToggleDbValidationAck}
+              onAcknowledgeAll={u.onAcknowledgeAllMissingIntervals}
               theme={u.theme}
               d={u.d}
             />
@@ -565,7 +617,7 @@ export default function App() {
                   <input
                     type="text"
                     value={u.locationId}
-                    onChange={(e) => u.setLocationId(e.target.value)}
+                  onChange={(e) => u.setLocationId(e.target.value)}
                     placeholder="e.g. 360050 or 001"
                     className={`${u.inputCls} ${
                       u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
@@ -1245,14 +1297,51 @@ export default function App() {
             )}
 
             {u.isTrjUpload && u.dbValidationOpen ? (
-              <TrjDbValidationPanel
-                result={u.dbValidationResult}
-                loading={u.dbValidationLoading}
-                error={u.dbValidationError}
-                onClose={u.onCloseDbValidation}
-                theme={u.theme}
-                d={u.d}
-              />
+              <div className="space-y-3">
+                <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
+                  {[
+                    { id: "results", label: "File Results" },
+                    { id: "analytics", label: "Analytics" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      disabled={tab.disabled}
+                      onClick={() => setTrjResultTab(tab.id)}
+                      className={`flex-1 text-xs font-semibold py-2 px-3 transition-colors ${
+                        tab.disabled
+                          ? u.d ? "text-slate-600 cursor-not-allowed" : "text-slate-300 cursor-not-allowed"
+                          : trjResultTab === tab.id
+                            ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
+                            : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                      }`}
+                    >
+                      {tab.label}
+                      {tab.id === "analytics" && trjAnalyticsRows.length > 0 && (
+                        <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
+                          trjResultTab === "analytics"
+                            ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
+                            : u.d ? "border-slate-600/50 text-slate-500" : "border-slate-200 text-slate-400"
+                        }`}>{trjAnalyticsRows.length}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+
+                {trjResultTab === "results" ? (
+                  <TrjDbValidationPanel
+                    result={u.dbValidationResult}
+                    loading={u.dbValidationLoading}
+                    error={u.dbValidationError}
+                    onClose={u.onCloseDbValidation}
+                    onRecheck={u.onRecheckDbValidation}
+                    theme={u.theme}
+                    d={u.d}
+                  />
+                ) : (
+                  <McAnalytics analyticsRows={trjAnalyticsRows} d={u.d} timeMode="raw" />
+                )}
+              </div>
             ) : null}
 
             {u.isMetrocountUpload && metrocountResultRows.length > 0 && (() => {

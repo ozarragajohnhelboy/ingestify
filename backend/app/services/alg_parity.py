@@ -218,6 +218,8 @@ def infer_vehicle_types(
         return ["BT-DUALS"]
     if re.search(r"\bht\b", hint) or any(token in hint for token in ("heavy", "truck", "trucks")):
         return ["BT-TRUCKS"]
+    if re.search(r"\bgolf[\s-]?cart\b", hint):
+        return ["BT-GOLF-CART"]
     return ["BT-CARS"]
 
 
@@ -243,6 +245,14 @@ MANUAL_COUNT_FOLDER_BT: dict[str, str] = {
     "DUALS": "BT-DUALS",
     "TRUCKS": "BT-TRUCKS",
     "TTST": "BT-TTST",
+    "TOTALS": "BT-TOTALS",
+    "RTOR": "BT-RTOR",
+    "C-E-SCOOTER": "BT-C-E-SCOOTER",
+    "C-SCOOTER": "BT-C-SCOOTER",
+    "E-SCOOTER": "BT-E-SCOOTER",
+    "SCOOTER": "BT-SCOOTER",
+    "OTHERS": "BT-OTHERS",
+    "GOLF-CART": "BT-GOLF-CART",
     **{f"CLASS-{n}": f"BT-CLASS-{n:02d}" for n in range(1, 14)},
 }
 
@@ -261,6 +271,22 @@ _MANUAL_COUNT_FOLDER_ALIASES = {
     "DUALS": "DUALS",
     "DUAL": "DUALS",
     "TTST": "TTST",
+    "TOTALS": "TOTALS",
+    "TOTAL": "TOTALS",
+    "RTOR": "RTOR",
+    "C-E-SCOOTER": "C-E-SCOOTER",
+    "CE-SCOOTER": "C-E-SCOOTER",
+    "CESCOOTER": "C-E-SCOOTER",
+    "C-SCOOTER": "C-SCOOTER",
+    "CSCOOTER": "C-SCOOTER",
+    "E-SCOOTER": "E-SCOOTER",
+    "ESCOOTER": "E-SCOOTER",
+    "SCOOTER": "SCOOTER",
+    "OTHERS": "OTHERS",
+    "OTHER": "OTHERS",
+    "GOLF-CART": "GOLF-CART",
+    "GOLFCART": "GOLF-CART",
+    "GOLF CART": "GOLF-CART",
     # Class 1-13: accept "CLASS 1", "CLASS1", "CLASS-1" → canonical "CLASS-1"
     **{f"CLASS {n}": f"CLASS-{n}" for n in range(1, 14)},
     **{f"CLASS{n}": f"CLASS-{n}" for n in range(1, 14)},
@@ -276,8 +302,9 @@ def csv_type_code_for_folder(folder: str | None) -> str | None:
 
 
 def manual_count_folder_from_object_name(object_name: str) -> str | None:
-    """Extract Cars/Bikes/Peds/… from GCS path Manual-counts/<Folder>/…"""
-    parts = [p.upper() for p in Path(object_name.replace("\\", "/")).parts]
+    """Extract Cars/Bikes/Peds/… from GCS path Manual-counts/<Folder>/… or filename token (e.g. HT)."""
+    norm = object_name.replace("\\", "/")
+    parts = [p.upper() for p in Path(norm).parts]
     for idx, part in enumerate(parts):
         if part in ("CSV", "MANUAL-COUNTS") and idx + 1 < len(parts):
             candidate = _MANUAL_COUNT_FOLDER_ALIASES.get(parts[idx + 1].upper())
@@ -287,6 +314,11 @@ def manual_count_folder_from_object_name(object_name: str) -> str | None:
         candidate = _MANUAL_COUNT_FOLDER_ALIASES.get(part)
         if candidate:
             return candidate
+    stem_searchable = re.sub(r"[^a-z0-9]+", " ", Path(norm).stem.lower())
+    if re.search(r"\bht\b", stem_searchable):
+        return "TRUCKS"
+    if re.search(r"\bgolf[\s-]?cart\b", stem_searchable):
+        return "GOLF-CART"
     return None
 
 

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models.generator import DimJobTrans
 from app.services import job_trans_store
+from app.services.vehicle_type_lookup import canonicalize_types_for_storage
 
 _FPS = 25.0
 _MOVEMENT_BY_ENTRY_EXIT = {
@@ -361,6 +362,11 @@ Input:
 Output:
     The created DimJobTrans record for the ingested TRJ file.
 """
+def _normalize_trj_row_types(db: Session, rows: list[dict], *, object_name: str | None) -> None:
+    for row in rows:
+        row["types"] = canonicalize_types_for_storage(db, row.get("types"), object_name=object_name)
+
+
 def ingest_trj_file(
     db: Session,
     *,
@@ -371,6 +377,7 @@ def ingest_trj_file(
     object_name = source.get("object_name")
     capture_date = _parse_start_datetime_from_object_name(object_name)
     rows = build_trj_rows(object_name, Path(local_path), file_start=capture_date)
+    _normalize_trj_row_types(db, rows, object_name=object_name)
     dim = job_trans_store.create_dim_job_trans(
         db,
         run=run,
@@ -398,6 +405,7 @@ def ingest_trj_bytes(
     capture_date = _parse_start_datetime_from_object_name(object_name)
     payload = load_trj_payload_bytes(content, suffix=Path(str(object_name or "")).suffix)
     rows = build_trj_rows_from_payload(object_name, payload, file_start=capture_date)
+    _normalize_trj_row_types(db, rows, object_name=object_name)
     dim = job_trans_store.create_dim_job_trans(
         db,
         run=run,

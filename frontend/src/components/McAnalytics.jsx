@@ -221,11 +221,34 @@ function ChartTypeDropdown({ chartKey, value, onChange, d }) {
   );
 }
 
+function fmtIntervalLabel(ts, includeDate = false) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!match) return String(ts || "");
+  const [, , month, day, hourRaw, minute] = match;
+  const hour = Number(hourRaw);
+  const suffix = hour < 12 ? "AM" : "PM";
+  const hour12 = hour % 12 || 12;
+  const time = `${hour12}:${minute} ${suffix}`;
+  return includeDate ? `${Number(month)}/${Number(day)} ${time}` : time;
+}
+
+function fmtIntervalDate(ts, withYear = false) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return String(ts || "");
+  const [, year, month, day] = match;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    ...(withYear ? { year: "numeric" } : {}),
+  });
+}
+
 function StatCard({ label, value, sub, d }) {
   return (
     <div className={`rounded-xl border px-4 py-3 ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
       <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
-      <p className={`text-sm font-bold leading-tight truncate ${d ? "text-slate-100" : "text-slate-900"}`}>{value}</p>
+      <p className={`text-sm font-bold leading-tight break-words ${d ? "text-slate-100" : "text-slate-900"}`}>{value}</p>
       {sub && <p className={`text-[11px] mt-0.5 truncate ${d ? "text-slate-400" : "text-slate-500"}`}>{sub}</p>}
     </div>
   );
@@ -535,8 +558,9 @@ function buildWaterfallData(data) {
  *
  * @param {Array} analyticsRows  Array of { id, fileName, kind, rows, run_trans_id, source_trans_id } from successful uploads.
  * @param {boolean} d            Dark mode flag.
+ * @param {"hourly"|"raw"} timeMode  Time aggregation mode.
  */
-export default function McAnalytics({ analyticsRows, d }) {
+export default function McAnalytics({ analyticsRows, d, timeMode = "hourly" }) {
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
@@ -622,6 +646,16 @@ export default function McAnalytics({ analyticsRows, d }) {
     const avg = entries.length ? Math.round(total / entries.length) : 0;
     const first = entries[0]?.[0];
     const last = entries.at(-1)?.[0];
+    if (timeMode === "raw") {
+      const dateRange =
+        first && last
+          ? first.slice(0, 10) === last.slice(0, 10)
+            ? fmtIntervalDate(first, true)
+            : `${fmtIntervalDate(first, true)} to ${fmtIntervalDate(last, true)}`
+          : "-";
+      const peakLabel = peak ? fmtIntervalLabel(peak[0], true) : "-";
+      return { total, avg, peakLabel, peakCount: peak?.[1] ?? 0, dateRange };
+    }
     const fmt = (ts, opts) => (ts ? new Date(ts).toLocaleDateString("en-US", opts) : "—");
     const dateRange =
       first && last
@@ -675,11 +709,14 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   // ── Class Distribution ─────────────────────────────────────────────
   const classData = useMemo(() => {
-    if (kind !== "class") return [];
-    const totals = new Array(13).fill(0);
+    const totals = new Map();
     for (const r of rows) {
-      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
-      if (n >= 1 && n <= 13) totals[n - 1] += r.count_value ?? 0;
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim();
+        if (!/^FHWA\d+$/i.test(key)) continue;
+        if (!key) continue;
+        totals.set(key, (totals.get(key) ?? 0) + (r.count_value ?? 0));
+      }
     }
     return totals.map((count, i) => ({ label: `C${i + 1}`, name: FHWA_NAMES[i], count }));
   }, [rows, kind]);
@@ -712,6 +749,31 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   // ── Heatmap ────────────────────────────────────────────────────────
   const heatmap = useMemo(() => {
+    if (timeMode === "raw") {
+      const byDate = new Map();
+      for (const r of rows) {
+        const match = String(r.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2})/);
+        if (!match) continue;
+        const [, year, month, day, hourRaw] = match;
+        const key = `${year}-${month}-${day}`;
+        const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+        if (!byDate.has(key)) {
+          byDate.set(key, {
+            key,
+            label: DAYS[date.getUTCDay()],
+            dateLabel: `${Number(month)}/${Number(day)}`,
+            values: new Array(24).fill(0),
+          });
+        }
+        let hour = Number(hourRaw);
+        if (kind === "class") hour = (hour + 1) % 24;
+        byDate.get(key).values[hour] += r.count_value ?? 0;
+      }
+      const heatRows = [...byDate.values()].sort((a, b) => a.key.localeCompare(b.key));
+      const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
+      return { rows: heatRows, max };
+    }
+
     const grid = Array.from({ length: 24 }, () => new Array(7).fill(0));
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -779,6 +841,28 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   // ── Day of Week ────────────────────────────────────────────────────
   const dayOfWeekData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byDate = new Map();
+      for (const r of rows) {
+        const match = String(r.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!match) continue;
+        const [, year, month, day] = match;
+        const key = `${year}-${month}-${day}`;
+        const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+        if (!byDate.has(key)) {
+          byDate.set(key, {
+            key,
+            day: DAYS_FULL[date.getUTCDay()],
+            short: DAYS[date.getUTCDay()],
+            dateLabel: `${Number(month)}/${Number(day)}`,
+            count: 0,
+          });
+        }
+        byDate.get(key).count += r.count_value ?? 0;
+      }
+      return [...byDate.values()].sort((a, b) => a.key.localeCompare(b.key));
+    }
+
     const byDay = new Array(7).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -791,6 +875,25 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   // ── Peak Hours ─────────────────────────────────────────────────────
   const peakHoursData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byTs = new Map();
+      for (const r of rows) {
+        if (!r.interval_start) continue;
+        byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+      }
+      const sortedKeys = [...byTs.keys()].sort();
+      const firstDay = String(sortedKeys[0] || "").slice(0, 10);
+      const lastDay = String(sortedKeys.at(-1) || "").slice(0, 10);
+      const includeDate = firstDay !== lastDay;
+      return [...byTs.entries()]
+        .map(([ts, count]) => ({
+          hour: fmtIntervalLabel(ts, includeDate),
+          hourNum: ts,
+          count,
+        }))
+        .sort((a, b) => b.count - a.count);
+    }
+
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -803,6 +906,23 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   // ── Hourly Volume ──────────────────────────────────────────────────
   const hourlyVolumeData = useMemo(() => {
+    if (timeMode === "raw") {
+      const byTs = new Map();
+      for (const r of rows) {
+        if (!r.interval_start) continue;
+        byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+      }
+      const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
+      const firstDay = String(sorted[0]?.[0] || "").slice(0, 10);
+      const lastDay = String(sorted.at(-1)?.[0] || "").slice(0, 10);
+      const includeDate = firstDay !== lastDay;
+      return sorted.map(([ts, count]) => ({
+        hour: fmtIntervalLabel(ts, includeDate),
+        hourNum: ts,
+        count,
+      }));
+    }
+
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -912,9 +1032,9 @@ export default function McAnalytics({ analyticsRows, d }) {
   const heatHigh = d ? [56, 189, 248] : [37, 99, 235];
   const palette = d ? CLASS_PALETTE_DARK : CLASS_PALETTE_LIGHT;
 
-  function heatBg(val) {
+  function heatBg(val, max = heatmap.max) {
     if (!val) return heatLow;
-    const alpha = Math.min(1, 0.1 + (val / heatmap.max) * 0.9);
+    const alpha = Math.min(1, 0.1 + (val / max) * 0.9);
     return `rgba(${heatHigh[0]},${heatHigh[1]},${heatHigh[2]},${alpha.toFixed(2)})`;
   }
 
@@ -1513,7 +1633,7 @@ export default function McAnalytics({ analyticsRows, d }) {
           {chartTab === "distribution" && (
             <div className={`grid gap-4 grid-cols-1 ${kind === "class" ? "lg:grid-cols-2" : ""}`}>
               {/* Class Distribution */}
-              {kind === "class" && (
+              {classData.length > 0 && (
                 <div className={`${card} p-4`}>
                   <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                     <p className={secTitle + " mb-0"}>Class Distribution</p>
@@ -1591,7 +1711,7 @@ export default function McAnalytics({ analyticsRows, d }) {
           {chartTab === "details" && (
             <div className="space-y-4">
               <div className={`${card} p-4`}>
-                <p className={secTitle}>Top 10 Peak Hours</p>
+                <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
                 <div className="space-y-2">
                   {peakHoursData.slice(0, 10).map((item, idx) => {
                     const maxCount = peakHoursData[0]?.count || 1;
