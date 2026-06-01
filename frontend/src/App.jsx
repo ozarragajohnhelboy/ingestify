@@ -667,7 +667,7 @@ export default function App() {
           </div>
           <p className={`text-sm ${u.isTrjUpload ? "mb-3" : "mb-6"} ${u.theme.textSub}`}>
             {u.isMetrocountUpload ? (
-              <>Upload MetroCount TXT files. Project ID is inferred from numeric filenames when available.</>
+              <>Upload MetroCount .txt or .prn files. Project ID is inferred from numeric filenames.</>
             ) : u.isTrjUpload ? (
               <>Select the GCS folder that contains the TRJ files.</>
             ) : (
