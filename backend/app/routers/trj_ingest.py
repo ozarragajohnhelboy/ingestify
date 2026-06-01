@@ -186,8 +186,7 @@ def _trj_folder_counts(*, source_prefix: str, blobs: list) -> list[TrjFolderCoun
     if prefix:
         prefix = f"{prefix}/"
 
-    visible_folders = _detect_trj_child_folders(source_prefix=source_prefix)
-    counts: dict[str, int] = {folder: 0 for folder in visible_folders}
+    counts: dict[str, int] = {}
     for blob in blobs:
         name = str(getattr(blob, "name", "") or "")
         if prefix and not name.startswith(prefix):
@@ -432,7 +431,7 @@ def detect_trj_files_endpoint(
         )
     )
     blobs = find_trj_blobs(source_prefix=final_source_prefix)
-    valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=True)
+    valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=False)
     valid_count = len(valid_blobs)
     total_count = len(blobs)
     folder_counts = _trj_folder_counts(source_prefix=final_source_prefix, blobs=valid_blobs) if valid_count else []
@@ -491,7 +490,7 @@ def ingest_trj_endpoint_async(
                 source_prefix=source_prefix,
             ),
         )
-    _valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=True)
+    _valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=False)
     if invalid_files:
         names = ", ".join(file.file_name for file in invalid_files[:5])
         if len(invalid_files) > 5:
