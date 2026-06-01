@@ -1686,28 +1686,32 @@ export default function App() {
                               </div>
                             ) : row.validation ? (
                               <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                  {row.validation.checks.map((check) => (
-                                    <div
-                                      key={`${row.id}-${check.key}`}
-                                      className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status)}`}
-                                    >
-                                      <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
-                                      <span className="text-[12px] font-semibold">
-                                        {check.status === "pass" ? "✓ Passed" : check.status === "error" ? "✗ Error" : "⚠ Warning"}
+                                {row.validation.groupedIssues.length > 0 ? (
+                                  <>
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                      {row.validation.checks.filter((check) => check.status !== "pass").map((check) => (
+                                        <div
+                                          key={`${row.id}-${check.key}`}
+                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status)}`}
+                                        >
+                                          <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
+                                          <span className="text-[12px] font-semibold">
+                                            {check.status === "error" ? "✗ Error" : "⚠ Warning"}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+
+                                    <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
+                                      <span>{row.validation.message}</span>
+                                      <span className={`flex gap-2 ${u.theme.textMuted}`}>
+                                        <span>{row.validation.passedCount} passed</span>
+                                        {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
+                                        {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
                                       </span>
                                     </div>
-                                  ))}
-                                </div>
-
-                                <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
-                                  <span>{row.validation.message}</span>
-                                  <span className={`flex gap-2 ${u.theme.textMuted}`}>
-                                    <span>{row.validation.passedCount} passed</span>
-                                    {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
-                                    {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
-                                  </span>
-                                </div>
+                                  </>
+                                ) : null}
 
                                 {row.validation.groupedIssues.length > 0 ? (
                                   <div className="space-y-3">
@@ -1725,8 +1729,8 @@ export default function App() {
                                             const classDateMatch = msg.match(/(\d{6})\s+(\d{4})/); // YYMMDD HHMM format
                                             
                                             if (msgLower.includes('gap') || msgLower.includes('non-chronological')) {
-                                              // New format: "Gap 240min: TS1 → TS2"
-                                              const newGapMatch = msg.match(/Gap (\d+)min: ([^\u2192]+)\u2192(.+)/);
+                                              // New format: "Gap 240min: TS1 -> TS2"
+                                              const newGapMatch = msg.match(/Gap (\d+)min: ([^-]+)->(.+)/);
                                               // Old format: "Volume rows have unexpected gap of X minutes between TS1 and TS2"
                                               const oldGapMatch = timestampMatch && timestampMatch.length >= 2;
                                               const minutesMatch = msgLower.includes('non-chronological') ? null : (newGapMatch ? parseInt(newGapMatch[1]) : null);
@@ -1748,7 +1752,7 @@ export default function App() {
                                                 } else if (!msgLower.includes('non-chronological')) {
                                                   result.gaps.push({ severity, value: `${ts1} to ${ts2}` });
                                                 } else {
-                                                  result.other.push({ severity, value: `${ts1} → ${ts2}` });
+                                                  result.other.push({ severity, value: `${ts1} -> ${ts2}` });
                                                 }
                                               } else {
                                                 result.gaps.push({ severity, value: msg });
@@ -1761,7 +1765,7 @@ export default function App() {
                                                 const dir = dirMatch ? ` dir ${dirMatch[1]}` : '';
                                                 result.duplicates.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}${dir}` });
                                               }
-                                              // No-timestamp duplicate summaries are covered by gap→duplicate routing; skip.
+                                              // No-timestamp duplicate summaries are covered by gap->duplicate routing; skip.
                                             } else if (msgLower.includes('non-numeric') || msgLower.includes('malformed count')) {
                                               const examplesMatch = msg.match(/:\s*(.+)$/);
                                               if (examplesMatch) {
@@ -1775,7 +1779,7 @@ export default function App() {
                                               if (timestampMatch && timestampMatch.length > 0) {
                                                 const valMatch = msg.match(/A=(-?\d+),\s*B=(-?\d+)/);
                                                 if (valMatch) {
-                                                  result.negative.push({ severity, value: `${timestampMatch[0]} → A=${valMatch[1]}, B=${valMatch[2]}` });
+                                                  result.negative.push({ severity, value: `${timestampMatch[0]} -> A=${valMatch[1]}, B=${valMatch[2]}` });
                                                 } else {
                                                   result.negative.push({ severity, value: msg });
                                                 }
