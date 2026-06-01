@@ -105,7 +105,7 @@ export function ConfirmUploadModal({ fileCount, onConfirm, onCancel, d, theme })
         </p>
         <ul className={`text-xs leading-relaxed space-y-1 list-disc list-inside ${theme.textMuted}`}>
           <li>Make sure the correct folder or files are selected.</li>
-          <li>Confirm that the Project ID and Location ID are correct.</li>
+          <li>Confirm that the Project ID is correct.</li>
         </ul>
         <div className="flex gap-3 pt-2">
           <button

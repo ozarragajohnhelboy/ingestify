@@ -1182,9 +1182,20 @@ export default function App() {
                   <h3 className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>Upload validation</h3>
                 </div>
                 <p className={`text-sm leading-relaxed ${u.theme.text}`}>
-                  Selected folder <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
-                  contains <strong>{u.generatedPlan.totalClassified}</strong> file
-                  {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                  {u.isBtUpload && u.filePickMode === "files" ? (
+                    <>
+                      Your selection (<strong>{u.generatedPlan.totalClassified}</strong> file
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"}) is ready to upload. Paths are kept as
+                      selected (no automatic folder layout).
+                    </>
+                  ) : (
+                    <>
+                      Selected folder{" "}
+                      <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
+                      contains <strong>{u.generatedPlan.totalClassified}</strong> file
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                    </>
+                  )}
                 </p>
                 <div className={`mt-3 rounded-xl border px-3 py-3 sm:px-4 sm:py-3.5 ${u.theme.cardInner}`}>
                   <p className={`text-xs font-bold uppercase tracking-wider mb-2 ${u.theme.textMuted}`}>File types</p>
@@ -1303,7 +1314,7 @@ export default function App() {
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && u.btFolderValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until there is at least one file ready for the generated structure.
+                    Upload stays disabled until at least one file is ready to upload.
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.fileItems.length > 0 && u.csvValidating && (
@@ -1407,7 +1418,11 @@ export default function App() {
               <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
                 {u.isMetrocountUpload
                   ? <>Select more MetroCount TXT files (click or drag above) to show <strong className={u.theme.text}>Upload</strong> again.</>
-                  : <>Choose another folder (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  : u.filePickMode === "files" ? (
+                    <>Choose more file(s) (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  ) : (
+                    <>Choose another folder (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  )
                 }
               </p>
             )}

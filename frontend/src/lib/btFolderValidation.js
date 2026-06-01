@@ -89,8 +89,9 @@ export function findBlockedMediaInSelection(fileItems) {
 
 /**
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
-export function validateBtFolderStructure(fileItems) {
+export function validateBtFolderStructure(fileItems, options = {}) {
   if (!fileItems?.length) {
     return {
       ok: false,
@@ -149,8 +150,11 @@ export function validateBtFolderStructure(fileItems) {
   };
 }
 
-/** @param {import("./uploadClassification.js").FileItem[]} fileItems */
-export function plottableCsvUploadRows(fileItems) {
+/**
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files" }} [options]
+ */
+export function plottableCsvUploadRows(fileItems, options = {}) {
   const plan = buildBtGeneratedUploadPlan(fileItems);
   return plan.uploadItems.filter((row) => btDbPlotType(row.generatedPath) === "csv");
 }
@@ -164,8 +168,8 @@ const LOCAL_READ_MAX_BYTES = MAX_BYTES_PER_FILE;
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {Promise<{ label: string; error: string }[]>}
  */
-export async function validatePlottableCsvsLocally(fileItems) {
-  const rows = plottableCsvUploadRows(fileItems);
+export async function validatePlottableCsvsLocally(fileItems, options = {}) {
+  const rows = plottableCsvUploadRows(fileItems, options);
   const failures = [];
 
   for (const row of rows) {
@@ -288,9 +292,10 @@ export async function buildCsvValidationPayload(fileItems) {
  * Validate every plottable manual-count CSV (batched API calls).
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @param {string | undefined} requestId
+ * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
-export async function validateAllPlottableCsvs(fileItems, requestId) {
-  const rows = plottableCsvUploadRows(fileItems);
+export async function validateAllPlottableCsvs(fileItems, requestId, options = {}) {
+  const rows = plottableCsvUploadRows(fileItems, options);
   const allResults = [];
 
   for (let offset = 0; offset < rows.length; offset += MAX_VALIDATE_FILES) {

@@ -92,9 +92,37 @@ export function isBtLocationsListPath(generatedPath) {
 }
 
 /**
+ * Manual-count CSV recognizable from filename (NN-NNNNNN + Cars/Bikes/… token).
+ * Used for File(s) pick mode where there is no Flowed/CSV/ folder in the path.
+ *
+ * @param {string} fileName
+ */
+export function isBtManualCountCsvFileName(fileName) {
+  const ext = getExtension(fileName);
+  if (ext !== ".csv") return false;
+  if (!extractProjectCodeFromFileName(fileName)) return false;
+  const route = classifyFileItem({ relativePath: fileName });
+  return (
+    route.folder.startsWith("Manual-counts/") &&
+    route.folder !== "Manual-counts" &&
+    route.folder !== "Supporting-files"
+  );
+}
+
+/** @param {string} generatedPath */
+export function isBtPlottableManualCountCsvPath(generatedPath) {
+  const norm = generatedPath.replace(/\\/g, "/");
+  const folders = MANUAL_COUNT_FOLDERS.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  if (new RegExp(`^Manual-counts\\/(${folders})\\/[^/]+\\.csv$`, "i").test(norm)) {
+    return true;
+  }
+  return isBtManualCountCsvFileName(getBaseName(norm));
+}
+
+/**
  * BT new-flow plot-type resolver.
  * - "excel"  →  any Locations List Excel file (from any subfolder)
- * - "csv"    →  any .csv file whose path contains a Flowed/CSV/ segment
+ * - "csv"    →  Flowed/CSV/ path, Manual-counts/<Type>/*.csv, or classifiable manual-count filename
  * - null     →  not plottable
  *
  * @param {string} generatedPath  original relative path from the selected root folder
@@ -106,19 +134,21 @@ export function btDbPlotType(generatedPath) {
   const ext = getExtension(fileName);
   if (isLocationsListExcel(fileName, ext)) return "excel";
   if (/\/flowed\/csv\//i.test(norm) && ext === ".csv") return "csv";
+  if (isBtPlottableManualCountCsvPath(norm)) return "csv";
   return null;
 }
 
 /**
- * BT new-flow upload plan: preserve each file's original relative path under the
- * selected root folder instead of mapping it into a Manual-counts/<Type>/ structure.
+ * BT upload plan.
+ * - folder mode: preserve each file's relative path under the selected root
+ * BT upload: preserve each file's relative path (folder and File(s) pick modes).
  *
  * @param {import("./uploadClassification.js").FileItem[]} items
  */
 export function buildBtGeneratedUploadPlan(items) {
   const uploadItems = items.map((item) => {
     const fileName = getBaseName(item.relativePath);
-    const innerPath = getPathInsideSelectedRoot(item.relativePath);
+    const innerPath = getPathInsideSelectedRoot(item.relativePath).replace(/\\/g, "/");
     return { ...item, generatedPath: innerPath, generatedFolder: null, fileName };
   });
   return { uploadItems, totalClassified: uploadItems.length };

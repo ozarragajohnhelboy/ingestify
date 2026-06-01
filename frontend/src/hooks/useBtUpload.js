@@ -185,7 +185,10 @@ export function useBtUpload(shell = {}) {
     [fileItems, isBtUpload]
   );
   const generatedPlan = useMemo(
-    () => (isBtUpload ? buildBtGeneratedUploadPlan(fileItems) : buildGeneratedUploadPlan(fileItems)),
+    () =>
+      isBtUpload
+        ? buildBtGeneratedUploadPlan(fileItems)
+        : buildGeneratedUploadPlan(fileItems),
     [isBtUpload, fileItems]
   );
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
@@ -215,9 +218,9 @@ export function useBtUpload(shell = {}) {
   const btFolderValidation = useMemo(
     () =>
       isBtUpload && fileItems.length > 0
-        ? validateBtFolderStructure(fileItems)
+        ? validateBtFolderStructure(fileItems, { filePickMode })
         : { ok: true, summary: null },
-    [isBtUpload, fileItems]
+    [isBtUpload, fileItems, filePickMode]
   );
   const btFolderValid = btFolderValidation.ok;
   const generatedPlanReady = isMetrocountUpload
@@ -620,7 +623,7 @@ export function useBtUpload(shell = {}) {
 
   const runBtCsvContentValidation = async (items) => {
     if (!items.length) return;
-    const structural = validateBtFolderStructure(items);
+    const structural = validateBtFolderStructure(items, { filePickMode });
     if (!structural.ok) return;
     if (structural.plottableCsv === 0) {
       // No Flowed/CSV/ files to validate — upload is still allowed.
@@ -635,7 +638,7 @@ export function useBtUpload(shell = {}) {
 
     const requestId = newRequestId();
     try {
-      const localFailures = await validatePlottableCsvsLocally(items);
+      const localFailures = await validatePlottableCsvsLocally(items, { filePickMode });
       if (gen !== csvValidationGen.current) return;
       if (localFailures.length) {
         setBannerAlert(formatLocalCsvValidationAlert(localFailures));
@@ -643,7 +646,7 @@ export function useBtUpload(shell = {}) {
         return;
       }
 
-      const data = await validateAllPlottableCsvs(items, requestId);
+      const data = await validateAllPlottableCsvs(items, requestId, { filePickMode });
       if (gen !== csvValidationGen.current) return;
       const alert = formatCsvValidationAlert(data);
       if (alert) {
@@ -677,7 +680,7 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const structural = validateBtFolderStructure(items);
+    const structural = validateBtFolderStructure(items, { filePickMode });
 
     if (isBtUpload && filePickMode === "files") {
       const missingCode = findFilesWithoutProjectCode(items);
