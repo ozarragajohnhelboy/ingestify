@@ -1173,7 +1173,7 @@ export default function App() {
                     Process stays disabled until invalid TRJ files are removed or replaced.
                   </p>
                 )}
-                {!u.isBtUpload && !u.isMetrocountUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
+                {!u.isTrjUpload && !u.isBtUpload && !u.isMetrocountUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
                   </p>
