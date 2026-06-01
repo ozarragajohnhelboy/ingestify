@@ -80,7 +80,8 @@ export async function listFailedJobs(jobType, limit = 25) {
 }
 
 export async function waitForJob(jobId, requestId, timeoutMs = 600000, pollIntervalMs = 1500, options = {}) {
-  if (!options.forcePolling && typeof EventSource !== "undefined") {
+  // Polling is the safest default across reverse proxies; SSE remains opt-in.
+  if (options.useSse === true && !options.forcePolling && typeof EventSource !== "undefined") {
     try {
       return await waitForJobViaSse(jobId, timeoutMs, options);
     } catch {

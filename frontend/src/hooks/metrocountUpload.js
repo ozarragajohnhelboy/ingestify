@@ -16,6 +16,8 @@ const MC_BULK_GROUP_CONCURRENCY = 3;
 const MC_PROGRESS_HOLD_PCT = 97;
 const MC_PROGRESS_FINAL_TICK_MS = 40;
 const MC_PROGRESS_FINAL_PAUSE_MS = 140;
+const MC_JOB_WAIT_TIMEOUT_MS = 360000;
+const MC_JOB_POLL_INTERVAL_MS = 1000;
 
 function delay(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -421,7 +423,13 @@ export async function uploadMetrocountQueue({
           await Promise.all(
             queuedJobs.map(async ({ item, jobId }) => {
               try {
-                const status = await waitForJob(jobId, requestId, 900000, 1000);
+                const status = await waitForJob(
+                  jobId,
+                  requestId,
+                  MC_JOB_WAIT_TIMEOUT_MS,
+                  MC_JOB_POLL_INTERVAL_MS,
+                  { resilient: true, forcePolling: true }
+                );
                 if (String(status?.status || "").toLowerCase() === "failed") {
                   errorItems.push({
                     path: item.fileName || item.file.name,
@@ -481,7 +489,13 @@ export async function uploadMetrocountQueue({
                 markItemDone(item);
               } else {
                 markItemQueued(item);
-                const status = await waitForJob(accepted.job_id, requestId, 900000, 1000);
+                const status = await waitForJob(
+                  accepted.job_id,
+                  requestId,
+                  MC_JOB_WAIT_TIMEOUT_MS,
+                  MC_JOB_POLL_INTERVAL_MS,
+                  { resilient: true, forcePolling: true }
+                );
                 if (String(status?.status || "").toLowerCase() === "failed") {
                   errorItems.push({
                     path: item.fileName || item.file.name,
@@ -551,8 +565,7 @@ export async function uploadMetrocountQueue({
       total_files: txtItems.length,
       bucket: "database",
     });
-    setRetryQueue([]);
-    if (uploaded.length > 0 || dbRows.length > 0) {
+    if (uploaded.length > 0 || dbRows.length > 0 || errorItems.length > 0) {
       setPostUploadMinimalUi(true);
       setFileItems([]);
       setFolderLabel("");

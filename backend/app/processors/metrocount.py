@@ -43,7 +43,7 @@ def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
     return mapping.get((entry, exit_))
 
 
-# Inverse of the _movement mapping: movement code → (entry_name, exit_name)
+# Inverse of the _movement mapping: movement code -> (entry_name, exit_name)
 _MOVEMENT_TO_ENTRY_EXIT: dict[str, tuple[str, str]] = {
     "ST": ("N", "S"),
     "NT": ("S", "N"),
@@ -635,11 +635,11 @@ def _validate_class_file(
             delta = ts - prev_ts
             if delta.total_seconds() < 0:
                 warnings.append(
-                    f"Non-chronological: {prev_ts.isoformat()} → {ts.isoformat()}"
+                    f"Non-chronological: {prev_ts.isoformat()} -> {ts.isoformat()}"
                 )
             elif delta.total_seconds() not in {0, 3600}:
                 warnings.append(
-                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} → {ts.isoformat()}"
+                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} -> {ts.isoformat()}"
                 )
         prev_ts = ts
 
@@ -765,11 +765,11 @@ def _validate_volume_file(
             delta = ts - prev_ts
             if delta.total_seconds() < 0:
                 warnings.append(
-                    f"Non-chronological: {prev_ts.isoformat()} → {ts.isoformat()}"
+                    f"Non-chronological: {prev_ts.isoformat()} -> {ts.isoformat()}"
                 )
             elif delta.total_seconds() != 3600:
                 warnings.append(
-                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} → {ts.isoformat()}"
+                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} -> {ts.isoformat()}"
                 )
         prev_ts = ts
         a_val = int(row.get("channel_a") or 0)
