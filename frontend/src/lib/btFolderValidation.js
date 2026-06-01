@@ -68,6 +68,7 @@ export const BT_ALLOWED_EXTENSIONS = [
   ".xlsm",
   ".xlsx",
   ".zraw",
+  ".zip",
 ];
 
 const BT_ALLOWED_EXTENSION_SET = new Set(BT_ALLOWED_EXTENSIONS);
