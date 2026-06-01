@@ -9,9 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.processors.metrocount import (
+    build_mc_validation_report,
     extract_mc_movement_from_filename,
     extract_mc_site_id_from_filename,
     ingest_mc_class_txt_rows,
+    normalize_mc_txt_rows,
     ingest_mc_txt_rows,
     parse_mc_txt_file,
     process_mc_txt_file,
@@ -54,6 +56,7 @@ def process_metrocount_payload(
     movement_dir_2: Literal["NT", "ST", "ET", "WT"] | None,
     movement_override: Literal["NT", "ST", "ET", "WT"] | None,
     request_id: str,
+    created_by: str | None = None,
 ) -> dict[str, Any]:
     if not filename:
         raise ValueError("Missing filename")
@@ -89,8 +92,6 @@ def process_metrocount_payload(
             tmp_path,
             original_filename=filename,
         )
-        if validation_errors:
-            raise ValueError(f"MetroCount validation failed: {validation_errors}")
 
         filename_movement = extract_mc_movement_from_filename(filename)
         class_movement_pair: str | None = None
@@ -125,11 +126,34 @@ def process_metrocount_payload(
             raise ValueError("Unable to classify or parse MetroCount TXT")
 
         result["kind"] = detected_kind or result.get("kind")
-        result["meta"] = {**(result.get("meta") or {}), "validation_warnings": validation_warnings}
+        result["meta"] = {
+            **(result.get("meta") or {}),
+            "validation_warnings": validation_warnings,
+            "validation_errors": validation_errors,
+        }
 
         parsed = parse_mc_txt_file(tmp_path)
         if not parsed or not parsed.get("rows"):
             raise ValueError("File parsed but has no data rows")
+
+        if parsed.get("kind") == "class":
+            site_name = parsed.get("site_name") or Path(filename).stem
+            normalized_rows = normalize_mc_txt_rows(
+                {**parsed, "kind": "class", "site_name": site_name, "source_file": filename},
+                class_movement_pair=class_movement_pair,
+                class_movement_override=class_movement_override,
+            )
+        else:
+            normalized_rows = normalize_mc_txt_rows({**parsed, "kind": "volume", "source_file": filename})
+
+        result["validation_report"] = build_mc_validation_report(
+            {**parsed, "kind": parsed.get("kind") or result.get("kind")},
+            normalized_rows,
+            validation_warnings=[
+                *[f"[error] {message}" for message in validation_errors],
+                *[f"[warning] {message}" for message in validation_warnings],
+            ],
+        )
 
         derived_project_ref = _project_ref_from_filename(filename)
         effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
@@ -139,6 +163,7 @@ def process_metrocount_payload(
             project_ref=effective_project_ref,
             source="mc_txt_api",
             payload={"request_id": request_id, "location_id": None},
+            created_by=created_by,
         )
 
         existing = job_trans_store.find_existing_source_by_hash(

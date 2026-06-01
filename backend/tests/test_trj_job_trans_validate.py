@@ -1,0 +1,124 @@
+from datetime import datetime
+
+from app.services.trj_job_trans_validate import (
+    _file_issues,
+    _find_missing_intervals,
+    _find_source_file_for_interval,
+    _find_missing_trj_file_windows,
+    _latest_trj_run,
+)
+
+
+def test_trj_find_missing_intervals_returns_gap() -> None:
+    times = [
+        datetime(2024, 1, 1, 8, 15),
+        datetime(2024, 1, 1, 8, 30),
+        datetime(2024, 1, 1, 9, 0),
+    ]
+    assert _find_missing_intervals(times) == ["01/01/2024 08:45"]
+
+
+def test_trj_file_issues_flags_empty_interval() -> None:
+    issues = _file_issues(
+        {
+            "file_name": "20240101_084500.trj",
+            "capture_date": datetime(2024, 1, 1, 8, 45),
+            "payload": {"trajectory_count": 0},
+            "row_count": 0,
+            "null_interval_count": 0,
+            "null_movement_count": 0,
+            "null_entry_count": 0,
+            "null_exit_count": 0,
+            "null_count_count": 0,
+            "unexpected_count_count": 0,
+        }
+    )
+    assert issues["empty_intervals"][0]["interval"] == "01/01/2024 08:45"
+    assert issues["empty_intervals"][0]["file_name"] == "20240101_084500.trj"
+
+
+def test_trj_file_issues_flags_row_count_mismatch() -> None:
+    issues = _file_issues(
+        {
+            "file_name": "20240101_084500.trj",
+            "capture_date": datetime(2024, 1, 1, 8, 45),
+            "payload": {"trajectory_count": 3},
+            "row_count": 2,
+            "null_interval_count": 0,
+            "null_movement_count": 0,
+            "null_entry_count": 0,
+            "null_exit_count": 0,
+            "null_count_count": 0,
+            "unexpected_count_count": 0,
+        }
+    )
+    assert issues["row_count_mismatches"][0]["expected"] == "3"
+    assert issues["row_count_mismatches"][0]["actual"] == "2"
+
+
+def test_trj_missing_file_window_expands_to_two_15_minute_intervals() -> None:
+    issues = _find_missing_trj_file_windows(
+        [
+            datetime(2026, 3, 14, 5, 1, 52),
+            datetime(2026, 3, 14, 7, 31, 53),
+        ]
+    )
+    assert [item["interval"] for item in issues] == [
+        "03/14/2026 05:30",
+        "03/14/2026 05:45",
+        "03/14/2026 06:00",
+        "03/14/2026 06:15",
+        "03/14/2026 06:30",
+        "03/14/2026 06:45",
+        "03/14/2026 07:00",
+        "03/14/2026 07:15",
+    ]
+
+
+def test_trj_missing_interval_can_identify_source_file_window() -> None:
+    source_file = _find_source_file_for_interval(
+        [
+            {
+                "file_name": "20251004_052404B.mp4.trj",
+                "capture_date": datetime(2025, 10, 4, 5, 24, 4),
+            },
+            {
+                "file_name": "20251004_055404B.mp4.trj",
+                "capture_date": datetime(2025, 10, 4, 5, 54, 4),
+            },
+        ],
+        datetime(2025, 10, 4, 5, 30),
+    )
+    assert source_file == "20251004_052404B.mp4.trj"
+
+
+def test_latest_trj_run_falls_back_to_latest_source_file_parent() -> None:
+    class _Result:
+        def __init__(self, row):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class _Conn:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, statement, params):
+            self.calls.append((str(statement), params))
+            if len(self.calls) == 1:
+                return _Result(None)
+            return _Result(("run-123", datetime(2026, 5, 30, 1, 2, 3), {"status": "completed"}))
+
+    conn = _Conn()
+
+    run = _latest_trj_run(conn, project_code="25-360104", location_id="160208")
+
+    assert run == {
+        "trans_id": "run-123",
+        "created_at": datetime(2026, 5, 30, 1, 2, 3),
+        "payload": {"status": "completed"},
+    }
+    assert len(conn.calls) == 2
+    assert conn.calls[1][1]["path_fragment"] == "25-360104/160208/"
+    assert "ORDER BY MAX(f.created_at) DESC" in conn.calls[1][0]

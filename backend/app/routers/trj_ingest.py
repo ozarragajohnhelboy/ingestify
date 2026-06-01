@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from google.api_core.exceptions import NotFound
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -11,8 +14,16 @@ from app.rate_limit import limiter
 from app.config import get_settings
 from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
 from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
+from app.services.gcs_client import get_gcs_client
 from app.services.rabbitmq_client import publish_message
-from app.services.trj_ingest import ingest_trj_files_to_database
+from app.services.raw_ingest import load_trj_payload_bytes
+from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
+from app.services.trj_ingest import (
+    build_trj_source_prefix,
+    find_trj_blobs,
+    ingest_trj_files_to_database,
+    no_trj_files_message,
+)
 
 router = APIRouter(prefix="/api/trj-ingest", tags=["trj-ingest"])
 logger = logging.getLogger(__name__)
@@ -77,6 +88,246 @@ class TrjIngestResponse(BaseModel):
     run_id: str
     run_trans_id: str
     message: str
+
+
+class TrjFolderCount(BaseModel):
+    folder: str
+    trj_file_count: int
+
+
+class TrjInvalidFile(BaseModel):
+    file_name: str
+    object_name: str
+    reason: str
+
+
+class TrjDetectResponse(BaseModel):
+    project_id: str
+    location_id: str
+    bucket: str
+    source_prefix: str
+    trj_file_count: int
+    total_detected_trj_file_count: int
+    folder_counts: list[TrjFolderCount] = Field(default_factory=list)
+    invalid_trj_files: list[TrjInvalidFile] = Field(default_factory=list)
+    message: str
+
+
+class TrjValidateJobTransRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    location_id: str = Field(..., min_length=1)
+
+
+class TrjValidationIssueItem(BaseModel):
+    interval: str | None = None
+    file_name: str | None = None
+    count: str | None = None
+    expected: str | None = None
+    actual: str | None = None
+    detail: str | None = None
+
+
+class TrjValidationFileIssues(BaseModel):
+    empty_intervals: list[TrjValidationIssueItem] = Field(default_factory=list)
+    null_intervals: list[TrjValidationIssueItem] = Field(default_factory=list)
+    null_movements: list[TrjValidationIssueItem] = Field(default_factory=list)
+    null_count_values: list[TrjValidationIssueItem] = Field(default_factory=list)
+    unexpected_count_values: list[TrjValidationIssueItem] = Field(default_factory=list)
+    missing_entry_exit: list[TrjValidationIssueItem] = Field(default_factory=list)
+    row_count_mismatches: list[TrjValidationIssueItem] = Field(default_factory=list)
+
+
+class TrjValidationRunIssues(BaseModel):
+    missing_latest_run: list[TrjValidationIssueItem] = Field(default_factory=list)
+    missing_intervals: list[TrjValidationIssueItem] = Field(default_factory=list)
+    db_missing_intervals: list[TrjValidationIssueItem] = Field(default_factory=list)
+    files_without_capture_time: list[TrjValidationIssueItem] = Field(default_factory=list)
+
+
+class TrjAnalyticsRow(BaseModel):
+    interval_start: Any | None = None
+    movement: str | None = None
+    entry_name: str | None = None
+    exit_name: str | None = None
+    types: list[Any] = Field(default_factory=list)
+    count_value: int = 0
+    speed_value: float | None = None
+
+
+class TrjValidateJobTransFileResult(BaseModel):
+    object_name: str
+    file_name: str
+    trans_id: str
+    capture_interval: str | None = None
+    row_count: int = 0
+    rows: list[TrjAnalyticsRow] = Field(default_factory=list)
+    ok: bool
+    issues: TrjValidationFileIssues = Field(default_factory=TrjValidationFileIssues)
+    issue_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class TrjValidateJobTransResponse(BaseModel):
+    ok: bool
+    project_code: str
+    location_id: str
+    run_trans_id: str | None = None
+    run_created_at: Any | None = None
+    files_checked: int
+    files_with_issues: int
+    total_issues: int
+    run_issues: TrjValidationRunIssues = Field(default_factory=TrjValidationRunIssues)
+    results: list[TrjValidateJobTransFileResult] = Field(default_factory=list)
+
+
+def _trj_folder_counts(*, source_prefix: str, blobs: list) -> list[TrjFolderCount]:
+    prefix = str(source_prefix or "").strip().replace("\\", "/").strip("/")
+    selected_folder = Path(prefix).name if prefix else "selected folder"
+    if prefix:
+        prefix = f"{prefix}/"
+
+    visible_folders = _detect_trj_child_folders(source_prefix=source_prefix)
+    counts: dict[str, int] = {folder: 0 for folder in visible_folders}
+    for blob in blobs:
+        name = str(getattr(blob, "name", "") or "")
+        if prefix and not name.startswith(prefix):
+            continue
+        relative_name = name[len(prefix) :] if prefix else name
+        parts = [part for part in relative_name.split("/") if part]
+        folder = parts[0].strip() if len(parts) >= 2 else selected_folder
+        counts[folder] = counts.get(folder, 0) + 1
+
+    if not counts:
+        return []
+
+    return [
+        TrjFolderCount(folder=folder, trj_file_count=counts[folder])
+        for folder in sorted(counts)
+    ]
+
+
+def _detect_trj_child_folders(*, source_prefix: str) -> list[str]:
+    settings = get_settings()
+    bucket_name = settings.gcs_bucket_name
+    prefix = str(source_prefix or "").strip().replace("\\", "/").strip("/")
+    if prefix:
+        prefix = f"{prefix}/"
+
+    client = get_gcs_client()
+    list_kwargs = {
+        "prefix": prefix,
+        "delimiter": "/",
+        "max_results": 2000,
+    }
+    try:
+        try:
+            iterator = client.list_blobs(bucket_name, include_trailing_delimiter=True, **list_kwargs)
+        except TypeError:
+            iterator = client.list_blobs(bucket_name, **list_kwargs)
+        direct_objects = list(iterator)
+    except NotFound:
+        return []
+
+    folders: set[str] = set()
+    for child_prefix in iterator.prefixes or []:
+        child = str(child_prefix)
+        if not child.startswith(prefix):
+            continue
+        first_segment = child[len(prefix) :].strip("/").split("/")[0]
+        if first_segment:
+            folders.add(first_segment)
+
+    for blob in direct_objects:
+        name = str(getattr(blob, "name", "") or "")
+        if not name.startswith(prefix):
+            continue
+        parts = [part for part in name[len(prefix) :].split("/") if part]
+        if len(parts) >= 2:
+            folders.add(parts[0])
+
+    try:
+        recursive_blobs = client.list_blobs(bucket_name, prefix=prefix, max_results=5000)
+    except NotFound:
+        recursive_blobs = []
+
+    for blob in recursive_blobs:
+        name = str(getattr(blob, "name", "") or "")
+        if not name.startswith(prefix):
+            continue
+        parts = [part for part in name[len(prefix) :].split("/") if part]
+        if len(parts) >= 2:
+            folders.add(parts[0])
+
+    return sorted(folders)
+
+
+def _validate_trj_blobs_for_detection(
+    blobs: list[Any],
+    *,
+    decode_payloads: bool = True,
+) -> tuple[list[Any], list[TrjInvalidFile]]:
+    valid_blobs: list[Any] = []
+    invalid_files: list[TrjInvalidFile] = []
+
+    for blob in blobs:
+        object_name = str(getattr(blob, "name", "") or "")
+        file_name = Path(object_name).name or object_name
+        size_value = getattr(blob, "size", None)
+        try:
+            if size_value is not None and int(size_value or 0) == 0:
+                raise ValueError("empty TRJ file")
+            if decode_payloads:
+                payload = load_trj_payload_bytes(
+                    blob.download_as_bytes(),
+                    suffix=Path(object_name).suffix,
+                )
+                if not isinstance(payload, dict):
+                    raise ValueError("decoded payload is not an object")
+            valid_blobs.append(blob)
+        except Exception as exc:
+            reason = (
+                "empty TRJ file"
+                if size_value is not None and int(size_value or 0) == 0
+                else str(exc) or "cannot decode TRJ payload"
+            )
+            invalid_files.append(
+                TrjInvalidFile(
+                    file_name=file_name,
+                    object_name=object_name,
+                    reason=reason,
+                )
+            )
+
+    return valid_blobs, invalid_files
+
+
+def _invalid_trj_message(invalid_files: list[TrjInvalidFile]) -> str:
+    count = len(invalid_files)
+    return f"{count} invalid TRJ file{'s' if count != 1 else ''} found."
+
+
+@router.post("/validate-job-trans", response_model=TrjValidateJobTransResponse)
+@limiter.limit(_RL_TRJ_INGEST)
+def validate_trj_job_trans_endpoint(
+    request: Request,
+    body: TrjValidateJobTransRequest,
+) -> TrjValidateJobTransResponse:
+    project_id = str(body.project_id or "").strip()
+    location_id = str(body.location_id or "").strip()
+    if not project_id:
+        raise HTTPException(status_code=400, detail="Project ID is required.")
+    if not location_id:
+        raise HTTPException(status_code=400, detail="Location / Custom ID is required.")
+
+    try:
+        payload = validate_latest_trj_job_trans(
+            project_code=project_id,
+            location_id=location_id,
+        )
+    except Exception as exc:
+        logger.exception("TRJ DB validation failed")
+        raise HTTPException(status_code=500, detail=f"TRJ DB validation failed: {exc}") from exc
+
+    return TrjValidateJobTransResponse(**payload)
 
 """
 Description: API endpoint used to ingest TRJ files into the database.
@@ -157,6 +408,63 @@ def ingest_trj_endpoint(
         ) from exc
 
 
+@router.get("/detect", response_model=TrjDetectResponse)
+@limiter.limit(_RL_TRJ_INGEST)
+def detect_trj_files_endpoint(
+    request: Request,
+    project_id: str = Query(""),
+    location_id: str = Query(""),
+    source_prefix: str | None = None,
+) -> TrjDetectResponse:
+    settings = get_settings()
+    project_id = str(project_id or "").strip()
+    location_id = str(location_id or "").strip()
+    source_prefix = str(source_prefix or "").strip() or None
+    if not source_prefix and (not project_id or not location_id):
+        raise HTTPException(status_code=400, detail="Select a TRJ folder or enter Project ID and Location / Custom ID.")
+    final_source_prefix = (
+        source_prefix
+        or build_trj_source_prefix(
+            project_id=project_id,
+            location_id=location_id,
+        )
+    )
+    blobs = find_trj_blobs(source_prefix=final_source_prefix)
+    valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=True)
+    valid_count = len(valid_blobs)
+    total_count = len(blobs)
+    folder_counts = _trj_folder_counts(source_prefix=final_source_prefix, blobs=valid_blobs) if valid_count else []
+    if total_count == 0:
+        message = (
+            no_trj_files_message(
+                project_id=project_id,
+                location_id=location_id,
+                source_prefix=final_source_prefix,
+            )
+            if project_id and location_id
+            else f"No existing TRJ files found in GCS under {final_source_prefix}."
+        )
+    elif invalid_files:
+        message = (
+            f"{valid_count} valid TRJ file{'s' if valid_count != 1 else ''} detected. "
+            f"{_invalid_trj_message(invalid_files)}"
+        )
+    else:
+        message = f"{valid_count} TRJ file{'s' if valid_count != 1 else ''} detected."
+
+    return TrjDetectResponse(
+        project_id=project_id,
+        location_id=location_id,
+        bucket=settings.gcs_bucket_name,
+        source_prefix=final_source_prefix,
+        trj_file_count=valid_count,
+        total_detected_trj_file_count=total_count,
+        folder_counts=folder_counts,
+        invalid_trj_files=invalid_files,
+        message=message,
+    )
+
+
 @router.post("/async", response_model=AsyncJobAcceptedResponse, status_code=202)
 @limiter.limit(_RL_TRJ_INGEST)
 def ingest_trj_endpoint_async(
@@ -164,6 +472,33 @@ def ingest_trj_endpoint_async(
     body: TrjIngestRequest,
     db: Session = Depends(get_db),
 ) -> AsyncJobAcceptedResponse:
+    source_prefix = (
+        body.source_prefix
+        or build_trj_source_prefix(
+            project_id=body.project_id,
+            location_id=body.location_id,
+        )
+    )
+    blobs = find_trj_blobs(source_prefix=source_prefix)
+    if not blobs:
+        raise HTTPException(
+            status_code=404,
+            detail=no_trj_files_message(
+                project_id=body.project_id,
+                location_id=body.location_id,
+                source_prefix=source_prefix,
+            ),
+        )
+    _valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=True)
+    if invalid_files:
+        names = ", ".join(file.file_name for file in invalid_files[:5])
+        if len(invalid_files) > 5:
+            names = f"{names}, and {len(invalid_files) - 5} more"
+        raise HTTPException(
+            status_code=400,
+            detail=f"{_invalid_trj_message(invalid_files)} Remove or replace invalid file(s): {names}",
+        )
+
     run = create_async_job(
         db,
         job_type=AsyncJobType.TRJ_INGEST,
@@ -182,6 +517,7 @@ def ingest_trj_endpoint_async(
             "source_prefix": body.source_prefix,
         },
         project_ref=body.project_id,
+        created_by=getattr(request.state, "created_by", None),
     )
     envelope = AsyncJobEnvelope(
         job_id=str(run.trans_id),

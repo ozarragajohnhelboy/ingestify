@@ -24,11 +24,12 @@ MANUAL_COUNT_FOLDER_NAMES = (
 CLASSIFY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Manual-counts/TTST", re.compile(r"\bttst\b", re.I)),
     ("Manual-counts/Duals", re.compile(r"\bduals?\b", re.I)),
-    ("Manual-counts/Trucks", re.compile(r"\btrucks?\b", re.I)),
+    ("Manual-counts/Trucks", re.compile(r"\b(?:trucks?|ht)\b", re.I)),
     ("Manual-counts/Buses", re.compile(r"\bbus(?:es)?\b", re.I)),
     ("Manual-counts/Peds", re.compile(r"\b(?:peds?|pedestrian)\b", re.I)),
     ("Manual-counts/Bikes", re.compile(r"\bbikes?\b", re.I)),
     ("Manual-counts/Cars", re.compile(r"\bcars?\b", re.I)),
+    ("Manual-counts/Golf-cart", re.compile(r"\bgolf[\s-]?cart\b", re.I)),
 )
 
 

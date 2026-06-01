@@ -475,6 +475,81 @@ def validate_mc_upload_file(path: str | Path, *, original_filename: str | None =
     return errors, warnings, kind
 
 
+def validate_mc_preupload_file(
+    path: str | Path,
+    *,
+    original_filename: str | None = None,
+) -> tuple[list[str], Literal["class", "volume"] | None]:
+    kind = detect_mc_txt_kind(path)
+    deduped_errors: list[str] = []
+    seen_errors: set[str] = set()
+
+    def add_error(message: str) -> None:
+        msg = str(message or "").strip()
+        if not msg or msg in seen_errors:
+            return
+        seen_errors.add(msg)
+        deduped_errors.append(msg)
+
+    # Enforce filename conventions at pre-upload time so users get feedback before enqueue.
+    if original_filename:
+        filename_error = validate_mc_filename(original_filename)
+        if filename_error:
+            add_error(filename_error)
+
+    lines = _read_lines(path)
+    non_empty = [line.strip() for line in lines if line.strip()]
+    if not non_empty:
+        add_error("File has no readable content")
+
+    if kind is None:
+        add_error("Unknown MetroCount TXT format")
+        return deduped_errors, kind
+
+    parsed = parse_mc_txt_file(path)
+    if not parsed:
+        add_error("File could not be parsed for pre-upload validation")
+        return deduped_errors, kind
+
+    parsed_rows = list(parsed.get("rows") or [])
+    if not parsed_rows:
+        add_error("File has no data rows for upload")
+        return deduped_errors, kind
+
+    if not _parsed_rows_have_count_values(parsed, kind):
+        add_error("File has completely empty count fields")
+
+    return deduped_errors, kind
+
+
+def _parsed_rows_have_count_values(parsed: dict[str, Any], kind: Literal["class", "volume"] | None) -> bool:
+    rows = list(parsed.get("rows") or [])
+    if not rows:
+        return False
+
+    if kind == _KIND_CLASS:
+        for row in rows:
+            counts = row.get("class_counts") or []
+            if any(isinstance(value, (int, float)) for value in counts):
+                return True
+        return False
+
+    if parsed.get("format") == "two_tube":
+        for row in rows:
+            lane_1 = row.get("lane_1")
+            lane_2 = row.get("lane_2")
+            if isinstance(lane_1, (int, float)) or isinstance(lane_2, (int, float)):
+                return True
+        return False
+
+    for row in rows:
+        channel_a = row.get("channel_a")
+        channel_b = row.get("channel_b")
+        if isinstance(channel_a, (int, float)) or isinstance(channel_b, (int, float)):
+            return True
+    return False
+
+
 def _validate_class_file(
     path: str | Path,
     non_empty_lines: list[str],
@@ -509,13 +584,30 @@ def _validate_class_file(
     row_keys: set[tuple[str, str, str]] = set()
     hour_dirs: dict[tuple[str, str], set[str]] = {}
     totals_by_hour: dict[tuple[str, str, str], int] = {}
+    malformed_samples: list[str] = []
     prev_ts: datetime | None = None
     dates: set[str] = set()
     for line in non_empty_lines:
         if line.startswith("*"):
             continue
+        candidate = re.match(r"^(\d{6})\s+(\d{4})\s+([12])\s+(.+)$", line)
         strict_match = _CLASS_DATA_ROW_STRICT_RE.match(line)
         loose_match = _CLASS_DATA_ROW_RE.match(line)
+        if candidate:
+            hour_key = (candidate.group(1), candidate.group(2))
+            hour_dirs.setdefault(hour_key, set()).add(candidate.group(3))
+
+        if candidate and not loose_match:
+            if len(malformed_samples) < 3:
+                malformed_samples.append(line)
+            continue
+
+        if candidate and loose_match and not strict_match:
+            counts_tokens = candidate.group(4).split()
+            if len(counts_tokens) == 13 and any(not re.fullmatch(r"\d{4}", token) for token in counts_tokens):
+                if len(malformed_samples) < 3:
+                    malformed_samples.append(line)
+
         if loose_match and not strict_match:
             errors.append("Class data row counts must be 4-digit zero-padded integers")
             continue
@@ -526,14 +618,14 @@ def _validate_class_file(
         direction_token = strict_match.group(3)
         counts = [int(value) for value in strict_match.group(4).split()]
         if any(val < 0 for val in counts):
-            errors.append("Class counts cannot be negative")
+            errors.append(f"Negative class counts at {date_token} {time_token} direction {direction_token}")
         ts = _parse_class_dt(date_token, time_token)
         if ts is None:
-            errors.append("Class row has invalid date/time")
+            errors.append(f"Invalid date/time in class row: {date_token} {time_token}")
             continue
         key = (date_token, time_token, direction_token)
         if key in row_keys:
-            errors.append("Duplicate class row for the same date/time/direction")
+            errors.append(f"Duplicate class row: {date_token} {time_token} direction {direction_token}")
         row_keys.add(key)
         dates.add(date_token)
         hour_key = (date_token, time_token)
@@ -542,21 +634,31 @@ def _validate_class_file(
         if prev_ts is not None:
             delta = ts - prev_ts
             if delta.total_seconds() < 0:
-                warnings.append("Class rows are not in chronological order")
+                warnings.append(
+                    f"Non-chronological: {prev_ts.isoformat()} → {ts.isoformat()}"
+                )
             elif delta.total_seconds() not in {0, 3600}:
-                warnings.append("Class rows have unexpected hourly gaps")
+                warnings.append(
+                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} → {ts.isoformat()}"
+                )
         prev_ts = ts
 
+    if malformed_samples:
+        errors.append(
+            "Non-numeric class counts detected: "
+            + " | ".join(malformed_samples)
+        )
+
     if len(dates) > 2:
-        warnings.append("Class file spans more than 2 dates")
+        warnings.append("Spans more than 2 dates")
 
     for hour_key, dirs in hour_dirs.items():
         if not {"1", "2"}.issubset(dirs):
-            warnings.append(f"Class file missing one direction at {hour_key[0]} {hour_key[1]}")
+            warnings.append(f"Missing direction at {hour_key[0]} {hour_key[1]}")
 
     for total in totals_by_hour.values():
         if total > 5000:
-            warnings.append("Class hourly directional total exceeds threshold 5000")
+            warnings.append(f"High hourly total: {total}")
             break
 
 
@@ -566,7 +668,27 @@ def _validate_volume_file(
     errors: list[str],
     warnings: list[str],
 ) -> None:
+    malformed_samples: list[str] = []
+
     if any(_TWO_TUBE_ROW_RE.match(line) for line in non_empty_lines):
+        candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(\S+)\s+(\S+)\s*$")
+        for line in non_empty_lines:
+            if line.startswith("*"):
+                continue
+            candidate = candidate_re.match(line)
+            strict = _TWO_TUBE_ROW_RE.match(line)
+            if candidate and not strict:
+                lane1_token = candidate.group(4).strip()
+                lane2_token = candidate.group(5).strip()
+                if not lane1_token.isdigit() or not lane2_token.isdigit():
+                    if len(malformed_samples) < 3:
+                        malformed_samples.append(line)
+        if malformed_samples:
+            errors.append(
+                "Non-numeric lane counts: "
+                + " | ".join(malformed_samples)
+            )
+
         parsed_two_tube = parse_mc_volume_two_tube_file(path)
         if not parsed_two_tube:
             errors.append("Unable to parse two-tube volume rows")
@@ -580,15 +702,35 @@ def _validate_volume_file(
                 errors.append("Two-tube volume row has invalid timestamp")
                 continue
             if ts in seen_times:
-                errors.append("Two-tube volume has duplicate timestamps")
+                errors.append(f"Duplicate timestamp (two-tube): {ts.isoformat()}")
             seen_times.add(ts)
         return
 
     lower_text = "\n".join(non_empty_lines).lower()
     if "metrocount traffic executive" not in lower_text:
-        errors.append("Volume file missing MetroCount Traffic Executive header")
+        errors.append("Missing MetroCount Traffic Executive header")
     if "event list report" not in lower_text:
-        errors.append("Volume file missing Event List Report header")
+        errors.append("Missing Event List Report header")
+
+    data_candidate_re = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*([^,]*),\s*([^,]*)\s*$")
+    for line in non_empty_lines:
+        candidate = data_candidate_re.match(line)
+        if not candidate:
+            continue
+        strict = _DATA_ROW_RE.match(line)
+        if strict:
+            continue
+        a_token = candidate.group(3).strip()
+        b_token = candidate.group(4).strip()
+        if (not a_token.isdigit()) or (not b_token.isdigit()):
+            if len(malformed_samples) < 3:
+                malformed_samples.append(line)
+
+    if malformed_samples:
+        errors.append(
+            "Non-numeric count values: "
+            + " | ".join(malformed_samples)
+        )
 
     parsed = parse_mc_volume_txt_file(path)
     if not parsed:
@@ -596,51 +738,54 @@ def _validate_volume_file(
         return
 
     if not parsed.get("site_id"):
-        errors.append("Volume file missing Site header")
+        errors.append("Missing Site header")
     if not parsed.get("channel_a_desc") or parsed.get("channel_a_desc") == "A":
-        errors.append("Volume file missing Input A line")
-    if parsed.get("survey_start") is None or parsed.get("survey_end") is None:
-        warnings.append("Volume file missing parseable Survey Duration")
+        errors.append("Missing Input A line")
+    if (
+        (parsed.get("survey_start") is None or parsed.get("survey_end") is None)
+        and (parsed.get("filter_start") is None or parsed.get("filter_end") is None)
+    ):
+        warnings.append("Missing Survey Duration header")
 
     seen_times: set[datetime] = set()
     prev_ts: datetime | None = None
-    sum_a = 0
-    survey_start = parsed.get("survey_start")
-    survey_end = parsed.get("survey_end")
+    survey_start = parsed.get("survey_start") or parsed.get("filter_start")
+    survey_end = parsed.get("survey_end") or parsed.get("filter_end")
     for row in parsed.get("rows", []):
         ts = row.get("interval_start")
         if not isinstance(ts, datetime):
-            errors.append("Volume row has invalid timestamp")
+            errors.append("Invalid timestamp detected")
             continue
         if ts.minute != 0:
-            errors.append("Volume row time must be on the hour")
+            errors.append(f"Timestamp not on the hour: {ts.isoformat()}")
         if ts in seen_times:
-            errors.append("Volume file has duplicate timestamps")
+            errors.append(f"Duplicate timestamp: {ts.isoformat()}")
         seen_times.add(ts)
         if prev_ts is not None:
             delta = ts - prev_ts
             if delta.total_seconds() < 0:
-                warnings.append("Volume rows are not in chronological order")
+                warnings.append(
+                    f"Non-chronological: {prev_ts.isoformat()} → {ts.isoformat()}"
+                )
             elif delta.total_seconds() != 3600:
-                warnings.append("Volume rows have unexpected hourly gaps")
+                warnings.append(
+                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} → {ts.isoformat()}"
+                )
         prev_ts = ts
         a_val = int(row.get("channel_a") or 0)
         b_val = int(row.get("channel_b") or 0)
         if a_val < 0 or b_val < 0:
-            errors.append("Volume counts cannot be negative")
+            errors.append(f"Negative count at {ts.isoformat()}: A={a_val}, B={b_val}")
         if a_val > 5000 or b_val > 5000:
-            warnings.append("Volume hourly count exceeds threshold 5000")
-        sum_a += a_val
+            warnings.append(
+                f"High count at {ts.isoformat()}: A={a_val}, B={b_val}"
+            )
         if survey_start and survey_end:
             start_utc = survey_start.replace(tzinfo=timezone.utc)
             end_utc = survey_end.replace(tzinfo=timezone.utc)
             if not (start_utc <= ts <= end_utc + timedelta(hours=1)):
-                errors.append("Volume rows fall outside Survey Duration")
+                errors.append(f"Timestamp outside survey duration: {ts.isoformat()}")
                 break
-
-    profile_events = parsed.get("profile_events")
-    if profile_events is not None and abs(float(profile_events) - float(sum_a)) > 1.0:
-        warnings.append("Volume footer event total does not match computed channel A sum")
 
 
 def validate_mc_filename(filename: str) -> str | None:
@@ -648,7 +793,7 @@ def validate_mc_filename(filename: str) -> str | None:
     if suffix not in {".txt", ".prn"}:
         return "Filename must end in .txt or .prn"
     if extract_mc_site_id_from_filename(filename) is None:
-        return "Filename must begin with a numeric site ID (example: 00004785.txt or 00004785.prn)"
+        return "Filename must begin with a numeric site ID (examples: 00004785.txt, 00004785_EB.txt, 00004785-EB.prn)"
     return None
 
 
@@ -656,17 +801,21 @@ def extract_mc_site_id_from_filename(filename: str) -> str | None:
     stem = Path(filename or "").stem.strip()
     if not stem:
         return None
-    first_word = stem.split()[0]
-    if not first_word.isdigit():
+    first_token = re.split(r"[\s_-]+", stem, maxsplit=1)[0]
+    if not first_token.isdigit():
         return None
-    return str(int(first_word))
+    return str(int(first_token))
+
+
+def _mc_filename_tokens(filename: str | None) -> list[str]:
+    stem = Path(filename or "").stem.strip()
+    if not stem:
+        return []
+    return [token for token in re.split(r"[\s_-]+", stem) if token]
 
 
 def extract_mc_movement_from_filename(filename: str | None) -> str | None:
-    stem = Path(filename or "").stem.strip()
-    if not stem:
-        return None
-    parts = stem.split()
+    parts = _mc_filename_tokens(filename)
     if len(parts) < 2:
         return None
     token = parts[1].strip().upper()
@@ -684,10 +833,7 @@ def extract_mc_movement_from_filename(filename: str | None) -> str | None:
 
 
 def extract_mc_lane_from_filename(filename: str | None) -> int | None:
-    stem = Path(filename or "").stem.strip()
-    if not stem:
-        return None
-    parts = stem.split()
+    parts = _mc_filename_tokens(filename)
     if len(parts) < 2:
         return None
     token = parts[1].strip().upper()
@@ -875,6 +1021,250 @@ def normalize_mc_txt_rows(
             }
         )
     return rows
+
+
+def _coerce_dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _severity_rank(severity: str) -> int:
+    level = str(severity or "").lower()
+    if level == "error":
+        return 2
+    if level == "warning":
+        return 1
+    return 0
+
+
+def build_mc_validation_report(
+    parsed: dict[str, Any],
+    normalized_rows: list[dict[str, Any]],
+    *,
+    validation_warnings: list[str] | None = None,
+) -> dict[str, Any]:
+    issues: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add_issue(severity: str, category: str, message: str) -> None:
+        sev = str(severity or "").lower()
+        cat = str(category or "general").lower()
+        msg = str(message or "").strip()
+        if sev not in {"error", "warning"} or not msg:
+            return
+        key = (sev, cat, msg)
+        if key in seen:
+            return
+        seen.add(key)
+        issues.append({"severity": sev, "category": cat, "message": msg})
+
+    def add_validator_message(message: str) -> None:
+        text = str(message or "").strip()
+        if not text:
+            return
+
+        severity = "warning"
+        lowered = text.lower()
+        if lowered.startswith("[error]"):
+            severity = "error"
+            text = text[len("[error]"):].strip()
+            lowered = text.lower()
+        elif lowered.startswith("[warning]"):
+            severity = "warning"
+            text = text[len("[warning]"):].strip()
+            lowered = text.lower()
+
+        category = "source"
+        data_terms = (
+            "count",
+            "timestamp",
+            "duplicate",
+            "non-numeric",
+            "malformed",
+            "negative",
+            "outside survey duration",
+            "row time must be on the hour",
+            "data row",
+        )
+        if any(term in lowered for term in data_terms):
+            category = "values"
+
+        add_issue(severity, category, text)
+
+    for warning in validation_warnings or []:
+        add_validator_message(warning)
+
+    kind = str(parsed.get("kind") or "").lower()
+    parsed_rows = list(parsed.get("rows") or [])
+
+    if kind == _KIND_CLASS:
+        if not normalized_rows:
+            add_issue("error", "column_mapping", "No normalized class rows were generated.")
+        else:
+            bad_types = False
+            missing_movement = False
+            for row in normalized_rows:
+                types = row.get("types")
+                movement = row.get("movement")
+                if not movement:
+                    missing_movement = True
+                if not isinstance(types, list) or not types:
+                    bad_types = True
+                    continue
+                for type_token in types:
+                    token = str(type_token or "").strip().upper()
+                    if not re.fullmatch(r"FHWA(?:[1-9]|1[0-3])", token):
+                        bad_types = True
+                        break
+                if bad_types:
+                    break
+            if bad_types:
+                add_issue("error", "column_mapping", "Class rows contain invalid FHWA class mapping values.")
+            if missing_movement:
+                add_issue("error", "column_mapping", "Class rows are missing movement mapping.")
+    elif kind == _KIND_VOLUME:
+        if not normalized_rows:
+            add_issue("error", "column_mapping", "No normalized volume rows were generated.")
+        else:
+            invalid_lane = False
+            unexpected_types = False
+            for row in normalized_rows:
+                lane = row.get("lane")
+                if not isinstance(lane, int) or lane < 1:
+                    invalid_lane = True
+                types = row.get("types")
+                if isinstance(types, list) and any(types):
+                    unexpected_types = True
+            if invalid_lane:
+                add_issue("error", "column_mapping", "Volume rows have invalid lane mapping.")
+            if unexpected_types:
+                add_issue("warning", "column_mapping", "Volume rows unexpectedly include class type mapping.")
+    else:
+        add_issue("error", "column_mapping", "Unable to determine MetroCount file kind for validation checks.")
+
+    null_count_values = 0
+    negative_count_values = 0
+    non_numeric_count_values = 0
+    high_count_values = 0
+    all_zero = bool(normalized_rows)
+    for row in normalized_rows:
+        value = row.get("count_value")
+        if value is None:
+            null_count_values += 1
+            all_zero = False
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            non_numeric_count_values += 1
+            all_zero = False
+            continue
+        numeric = float(value)
+        if numeric < 0:
+            negative_count_values += 1
+        if numeric > 5000:
+            high_count_values += 1
+        if numeric != 0:
+            all_zero = False
+
+    if null_count_values:
+        add_issue("error", "values", f"{null_count_values} row(s) have null count values.")
+    if non_numeric_count_values:
+        add_issue("error", "values", f"{non_numeric_count_values} row(s) have non-numeric count values.")
+    if negative_count_values:
+        add_issue("error", "values", f"{negative_count_values} row(s) have negative counts.")
+    if high_count_values:
+        add_issue("warning", "values", f"{high_count_values} row(s) exceed threshold (>5000).")
+    if all_zero:
+        add_issue("warning", "values", "All normalized counts are zero.")
+
+    missing_timestamps = 0
+    duplicate_keys = 0
+    timeline: list[datetime] = []
+    seen_keys: set[tuple[str, str]] = set()
+    seen_volume_keys: set[str] = set()
+
+    if kind == _KIND_CLASS:
+        for row in parsed_rows:
+            ts = _coerce_dt(row.get("interval_start"))
+            if ts is None:
+                missing_timestamps += 1
+                continue
+            direction = str(row.get("direction") or "")
+            key = (ts.isoformat(), direction)
+            if key in seen_keys:
+                duplicate_keys += 1
+            seen_keys.add(key)
+            timeline.append(ts)
+    else:
+        for row in parsed_rows:
+            ts = _coerce_dt(row.get("interval_start"))
+            if ts is None:
+                missing_timestamps += 1
+                continue
+            key = ts.isoformat()
+            if key in seen_volume_keys:
+                duplicate_keys += 1
+            seen_volume_keys.add(key)
+            timeline.append(ts)
+
+    if missing_timestamps:
+        add_issue("error", "timestamps", f"{missing_timestamps} row(s) are missing valid timestamps.")
+    if duplicate_keys:
+        add_issue("error", "timestamps", f"{duplicate_keys} duplicate timestamp key(s) were detected.")
+
+    sorted_times = sorted(set(timeline))
+    gap_count = 0
+    for idx in range(1, len(sorted_times)):
+        seconds = (sorted_times[idx] - sorted_times[idx - 1]).total_seconds()
+        if seconds != 3600:
+            gap_count += 1
+    if gap_count:
+        add_issue("warning", "timestamps", f"{gap_count} unexpected timestamp gap(s) detected.")
+
+    category_levels: dict[str, str] = {
+        "column_mapping": "pass",
+        "timestamps": "pass",
+        "values": "pass",
+        "source": "pass",
+    }
+    for issue in issues:
+        category = issue["category"]
+        severity = issue["severity"]
+        current = category_levels.get(category, "pass")
+        if _severity_rank(severity) > _severity_rank(current):
+            category_levels[category] = severity
+
+    error_count = sum(1 for issue in issues if issue["severity"] == "error")
+    warning_count = sum(1 for issue in issues if issue["severity"] == "warning")
+    status = "error" if error_count else ("warning" if warning_count else "pass")
+
+    if status == "pass":
+        summary = "Validation passed: column mapping, timestamps, and values look consistent."
+    else:
+        summary = f"Validation found {error_count} error(s) and {warning_count} warning(s)."
+
+    issues_sorted = sorted(issues, key=lambda issue: _severity_rank(issue["severity"]), reverse=True)
+    return {
+        "status": status,
+        "summary": summary,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "checks": {
+            "column_mapping": category_levels.get("column_mapping", "pass"),
+            "timestamps": category_levels.get("timestamps", "pass"),
+            "values": category_levels.get("values", "pass"),
+            "source": category_levels.get("source", "pass"),
+        },
+        "messages": issues_sorted[:8],
+    }
 
 
 def build_mc_process_result(

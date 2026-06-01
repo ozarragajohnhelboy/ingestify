@@ -1,6 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchUploadDiff, fetchUploadLimits, ingestTrjToDatabase, removeUploadOrphans } from "../api/upload.js";
-import { checkMetrocountExisting } from "../api/metrocount.js";
+import { waitForCreatedBy } from "../api/ad.js";
+import {
+  fetchDataVisual,
+  fetchUploadDiff,
+  fetchUploadLimits,
+  removeUploadOrphans,
+  validateJobTransData,
+} from "../api/upload.js";
+import { checkMetrocountExisting, validateMetrocountBulk } from "../api/metrocount.js";
 import {
   metrocountFileKey,
   kindBadgeLabel,
@@ -22,30 +29,51 @@ import {
   settlePlotPromises,
 } from "../lib/executeResumableUpload.js";
 import {
+  btDbPlotType,
+  buildBtDestinationPrefix,
+  buildBtGeneratedUploadPlan,
   buildDestinationPrefix,
   buildGeneratedUploadPlan,
-  detectProjectIdMismatch,
+  dbPlotType,
+  checkProjectIdMajorityMismatch,
+  checkBtUploadCompleteness,
   getBaseName,
   getExtension,
+  isBtLocationsListPath,
   inferDominantManualCountProject,
   isSafePathSegment,
   parseProjectInput,
-  summarizeUploadedByExtension,
+  groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UPLOAD_TABS } from "../lib/uploadConstants.js";
+import {
+  BT_DB_CHECK_ENABLED,
+  BT_DATA_VISUAL_ENABLED,
+  BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
+} from "../lib/featureFlags.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
-
+import {
+  formatCsvValidationAlert,
+  formatLocalCsvValidationAlert,
+  validateAllPlottableCsvs,
+  validateBtFolderStructure,
+  validatePlottableCsvsLocally,
+} from "../lib/btFolderValidation.js";
 function resolveProjectCodeForDb(manualCountProject, projectPathSegments) {
   if (manualCountProject) return manualCountProject;
   if (projectPathSegments?.length) return projectPathSegments.join("-");
   return null;
 }
 
-export function useBtUpload() {
-  const [isDarkMode, setIsDarkMode] = useState(true);
-  const [activeUploadTab, setActiveUploadTab] = useState("bt");
+export function useBtUpload(shell = {}) {
+  const [internalIsDarkMode, setInternalIsDarkMode] = useState(true);
+  const [internalActiveUploadTab, setInternalActiveUploadTab] = useState("bt");
+  const isDarkMode = shell.isDarkMode ?? internalIsDarkMode;
+  const setIsDarkMode = shell.setIsDarkMode ?? setInternalIsDarkMode;
+  const activeUploadTab = shell.activeUploadTab ?? internalActiveUploadTab;
+  const setActiveUploadTab = shell.setActiveUploadTab ?? setInternalActiveUploadTab;
   const [projectId, setProjectId] = useState("");
   const [locationId, setLocationId] = useState("");
   const [folderLabel, setFolderLabel] = useState("");
@@ -57,9 +85,35 @@ export function useBtUpload() {
   const [retryQueue, setRetryQueue] = useState([]);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
-  const [trjProgress, setTrjProgress] = useState(0);
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
+  /** False when backend CSV content validation failed for the current selection. */
+  const [csvValidationOk, setCsvValidationOk] = useState(true);
+  const [csvValidating, setCsvValidating] = useState(false);
+  const csvValidationGen = useRef(0);
+  const [dbValidationOpen, setDbValidationOpen] = useState(false);
+  const [dbValidationLoading, setDbValidationLoading] = useState(false);
+  const [dbValidationResult, setDbValidationResult] = useState(null);
+  const [dbValidationError, setDbValidationError] = useState(null);
+  const [dbValidationAck, setDbValidationAck] = useState({});
+  const dbValidationGen = useRef(0);
 
+  // Data Visual tab state
+  const [dataVisualOpen, setDataVisualOpen] = useState(false);
+  const [dataVisualLoading, setDataVisualLoading] = useState(false);
+  const [dataVisualResult, setDataVisualResult] = useState(null);
+  const [dataVisualError, setDataVisualError] = useState(null);
+  const dataVisualGen = useRef(0);
+
+  const [metrocountPrevalidation, setMetrocountPrevalidation] = useState({
+    status: "idle",
+    okFiles: 0,
+    failedFiles: 0,
+    files: [],
+  });
+
+  /** Pre-upload completeness check modal (BT only). */
+  const [showPreUploadCheck, setShowPreUploadCheck] = useState(false);
+  const [preUploadMissingItems, setPreUploadMissingItems] = useState([]);
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / removed files */
@@ -75,6 +129,7 @@ export function useBtUpload() {
   const folderInputRef = useRef(null);
   /** Separate hidden input used for individual-file picking (no webkitdirectory). */
   const fileInputRef = useRef(null);
+
   const [folderDragActive, setFolderDragActive] = useState(false);
 
   const supportsDirectoryPicker =
@@ -128,8 +183,15 @@ export function useBtUpload() {
     () => (isBtUpload ? inferDominantManualCountProject(fileItems) : null),
     [fileItems, isBtUpload]
   );
-  const generatedPlan = useMemo(() => buildGeneratedUploadPlan(fileItems), [fileItems]);
+  const generatedPlan = useMemo(
+    () => (isBtUpload ? buildBtGeneratedUploadPlan(fileItems) : buildGeneratedUploadPlan(fileItems)),
+    [isBtUpload, fileItems]
+  );
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
+  const metrocountValidationSignature = useMemo(
+    () => metrocountPlan.tasks.map((item) => metrocountFileKey(item.file)).sort().join("|"),
+    [metrocountPlan]
+  );
   const metrocountMissingMovementCount = useMemo(
     () =>
       metrocountPlan.tasks.filter(
@@ -139,27 +201,323 @@ export function useBtUpload() {
   );
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const destinationPrefix = useMemo(
-    () => buildDestinationPrefix(projectPathSegments, locationId),
-    [projectPathSegments, locationId]
+    () =>
+      isBtUpload
+        ? buildBtDestinationPrefix(projectPathSegments)
+        : buildDestinationPrefix(projectPathSegments, locationId),
+    [isBtUpload, projectPathSegments, locationId]
   );
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isSafePathSegment(locationId);
-  const destinationReady = projectIdValid && locationIdValid;
-  const generatedPlanReady = isMetrocountUpload ? metrocountPlan.tasks.length > 0 : generatedPlan.totalClassified > 0;
+  // BT upload only needs a valid project ID; TRJ and others need both.
+  const destinationReady = isBtUpload ? projectIdValid : projectIdValid && locationIdValid;
+  const btFolderValidation = useMemo(
+    () =>
+      isBtUpload && fileItems.length > 0
+        ? validateBtFolderStructure(fileItems)
+        : { ok: true, summary: null },
+    [isBtUpload, fileItems]
+  );
+  const btFolderValid = btFolderValidation.ok;
+  const generatedPlanReady = isMetrocountUpload
+    ? metrocountPlan.tasks.length > 0
+    : isBtUpload
+      ? btFolderValid && generatedPlan.totalClassified > 0
+      : generatedPlan.totalClassified > 0;
 
   /**
-   * Project codes found in the selected filenames that differ from the
-   * user-typed Project ID.  Only relevant for the BT upload tab.
+   * Typed Project ID vs majority project code in selected filenames (BT upload only).
    */
-  const projectMismatchCodes = useMemo(
-    () => (isBtUpload && fileItems.length > 0 ? detectProjectIdMismatch(fileItems, projectId) : new Set()),
+  const projectIdMajorityMismatch = useMemo(
+    () =>
+      isBtUpload && fileItems.length > 0
+        ? checkProjectIdMajorityMismatch(fileItems, projectId)
+        : null,
     [isBtUpload, fileItems, projectId]
   );
 
-  const uploadedTypeRows = useMemo(
-    () => summarizeUploadedByExtension(result?.uploaded),
+  const uploadedByExtension = useMemo(
+    () => groupUploadedByExtension(result?.uploaded),
     [result?.uploaded]
   );
+
+  const plottableUploadedCsvs = useMemo(
+    () =>
+      (result?.uploaded || []).filter(
+        (item) => (isBtUpload ? btDbPlotType : dbPlotType)(item.filename) === "csv"
+      ),
+    [isBtUpload, result?.uploaded]
+  );
+
+  const showBtDbValidationTab =
+    BT_DB_CHECK_ENABLED &&
+    isBtUpload &&
+    postUploadMinimalUi &&
+    plottableUploadedCsvs.length > 0 &&
+    Boolean(destinationPrefix);
+  const showBtDataVisualTab =
+    BT_DATA_VISUAL_ENABLED &&
+    isBtUpload &&
+    postUploadMinimalUi &&
+    plottableUploadedCsvs.length > 0 &&
+    Boolean(destinationPrefix);
+  const showTrjDbValidationTab = false;
+  const showDbValidationTab = showBtDbValidationTab;
+
+  const hasActiveSession = useMemo(() => {
+    if (loading || csvValidating || dbValidationLoading) return true;
+    if (fileItems.length > 0) return true;
+    if (projectId.trim() || locationId.trim()) return true;
+    if (result) return true;
+    if (retryQueue.length > 0) return true;
+    if (showConfirmModal || showMetrocountExistingModal) return true;
+    if (metrocountPrevalidation.status === "checking") return true;
+    return false;
+  }, [
+    loading,
+    csvValidating,
+    dbValidationLoading,
+    fileItems.length,
+    projectId,
+    locationId,
+    result,
+    retryQueue.length,
+    showConfirmModal,
+    showMetrocountExistingModal,
+    metrocountPrevalidation.status,
+  ]);
+
+  const dbFileOnlyMissingIntervals = (file) => {
+    const c = file?.issue_counts || {};
+    return (
+      (c.missing_intervals || 0) > 0 &&
+      (c.empty_cells || 0) === 0 &&
+      (c.decimal_count_cells || 0) === 0 &&
+      (c.negative_count_cells || 0) === 0 &&
+      (c.invalid_numeric_cells || 0) === 0 &&
+      (c.null_count_values || 0) === 0 &&
+      (c.db_missing_intervals || 0) === 0
+    );
+  };
+
+  const dbFileAcknowledged = (file) => Boolean(dbValidationAck[file?.object_name || ""]);
+  const dbFileEffectivelyOk = (file) =>
+    Boolean(file?.ok) || (dbFileOnlyMissingIntervals(file) && dbFileAcknowledged(file));
+
+  const dbValidationIssueCount = useMemo(() => {
+    if (!dbValidationResult) return 0;
+    const files = dbValidationResult.results || [];
+    return files.reduce((sum, file) => {
+      if (dbFileEffectivelyOk(file)) return sum;
+      return (
+        sum +
+        Object.values(file.issue_counts || {}).reduce(
+          (acc, n) => acc + (typeof n === "number" ? n : 0),
+          0
+        )
+      );
+    }, 0);
+  }, [dbValidationResult, dbValidationAck]);
+
+  const dbValidationHasIssues = useMemo(() => {
+    if (!dbValidationResult) return null;
+    const files = dbValidationResult.results || [];
+    const effectiveFilesWithIssues = files.filter((f) => !dbFileEffectivelyOk(f)).length;
+    return !dbValidationLoading &&
+      ((dbValidationResult.files_checked || 0) > 0 || dbValidationResult.run_trans_id)
+      ? effectiveFilesWithIssues > 0
+      : null;
+  }, [dbValidationResult, dbValidationLoading, dbValidationAck]);
+
+  const buildDbValidationSummary = (fileResults, totalFiles) => {
+    const checked = fileResults.filter((file) => !file.skipped);
+    const filesWithIssues = checked.filter((file) => !file.ok).length;
+    const totalIssues = checked.reduce(
+      (sum, file) => sum + Object.values(file.issue_counts || {}).reduce((a, b) => a + b, 0),
+      0
+    );
+    return {
+      ok: checked.length > 0 && filesWithIssues === 0,
+      project_code: projectPathSegments?.join("-") || "",
+      files_checked: checked.length,
+      files_with_issues: filesWithIssues,
+      total_issues: totalIssues,
+      total_files: totalFiles,
+      results: checked,
+    };
+  };
+
+  const resetDbValidation = () => {
+    dbValidationGen.current += 1;
+    setDbValidationOpen(false);
+    setDbValidationLoading(false);
+    setDbValidationResult(null);
+    setDbValidationError(null);
+    setDbValidationAck({});
+  };
+
+  const onToggleDbValidationAck = (objectName, checked) => {
+    setDbValidationAck((prev) => {
+      const next = { ...prev };
+      if (checked) next[objectName] = true;
+      else delete next[objectName];
+      return next;
+    });
+  };
+
+  const onAcknowledgeAllMissingIntervals = () => {
+    const files = dbValidationResult?.results || [];
+    setDbValidationAck((prev) => {
+      const next = { ...prev };
+      for (const file of files) {
+        if (dbFileOnlyMissingIntervals(file)) next[file.object_name] = true;
+      }
+      return next;
+    });
+  };
+
+  const runDbValidation = async (uploadedList = plottableUploadedCsvs) => {
+    if (!BT_DB_CHECK_ENABLED) return;
+    const plotFn = isBtUpload ? btDbPlotType : dbPlotType;
+    const csvFiles = (uploadedList || []).filter((item) => plotFn(item.filename) === "csv");
+    if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
+
+    const gen = ++dbValidationGen.current;
+    const objectNames = csvFiles.map((item) => item.filename);
+    const projectCode = projectPathSegments.join("-");
+    const requestId = newRequestId();
+    const BATCH_SIZE = 24;
+
+    setDbValidationLoading(true);
+    setDbValidationError(null);
+    setDbValidationAck({});
+    setDbValidationResult(buildDbValidationSummary([], objectNames.length));
+
+    const publish = (fileResults) => {
+      if (gen !== dbValidationGen.current) return;
+      setDbValidationResult(buildDbValidationSummary(fileResults, objectNames.length));
+    };
+
+    try {
+      const allResults = [];
+      for (let offset = 0; offset < objectNames.length; offset += BATCH_SIZE) {
+        if (gen !== dbValidationGen.current) return;
+        const batch = objectNames.slice(offset, offset + BATCH_SIZE);
+        const data = await validateJobTransData(
+          {
+            project_code: projectCode,
+            destination_prefix: destinationPrefix,
+            object_names: batch,
+          },
+          requestId
+        );
+        const batchResults = data?.results || [];
+        allResults.push(...batchResults);
+        publish(allResults);
+      }
+    } catch (err) {
+      if (gen !== dbValidationGen.current) return;
+      publish([]);
+      setDbValidationResult({
+        ok: false,
+        project_code: projectCode,
+        files_checked: 0,
+        files_with_issues: 1,
+        total_issues: 1,
+        total_files: objectNames.length,
+        results: [],
+      });
+      setDbValidationError(friendlyTopLevelApiError(err, requestId));
+    } finally {
+      if (gen === dbValidationGen.current) setDbValidationLoading(false);
+    }
+  };
+
+  const onToggleDbValidation = () => {
+    const next = !dbValidationOpen;
+    setDbValidationOpen(next);
+    if (next) {
+      // Close Data Visual when opening DB Check
+      setDataVisualOpen(false);
+      if (!dbValidationLoading) {
+        if (!dbValidationResult || dbValidationError) {
+          void runDbValidation();
+        }
+      }
+    }
+  };
+
+  const onCloseDbValidation = () => setDbValidationOpen(false);
+
+  const onRecheckDbValidation = () => {
+    if (dbValidationLoading) return;
+    void runDbValidation();
+  };
+
+  // ── Data Visual ────────────────────────────────────────────────────
+
+  const resetDataVisual = () => {
+    dataVisualGen.current += 1;
+    setDataVisualOpen(false);
+    setDataVisualLoading(false);
+    setDataVisualResult(null);
+    setDataVisualError(null);
+  };
+
+  const runDataVisual = async (uploadedList = plottableUploadedCsvs) => {
+    if (!BT_DATA_VISUAL_ENABLED) return;
+    const plotFn = isBtUpload ? btDbPlotType : dbPlotType;
+    const csvFiles = (uploadedList || []).filter((item) => plotFn(item.filename) === "csv");
+    if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
+
+    const gen = ++dataVisualGen.current;
+    const objectNames = csvFiles.map((item) => item.filename);
+    const projectCode = projectPathSegments.join("-");
+    const requestId = newRequestId();
+
+    setDataVisualLoading(true);
+    setDataVisualError(null);
+    setDataVisualResult(null);
+
+    try {
+      const data = await fetchDataVisual(
+        {
+          project_code: projectCode,
+          destination_prefix: destinationPrefix,
+          object_names: objectNames,
+        },
+        requestId
+      );
+      if (gen !== dataVisualGen.current) return;
+      setDataVisualResult(data);
+    } catch (err) {
+      if (gen !== dataVisualGen.current) return;
+      setDataVisualError(friendlyTopLevelApiError(err, requestId));
+    } finally {
+      if (gen === dataVisualGen.current) setDataVisualLoading(false);
+    }
+  };
+
+  const onToggleDataVisual = () => {
+    if (!BT_DATA_VISUAL_ENABLED) return;
+    const next = !dataVisualOpen;
+    setDataVisualOpen(next);
+    if (next) {
+      // Close DB Check when opening Data Visual
+      setDbValidationOpen(false);
+      const dbCheckPassed = !dbValidationLoading && dbValidationHasIssues === false;
+      if (dbCheckPassed && !dataVisualLoading && !dataVisualResult) {
+        void runDataVisual();
+      }
+    }
+  };
+
+  const onCloseDataVisual = () => setDataVisualOpen(false);
+
+  const onRefreshDataVisual = () => {
+    if (dataVisualLoading || dbValidationLoading || dbValidationHasIssues !== false) return;
+    void runDataVisual();
+  };
 
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
@@ -170,7 +528,63 @@ export function useBtUpload() {
     setRetryQueue([]);
     setClientHint("");
     setUploadProgress(null);
+    resetDbValidation();
+    resetDataVisual();
   };
+
+  useEffect(() => {
+    if (!isMetrocountUpload) {
+      setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
+      return;
+    }
+
+    const files = metrocountPlan.tasks.map((item) => item.file).filter(Boolean);
+    if (!files.length) {
+      setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
+      return;
+    }
+
+    let cancelled = false;
+    const requestId = newRequestId();
+    setMetrocountPrevalidation((prev) => ({ ...prev, status: "checking", okFiles: 0, failedFiles: 0, files: [] }));
+
+    void validateMetrocountBulk(files, requestId)
+      .then((data) => {
+        if (cancelled) return;
+        const rows = Array.isArray(data?.files) ? data.files : [];
+        const okFiles = rows.filter((row) => row?.ok).length;
+        const failedFiles = rows.length - okFiles;
+        setMetrocountPrevalidation({
+          status: "ready",
+          okFiles,
+          failedFiles,
+          files: rows,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+        setMetrocountPrevalidation({
+          status: "error",
+          okFiles: 0,
+          failedFiles: files.length,
+          files: files.map((file) => ({
+            file_name: file.name,
+            kind: null,
+            ok: false,
+            errors: [summary || "Could not complete pre-upload validation."],
+          })),
+        });
+        setBannerAlert({
+          summary: `Could not run MetroCount pre-upload validation. ${summary}`,
+          technical,
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isMetrocountUpload, metrocountValidationSignature]);
 
   const onSwitchUploadTab = (tabId) => {
     if (tabId === activeUploadTab) return;
@@ -184,6 +598,9 @@ export function useBtUpload() {
     setUploadReviewDiff(null);
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
+    setCsvValidationOk(true);
+    setCsvValidating(false);
+    csvValidationGen.current += 1;
     resetUploadSession();
     if (tabId === "metrocount") {
       setProjectId("");
@@ -191,16 +608,83 @@ export function useBtUpload() {
     }
   };
 
+  const runBtCsvContentValidation = async (items) => {
+    if (!items.length) return;
+    const structural = validateBtFolderStructure(items);
+    if (!structural.ok) return;
+    if (structural.plottableCsv === 0) {
+      // No Flowed/CSV/ files to validate — upload is still allowed.
+      setCsvValidationOk(true);
+      setCsvValidating(false);
+      return;
+    }
+
+    const gen = ++csvValidationGen.current;
+    setCsvValidating(true);
+    setCsvValidationOk(false);
+
+    const requestId = newRequestId();
+    try {
+      const localFailures = await validatePlottableCsvsLocally(items);
+      if (gen !== csvValidationGen.current) return;
+      if (localFailures.length) {
+        setBannerAlert(formatLocalCsvValidationAlert(localFailures));
+        setCsvValidationOk(false);
+        return;
+      }
+
+      const data = await validateAllPlottableCsvs(items, requestId);
+      if (gen !== csvValidationGen.current) return;
+      const alert = formatCsvValidationAlert(data);
+      if (alert) {
+        setCsvValidationOk(false);
+        setBannerAlert(alert);
+      } else {
+        setCsvValidationOk(true);
+        setBannerAlert(null);
+      }
+    } catch (err) {
+      if (gen !== csvValidationGen.current) return;
+      setCsvValidationOk(false);
+      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+      setBannerAlert({
+        summary: `Could not validate CSV contents. ${summary}`,
+        technical,
+      });
+    } finally {
+      if (gen === csvValidationGen.current) setCsvValidating(false);
+    }
+  };
+
   const applyPickedItems = (items, rootName) => {
-    setFolderLabel(rootName);
-    setFileItems(items);
     setPostUploadMinimalUi(false);
     setRetryQueue([]);
     if (!items.length) {
+      setFolderLabel("");
+      setFileItems([]);
       setClientHint("No files found in this folder.");
+      setBannerAlert(null);
       return;
     }
+
+    const structural = validateBtFolderStructure(items);
+    setFolderLabel(rootName);
+    setFileItems(items);
     setClientHint("");
+    if (!structural.ok) {
+      setBannerAlert({
+        summary: structural.summary,
+        technical: structural.technical || undefined,
+      });
+      setCsvValidationOk(false);
+      setCsvValidating(false);
+      return;
+    }
+
+    setBannerAlert(null);
+    setCsvValidationOk(false);
+    setCsvValidating(true);
+    void runBtCsvContentValidation(items);
   };
 
 
@@ -344,6 +828,22 @@ export function useBtUpload() {
     folderInputRef.current?.click();
   };
 
+  const onClearSelection = () => {
+    setFolderLabel("");
+    setFileItems([]);
+    setPostUploadMinimalUi(false);
+    setFolderDragActive(false);
+    setCsvValidationOk(true);
+    setCsvValidating(false);
+    csvValidationGen.current += 1;
+    setShowPreUploadCheck(false);
+    setPreUploadMissingItems([]);
+    setShowConfirmModal(false);
+    setConfirmModalKind(null);
+    setUploadReviewDiff(null);
+    resetUploadSession();
+  };
+
   /** Handle individual-file selection from the hidden <input type="file" multiple> element. */
   const onPickFilesLegacy = (e) => {
     const list = Array.from(e.target.files || []);
@@ -395,11 +895,11 @@ export function useBtUpload() {
 
   /**
    * BT upload: brief Uploading… while checking for existing files, then simple or review modal.
+   * @param {{ skipReadyConfirm?: boolean }} opts
+   *   skipReadyConfirm — user already acknowledged missing files via pre-upload check;
+   *   skip the "Ready to upload?" modal and upload directly when no overwrite review needed.
    */
-  const onPrepareBtUpload = async () => {
-    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading) {
-      return;
-    }
+  const _runPrepareBtUpload = async ({ skipReadyConfirm = false } = {}) => {
     setLoading(true);
     setBannerAlert(null);
     setResult(null);
@@ -417,8 +917,21 @@ export function useBtUpload() {
 
       setLoading(false);
       setUploadReviewDiff(diff);
-      setConfirmModalKind(uploadDiffNeedsReview(diff) ? "review" : "ready");
-      setShowConfirmModal(true);
+
+      if (uploadDiffNeedsReview(diff)) {
+        setConfirmModalKind("review");
+        setShowConfirmModal(true);
+      } else if (skipReadyConfirm) {
+        await _runUpload({
+          diff,
+          overwriteSelected: new Set(),
+          removeSelected: new Set(),
+        });
+        setUploadReviewDiff(null);
+      } else {
+        setConfirmModalKind("ready");
+        setShowConfirmModal(true);
+      }
     } catch (err) {
       setLoading(false);
       setUploadProgress(null);
@@ -428,6 +941,33 @@ export function useBtUpload() {
         technical,
       });
     }
+  };
+
+  const onPrepareBtUpload = () => {
+    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk) {
+      return;
+    }
+    // Folder pick mode only — skip missing-folder warning when uploading individual files.
+    if (filePickMode === "folder") {
+      const missing = checkBtUploadCompleteness(fileItems);
+      if (missing.length > 0) {
+        setPreUploadMissingItems(missing);
+        setShowPreUploadCheck(true);
+        return;
+      }
+    }
+    void _runPrepareBtUpload();
+  };
+
+  const onProceedDespiteMissingItems = () => {
+    setShowPreUploadCheck(false);
+    setPreUploadMissingItems([]);
+    void _runPrepareBtUpload({ skipReadyConfirm: true });
+  };
+
+  const onCancelPreUploadCheck = () => {
+    setShowPreUploadCheck(false);
+    setPreUploadMissingItems([]);
   };
 
   const onUpload = () => {
@@ -461,6 +1001,14 @@ export function useBtUpload() {
 
   const onPrepareMetrocountUpload = async () => {
     if (!metrocountPlan.tasks.length || loading) return;
+    if (metrocountPrevalidation.status === "checking") {
+      setBannerAlert({ summary: "Pre-upload MetroCount validation is still running." });
+      return;
+    }
+    if (metrocountPrevalidation.failedFiles > 0) {
+      setBannerAlert({ summary: "Fix MetroCount pre-upload validation errors before uploading." });
+      return;
+    }
     const requestId = newRequestId();
     try {
       const fileNames = metrocountPlan.tasks.map((item) => item.fileName || item.file?.name).filter(Boolean);
@@ -493,62 +1041,7 @@ export function useBtUpload() {
   };
 
   const _runUpload = async (reviewChoices = null) => {
-    if (isTrjUpload) {
-      if (!destinationReady || !destinationPrefix) return;
-
-      const requestId = newRequestId();
-      setLoading(true);
-      setBannerAlert(null);
-      setResult(null);
-      setRetryQueue([]);
-      setUploadProgress(null);
-      setTrjProgress(0);
-
-      try {
-        const data = await ingestTrjToDatabase(
-          {
-            project_id: projectId.trim(),
-            location_id: locationId.trim(),
-            source_prefix: destinationPrefix,
-          },
-          requestId,
-          (status) => {
-            const percent = Number(status?.progress?.percent);
-            if (Number.isFinite(percent)) {
-              setTrjProgress((prev) => Math.max(prev, Math.min(99, percent)));
-            }
-          }
-        );
-
-        setResult({
-          uploaded: [],
-          skipped: data.skipped_objects || [],
-          errorItems: [],
-          total_files: data.total_detected_trj_file_count || data.trj_file_count || 0,
-          bucket: data.bucket,
-          ingest_summary: data,
-        });
-        setTrjProgress(100);
-        setPostUploadMinimalUi(false);
-        try {
-          const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
-          const failedBanner = await buildFailedJobsBanner("trj_ingest");
-          if (failedBanner) setBannerAlert(failedBanner);
-        } catch {
-          // Best-effort failed-job sweep.
-        }
-      } catch (err) {
-        setTrjProgress(0);
-        setBannerAlert({
-          summary: err?.message || "TRJ ingest failed.",
-          technical: `Request id: ${requestId}`,
-        });
-      } finally {
-        setLoading(false);
-        setUploadProgress(null);
-      }
-      return;
-    }
+    await waitForCreatedBy();
 
     if (isMetrocountUpload) {
       await uploadMetrocountQueue({
@@ -567,7 +1060,7 @@ export function useBtUpload() {
       return;
     }
 
-    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix) return;
+    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || csvValidating || !csvValidationOk) return;
 
     const requestId = newRequestId();
     const loadingAlready = Boolean(reviewChoices?.loadingAlready);
@@ -648,7 +1141,7 @@ export function useBtUpload() {
           });
           setLoading(false);
           setUploadProgress(null);
-          if (removedAny) setPostUploadMinimalUi(true);
+          if (removedAny && BT_POST_UPLOAD_MINIMAL_UI_ENABLED) setPostUploadMinimalUi(true);
           return;
         }
         setBannerAlert({
@@ -676,13 +1169,17 @@ export function useBtUpload() {
         return;
       }
 
+      const btUploadConfig = isBtUpload
+        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        : {};
       const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
         tasks,
         limits,
         requestId,
         destinationPrefix,
         setUploadProgress,
-        manualCountProject
+        manualCountProject,
+        btUploadConfig
       );
 
       setResult({
@@ -699,7 +1196,9 @@ export function useBtUpload() {
       setRetryQueue(failedRows);
       setLoading(false);
       setUploadProgress(null);
-      if (uploaded.length > 0) setPostUploadMinimalUi(true);
+      if (uploaded.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
+        setPostUploadMinimalUi(true);
+      }
 
       if (plotPromises?.length) {
         void settlePlotPromises(plotPromises)
@@ -714,6 +1213,7 @@ export function useBtUpload() {
                   }
                 : prev
             );
+            void runDbValidation(uploaded);
             const locFail = plotStats.failures?.find((f) => /locations?\s*list/i.test(f.object_name));
             if (locFail) {
               setBannerAlert({
@@ -731,6 +1231,8 @@ export function useBtUpload() {
           .catch((err) => {
             console.warn("[db-plot]", err?.message || err);
           });
+      } else if (uploaded.some((item) => dbPlotType(item.filename) === "csv")) {
+        void runDbValidation(uploaded);
       }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
@@ -755,6 +1257,9 @@ export function useBtUpload() {
         setUploadLimits(limits);
       }
 
+      const btRetryConfig = isBtUpload
+        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        : {};
       const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
         await executeResumableUpload(
           retried,
@@ -762,7 +1267,8 @@ export function useBtUpload() {
           requestId,
           destinationPrefix,
           setUploadProgress,
-          manualCountProject
+          manualCountProject,
+          btRetryConfig
         );
 
       setResult((prev) => {
@@ -793,7 +1299,9 @@ export function useBtUpload() {
       setRetryQueue(failedRows);
       setLoading(false);
       setUploadProgress(null);
-      if (newOk.length > 0) setPostUploadMinimalUi(true);
+      if (newOk.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
+        setPostUploadMinimalUi(true);
+      }
 
       if (plotPromises?.length) {
         void settlePlotPromises(plotPromises).catch((err) =>
@@ -809,11 +1317,18 @@ export function useBtUpload() {
   };
 
   const busy = loading;
-  const canUpload = isTrjUpload
-    ? destinationReady && !busy
-    : isMetrocountUpload
-      ? metrocountPlan.tasks.length > 0 && metrocountMissingMovementCount === 0 && !busy
-      : fileItems.length > 0 && destinationReady && generatedPlanReady && !busy;
+  const canUpload = isMetrocountUpload
+      ? metrocountPlan.tasks.length > 0 &&
+        metrocountMissingMovementCount === 0 &&
+        metrocountPrevalidation.status === "ready" &&
+        metrocountPrevalidation.failedFiles === 0 &&
+        !busy
+      : fileItems.length > 0 &&
+        destinationReady &&
+        generatedPlanReady &&
+        csvValidationOk &&
+        !csvValidating &&
+        !busy;
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
 
@@ -830,7 +1345,17 @@ export function useBtUpload() {
     isMetrocountUpload,
     isTrjUpload,
     isBtUpload,
-    trjProgress,
+    trjProgress: 0,
+    trjDetection: { status: "idle", count: 0, totalCount: 0, folderCounts: [], invalidFiles: [], message: "", sourcePrefix: "" },
+    trjFilesReady: false,
+    trjSourceReady: false,
+    trjBrowse: { status: "idle", folders: [], objects: [], message: "" },
+    trjBrowsePrefix: "",
+    trjBrowseCrumbs: [],
+    trjSourcePrefix: "",
+    trjFolderLabel: () => "",
+    onOpenTrjFolder: () => {},
+    onSelectTrjFolder: () => {},
     projectId,
     setProjectId,
     locationId,
@@ -843,6 +1368,7 @@ export function useBtUpload() {
     filePickMode,
     setFilePickMode,
     metrocountPlan,
+    metrocountPrevalidation,
     metrocountMissingMovementCount,
     metrocountFileKey,
     kindBadgeLabel,
@@ -862,6 +1388,7 @@ export function useBtUpload() {
     setMetrocountQueueMovement: (itemKey, movement) =>
       setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems),
     clearMetrocountQueue: () => clearMetrocountQueue(setFileItems, setFolderLabel, setPostUploadMinimalUi),
+    showMetrocountUpload: () => setPostUploadMinimalUi(false),
     folderInputRef,
     fileInputRef,
     folderLabel,
@@ -876,16 +1403,50 @@ export function useBtUpload() {
     onSelectFiles,
     onFolderDrop,
     onFilesDrop,
+    onClearSelection,
     folderSummary,
     generatedPlan,
     generatedPlanReady,
-    projectMismatchCodes,
+    btFolderValid,
+    btFolderValidation,
+    projectIdMajorityMismatch,
     postUploadMinimalUi,
+    hasActiveSession,
     bannerAlert,
+    csvValidationOk,
+    csvValidating,
+    showDbValidationTab,
+    showBtDbValidationTab,
+    showBtDataVisualTab,
+    dbValidationOpen,
+    dbValidationLoading,
+    dbValidationResult,
+    dbValidationError,
+    dbValidationIssueCount,
+    dbValidationHasIssues,
+    dbValidationAck,
+    onToggleDbValidation,
+    onCloseDbValidation,
+    onRecheckDbValidation,
+    onToggleDbValidationAck,
+    onAcknowledgeAllMissingIntervals,
+    // Data Visual tab
+    dataVisualOpen,
+    dataVisualLoading,
+    dataVisualResult,
+    dataVisualError,
+    onToggleDataVisual,
+    onCloseDataVisual,
+    onRefreshDataVisual,
     loading,
     uploadProgress,
     canUpload,
     canRetryFailed,
+    // pre-upload completeness check modal
+    showPreUploadCheck,
+    preUploadMissingItems,
+    onProceedDespiteMissingItems,
+    onCancelPreUploadCheck,
     // confirm modal
     showConfirmModal,
     confirmModalKind,
@@ -899,7 +1460,7 @@ export function useBtUpload() {
     onConfirmMetrocountExisting,
     onRetryFailed,
     result,
-    uploadedTypeRows,
+    uploadedByExtension,
     retryQueue,
   };
 }

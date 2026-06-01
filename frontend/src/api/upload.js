@@ -1,9 +1,17 @@
 import axios from "axios";
 import { waitForJob } from "./jobs.js";
+import { getCreatedBy } from "./ad.js";
 
 const api = axios.create({
   baseURL: "/api",
   timeout: 600000,
+});
+
+// Attach X-Created-By header when an AD user has been resolved.
+api.interceptors.request.use((config) => {
+  const user = getCreatedBy();
+  if (user) config.headers["X-Created-By"] = user;
+  return config;
 });
 
 /** @param {string | undefined} requestId */
@@ -39,6 +47,48 @@ export async function fetchUploadLimits(requestId) {
 }
 
 /**
+ * Validate manual-count CSV contents (same parser as DB plot).
+ * @param {{ object_name: string; content_b64: string; truncated?: boolean }[]} items
+ * @param {string | undefined} requestId
+ */
+export async function validateUploadCsvs(items, requestId) {
+  const { data } = await api.post(
+    "/upload/validate-csvs",
+    { items },
+    { headers: correlationHeaders(requestId), timeout: 120000 }
+  );
+  return data;
+}
+
+/**
+ * Post-upload tbl_job_trans validation (Part 2).
+ * @param {{ project_code: string; destination_prefix: string; object_names: string[] }} payload
+ * @param {string | undefined} requestId
+ */
+export async function validateJobTransData(payload, requestId) {
+  const fileCount = payload?.object_names?.length || 1;
+  const timeoutMs = Math.min(600000, 120000 + fileCount * 15000);
+  const { data } = await api.post("/upload/validate-job-trans", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: timeoutMs,
+  });
+  return data;
+}
+
+/**
+ * DB-only TRJ validation for the latest completed ingest run.
+ * @param {{ project_id: string; location_id: string }} payload
+ * @param {string | undefined} requestId
+ */
+export async function validateTrjJobTransData(payload, requestId) {
+  const { data } = await api.post("/trj-ingest/validate-job-trans", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 120000,
+  });
+  return data;
+}
+
+/**
  * Compare planned upload paths with objects already in GCS under destination_prefix.
  *
  * @param {{ destination_prefix: string; planned_paths: string[] }} payload
@@ -67,6 +117,21 @@ export async function fetchUploadDiff(payload, requestId) {
  *   removed: UploadDiffEntry[];
  * }} UploadDiffResponse
  */
+
+/**
+ * Fetch tbl_job_trans time-series data grouped by movement for the Data Visual chart.
+ * @param {{ project_code: string; destination_prefix: string; object_names: string[] }} payload
+ * @param {string | undefined} requestId
+ */
+export async function fetchDataVisual(payload, requestId) {
+  const fileCount = payload?.object_names?.length || 1;
+  const timeoutMs = Math.min(600000, 60000 + fileCount * 10000);
+  const { data } = await api.post("/upload/data-visual", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: timeoutMs,
+  });
+  return data;
+}
 
 /**
  * Remove files from GCS (and plotted CSV rows from DB) that are no longer in the upload batch.
@@ -143,12 +208,17 @@ export const uploadFolderMultipart = (formData, requestId) =>
  * @param {string | undefined} requestId
  */
 export async function plotUploadedFile(body, requestId) {
-  const { data } = await api.post("/upload/plot/async", body, {
+  const { data } = await api.post("/upload/plot", body, {
     headers: correlationHeaders(requestId),
     timeout: 600000,
   });
-  const status = await waitForJob(data.job_id, requestId);
-  return status.result || {};
+  return {
+    plotted: Boolean(data.plotted),
+    object_name: body.object_name,
+    table: data.table,
+    rows_inserted: data.rows_inserted,
+    skipped_reason: data.skipped_reason,
+  };
 }
 
 /**
@@ -162,6 +232,23 @@ export async function plotUploadedFile(body, requestId) {
  * @param {string | undefined} requestId
  * @param {(status: unknown) => void} [onProgress]
  */
+export async function detectTrjFiles(payload, requestId) {
+  try {
+    const { data } = await api.get("/trj-ingest/detect", {
+      headers: correlationHeaders(requestId),
+      params: {
+        project_id: payload.project_id,
+        location_id: payload.location_id,
+        source_prefix: payload.source_prefix,
+      },
+      timeout: 120000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
 export async function ingestTrjToDatabase(payload, requestId, onProgress) {
   try {
     const { data } = await api.post("/trj-ingest/async", payload, {
@@ -172,6 +259,9 @@ export async function ingestTrjToDatabase(payload, requestId, onProgress) {
       resilient: true,
       onUpdate: onProgress,
     });
+    if (String(status?.status || "").toLowerCase() === "failed") {
+      throw new Error(status?.error || "TRJ ingest failed.");
+    }
     return status.result || {};
   } catch (err) {
     throw new Error(formatApiError(err));

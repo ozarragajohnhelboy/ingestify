@@ -353,6 +353,7 @@ def create_dim_job_trans(
     row.object_name = object_name
     row.object_etag = object_etag
     row.file_size_bytes = file_size_bytes
+    row.created_by = run.created_by if run else None
     row._payload_set("project_code", run.project_code)
     row._payload_set("project_name", run.project_name)
     row.payload = {**(row.payload or {}), **(_clean_dim_payload(payload) or {})}
@@ -367,6 +368,7 @@ def create_processing_run(
     project_ref: str | UUID | None,
     source: str,
     payload: dict | None = None,
+    created_by: str | None = None,
 ) -> DimJobTrans:
     project = ensure_project(db, project_ref)
     row = DimJobTrans(
@@ -377,6 +379,7 @@ def create_processing_run(
         source=source,
         parse_date=_now(),
         payload=_clean_dim_payload(payload),
+        created_by=created_by,
     )
     if project:
         row._payload_set("project_code", project.project_code)
@@ -458,6 +461,7 @@ def insert_trj_transactions(
                     "id": uuid.uuid4(),
                     "trans_id": dim.trans_id,
                     "loc_id": None,
+                    "created_by": dim.created_by,
                     "zone_index": row.get("zone_index"),
                     "trajectory_index": row.get("trajectory_index"),
                     "sequence_index": row.get("sequence_index"),
@@ -494,6 +498,7 @@ def insert_ec_transactions(
         JobTrans(
             trans_id=dim.trans_id,
             loc_id=None,
+            created_by=dim.created_by,
             sequence_index=idx,
             interval_start=row.get("interval_start"),
             movement=row.get("movement"),
@@ -525,6 +530,7 @@ def insert_csv_transactions(
             JobTrans(
                 trans_id=dim.trans_id,
                 loc_id=None,
+                created_by=dim.created_by,
                 sequence_index=idx,
                 start_frame=row.get("start_frame"),
                 end_frame=row.get("end_frame"),
@@ -556,6 +562,7 @@ def _mc_row_mapping(*, dim: DimJobTrans, row: dict, sequence_index: int) -> dict
         "id": uuid.uuid4(),
         "trans_id": dim.trans_id,
         "loc_id": None,
+        "created_by": dim.created_by,
         "sequence_index": sequence_index,
         "interval_start": row.get("interval_start"),
         "movement": row.get("movement"),
@@ -590,7 +597,7 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
     inserted = 0
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, sequence_index, interval_start, movement, entry_name, exit_name, types, lane, count_value, payload) "
+        "(id, trans_id, loc_id, created_by, sequence_index, interval_start, movement, entry_name, exit_name, types, lane, count_value, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -605,6 +612,7 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
                     str(row["id"]),
                     str(row["trans_id"]),
                     "",
+                    row.get("created_by") or "",
                     row.get("sequence_index"),
                     interval_start.isoformat() if interval_start else "",
                     row.get("movement") or "",

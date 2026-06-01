@@ -3,9 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
-import re
 import time
-from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -17,17 +15,23 @@ from app.db import get_db
 from app.rate_limit import limiter
 from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
 from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
-from app.services.db_plotter import plot_csv_file, plot_locations_list
 from app.services.gcs_client import (
     create_resumable_upload_session_url,
-    download_blob_bytes,
     ensure_bucket_exists,
     upload_blob,
 )
-from app.services.rabbitmq_client import publish_message
+from app.services.bt_upload_paths import (
+    is_valid_bt_csv_validation_path,
+    is_plottable_csv_object_path,
+    normalize_plottable_object_path,
+)
+from app.services.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
+from app.services.bt_job_trans_validate import validate_job_trans_batch
+from app.services.bt_data_visual import get_data_visual_series
 from app.services.upload_plot_jobs import execute_plot_job
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
+from app.services.rabbitmq_client import publish_message
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
@@ -39,9 +43,6 @@ _RL_RESUMABLE_INIT = f"{settings.rate_limit_resumable_init_per_min}/minute"
 _RL_MULTIPART = f"{settings.rate_limit_multipart_per_min}/minute"
 _RL_PLOT = f"{settings.rate_limit_plot_per_min}/minute"
 _RL_DIFF = f"{settings.rate_limit_gcs_browse_per_min}/minute"
-
-_EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
-_LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 
 
 def _max_file_bytes() -> int:
@@ -149,6 +150,100 @@ class RemoveOrphansRequest(BaseModel):
     project_code: str | None = Field(None, description="dim_proj.project_code for CSV DB cleanup")
 
 
+class ValidateCsvItem(BaseModel):
+    object_name: str = Field(..., description="Planned path, e.g. Manual-counts/Cars/file.csv")
+    content_b64: str = Field(..., description="Base64 file bytes (may be truncated for large files)")
+    truncated: bool = False
+
+
+class ValidateCsvResult(BaseModel):
+    object_name: str
+    ok: bool
+    errors: list[str] = Field(default_factory=list)
+    row_count: int = 0
+    truncated: bool = False
+
+
+class ValidateCsvsRequest(BaseModel):
+    items: list[ValidateCsvItem] = Field(..., min_length=1, max_length=30)
+
+
+class ValidateCsvsResponse(BaseModel):
+    results: list[ValidateCsvResult]
+    request_id: str
+
+
+class ValidateJobTransRequest(BaseModel):
+    project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
+    destination_prefix: str = Field(..., description="GCS prefix used for upload")
+    object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
+
+
+class JobTransIssueItem(BaseModel):
+    interval: str | None = None
+    time: str | None = None
+    column: str | None = None
+    value: str | None = None
+
+
+class JobTransFileIssues(BaseModel):
+    missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
+    empty_cells: list[JobTransIssueItem] = Field(default_factory=list)
+    decimal_count_cells: list[JobTransIssueItem] = Field(default_factory=list)
+    negative_count_cells: list[JobTransIssueItem] = Field(default_factory=list)
+    invalid_numeric_cells: list[JobTransIssueItem] = Field(default_factory=list)
+    null_count_values: list[JobTransIssueItem] = Field(default_factory=list)
+    db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
+
+
+class ValidateJobTransFileResult(BaseModel):
+    object_name: str
+    file_name: str
+    ok: bool
+    skipped: bool = False
+    skip_reason: str | None = None
+    trans_id: str | None = None
+    issues: JobTransFileIssues = Field(default_factory=JobTransFileIssues)
+    issue_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ValidateJobTransResponse(BaseModel):
+    ok: bool
+    project_code: str
+    files_checked: int
+    files_with_issues: int
+    total_issues: int
+    results: list[ValidateJobTransFileResult]
+    request_id: str
+
+
+class DataVisualRequest(BaseModel):
+    project_code: str = Field(..., description="dim_proj.project_code, e.g. 26-430064")
+    destination_prefix: str = Field(..., description="GCS prefix used for upload")
+    object_names: list[str] = Field(..., min_length=1, max_length=60, description="Uploaded CSV paths")
+
+
+class DataVisualMovementSeries(BaseModel):
+    values: list[int]
+    sudden_drops: list[bool]
+
+
+class DataVisualFile(BaseModel):
+    object_name: str
+    file_name: str
+    trans_id: str
+    intervals: list[str]
+    movements: list[str]
+    series: dict[str, DataVisualMovementSeries]
+
+
+class DataVisualResponse(BaseModel):
+    ok: bool
+    project_code: str
+    files: list[DataVisualFile]
+    request_id: str
+
+
 class RemoveOrphansResponse(BaseModel):
     deleted_gcs: list[str]
     deleted_db: list[str]
@@ -230,6 +325,132 @@ async def upload_limits(request: Request) -> UploadLimitsResponse:
         max_total_mb=int(settings.upload_max_total_mb),
         max_concurrent_resumable=int(settings.upload_max_concurrent_resumable),
         bucket=settings.gcs_bucket_name,
+    )
+
+
+@router.post("/validate-csvs", response_model=ValidateCsvsResponse)
+@limiter.limit(_RL_LIMITS)
+async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest) -> ValidateCsvsResponse:
+    """Parse manual-count CSVs with the same logic as DB plot (pre-upload check)."""
+    results: list[ValidateCsvResult] = []
+    for item in body.items:
+        name = (item.object_name or "").replace("\\", "/").strip()
+        if not is_valid_bt_csv_validation_path(name):
+            results.append(
+                ValidateCsvResult(
+                    object_name=name or item.object_name,
+                    ok=False,
+                    errors=["Path must be a manual-count CSV under Flowed/CSV/."],
+                )
+            )
+            continue
+        try:
+            raw = decode_validation_b64(item.content_b64)
+        except ValueError as exc:
+            results.append(
+                ValidateCsvResult(object_name=name, ok=False, errors=[str(exc)], truncated=item.truncated)
+            )
+            continue
+        ok, errors, row_count = validate_manual_count_csv_bytes(raw, object_name=name)
+        if item.truncated and ok:
+            errors = [
+                *errors,
+                "Only the first 5 MB was pre-checked; the full file is validated again during upload.",
+            ]
+        results.append(
+            ValidateCsvResult(
+                object_name=name,
+                ok=ok,
+                errors=errors,
+                row_count=row_count,
+                truncated=item.truncated,
+            )
+        )
+    return ValidateCsvsResponse(results=results, request_id=_cid(request))
+
+
+@router.post("/validate-job-trans", response_model=ValidateJobTransResponse)
+@limiter.limit(_RL_LIMITS)
+async def validate_job_trans_data(request: Request, body: ValidateJobTransRequest) -> ValidateJobTransResponse:
+    """Post-upload validation of tbl_job_trans data (interval gaps, empty cells, invalid counts)."""
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    project_code = body.project_code.strip()
+    if not project_code:
+        raise _err(400, "INVALID_PROJECT", "Project code is required.", request)
+
+    object_names: list[str] = []
+    for path in body.object_names:
+        norm = normalize_plottable_object_path(path)
+        if unsafe_relative_path(norm):
+            raise _err(400, "INVALID_PATH", f"Invalid object path: {path}", request)
+        if is_plottable_csv_object_path(norm):
+            object_names.append(norm)
+
+    if not object_names:
+        raise _err(400, "NO_CSV_FILES", "No Flowed/CSV manual-count paths to validate.", request)
+
+    payload = validate_job_trans_batch(
+        project_code=project_code,
+        destination_prefix=prefix,
+        object_names=object_names,
+    )
+    return ValidateJobTransResponse(**payload, request_id=_cid(request))
+
+
+@router.post("/data-visual", response_model=DataVisualResponse)
+@limiter.limit(_RL_LIMITS)
+async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisualResponse:
+    """Return tbl_job_trans time-series data grouped by movement for line chart rendering."""
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    project_code = body.project_code.strip()
+    if not project_code:
+        raise _err(400, "INVALID_PROJECT", "Project code is required.", request)
+
+    object_names: list[str] = []
+    for path in body.object_names:
+        norm = normalize_plottable_object_path(path)
+        if unsafe_relative_path(norm):
+            raise _err(400, "INVALID_PATH", f"Invalid object path: {path}", request)
+        if is_plottable_csv_object_path(norm):
+            object_names.append(norm)
+
+    if not object_names:
+        raise _err(400, "NO_CSV_FILES", "No Flowed/CSV manual-count paths to visualise.", request)
+
+    result = get_data_visual_series(
+        project_code=project_code,
+        destination_prefix=prefix,
+        object_names=object_names,
+    )
+
+    files_out = []
+    for f in result.get("files", []):
+        series_out = {
+            mv: DataVisualMovementSeries(values=s["values"], sudden_drops=s["sudden_drops"])
+            for mv, s in f["series"].items()
+        }
+        files_out.append(
+            DataVisualFile(
+                object_name=f["object_name"],
+                file_name=f["file_name"],
+                trans_id=f["trans_id"],
+                intervals=f["intervals"],
+                movements=f["movements"],
+                series=series_out,
+            )
+        )
+
+    return DataVisualResponse(
+        ok=result.get("ok", False),
+        project_code=result.get("project_code", project_code),
+        files=files_out,
+        request_id=_cid(request),
     )
 
 
@@ -397,97 +618,6 @@ async def upload_files(
     )
 
 
-def _classify_for_plot(object_name: str) -> str | None:
-    """
-    Return 'excel' for Locations List Excel, 'csv' for manual-count CSVs, or None to skip.
-    Mirrors the frontend classifyFileItem logic.
-    """
-    path = object_name.replace("\\", "/")
-    if not path.startswith("Manual-counts/"):
-        return None
-    parts = path.split("/")
-    name = parts[-1]
-    ext = Path(name).suffix.lower()
-    searchable_name = re.sub(r"[^a-z0-9]+", " ", name.lower())
-    # Locations List Excel: directly under Manual-counts/ (no subfolder)
-    if len(parts) == 2 and ext in _EXCEL_EXTS and _LOCATIONS_LIST_RE.search(searchable_name):
-        return "excel"
-    # Manual-count CSVs: Manual-counts/<movement-folder>/<file.csv>
-    if len(parts) == 3 and ext == ".csv":
-        return "csv"
-    return None
-
-
-def _execute_plot_job(body: PlotRequest) -> dict[str, Any]:
-    """Plot one uploaded object. Never raises; returns result fields for API models."""
-    t0 = time.perf_counter()
-    plot_type = _classify_for_plot(body.object_name)
-
-    if plot_type is None:
-        return {
-            "plotted": False,
-            "table": None,
-            "rows_inserted": 0,
-            "skipped_reason": "File not eligible for DB plotting",
-            "plot_type": None,
-            "duration_ms": int((time.perf_counter() - t0) * 1000),
-        }
-
-    bucket_name = settings.gcs_bucket_name
-    gcs_prefix = f"gs://{bucket_name}/"
-    if not body.gcs_uri.startswith(gcs_prefix):
-        return {
-            "plotted": False,
-            "table": None,
-            "rows_inserted": 0,
-            "skipped_reason": f"gcs_uri bucket mismatch (expected {gcs_prefix})",
-            "plot_type": plot_type,
-            "duration_ms": int((time.perf_counter() - t0) * 1000),
-        }
-
-    blob_name = body.gcs_uri[len(gcs_prefix) :]
-    filename = Path(body.object_name).name
-
-    try:
-        try:
-            file_bytes = download_blob_bytes(bucket_name, blob_name)
-        except Exception as exc:
-            return {
-                "plotted": False,
-                "table": None,
-                "rows_inserted": 0,
-                "skipped_reason": f"GCS download failed: {exc}",
-                "plot_type": plot_type,
-                "duration_ms": int((time.perf_counter() - t0) * 1000),
-            }
-
-        if plot_type == "excel":
-            result = plot_locations_list(
-                file_bytes,
-                filename,
-                body.destination_prefix,
-                plot_project_code=body.plot_project_code,
-            )
-        else:
-            result = plot_csv_file(file_bytes, filename, body.object_name, body.destination_prefix)
-
-        return {
-            **result,
-            "plot_type": plot_type,
-            "duration_ms": int((time.perf_counter() - t0) * 1000),
-        }
-    except Exception as exc:
-        logger.exception("plot job failed for %s", body.object_name)
-        return {
-            "plotted": False,
-            "table": None,
-            "rows_inserted": 0,
-            "skipped_reason": f"Plot failed: {exc}",
-            "plot_type": plot_type,
-            "duration_ms": int((time.perf_counter() - t0) * 1000),
-        }
-
-
 @router.post("/plot", response_model=PlotResponse)
 @limiter.limit(_RL_PLOT)
 async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotResponse:
@@ -502,6 +632,7 @@ async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotRespons
         object_name=body.object_name,
         destination_prefix=body.destination_prefix,
         plot_project_code=body.plot_project_code,
+        created_by=getattr(request.state, "created_by", None),
     )
     _log_event(
         request,
@@ -543,6 +674,7 @@ async def plot_uploaded_file_async(
         correlation_id=_cid(request),
         idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT, plot_payload),
         payload=plot_payload,
+        created_by=getattr(request.state, "created_by", None),
     )
     envelope = AsyncJobEnvelope(
         job_id=str(run.trans_id),

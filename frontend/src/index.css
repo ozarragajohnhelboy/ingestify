@@ -46,6 +46,39 @@ body {
   background: #2a4060;
 }
 
+/* MetroCount results scroll panel */
+.mc-results-scroll {
+  max-height: 560px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scroll-behavior: smooth;
+}
+.mc-results-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.mc-results-scroll--dark::-webkit-scrollbar-track {
+  background: #04080f;
+  border-radius: 4px;
+}
+.mc-results-scroll--dark::-webkit-scrollbar-thumb {
+  background: #1e3a5f;
+  border-radius: 4px;
+}
+.mc-results-scroll--dark::-webkit-scrollbar-thumb:hover {
+  background: #2e5080;
+}
+.mc-results-scroll--light::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 4px;
+}
+.mc-results-scroll--light::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+.mc-results-scroll--light::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
 @keyframes mcProgressSweep {
   0% {
     transform: translateX(-140%);

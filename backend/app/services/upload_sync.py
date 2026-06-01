@@ -14,13 +14,12 @@ from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 
 logger = logging.getLogger(__name__)
 
-_MANAGED_PREFIXES = ("Manual-counts/", "Supporting-files/")
-
-
 def is_managed_upload_path(object_name: str) -> bool:
-    """Only paths the BT uploader creates are included in sync/diff."""
+    """Paths included in BT upload sync/diff (legacy folders + preserved original paths)."""
     norm = object_name.replace("\\", "/").lstrip("/")
-    return norm.startswith(_MANAGED_PREFIXES)
+    if not norm:
+        return False
+    return not unsafe_relative_path(norm)
 
 
 def normalize_object_name(object_name: str) -> str:

@@ -225,11 +225,13 @@ def create_async_job(
     idempotency_key: str,
     payload: dict[str, Any],
     project_ref: str | None = None,
+    created_by: str | None = None,
 ) -> DimJobTrans:
     run = job_trans_store.create_processing_run(
         db,
         project_ref=project_ref,
         source="async_job",
+        created_by=created_by,
         payload={
             "job_type": job_type.value,
             "request_id": correlation_id,
@@ -238,6 +240,7 @@ def create_async_job(
             "result": None,
             "error": None,
             **payload,
+            **({"created_by": created_by} if created_by else {}),
         },
     )
     run.status = AsyncJobStatus.QUEUED.value

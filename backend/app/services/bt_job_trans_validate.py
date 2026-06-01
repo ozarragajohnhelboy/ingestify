@@ -1,0 +1,387 @@
+"""Post-upload validation of manual-count data in tbl_job_trans (database only)."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import text
+
+from app.db import get_engine
+from app.services.alg_parity import (
+    floor_to_15_min,
+    get_manual_count_project_base,
+    get_project_base,
+    resolve_manual_count_project_code,
+)
+
+_INTERVAL_STEP = timedelta(minutes=15)
+_DECIMAL_COUNT_RE = re.compile(r"^-?\d+\.\d+$")
+_MAX_ISSUES_PER_FILE = 40
+
+
+def _count_cell_text(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, bool):
+        return str(raw)
+    if isinstance(raw, int):
+        return str(raw)
+    if isinstance(raw, float):
+        return str(raw)
+    return str(raw).strip()
+
+
+def classify_count_cell(raw: Any) -> str:
+    """Classify a CSV count cell: empty | integer | decimal | negative | invalid."""
+    text = _count_cell_text(raw)
+    if not text:
+        return "empty"
+
+    try:
+        val = float(text)
+    except ValueError:
+        return "invalid"
+
+    if val < 0:
+        return "negative"
+    if val != int(val):
+        return "decimal"
+    if _DECIMAL_COUNT_RE.fullmatch(text):
+        return "decimal"
+    return "integer"
+
+
+def _norm_interval(dt: datetime) -> datetime:
+    ts = floor_to_15_min(dt)
+    if ts.tzinfo is not None:
+        ts = ts.replace(tzinfo=None)
+    return ts
+
+
+def _fmt_interval(dt: datetime) -> str:
+    return _norm_interval(dt).strftime("%m/%d/%Y %H:%M")
+
+
+def _find_missing_intervals(times: list[datetime]) -> list[str]:
+    if len(times) < 2:
+        return []
+    ordered = sorted({_norm_interval(t) for t in times})
+    missing: list[str] = []
+    for idx in range(len(ordered) - 1):
+        cur = ordered[idx]
+        nxt = ordered[idx + 1]
+        expected = cur + _INTERVAL_STEP
+        while expected < nxt:
+            missing.append(_fmt_interval(expected))
+            expected += _INTERVAL_STEP
+    return missing
+
+
+def _find_trans_id(
+    conn: Any,
+    *,
+    project_code: str,
+    filename: str,
+    object_name: str,
+    destination_prefix: str,
+) -> str | None:
+    name = Path(object_name.replace("\\", "/")).name
+    norm_object = object_name.replace("\\", "/").lstrip("/")
+
+    codes: list[str] = []
+    file_base = get_manual_count_project_base(name)
+    if file_base:
+        codes.append(file_base)
+    resolved, _ = resolve_manual_count_project_code(name, destination_prefix, file_label="CSV")
+    if resolved:
+        codes.append(resolved)
+    path_base = get_project_base(destination_prefix.replace("/", "-"))
+    if path_base:
+        codes.append(path_base)
+    match = re.search(r"\d{2}-\d{6}", project_code or "")
+    if match:
+        codes.append(match.group(0))
+    if project_code.strip():
+        codes.append(project_code.strip())
+
+    for code in dict.fromkeys(codes):
+        row = conn.execute(
+            text(
+                """
+                SELECT d.trans_id::text
+                FROM dim_job_trans d
+                JOIN dim_proj p ON p.proj_id = d.proj_id
+                WHERE p.project_code = :code
+                  AND d.file_name = :fn
+                  AND d.source = 'csv'
+                  AND d.trans_type = 'source_file'
+                ORDER BY d.created_at DESC
+                LIMIT 1
+                """
+            ),
+            {"code": code, "fn": name},
+        ).fetchone()
+        if row:
+            return row[0]
+
+    row = conn.execute(
+        text(
+            """
+            SELECT trans_id::text
+            FROM dim_job_trans
+            WHERE file_name = :fn
+              AND source = 'csv'
+              AND trans_type = 'source_file'
+              AND payload->>'object_name' = :obj
+            ORDER BY created_at DESC
+            LIMIT 1
+            """
+        ),
+        {"fn": name, "obj": norm_object},
+    ).fetchone()
+    if row:
+        return row[0]
+
+    return None
+
+
+def _db_distinct_intervals(conn: Any, trans_id: str) -> list[datetime]:
+    rows = conn.execute(
+        text(
+            """
+            SELECT DISTINCT interval_start
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+              AND interval_start IS NOT NULL
+            ORDER BY interval_start
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchall()
+    out: list[datetime] = []
+    for (interval_start,) in rows:
+        if isinstance(interval_start, datetime):
+            out.append(_norm_interval(interval_start))
+    return out
+
+
+def _db_missing_interval_gaps(conn: Any, trans_id: str) -> list[dict[str, str]]:
+    times = _db_distinct_intervals(conn, trans_id)
+    return [{"interval": gap} for gap in _find_missing_intervals(times)[:_MAX_ISSUES_PER_FILE]]
+
+
+def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
+    rows = conn.execute(
+        text(
+            """
+            SELECT interval_start, movement
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+              AND count_value IS NULL
+            ORDER BY interval_start, movement
+            LIMIT :limit
+            """
+        ),
+        {"tid": trans_id, "limit": _MAX_ISSUES_PER_FILE},
+    ).fetchall()
+    out: list[dict[str, str]] = []
+    for interval_start, movement in rows:
+        if not movement:
+            continue
+        ts = interval_start
+        if isinstance(ts, datetime) and ts.tzinfo is not None:
+            ts = ts.replace(tzinfo=None)
+        out.append(
+            {
+                "interval": ts.strftime("%m/%d/%Y %H:%M") if isinstance(ts, datetime) else str(ts),
+                "column": str(movement).strip().upper(),
+            }
+        )
+    return out
+
+
+def _db_payload_cell_issues(
+    conn: Any, trans_id: str
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
+    """Empty / decimal / negative / non-numeric source cells from tbl_job_trans.payload (no GCS read)."""
+    rows = conn.execute(
+        text(
+            """
+            SELECT interval_start, movement, payload
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+            ORDER BY interval_start, movement
+            LIMIT 5000
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchall()
+
+    empty_cells: list[dict[str, str]] = []
+    decimal_count_cells: list[dict[str, str]] = []
+    negative_count_cells: list[dict[str, str]] = []
+    invalid_numeric_cells: list[dict[str, str]] = []
+    seen_empty: set[tuple[str, str]] = set()
+    seen_decimal: set[tuple[str, str]] = set()
+    seen_negative: set[tuple[str, str]] = set()
+    seen_invalid: set[tuple[str, str]] = set()
+
+    for interval_start, movement, payload_raw in rows:
+        movement_key = str(movement or "").strip().upper()
+        if not movement_key:
+            continue
+
+        payload = payload_raw
+        if isinstance(payload_raw, str):
+            try:
+                payload = json.loads(payload_raw)
+            except json.JSONDecodeError:
+                payload = {}
+        if not isinstance(payload, dict):
+            continue
+
+        source_row = payload.get("source_row")
+        if not isinstance(source_row, dict):
+            continue
+
+        raw_cell = source_row.get(movement_key, "")
+        cell = _count_cell_text(raw_cell)
+        ts = interval_start
+        if isinstance(ts, datetime) and ts.tzinfo is not None:
+            ts = ts.replace(tzinfo=None)
+        time_label = (
+            str(payload.get("time") or "").strip()
+            or (ts.strftime("%m/%d/%Y %H:%M") if isinstance(ts, datetime) else str(ts))
+        )
+
+        kind = classify_count_cell(raw_cell)
+        key = (time_label, movement_key)
+        issue = {"time": time_label, "column": movement_key, "value": cell}
+
+        if kind == "empty":
+            if key not in seen_empty and len(empty_cells) < _MAX_ISSUES_PER_FILE:
+                seen_empty.add(key)
+                empty_cells.append({**issue, "value": ""})
+        elif kind == "decimal":
+            if key not in seen_decimal and len(decimal_count_cells) < _MAX_ISSUES_PER_FILE:
+                seen_decimal.add(key)
+                decimal_count_cells.append(issue)
+        elif kind == "negative":
+            if key not in seen_negative and len(negative_count_cells) < _MAX_ISSUES_PER_FILE:
+                seen_negative.add(key)
+                negative_count_cells.append(issue)
+        elif kind == "invalid":
+            if key not in seen_invalid and len(invalid_numeric_cells) < _MAX_ISSUES_PER_FILE:
+                seen_invalid.add(key)
+                invalid_numeric_cells.append(issue)
+
+    return empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells
+
+
+def validate_job_trans_file(
+    *,
+    project_code: str,
+    destination_prefix: str,
+    object_name: str,
+) -> dict[str, Any]:
+    """Validate one plotted manual-count file using tbl_job_trans only (no GCS)."""
+    _ = destination_prefix
+    name = Path(object_name.replace("\\", "/")).name
+    if not name.lower().endswith(".csv"):
+        return {
+            "object_name": object_name,
+            "file_name": name,
+            "ok": True,
+            "skipped": True,
+            "skip_reason": "Not a manual-count CSV.",
+            "issues": {},
+            "issue_counts": {},
+        }
+
+    engine = get_engine()
+    if engine is None:
+        return {
+            "object_name": object_name,
+            "file_name": name,
+            "ok": False,
+            "skipped": True,
+            "skip_reason": "Database is not configured.",
+            "issues": {},
+            "issue_counts": {},
+        }
+
+    with engine.connect() as conn:
+        trans_id = _find_trans_id(
+            conn,
+            project_code=project_code,
+            filename=name,
+            object_name=object_name,
+            destination_prefix=destination_prefix,
+        )
+        if not trans_id:
+            return {
+                "object_name": object_name,
+                "file_name": name,
+                "ok": False,
+                "skipped": True,
+                "skip_reason": "No database plot found for this file yet.",
+                "issues": {},
+                "issue_counts": {},
+            }
+
+        empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = _db_payload_cell_issues(
+            conn, trans_id
+        )
+        issues = {
+            "missing_intervals": [],
+            "empty_cells": empty_cells,
+            "decimal_count_cells": decimal_count_cells,
+            "negative_count_cells": negative_count_cells,
+            "invalid_numeric_cells": invalid_numeric_cells,
+            "null_count_values": _db_null_counts(conn, trans_id),
+            "db_missing_intervals": [],
+        }
+
+    issue_counts = {key: len(val) for key, val in issues.items()}
+    total_issues = sum(issue_counts.values())
+    return {
+        "object_name": object_name,
+        "file_name": name,
+        "trans_id": trans_id,
+        "ok": total_issues == 0,
+        "skipped": False,
+        "issues": issues,
+        "issue_counts": issue_counts,
+    }
+
+
+def validate_job_trans_batch(
+    *,
+    project_code: str,
+    destination_prefix: str,
+    object_names: list[str],
+) -> dict[str, Any]:
+    """Validate a batch of uploaded manual-count CSV files (database only)."""
+    results = [
+        validate_job_trans_file(
+            project_code=project_code,
+            destination_prefix=destination_prefix,
+            object_name=name,
+        )
+        for name in object_names
+    ]
+    checked = [r for r in results if not r.get("skipped")]
+    files_with_issues = sum(1 for r in checked if not r.get("ok"))
+    total_issues = sum(sum((r.get("issue_counts") or {}).values()) for r in checked)
+    return {
+        "ok": files_with_issues == 0 and bool(checked),
+        "project_code": project_code,
+        "files_checked": len(checked),
+        "files_with_issues": files_with_issues,
+        "total_issues": total_issues,
+        "results": results,
+    }

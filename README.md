@@ -1,6 +1,23 @@
 # bt-upload-app
 An uploader application for BT’s manual count that directly uploads to GCS and automatically organizes the folder structure. The app also includes validation messages for the folder being uploaded.
 
+## Docker + automatic Windows username (no Python install)
+
+Uploads record `created_by` from a small **user-agent** on your PC (`127.0.0.1:9876`).
+It must run on the **Windows host** (not inside a container).
+
+| Situation | Command |
+|-----------|---------|
+| **First time** on this PC | `./scripts/docker-up.sh up -d --build` (installs agent + compose) |
+| **After that** (agent in Startup) | `docker compose up -d --build` — OK if username already shows in the app header |
+| **Want plain `docker compose` always** (WSL) | One-time: `./scripts/install-docker-compose-hook.sh` then `source ~/.bashrc` |
+
+The user-agent runs on the Windows host (not in Docker). Use `docker-up` scripts or the WSL hook once per PC.
+On Windows, if the agent fails to bind, run `ensure-user-agent.ps1` as Administrator once (see `desktop/user-agent/README.md`).
+
+If the header has no username after `docker compose up`, run once:
+`powershell.exe -File scripts/ensure-user-agent.ps1` (from repo root on Windows path).
+
 ## Live operations
 
 - RabbitMQ Management UI: http://localhost:15672
@@ -9,6 +26,8 @@ An uploader application for BT’s manual count that directly uploads to GCS and
 - Job status API: `GET /api/jobs/{job_id}`
 
 Set `BACKEND_BASE_URL`, `TRJ_SOURCE_PREFIX`, `TRJ_PROJECT_ID`, and `TRJ_LOCATION_ID` if you want to point the run at a live environment with existing GCS/TRJ data.
+
+Default local app ports are now `http://localhost:10010` for the backend and `http://localhost:10000` for the frontend.
 
 ## Backend unit tests & coverage (70% gate)
 
