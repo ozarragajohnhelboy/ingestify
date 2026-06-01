@@ -27,6 +27,8 @@ If the header has no username after `docker compose up`, run once:
 
 Set `BACKEND_BASE_URL`, `TRJ_SOURCE_PREFIX`, `TRJ_PROJECT_ID`, and `TRJ_LOCATION_ID` if you want to point the run at a live environment with existing GCS/TRJ data.
 
+Default local app ports are now `http://localhost:10010` for the backend and `http://localhost:10080` for the frontend.
+
 ## Backend unit tests & coverage (70% gate)
 
 From `backend/`:
