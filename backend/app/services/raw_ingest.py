@@ -389,6 +389,7 @@ def ingest_trj_file(
         parsing_method="trj_cbor_json_parser",
         status="downloaded",
         payload={"trajectory_count": len(rows)},
+        sync_project_from_source=False,
     )
     job_trans_store.insert_trj_transactions(db, dim=dim, rows=rows)
     return dim
@@ -417,6 +418,7 @@ def ingest_trj_bytes(
         parsing_method="trj_cbor_json_parser",
         status="downloaded",
         payload={"trajectory_count": len(rows)},
+        sync_project_from_source=False,
     )
     job_trans_store.insert_trj_transactions(db, dim=dim, rows=rows)
     return dim

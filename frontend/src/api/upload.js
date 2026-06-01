@@ -77,7 +77,7 @@ export async function validateJobTransData(payload, requestId) {
 
 /**
  * DB-only TRJ validation for the latest completed ingest run.
- * @param {{ project_id: string; location_id: string }} payload
+ * @param {{ project_id: string; location_id: string; run_trans_id?: string | null }} payload
  * @param {string | undefined} requestId
  */
 export async function validateTrjJobTransData(payload, requestId) {

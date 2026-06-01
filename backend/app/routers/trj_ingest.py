@@ -116,6 +116,7 @@ class TrjDetectResponse(BaseModel):
 class TrjValidateJobTransRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
+    run_trans_id: str | None = None
 
 
 class TrjValidationIssueItem(BaseModel):
@@ -322,6 +323,7 @@ def validate_trj_job_trans_endpoint(
         payload = validate_latest_trj_job_trans(
             project_code=project_id,
             location_id=location_id,
+            run_trans_id=body.run_trans_id,
         )
     except Exception as exc:
         logger.exception("TRJ DB validation failed")
