@@ -257,7 +257,7 @@ export function useTrjUpload({
     resetUploadSession();
   };
 
-  const runTrjDbValidation = async () => {
+  const runTrjDbValidation = async (runTransId = result?.ingest_summary?.run_trans_id || null) => {
     if (!projectId.trim() || !locationId.trim()) return;
 
     const gen = ++dbValidationGen.current;
@@ -270,6 +270,7 @@ export function useTrjUpload({
         {
           project_id: projectId.trim(),
           location_id: locationId.trim(),
+          run_trans_id: runTransId,
         },
         requestId
       );
@@ -351,7 +352,7 @@ export function useTrjUpload({
         ingest_summary: data,
       });
       setTrjProgress(100);
-      void runTrjDbValidation();
+      void runTrjDbValidation(data.run_trans_id || null);
       try {
         const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
         const failedBanner = await buildFailedJobsBanner("trj_ingest");

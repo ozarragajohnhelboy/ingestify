@@ -334,9 +334,11 @@ def create_dim_job_trans(
     status: str = "pending",
     error_message: str | None = None,
     payload: dict | None = None,
+    sync_project_from_source: bool = True,
 ) -> DimJobTrans:
     ensure_project(db, run.proj_id)
-    sync_project_identity_from_source(db, run, object_name)
+    if sync_project_from_source:
+        sync_project_identity_from_source(db, run, object_name)
     row = DimJobTrans(
         trans_id=uuid.uuid4(),
         parent_trans_id=run.trans_id,
