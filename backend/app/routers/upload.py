@@ -340,7 +340,10 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                 ValidateCsvResult(
                     object_name=name or item.object_name,
                     ok=False,
-                    errors=["Path must be a manual-count CSV under Flowed/CSV/."],
+                    errors=[
+                        "Not a recognized manual-count CSV "
+                        "(use Flowed/CSV/ path or standard filename, e.g. 26-123456 Cars-001.csv)."
+                    ],
                 )
             )
             continue
@@ -390,7 +393,7 @@ async def validate_job_trans_data(request: Request, body: ValidateJobTransReques
             object_names.append(norm)
 
     if not object_names:
-        raise _err(400, "NO_CSV_FILES", "No Flowed/CSV manual-count paths to validate.", request)
+        raise _err(400, "NO_CSV_FILES", "No plottable manual-count CSV paths to validate.", request)
 
     payload = validate_job_trans_batch(
         project_code=project_code,
@@ -421,7 +424,7 @@ async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisu
             object_names.append(norm)
 
     if not object_names:
-        raise _err(400, "NO_CSV_FILES", "No Flowed/CSV manual-count paths to visualise.", request)
+        raise _err(400, "NO_CSV_FILES", "No plottable manual-count CSV paths to visualise.", request)
 
     result = get_data_visual_series(
         project_code=project_code,

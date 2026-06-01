@@ -5,7 +5,6 @@ from app.services.bt_upload_paths import (
     is_plottable_csv_object_path,
     is_valid_bt_csv_validation_path,
 )
-from app.services.upload_plot_jobs import classify_for_plot
 
 
 def test_bt_flowed_csv_path() -> None:
@@ -13,7 +12,6 @@ def test_bt_flowed_csv_path() -> None:
     assert is_bt_flowed_csv_path(path) is True
     assert is_valid_bt_csv_validation_path(path) is True
     assert classify_bt_plot_path(path) == "csv"
-    assert classify_for_plot(path) == "csv"
 
 
 def test_bt_locations_list_anywhere() -> None:
@@ -22,10 +20,18 @@ def test_bt_locations_list_anywhere() -> None:
     assert classify_bt_plot_path(path) == "excel"
 
 
-def test_non_flowed_csv_not_plottable() -> None:
-    path = "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv"
+def test_non_manual_count_csv_not_plottable() -> None:
+    path = "Data Archive BT/Notes/26-120066 field notes.txt"
     assert is_bt_flowed_csv_path(path) is False
     assert classify_bt_plot_path(path) is None
+
+
+def test_flowed_bikes_path_plottable_by_filename() -> None:
+    """Under Flowed/Bikes/ (not Flowed/CSV/) but standard Bikes CSV name → plottable."""
+    path = "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv"
+    assert is_bt_flowed_csv_path(path) is False
+    assert classify_bt_plot_path(path) == "csv"
+    assert is_plottable_csv_object_path(path) is True
 
 
 def test_legacy_manual_count_still_supported() -> None:
@@ -35,6 +41,32 @@ def test_legacy_manual_count_still_supported() -> None:
     assert is_plottable_csv_object_path(path) is True
 
 
-def test_plottable_csv_object_path_rejects_non_flowed() -> None:
-    path = "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv"
+def test_plottable_csv_object_path_rejects_unrecognized_name() -> None:
+    path = "Data Archive BT/Flowed/random-export.csv"
     assert is_plottable_csv_object_path(path) is False
+
+
+def test_file_pick_manual_count_csv_by_filename() -> None:
+    path = "25-120471 Cars-001.csv"
+    assert classify_bt_plot_path(path) == "csv"
+    assert is_plottable_csv_object_path(path) is True
+    assert is_valid_bt_csv_validation_path(path) is True
+
+
+def test_file_pick_routed_manual_count_path() -> None:
+    path = "Manual-counts/Cars/25-120471 Cars-001.csv"
+    assert classify_bt_plot_path(path) == "csv"
+    assert is_plottable_csv_object_path(path) is True
+
+
+def test_nested_folder_cars_csv_by_basename() -> None:
+    """Folder upload: CSV not under Flowed/CSV/ but standard Cars filename."""
+    path = "25-150018/25-150018 Cars-001.csv"
+    assert is_valid_bt_csv_validation_path(path) is True
+    assert classify_bt_plot_path(path) == "csv"
+
+
+def test_flowed_cars_subfolder_not_required() -> None:
+    path = "Data Archive BT/Flowed/Cars/25-150018 Cars-001.csv"
+    assert is_valid_bt_csv_validation_path(path) is True
+    assert is_bt_flowed_csv_path(path) is False

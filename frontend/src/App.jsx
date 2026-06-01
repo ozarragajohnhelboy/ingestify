@@ -1263,9 +1263,20 @@ export default function App() {
                   <h3 className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>Upload validation</h3>
                 </div>
                 <p className={`text-sm leading-relaxed ${u.theme.text}`}>
-                  Selected folder <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
-                  contains <strong>{u.generatedPlan.totalClassified}</strong> file
-                  {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                  {u.isBtUpload && u.filePickMode === "files" ? (
+                    <>
+                      Your selection (<strong>{u.generatedPlan.totalClassified}</strong> file
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"}) is ready to upload. Paths are kept as
+                      selected (no automatic folder layout).
+                    </>
+                  ) : (
+                    <>
+                      Selected folder{" "}
+                      <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
+                      contains <strong>{u.generatedPlan.totalClassified}</strong> file
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                    </>
+                  )}
                 </p>
                 <div className={`mt-3 rounded-xl border px-3 py-3 sm:px-4 sm:py-3.5 ${u.theme.cardInner}`}>
                   <p className={`text-xs font-bold uppercase tracking-wider mb-2 ${u.theme.textMuted}`}>File types</p>
@@ -1321,7 +1332,6 @@ export default function App() {
 
             {!u.postUploadMinimalUi && (
               <div className={`border-t pt-5 ${u.theme.divider}`}>
-                {!(u.isBtUpload && u.fileItems.length > 0 && !u.btFolderValid) && (
                 <button
                   type="button"
                   disabled={!u.canUpload}
@@ -1339,7 +1349,6 @@ export default function App() {
                     u.isTrjUpload ? "Process" : "Upload"
                   )}
                 </button>
-                )}
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Process stays disabled until both Project ID and Location / Custom ID are valid.
@@ -1373,14 +1382,20 @@ export default function App() {
                     Upload stays disabled until Project ID is a valid folder name.
                   </p>
                 )}
-                {u.isBtUpload && u.fileItems.length > 0 && !u.btFolderValid && (
+                {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until unsupported file types are removed from the selected folder.
+                    Upload stays disabled until the Project ID matches the majority project code in your selected files.
+                  </p>
+                )}
+                {u.isBtUpload && u.filePickMode === "files" && u.filesMissingProjectCode?.length > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until every selected file includes a project ID (NN-NNNNNN) in the filename (
+                    {u.filesMissingProjectCode.length} file{u.filesMissingProjectCode.length === 1 ? "" : "s"} missing).
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && u.btFolderValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until there is at least one file ready for the generated structure.
+                    Upload stays disabled until at least one file is ready to upload.
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.fileItems.length > 0 && u.csvValidating && (
@@ -1484,7 +1499,11 @@ export default function App() {
               <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
                 {u.isMetrocountUpload
                   ? <>Select more MetroCount TXT files (click or drag above) to show <strong className={u.theme.text}>Upload</strong> again.</>
-                  : <>Choose another folder (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  : u.filePickMode === "files" ? (
+                    <>Choose more file(s) (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  ) : (
+                    <>Choose another folder (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  )
                 }
               </p>
             )}

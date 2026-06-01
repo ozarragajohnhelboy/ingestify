@@ -1,5 +1,5 @@
 /**
- * Pre-upload check modal: shows missing standard BT folders and lets the user
+ * Pre-upload check modal: shows missing standard BT files/folders and lets the user
  * choose to proceed anyway or go back.
  *
  * @param {{ key: string, label: string, description: string }[]} missingItems
@@ -27,10 +27,10 @@ export function BtPreUploadCheckModal({ missingItems, onProceed, onCancel, d, th
             </span>
             <div>
               <h2 className={`text-base font-bold ${theme.text}`}>
-                Some expected folders are missing
+                Some expected files or folders are missing
               </h2>
               <p className={`text-xs mt-0.5 ${theme.textSub}`}>
-                The following standard BT upload folders were not detected in your selection.
+                The following standard BT upload items were not detected in your selection.
                 You can still proceed, but please confirm this is intentional.
               </p>
             </div>
@@ -105,7 +105,7 @@ export function ConfirmUploadModal({ fileCount, onConfirm, onCancel, d, theme })
         </p>
         <ul className={`text-xs leading-relaxed space-y-1 list-disc list-inside ${theme.textMuted}`}>
           <li>Make sure the correct folder or files are selected.</li>
-          <li>Confirm that the Project ID and Location ID are correct.</li>
+          <li>Confirm that the Project ID is correct.</li>
         </ul>
         <div className="flex gap-3 pt-2">
           <button

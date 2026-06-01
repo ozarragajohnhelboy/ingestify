@@ -37,6 +37,7 @@ import {
   dbPlotType,
   checkProjectIdMajorityMismatch,
   checkBtUploadCompleteness,
+  findFilesWithoutProjectCode,
   getBaseName,
   getExtension,
   isBtLocationsListPath,
@@ -184,7 +185,10 @@ export function useBtUpload(shell = {}) {
     [fileItems, isBtUpload]
   );
   const generatedPlan = useMemo(
-    () => (isBtUpload ? buildBtGeneratedUploadPlan(fileItems) : buildGeneratedUploadPlan(fileItems)),
+    () =>
+      isBtUpload
+        ? buildBtGeneratedUploadPlan(fileItems)
+        : buildGeneratedUploadPlan(fileItems),
     [isBtUpload, fileItems]
   );
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
@@ -214,9 +218,9 @@ export function useBtUpload(shell = {}) {
   const btFolderValidation = useMemo(
     () =>
       isBtUpload && fileItems.length > 0
-        ? validateBtFolderStructure(fileItems)
+        ? validateBtFolderStructure(fileItems, { filePickMode })
         : { ok: true, summary: null },
-    [isBtUpload, fileItems]
+    [isBtUpload, fileItems, filePickMode]
   );
   const btFolderValid = btFolderValidation.ok;
   const generatedPlanReady = isMetrocountUpload
@@ -235,6 +239,15 @@ export function useBtUpload(shell = {}) {
         : null,
     [isBtUpload, fileItems, projectId]
   );
+
+  const filesMissingProjectCode = useMemo(
+    () =>
+      isBtUpload && filePickMode === "files" && fileItems.length > 0
+        ? findFilesWithoutProjectCode(fileItems)
+        : [],
+    [isBtUpload, filePickMode, fileItems]
+  );
+  const btFilePickValid = filesMissingProjectCode.length === 0;
 
   const uploadedByExtension = useMemo(
     () => groupUploadedByExtension(result?.uploaded),
@@ -610,7 +623,7 @@ export function useBtUpload(shell = {}) {
 
   const runBtCsvContentValidation = async (items) => {
     if (!items.length) return;
-    const structural = validateBtFolderStructure(items);
+    const structural = validateBtFolderStructure(items, { filePickMode });
     if (!structural.ok) return;
     if (structural.plottableCsv === 0) {
       // No Flowed/CSV/ files to validate — upload is still allowed.
@@ -625,7 +638,7 @@ export function useBtUpload(shell = {}) {
 
     const requestId = newRequestId();
     try {
-      const localFailures = await validatePlottableCsvsLocally(items);
+      const localFailures = await validatePlottableCsvsLocally(items, { filePickMode });
       if (gen !== csvValidationGen.current) return;
       if (localFailures.length) {
         setBannerAlert(formatLocalCsvValidationAlert(localFailures));
@@ -633,7 +646,7 @@ export function useBtUpload(shell = {}) {
         return;
       }
 
-      const data = await validateAllPlottableCsvs(items, requestId);
+      const data = await validateAllPlottableCsvs(items, requestId, { filePickMode });
       if (gen !== csvValidationGen.current) return;
       const alert = formatCsvValidationAlert(data);
       if (alert) {
@@ -667,7 +680,29 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const structural = validateBtFolderStructure(items);
+    const structural = validateBtFolderStructure(items, { filePickMode });
+
+    if (isBtUpload && filePickMode === "files") {
+      const missingCode = findFilesWithoutProjectCode(items);
+      if (missingCode.length > 0) {
+        setFolderLabel(rootName);
+        setFileItems(items);
+        setClientHint("");
+        const preview = missingCode
+          .slice(0, 8)
+          .map((f) => f.relativePath)
+          .join("\n");
+        const more = missingCode.length > 8 ? `\n(+${missingCode.length - 8} more)` : "";
+        setBannerAlert({
+          summary: `${missingCode.length} selected file(s) have no project ID (NN-NNNNNN) in the filename. Each file must include a project code when using File(s) mode.`,
+          technical: `${preview}${more}`,
+        });
+        setCsvValidationOk(false);
+        setCsvValidating(false);
+        return;
+      }
+    }
+
     setFolderLabel(rootName);
     setFileItems(items);
     setClientHint("");
@@ -1328,7 +1363,8 @@ export function useBtUpload(shell = {}) {
         generatedPlanReady &&
         csvValidationOk &&
         !csvValidating &&
-        !busy;
+        !busy &&
+        (!isBtUpload || (!projectIdMajorityMismatch?.hasMismatch && btFilePickValid));
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
 
@@ -1410,6 +1446,8 @@ export function useBtUpload(shell = {}) {
     btFolderValid,
     btFolderValidation,
     projectIdMajorityMismatch,
+    btFilePickValid,
+    filesMissingProjectCode,
     postUploadMinimalUi,
     hasActiveSession,
     bannerAlert,

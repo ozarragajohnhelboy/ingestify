@@ -8,6 +8,28 @@ from pathlib import Path
 _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 _FLOWED_CSV_RE = re.compile(r"/flowed/csv/", re.IGNORECASE)
+_PROJECT_CODE_RE = re.compile(r"\d{2}-\d{6}")
+_MANUAL_COUNT_FILENAME_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bttst\b", re.IGNORECASE), "TTST"),
+    (re.compile(r"\bduals?\b", re.IGNORECASE), "DUALS"),
+    (re.compile(r"\b(?:trucks?|ht)\b", re.IGNORECASE), "TRUCKS"),
+    (re.compile(r"\bbus(?:es)?\b", re.IGNORECASE), "BUSES"),
+    (re.compile(r"\b(?:peds?|pedestrian)\b", re.IGNORECASE), "PEDS"),
+    (re.compile(r"\bbikes?\b", re.IGNORECASE), "BIKES"),
+    (re.compile(r"\bcars?\b", re.IGNORECASE), "CARS"),
+    (re.compile(r"\btotals?\b", re.IGNORECASE), "TOTALS"),
+    (re.compile(r"\brtor\b", re.IGNORECASE), "RTOR"),
+    (re.compile(r"\bc[\s-]?e[\s-]?scooter\b", re.IGNORECASE), "C-E-SCOOTER"),
+    (re.compile(r"\bc[\s-]?scooter\b", re.IGNORECASE), "C-SCOOTER"),
+    (re.compile(r"\be[\s-]?scooter\b", re.IGNORECASE), "E-SCOOTER"),
+    (re.compile(r"\bscooter\b", re.IGNORECASE), "SCOOTER"),
+    (re.compile(r"\bgolf[\s-]?cart\b", re.IGNORECASE), "GOLF-CART"),
+    (re.compile(r"\bothers?\b", re.IGNORECASE), "OTHERS"),
+    *(
+        (re.compile(rf"\bclass\s*{n}\b", re.IGNORECASE), f"CLASS-{n}")
+        for n in range(1, 14)
+    ),
+)
 
 
 def normalize_object_path(object_name: str) -> str:
@@ -21,14 +43,46 @@ def is_locations_list_excel(file_name: str, ext: str) -> bool:
     return bool(_LOCATIONS_LIST_RE.search(searchable))
 
 
-def is_legacy_manual_count_csv_path(path: str) -> bool:
+def manual_count_folder_from_filename(file_name: str) -> str | None:
+    """Infer Cars/Bikes/… from a manual-count CSV basename (File(s) upload)."""
+    if not file_name.lower().endswith(".csv"):
+        return None
+    if not _PROJECT_CODE_RE.search(file_name):
+        return None
+    searchable = re.sub(r"[^a-z0-9]+", " ", Path(file_name).stem.lower())
+    for pattern, folder in _MANUAL_COUNT_FILENAME_RULES:
+        if pattern.search(searchable):
+            return folder
+    return None
+
+
+def is_bt_manual_count_csv_path(path: str) -> bool:
+    """
+    Plottable / validatable manual-count CSV.
+
+    Accepts:
+    - …/Flowed/CSV/…/*.csv
+    - Manual-counts/<Type>/<file>.csv (legacy layout)
+    - Any path whose basename matches NN-NNNNNN + Cars/Bikes/… (folder upload keeps tree)
+    """
     norm = normalize_object_path(path)
+    if not norm.lower().endswith(".csv"):
+        return False
+    if _FLOWED_CSV_RE.search(norm):
+        return True
     parts = norm.split("/")
-    return (
+    if (
         norm.startswith("Manual-counts/")
         and len(parts) == 3
         and parts[-1].lower().endswith(".csv")
-    )
+    ):
+        return True
+    return manual_count_folder_from_filename(Path(norm).name) is not None
+
+
+def is_legacy_manual_count_csv_path(path: str) -> bool:
+    """Back-compat alias; prefer is_bt_manual_count_csv_path."""
+    return is_bt_manual_count_csv_path(path)
 
 
 def is_legacy_locations_list_path(path: str) -> bool:
@@ -58,15 +112,14 @@ def classify_bt_plot_path(object_name: str) -> str | None:
     path = normalize_object_path(object_name)
     if is_bt_locations_list_path(path) or is_legacy_locations_list_path(path):
         return "excel"
-    if is_bt_flowed_csv_path(path) or is_legacy_manual_count_csv_path(path):
+    if is_bt_manual_count_csv_path(path):
         return "csv"
     return None
 
 
 def is_valid_bt_csv_validation_path(object_name: str) -> bool:
     """Paths eligible for pre-upload CSV content validation."""
-    path = normalize_object_path(object_name)
-    return is_bt_flowed_csv_path(path) or is_legacy_manual_count_csv_path(path)
+    return is_bt_manual_count_csv_path(normalize_object_path(object_name))
 
 
 def is_plottable_csv_object_path(object_name: str) -> bool:
