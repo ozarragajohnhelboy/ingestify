@@ -181,6 +181,7 @@ class TrjValidateJobTransResponse(BaseModel):
 
 def _trj_folder_counts(*, source_prefix: str, blobs: list) -> list[TrjFolderCount]:
     prefix = str(source_prefix or "").strip().replace("\\", "/").strip("/")
+    selected_folder = Path(prefix).name if prefix else "selected folder"
     if prefix:
         prefix = f"{prefix}/"
 
@@ -189,12 +190,10 @@ def _trj_folder_counts(*, source_prefix: str, blobs: list) -> list[TrjFolderCoun
     for blob in blobs:
         name = str(getattr(blob, "name", "") or "")
         if prefix and not name.startswith(prefix):
-            return []
+            continue
         relative_name = name[len(prefix) :] if prefix else name
         parts = [part for part in relative_name.split("/") if part]
-        if len(parts) < 2:
-            return []
-        folder = parts[0].strip()
+        folder = parts[0].strip() if len(parts) >= 2 else selected_folder
         counts[folder] = counts.get(folder, 0) + 1
 
     if not counts:
@@ -272,8 +271,9 @@ def _validate_trj_blobs_for_detection(
     for blob in blobs:
         object_name = str(getattr(blob, "name", "") or "")
         file_name = Path(object_name).name or object_name
+        size_value = getattr(blob, "size", None)
         try:
-            if int(getattr(blob, "size", 0) or 0) == 0:
+            if size_value is not None and int(size_value or 0) == 0:
                 raise ValueError("empty TRJ file")
             if decode_payloads:
                 payload = load_trj_payload_bytes(
@@ -283,8 +283,12 @@ def _validate_trj_blobs_for_detection(
                 if not isinstance(payload, dict):
                     raise ValueError("decoded payload is not an object")
             valid_blobs.append(blob)
-        except Exception:
-            reason = "empty TRJ file" if int(getattr(blob, "size", 0) or 0) == 0 else "cannot decode TRJ payload"
+        except Exception as exc:
+            reason = (
+                "empty TRJ file"
+                if size_value is not None and int(size_value or 0) == 0
+                else str(exc) or "cannot decode TRJ payload"
+            )
             invalid_files.append(
                 TrjInvalidFile(
                     file_name=file_name,
@@ -408,11 +412,16 @@ def ingest_trj_endpoint(
 @limiter.limit(_RL_TRJ_INGEST)
 def detect_trj_files_endpoint(
     request: Request,
-    project_id: str = Query(..., min_length=1),
-    location_id: str = Query(..., min_length=1),
+    project_id: str = Query(""),
+    location_id: str = Query(""),
     source_prefix: str | None = None,
 ) -> TrjDetectResponse:
     settings = get_settings()
+    project_id = str(project_id or "").strip()
+    location_id = str(location_id or "").strip()
+    source_prefix = str(source_prefix or "").strip() or None
+    if not source_prefix and (not project_id or not location_id):
+        raise HTTPException(status_code=400, detail="Select a TRJ folder or enter Project ID and Location / Custom ID.")
     final_source_prefix = (
         source_prefix
         or build_trj_source_prefix(
@@ -421,15 +430,19 @@ def detect_trj_files_endpoint(
         )
     )
     blobs = find_trj_blobs(source_prefix=final_source_prefix)
-    valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=False)
+    valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=True)
     valid_count = len(valid_blobs)
     total_count = len(blobs)
     folder_counts = _trj_folder_counts(source_prefix=final_source_prefix, blobs=valid_blobs) if valid_count else []
     if total_count == 0:
-        message = no_trj_files_message(
-            project_id=project_id,
-            location_id=location_id,
-            source_prefix=final_source_prefix,
+        message = (
+            no_trj_files_message(
+                project_id=project_id,
+                location_id=location_id,
+                source_prefix=final_source_prefix,
+            )
+            if project_id and location_id
+            else f"No existing TRJ files found in GCS under {final_source_prefix}."
         )
     elif invalid_files:
         message = (
@@ -476,7 +489,7 @@ def ingest_trj_endpoint_async(
                 source_prefix=source_prefix,
             ),
         )
-    _valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=False)
+    _valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=True)
     if invalid_files:
         names = ", ".join(file.file_name for file in invalid_files[:5])
         if len(invalid_files) > 5:

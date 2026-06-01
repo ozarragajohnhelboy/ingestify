@@ -9,9 +9,10 @@ import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
+import { useTrjUpload } from "./hooks/TRJupload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
-import { METROCOUNT_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
+import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
 
@@ -75,7 +76,22 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
 }
 
 export default function App() {
-  const u = useBtUpload();
+  const [isDarkMode, setIsDarkMode] = useState(true);
+  const [activeUploadTab, setActiveUploadTab] = useState("bt");
+  const uploadShell = { isDarkMode, setIsDarkMode, activeUploadTab, setActiveUploadTab };
+  const btUpload = useBtUpload(uploadShell);
+  const trjUpload = useTrjUpload({
+    d: btUpload.d,
+    theme: btUpload.theme,
+    inputCls: btUpload.inputCls,
+    labelCls: btUpload.labelCls,
+    isDarkMode: btUpload.isDarkMode,
+    setIsDarkMode: btUpload.setIsDarkMode,
+    activeUploadTab: btUpload.activeUploadTab,
+    onSwitchUploadTab: btUpload.onSwitchUploadTab,
+    selectedUploadType: btUpload.selectedUploadType,
+  });
+  const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   const [adUser, setAdUser] = useState(null);
   const [mcResultTab, setMcResultTab] = useState("results");
@@ -84,6 +100,9 @@ export default function App() {
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
   useEffect(() => { setTrjResultTab("results"); }, [u.dbValidationResult]);
+  useEffect(() => {
+    if (!TRJ_ANALYTICS_ENABLED && trjResultTab === "analytics") setTrjResultTab("results");
+  }, [trjResultTab]);
 
   // Fetch the Windows AD user once on mount and set as default header for all uploads.
   useEffect(() => {
@@ -405,6 +424,7 @@ export default function App() {
             : fileRows;
         })()
       : [];
+  const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
@@ -574,15 +594,11 @@ export default function App() {
             <div className="h-2 w-2 rounded-full bg-blue-500" />
             <h2 className={`text-lg font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</h2>
           </div>
-          <p className={`text-sm mb-6 ${u.theme.textSub}`}>
+          <p className={`text-sm ${u.isTrjUpload ? "mb-3" : "mb-6"} ${u.theme.textSub}`}>
             {u.isMetrocountUpload ? (
               <>Upload MetroCount TXT files. Project ID is inferred from numeric filenames when available.</>
             ) : u.isTrjUpload ? (
-              <>
-                Enter <strong className={u.theme.text}>Project ID</strong> and{" "}
-                <strong className={u.theme.text}>Location / Custom ID</strong> to ingest TRJ files already stored under{" "}
-                <span className="font-mono">moved-from-storage/&lt;project&gt;/&lt;location&gt;</span>.
-              </>
+              <>Select the GCS folder that contains the TRJ files.</>
             ) : (
               <>
                 Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
@@ -591,6 +607,94 @@ export default function App() {
           </p>
 
           {!u.isMetrocountUpload || !u.postUploadMinimalUi ? <div className="space-y-5"> 
+            {u.isTrjUpload && (
+              <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <span className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                    GCS folder
+                  </span>
+                  {u.trjBrowseCrumbs.map((crumb, index) => (
+                    <Fragment key={crumb.prefix}>
+                      <button
+                        type="button"
+                        onClick={() => u.onOpenTrjFolder(crumb.prefix)}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          u.d
+                            ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                            : "border-slate-300 text-slate-600 hover:border-slate-400"
+                        }`}
+                      >
+                        {crumb.label}
+                      </button>
+                      {index < u.trjBrowseCrumbs.length - 1 ? (
+                        <span className={`text-xs ${u.theme.textMuted}`}>/</span>
+                      ) : null}
+                    </Fragment>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => u.onSelectTrjFolder(u.trjBrowsePrefix)}
+                    className={`ml-auto rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                      u.trjCurrentFolderSelected
+                        ? u.d
+                          ? "border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
+                          : "border-emerald-400 bg-emerald-50 text-emerald-700"
+                        : u.d
+                          ? "border-blue-500/60 text-blue-200 hover:border-blue-400"
+                          : "border-blue-300 text-blue-700 hover:border-blue-500"
+                    }`}
+                  >
+                    {u.trjCurrentFolderSelected ? "Selected" : "Select this folder"}
+                  </button>
+                </div>
+                {u.trjSourcePrefix ? (
+                  <div className={`mb-3 rounded-lg border px-3 py-2 text-xs ${u.theme.success}`}>
+                    Selected: <span className="font-mono break-all">{u.trjSourcePrefix}</span>
+                  </div>
+                ) : null}
+                <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-500/20">
+                  {u.trjBrowse.status === "loading" ? (
+                    <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Loading folders...</p>
+                  ) : u.trjBrowse.folders.length > 0 ? (
+                    <ul className="divide-y divide-slate-500/20">
+                      {u.trjBrowse.folders.map((folder) => (
+                        <li key={folder} className="flex items-center justify-between gap-3 px-3 py-2">
+                          <button
+                            type="button"
+                            onClick={() => u.onSelectTrjFolder(folder)}
+                            className={`min-w-0 flex-1 text-left text-sm font-semibold hover:underline ${u.theme.text}`}
+                            title={folder}
+                          >
+                            {u.trjFolderLabel(folder)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => u.onOpenTrjFolder(folder)}
+                            className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                              u.d
+                                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                                : "border-slate-300 text-slate-600 hover:border-slate-400"
+                            }`}
+                          >
+                            Open
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
+                      {u.trjBrowse.message || "No folders found."}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+            {u.isTrjUpload && (
+              <p className={`text-sm ${u.theme.textSub}`}>
+                Enter <strong className={u.theme.text}>Project ID</strong> and{" "}
+                <strong className={u.theme.text}>Location / Custom ID</strong> for the database records.
+              </p>
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               {!u.isMetrocountUpload && (
               <div>
@@ -652,7 +756,7 @@ export default function App() {
                   <span className="font-mono">{u.destinationPrefix}/</span>
                 </div>
               )}
-              {u.isTrjUpload && u.destinationPrefix && u.destinationReady && (
+              {u.isTrjUpload && u.trjSourcePrefix && (
                 <div
                   className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${
                     u.trjDetection.status === "ready"
@@ -1160,15 +1264,20 @@ export default function App() {
                     Process stays disabled until both Project ID and Location / Custom ID are valid.
                   </p>
                 )}
-                {u.isTrjUpload && u.destinationReady && u.trjDetection.status === "checking" && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Checking GCS before processing.</p>
-                )}
-                {u.isTrjUpload && u.destinationReady && u.trjDetection.status === "empty" && (
+                {u.isTrjUpload && u.destinationReady && !u.trjSourceReady && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Process stays disabled because no existing TRJ files were found for this project and location.
+                    Process stays disabled until a GCS folder is selected.
                   </p>
                 )}
-                {u.isTrjUpload && u.destinationReady && u.trjDetection.status === "invalid" && (
+                {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjDetection.status === "checking" && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Checking GCS before processing.</p>
+                )}
+                {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjDetection.status === "empty" && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Process stays disabled because no TRJ files were found in the selected GCS folder.
+                  </p>
+                )}
+                {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjDetection.status === "invalid" && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Process stays disabled until invalid TRJ files are removed or replaced.
                   </p>
@@ -1360,7 +1469,7 @@ export default function App() {
                 <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
                   {[
                     { id: "results", label: "File Results" },
-                    { id: "analytics", label: "Analytics" },
+                    { id: "analytics", label: "Analytics", disabled: !showTrjAnalytics },
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -1376,7 +1485,7 @@ export default function App() {
                       }`}
                     >
                       {tab.label}
-                      {tab.id === "analytics" && trjAnalyticsRows.length > 0 && (
+                      {tab.id === "analytics" && showTrjAnalytics && (
                         <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
                           trjResultTab === "analytics"
                             ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
@@ -1387,7 +1496,7 @@ export default function App() {
                   ))}
                 </div>
 
-                {trjResultTab === "results" ? (
+                {trjResultTab === "results" || !showTrjAnalytics ? (
                   <TrjDbValidationPanel
                     result={u.dbValidationResult}
                     loading={u.dbValidationLoading}
