@@ -37,6 +37,7 @@ import {
   dbPlotType,
   checkProjectIdMajorityMismatch,
   checkBtUploadCompleteness,
+  findFilesWithoutProjectCode,
   getBaseName,
   getExtension,
   isBtLocationsListPath,
@@ -235,6 +236,15 @@ export function useBtUpload(shell = {}) {
         : null,
     [isBtUpload, fileItems, projectId]
   );
+
+  const filesMissingProjectCode = useMemo(
+    () =>
+      isBtUpload && filePickMode === "files" && fileItems.length > 0
+        ? findFilesWithoutProjectCode(fileItems)
+        : [],
+    [isBtUpload, filePickMode, fileItems]
+  );
+  const btFilePickValid = filesMissingProjectCode.length === 0;
 
   const uploadedByExtension = useMemo(
     () => groupUploadedByExtension(result?.uploaded),
@@ -668,6 +678,28 @@ export function useBtUpload(shell = {}) {
     }
 
     const structural = validateBtFolderStructure(items);
+
+    if (isBtUpload && filePickMode === "files") {
+      const missingCode = findFilesWithoutProjectCode(items);
+      if (missingCode.length > 0) {
+        setFolderLabel(rootName);
+        setFileItems(items);
+        setClientHint("");
+        const preview = missingCode
+          .slice(0, 8)
+          .map((f) => f.relativePath)
+          .join("\n");
+        const more = missingCode.length > 8 ? `\n(+${missingCode.length - 8} more)` : "";
+        setBannerAlert({
+          summary: `${missingCode.length} selected file(s) have no project ID (NN-NNNNNN) in the filename. Each file must include a project code when using File(s) mode.`,
+          technical: `${preview}${more}`,
+        });
+        setCsvValidationOk(false);
+        setCsvValidating(false);
+        return;
+      }
+    }
+
     setFolderLabel(rootName);
     setFileItems(items);
     setClientHint("");
@@ -1328,7 +1360,8 @@ export function useBtUpload(shell = {}) {
         generatedPlanReady &&
         csvValidationOk &&
         !csvValidating &&
-        !busy;
+        !busy &&
+        (!isBtUpload || (!projectIdMajorityMismatch?.hasMismatch && btFilePickValid));
   const canRetryFailed =
     retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
 
@@ -1410,6 +1443,8 @@ export function useBtUpload(shell = {}) {
     btFolderValid,
     btFolderValidation,
     projectIdMajorityMismatch,
+    btFilePickValid,
+    filesMissingProjectCode,
     postUploadMinimalUi,
     hasActiveSession,
     bannerAlert,
