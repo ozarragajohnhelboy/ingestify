@@ -75,6 +75,60 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
   );
 }
 
+function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d, theme }) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
+      onClick={onCancel}
+    >
+      <div
+        className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="space-y-2">
+          <h2 className={`text-base font-bold ${theme.text}`}>Confirm TRJ database IDs</h2>
+          <p className={`text-sm leading-relaxed ${theme.textSub}`}>
+            Are you sure these are the correct values for the database records?
+          </p>
+        </div>
+        <div className={`space-y-3 rounded-xl border p-4 ${theme.cardInner}`}>
+          <div>
+            <p className={`text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>Project ID</p>
+            <p className={`mt-1 font-mono text-sm font-semibold break-all ${theme.text}`}>{projectId}</p>
+          </div>
+          <div>
+            <p className={`text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+              Location / Custom ID
+            </p>
+            <p className={`mt-1 font-mono text-sm font-semibold break-all ${theme.text}`}>{locationId}</p>
+          </div>
+        </div>
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
+              d
+                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                : "border-slate-300 text-slate-600 hover:border-slate-400"
+            }`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
+          >
+            Process
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [activeUploadTab, setActiveUploadTab] = useState("bt");
@@ -96,6 +150,7 @@ export default function App() {
   const [adUser, setAdUser] = useState(null);
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
+  const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
 
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
@@ -103,6 +158,9 @@ export default function App() {
   useEffect(() => {
     if (!TRJ_ANALYTICS_ENABLED && trjResultTab === "analytics") setTrjResultTab("results");
   }, [trjResultTab]);
+  useEffect(() => {
+    if (!u.isTrjUpload) setShowTrjProcessConfirm(false);
+  }, [u.isTrjUpload]);
 
   // Fetch the Windows AD user once on mount and set as default header for all uploads.
   useEffect(() => {
@@ -464,6 +522,19 @@ export default function App() {
           theme={u.theme}
         />
       )}
+      {u.isTrjUpload && showTrjProcessConfirm && (
+        <TrjProcessConfirmModal
+          projectId={u.projectId.trim()}
+          locationId={u.locationId.trim()}
+          onConfirm={() => {
+            setShowTrjProcessConfirm(false);
+            void u.onUpload();
+          }}
+          onCancel={() => setShowTrjProcessConfirm(false)}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       {showReloadConfirm && (
         <ReloadConfirmModal
           onConfirm={confirmReload}
@@ -596,7 +667,7 @@ export default function App() {
           </div>
           <p className={`text-sm ${u.isTrjUpload ? "mb-3" : "mb-6"} ${u.theme.textSub}`}>
             {u.isMetrocountUpload ? (
-              <>Upload MetroCount TXT files. Project ID is inferred from numeric filenames when available.</>
+              <>Upload MetroCount .txt or .prn files. Project ID is inferred from numeric filenames.</>
             ) : u.isTrjUpload ? (
               <>Select the GCS folder that contains the TRJ files.</>
             ) : (
@@ -647,6 +718,16 @@ export default function App() {
                     {u.trjCurrentFolderSelected ? "Selected" : "Select this folder"}
                   </button>
                 </div>
+                <div className="mb-3">
+                  <input
+                    type="search"
+                    value={u.trjSearchTerm}
+                    onChange={(event) => u.setTrjSearchTerm(event.target.value)}
+                    placeholder="Search folders under moved-from-storage"
+                    autoComplete="off"
+                    className={`${u.inputCls} text-sm`}
+                  />
+                </div>
                 {u.trjSourcePrefix ? (
                   <div className={`mb-3 rounded-lg border px-3 py-2 text-xs ${u.theme.success}`}>
                     Selected: <span className="font-mono break-all">{u.trjSourcePrefix}</span>
@@ -655,9 +736,9 @@ export default function App() {
                 <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-500/20">
                   {u.trjBrowse.status === "loading" ? (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Loading folders...</p>
-                  ) : u.trjBrowse.folders.length > 0 ? (
+                  ) : u.trjBrowseFolders.length > 0 ? (
                     <ul className="divide-y divide-slate-500/20">
-                      {u.trjBrowse.folders.map((folder) => (
+                      {u.trjBrowseFolders.map((folder) => (
                         <li key={folder} className="flex items-center justify-between gap-3 px-3 py-2">
                           <button
                             type="button"
@@ -683,7 +764,7 @@ export default function App() {
                     </ul>
                   ) : (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
-                      {u.trjBrowse.message || "No folders found."}
+                      {u.trjBrowseMessage || "No folders found."}
                     </p>
                   )}
                 </div>
@@ -1182,9 +1263,20 @@ export default function App() {
                   <h3 className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>Upload validation</h3>
                 </div>
                 <p className={`text-sm leading-relaxed ${u.theme.text}`}>
-                  Selected folder <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
-                  contains <strong>{u.generatedPlan.totalClassified}</strong> file
-                  {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                  {u.isBtUpload && u.filePickMode === "files" ? (
+                    <>
+                      Your selection (<strong>{u.generatedPlan.totalClassified}</strong> file
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"}) is ready to upload. Paths are kept as
+                      selected (no automatic folder layout).
+                    </>
+                  ) : (
+                    <>
+                      Selected folder{" "}
+                      <span className="font-mono text-blue-400">{u.folderLabel || u.folderSummary.rootName}</span>{" "}
+                      contains <strong>{u.generatedPlan.totalClassified}</strong> file
+                      {u.generatedPlan.totalClassified === 1 ? "" : "s"} ready to upload.
+                    </>
+                  )}
                 </p>
                 <div className={`mt-3 rounded-xl border px-3 py-3 sm:px-4 sm:py-3.5 ${u.theme.cardInner}`}>
                   <p className={`text-xs font-bold uppercase tracking-wider mb-2 ${u.theme.textMuted}`}>File types</p>
@@ -1240,11 +1332,10 @@ export default function App() {
 
             {!u.postUploadMinimalUi && (
               <div className={`border-t pt-5 ${u.theme.divider}`}>
-                {!(u.isBtUpload && u.fileItems.length > 0 && !u.btFolderValid) && (
                 <button
                   type="button"
                   disabled={!u.canUpload}
-                  onClick={u.onUpload}
+                  onClick={u.isTrjUpload ? () => setShowTrjProcessConfirm(true) : u.onUpload}
                   className={`flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
                     u.canUpload ? u.theme.btn : u.theme.btnDisabled
                   }`}
@@ -1258,7 +1349,6 @@ export default function App() {
                     u.isTrjUpload ? "Process" : "Upload"
                   )}
                 </button>
-                )}
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Process stays disabled until both Project ID and Location / Custom ID are valid.
@@ -1292,14 +1382,20 @@ export default function App() {
                     Upload stays disabled until Project ID is a valid folder name.
                   </p>
                 )}
-                {u.isBtUpload && u.fileItems.length > 0 && !u.btFolderValid && (
+                {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until unsupported file types are removed from the selected folder.
+                    Upload stays disabled until the Project ID matches the majority project code in your selected files.
+                  </p>
+                )}
+                {u.isBtUpload && u.filePickMode === "files" && u.filesMissingProjectCode?.length > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until every selected file includes a project ID (NN-NNNNNN) in the filename (
+                    {u.filesMissingProjectCode.length} file{u.filesMissingProjectCode.length === 1 ? "" : "s"} missing).
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && u.btFolderValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until there is at least one file ready for the generated structure.
+                    Upload stays disabled until at least one file is ready to upload.
                   </p>
                 )}
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.fileItems.length > 0 && u.csvValidating && (
@@ -1403,7 +1499,11 @@ export default function App() {
               <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
                 {u.isMetrocountUpload
                   ? <>Select more MetroCount TXT files (click or drag above) to show <strong className={u.theme.text}>Upload</strong> again.</>
-                  : <>Choose another folder (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  : u.filePickMode === "files" ? (
+                    <>Choose more file(s) (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  ) : (
+                    <>Choose another folder (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
+                  )
                 }
               </p>
             )}
@@ -1686,28 +1786,32 @@ export default function App() {
                               </div>
                             ) : row.validation ? (
                               <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                  {row.validation.checks.map((check) => (
-                                    <div
-                                      key={`${row.id}-${check.key}`}
-                                      className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status)}`}
-                                    >
-                                      <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
-                                      <span className="text-[12px] font-semibold">
-                                        {check.status === "pass" ? "✓ Passed" : check.status === "error" ? "✗ Error" : "⚠ Warning"}
+                                {row.validation.groupedIssues.length > 0 ? (
+                                  <>
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                      {row.validation.checks.filter((check) => check.status !== "pass").map((check) => (
+                                        <div
+                                          key={`${row.id}-${check.key}`}
+                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status)}`}
+                                        >
+                                          <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
+                                          <span className="text-[12px] font-semibold">
+                                            {check.status === "error" ? "✗ Error" : "⚠ Warning"}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+
+                                    <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
+                                      <span>{row.validation.message}</span>
+                                      <span className={`flex gap-2 ${u.theme.textMuted}`}>
+                                        <span>{row.validation.passedCount} passed</span>
+                                        {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
+                                        {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
                                       </span>
                                     </div>
-                                  ))}
-                                </div>
-
-                                <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
-                                  <span>{row.validation.message}</span>
-                                  <span className={`flex gap-2 ${u.theme.textMuted}`}>
-                                    <span>{row.validation.passedCount} passed</span>
-                                    {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
-                                    {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
-                                  </span>
-                                </div>
+                                  </>
+                                ) : null}
 
                                 {row.validation.groupedIssues.length > 0 ? (
                                   <div className="space-y-3">
@@ -1725,8 +1829,8 @@ export default function App() {
                                             const classDateMatch = msg.match(/(\d{6})\s+(\d{4})/); // YYMMDD HHMM format
                                             
                                             if (msgLower.includes('gap') || msgLower.includes('non-chronological')) {
-                                              // New format: "Gap 240min: TS1 → TS2"
-                                              const newGapMatch = msg.match(/Gap (\d+)min: ([^\u2192]+)\u2192(.+)/);
+                                              // New format: "Gap 240min: TS1 -> TS2"
+                                              const newGapMatch = msg.match(/Gap (\d+)min: ([^-]+)->(.+)/);
                                               // Old format: "Volume rows have unexpected gap of X minutes between TS1 and TS2"
                                               const oldGapMatch = timestampMatch && timestampMatch.length >= 2;
                                               const minutesMatch = msgLower.includes('non-chronological') ? null : (newGapMatch ? parseInt(newGapMatch[1]) : null);
@@ -1748,7 +1852,7 @@ export default function App() {
                                                 } else if (!msgLower.includes('non-chronological')) {
                                                   result.gaps.push({ severity, value: `${ts1} to ${ts2}` });
                                                 } else {
-                                                  result.other.push({ severity, value: `${ts1} → ${ts2}` });
+                                                  result.other.push({ severity, value: `${ts1} -> ${ts2}` });
                                                 }
                                               } else {
                                                 result.gaps.push({ severity, value: msg });
@@ -1761,7 +1865,7 @@ export default function App() {
                                                 const dir = dirMatch ? ` dir ${dirMatch[1]}` : '';
                                                 result.duplicates.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}${dir}` });
                                               }
-                                              // No-timestamp duplicate summaries are covered by gap→duplicate routing; skip.
+                                              // No-timestamp duplicate summaries are covered by gap->duplicate routing; skip.
                                             } else if (msgLower.includes('non-numeric') || msgLower.includes('malformed count')) {
                                               const examplesMatch = msg.match(/:\s*(.+)$/);
                                               if (examplesMatch) {
@@ -1775,7 +1879,7 @@ export default function App() {
                                               if (timestampMatch && timestampMatch.length > 0) {
                                                 const valMatch = msg.match(/A=(-?\d+),\s*B=(-?\d+)/);
                                                 if (valMatch) {
-                                                  result.negative.push({ severity, value: `${timestampMatch[0]} → A=${valMatch[1]}, B=${valMatch[2]}` });
+                                                  result.negative.push({ severity, value: `${timestampMatch[0]} -> A=${valMatch[1]}, B=${valMatch[2]}` });
                                                 } else {
                                                   result.negative.push({ severity, value: msg });
                                                 }

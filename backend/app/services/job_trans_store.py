@@ -93,8 +93,11 @@ def _is_bikes_row(row: dict) -> bool:
 
 
 def _tmc_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
+    from app.services.csv_movement_columns import tmc_base_movement
+
     movement = str(movement or "").strip().upper()
-    return TMC_MOVEMENT_TO_ENTRY_EXIT.get(movement)
+    base = tmc_base_movement(movement) or movement
+    return TMC_MOVEMENT_TO_ENTRY_EXIT.get(base)
 
 
 def _bike_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
@@ -102,10 +105,10 @@ def _bike_entry_exit_from_movement(movement: str | None) -> dict[str, str] | Non
 
 
 def _is_peds_movement_row(row: dict) -> bool:
-    from app.services.csv_movement_columns import PEDS_MOVEMENT_COLUMNS
+    from app.services.csv_movement_columns import is_peds_movement
 
     movement = str(row.get("movement") or "").strip().upper()
-    if movement in PEDS_MOVEMENT_COLUMNS:
+    if is_peds_movement(movement):
         return True
     return any("PED" in token for token in _type_values(row))
 

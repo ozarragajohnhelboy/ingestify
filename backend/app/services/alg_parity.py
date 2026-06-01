@@ -69,7 +69,13 @@ CSV_HEADER_KEYS = {
     "title:": "title",
 }
 
-from app.services.csv_movement_columns import BIKE_MOVEMENT_COLUMNS, PEDS_MOVEMENT_COLUMNS
+from app.services.csv_movement_columns import (
+    BIKE_MOVEMENT_COLUMNS,
+    PEDS_MOVEMENT_COLUMNS,
+    is_peds_movement,
+    is_tmc_movement,
+    parse_manual_count_movement,
+)
 
 
 def clean_payload(payload: dict | None, duplicate_keys: set[str]) -> dict | None:
@@ -175,14 +181,11 @@ def parse_int(value: str) -> int:
 
 
 def movement_entry_exit(movement: str) -> tuple[str | None, str | None]:
-    """Initial parse from CSV column header (e.g. NT → N,T); replaced later by job_trans_store for TMC."""
-    movement = (movement or "").strip().upper()
-    match = re.fullmatch(r"([NSEW]2?)([LTRU])\d*", movement)
-    if match:
-        return match.group(1), match.group(2)
-    if len(movement) != 2:
+    """Initial parse from CSV column header; replaced later by job_trans_store for TMC compass."""
+    parsed = parse_manual_count_movement(movement)
+    if not parsed:
         return None, None
-    return movement[0], movement[1]
+    return parsed.get("entry_name"), parsed.get("exit_name")
 
 
 def infer_vehicle_types(
@@ -228,10 +231,9 @@ def csv_count_type(movement: str, vehicle_types: list[str]) -> list[str] | None:
     ALG csv_ingest._csv_count_type: TMC movement columns share NL/NT/… with bikes;
     use folder-inferred vehicle_types, not hardcoded BT-BIKES.
     """
-    movement = (movement or "").strip().upper()
-    if movement in PEDS_MOVEMENT_COLUMNS:
+    if is_peds_movement(movement):
         return ["BT-PEDS"]
-    if movement in BIKE_MOVEMENT_COLUMNS:
+    if is_tmc_movement(movement):
         return list(vehicle_types)
     return None
 
@@ -315,10 +317,27 @@ def manual_count_folder_from_object_name(object_name: str) -> str | None:
         if candidate:
             return candidate
     stem_searchable = re.sub(r"[^a-z0-9]+", " ", Path(norm).stem.lower())
-    if re.search(r"\bht\b", stem_searchable):
-        return "TRUCKS"
-    if re.search(r"\bgolf[\s-]?cart\b", stem_searchable):
-        return "GOLF-CART"
+    filename_rules = (
+        (r"\bttst\b", "TTST"),
+        (r"\bduals?\b", "DUALS"),
+        (r"\b(?:trucks?|ht)\b", "TRUCKS"),
+        (r"\bbus(?:es)?\b", "BUSES"),
+        (r"\b(?:peds?|pedestrian)\b", "PEDS"),
+        (r"\bbikes?\b", "BIKES"),
+        (r"\bcars?\b", "CARS"),
+        (r"\btotals?\b", "TOTALS"),
+        (r"\brtor\b", "RTOR"),
+        (r"\bc[\s-]?e[\s-]?scooter\b", "C-E-SCOOTER"),
+        (r"\bc[\s-]?scooter\b", "C-SCOOTER"),
+        (r"\be[\s-]?scooter\b", "E-SCOOTER"),
+        (r"\bscooter\b", "SCOOTER"),
+        (r"\bgolf[\s-]?cart\b", "GOLF-CART"),
+        (r"\bothers?\b", "OTHERS"),
+        *[(rf"\bclass\s*{n}\b", f"CLASS-{n}") for n in range(1, 14)],
+    )
+    for pattern, folder in filename_rules:
+        if re.search(pattern, stem_searchable):
+            return _MANUAL_COUNT_FOLDER_ALIASES.get(folder, folder)
     return None
 
 
@@ -334,9 +353,9 @@ def apply_manual_count_folder_types(rows: list[dict], object_name: str) -> list[
     for row in rows:
         updated = dict(row)
         movement = str(updated.get("movement") or "").strip().upper()
-        if movement in PEDS_MOVEMENT_COLUMNS:
+        if is_peds_movement(movement):
             updated["types"] = ["BT-PEDS"]
-        elif folder == "BIKES" and movement in BIKE_MOVEMENT_COLUMNS:
+        elif folder == "BIKES" and is_tmc_movement(movement):
             updated["types"] = [type_code]
         elif updated.get("types") is None:
             updated["types"] = [type_code]
@@ -416,6 +435,7 @@ def iter_csv_count_rows_from_bytes(
             entry_name, exit_name = movement_entry_exit(movement)
             count_value = parse_int(row.get(movement, "0"))
             count_type = csv_count_type(movement, vehicle_types)
+            parsed_movement = parse_manual_count_movement(movement)
 
             rows.append(
                 {
@@ -430,6 +450,9 @@ def iter_csv_count_rows_from_bytes(
                     "payload": {
                         "time": row.get("TIME"),
                         "movement": movement,
+                        "movement_base": (parsed_movement or {}).get("base_tmc"),
+                        "approach_leg": (parsed_movement or {}).get("approach_leg"),
+                        "turn_leg": (parsed_movement or {}).get("turn_leg"),
                         "count_value": count_value,
                         "count_type": count_type[0] if count_type else None,
                         "source_headers": headers,

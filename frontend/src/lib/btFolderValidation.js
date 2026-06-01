@@ -53,73 +53,6 @@ const BLOCKED_AUDIO_EXTENSIONS = new Set([
 ]);
 
 /**
- * File types present in a standard BT project upload (reference: 26-450017).
- * Only these extensions are accepted when selecting a folder.
- */
-export const BT_ALLOWED_EXTENSIONS = [
-  ".csv",
-  ".jpg",
-  ".jpeg",
-  ".kmz",
-  ".pdf",
-  ".png",
-  ".txt",
-  ".xls",
-  ".xlsm",
-  ".xlsx",
-  ".zraw",
-  ".zip",
-];
-
-const BT_ALLOWED_EXTENSION_SET = new Set(BT_ALLOWED_EXTENSIONS);
-
-/**
- * @param {import("./uploadClassification.js").FileItem[]} fileItems
- */
-export function findDisallowedBtFileTypes(fileItems) {
-  if (!fileItems?.length) return [];
-  const out = [];
-  for (const item of fileItems) {
-    const relativePath = item.relativePath || item.file?.name || "";
-    const fileName = getBaseName(relativePath);
-    const ext = getExtension(fileName);
-    if (BT_ALLOWED_EXTENSION_SET.has(ext)) continue;
-    out.push({
-      relativePath,
-      fileName,
-      extension: ext || "(no extension)",
-    });
-  }
-  return out;
-}
-
-function formatExtensionCounts(items) {
-  const counts = new Map();
-  for (const item of items) {
-    const key = item.extension;
-    counts.set(key, (counts.get(key) || 0) + 1);
-  }
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([ext, count]) => `${ext} (${count})`)
-    .join(", ");
-}
-
-function formatDisallowedFileTypesAlert(disallowed) {
-  const preview = disallowed
-    .slice(0, 8)
-    .map((f) => f.relativePath)
-    .join("\n");
-  const more = disallowed.length > 8 ? `\n(+${disallowed.length - 8} more)` : "";
-  const allowed = BT_ALLOWED_EXTENSIONS.join(", ");
-  return {
-    summary: `BT Upload does not accept unsupported file types (${formatExtensionCounts(disallowed)}). Only these types are allowed: ${allowed}. Remove the unsupported files from this folder and try again.`,
-    technical: `${preview}${more}`,
-    disallowedCount: disallowed.length,
-  };
-}
-
-/**
  * @param {import("./uploadClassification.js").FileItem} item
  * @returns {"video" | "audio" | null}
  */
@@ -156,23 +89,13 @@ export function findBlockedMediaInSelection(fileItems) {
 
 /**
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
-export function validateBtFolderStructure(fileItems) {
+export function validateBtFolderStructure(fileItems, options = {}) {
   if (!fileItems?.length) {
     return {
       ok: false,
       summary: "No files found in this folder.",
-      plottableCsv: 0,
-      plottableExcel: 0,
-      csvFiles: 0,
-    };
-  }
-
-  const disallowed = findDisallowedBtFileTypes(fileItems);
-  if (disallowed.length > 0) {
-    return {
-      ok: false,
-      ...formatDisallowedFileTypesAlert(disallowed),
       plottableCsv: 0,
       plottableExcel: 0,
       csvFiles: 0,
@@ -227,8 +150,11 @@ export function validateBtFolderStructure(fileItems) {
   };
 }
 
-/** @param {import("./uploadClassification.js").FileItem[]} fileItems */
-export function plottableCsvUploadRows(fileItems) {
+/**
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @param {{ filePickMode?: "folder" | "files" }} [options]
+ */
+export function plottableCsvUploadRows(fileItems, options = {}) {
   const plan = buildBtGeneratedUploadPlan(fileItems);
   return plan.uploadItems.filter((row) => btDbPlotType(row.generatedPath) === "csv");
 }
@@ -242,8 +168,8 @@ const LOCAL_READ_MAX_BYTES = MAX_BYTES_PER_FILE;
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {Promise<{ label: string; error: string }[]>}
  */
-export async function validatePlottableCsvsLocally(fileItems) {
-  const rows = plottableCsvUploadRows(fileItems);
+export async function validatePlottableCsvsLocally(fileItems, options = {}) {
+  const rows = plottableCsvUploadRows(fileItems, options);
   const failures = [];
 
   for (const row of rows) {
@@ -366,9 +292,10 @@ export async function buildCsvValidationPayload(fileItems) {
  * Validate every plottable manual-count CSV (batched API calls).
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @param {string | undefined} requestId
+ * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
-export async function validateAllPlottableCsvs(fileItems, requestId) {
-  const rows = plottableCsvUploadRows(fileItems);
+export async function validateAllPlottableCsvs(fileItems, requestId, options = {}) {
+  const rows = plottableCsvUploadRows(fileItems, options);
   const allResults = [];
 
   for (let offset = 0; offset < rows.length; offset += MAX_VALIDATE_FILES) {
