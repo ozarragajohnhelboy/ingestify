@@ -116,6 +116,7 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
             WHERE p.project_code = :project_code
               AND d.trans_type = 'trj_ingest_run'
               AND d.source = 'trj_upload_app'
+              AND COALESCE(d.payload->'extra_params'->>'project_id', p.project_code) = :project_code
               AND (
                 d.payload->>'status' = 'completed'
                 OR EXISTS (
@@ -169,6 +170,28 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
             ),
             {"project_code": project_code, "path_fragment": path_fragment},
         ).fetchone()
+    if not row:
+        return None
+    return {"trans_id": row[0], "created_at": row[1], "payload": row[2] or {}}
+
+
+def _trj_run_by_trans_id(conn: Any, *, run_trans_id: str) -> dict[str, Any] | None:
+    run_trans_id = str(run_trans_id or "").strip()
+    if not run_trans_id:
+        return None
+    row = conn.execute(
+        text(
+            """
+            SELECT d.trans_id::text, d.created_at, d.payload
+            FROM dim_job_trans d
+            WHERE d.trans_id::text = :run_trans_id
+              AND d.trans_type = 'trj_ingest_run'
+              AND d.source = 'trj_upload_app'
+            LIMIT 1
+            """
+        ),
+        {"run_trans_id": run_trans_id},
+    ).fetchone()
     if not row:
         return None
     return {"trans_id": row[0], "created_at": row[1], "payload": row[2] or {}}
@@ -371,6 +394,7 @@ def validate_latest_trj_job_trans(
     *,
     project_code: str,
     location_id: str,
+    run_trans_id: str | None = None,
 ) -> dict[str, Any]:
     """Validate the latest completed TRJ ingest run for project/location using DB rows only."""
     engine = get_engine()
@@ -378,7 +402,9 @@ def validate_latest_trj_job_trans(
         raise RuntimeError("Database is not configured.")
 
     with engine.connect() as conn:
-        run = _latest_trj_run(conn, project_code=project_code, location_id=location_id)
+        run = _trj_run_by_trans_id(conn, run_trans_id=run_trans_id) if run_trans_id else None
+        if not run:
+            run = _latest_trj_run(conn, project_code=project_code, location_id=location_id)
         if not run:
             return {
                 "ok": False,

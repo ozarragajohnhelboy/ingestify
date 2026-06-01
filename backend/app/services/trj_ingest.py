@@ -186,6 +186,7 @@ def ingest_trj_files_to_database(
     trj_ingest_job.deliverable_type = "trj_ingest"
     trj_ingest_job.template_name = "database_only"
     trj_ingest_job.extra_params = {
+        "project_id": project_id,
         "location_id": location_id,
         "duplicate_check_basis": "disabled",
     }
