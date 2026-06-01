@@ -74,6 +74,7 @@ jobs:
           EOF
 
       - name: Docker Compose up on server
+        id: compose_up
         run: |
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
@@ -82,16 +83,18 @@ jobs:
             docker image prune -f
           EOF
 
-      - name: Dump Docker logs if failed
-        if: steps.compose_up.outcome == 'failure'
+      - name: Collect Docker diagnostics from server
+        if: ${{ always() && steps.compose_up.outcome != 'success' }}
         run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << 'EOF'
-            cd ${DEPLOY_APP_DIR}
-            echo "===== COMPOSE PS ====="
-            docker compose ps
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
+            set +e
+            cd ${DEPLOY_APP_DIR} || exit 0
 
-            echo "===== COMPOSE LOGS ====="
-            docker compose logs --no-color --tail=500
+            echo "===== docker compose ps ====="
+            docker compose -f docker-compose.yml ps || true
+
+            echo "===== docker compose logs (last 300 lines per service) ====="
+            docker compose -f docker-compose.yml logs --no-color --tail=300 || true
           EOF
 
       - name: Run migration profile if available
