@@ -75,6 +75,60 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
   );
 }
 
+function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d, theme }) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
+      onClick={onCancel}
+    >
+      <div
+        className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="space-y-2">
+          <h2 className={`text-base font-bold ${theme.text}`}>Confirm TRJ database IDs</h2>
+          <p className={`text-sm leading-relaxed ${theme.textSub}`}>
+            Are you sure these are the correct values for the database records?
+          </p>
+        </div>
+        <div className={`space-y-3 rounded-xl border p-4 ${theme.cardInner}`}>
+          <div>
+            <p className={`text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>Project ID</p>
+            <p className={`mt-1 font-mono text-sm font-semibold break-all ${theme.text}`}>{projectId}</p>
+          </div>
+          <div>
+            <p className={`text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+              Location / Custom ID
+            </p>
+            <p className={`mt-1 font-mono text-sm font-semibold break-all ${theme.text}`}>{locationId}</p>
+          </div>
+        </div>
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
+              d
+                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                : "border-slate-300 text-slate-600 hover:border-slate-400"
+            }`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
+          >
+            Process
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [activeUploadTab, setActiveUploadTab] = useState("bt");
@@ -96,6 +150,7 @@ export default function App() {
   const [adUser, setAdUser] = useState(null);
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
+  const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
 
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
@@ -103,6 +158,9 @@ export default function App() {
   useEffect(() => {
     if (!TRJ_ANALYTICS_ENABLED && trjResultTab === "analytics") setTrjResultTab("results");
   }, [trjResultTab]);
+  useEffect(() => {
+    if (!u.isTrjUpload) setShowTrjProcessConfirm(false);
+  }, [u.isTrjUpload]);
 
   // Fetch the Windows AD user once on mount and set as default header for all uploads.
   useEffect(() => {
@@ -464,6 +522,19 @@ export default function App() {
           theme={u.theme}
         />
       )}
+      {u.isTrjUpload && showTrjProcessConfirm && (
+        <TrjProcessConfirmModal
+          projectId={u.projectId.trim()}
+          locationId={u.locationId.trim()}
+          onConfirm={() => {
+            setShowTrjProcessConfirm(false);
+            void u.onUpload();
+          }}
+          onCancel={() => setShowTrjProcessConfirm(false)}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       {showReloadConfirm && (
         <ReloadConfirmModal
           onConfirm={confirmReload}
@@ -647,6 +718,16 @@ export default function App() {
                     {u.trjCurrentFolderSelected ? "Selected" : "Select this folder"}
                   </button>
                 </div>
+                <div className="mb-3">
+                  <input
+                    type="search"
+                    value={u.trjSearchTerm}
+                    onChange={(event) => u.setTrjSearchTerm(event.target.value)}
+                    placeholder="Search folders under moved-from-storage"
+                    autoComplete="off"
+                    className={`${u.inputCls} text-sm`}
+                  />
+                </div>
                 {u.trjSourcePrefix ? (
                   <div className={`mb-3 rounded-lg border px-3 py-2 text-xs ${u.theme.success}`}>
                     Selected: <span className="font-mono break-all">{u.trjSourcePrefix}</span>
@@ -655,9 +736,9 @@ export default function App() {
                 <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-500/20">
                   {u.trjBrowse.status === "loading" ? (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Loading folders...</p>
-                  ) : u.trjBrowse.folders.length > 0 ? (
+                  ) : u.trjBrowseFolders.length > 0 ? (
                     <ul className="divide-y divide-slate-500/20">
-                      {u.trjBrowse.folders.map((folder) => (
+                      {u.trjBrowseFolders.map((folder) => (
                         <li key={folder} className="flex items-center justify-between gap-3 px-3 py-2">
                           <button
                             type="button"
@@ -683,7 +764,7 @@ export default function App() {
                     </ul>
                   ) : (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
-                      {u.trjBrowse.message || "No folders found."}
+                      {u.trjBrowseMessage || "No folders found."}
                     </p>
                   )}
                 </div>
@@ -1244,7 +1325,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={!u.canUpload}
-                  onClick={u.onUpload}
+                  onClick={u.isTrjUpload ? () => setShowTrjProcessConfirm(true) : u.onUpload}
                   className={`flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
                     u.canUpload ? u.theme.btn : u.theme.btnDisabled
                   }`}
