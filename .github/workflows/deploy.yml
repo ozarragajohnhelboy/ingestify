@@ -1,4 +1,4 @@
-name: Remote Docker Deploy to Dev 
+name: Remote Docker Deploy 
 
 on:
   push:
@@ -12,6 +12,7 @@ on:
         default: dev
         options:
           - dev
+          - uat
 
 jobs:
   deploy:
