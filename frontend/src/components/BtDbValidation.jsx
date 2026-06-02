@@ -47,11 +47,12 @@ export function BtDbValidationPanel({
   const innerCls = d ? "border-[#1e3052] bg-[#070d1a]/60" : "border-slate-200 bg-white/70";
 
   const files = result?.results || [];
+  const filesWithProblems = files.filter((f) => !f.ok);
   const totalFiles = result?.total_files || files.length;
   const readyCount = result?.files_checked || files.length;
   const hasReadyFiles = files.length > 0;
 
-  const filesWithIssues = files.filter((f) => !f.ok).length;
+  const filesWithIssues = filesWithProblems.length;
   const hasProblems = !loading && filesWithIssues > 0;
   const nothingChecked = !loading && readyCount === 0 && totalFiles > 0;
 
@@ -145,60 +146,50 @@ export function BtDbValidationPanel({
             </p>
           ) : null}
 
-          {/* Per-file list */}
+          {/* Per-file list — only files with issues */}
+          {filesWithProblems.length > 0 ? (
           <ul className="space-y-3 max-h-[28rem] overflow-y-auto">
-            {files.map((file) => {
+            {filesWithProblems.map((file) => {
               const fileIssueTotal = Object.values(file.issue_counts || {}).reduce((a, b) => a + b, 0);
 
               return (
                 <li key={file.object_name} className={`rounded-lg border p-3 ${innerCls}`}>
-                  {/* File name + status badge */}
                   <div className="flex items-start justify-between gap-2">
                     <p className={`font-mono text-xs break-all font-medium ${theme.text}`}>{file.file_name}</p>
-                    <span
-                      className={`flex-shrink-0 text-[10px] font-bold uppercase tracking-wide ${
-                        file.ok ? "text-emerald-500" : "text-amber-400"
-                      }`}
-                    >
-                      {file.ok ? "Validated" : `${fileIssueTotal} issue(s)`}
+                    <span className="flex-shrink-0 text-[10px] font-bold uppercase tracking-wide text-amber-400">
+                      {fileIssueTotal} issue(s)
                     </span>
                   </div>
 
-                  {/* File content */}
-                  {file.ok ? (
-                    <p className={`mt-2 text-xs ${theme.textSub}`}>
-                      Database records look good — no empty counts or invalid values found.
-                    </p>
-                  ) : (
-                    <div className="mt-3 space-y-2">
-                      {ISSUE_SECTIONS.map(({ key, label, detail }) => {
-                        const items = file.issues?.[key] || [];
-                        if (!items.length) return null;
-                        return (
-                          <details key={key} className="group" open>
-                            <summary className={`cursor-pointer text-xs font-semibold ${theme.textSub}`}>
-                              {label}{" "}
-                              <span className="tabular-nums text-amber-400/90">({items.length})</span>
-                            </summary>
-                            <ul className={`mt-1.5 space-y-1 text-xs font-mono ${theme.textMuted}`}>
-                              {items.slice(0, 12).map((item, idx) => (
-                                <li key={`${key}-${idx}`} className="break-all">
-                                  {detail(item)}
-                                </li>
-                              ))}
-                              {items.length > 12 ? (
-                                <li className="font-sans not-italic">+{items.length - 12} more</li>
-                              ) : null}
-                            </ul>
-                          </details>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <div className="mt-3 space-y-2">
+                    {ISSUE_SECTIONS.map(({ key, label, detail }) => {
+                      const items = file.issues?.[key] || [];
+                      if (!items.length) return null;
+                      return (
+                        <details key={key} className="group" open>
+                          <summary className={`cursor-pointer text-xs font-semibold ${theme.textSub}`}>
+                            {label}{" "}
+                            <span className="tabular-nums text-amber-400/90">({items.length})</span>
+                          </summary>
+                          <ul className={`mt-1.5 space-y-1 text-xs font-mono ${theme.textMuted}`}>
+                            {items.slice(0, 12).map((item, idx) => (
+                              <li key={`${key}-${idx}`} className="break-all">
+                                {detail(item)}
+                              </li>
+                            ))}
+                            {items.length > 12 ? (
+                              <li className="font-sans not-italic">+{items.length - 12} more</li>
+                            ) : null}
+                          </ul>
+                        </details>
+                      );
+                    })}
+                  </div>
                 </li>
               );
             })}
           </ul>
+          ) : null}
         </>
       ) : null}
     </div>
