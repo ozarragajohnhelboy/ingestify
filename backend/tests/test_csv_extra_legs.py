@@ -47,14 +47,17 @@ def test_parse_extra_leg_movements(movement, base, approach_leg, turn_leg, entry
 @pytest.mark.parametrize(
     ("movement", "entry", "exit"),
     [
-        ("E2L2", "W", "N"),
-        ("NL2", "S", "W"),
-        ("S2T2", "N", "S"),
-        ("EL2", "W", "N"),
-        ("NT2", "S", "N"),
+        ("E2L2", "E2", "L2"),
+        ("NL2", "N", "L2"),
+        ("S2T2", "S2", "T2"),
+        ("EL2", "E", "L2"),
+        ("NT2", "N", "T2"),
+        ("E2U", "E2", "E2"),
+        ("E2U2", "E2", "E2"),
+        ("EU2", "E", "E"),
     ],
 )
-def test_extra_leg_movements_get_tmc_compass_entry_exit(movement, entry, exit):
+def test_extra_leg_movements_keep_explicit_entry_exit_names(movement, entry, exit):
     row = {
         "movement": movement,
         "entry_name": movement_entry_exit(movement)[0],
