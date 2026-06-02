@@ -388,7 +388,7 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
         return None
     blob_name = blob_name_for_upload(destination_prefix, object_name)
     try:
-        file_bytes = download_blob_bytes(bucket, blob_name)
+        file_bytes = download_blob_bytes(bucket, blob_name, for_bt_upload=True)
     except Exception:
         return None
     try:

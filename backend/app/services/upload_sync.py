@@ -40,7 +40,7 @@ def list_managed_objects(bucket_name: str, destination_prefix: str) -> dict[str,
         return {}
 
     blob_prefix = f"{prefix}/"
-    client = get_gcs_client()
+    client = get_gcs_client(for_bt_upload=True)
     out: dict[str, int] = {}
     for blob in client.list_blobs(bucket_name, prefix=blob_prefix):
         name = str(blob.name)
@@ -144,7 +144,7 @@ def remove_orphan_objects(
     for object_name in unique_names:
         blob_name = blob_name_for_upload(prefix, object_name)
         try:
-            delete_blob(bucket, blob_name)
+            delete_blob(bucket, blob_name, for_bt_upload=True)
             deleted_gcs.append(object_name)
         except Exception as exc:
             errors.append(f"{object_name}: GCS delete failed — {exc}")

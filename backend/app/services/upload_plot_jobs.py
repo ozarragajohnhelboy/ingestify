@@ -56,7 +56,7 @@ def execute_plot_job(
 
     try:
         try:
-            file_bytes = download_blob_bytes(bucket_name, blob_name)
+            file_bytes = download_blob_bytes(bucket_name, blob_name, for_bt_upload=True)
         except Exception as exc:
             return {
                 "plotted": False,

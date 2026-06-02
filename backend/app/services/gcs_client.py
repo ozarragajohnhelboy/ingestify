@@ -15,12 +15,35 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 
 
-def _emulator_host() -> str:
-    host = settings.gcs_emulator_host.strip()
+def _normalize_emulator_host(host: str) -> str:
+    host = host.strip()
     return host if host.startswith(("http://", "https://")) else f"http://{host}"
 
 
-def get_gcs_client() -> storage.Client:
+def bt_upload_uses_emulator() -> bool:
+    """True when BT upload should route to fake GCS regardless of GCS_ENV."""
+    return bool(settings.bt_upload_gcs_emulator_enabled)
+
+
+def _emulator_host() -> str:
+    return _normalize_emulator_host(settings.gcs_emulator_host)
+
+
+def _bt_upload_emulator_host() -> str:
+    host = (settings.bt_upload_gcs_emulator_host or settings.gcs_emulator_host or "").strip()
+    return _normalize_emulator_host(host)
+
+
+def get_gcs_client(*, for_bt_upload: bool = False) -> storage.Client:
+    if for_bt_upload and bt_upload_uses_emulator():
+        endpoint = _bt_upload_emulator_host()
+        logger.debug("BT upload GCS client -> emulator at %s", endpoint)
+        return storage.Client(
+            project="local-project",
+            credentials=AnonymousCredentials(),
+            client_options=ClientOptions(api_endpoint=endpoint),
+        )
+
     if settings.gcs_env.strip().lower() == "production":
         try:
             key_file = settings.gcs_key_file.strip()
@@ -43,9 +66,14 @@ def get_gcs_client() -> storage.Client:
     )
 
 
-def ensure_bucket_exists(bucket_name: str) -> None:
+def ensure_bucket_exists(bucket_name: str, *, for_bt_upload: bool = False) -> None:
     """Create the bucket if it doesn't exist (emulator only)."""
-    client = get_gcs_client()
+    if not for_bt_upload and settings.gcs_env.strip().lower() == "production":
+        return
+    if for_bt_upload and not bt_upload_uses_emulator() and settings.gcs_env.strip().lower() == "production":
+        return
+
+    client = get_gcs_client(for_bt_upload=for_bt_upload)
     try:
         client.get_bucket(bucket_name)
     except Exception:
@@ -56,26 +84,33 @@ def ensure_bucket_exists(bucket_name: str) -> None:
             logger.warning("Could not create bucket '%s': %s", bucket_name, exc)
 
 
-def upload_blob(bucket_name: str, blob_name: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+def upload_blob(
+    bucket_name: str,
+    blob_name: str,
+    data: bytes,
+    content_type: str = "application/octet-stream",
+    *,
+    for_bt_upload: bool = False,
+) -> str:
     """Upload bytes to GCS and return the gs:// URI."""
-    client = get_gcs_client()
+    client = get_gcs_client(for_bt_upload=for_bt_upload)
     bucket = client.bucket(bucket_name)
     blob = bucket.blob(blob_name)
     blob.upload_from_string(data, content_type=content_type)
     return f"gs://{bucket_name}/{blob_name}"
 
 
-def download_blob_bytes(bucket_name: str, blob_name: str) -> bytes:
+def download_blob_bytes(bucket_name: str, blob_name: str, *, for_bt_upload: bool = False) -> bytes:
     """Download a GCS object and return its raw bytes."""
-    client = get_gcs_client()
+    client = get_gcs_client(for_bt_upload=for_bt_upload)
     bucket = client.bucket(bucket_name)
     blob = bucket.blob(blob_name)
     return blob.download_as_bytes()
 
 
-def delete_blob(bucket_name: str, blob_name: str) -> None:
+def delete_blob(bucket_name: str, blob_name: str, *, for_bt_upload: bool = False) -> None:
     """Delete a GCS object (no-op if already missing)."""
-    client = get_gcs_client()
+    client = get_gcs_client(for_bt_upload=for_bt_upload)
     bucket = client.bucket(bucket_name)
     blob = bucket.blob(blob_name)
     try:
@@ -95,13 +130,14 @@ def create_resumable_upload_session_url(
     content_type: str,
     size: int | None,
     origin: str | None = None,
+    for_bt_upload: bool = False,
 ) -> str:
     """
     Return a resumable upload URL the browser can PUT to in chunks (Content-Range).
 
     For browser uploads, the bucket must allow CORS from your web origin for PUT.
     """
-    client = get_gcs_client()
+    client = get_gcs_client(for_bt_upload=for_bt_upload)
     bucket = client.bucket(bucket_name)
     blob = bucket.blob(blob_name)
     kwargs = {"content_type": content_type, "size": size}
