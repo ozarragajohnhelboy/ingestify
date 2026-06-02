@@ -93,7 +93,7 @@ export function isBtLocationsListPath(generatedPath) {
 
 /**
  * Manual-count CSV recognizable from filename (NN-NNNNNN + Cars/Bikes/… token).
- * Used for File(s) pick mode where there is no Flowed/CSV/ folder in the path.
+ * Used for File(s) pick mode where there is no Export/ folder in the path.
  *
  * @param {string} fileName
  */
@@ -122,7 +122,7 @@ export function isBtPlottableManualCountCsvPath(generatedPath) {
 /**
  * BT new-flow plot-type resolver.
  * - "excel"  →  any Locations List Excel file (from any subfolder)
- * - "csv"    →  Flowed/CSV/ path, Manual-counts/<Type>/*.csv, or classifiable manual-count filename
+ * - "csv"    →  Export/ path, Manual-counts/<Type>/*.csv, or classifiable manual-count filename
  * - null     →  not plottable
  *
  * @param {string} generatedPath  original relative path from the selected root folder
@@ -133,7 +133,7 @@ export function btDbPlotType(generatedPath) {
   const fileName = getBaseName(norm);
   const ext = getExtension(fileName);
   if (isLocationsListExcel(fileName, ext)) return "excel";
-  if (/\/flowed\/csv\//i.test(norm) && ext === ".csv") return "csv";
+  if (/\/export\//i.test(norm) && ext === ".csv") return "csv";
   if (isBtPlottableManualCountCsvPath(norm)) return "csv";
   return null;
 }
@@ -504,12 +504,12 @@ export const BT_EXPECTED_FILE_CHECKS = [
       }),
   },
   {
-    key: "flowed_csv",
-    label: "Flowed/CSV files",
-    description: "Plottable CSV files inside Data Archive BT/Flowed/CSV/",
+    key: "export_csv",
+    label: "Export CSV files",
+    description: "Plottable CSV files inside Data Archive BT/Export/",
     test: (ctx) =>
       hasFile(ctx, {
-        underFolder: "Data Archive BT/Flowed/CSV",
+        underFolder: "Data Archive BT/Export",
         namePattern: /.+/,
         extPattern: /\.csv$/i,
       }),
@@ -599,7 +599,7 @@ export const BT_EXPECTED_FOLDER_CHECKS = [
   {
     key: "folder_export",
     label: "Export folder",
-    description: "Data Archive BT/Export/ subfolder",
+    description: "Data Archive BT/Export/ subfolder (plottable CSV location)",
     test: (ctx) => hasFolder(ctx, "Data Archive BT/Export"),
   },
   {
@@ -607,12 +607,6 @@ export const BT_EXPECTED_FOLDER_CHECKS = [
     label: "Flowed folder",
     description: "Data Archive BT/Flowed/ subfolder",
     test: (ctx) => hasFolder(ctx, "Data Archive BT/Flowed"),
-  },
-  {
-    key: "folder_flowed_csv",
-    label: "Flowed/CSV folder",
-    description: "Data Archive BT/Flowed/CSV/ subfolder (plottable CSV location)",
-    test: (ctx) => hasFolder(ctx, "Data Archive BT/Flowed/CSV"),
   },
   {
     key: "folder_raw",

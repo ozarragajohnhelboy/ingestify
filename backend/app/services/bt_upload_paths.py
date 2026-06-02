@@ -7,7 +7,7 @@ from pathlib import Path
 
 _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
-_FLOWED_CSV_RE = re.compile(r"/flowed/csv/", re.IGNORECASE)
+_EXPORT_FOLDER_RE = re.compile(r"/export/", re.IGNORECASE)
 _PROJECT_CODE_RE = re.compile(r"\d{2}-\d{6}")
 _MANUAL_COUNT_FILENAME_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bttst\b", re.IGNORECASE), "TTST"),
@@ -61,14 +61,14 @@ def is_bt_manual_count_csv_path(path: str) -> bool:
     Plottable / validatable manual-count CSV.
 
     Accepts:
-    - …/Flowed/CSV/…/*.csv
+    - …/Export/…/*.csv
     - Manual-counts/<Type>/<file>.csv (legacy layout)
     - Any path whose basename matches NN-NNNNNN + Cars/Bikes/… (folder upload keeps tree)
     """
     norm = normalize_object_path(path)
     if not norm.lower().endswith(".csv"):
         return False
-    if _FLOWED_CSV_RE.search(norm):
+    if _EXPORT_FOLDER_RE.search(norm):
         return True
     parts = norm.split("/")
     if (
@@ -95,9 +95,20 @@ def is_legacy_locations_list_path(path: str) -> bool:
     return is_locations_list_excel(name, ext)
 
 
-def is_bt_flowed_csv_path(path: str) -> bool:
+def normalize_plot_object_name(object_name: str) -> str:
+    """Normalize a plotted CSV object path for dim_job_trans.payload.object_name lookups."""
+    return normalize_object_path(object_name).lstrip("/")
+
+
+def is_bt_export_csv_path(path: str) -> bool:
+    """True when path is a CSV under Data Archive BT/Export/ (or any …/Export/… segment)."""
     norm = normalize_object_path(path)
-    return bool(_FLOWED_CSV_RE.search(norm)) and norm.lower().endswith(".csv")
+    return bool(_EXPORT_FOLDER_RE.search(norm)) and norm.lower().endswith(".csv")
+
+
+def is_bt_flowed_csv_path(path: str) -> bool:
+    """Deprecated alias — use is_bt_export_csv_path."""
+    return is_bt_export_csv_path(path)
 
 
 def is_bt_locations_list_path(path: str) -> bool:

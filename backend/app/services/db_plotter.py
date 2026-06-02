@@ -21,6 +21,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.db import get_engine
+from app.services.bt_upload_paths import normalize_plot_object_name
 from app.services.alg_parity import (
     build_dim_csv_payload,
     locations_dim_loc_payload,
@@ -530,23 +531,52 @@ def _insert_tbl_job_trans_batch(
     )
 
 
-def _find_existing_trans_id(conn: Any, proj_id: str, file_name: str) -> str | None:
-    """Find prior plot for same project + filename (re-upload replaces same trans_id)."""
+def _find_existing_trans_id_by_object(conn: Any, proj_id: str, object_name: str) -> str | None:
+    """Find a prior plot for the same project + GCS object path (re-upload replaces this record)."""
+    norm_object = normalize_plot_object_name(object_name)
     row = conn.execute(
-        text("""
-            SELECT trans_id::text FROM dim_job_trans
+        text(
+            """
+            SELECT trans_id::text
+            FROM dim_job_trans
             WHERE proj_id = CAST(:pid AS uuid)
-              AND file_name = :fn
               AND source = 'csv'
               AND trans_type = 'source_file'
-              AND payload->>'status' = 'downloaded'
+              AND payload->>'object_name' = :obj
             ORDER BY created_at DESC
             LIMIT 1
-        """),
-        {"pid": proj_id, "fn": file_name},
+            """
+        ),
+        {"pid": proj_id, "obj": norm_object},
     ).fetchone()
     return row[0] if row else None
 
+
+def find_csv_trans_id_by_object_for_project(
+    conn: Any,
+    *,
+    project_code: str,
+    object_name: str,
+) -> str | None:
+    """Resolve dim_job_trans.trans_id for one plotted CSV path under a project."""
+    norm_object = normalize_plot_object_name(object_name)
+    row = conn.execute(
+        text(
+            """
+            SELECT d.trans_id::text
+            FROM dim_job_trans d
+            JOIN dim_proj p ON p.proj_id = d.proj_id
+            WHERE p.project_code = :code
+              AND d.source = 'csv'
+              AND d.trans_type = 'source_file'
+              AND d.payload->>'object_name' = :obj
+            ORDER BY d.created_at DESC
+            LIMIT 1
+            """
+        ),
+        {"code": project_code, "obj": norm_object},
+    ).fetchone()
+    return row[0] if row else None
 
 # ── Locations List Excel → dim_loc + tbl_proj_details ────────────────────────
 
@@ -729,7 +759,8 @@ def plot_csv_file(
     TTST, Class 1–13). Links to dim_loc only when a Locations List row already exists;
     otherwise loc_id stays NULL.
 
-    Re-upload of the same filename deletes old tbl_job_trans rows and refreshes dim_job_trans.
+    Re-upload of the same GCS object path deletes old tbl_job_trans rows and refreshes dim_job_trans.
+    Same filename in different folders (different object paths) each get their own trans_id.
     """
     engine = get_engine()
     if engine is None:
@@ -786,11 +817,11 @@ def plot_csv_file(
                 project_code=project_code,
             )
 
-            existing_trans_id = _find_existing_trans_id(conn, proj_id, file_name)
+            existing_trans_id = _find_existing_trans_id_by_object(conn, proj_id, object_name)
             replaced = bool(existing_trans_id)
             trans_id = existing_trans_id or str(uuid.uuid4())
 
-            # Same CSV name → keep trans_id, wipe interval rows, update file metadata.
+            # Same object path → keep trans_id, wipe interval rows, update file metadata.
             if existing_trans_id:
                 deleted = _delete_tbl_job_trans_for_trans(conn, trans_id)
                 _update_dim_job_trans_source(
