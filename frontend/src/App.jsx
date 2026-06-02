@@ -723,7 +723,7 @@ export default function App() {
                     type="search"
                     value={u.trjSearchTerm}
                     onChange={(event) => u.setTrjSearchTerm(event.target.value)}
-                    placeholder="Search folders under moved-from-storage"
+                    placeholder="Search project folders"
                     autoComplete="off"
                     className={`${u.inputCls} text-sm`}
                   />
