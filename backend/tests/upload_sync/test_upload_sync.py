@@ -6,7 +6,7 @@ from app.services.upload_sync import compute_upload_diff, is_managed_upload_path
 def test_is_managed_upload_path():
     assert is_managed_upload_path("Manual-counts/Cars/a.csv")
     assert is_managed_upload_path("Supporting-files/readme.pdf")
-    assert is_managed_upload_path("Data Archive BT/Flowed/CSV/a.csv")
+    assert is_managed_upload_path("Data Archive BT/Export/a.csv")
     assert not is_managed_upload_path("../escape.csv")
     assert not is_managed_upload_path("")
 

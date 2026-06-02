@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import get_engine
+from app.services.db_plotter import find_csv_trans_id_by_object_for_project
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 
 logger = logging.getLogger(__name__)
@@ -95,28 +96,16 @@ def compute_upload_diff(
     }
 
 
-def _find_csv_trans_id(conn: Any, *, project_code: str, file_name: str) -> str | None:
-    row = conn.execute(
-        text("""
-            SELECT d.trans_id::text
-            FROM dim_job_trans d
-            JOIN dim_proj p ON p.proj_id = d.proj_id
-            WHERE p.project_code = :code
-              AND d.file_name = :fn
-              AND d.source = 'csv'
-              AND d.trans_type = 'source_file'
-            ORDER BY d.created_at DESC
-            LIMIT 1
-        """),
-        {"code": project_code, "fn": file_name},
-    ).fetchone()
-    return row[0] if row else None
-
-
-def _delete_csv_plot(conn: Any, *, project_code: str, file_name: str) -> bool:
-    trans_id = _find_csv_trans_id(conn, project_code=project_code, file_name=file_name)
+def _delete_csv_plot(conn: Any, *, project_code: str, object_name: str) -> bool:
+    trans_id = find_csv_trans_id_by_object_for_project(
+        conn, project_code=project_code, object_name=object_name
+    )
     if not trans_id:
         return False
+    conn.execute(
+        text("DELETE FROM tbl_job_trans WHERE trans_id = CAST(:tid AS uuid)"),
+        {"tid": trans_id},
+    )
     conn.execute(
         text("DELETE FROM dim_job_trans WHERE trans_id = CAST(:tid AS uuid)"),
         {"tid": trans_id},
@@ -171,7 +160,7 @@ def remove_orphan_objects(
 
         try:
             with engine.begin() as conn:
-                if _delete_csv_plot(conn, project_code=code, file_name=file_name):
+                if _delete_csv_plot(conn, project_code=code, object_name=object_name):
                     deleted_db.append(object_name)
         except Exception as exc:
             errors.append(f"{object_name}: DB delete failed — {exc}")
