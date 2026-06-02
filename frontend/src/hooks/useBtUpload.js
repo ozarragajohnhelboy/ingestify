@@ -629,6 +629,27 @@ export function useBtUpload(shell = {}) {
     }
   };
 
+  /**
+   * In file(s) pick mode, the same filename can appear multiple times (files from different
+   * directories). Append "(2)", "(3)" … before the extension so each gets a unique GCS path
+   * and a separate DB record.
+   */
+  const deduplicateRelativePaths = (items) => {
+    const countMap = new Map();
+    return items.map((item) => {
+      const name = item.relativePath;
+      const count = (countMap.get(name) ?? 0) + 1;
+      countMap.set(name, count);
+      if (count === 1) return item;
+      const dotIdx = name.lastIndexOf(".");
+      const renamed =
+        dotIdx >= 0
+          ? `${name.slice(0, dotIdx)} (${count})${name.slice(dotIdx)}`
+          : `${name} (${count})`;
+      return { ...item, relativePath: renamed };
+    });
+  };
+
   const applyPickedItems = (items, rootName) => {
     setPostUploadMinimalUi(false);
     setRetryQueue([]);
@@ -779,21 +800,28 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    if (dirEntries.length > 1) {
-      setBannerAlert({ summary: "Please drop one folder at a time." });
-      return;
+    const allItems = [];
+    const rootNames = [];
+    for (const dirEntry of dirEntries) {
+      try {
+        const collected = await collectFilesFromDropDirectory(dirEntry, `${dirEntry.name}/`);
+        allItems.push(...collected);
+        rootNames.push(dirEntry.name);
+      } catch (err) {
+        setFolderLabel("");
+        setFileItems([]);
+        setPostUploadMinimalUi(false);
+        setBannerAlert({ summary: err?.message || `Could not read folder "${dirEntry.name}".` });
+        return;
+      }
     }
-
-    const root = dirEntries[0];
-    try {
-      const collected = await collectFilesFromDropDirectory(root, `${root.name}/`);
-      applyPickedItems(collected, root.name);
-    } catch (err) {
-      setFolderLabel("");
-      setFileItems([]);
-      setPostUploadMinimalUi(false);
-      setBannerAlert({ summary: err?.message || "Could not read the dropped folder." });
-    }
+    const multiLabel =
+      rootNames.length === 1
+        ? rootNames[0]
+        : rootNames.length <= 3
+        ? rootNames.join(", ")
+        : `${rootNames.length} folders — ${allItems.length} files`;
+    applyPickedItems(allItems, multiLabel);
   };
 
   const onSelectFolder = async () => {
@@ -852,7 +880,8 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const items = list.map((f) => ({ file: f, relativePath: f.name }));
+    const rawItems = list.map((f) => ({ file: f, relativePath: f.name }));
+    const items = deduplicateRelativePaths(rawItems);
     const label = list.length === 1 ? list[0].name : `${list.length} files selected`;
     applyPickedItems(items, label);
   };
@@ -883,7 +912,8 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const items = files.map((f) => ({ file: f, relativePath: f.name }));
+    const rawItems = files.map((f) => ({ file: f, relativePath: f.name }));
+    const items = deduplicateRelativePaths(rawItems);
     const label = files.length === 1 ? files[0].name : `${files.length} files selected`;
     applyPickedItems(items, label);
   };
