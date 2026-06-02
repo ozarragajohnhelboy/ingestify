@@ -6,7 +6,7 @@ export const BT_DB_CHECK_ENABLED = true;
 export const BT_DATA_VISUAL_ENABLED = false;
 
 /** TRJ Analytics */
-export const TRJ_ANALYTICS_ENABLED = true;
+export const TRJ_ANALYTICS_ENABLED = false;
 
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED = false;
