@@ -18,5 +18,13 @@ export const resolveCustomId = (customId, signal) =>
  * @param {AbortSignal} [signal]
  * @returns {Promise<{ bucket: string; prefix: string; delimiter: string; folders: string[]; objects: { name: string; size_bytes: number }[] }>}
  */
-export const browseGcs = (prefix = "moved-from-storage/", signal) =>
+export const browseGcs = (prefix = "", signal) =>
   api.get("/gcs/browse", { params: { prefix, delimiter: "/" }, signal }).then((r) => r.data);
+
+/**
+ * @param {string} query
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<{ bucket: string; query: string; folders: string[] }>}
+ */
+export const searchTrjFolders = (query, signal) =>
+  api.get("/gcs/search-trj-folders", { params: { query }, signal }).then((r) => r.data);

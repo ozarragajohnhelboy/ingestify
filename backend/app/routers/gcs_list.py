@@ -41,6 +41,12 @@ class GcsBrowseResponse(BaseModel):
     objects: list[ObjectEntry] = Field(description="Files directly under this prefix")
 
 
+class GcsFolderSearchResponse(BaseModel):
+    bucket: str
+    query: str
+    folders: list[str] = Field(description="Matching project-level prefixes ending with /")
+
+
 class ResolveCustomIdResponse(BaseModel):
     """Resolve a custom folder id (e.g. 164164) under moved-from-storage/<project>/..."""
 
@@ -60,6 +66,40 @@ def _normalize_prefix(prefix: str, delimiter: str) -> str:
     if delimiter and not p.endswith("/"):
         return p.rstrip("/") + "/"
     return p
+
+
+def _with_trailing_slash(prefix: str) -> str:
+    p = prefix.strip().replace("\\", "/").strip("/")
+    return f"{p}/" if p else ""
+
+
+def _folder_label(prefix: str) -> str:
+    parts = [p for p in str(prefix or "").replace("\\", "/").split("/") if p]
+    return parts[-1] if parts else ""
+
+
+def _matches_folder_query(prefix: str, query: str) -> bool:
+    q = query.strip().lower()
+    if not q:
+        return False
+    return q in prefix.lower() or q in _folder_label(prefix).lower()
+
+
+def _child_prefixes(
+    client,
+    bucket_name: str,
+    prefix: str,
+    *,
+    max_results: int = 2000,
+) -> list[str]:
+    iterator = client.list_blobs(
+        bucket_name,
+        prefix=prefix or None,
+        delimiter="/",
+        max_results=max_results,
+    )
+    list(iterator)
+    return sorted(str(p) for p in (iterator.prefixes or []))
 
 
 @router.get("/browse", response_model=GcsBrowseResponse)
@@ -107,6 +147,52 @@ def browse_bucket(
     except Exception as exc:
         logger.exception("browse_bucket failed")
         raise HTTPException(status_code=502, detail=f"GCS list failed: {exc}") from exc
+
+
+@router.get("/search-trj-folders", response_model=GcsFolderSearchResponse)
+@limiter.limit(_RL_GCS_BROWSE)
+def search_trj_folders(
+    request: Request,
+    query: str = Query(..., min_length=1, max_length=256),
+) -> GcsFolderSearchResponse:
+    """
+    Search project-level TRJ folders across the bucket layouts used by the source data.
+
+    Indexed levels:
+    - ALG Improvements (DO NOT DELETE)/<project>/
+    - high-priority/<date>/<project>/
+    - moved-from-storage/<project>/
+    """
+    q = query.strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="Search query is required.")
+
+    settings = get_settings()
+    bucket_name = settings.gcs_bucket_name
+    moved_from = _normalize_moved_from_prefix(settings)
+
+    try:
+        client = get_gcs_client()
+        candidates: list[str] = []
+
+        candidates.extend(_child_prefixes(client, bucket_name, "ALG Improvements (DO NOT DELETE)/"))
+        candidates.extend(_child_prefixes(client, bucket_name, moved_from))
+
+        for date_prefix in _child_prefixes(client, bucket_name, "high-priority/"):
+            candidates.extend(_child_prefixes(client, bucket_name, date_prefix))
+
+        matches = sorted(
+            {
+                _with_trailing_slash(prefix)
+                for prefix in candidates
+                if _matches_folder_query(prefix, q)
+            }
+        )
+
+        return GcsFolderSearchResponse(bucket=bucket_name, query=q, folders=matches)
+    except Exception as exc:
+        logger.exception("search_trj_folders failed")
+        raise HTTPException(status_code=502, detail=f"GCS folder search failed: {exc}") from exc
 
 
 @router.get("/resolve-custom-id", response_model=ResolveCustomIdResponse)

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
-import { browseGcs } from "../api/gcs.js";
+import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import { detectTrjFiles, ingestTrjToDatabase, validateTrjJobTransData } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
@@ -23,11 +23,17 @@ const EMPTY_TRJ_BROWSE = {
   message: "",
 };
 
-const ROOT_PREFIX = "moved-from-storage/";
+const ROOT_PREFIX = "";
+const HIDDEN_TRJ_ROOT_FOLDERS = new Set(["ALG TEST (VIKRAM)", "archive"]);
 
 function trjFolderLabel(prefix) {
   const parts = String(prefix || "").replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts[parts.length - 1] || "moved-from-storage";
+  return parts[parts.length - 1] || "bucket root";
+}
+
+function isHiddenTrjRootFolder(prefix) {
+  const parts = String(prefix || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts.length === 1 && HIDDEN_TRJ_ROOT_FOLDERS.has(parts[0]);
 }
 
 function extractProjectCodeFromTrjFolder(prefix) {
@@ -94,10 +100,11 @@ export function useTrjUpload({
 
   const trjBrowseCrumbs = useMemo(() => {
     const parts = trjBrowsePrefix.replace(/\\/g, "/").split("/").filter(Boolean);
-    return parts.map((part, index) => ({
+    const crumbs = [{ label: "Bucket root", prefix: ROOT_PREFIX }];
+    return crumbs.concat(parts.map((part, index) => ({
       label: part,
       prefix: `${parts.slice(0, index + 1).join("/")}/`,
-    }));
+    })));
   }, [trjBrowsePrefix]);
   const trjCurrentFolderPrefix = useMemo(
     () => trjBrowsePrefix.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, ""),
@@ -110,10 +117,10 @@ export function useTrjUpload({
   const trjBrowseFolders = useMemo(() => {
     const folders = Array.isArray(trjBrowse.folders) ? trjBrowse.folders : [];
     if (!trjSearchQuery) return folders;
-    return folders.filter((folder) => trjFolderLabel(folder).toLowerCase().includes(trjSearchQuery));
+    return folders;
   }, [trjBrowse.folders, trjSearchQuery]);
   const trjBrowseMessage = trjSearchQuery
-    ? `No direct moved-from-storage folders match "${trjSearchTerm.trim()}".`
+    ? `No project folders match "${trjSearchTerm.trim()}".`
     : trjBrowse.message;
 
   const dbFileAcknowledged = (file) => Boolean(dbValidationAck[file?.object_name || ""]);
@@ -172,17 +179,26 @@ export function useTrjUpload({
     if (!isTrjUpload) return;
 
     const controller = new AbortController();
-    const browsePrefix = trjSearchQuery ? ROOT_PREFIX : trjBrowsePrefix;
     setTrjBrowse((prev) => ({ ...prev, status: "loading", message: "Loading folders..." }));
-    browseGcs(browsePrefix, controller.signal)
+    const request = trjSearchQuery
+      ? searchTrjFolders(trjSearchQuery, controller.signal)
+      : browseGcs(trjBrowsePrefix, controller.signal);
+    request
       .then((data) => {
-        const folders = Array.isArray(data?.folders) ? data.folders : [];
+        const rawFolders = Array.isArray(data?.folders) ? data.folders : [];
+        const folders = trjSearchQuery || trjBrowsePrefix
+          ? rawFolders
+          : rawFolders.filter((folder) => !isHiddenTrjRootFolder(folder));
         const objects = Array.isArray(data?.objects) ? data.objects : [];
         setTrjBrowse({
           status: "ready",
           folders,
           objects,
-          message: folders.length ? "" : "No child folders found here.",
+          message: folders.length
+            ? ""
+            : trjSearchQuery
+              ? "No project folders found."
+              : "No child folders found here.",
         });
       })
       .catch((err) => {
@@ -259,7 +275,7 @@ export function useTrjUpload({
   const onOpenTrjFolder = (prefix) => {
     const normalized = String(prefix || "").replace(/\\/g, "/").replace(/^\/+/, "");
     setTrjSearchTerm("");
-    setTrjBrowsePrefix(normalized.endsWith("/") ? normalized : `${normalized}/`);
+    setTrjBrowsePrefix(normalized ? (normalized.endsWith("/") ? normalized : `${normalized}/`) : ROOT_PREFIX);
   };
 
   const onSelectTrjFolder = (prefix) => {
