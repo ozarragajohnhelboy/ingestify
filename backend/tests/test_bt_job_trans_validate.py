@@ -1,6 +1,11 @@
 from datetime import datetime
 
-from app.services.bt_job_trans_validate import _find_missing_intervals, classify_count_cell
+from app.services.bt_job_trans_validate import (
+    _cell_issues_from_plot_rows,
+    _find_missing_intervals,
+    _raw_cell_from_payload,
+    classify_count_cell,
+)
 
 
 def test_find_missing_intervals_returns_gap() -> None:
@@ -40,3 +45,48 @@ def test_classify_count_cell_invalid() -> None:
 def test_classify_count_cell_empty() -> None:
     assert classify_count_cell("") == "empty"
     assert classify_count_cell(None) == "empty"
+
+
+def test_raw_cell_from_payload_prefers_source_cell() -> None:
+    payload = {"source_cell": "2.5", "source_row": {"NL": "0"}}
+    assert _raw_cell_from_payload(payload, "NL") == "2.5"
+
+
+def test_cell_issues_from_plot_rows_detects_bad_cells() -> None:
+    interval = datetime(2024, 1, 1, 8, 0)
+    rows = [
+        {
+            "interval_start": interval,
+            "movement": "NL",
+            "payload": {
+                "time": "01/01/2024 08:00",
+                "source_cell": "abc",
+                "source_row": {"TIME": "01/01/2024 08:00", "NL": "abc", "NT": "1"},
+            },
+        },
+        {
+            "interval_start": interval,
+            "movement": "NT",
+            "payload": {
+                "time": "01/01/2024 08:00",
+                "source_cell": "-2",
+                "source_row": {"TIME": "01/01/2024 08:00", "NL": "abc", "NT": "-2"},
+            },
+        },
+        {
+            "interval_start": datetime(2024, 1, 1, 8, 30),
+            "movement": "NL",
+            "payload": {
+                "time": "01/01/2024 08:30",
+                "source_cell": "",
+                "source_row": {"TIME": "01/01/2024 08:30", "NL": ""},
+            },
+        },
+    ]
+    empty_cells, decimal_cells, negative_cells, invalid_cells, missing_intervals = _cell_issues_from_plot_rows(rows)
+    assert len(invalid_cells) == 1
+    assert invalid_cells[0]["column"] == "NL"
+    assert len(negative_cells) == 1
+    assert negative_cells[0]["column"] == "NT"
+    assert len(empty_cells) == 1
+    assert missing_intervals == [{"interval": "01/01/2024 08:15"}]

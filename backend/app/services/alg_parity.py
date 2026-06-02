@@ -433,7 +433,8 @@ def iter_csv_count_rows_from_bytes(
                 continue
 
             entry_name, exit_name = movement_entry_exit(movement)
-            count_value = parse_int(row.get(movement, "0"))
+            source_cell = row.get(movement, "")
+            count_value = parse_int(source_cell if source_cell != "" else "0")
             count_type = csv_count_type(movement, vehicle_types)
             parsed_movement = parse_manual_count_movement(movement)
 
@@ -455,6 +456,7 @@ def iter_csv_count_rows_from_bytes(
                         "turn_leg": (parsed_movement or {}).get("turn_leg"),
                         "count_value": count_value,
                         "count_type": count_type[0] if count_type else None,
+                        "source_cell": source_cell,
                         "source_headers": headers,
                         "source_row": source_row,
                         "time_source": "csv_time_column",

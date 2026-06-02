@@ -10,13 +10,17 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.config import get_settings
 from app.db import get_engine
 from app.services.alg_parity import (
     floor_to_15_min,
     get_manual_count_project_base,
     get_project_base,
+    parse_csv_for_plot,
+    parse_interval_start,
     resolve_manual_count_project_code,
 )
+from app.services.upload_paths import blob_name_for_upload
 
 _INTERVAL_STEP = timedelta(minutes=15)
 _DECIMAL_COUNT_RE = re.compile(r"^-?\d+\.\d+$")
@@ -174,6 +178,182 @@ def _db_missing_interval_gaps(conn: Any, trans_id: str) -> list[dict[str, str]]:
     return [{"interval": gap} for gap in _find_missing_intervals(times)[:_MAX_ISSUES_PER_FILE]]
 
 
+def _interval_time_from_payload(payload: dict, interval_start: Any) -> datetime | None:
+    time_text = str(payload.get("time") or "").strip()
+    if time_text:
+        parsed = parse_interval_start(time_text)
+        if parsed is not None:
+            return _norm_interval(parsed)
+    if isinstance(interval_start, datetime):
+        ts = interval_start
+        if ts.tzinfo is not None:
+            ts = ts.replace(tzinfo=None)
+        return _norm_interval(ts)
+    return None
+
+
+def _csv_missing_intervals_from_db_payload(conn: Any, trans_id: str) -> list[dict[str, str]]:
+    """15-minute gaps between distinct CSV TIME values stored in plotted payloads."""
+    rows = conn.execute(
+        text(
+            """
+            SELECT DISTINCT ON (interval_start) interval_start, payload
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+              AND interval_start IS NOT NULL
+            ORDER BY interval_start
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchall()
+
+    times: list[datetime] = []
+    for interval_start, payload_raw in rows:
+        payload = payload_raw
+        if isinstance(payload_raw, str):
+            try:
+                payload = json.loads(payload_raw)
+            except json.JSONDecodeError:
+                payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        ts = _interval_time_from_payload(payload, interval_start)
+        if ts is not None:
+            times.append(ts)
+
+    return [{"interval": gap} for gap in _find_missing_intervals(times)[:_MAX_ISSUES_PER_FILE]]
+
+
+def _db_plot_has_source_cells(conn: Any, trans_id: str) -> bool:
+    row = conn.execute(
+        text(
+            """
+            SELECT 1
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+              AND (
+                payload ? 'source_row'
+                OR payload ? 'source_cell'
+              )
+            LIMIT 1
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchone()
+    return row is not None
+
+
+def _raw_cell_from_payload(payload: dict, movement_key: str) -> Any:
+    if "source_cell" in payload:
+        return payload.get("source_cell")
+
+    source_row = payload.get("source_row")
+    if isinstance(source_row, dict):
+        if movement_key in source_row:
+            return source_row[movement_key]
+        for key, value in source_row.items():
+            if str(key or "").strip().upper() == movement_key:
+                return value
+    return ""
+
+
+def _cell_issues_from_plot_rows(data_rows: list[dict[str, Any]]) -> tuple[
+    list[dict[str, str]],
+    list[dict[str, str]],
+    list[dict[str, str]],
+    list[dict[str, str]],
+    list[dict[str, str]],
+]:
+    empty_cells: list[dict[str, str]] = []
+    decimal_count_cells: list[dict[str, str]] = []
+    negative_count_cells: list[dict[str, str]] = []
+    invalid_numeric_cells: list[dict[str, str]] = []
+    seen_empty: set[tuple[str, str]] = set()
+    seen_decimal: set[tuple[str, str]] = set()
+    seen_negative: set[tuple[str, str]] = set()
+    seen_invalid: set[tuple[str, str]] = set()
+    interval_times: list[datetime] = []
+    seen_intervals: set[datetime] = set()
+
+    for row in data_rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        movement_key = str(row.get("movement") or "").strip().upper()
+        if not movement_key:
+            continue
+
+        raw_cell = _raw_cell_from_payload(payload, movement_key)
+        cell = _count_cell_text(raw_cell)
+        interval_start = row.get("interval_start")
+        time_label = (
+            str(payload.get("time") or "").strip()
+            or (
+                interval_start.strftime("%m/%d/%Y %H:%M")
+                if isinstance(interval_start, datetime)
+                else str(interval_start or "")
+            )
+        )
+        kind = classify_count_cell(raw_cell)
+        key = (time_label, movement_key)
+        issue = {"time": time_label, "column": movement_key, "value": cell}
+
+        if kind == "empty":
+            if key not in seen_empty and len(empty_cells) < _MAX_ISSUES_PER_FILE:
+                seen_empty.add(key)
+                empty_cells.append({**issue, "value": ""})
+        elif kind == "decimal":
+            if key not in seen_decimal and len(decimal_count_cells) < _MAX_ISSUES_PER_FILE:
+                seen_decimal.add(key)
+                decimal_count_cells.append(issue)
+        elif kind == "negative":
+            if key not in seen_negative and len(negative_count_cells) < _MAX_ISSUES_PER_FILE:
+                seen_negative.add(key)
+                negative_count_cells.append(issue)
+        elif kind == "invalid":
+            if key not in seen_invalid and len(invalid_numeric_cells) < _MAX_ISSUES_PER_FILE:
+                seen_invalid.add(key)
+                invalid_numeric_cells.append(issue)
+
+        ts = _interval_time_from_payload(payload, interval_start)
+        if ts is not None and ts not in seen_intervals:
+            seen_intervals.add(ts)
+            interval_times.append(ts)
+
+    missing_intervals = [{"interval": gap} for gap in _find_missing_intervals(interval_times)[:_MAX_ISSUES_PER_FILE]]
+    return empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells, missing_intervals
+
+
+def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[str, list[dict[str, str]]] | None:
+    from app.services.gcs_client import download_blob_bytes
+
+    settings = get_settings()
+    bucket = (settings.gcs_bucket_name or "").strip()
+    if not bucket:
+        return None
+    blob_name = blob_name_for_upload(destination_prefix, object_name)
+    try:
+        file_bytes = download_blob_bytes(bucket, blob_name)
+    except Exception:
+        return None
+    try:
+        _header, data_rows = parse_csv_for_plot(
+            file_bytes, object_name=object_name, filename=Path(object_name).name
+        )
+    except Exception:
+        return None
+    if not data_rows:
+        return None
+    empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells, missing_intervals = (
+        _cell_issues_from_plot_rows(data_rows)
+    )
+    return {
+        "missing_intervals": missing_intervals,
+        "empty_cells": empty_cells,
+        "decimal_count_cells": decimal_count_cells,
+        "negative_count_cells": negative_count_cells,
+        "invalid_numeric_cells": invalid_numeric_cells,
+    }
+
+
 def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
     rows = conn.execute(
         text(
@@ -244,11 +424,10 @@ def _db_payload_cell_issues(
         if not isinstance(payload, dict):
             continue
 
-        source_row = payload.get("source_row")
-        if not isinstance(source_row, dict):
+        raw_cell = _raw_cell_from_payload(payload, movement_key)
+        if raw_cell == "" and not payload.get("source_row") and "source_cell" not in payload:
             continue
 
-        raw_cell = source_row.get(movement_key, "")
         cell = _count_cell_text(raw_cell)
         ts = interval_start
         if isinstance(ts, datetime) and ts.tzinfo is not None:
@@ -288,8 +467,7 @@ def validate_job_trans_file(
     destination_prefix: str,
     object_name: str,
 ) -> dict[str, Any]:
-    """Validate one plotted manual-count file using tbl_job_trans only (no GCS)."""
-    _ = destination_prefix
+    """Validate one plotted manual-count file (tbl_job_trans; GCS fallback for legacy plots)."""
     name = Path(object_name.replace("\\", "/")).name
     if not name.lower().endswith(".csv"):
         return {
@@ -336,14 +514,34 @@ def validate_job_trans_file(
         empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = _db_payload_cell_issues(
             conn, trans_id
         )
+        db_missing_intervals = _db_missing_interval_gaps(conn, trans_id)
+        missing_intervals = _csv_missing_intervals_from_db_payload(conn, trans_id)
+
+        if not _db_plot_has_source_cells(conn, trans_id):
+            gcs_issues = _try_gcs_csv_issues(
+                destination_prefix=destination_prefix,
+                object_name=object_name,
+            )
+            if gcs_issues:
+                if not missing_intervals:
+                    missing_intervals = gcs_issues.get("missing_intervals") or []
+                if not empty_cells:
+                    empty_cells = gcs_issues.get("empty_cells") or []
+                if not decimal_count_cells:
+                    decimal_count_cells = gcs_issues.get("decimal_count_cells") or []
+                if not negative_count_cells:
+                    negative_count_cells = gcs_issues.get("negative_count_cells") or []
+                if not invalid_numeric_cells:
+                    invalid_numeric_cells = gcs_issues.get("invalid_numeric_cells") or []
+
         issues = {
-            "missing_intervals": [],
+            "missing_intervals": missing_intervals,
             "empty_cells": empty_cells,
             "decimal_count_cells": decimal_count_cells,
             "negative_count_cells": negative_count_cells,
             "invalid_numeric_cells": invalid_numeric_cells,
             "null_count_values": _db_null_counts(conn, trans_id),
-            "db_missing_intervals": [],
+            "db_missing_intervals": db_missing_intervals,
         }
 
     issue_counts = {key: len(val) for key, val in issues.items()}
