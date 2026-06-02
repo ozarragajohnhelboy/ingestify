@@ -1,8 +1,10 @@
 from datetime import datetime
 
 from app.services.bt_job_trans_validate import (
+    _cell_issues_from_csv_bytes,
     _cell_issues_from_plot_rows,
     _find_missing_intervals,
+    _merge_cell_issue_lists,
     _raw_cell_from_payload,
     classify_count_cell,
 )
@@ -90,3 +92,31 @@ def test_cell_issues_from_plot_rows_detects_bad_cells() -> None:
     assert negative_cells[0]["column"] == "NT"
     assert len(empty_cells) == 1
     assert missing_intervals == [{"interval": "01/01/2024 08:15"}]
+
+
+def test_cell_issues_from_csv_bytes_detects_bad_cells() -> None:
+    csv_bytes = (
+        b"Unit Type:,Cars\r\n"
+        b"Start Date:,01/01/2024\r\n"
+        b"Start Time:,08:00\r\n"
+        b"TIME,NL,NT\r\n"
+        b"01/01/2024 08:00,abc,-2\r\n"
+        b"01/01/2024 08:30,,\r\n"
+    ).replace(b"\r\n", b"\n")
+    empty_cells, decimal_cells, negative_cells, invalid_cells = _cell_issues_from_csv_bytes(
+        csv_bytes,
+        object_name="26-450017 Cars-001.csv",
+    )
+    assert len(invalid_cells) == 1
+    assert invalid_cells[0]["column"] == "NL"
+    assert len(negative_cells) == 1
+    assert negative_cells[0]["column"] == "NT"
+    assert len(empty_cells) == 2
+    assert decimal_cells == []
+
+
+def test_merge_cell_issue_lists_dedupes() -> None:
+    left = [{"time": "01/01/2024 08:00", "column": "NL", "value": "abc"}]
+    right = [{"time": "01/01/2024 08:00", "column": "NL", "value": "abc"}]
+    merged = _merge_cell_issue_lists(left, right)
+    assert len(merged) == 1

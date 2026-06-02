@@ -651,11 +651,8 @@ export default function App() {
               projectId={u.projectId}
               result={u.dbValidationResult}
               loading={u.dbValidationLoading}
-              acknowledgedMap={u.dbValidationAck}
               onClose={u.onCloseDbValidation}
               onRecheck={u.onRecheckDbValidation}
-              onToggleAcknowledge={u.onToggleDbValidationAck}
-              onAcknowledgeAll={u.onAcknowledgeAllMissingIntervals}
               theme={u.theme}
               d={u.d}
             />

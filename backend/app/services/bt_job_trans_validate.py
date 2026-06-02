@@ -257,6 +257,54 @@ def _raw_cell_from_payload(payload: dict, movement_key: str) -> Any:
     return ""
 
 
+def _dedupe_cell_issues(
+    items: list[dict[str, str]],
+    *,
+    key_fields: tuple[str, ...],
+) -> list[dict[str, str]]:
+    seen: set[tuple[str, ...]] = set()
+    out: list[dict[str, str]] = []
+    for item in items:
+        key = tuple(str(item.get(field) or "") for field in key_fields)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+        if len(out) >= _MAX_ISSUES_PER_FILE:
+            break
+    return out
+
+
+def _merge_cell_issue_lists(
+    *lists: list[dict[str, str]],
+    key_fields: tuple[str, ...] = ("time", "column"),
+) -> list[dict[str, str]]:
+    merged: list[dict[str, str]] = []
+    for items in lists:
+        merged.extend(items)
+    return _dedupe_cell_issues(merged, key_fields=key_fields)
+
+
+def _cell_issues_from_csv_bytes(
+    file_bytes: bytes,
+    *,
+    object_name: str,
+) -> tuple[
+    list[dict[str, str]],
+    list[dict[str, str]],
+    list[dict[str, str]],
+    list[dict[str, str]],
+]:
+    """Parse uploaded CSV bytes and return empty/decimal/negative/invalid cell issues."""
+    _header, data_rows = parse_csv_for_plot(
+        file_bytes, object_name=object_name, filename=Path(object_name).name
+    )
+    empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells, _missing = (
+        _cell_issues_from_plot_rows(data_rows)
+    )
+    return empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells
+
+
 def _cell_issues_from_plot_rows(data_rows: list[dict[str, Any]]) -> tuple[
     list[dict[str, str]],
     list[dict[str, str]],
@@ -335,18 +383,12 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
     except Exception:
         return None
     try:
-        _header, data_rows = parse_csv_for_plot(
-            file_bytes, object_name=object_name, filename=Path(object_name).name
+        empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = _cell_issues_from_csv_bytes(
+            file_bytes, object_name=object_name
         )
     except Exception:
         return None
-    if not data_rows:
-        return None
-    empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells, missing_intervals = (
-        _cell_issues_from_plot_rows(data_rows)
-    )
     return {
-        "missing_intervals": missing_intervals,
         "empty_cells": empty_cells,
         "decimal_count_cells": decimal_count_cells,
         "negative_count_cells": negative_count_cells,
@@ -511,38 +553,60 @@ def validate_job_trans_file(
                 "issue_counts": {},
             }
 
-        empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = _db_payload_cell_issues(
-            conn, trans_id
+        db_empty, db_decimal, db_negative, db_invalid = _db_payload_cell_issues(conn, trans_id)
+        gcs_issues = _try_gcs_csv_issues(
+            destination_prefix=destination_prefix,
+            object_name=object_name,
         )
-        db_missing_intervals = _db_missing_interval_gaps(conn, trans_id)
-        missing_intervals = _csv_missing_intervals_from_db_payload(conn, trans_id)
+        has_db_source = _db_plot_has_source_cells(conn, trans_id)
 
-        if not _db_plot_has_source_cells(conn, trans_id):
-            gcs_issues = _try_gcs_csv_issues(
-                destination_prefix=destination_prefix,
-                object_name=object_name,
+        if gcs_issues:
+            empty_cells = _merge_cell_issue_lists(db_empty, gcs_issues.get("empty_cells") or [])
+            decimal_count_cells = _merge_cell_issue_lists(
+                db_decimal, gcs_issues.get("decimal_count_cells") or []
             )
-            if gcs_issues:
-                if not missing_intervals:
-                    missing_intervals = gcs_issues.get("missing_intervals") or []
-                if not empty_cells:
-                    empty_cells = gcs_issues.get("empty_cells") or []
-                if not decimal_count_cells:
-                    decimal_count_cells = gcs_issues.get("decimal_count_cells") or []
-                if not negative_count_cells:
-                    negative_count_cells = gcs_issues.get("negative_count_cells") or []
-                if not invalid_numeric_cells:
-                    invalid_numeric_cells = gcs_issues.get("invalid_numeric_cells") or []
+            negative_count_cells = _merge_cell_issue_lists(
+                db_negative, gcs_issues.get("negative_count_cells") or []
+            )
+            invalid_numeric_cells = _merge_cell_issue_lists(
+                db_invalid, gcs_issues.get("invalid_numeric_cells") or []
+            )
+            cell_validation_available = True
+        elif has_db_source:
+            empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = (
+                db_empty,
+                db_decimal,
+                db_negative,
+                db_invalid,
+            )
+            cell_validation_available = True
+        else:
+            empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = (
+                db_empty,
+                db_decimal,
+                db_negative,
+                db_invalid,
+            )
+            cell_validation_available = False
 
         issues = {
-            "missing_intervals": missing_intervals,
+            "missing_intervals": [],
             "empty_cells": empty_cells,
             "decimal_count_cells": decimal_count_cells,
             "negative_count_cells": negative_count_cells,
             "invalid_numeric_cells": invalid_numeric_cells,
             "null_count_values": _db_null_counts(conn, trans_id),
-            "db_missing_intervals": db_missing_intervals,
+            "db_missing_intervals": [],
         }
+        if not cell_validation_available:
+            issues["validation_incomplete"] = [
+                {
+                    "detail": (
+                        "Could not read uploaded CSV cell data for validation "
+                        "(re-upload or check GCS access)."
+                    )
+                }
+            ]
 
     issue_counts = {key: len(val) for key, val in issues.items()}
     total_issues = sum(issue_counts.values())
