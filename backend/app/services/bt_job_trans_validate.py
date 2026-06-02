@@ -20,6 +20,8 @@ from app.services.alg_parity import (
     parse_interval_start,
     resolve_manual_count_project_code,
 )
+from app.services.bt_upload_paths import normalize_plot_object_name
+from app.services.db_plotter import find_csv_trans_id_by_object_for_project
 from app.services.upload_paths import blob_name_for_upload
 
 _INTERVAL_STEP = timedelta(minutes=15)
@@ -94,7 +96,7 @@ def _find_trans_id(
     destination_prefix: str,
 ) -> str | None:
     name = Path(object_name.replace("\\", "/")).name
-    norm_object = object_name.replace("\\", "/").lstrip("/")
+    norm_object = normalize_plot_object_name(object_name)
 
     codes: list[str] = []
     file_base = get_manual_count_project_base(name)
@@ -111,6 +113,13 @@ def _find_trans_id(
         codes.append(match.group(0))
     if project_code.strip():
         codes.append(project_code.strip())
+
+    for code in dict.fromkeys(codes):
+        trans_id = find_csv_trans_id_by_object_for_project(
+            conn, project_code=code, object_name=norm_object
+        )
+        if trans_id:
+            return trans_id
 
     for code in dict.fromkeys(codes):
         row = conn.execute(

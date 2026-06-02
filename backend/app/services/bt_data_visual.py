@@ -16,6 +16,8 @@ from app.services.alg_parity import (
     resolve_manual_count_project_code,
     get_project_base,
 )
+from app.services.bt_upload_paths import normalize_plot_object_name
+from app.services.db_plotter import find_csv_trans_id_by_object_for_project
 
 _SUDDEN_DROP_RATIO = 0.40  # dip: count ≤ 40 % of previous interval (≥60 % drop)
 _SUDDEN_DROP_MIN_PREV = 3   # only flag if previous count was at least this value
@@ -64,26 +66,35 @@ def _find_trans_ids(
 
         trans_id = None
         for code in dict.fromkeys(codes):
-            row = conn.execute(
-                text("""
-                    SELECT d.trans_id::text
-                    FROM dim_job_trans d
-                    JOIN dim_proj p ON p.proj_id = d.proj_id
-                    WHERE p.project_code = :code
-                      AND d.file_name = :fn
-                      AND d.source = 'csv'
-                      AND d.trans_type = 'source_file'
-                    ORDER BY d.created_at DESC
-                    LIMIT 1
-                """),
-                {"code": code, "fn": name},
-            ).fetchone()
-            if row:
-                trans_id = row[0]
+            trans_id = find_csv_trans_id_by_object_for_project(
+                conn, project_code=code, object_name=object_name
+            )
+            if trans_id:
                 break
 
         if not trans_id:
-            norm_obj = object_name.replace("\\", "/").lstrip("/")
+            norm_obj = normalize_plot_object_name(object_name)
+            for code in dict.fromkeys(codes):
+                row = conn.execute(
+                    text("""
+                        SELECT d.trans_id::text
+                        FROM dim_job_trans d
+                        JOIN dim_proj p ON p.proj_id = d.proj_id
+                        WHERE p.project_code = :code
+                          AND d.file_name = :fn
+                          AND d.source = 'csv'
+                          AND d.trans_type = 'source_file'
+                        ORDER BY d.created_at DESC
+                        LIMIT 1
+                    """),
+                    {"code": code, "fn": name},
+                ).fetchone()
+                if row:
+                    trans_id = row[0]
+                    break
+
+        if not trans_id:
+            norm_obj = normalize_plot_object_name(object_name)
             row = conn.execute(
                 text("""
                     SELECT trans_id::text

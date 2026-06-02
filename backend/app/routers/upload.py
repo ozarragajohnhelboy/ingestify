@@ -344,7 +344,7 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                     ok=False,
                     errors=[
                         "Not a recognized manual-count CSV "
-                        "(use Flowed/CSV/ path or standard filename, e.g. 26-123456 Cars-001.csv)."
+                        "(use Data Archive BT/Export/ path or standard filename, e.g. 26-123456 Cars-001.csv)."
                     ],
                 )
             )
