@@ -119,7 +119,9 @@ def apply_csv_entry_exit_for_row(
     object_name: str = "",
 ) -> tuple[str | None, str | None, str]:
     """
-    Manual-count CSV insert: TMC movements (NT, ST, …) use compass legs for all vehicle folders.
+    Manual-count CSV insert:
+    - Standard TMC movements (NT, ST, …) use compass legs.
+    - Extra-leg movements (E2L2, S2T2, …) keep explicit entry/exit from the column name.
 
     Peds columns (NEB, ESB, …) keep parse-time entry/exit.
     """
@@ -128,10 +130,22 @@ def apply_csv_entry_exit_for_row(
     entry_name = row.get("entry_name")
     exit_name = row.get("exit_name")
     if not _is_peds_movement_row(row):
-        tmc_mapping = _tmc_entry_exit_from_movement(movement)
-        if tmc_mapping:
-            entry_name = tmc_mapping["entry_name"]
-            exit_name = tmc_mapping["exit_name"]
+        from app.services.csv_movement_columns import parse_manual_count_movement
+
+        parsed = parse_manual_count_movement(movement) or {}
+        # Extra-leg columns already encode explicit approach/turn legs.
+        if parsed.get("approach_leg") is not None or parsed.get("turn_leg") is not None:
+            entry_name = parsed.get("entry_name") or entry_name
+            if parsed.get("turn") == "U":
+                # U-turn semantics: departure returns to the same approach leg.
+                exit_name = entry_name
+            else:
+                exit_name = parsed.get("exit_name") or exit_name
+        else:
+            tmc_mapping = _tmc_entry_exit_from_movement(movement)
+            if tmc_mapping:
+                entry_name = tmc_mapping["entry_name"]
+                exit_name = tmc_mapping["exit_name"]
     return entry_name, exit_name, movement
 
 def _clean_payload(payload: dict | None, duplicate_keys: set[str]) -> dict | None:

@@ -95,7 +95,6 @@ export function useBtUpload(shell = {}) {
   const [dbValidationLoading, setDbValidationLoading] = useState(false);
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
-  const [dbValidationAck, setDbValidationAck] = useState({});
   const dbValidationGen = useRef(0);
 
   // Data Visual tab state
@@ -300,28 +299,11 @@ export function useBtUpload(shell = {}) {
     metrocountPrevalidation.status,
   ]);
 
-  const dbFileOnlyMissingIntervals = (file) => {
-    const c = file?.issue_counts || {};
-    return (
-      (c.missing_intervals || 0) > 0 &&
-      (c.empty_cells || 0) === 0 &&
-      (c.decimal_count_cells || 0) === 0 &&
-      (c.negative_count_cells || 0) === 0 &&
-      (c.invalid_numeric_cells || 0) === 0 &&
-      (c.null_count_values || 0) === 0 &&
-      (c.db_missing_intervals || 0) === 0
-    );
-  };
-
-  const dbFileAcknowledged = (file) => Boolean(dbValidationAck[file?.object_name || ""]);
-  const dbFileEffectivelyOk = (file) =>
-    Boolean(file?.ok) || (dbFileOnlyMissingIntervals(file) && dbFileAcknowledged(file));
-
   const dbValidationIssueCount = useMemo(() => {
     if (!dbValidationResult) return 0;
     const files = dbValidationResult.results || [];
     return files.reduce((sum, file) => {
-      if (dbFileEffectivelyOk(file)) return sum;
+      if (file?.ok) return sum;
       return (
         sum +
         Object.values(file.issue_counts || {}).reduce(
@@ -330,17 +312,17 @@ export function useBtUpload(shell = {}) {
         )
       );
     }, 0);
-  }, [dbValidationResult, dbValidationAck]);
+  }, [dbValidationResult]);
 
   const dbValidationHasIssues = useMemo(() => {
     if (!dbValidationResult) return null;
     const files = dbValidationResult.results || [];
-    const effectiveFilesWithIssues = files.filter((f) => !dbFileEffectivelyOk(f)).length;
+    const filesWithIssues = files.filter((f) => !f.ok).length;
     return !dbValidationLoading &&
       ((dbValidationResult.files_checked || 0) > 0 || dbValidationResult.run_trans_id)
-      ? effectiveFilesWithIssues > 0
+      ? filesWithIssues > 0
       : null;
-  }, [dbValidationResult, dbValidationLoading, dbValidationAck]);
+  }, [dbValidationResult, dbValidationLoading]);
 
   const buildDbValidationSummary = (fileResults, totalFiles) => {
     const checked = fileResults.filter((file) => !file.skipped);
@@ -366,27 +348,6 @@ export function useBtUpload(shell = {}) {
     setDbValidationLoading(false);
     setDbValidationResult(null);
     setDbValidationError(null);
-    setDbValidationAck({});
-  };
-
-  const onToggleDbValidationAck = (objectName, checked) => {
-    setDbValidationAck((prev) => {
-      const next = { ...prev };
-      if (checked) next[objectName] = true;
-      else delete next[objectName];
-      return next;
-    });
-  };
-
-  const onAcknowledgeAllMissingIntervals = () => {
-    const files = dbValidationResult?.results || [];
-    setDbValidationAck((prev) => {
-      const next = { ...prev };
-      for (const file of files) {
-        if (dbFileOnlyMissingIntervals(file)) next[file.object_name] = true;
-      }
-      return next;
-    });
   };
 
   const runDbValidation = async (uploadedList = plottableUploadedCsvs) => {
@@ -403,7 +364,6 @@ export function useBtUpload(shell = {}) {
 
     setDbValidationLoading(true);
     setDbValidationError(null);
-    setDbValidationAck({});
     setDbValidationResult(buildDbValidationSummary([], objectNames.length));
 
     const publish = (fileResults) => {
@@ -1462,12 +1422,9 @@ export function useBtUpload(shell = {}) {
     dbValidationError,
     dbValidationIssueCount,
     dbValidationHasIssues,
-    dbValidationAck,
     onToggleDbValidation,
     onCloseDbValidation,
     onRecheckDbValidation,
-    onToggleDbValidationAck,
-    onAcknowledgeAllMissingIntervals,
     // Data Visual tab
     dataVisualOpen,
     dataVisualLoading,

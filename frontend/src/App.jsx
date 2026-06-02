@@ -651,11 +651,8 @@ export default function App() {
               projectId={u.projectId}
               result={u.dbValidationResult}
               loading={u.dbValidationLoading}
-              acknowledgedMap={u.dbValidationAck}
               onClose={u.onCloseDbValidation}
               onRecheck={u.onRecheckDbValidation}
-              onToggleAcknowledge={u.onToggleDbValidationAck}
-              onAcknowledgeAll={u.onAcknowledgeAllMissingIntervals}
               theme={u.theme}
               d={u.d}
             />
@@ -723,7 +720,7 @@ export default function App() {
                     type="search"
                     value={u.trjSearchTerm}
                     onChange={(event) => u.setTrjSearchTerm(event.target.value)}
-                    placeholder="Search folders under moved-from-storage"
+                    placeholder="Search project folders"
                     autoComplete="off"
                     className={`${u.inputCls} text-sm`}
                   />
