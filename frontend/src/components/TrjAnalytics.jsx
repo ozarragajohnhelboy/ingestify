@@ -104,6 +104,45 @@ function fmtIntervalDate(ts, withYear = false) {
   });
 }
 
+function parseIntervalMs(ts) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return NaN;
+  const [, year, month, day, hour, minute, second = "0"] = match;
+  return Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second),
+  );
+}
+
+function intervalIsoFromMs(ms) {
+  return new Date(ms).toISOString().slice(0, 19);
+}
+
+function fillMissingQuarterHours(sortedEntries) {
+  if (sortedEntries.length < 2) return sortedEntries;
+  const normalizedEntries = sortedEntries
+    .map(([ts, count]) => {
+      const ms = parseIntervalMs(ts);
+      return Number.isFinite(ms) ? [intervalIsoFromMs(ms), count] : [ts, count];
+    })
+    .sort(([a], [b]) => String(a).localeCompare(String(b)));
+  const startMs = parseIntervalMs(normalizedEntries[0][0]);
+  const endMs = parseIntervalMs(normalizedEntries.at(-1)[0]);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return sortedEntries;
+
+  const byTs = new Map(normalizedEntries);
+  const filled = [];
+  for (let ms = startMs; ms <= endMs; ms += 15 * 60 * 1000) {
+    const ts = intervalIsoFromMs(ms);
+    filled.push([ts, byTs.get(ts) ?? 0]);
+  }
+  return filled;
+}
+
 function issueItemCount(items) {
   return Array.isArray(items) ? items.length : 0;
 }
@@ -313,10 +352,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
     if (timeMode === "raw") {
-      const firstDay = String(sorted[0][0] || "").slice(0, 10);
-      const lastDay = String(sorted.at(-1)[0] || "").slice(0, 10);
+      const filled = fillMissingQuarterHours(sorted);
+      const firstDay = String(filled[0][0] || "").slice(0, 10);
+      const lastDay = String(filled.at(-1)[0] || "").slice(0, 10);
       const includeDate = firstDay !== lastDay;
-      return sorted.map(([ts, count]) => ({
+      return filled.map(([ts, count]) => ({
         label: fmtIntervalLabel(ts, includeDate),
         ts,
         count,
