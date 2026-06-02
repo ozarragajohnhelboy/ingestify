@@ -164,7 +164,8 @@ function StatusCards({ result, issueRows, theme, d }) {
 
 function ValidationSummary({ rows, theme, d }) {
   const summaryCls = d ? "border-[#1e3052] bg-[#070d1a]/60" : "border-slate-200 bg-white/70";
-  const grouped = rows.reduce((acc, row) => {
+  const issueRows = rows.filter((row) => row.count > 0);
+  const grouped = issueRows.reduce((acc, row) => {
     acc[row.group] = acc[row.group] || [];
     acc[row.group].push(row);
     return acc;
@@ -173,25 +174,30 @@ function ValidationSummary({ rows, theme, d }) {
   return (
     <div className={`rounded-lg border p-3 ${summaryCls}`}>
       <p className={`text-xs font-semibold ${theme.textSub}`}>Validation summary</p>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {Object.entries(grouped).map(([group, groupRows]) => (
-          <div key={group} className="space-y-2 rounded-md border border-slate-700/30 p-2">
-            <p className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>{group}</p>
-            {groupRows.map((row) => (
-              <div key={row.key} className={`flex items-center justify-between gap-3 text-xs ${theme.textSub}`}>
-                <span>{row.label}</span>
-                {row.count > 0 ? (
+      {issueRows.length ? (
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {Object.entries(grouped).map(([group, groupRows]) => (
+            <div key={group} className="space-y-2 rounded-md border border-slate-700/30 p-2">
+              <p className={`text-[11px] font-bold uppercase tracking-wide ${theme.textMuted}`}>{group}</p>
+              {groupRows.map((row) => (
+                <div key={row.key} className={`flex items-center justify-between gap-3 text-xs ${theme.textSub}`}>
+                  <span>{row.label}</span>
                   <span className="flex-shrink-0 font-bold uppercase tracking-wide text-amber-400">
                     {row.count} issue{row.count === 1 ? "" : "s"}
                   </span>
-                ) : (
-                  <span className="flex-shrink-0 font-bold uppercase tracking-wide text-emerald-500">Validated</span>
-                )}
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className={`mt-3 rounded-md border px-3 py-3 ${theme.success}`}>
+          <p className="text-sm font-semibold">All TRJ validation checks passed.</p>
+          <p className={`mt-1 text-xs ${theme.textSub}`}>
+            No missing files, missing saved data, or record consistency issues were found.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
