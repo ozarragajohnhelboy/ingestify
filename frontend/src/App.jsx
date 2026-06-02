@@ -1008,8 +1008,8 @@ export default function App() {
                 </p>
                 <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
                   {u.filePickMode === "files"
-                    ? "Click to browse, or drag individual files here."
-                    : "Click to browse, or drag a folder from your computer onto this area."}
+                    ? "Click to browse, or drag files here. Same-name files are auto-renamed (2), (3)…"
+                    : "Click to browse, or drag one or more folders here."}
                 </p>
               </button>
 

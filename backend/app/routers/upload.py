@@ -464,7 +464,7 @@ async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisu
 async def init_resumable_upload(request: Request, body: ResumableInitBody) -> ResumableInitResponse:
     t0 = time.perf_counter()
     bucket_name = settings.gcs_bucket_name
-    ensure_bucket_exists(bucket_name)
+    ensure_bucket_exists(bucket_name, for_bt_upload=True)
 
     prefix = body.destination_prefix.strip().strip("/")
     if prefix and unsafe_relative_path(prefix):
@@ -493,6 +493,7 @@ async def init_resumable_upload(request: Request, body: ResumableInitBody) -> Re
             content_type=body.content_type or "application/octet-stream",
             size=body.size_bytes,
             origin=body.upload_origin,
+            for_bt_upload=True,
         )
     except Exception as exc:
         _log_event(
@@ -540,7 +541,7 @@ async def upload_files(
         raise _err(400, "NO_FILES", "No files provided.", request)
 
     bucket_name = settings.gcs_bucket_name
-    ensure_bucket_exists(bucket_name)
+    ensure_bucket_exists(bucket_name, for_bt_upload=True)
 
     prefix = destination_prefix.strip().strip("/")
     if prefix and unsafe_relative_path(prefix):
@@ -575,7 +576,7 @@ async def upload_files(
 
             guessed, _encoding = mimetypes.guess_type(name)
             content_type = guessed or "application/octet-stream"
-            gcs_uri = upload_blob(bucket_name, blob_name, data, content_type)
+            gcs_uri = upload_blob(bucket_name, blob_name, data, content_type, for_bt_upload=True)
 
             uploaded.append(
                 UploadResult(
