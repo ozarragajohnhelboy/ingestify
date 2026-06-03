@@ -59,7 +59,7 @@ def _ip_suffix(host: str) -> str | None:
         return None
     if parsed.version != 4:
         return None
-    return f"{int(str(parsed).rsplit('.', 1)[-1]):03d}"
+    return str(int(str(parsed).rsplit(".", 1)[-1]))
 
 
 @router.get("/queue-health", response_model=QueueHealthResponse)
