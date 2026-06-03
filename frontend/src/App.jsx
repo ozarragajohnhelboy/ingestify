@@ -26,13 +26,6 @@ const PICK_AREA_CLASS =
   "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
 const APP_VERSION = appPackage.version || "unknown";
 
-function hostIpSuffix(hostname) {
-  const match = String(hostname || "").trim().match(/^(\d{1,3})(?:\.(\d{1,3})){3}$/);
-  if (!match) return "000";
-  const last = String(hostname).split(".").pop();
-  return String(Number(last)).padStart(3, "0");
-}
-
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
   const remaining = Math.max(0, existingFiles.length - preview.length);
@@ -249,9 +242,7 @@ export default function App() {
     u.uploadProgress && u.uploadProgress.total > 0
       ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
       : 0;
-  const footerVersion = `${APP_VERSION}.${appInfo?.database_ip_suffix || "000"}.${
-    typeof window !== "undefined" ? hostIpSuffix(window.location.hostname) : "000"
-  }`;
+  const footerVersion = `${APP_VERSION}.${appInfo?.database_ip_suffix || "0"}`;
   const metrocountProgressLabel =
     uploadPct < 8
       ? "Queuing files..."
