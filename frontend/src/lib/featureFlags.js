@@ -12,7 +12,7 @@ export const BT_DATA_VISUAL_ENABLED = false;
 export const BT_SKIP_GCS_OVERWRITE = true;
 
 /** TRJ Analytics */
-export const TRJ_ANALYTICS_ENABLED = false;
+export const TRJ_ANALYTICS_ENABLED = true;
 
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED = false;
