@@ -38,6 +38,11 @@ _RL_EXISTING = f"{settings.rate_limit_metrocount_existing_per_min}/minute"
 logger = logging.getLogger(__name__)
 
 
+def _stored_content_hash(row: Any) -> str:
+    payload = row.payload or {}
+    return str(payload.get("content_hash") or payload.get("object_etag") or "").strip().lower()
+
+
 def _validate_metrocount_payload_or_raise(*, file_name: str, payload: bytes) -> None:
     suffix = Path(file_name).suffix.lower() or ".txt"
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -308,13 +313,13 @@ def _prepare_metrocount_file_for_bulk_insert(
             source="mc_txt",
             content_hash=content_hash,
         )
-        if existing is not None and str((existing.file_name or "")).strip().lower() == str(file_name).strip().lower():
+        if existing is not None:
             existing_payload = existing.payload or {}
             existing_signature = existing_payload.get("class_movement_selection")
             if selection_signature is not None and existing_signature != selection_signature:
                 existing = None
 
-        if existing is not None and str((existing.file_name or "")).strip().lower() == str(file_name).strip().lower():
+        if existing is not None:
             run.status = "reused"
             run.file_name = file_name
             run.parsing_method = "metrocount_txt_duplicate"
@@ -539,7 +544,7 @@ async def check_existing_files(
             content_hashes=list(name_by_hash.keys()),
         )
         for row in hash_rows:  # newest-first; keep the latest per hash
-            row_hash = str((row.payload or {}).get("content_hash") or "").strip().lower()
+            row_hash = _stored_content_hash(row)
             if not row_hash or row_hash in matched_hashes:
                 continue
             display_name = name_by_hash.get(row_hash) or str(row.file_name or "")
