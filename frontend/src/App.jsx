@@ -16,12 +16,22 @@ import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featu
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { sanitizeProjectIdInput } from "./lib/uploadClassification.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
+import { fetchAppInfo } from "./api/ops.js";
+import appPackage from "../package.json";
 
 /** Centered app column — ~75% viewport width, capped on ultrawide screens. */
 const APP_SHELL = "w-[75%] max-w-[1500px] min-w-[min(100%,320px)] mx-auto px-4 sm:px-6";
 /** Drop / pick area — taller min height so the box is not overly flat at wide widths. */
 const PICK_AREA_CLASS =
   "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
+const APP_VERSION = appPackage.version || "unknown";
+
+function hostIpSuffix(hostname) {
+  const match = String(hostname || "").trim().match(/^(\d{1,3})(?:\.(\d{1,3})){3}$/);
+  if (!match) return "000";
+  const last = String(hostname).split(".").pop();
+  return String(Number(last)).padStart(3, "0");
+}
 
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
@@ -200,6 +210,7 @@ export default function App() {
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
   const [showTrjCancelConfirm, setShowTrjCancelConfirm] = useState(false);
+  const [appInfo, setAppInfo] = useState(null);
 
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
@@ -221,10 +232,26 @@ export default function App() {
       }
     });
   }, []);
+  useEffect(() => {
+    let alive = true;
+    fetchAppInfo()
+      .then((info) => {
+        if (alive) setAppInfo(info);
+      })
+      .catch(() => {
+        if (alive) setAppInfo({ database_configured: false, database_label: "Not configured" });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const uploadPct =
     u.uploadProgress && u.uploadProgress.total > 0
       ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
       : 0;
+  const footerVersion = `${APP_VERSION}.${appInfo?.database_ip_suffix || "000"}.${
+    typeof window !== "undefined" ? hostIpSuffix(window.location.hostname) : "000"
+  }`;
   const metrocountProgressLabel =
     uploadPct < 8
       ? "Queuing files..."
@@ -2188,6 +2215,16 @@ export default function App() {
           </section>
         )}
       </main>
+      <footer className={`${APP_SHELL} pb-6`}>
+        <div
+          className={`flex flex-col gap-2 border-t pt-4 text-xs sm:flex-row sm:items-center sm:justify-between ${
+            u.d ? "border-[#1e3052] text-slate-400" : "border-slate-200 text-slate-500"
+          }`}
+        >
+          <span>Version: {footerVersion}</span>
+          <span>Created by: ORO</span>
+        </div>
+      </footer>
     </div>
   );
 }
