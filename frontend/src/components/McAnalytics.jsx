@@ -165,52 +165,27 @@ function detectSuddenShifts(series) {
     const curr = Number(series[i].count) || 0;
     const prev = Number(series[i - 1].count) || 0;
     const rawDiff = curr - prev;
-
-    // Skip if no change between consecutive points
     if (curr === prev) continue;
-    // Skip if both prev and curr are very low (flatline at low traffic)
     if (prev < 10 && curr < 10 && Math.abs(rawDiff) < 8) continue;
-
     const next = i + 1 < series.length ? (Number(series[i + 1].count) || 0) : null;
     const neighborAvg = next !== null ? (prev + next) / 2 : prev;
     const contextDiff = curr - neighborAvg;
     if (Math.abs(contextDiff) < 5) continue;
     const pctChange = neighborAvg > 5 ? (contextDiff / neighborAvg) * 100 : 0;
     const absoluteDiff = Math.abs(contextDiff);
-
-    const downwardTrend =
-      next !== null &&
-      next < curr &&
-      curr < prev;
-
-    const upwardTrend =
-      next !== null &&
-      next > curr &&
-      curr > prev;
-
-    const meaningfulChange =
-      absoluteDiff > Math.max(10, median * 0.5);
-
-    const useSigma =
-      sigmaCheckEnabled &&
-      nonZeroCount >= 12;
-
+    const downwardTrend = next !== null && next < curr && curr < prev;
+    const upwardTrend = next !== null && next > curr && curr > prev;
+    const meaningfulChange = absoluteDiff > Math.max(10, median * 0.5);
+    const useSigma = sigmaCheckEnabled && nonZeroCount >= 12;
     const isRise =
       !downwardTrend &&
       meaningfulChange &&
-      (
-        pctChange > 100 ||
-        (useSigma && curr > spikeThreshold)
-      ) &&
+      (pctChange > 100 || (useSigma && curr > spikeThreshold)) &&
       curr > median * 1.5;
-
     const isDrop =
       !upwardTrend &&
       meaningfulChange &&
-      (
-        pctChange < -60 ||
-        (useSigma && curr < dropThreshold)
-      ) &&
+      (pctChange < -60 || (useSigma && curr < dropThreshold)) &&
       neighborAvg > median * 1.1;
     if (isRise) {
       const item = { index: i, label: series[i].label, type: "spike", value: curr, change: rawDiff, pctChange: Math.round(pctChange) };
@@ -227,10 +202,84 @@ function detectSuddenShifts(series) {
   };
 }
 
+// ── FIX 1: Improved buildGapSpans ─────────────────────────────────────────────
+// For each null run, x1 = the label of the last non-null point before the gap
+// (or the null itself if it starts at index 0), and x2 = the label of the first
+// non-null point after the gap (or the null itself if the gap runs to the end).
+// This ensures ReferenceArea always has non-zero width regardless of position.
+function buildGapSpans(data, labelKey = "label", dataKey = "count") {
+  const spans = [];
+  let gapStart = null; // index where current gap begins
+
+  for (let i = 0; i < data.length; i++) {
+    const isNull = data[i][dataKey] == null;
+
+    if (isNull && gapStart === null) {
+      gapStart = i;
+    }
+
+    if (!isNull && gapStart !== null) {
+      // Gap ended at i-1; anchor left at prev non-null (or gap start if at index 0)
+      const x1 = gapStart > 0 ? data[gapStart - 1][labelKey] : data[gapStart][labelKey];
+      const x2 = data[i][labelKey]; // first non-null after gap
+      spans.push({ x1, x2 });
+      gapStart = null;
+    }
+  }
+
+  // Gap runs to the very end of the data array
+  if (gapStart !== null) {
+    const x1 = gapStart > 0 ? data[gapStart - 1][labelKey] : data[gapStart][labelKey];
+    const x2 = data[data.length - 1][labelKey];
+    // Only push if x1 !== x2 (avoid zero-width area at last point)
+    if (x1 !== x2) {
+      spans.push({ x1, x2 });
+    } else if (data.length >= 2) {
+      // Fallback: use the second-to-last label so the area has visible width
+      spans.push({ x1: data[data.length - 2][labelKey], x2 });
+    }
+  }
+
+  return spans;
+}
+
+// ── FIX 2: Reusable GapLegend component ──────────────────────────────────────
+function GapBadge({ count, d }) {
+  if (!count) return null;
+  return (
+    <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+      d ? "bg-red-900/30 border-red-700/50 text-red-300" : "bg-red-50 border-red-200 text-red-600"
+    }`}>
+      <span className="inline-block w-3 h-3 rounded-sm border border-dashed shrink-0"
+        style={{
+          borderColor: d ? "#ef4444" : "#dc2626",
+          background: `repeating-linear-gradient(45deg,${d?"rgba(239,68,68,0.35)":"rgba(220,38,38,0.2)"} 0px,${d?"rgba(239,68,68,0.35)":"rgba(220,38,38,0.2)"} 2px,transparent 2px,transparent 5px)`,
+        }} />
+      {count} gap{count > 1 ? "s" : ""}
+    </span>
+  );
+}
+
+function GapLegendBar({ count, d }) {
+  if (!count) return null;
+  return (
+    <div className={`flex items-center gap-2 mt-2.5 px-3 py-2 rounded-lg ${
+      d ? "bg-red-950/30 border border-red-800/40" : "bg-red-50 border border-red-200"
+    }`}>
+      <div className="w-5 h-4 rounded-sm border-2 border-dashed shrink-0" style={{
+        borderColor: d ? "#ef4444" : "#dc2626",
+        background: `repeating-linear-gradient(45deg,${d?"rgba(239,68,68,0.3)":"rgba(220,38,38,0.15)"} 0px,${d?"rgba(239,68,68,0.3)":"rgba(220,38,38,0.15)"} 3px,transparent 3px,transparent 7px)`,
+      }} />
+      <span className={`text-[11px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+        ⚠ {count} missing interval{count > 1 ? "s" : ""} — red shaded areas indicate data gaps in the database
+      </span>
+    </div>
+  );
+}
+
 // ── ChartTypeDropdown ─────────────────────────────────────────────────────────
 function ChartTypeDropdown({ chartKey, value, onChange, d }) {
   const options = CHART_OPTIONS[chartKey] ?? [];
-  const current = options.find((o) => o.value === value) ?? options[0];
   return (
     <div className="relative shrink-0">
       <select
@@ -252,7 +301,6 @@ function ChartTypeDropdown({ chartKey, value, onChange, d }) {
           </option>
         ))}
       </select>
-      {/* Custom caret */}
       <span className={`pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[8px] ${d ? "text-slate-400" : "text-slate-400"}`}>
         ▾
       </span>
@@ -369,7 +417,6 @@ function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
 // ── Bubble chart (single series) ─────────────────────────────────────────────
 function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }) {
   const maxVal = Math.max(...data.map((r) => Number(r[valueKey]) || 0), 1);
-  // Skip null entries — they have no meaningful position/size
   const scatterData = data
     .map((row, i) => ({
       x: i,
@@ -406,7 +453,7 @@ function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }) {
   );
 }
 
-// ── Inline heatmap (single series — shows value intensity as cell color) ──────
+// ── Inline heatmap (single series) ───────────────────────────────────────────
 function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220 }) {
   const vals = data.map((r) => (r[valueKey] == null ? 0 : Number(r[valueKey]) || 0));
   const maxVal = Math.max(...vals, 1);
@@ -516,25 +563,22 @@ function MatrixMultiChart({ data, labelKey, seriesKeys, seriesNames, colors, d, 
   );
 }
 
-// ── Multi-series heatmap (rows = time periods, cols = series) ─────────────────
+// ── Multi-series heatmap ──────────────────────────────────────────────────────
 function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, d, height = 300 }) {
   const allVals = data.flatMap((row) => seriesKeys.map((k) => Number(row[k]) || 0));
   const maxVal = Math.max(...allVals, 1);
   const cellBg = (val) => {
     if (val === 0) return d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)";
-    // Green (low) to Red (high) gradient
     const ratio = Math.min(1, val / maxVal);
     if (ratio < 0.5) {
-      // Green to Yellow: 0 -> 0.5
       const t = ratio * 2;
       const r = Math.round(34 + (255 - 34) * t);
       const g = Math.round(197 + (193 - 197) * t);
       const b = Math.round(94 + (61 - 94) * t);
       return `rgba(${r},${g},${b},0.8)`;
     } else {
-      // Yellow to Red: 0.5 -> 1
       const t = (ratio - 0.5) * 2;
-      const r = Math.round(255);
+      const r = 255;
       const g = Math.round(193 - (193 - 59) * t);
       const b = Math.round(61 - (61 - 13) * t);
       return `rgba(${r},${g},${b},0.9)`;
@@ -551,7 +595,7 @@ function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, d, heig
           <tr className={d ? "bg-slate-700/60" : "bg-slate-100"}>
             <th className={`px-3 py-1.5 text-left font-bold uppercase tracking-wider text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>Period</th>
             {seriesKeys.map((key, i) => (
-              <th key={key} className={`px-2 py-1.5 text-center font-bold text-[10px] min-w-[44px]`} style={{ color: colors[i % colors.length] }}>
+              <th key={key} className="px-2 py-1.5 text-center font-bold text-[10px] min-w-[44px]" style={{ color: colors[i % colors.length] }}>
                 {seriesNames[i] ?? key}
               </th>
             ))}
@@ -618,7 +662,7 @@ function TreemapContent({ x, y, width, height, name, value, depth, index, d, pal
 // ── Waterfall helpers ─────────────────────────────────────────────────────────
 function buildWaterfallData(data) {
   let running = 0;
-  return data.map((d, i) => {
+  return data.map((d) => {
     const val = Number(d.count) || 0;
     const base = running;
     running += val;
@@ -626,12 +670,18 @@ function buildWaterfallData(data) {
   });
 }
 
-/**
- * McAnalytics — data visualization panel for MetroCount upload results.
- *
- * @param {Array} analyticsRows  Array of { id, fileName, kind, rows, run_trans_id, source_trans_id } from successful uploads.
- * @param {boolean} d            Dark mode flag.
- */
+// ── Gap gradient defs shared across chart types ───────────────────────────────
+// Returns a unique gradientId so multiple charts on screen don't collide.
+function GapGradientDef({ id, d: dark }) {
+  return (
+    <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stopColor={dark ? "#ef4444" : "#dc2626"} stopOpacity={0.38} />
+      <stop offset="100%" stopColor={dark ? "#ef4444" : "#dc2626"} stopOpacity={0.08} />
+    </linearGradient>
+  );
+}
+
+// ── McAnalytics main component ────────────────────────────────────────────────
 export default function McAnalytics({ analyticsRows, d }) {
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
@@ -643,7 +693,6 @@ export default function McAnalytics({ analyticsRows, d }) {
   const [hourRange, setHourRange] = useState({ start: 0, end: 23 });
   const [showFilters, setShowFilters] = useState(false);
 
-  // ── Single-select chart type state (one string per chart key) ─────────────
   const [chartTypes, setChartTypes] = useState({
     volumeOverTime:     "area",
     hourlyDistribution: "bar",
@@ -676,10 +725,6 @@ export default function McAnalytics({ analyticsRows, d }) {
   const lanes = useMemo(
     () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
     [rawRows],
-  );
-  const classTypes = useMemo(
-    () => kind === "class" ? [...new Set(rawRows.flatMap((r) => r.types || []))].sort() : [],
-    [rawRows, kind],
   );
   const directions = useMemo(
     () => kind === "class" ? [...new Set(rawRows.map((r) => r.payload?.direction).filter((v) => v != null))].sort((a, b) => a - b) : [],
@@ -766,7 +811,6 @@ export default function McAnalytics({ analyticsRows, d }) {
         if (v.hasData) { entry.sum += v.sum; entry.hasData = true; }
         if (v.hasNull) entry.hasNull = true;
       }
-      // Fill in calendar gaps between first and last observed day as missing (null)
       const sortedDayKeys = [...byDay.keys()].sort();
       if (sortedDayKeys.length >= 2) {
         const cursor = new Date(sortedDayKeys[0] + "T00:00:00Z");
@@ -784,8 +828,6 @@ export default function McAnalytics({ analyticsRows, d }) {
           count: v.hasData ? v.sum : (v.hasNull ? null : 0),
         }));
     }
-    // Hourly view: MetroCount files have exactly 24 × 1-hr intervals per day.
-    // Any hour slot with no rows at all is a missing timestamp — mark as null, not 0.
     const byHour = Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false }));
     for (const r of rows) {
       if (!r.interval_start) continue;
@@ -794,7 +836,6 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (r.count_value == null) { byHour[hour].hasNull = true; }
       else { byHour[hour].sum += r.count_value; byHour[hour].hasData = true; }
     }
-    // If the file has any data at all, every hour with zero rows is a missing interval
     const anyHourHasRows = byHour.some((v) => v.hasData || v.hasNull);
     if (anyHourHasRows) {
       byHour.forEach((v) => {
@@ -946,7 +987,6 @@ export default function McAnalytics({ analyticsRows, d }) {
       if (r.count_value == null) { byHour[hour].hasNull = true; }
       else { byHour[hour].sum += r.count_value; byHour[hour].hasData = true; }
     }
-    // MetroCount = 24 × 1-hr intervals. Any hour with zero rows is a missing timestamp, not true zero.
     const anyHourHasRows = byHour.some((v) => v.hasData || v.hasNull);
     if (anyHourHasRows) {
       byHour.forEach((v) => {
@@ -1068,30 +1108,19 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   const noData = rows.length === 0;
 
-  // ── Shared chart axis/grid elements ────────────────────────────────
-  const sharedXY = (angleLabel = false, height = 60) => (
-    <>
-      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-      <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false}
-        interval={0} {...(angleLabel ? { angle: -45, textAnchor: "end", height } : {})} />
-      <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-    </>
-  );
-
-  // ── Generic renderers ──────────────────────────────────────────────
+  // ── Generic single-series renderer ────────────────────────────────
   function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null) {
     const TipComp = tip ?? ((props) => <ChartTip {...props} d={d} />);
     const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
+    const nullCount = data.filter((r) => r[dataKey] == null).length;
 
     if (chartType === "pie" || chartType === "donut") {
       const RADIAN = Math.PI / 180;
-      // Separate nulls from real data — add a "Missing" slice for nulls
-      const nullCount = data.filter((r) => r[dataKey] == null).length;
       const pieData = [
         ...data.filter((r) => r[dataKey] != null),
         ...(nullCount > 0 ? [{ [labelKey]: `🔴 DATABASE GAPS`, [dataKey]: nullCount, _isMissing: true }] : []),
       ];
-      const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent, index }) => {
+      const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent }) => {
         const r = innerRadius + (outerRadius - innerRadius) * 0.5;
         const x = cx + r * Math.cos(-midAngle * RADIAN);
         const y = cy + r * Math.sin(-midAngle * RADIAN);
@@ -1102,29 +1131,26 @@ export default function McAnalytics({ analyticsRows, d }) {
         <>
           <ResponsiveContainer width="100%" height={height}>
             <PieChart>
-              <Pie data={pieData} dataKey={dataKey} nameKey={labelKey}
-                cx="50%" cy="50%"
-                innerRadius={chartType === "donut" ? "45%" : 0}
-                outerRadius="72%"
-                labelLine={false}
-                label={renderLabel}
-              >
+              <Pie data={pieData} dataKey={dataKey} nameKey={labelKey} cx="50%" cy="50%"
+                innerRadius={chartType === "donut" ? "45%" : 0} outerRadius="72%"
+                labelLine={false} label={renderLabel}>
                 {pieData.map((entry, i) => (
-                  <Cell key={i} fill={entry._isMissing ? (d ? "#ef4444" : "#dc2626") : palette[i % palette.length]} fillOpacity={entry._isMissing ? 0.75 : 1} stroke={entry._isMissing ? (d ? "#7f1d1d" : "#991b1b") : "none"} strokeWidth={entry._isMissing ? 2 : 0} />
+                  <Cell key={i} fill={entry._isMissing ? (d ? "#ef4444" : "#dc2626") : palette[i % palette.length]}
+                    fillOpacity={entry._isMissing ? 0.75 : 1}
+                    stroke={entry._isMissing ? (d ? "#7f1d1d" : "#991b1b") : "none"}
+                    strokeWidth={entry._isMissing ? 2 : 0} />
                 ))}
               </Pie>
-              <Tooltip
-                formatter={(v, n, props) => {
-                  if (props.payload?._isMissing) return [`${v} gap(s) / missing data points`, "Database Gaps"];
-                  return [Number(v).toLocaleString(), name];
-                }}
-                contentStyle={{ background: d ? "#0f172a" : "#fff", border: `1px solid ${d ? "#334155" : "#e2e8f0"}`, borderRadius: 8, fontSize: 11 }}
-              />
-              <Legend wrapperStyle={{ fontSize: 10 }} formatter={(val) => val} />
+              <Tooltip formatter={(v, n, props) => {
+                if (props.payload?._isMissing) return [`${v} gap(s) / missing data points`, "Database Gaps"];
+                return [Number(v).toLocaleString(), name];
+              }} contentStyle={{ background: d ? "#0f172a" : "#fff", border: `1px solid ${d ? "#334155" : "#e2e8f0"}`, borderRadius: 8, fontSize: 11 }} />
+              <Legend wrapperStyle={{ fontSize: 10 }} />
             </PieChart>
           </ResponsiveContainer>
           {nullCount > 0 && (
-            <div className={`flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg`} style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+            <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
+              style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <div className="w-4 h-4 rounded-full border-2" style={{ backgroundColor: d ? "#ef4444" : "#dc2626", borderColor: d ? "#7f1d1d" : "#991b1b" }} />
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
                 Red slice = {nullCount} missing/null data point{nullCount > 1 ? "s" : ""}
@@ -1136,14 +1162,8 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
 
     if (chartType === "radar") {
-      // Radar can't show gaps — replace nulls with 0 but mark them via a secondary dot series
-      const radarData = data.map((row) => ({
-        ...row,
-        [dataKey]: row[dataKey] == null ? 0 : row[dataKey],
-        _isNull: row[dataKey] == null,
-      }));
+      const radarData = data.map((row) => ({ ...row, [dataKey]: row[dataKey] == null ? 0 : row[dataKey], _isNull: row[dataKey] == null }));
       const hasNulls = radarData.some((r) => r._isNull);
-      const nullCount = radarData.filter((r) => r._isNull).length;
       return (
         <>
           <ResponsiveContainer width="100%" height={height}>
@@ -1168,7 +1188,8 @@ export default function McAnalytics({ analyticsRows, d }) {
             </RadarChart>
           </ResponsiveContainer>
           {hasNulls && (
-            <div className={`flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg`} style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+            <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
+              style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
                 ⚠ {nullCount} missing/null value{nullCount > 1 ? "s" : ""} plotted as 0 on radar (gaps cannot be shown)
               </span>
@@ -1179,9 +1200,8 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
 
     if (chartType === "hbar") {
-      // Coerce nulls to 0 for layout but color them red
       const hbarData = data.map((row) => ({ ...row, [dataKey]: row[dataKey] ?? 0 }));
-      const hasNullBars = data.some((r) => r[dataKey] == null);
+      const hasNullBars = nullCount > 0;
       return (
         <>
           <ResponsiveContainer width="100%" height={height}>
@@ -1191,7 +1211,6 @@ export default function McAnalytics({ analyticsRows, d }) {
               <YAxis type="category" dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={36} />
               <Tooltip content={(props) => {
                 if (!props.active || !props.payload?.length) return null;
-                const entry = props.payload[0];
                 const origRow = data.find((r) => r[labelKey] === props.label);
                 const isNull = origRow?.[dataKey] == null;
                 return (
@@ -1199,7 +1218,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                     <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{props.label}</p>
                     {isNull
                       ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
-                      : <p style={{ color: entry.fill }}><strong>{Number(entry.value).toLocaleString()}</strong> {name}</p>
+                      : <p style={{ color: props.payload[0].fill }}><strong>{Number(props.payload[0].value).toLocaleString()}</strong> {name}</p>
                     }
                   </div>
                 );
@@ -1208,20 +1227,19 @@ export default function McAnalytics({ analyticsRows, d }) {
                 {hbarData.map((entry, i) => {
                   const isNull = data[i]?.[dataKey] == null;
                   return (
-                    <Cell
-                      key={i}
+                    <Cell key={i}
                       fill={isNull ? (d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)") : color}
                       stroke={isNull ? (d ? "#ef4444" : "#dc2626") : "none"}
                       strokeWidth={isNull ? 2 : 0}
-                      strokeDasharray={isNull ? "4 3" : undefined}
-                    />
+                      strokeDasharray={isNull ? "4 3" : undefined} />
                   );
                 })}
               </Bar>
             </BarChart>
           </ResponsiveContainer>
           {hasNullBars && (
-            <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg" style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+            <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
+              style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>⚠ Red bars indicate missing / null data (gap in database)</span>
             </div>
@@ -1231,7 +1249,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
 
     if (chartType === "treemap") {
-      const treemapData = data.map((d, i) => ({ ...d, name: d[labelKey] ?? d.label ?? d.name, size: Number(d[dataKey]) || 0, fill: palette[i % palette.length] }));
+      const treemapData = data.map((item, i) => ({ ...item, name: item[labelKey] ?? item.label ?? item.name, size: Number(item[dataKey]) || 0, fill: palette[i % palette.length] }));
       return (
         <ResponsiveContainer width="100%" height={height}>
           <Treemap data={treemapData} dataKey="size" nameKey="name" aspectRatio={4 / 3}
@@ -1243,7 +1261,6 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
 
     if (chartType === "scatter") {
-      // Null points are omitted — they have no valid Y value to plot
       const scatterData = data
         .map((item, i) => ({ x: i, y: Number(item[dataKey]) || 0, label: item[labelKey], isNull: item[dataKey] == null }))
         .filter((pt) => !pt.isNull);
@@ -1253,7 +1270,9 @@ export default function McAnalytics({ analyticsRows, d }) {
           <ResponsiveContainer width="100%" height={height}>
             <ScatterChart margin={commonMargin}>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-              <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={Math.floor(data.length / 8)} />
+              <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v}
+                tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false}
+                interval={Math.floor(data.length / 8)} />
               <YAxis type="number" dataKey="y" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
               <ZAxis range={[30, 30]} />
               <Tooltip cursor={{ strokeDasharray: "3 3" }} content={(props) => {
@@ -1270,7 +1289,8 @@ export default function McAnalytics({ analyticsRows, d }) {
             </ScatterChart>
           </ResponsiveContainer>
           {nullLabels.length > 0 && (
-            <div className={`flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg`} style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+            <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
+              style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
                 ⚠ {nullLabels.length} missing point{nullLabels.length > 1 ? "s" : ""} omitted from scatter: {nullLabels.slice(0, 5).join(", ")}{nullLabels.length > 5 ? ` +${nullLabels.length - 5} more` : ""}
               </span>
@@ -1281,7 +1301,6 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
 
     if (chartType === "waterfall") {
-      // Skip null entries in waterfall — they break the running total flow
       const nonNullData = data.filter((r) => r[dataKey] != null);
       const nullLabels = data.filter((r) => r[dataKey] == null).map((r) => r[labelKey]);
       const wfData = buildWaterfallData(nonNullData);
@@ -1303,7 +1322,6 @@ export default function McAnalytics({ analyticsRows, d }) {
                   </div>
                 );
               }} />
-              {/* Invisible base bar to stack on */}
               <Bar dataKey="base" stackId="wf" fill="transparent" legendType="none" />
               <Bar dataKey="value" stackId="wf" name={name} radius={[2, 2, 0, 0]} fill={color} label={false}>
                 {wfData.map((entry, i) => <Cell key={i} fill={entry.isNeg ? (d ? "#f87171" : "#dc2626") : color} />)}
@@ -1311,7 +1329,8 @@ export default function McAnalytics({ analyticsRows, d }) {
             </ComposedChart>
           </ResponsiveContainer>
           {nullLabels.length > 0 && (
-            <div className={`flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg`} style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+            <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
+              style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
                 ⚠ {nullLabels.length} missing period{nullLabels.length > 1 ? "s" : ""} excluded from waterfall: {nullLabels.slice(0, 5).join(", ")}{nullLabels.length > 5 ? ` +${nullLabels.length - 5} more` : ""}
               </span>
@@ -1321,87 +1340,79 @@ export default function McAnalytics({ analyticsRows, d }) {
       );
     }
 
-    if (chartType === "matrix") {
-      return <MatrixChart data={data} labelKey={labelKey} valueKey={dataKey} d={d} height={height} />;
-    }
+    if (chartType === "matrix")  return <MatrixChart data={data} labelKey={labelKey} valueKey={dataKey} d={d} height={height} />;
+    if (chartType === "bubble")  return <BubbleChart data={data} labelKey={labelKey} valueKey={dataKey} color={color} d={d} height={height} />;
+    if (chartType === "heatmap") return <InlineHeatmap data={data} labelKey={labelKey} valueKey={dataKey} color={color} d={d} height={height} />;
 
-    if (chartType === "bubble") {
-      return <BubbleChart data={data} labelKey={labelKey} valueKey={dataKey} color={color} d={d} height={height} />;
-    }
-
-    if (chartType === "heatmap") {
-      return <InlineHeatmap data={data} labelKey={labelKey} valueKey={dataKey} color={color} d={d} height={height} />;
-    }
-
-    // Standard: area, line, bar, stackedArea (single series → same as area)
+    // ── Area / Stacked Area ──────────────────────────────────────────
     const angleOpts = data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
+    const gapSpans = buildGapSpans(data, labelKey, dataKey);
+    const gradId = `areaGrad_${dataKey}_${chartType}`;
+    const gapGradId = `gapGrad_${dataKey}`;
+
     if (chartType === "area" || chartType === "stackedArea") {
-      const nullPoints = data.filter(item => item[dataKey] == null);
       return (
         <>
           <ResponsiveContainer width="100%" height={height}>
             <AreaChart data={data} margin={commonMargin}>
               <defs>
-                <linearGradient id={`areaGrad_${dataKey}`} x1="0" y1="0" x2="0" y2="1">
+                <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor={color} stopOpacity={0.3} />
                   <stop offset="95%" stopColor={color} stopOpacity={0} />
                 </linearGradient>
+                <GapGradientDef id={gapGradId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
               <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
               <Tooltip content={TipComp} />
-              {nullPoints.map((item, i) => (
-                <ReferenceArea key={i} x1={item[labelKey]} x2={item[labelKey]} 
-                  fill={d ? "rgba(239,68,68,0.35)" : "rgba(220,38,38,0.25)"} 
-                  stroke={d ? "#ef4444" : "#dc2626"} strokeWidth={1.5} strokeDasharray="3 3" />
+              {gapSpans.map((span, i) => (
+                <ReferenceArea key={i} x1={span.x1} x2={span.x2}
+                  fill={`url(#${gapGradId})`}
+                  stroke={d ? "rgba(239,68,68,0.7)" : "rgba(220,38,38,0.6)"}
+                  strokeWidth={1.5} strokeDasharray="4 3" />
               ))}
-              <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2} fill={`url(#areaGrad_${dataKey})`} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
+              <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
+                fill={`url(#${gradId})`} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
             </AreaChart>
           </ResponsiveContainer>
-          {nullPoints.length > 0 && (
-            <div className="flex items-center justify-center gap-1.5 mt-2">
-              <div className={`w-4 h-4 rounded border-2 border-dashed`} style={{ borderColor: d ? "#ef4444" : "#dc2626", backgroundColor: d ? "rgba(239,68,68,0.35)" : "rgba(220,38,38,0.25)" }} />
-              <span className={`text-[10px] font-medium ${d ? "text-red-400" : "text-red-600"}`}>
-                {nullPoints.length} gap{nullPoints.length > 1 ? "s" : ""} / missing data point{nullPoints.length > 1 ? "s" : ""} (highlighted in red)
-              </span>
-            </div>
-          )}
+          <GapLegendBar count={nullCount} d={d} />
         </>
       );
     }
+
+    // ── Line ─────────────────────────────────────────────────────────
     if (chartType === "line") {
-      const nullPoints = data.filter(item => item[dataKey] == null);
+      const lineGapGradId = `lineGapGrad_${dataKey}`;
       return (
         <>
           <ResponsiveContainer width="100%" height={height}>
             <LineChart data={data} margin={commonMargin}>
+              <defs>
+                <GapGradientDef id={lineGapGradId} d={d} />
+              </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
               <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
               <Tooltip content={TipComp} />
-              {nullPoints.map((item, i) => (
-                <ReferenceArea key={i} x1={item[labelKey]} x2={item[labelKey]} 
-                  fill={d ? "rgba(239,68,68,0.35)" : "rgba(220,38,38,0.25)"} 
-                  stroke={d ? "#ef4444" : "#dc2626"} strokeWidth={1.5} strokeDasharray="3 3" />
+              {gapSpans.map((span, i) => (
+                <ReferenceArea key={i} x1={span.x1} x2={span.x2}
+                  fill={`url(#${lineGapGradId})`}
+                  stroke={d ? "rgba(239,68,68,0.7)" : "rgba(220,38,38,0.6)"}
+                  strokeWidth={1.5} strokeDasharray="4 3" />
               ))}
-              <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
+              <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
+                dot={false} activeDot={{ r: 4 }} connectNulls={false} />
             </LineChart>
           </ResponsiveContainer>
-          {nullPoints.length > 0 && (
-            <div className="flex items-center justify-center gap-1.5 mt-2">
-              <div className={`w-4 h-4 rounded border-2 border-dashed`} style={{ borderColor: d ? "#ef4444" : "#dc2626", backgroundColor: d ? "rgba(239,68,68,0.35)" : "rgba(220,38,38,0.25)" }} />
-              <span className={`text-[10px] font-medium ${d ? "text-red-400" : "text-red-600"}`}>
-                {nullPoints.length} gap{nullPoints.length > 1 ? "s" : ""} / missing data point{nullPoints.length > 1 ? "s" : ""} (highlighted in red)
-              </span>
-            </div>
-          )}
+          <GapLegendBar count={nullCount} d={d} />
         </>
       );
     }
-    // default: bar — null values rendered as short red bars at minimum height
+
+    // ── Bar (default) ─────────────────────────────────────────────────
     const barData = data.map((row) => ({ ...row, [dataKey]: row[dataKey] == null ? 0 : row[dataKey] }));
-    const hasNullBars = data.some((r) => r[dataKey] == null);
+    const hasNullBars = nullCount > 0;
     return (
       <>
         <ResponsiveContainer width="100%" height={height}>
@@ -1411,7 +1422,6 @@ export default function McAnalytics({ analyticsRows, d }) {
             <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
             <Tooltip content={(props) => {
               if (!props.active || !props.payload?.length) return null;
-              const entry = props.payload[0];
               const origRow = data.find((r) => r[labelKey] === props.label);
               const isNull = origRow?.[dataKey] == null;
               return (
@@ -1419,7 +1429,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                   <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{props.label}</p>
                   {isNull
                     ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
-                    : <p style={{ color: entry.fill }}><strong>{Number(entry.value).toLocaleString()}</strong> {name}</p>
+                    : <p style={{ color: props.payload[0].fill }}><strong>{Number(props.payload[0].value).toLocaleString()}</strong> {name}</p>
                   }
                 </div>
               );
@@ -1428,21 +1438,21 @@ export default function McAnalytics({ analyticsRows, d }) {
               {barData.map((entry, i) => {
                 const isNull = data[i]?.[dataKey] == null;
                 return (
-                  <Cell
-                    key={i}
+                  <Cell key={i}
                     fill={isNull ? (d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)") : color}
                     stroke={isNull ? (d ? "#ef4444" : "#dc2626") : "none"}
                     strokeWidth={isNull ? 2 : 0}
-                    strokeDasharray={isNull ? "4 3" : undefined}
-                  />
+                    strokeDasharray={isNull ? "4 3" : undefined} />
                 );
               })}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
         {hasNullBars && (
-          <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg" style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
-            <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
+          <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
+            style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,68,0.2)"}` }}>
+            <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed"
+              style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
             <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>⚠ Red bars indicate missing / null data (gap in database)</span>
           </div>
         )}
@@ -1450,30 +1460,12 @@ export default function McAnalytics({ analyticsRows, d }) {
     );
   }
 
-  // ── Null-aware bar Cell helper ──────────────────────────────────────────────
-  // Returns a red semi-transparent fill for bars where the source value is null.
-  function NullAwareBarCells({ data, dataKey, normalColor }) {
-    return data.map((entry, i) => {
-      const isNull = entry[dataKey] == null;
-      return (
-        <Cell
-          key={i}
-          fill={isNull ? (d ? "rgba(239,68,68,0.55)" : "rgba(220,38,38,0.45)") : normalColor}
-          stroke={isNull ? (d ? "#ef4444" : "#dc2626") : "none"}
-          strokeWidth={isNull ? 1 : 0}
-          strokeDasharray={isNull ? "3 2" : undefined}
-        />
-      );
-    });
-  }
-
-  // Multi-series renderer (classInterval, dirComparison)
+  // ── FIX 3: Multi-series renderer with gap overlays on area/line ────
   function renderMultiSeries(chartType, data, seriesKeys, seriesNames, colors, height = 260, labelKey = "label") {
     const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
     const angleOpts = data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
 
     if (chartType === "pie" || chartType === "donut") {
-      // For multi-series: aggregate each series key into total
       const pieData = seriesKeys.map((key, i) => ({
         label: seriesNames[i] ?? key,
         count: data.reduce((s, row) => s + (Number(row[key]) || 0), 0),
@@ -1489,7 +1481,8 @@ export default function McAnalytics({ analyticsRows, d }) {
             <PolarAngleAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} />
             <PolarRadiusAxis tick={{ fill: axisColor, fontSize: 8 }} />
             {seriesKeys.map((key, i) => (
-              <Radar key={key} name={seriesNames[i] ?? key} dataKey={key} stroke={colors[i % colors.length]} fill={colors[i % colors.length]} fillOpacity={0.2} />
+              <Radar key={key} name={seriesNames[i] ?? key} dataKey={key}
+                stroke={colors[i % colors.length]} fill={colors[i % colors.length]} fillOpacity={0.2} />
             ))}
             <Legend wrapperStyle={{ fontSize: 10 }} />
             <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
@@ -1503,12 +1496,16 @@ export default function McAnalytics({ analyticsRows, d }) {
         <ResponsiveContainer width="100%" height={height}>
           <ScatterChart margin={commonMargin}>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-            <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={Math.floor(data.length / 8)} />
+            <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v}
+              tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false}
+              interval={Math.floor(data.length / 8)} />
             <YAxis type="number" dataKey="y" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
             <ZAxis range={[30, 30]} />
             <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
             {seriesKeys.map((key, i) => (
-              <Scatter key={key} name={seriesNames[i] ?? key} data={data.map((row, idx) => ({ x: idx, y: Number(row[key]) || 0, label: row[labelKey] }))} fill={colors[i % colors.length]} />
+              <Scatter key={key} name={seriesNames[i] ?? key}
+                data={data.map((row, idx) => ({ x: idx, y: Number(row[key]) || 0, label: row[labelKey] }))}
+                fill={colors[i % colors.length]} />
             ))}
             <Legend wrapperStyle={{ fontSize: 10 }} />
           </ScatterChart>
@@ -1534,64 +1531,97 @@ export default function McAnalytics({ analyticsRows, d }) {
       );
     }
 
+    // ── FIX 3a: Multi-series Area with gap overlays ────────────────
     if (chartType === "stackedArea" || chartType === "area") {
       const stackId = chartType === "stackedArea" ? "a" : undefined;
+      // Detect gaps: a row is "gapped" if ALL series keys are null/0 for that period
+      // Use the first series key for gap detection (representative)
+      const firstKey = seriesKeys[0];
+      const gapSpans = firstKey ? buildGapSpans(data, labelKey, firstKey) : [];
+      const multiGapGradId = `multiGapGrad_ms`;
+      const anyGaps = gapSpans.length > 0;
+
       return (
-        <ResponsiveContainer width="100%" height={height}>
-          <AreaChart data={data} margin={commonMargin}>
-            <defs>
-              {seriesKeys.map((key, i) => (
-                <linearGradient key={key} id={`multiAreaGrad_${key}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor={colors[i % colors.length]} stopOpacity={0.4} />
-                  <stop offset="95%" stopColor={colors[i % colors.length]} stopOpacity={0} />
-                </linearGradient>
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <AreaChart data={data} margin={commonMargin}>
+              <defs>
+                {seriesKeys.map((key, i) => (
+                  <linearGradient key={key} id={`multiAreaGrad_${key}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor={colors[i % colors.length]} stopOpacity={0.4} />
+                    <stop offset="95%" stopColor={colors[i % colors.length]} stopOpacity={0} />
+                  </linearGradient>
+                ))}
+                <GapGradientDef id={multiGapGradId} d={d} />
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+              <Legend wrapperStyle={{ fontSize: 10 }} />
+              {gapSpans.map((span, i) => (
+                <ReferenceArea key={i} x1={span.x1} x2={span.x2}
+                  fill={`url(#${multiGapGradId})`}
+                  stroke={d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)"}
+                  strokeWidth={1.5} strokeDasharray="4 3" />
               ))}
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-            <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-            <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-            <Legend wrapperStyle={{ fontSize: 10 }} />
-            {seriesKeys.map((key, i) => (
-              <Area key={key} type="monotone" dataKey={key} stackId={stackId} name={seriesNames[i] ?? key} stroke={colors[i % colors.length]} strokeWidth={1.5} fill={`url(#multiAreaGrad_${key})`} dot={false} />
-            ))}
-          </AreaChart>
-        </ResponsiveContainer>
+              {seriesKeys.map((key, i) => (
+                <Area key={key} type="monotone" dataKey={key} stackId={stackId}
+                  name={seriesNames[i] ?? key} stroke={colors[i % colors.length]} strokeWidth={1.5}
+                  fill={`url(#multiAreaGrad_${key})`} dot={false} connectNulls={false} />
+              ))}
+            </AreaChart>
+          </ResponsiveContainer>
+          {anyGaps && <GapLegendBar count={gapSpans.length} d={d} />}
+        </>
       );
     }
 
-    if (chartType === "matrixMulti") {
-      return <MatrixMultiChart data={data} labelKey={labelKey} seriesKeys={seriesKeys} seriesNames={seriesNames} colors={colors} d={d} height={height} />;
-    }
-
-    if (chartType === "heatmap") {
-      return <MultiHeatmap data={data} labelKey={labelKey} seriesKeys={seriesKeys} seriesNames={seriesNames} colors={colors} d={d} height={height} />;
-    }
+    if (chartType === "matrixMulti") return <MatrixMultiChart data={data} labelKey={labelKey} seriesKeys={seriesKeys} seriesNames={seriesNames} colors={colors} d={d} height={height} />;
+    if (chartType === "heatmap")    return <MultiHeatmap data={data} labelKey={labelKey} seriesKeys={seriesKeys} seriesNames={seriesNames} colors={colors} d={d} height={height} />;
 
     if (chartType === "bubble") {
-      // For multi-series bubble: sum each series to a single scatter per series
-      const bubbleData = seriesKeys.map((key, i) => {
-        const total = data.reduce((s, row) => s + (Number(row[key]) || 0), 0);
-        return { label: seriesNames[i] ?? key, count: total };
-      });
+      const bubbleData = seriesKeys.map((key, i) => ({
+        label: seriesNames[i] ?? key,
+        count: data.reduce((s, row) => s + (Number(row[key]) || 0), 0),
+      }));
       return <BubbleChart data={bubbleData} labelKey="label" valueKey="count" color={colors[0] ?? accentColor} d={d} height={height} />;
     }
 
-    // line (default for multi)
-    return (
-      <ResponsiveContainer width="100%" height={height}>
-        <LineChart data={data} margin={commonMargin}>
-          <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-          <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-          <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-          <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-          <Legend wrapperStyle={{ fontSize: 10 }} />
-          {seriesKeys.map((key, i) => (
-            <Line key={key} type="monotone" dataKey={key} name={seriesNames[i] ?? key} stroke={colors[i % colors.length]} strokeWidth={1.5} dot={false} />
-          ))}
-        </LineChart>
-      </ResponsiveContainer>
-    );
+    // ── FIX 3b: Multi-series Line with gap overlays ────────────────
+    {
+      const firstKey = seriesKeys[0];
+      const gapSpans = firstKey ? buildGapSpans(data, labelKey, firstKey) : [];
+      const lineMultiGapId = `lineMultiGap_ms`;
+      const anyGaps = gapSpans.length > 0;
+      return (
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <LineChart data={data} margin={commonMargin}>
+              <defs>
+                <GapGradientDef id={lineMultiGapId} d={d} />
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+              <Legend wrapperStyle={{ fontSize: 10 }} />
+              {gapSpans.map((span, i) => (
+                <ReferenceArea key={i} x1={span.x1} x2={span.x2}
+                  fill={`url(#${lineMultiGapId})`}
+                  stroke={d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)"}
+                  strokeWidth={1.5} strokeDasharray="4 3" />
+              ))}
+              {seriesKeys.map((key, i) => (
+                <Line key={key} type="monotone" dataKey={key} name={seriesNames[i] ?? key}
+                  stroke={colors[i % colors.length]} strokeWidth={1.5} dot={false} connectNulls={false} />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+          {anyGaps && <GapLegendBar count={gapSpans.length} d={d} />}
+        </>
+      );
+    }
   }
 
   if (!analyticsRows.length) {
@@ -1666,35 +1696,29 @@ export default function McAnalytics({ analyticsRows, d }) {
             ? d ? "bg-violet-900/30 border-violet-600/50 text-violet-300" : "bg-violet-50 border-violet-200 text-violet-700"
             : d ? "bg-sky-900/30 border-sky-600/50 text-sky-300" : "bg-sky-50 border-sky-200 text-sky-700"
         }`}>{kind.toUpperCase()}</span>
-        
+
         <div className="flex items-center gap-1.5 ml-auto">
-          <button
-            onClick={() => setShowFilters(!showFilters)}
+          <button onClick={() => setShowFilters(!showFilters)}
             className={`text-[10px] px-2 py-1 rounded-lg border font-semibold transition-all ${
               showFilters
                 ? d ? "bg-blue-600 border-blue-500 text-white" : "bg-blue-500 border-blue-400 text-white"
                 : d ? "bg-slate-700 border-slate-600 text-slate-200 hover:bg-slate-600" : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
-            }`}
-            title="Advanced Filters"
-          >
+            }`} title="Advanced Filters">
             🎛️ Filters
           </button>
-          <button
-            onClick={() => {
-              const csvData = rows.map(r => `${r.interval_start || ''},${r.count_value || 0},${r.movement || ''},${r.lane || ''}`).join('\n');
-              const blob = new Blob([`Timestamp,Count,Movement,Lane\n${csvData}`], { type: 'text/csv' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = `metrocount-export-${Date.now()}.csv`;
-              a.click();
-              URL.revokeObjectURL(url);
-            }}
+          <button onClick={() => {
+            const csvData = rows.map(r => `${r.interval_start || ''},${r.count_value || 0},${r.movement || ''},${r.lane || ''}`).join('\n');
+            const blob = new Blob([`Timestamp,Count,Movement,Lane\n${csvData}`], { type: 'text/csv' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `metrocount-export-${Date.now()}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+          }}
             className={`text-[10px] px-2 py-1 rounded-lg border font-semibold transition-all ${
               d ? "bg-slate-700 border-slate-600 text-slate-200 hover:bg-slate-600" : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
-            }`}
-            title="Export to CSV"
-          >
+            }`} title="Export to CSV">
             📊 Export
           </button>
         </div>
@@ -1705,54 +1729,25 @@ export default function McAnalytics({ analyticsRows, d }) {
         <div className={`${card} p-4 space-y-3`}>
           <div className="flex items-center justify-between mb-2">
             <span className={`text-xs font-semibold ${d ? 'text-slate-200' : 'text-slate-800'}`}>Advanced Filters</span>
-            <button
-              onClick={() => {
-                setHourRange({ start: 0, end: 23 });
-                setMovement('all');
-                setLane('all');
-                setClassType('all');
-                setDirection('all');
-                setDateFilter('all');
-              }}
-              className={`text-[10px] px-2 py-0.5 rounded border ${
-                d ? "border-slate-600 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-600 hover:text-slate-900"
-              }`}
-            >
+            <button onClick={() => { setHourRange({ start: 0, end: 23 }); setMovement('all'); setLane('all'); setClassType('all'); setDirection('all'); setDateFilter('all'); }}
+              className={`text-[10px] px-2 py-0.5 rounded border ${d ? "border-slate-600 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-600 hover:text-slate-900"}`}>
               Reset All
             </button>
           </div>
-          
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className={`text-[10px] font-semibold uppercase tracking-wider block mb-1.5 ${d ? 'text-slate-400' : 'text-slate-500'}`}>
-                Hour Range: {fmtHour(hourRange.start)} - {fmtHour(hourRange.end)}
+                Hour Range: {fmtHour(hourRange.start)} – {fmtHour(hourRange.end)}
               </label>
               <div className="flex items-center gap-2">
-                <input
-                  type="range"
-                  min="0"
-                  max="23"
-                  value={hourRange.start}
-                  onChange={(e) => {
-                    const val = parseInt(e.target.value);
-                    if (val <= hourRange.end) setHourRange({ ...hourRange, start: val });
-                  }}
-                  className="flex-1"
-                />
-                <input
-                  type="range"
-                  min="0"
-                  max="23"
-                  value={hourRange.end}
-                  onChange={(e) => {
-                    const val = parseInt(e.target.value);
-                    if (val >= hourRange.start) setHourRange({ ...hourRange, end: val });
-                  }}
-                  className="flex-1"
-                />
+                <input type="range" min="0" max="23" value={hourRange.start}
+                  onChange={(e) => { const val = parseInt(e.target.value); if (val <= hourRange.end) setHourRange({ ...hourRange, start: val }); }}
+                  className="flex-1" />
+                <input type="range" min="0" max="23" value={hourRange.end}
+                  onChange={(e) => { const val = parseInt(e.target.value); if (val >= hourRange.start) setHourRange({ ...hourRange, end: val }); }}
+                  className="flex-1" />
               </div>
             </div>
-            
             <div className={`flex items-center gap-2 p-3 rounded-lg border ${d ? 'bg-slate-800/30 border-slate-700/50' : 'bg-slate-50 border-slate-200'}`}>
               <span className={`text-xs ${d ? 'text-slate-300' : 'text-slate-700'}`}>
                 📊 {rows.length.toLocaleString()} rows | {stats.total.toLocaleString()} total vehicles
@@ -1804,8 +1799,12 @@ export default function McAnalytics({ analyticsRows, d }) {
             <div className="space-y-4">
               {/* Volume Over Time */}
               <div className={`${card} p-4`}>
+                {/* FIX 4: Cleaner chart header with gap badge inline */}
                 <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-                  <p className={secTitle + " mb-0"}>Volume Over Time</p>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Volume Over Time</p>
+                    <GapBadge count={volumeAnomalies.data.filter(p => p.count == null).length} d={d} />
+                  </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     {volumeAnomalies.anomalies.length > 0 && (
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${d ? "bg-amber-900/30 border-amber-600/50 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-700"}`}>
@@ -1838,92 +1837,147 @@ export default function McAnalytics({ analyticsRows, d }) {
                       </div>
                     );
                   };
-                  // Special: area+anomaly dots override
+
+                  const nullPts = volumeAnomalies.data.filter(item => item.count == null);
+                  const gapSpans = buildGapSpans(volumeAnomalies.data, "label", "count");
+                  const angleOpts = volumeAnomalies.data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
+
                   if (type === "area" || type === "stackedArea") {
-                    const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
-                    const angleOpts = volumeAnomalies.data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
-                    const nullPts = volumeAnomalies.data.filter(item => item.count == null);
                     return (
                       <>
                         <ResponsiveContainer width="100%" height={240}>
-                          <AreaChart data={volumeAnomalies.data} margin={commonMargin}>
+                          <AreaChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
                             <defs>
                               <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
                                 <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
                                 <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
                               </linearGradient>
+                              <GapGradientDef id="mcGapGrad" d={d} />
                             </defs>
                             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
                             <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
                             <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
                             <Tooltip content={anomalyTip} />
-                            {nullPts.map((item, i) => (
-                              <ReferenceArea key={i} x1={item.label} x2={item.label} 
-                                fill={d ? "rgba(239,68,68,0.4)" : "rgba(220,38,38,0.3)"} 
-                                stroke={d ? "#ef4444" : "#dc2626"} strokeWidth={2} strokeDasharray="4 4" />
+                            {gapSpans.map((span, i) => (
+                              <ReferenceArea key={i} x1={span.x1} x2={span.x2}
+                                fill="url(#mcGapGrad)"
+                                stroke={d ? "rgba(239,68,68,0.75)" : "rgba(220,38,38,0.65)"}
+                                strokeWidth={2} strokeDasharray="4 3" />
                             ))}
-                            <Area type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2} fill="url(#mcAreaGrad)" dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false} />
+                            <Area type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2}
+                              fill="url(#mcAreaGrad)" dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false} />
                           </AreaChart>
                         </ResponsiveContainer>
-                        {nullPts.length > 0 && (
-                          <div className="flex items-center justify-center gap-1.5 mt-2">
-                            <div className={`w-4 h-4 rounded border-2 border-dashed`} style={{ borderColor: d ? "#ef4444" : "#dc2626", backgroundColor: d ? "rgba(239,68,68,0.4)" : "rgba(220,38,38,0.3)" }} />
-                            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
-                              ⚠ {nullPts.length} gap{nullPts.length > 1 ? "s" : ""} detected (missing data)
-                            </span>
-                          </div>
-                        )}
+                        <GapLegendBar count={nullPts.length} d={d} />
                       </>
                     );
                   }
                   if (type === "line") {
-                    const angleOpts = volumeAnomalies.data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
-                    const nullPts = volumeAnomalies.data.filter(item => item.count == null);
                     return (
                       <>
                         <ResponsiveContainer width="100%" height={240}>
                           <LineChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                            <defs>
+                              <GapGradientDef id="mcLineGapGrad" d={d} />
+                            </defs>
                             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
                             <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
                             <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
                             <Tooltip content={anomalyTip} />
-                            {nullPts.map((item, i) => (
-                              <ReferenceArea key={i} x1={item.label} x2={item.label} 
-                                fill={d ? "rgba(239,68,68,0.4)" : "rgba(220,38,38,0.3)"} 
-                                stroke={d ? "#ef4444" : "#dc2626"} strokeWidth={2} strokeDasharray="4 4" />
+                            {gapSpans.map((span, i) => (
+                              <ReferenceArea key={i} x1={span.x1} x2={span.x2}
+                                fill="url(#mcLineGapGrad)"
+                                stroke={d ? "rgba(239,68,68,0.75)" : "rgba(220,38,38,0.65)"}
+                                strokeWidth={2} strokeDasharray="4 3" />
                             ))}
-                            <Line type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2} dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false} />
+                            <Line type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2}
+                              dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false} />
                           </LineChart>
                         </ResponsiveContainer>
-                        {nullPts.length > 0 && (
-                          <div className="flex items-center justify-center gap-1.5 mt-2">
-                            <div className={`w-4 h-4 rounded border-2 border-dashed`} style={{ borderColor: d ? "#ef4444" : "#dc2626", backgroundColor: d ? "rgba(239,68,68,0.4)" : "rgba(220,38,38,0.3)" }} />
-                            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
-                              ⚠ {nullPts.length} gap{nullPts.length > 1 ? "s" : ""} detected (missing data)
-                            </span>
-                          </div>
-                        )}
+                        <GapLegendBar count={nullPts.length} d={d} />
                       </>
                     );
                   }
                   return renderSingleSeries(type, volumeAnomalies.data, "count", "vehicles", accentColor, 240);
                 })()}
+
+                
+
+                {/* Improved anomaly cards layout */}
                 {volumeAnomalies.anomalies.length > 0 && (
-                  <div className={`mt-3 pt-3 border-t ${d ? "border-slate-700/50" : "border-slate-200"}`}>
-                    <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-slate-500" : "text-slate-400"}`}>
+                  <div
+                    className={`mt-3 pt-3 border-t ${
+                      d ? "border-slate-700/50" : "border-slate-200"
+                    }`}
+                  >
+                    <p
+                      className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${
+                        d ? "text-slate-500" : "text-slate-400"
+                      }`}
+                    >
                       Detected Anomalies ({volumeAnomalies.anomalies.length})
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-32 overflow-y-auto">
+
+                    <div
+                      className="grid gap-2 max-h-36 overflow-y-auto"
+                      style={{
+                        gridTemplateColumns:
+                          "repeat(auto-fit, minmax(170px, 1fr))",
+                      }}
+                    >
                       {volumeAnomalies.anomalies.map((anomaly, idx) => (
-                        <div key={idx} className={`rounded-lg border px-2.5 py-2 flex items-center gap-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
-                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${anomaly.type === "spike" ? "bg-red-500" : "bg-orange-500"}`} />
-                            <span className={`text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>{anomaly.label}</span>
-                            <span className={`text-[10px] px-1 py-0.5 rounded ${anomaly.type === "spike" ? (d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-700") : (d ? "bg-orange-500/20 text-orange-300" : "bg-orange-100 text-orange-700")}`}>
-                              {anomaly.type === "spike" ? "↑" : "↓"}{Math.abs(anomaly.pctChange)}%
+                        <div
+                          key={idx}
+                          className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs w-full transition-colors ${
+                            d
+                              ? "bg-slate-700/30 border-slate-600/50 hover:bg-slate-700/50"
+                              : "bg-slate-50 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          {/* Left side */}
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                anomaly.type === "spike"
+                                  ? "bg-red-500"
+                                  : "bg-orange-500"
+                              }`}
+                            />
+
+                            <span
+                              className={`font-semibold truncate ${
+                                d ? "text-slate-200" : "text-slate-800"
+                              }`}
+                            >
+                              {anomaly.label}
                             </span>
                           </div>
-                          <span className={`text-xs font-bold shrink-0 ${d ? "text-slate-100" : "text-slate-900"}`}>{anomaly.value.toLocaleString()}</span>
+
+                          {/* Right side */}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                                anomaly.type === "spike"
+                                  ? d
+                                    ? "bg-red-500/20 text-red-300"
+                                    : "bg-red-100 text-red-700"
+                                  : d
+                                    ? "bg-orange-500/20 text-orange-300"
+                                    : "bg-orange-100 text-orange-700"
+                              }`}
+                            >
+                              {anomaly.type === "spike" ? "↑" : "↓"}
+                              {Math.abs(anomaly.pctChange)}%
+                            </span>
+
+                            <span
+                              className={`font-bold tabular-nums ${
+                                d ? "text-slate-100" : "text-slate-900"
+                              }`}
+                            >
+                              {anomaly.value.toLocaleString()}
+                            </span>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1952,35 +2006,26 @@ export default function McAnalytics({ analyticsRows, d }) {
                           {Array.from({ length: 24 }, (_, h) => {
                             const val = heatmap.grid[h][dow];
                             const isZero = val === 0;
-                            // Green (low) to Red (high) gradient
                             let cellColor = (d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)");
                             if (val > 0) {
-                              const ratio = Math.min(1, val / heatmap.max);
-                              if (ratio < 0.5) {
-                                const t = ratio * 2;
-                                const r = Math.round(34 + (255 - 34) * t);
-                                const g = Math.round(197 + (193 - 197) * t);
-                                const b = Math.round(94 + (61 - 94) * t);
-                                cellColor = `rgba(${r},${g},${b},0.85)`;
-                              } else {
-                                const t = (ratio - 0.5) * 2;
-                                const r = 255;
-                                const g = Math.round(193 - (193 - 59) * t);
-                                const b = Math.round(61 - (61 - 13) * t);
-                                cellColor = `rgba(${r},${g},${b},0.9)`;
-                              }
+                              const ratio = Math.pow(
+                                Math.min(1, val / heatmap.max),
+                                0.75
+                              );
+
+                              const hue = 120 - ratio * 120;
+
+                              cellColor = `hsl(${hue}, 85%, ${65 - ratio * 20}%)`;
                             }
                             return (
-                              <div
-                                key={h}
+                              <div key={h}
                                 title={isZero ? `${day} ${fmtHour(h)} → No data (gap)` : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles`}
                                 className={`w-10 h-8 rounded hover:ring-2 ${isZero ? "hover:ring-red-500" : "hover:ring-blue-400"} cursor-pointer border-2`}
                                 style={{
                                   background: isZero ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 6px)` : cellColor,
                                   borderColor: isZero ? (d ? "#ef4444" : "#dc2626") : "transparent",
                                   borderStyle: isZero ? "dashed" : "solid",
-                                }}
-                              />
+                                }} />
                             );
                           })}
                         </div>
@@ -1997,21 +2042,14 @@ export default function McAnalytics({ analyticsRows, d }) {
                 </div>
               </div>
 
-              {/* Class Type by Time Interval (class files only) */}
+              {/* Class Type by Time Interval */}
               {kind === "class" && classIntervalSeries.keys.length > 0 && (
                 <div className={`${card} p-4`}>
                   <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                     <p className={secTitle + " mb-0"}>Class Type by Time Interval</p>
                     <ChartTypeDropdown chartKey="classInterval" value={chartTypes.classInterval} onChange={(v) => setChartType("classInterval", v)} d={d} />
                   </div>
-                  {renderMultiSeries(
-                    chartTypes.classInterval,
-                    classIntervalSeries.data,
-                    classIntervalSeries.keys,
-                    classIntervalSeries.keys,
-                    palette,
-                    260,
-                  )}
+                  {renderMultiSeries(chartTypes.classInterval, classIntervalSeries.data, classIntervalSeries.keys, classIntervalSeries.keys, palette, 260)}
                 </div>
               )}
             </div>
@@ -2020,38 +2058,27 @@ export default function McAnalytics({ analyticsRows, d }) {
           {/* ── Distribution Tab ─────────────────────────────────────── */}
           {chartTab === "distribution" && (
             <div className={`grid gap-4 grid-cols-1 ${kind === "class" ? "lg:grid-cols-2" : ""}`}>
-              {/* Class Distribution */}
               {kind === "class" && (
                 <div className={`${card} p-4`}>
                   <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                     <p className={secTitle + " mb-0"}>Class Distribution</p>
                     <ChartTypeDropdown chartKey="classDistribution" value={chartTypes.classDistribution} onChange={(v) => setChartType("classDistribution", v)} d={d} />
                   </div>
-                  {renderSingleSeries(
-                    chartTypes.classDistribution,
-                    classData,
-                    "count",
-                    "vehicles",
-                    barColor,
-                    240,
-                    "label",
-                    (props) => <ClassTip {...props} d={d} totalCount={classTotalCount} />,
-                  )}
+                  {renderSingleSeries(chartTypes.classDistribution, classData, "count", "vehicles", barColor, 240, "label", (props) => <ClassTip {...props} d={d} totalCount={classTotalCount} />)}
                 </div>
               )}
-
-              {/* Hourly Distribution — volume files */}
               {kind === "volume" && (
                 <div className={`${card} p-4 lg:col-span-2`}>
                   <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-                    <p className={secTitle + " mb-0"}>Hourly Distribution (24-Hour)</p>
+                    <div className="flex items-center gap-2">
+                      <p className={secTitle + " mb-0"}>Hourly Distribution (24-Hour)</p>
+                      <GapBadge count={hourlyVolumeData.filter(r => r.count == null).length} d={d} />
+                    </div>
                     <ChartTypeDropdown chartKey="hourlyDistribution" value={chartTypes.hourlyDistribution} onChange={(v) => setChartType("hourlyDistribution", v)} d={d} />
                   </div>
                   {renderSingleSeries(chartTypes.hourlyDistribution, hourlyVolumeData, "count", "vehicles", d ? "#ec4899" : "#db2777", 220, "hour")}
                 </div>
               )}
-
-              {/* Day of Week Distribution */}
               <div className={`${card} p-4`}>
                 <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                   <p className={secTitle + " mb-0"}>Day of Week Distribution</p>
@@ -2059,7 +2086,6 @@ export default function McAnalytics({ analyticsRows, d }) {
                 </div>
                 {renderSingleSeries(chartTypes.dayOfWeek, dayOfWeekData, "count", "vehicles", d ? "#10b981" : "#059669", 240, "short")}
               </div>
-
             </div>
           )}
 
@@ -2071,14 +2097,7 @@ export default function McAnalytics({ analyticsRows, d }) {
                   <p className={secTitle + " mb-0"}>Direction 1 vs Direction 2</p>
                   <ChartTypeDropdown chartKey="dirComparison" value={chartTypes.dirComparison} onChange={(v) => setChartType("dirComparison", v)} d={d} />
                 </div>
-                {renderMultiSeries(
-                  chartTypes.dirComparison,
-                  directionComparisonData,
-                  ["dir1", "dir2"],
-                  ["Direction 1", "Direction 2"],
-                  [d ? "#f59e0b" : "#d97706", d ? "#8b5cf6" : "#7c3aed"],
-                  260,
-                )}
+                {renderMultiSeries(chartTypes.dirComparison, directionComparisonData, ["dir1", "dir2"], ["Direction 1", "Direction 2"], [d ? "#f59e0b" : "#d97706", d ? "#8b5cf6" : "#7c3aed"], 260)}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className={`${card} px-4 py-3`}>
@@ -2130,12 +2149,12 @@ export default function McAnalytics({ analyticsRows, d }) {
                 </div>
                 <div className={`${card} px-4 py-3`}>
                   <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>Largest Hourly Rise</p>
-                  <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{detailInsights.largestRise ? `${detailInsights.largestRise.from} -> ${detailInsights.largestRise.to}` : "—"}</p>
+                  <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{detailInsights.largestRise ? `${detailInsights.largestRise.from} → ${detailInsights.largestRise.to}` : "—"}</p>
                   <p className={`text-xs ${d ? "text-emerald-400" : "text-emerald-600"}`}>{detailInsights.largestRise ? `+${detailInsights.largestRise.delta.toLocaleString()} vehicles` : "No data"}</p>
                 </div>
                 <div className={`${card} px-4 py-3`}>
                   <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>Largest Hourly Drop</p>
-                  <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{detailInsights.largestDrop ? `${detailInsights.largestDrop.from} -> ${detailInsights.largestDrop.to}` : "—"}</p>
+                  <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{detailInsights.largestDrop ? `${detailInsights.largestDrop.from} → ${detailInsights.largestDrop.to}` : "—"}</p>
                   <p className={`text-xs ${d ? "text-rose-400" : "text-rose-600"}`}>{detailInsights.largestDrop ? `${detailInsights.largestDrop.delta.toLocaleString()} vehicles` : "No data"}</p>
                 </div>
               </div>
