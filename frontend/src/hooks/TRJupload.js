@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { waitForCreatedBy } from "../api/ad.js";
 import { browseGcs, searchTrjFolders } from "../api/gcs.js";
-import { detectTrjFiles, ingestTrjToDatabase, validateTrjJobTransData } from "../api/upload.js";
+import { cancelTrjIngest, detectTrjFiles, ingestTrjToDatabase, validateTrjJobTransData } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { buildDestinationPrefix, isSafePathSegment, parseProjectInput } from "../lib/uploadClassification.js";
@@ -69,6 +69,9 @@ export function useTrjUpload({
   const [projectId, setProjectId] = useState("");
   const [locationId, setLocationId] = useState("");
   const [loading, setLoading] = useState(false);
+  const [canceling, setCanceling] = useState(false);
+  const [trjJobId, setTrjJobId] = useState("");
+  const trjRequestIdRef = useRef("");
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
   const [trjProgress, setTrjProgress] = useState(0);
@@ -165,6 +168,9 @@ export function useTrjUpload({
     setBannerAlert(null);
     setResult(null);
     setTrjProgress(0);
+    setCanceling(false);
+    setTrjJobId("");
+    trjRequestIdRef.current = "";
     resetDbValidation();
   };
 
@@ -359,7 +365,10 @@ export function useTrjUpload({
     if (!destinationReady || !trjSourceReady || !trjFilesReady || loading) return;
 
     const requestId = newRequestId();
+    trjRequestIdRef.current = requestId;
     setLoading(true);
+    setCanceling(false);
+    setTrjJobId("");
     setBannerAlert(null);
     setResult(null);
     setTrjProgress(0);
@@ -370,6 +379,7 @@ export function useTrjUpload({
           project_id: projectId.trim(),
           location_id: locationId.trim(),
           source_prefix: trjSourcePrefix,
+          onAccepted: (jobId) => setTrjJobId(jobId || ""),
         },
         requestId,
         (status) => {
@@ -405,6 +415,39 @@ export function useTrjUpload({
       });
     } finally {
       setLoading(false);
+      setCanceling(false);
+    }
+  };
+
+  const onCancelUpload = async () => {
+    if (!trjJobId || canceling) return;
+    setCanceling(true);
+    try {
+      const status = await cancelTrjIngest(trjJobId, trjRequestIdRef.current || newRequestId());
+      const nextStatus = String(status?.status || "").toLowerCase();
+      if (nextStatus === "completed") {
+        setCanceling(false);
+        setBannerAlert(null);
+        return;
+      }
+      if (nextStatus === "failed") {
+        setCanceling(false);
+        setBannerAlert({
+          summary: status?.error || "TRJ ingest finished with an error before cancellation could be applied.",
+          technical: `Job id: ${trjJobId}`,
+        });
+        return;
+      }
+      setBannerAlert({
+        summary: "Cancel requested. Waiting for the worker to stop safely.",
+        technical: `Job id: ${trjJobId}`,
+      });
+    } catch (err) {
+      setCanceling(false);
+      setBannerAlert({
+        summary: "Could not reach the backend to cancel. The TRJ job may still be running.",
+        technical: err?.message || `Job id: ${trjJobId}`,
+      });
     }
   };
 
@@ -429,6 +472,7 @@ export function useTrjUpload({
     isTrjUpload,
     isBtUpload: false,
     trjProgress,
+    trjJobId,
     trjDetection,
     trjFilesReady,
     trjSourceReady,
@@ -507,6 +551,7 @@ export function useTrjUpload({
     onCloseDataVisual: () => {},
     onRefreshDataVisual: () => {},
     loading,
+    canceling,
     uploadProgress: null,
     canUpload,
     canRetryFailed: false,
@@ -520,6 +565,7 @@ export function useTrjUpload({
     showMetrocountExistingModal: false,
     metrocountExistingFiles: [],
     onUpload,
+    onCancelUpload,
     onCancelConfirm: () => {},
     onConfirmUpload: () => {},
     onCancelMetrocountExistingConfirm: () => {},
