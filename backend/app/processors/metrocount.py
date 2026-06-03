@@ -1392,6 +1392,9 @@ def ingest_mc_txt_rows(
         "footer_lines_raw": parsed.get("footer_lines_raw"),
         "raw_text": parsed.get("raw_text"),
         "interval_count": len(parsed.get("rows", [])),
+        # Persist the raw-content sha256 at creation so the existing-file check
+        # can match duplicates by content regardless of filename/project.
+        "content_hash": source.get("object_etag"),
     }
     dim = job_trans_store.create_dim_job_trans(
         db,
@@ -1439,6 +1442,9 @@ def ingest_mc_class_txt_rows(
         "footer_lines_raw": parsed.get("footer_lines_raw"),
         "raw_text": parsed.get("raw_text"),
         "interval_count": len(parsed.get("rows", [])),
+        # Persist the raw-content sha256 at creation so the existing-file check
+        # can match duplicates by content regardless of filename/project.
+        "content_hash": source.get("object_etag"),
     }
     capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
     dim = job_trans_store.create_dim_job_trans(

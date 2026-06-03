@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -421,7 +421,12 @@ def find_existing_source_by_hash(
         .where(DimJobTrans.source == source)
         .where(DimJobTrans.trans_type == "source_file")
         .where(DimJobTrans.payload["status"].astext == "downloaded")
-        .where(DimJobTrans.payload["content_hash"].astext == content_hash)
+        .where(
+            or_(
+                func.lower(DimJobTrans.payload["content_hash"].astext) == content_hash.lower(),
+                func.lower(DimJobTrans.payload["object_etag"].astext) == content_hash.lower(),
+            )
+        )
         .order_by(DimJobTrans.created_at.desc())
         .limit(1)
     )
@@ -439,7 +444,9 @@ def find_existing_sources_by_hashes(
     Matching on the file's sha256 content hash is independent of filename or
     project resolution, so a previously uploaded file is detected even when its
     name carries a movement/direction suffix or the project ID was typed
-    differently. Returns newest-first; callers pick the latest per hash.
+    differently. New rows store the hash as payload.content_hash; older rows may
+    only have it as payload.object_etag. Returns newest-first; callers pick the
+    latest per hash.
     """
     cleaned = [str(h).strip().lower() for h in (content_hashes or []) if str(h).strip()]
     if not cleaned:
@@ -450,7 +457,12 @@ def find_existing_sources_by_hashes(
         .where(DimJobTrans.source == source)
         .where(DimJobTrans.trans_type == "source_file")
         .where(DimJobTrans.payload["status"].astext == "downloaded")
-        .where(func.lower(DimJobTrans.payload["content_hash"].astext).in_(cleaned))
+        .where(
+            or_(
+                func.lower(DimJobTrans.payload["content_hash"].astext).in_(cleaned),
+                func.lower(DimJobTrans.payload["object_etag"].astext).in_(cleaned),
+            )
+        )
         .order_by(DimJobTrans.created_at.desc())
     )
     return list(db.scalars(stmt).all())
