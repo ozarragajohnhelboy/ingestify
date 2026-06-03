@@ -493,6 +493,36 @@ def find_existing_sources_by_filenames(
     return list(db.scalars(stmt).all())
 
 
+def find_existing_sources_by_filenames_global(
+    db: Session,
+    *,
+    source: str,
+    file_names: list[str],
+) -> list[DimJobTrans]:
+    """Find prior downloaded source files by filename across **all** projects.
+
+    Used as a fallback when no project reference can be derived from the
+    filename (e.g. the file has no numeric project-ID prefix). This ensures
+    the "existing file" modal still fires for any previously uploaded file
+    whose name matches, regardless of which project it was stored under.
+    Returns newest-first; callers pick the latest per name.
+    """
+    cleaned = [str(name).strip() for name in (file_names or []) if str(name).strip()]
+    if not cleaned:
+        return []
+
+    lowered = [name.lower() for name in cleaned]
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.source == source)
+        .where(DimJobTrans.trans_type == "source_file")
+        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(func.lower(DimJobTrans.file_name).in_(lowered))
+        .order_by(DimJobTrans.created_at.desc())
+    )
+    return list(db.scalars(stmt).all())
+
+
 def find_source_dim_for_run(db: Session, *, run_trans_id: UUID) -> DimJobTrans | None:
     stmt = (
         select(DimJobTrans)

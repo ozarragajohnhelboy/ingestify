@@ -112,6 +112,18 @@ export function useBtUpload(shell = {}) {
     files: [],
   });
 
+  /**
+   * Tracks the lowercase filenames of every MetroCount file that was
+   * successfully saved or recognised as a duplicate in the most recent upload
+   * session. Unlike `result` (which is cleared by resetUploadSession), this ref
+   * is only overwritten when a new upload completes, so it remains available
+   * when the user immediately re-selects files after upload. Used to guarantee
+   * the existing-file modal fires for same-filename re-uploads even when the
+   * backend hash check returns no match (e.g. the source_file record is still
+   * being committed asynchronously).
+   */
+  const lastMcUploadedNamesRef = useRef(new Set());
+
   /** Pre-upload completeness check modal (BT only). */
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -1022,13 +1034,60 @@ export function useBtUpload(shell = {}) {
       // Pair each task's display name with its file so names and content
       // hashes stay index-aligned for the existing-file check.
       const namedTasks = metrocountPlan.tasks
-        .map((item) => ({ name: item.fileName || item.file?.name, file: item.file }))
+        .map((item) => ({ name: item.fileName || item.file?.name, file: item.file, pendingFilenameConflict: item.pendingFilenameConflict }))
         .filter((t) => t.name);
       const fileNames = namedTasks.map((t) => t.name);
       const fileHashes = await sha256HexOfFiles(namedTasks.map((t) => t.file));
       const projectRef = projectId.trim() || undefined;
+
+      // Two-layer local conflict detection — both must be checked because they
+      // cover different scenarios:
+      //
+      // 1. pendingFilenameConflict: set when the user drops a file whose name
+      //    matches an item *currently in the queue* (non-empty queue scenario).
+      //
+      // 2. lastMcUploadedNamesRef: persists the filenames from the most recent
+      //    completed upload session. resetUploadSession() does NOT clear this
+      //    ref, so it catches the most common case: re-uploading the same
+      //    filename right after a successful upload (queue was cleared, so
+      //    pendingFilenameConflict would always be false there).
+      const localConflictNames = new Set(
+        namedTasks
+          .filter(
+            (t) =>
+              t.pendingFilenameConflict ||
+              lastMcUploadedNamesRef.current.has(String(t.name).trim().toLowerCase())
+          )
+          .map((t) => String(t.name).trim().toLowerCase())
+      );
+
       const data = await checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes);
-      const existing = Array.isArray(data?.existing) ? data.existing : [];
+      const fromBackend = Array.isArray(data?.existing) ? data.existing : [];
+
+      // Merge: start with backend results, then inject any local filename
+      // conflicts that the backend did not return (e.g. file not yet in DB,
+      // or source record not yet committed by the async worker).
+      const existingByName = new Map(
+        fromBackend.map((e) => [String(e.file_name).trim().toLowerCase(), e])
+      );
+      for (const name of localConflictNames) {
+        if (!existingByName.has(name)) {
+          // File has the same name as a recently uploaded or queued item but
+          // the backend did not return a match — still show the modal so the
+          // user is explicitly aware they are re-uploading the file.
+          const displayName = namedTasks.find(
+            (t) => String(t.name).trim().toLowerCase() === name
+          )?.name ?? name;
+          existingByName.set(name, {
+            file_name: displayName,
+            trans_id: "",
+            created_at: null,
+            changes_found: true,
+          });
+        }
+      }
+
+      const existing = [...existingByName.values()];
       if (existing.length > 0) {
         setLoading(false);
         setMetrocountExistingFiles(existing);
@@ -1064,12 +1123,34 @@ export function useBtUpload(shell = {}) {
     await waitForCreatedBy();
 
     if (isMetrocountUpload) {
+      // Intercept setResult so we can record uploaded filenames before the
+      // queue is cleared. lastMcUploadedNamesRef is NOT reset by
+      // resetUploadSession, so it stays available when the user immediately
+      // re-picks files after a successful upload.
+      const setResultWithTracking = (resultOrUpdater) => {
+        setResult((prev) => {
+          const next = typeof resultOrUpdater === "function" ? resultOrUpdater(prev) : resultOrUpdater;
+          if (next) {
+            const names = new Set(lastMcUploadedNamesRef.current);
+            for (const row of (next.dbRows || [])) {
+              const name = String(row.fileName || "").trim().toLowerCase();
+              if (name) names.add(name);
+            }
+            for (const row of (next.uploaded || [])) {
+              const name = String(row.filename || "").trim().toLowerCase();
+              if (name) names.add(name);
+            }
+            lastMcUploadedNamesRef.current = names;
+          }
+          return next;
+        });
+      };
       await uploadMetrocountQueue({
         metrocountPlan,
         projectId,
         setLoading,
         setBannerAlert,
-        setResult,
+        setResult: setResultWithTracking,
         setRetryQueue,
         setUploadProgress,
         setPostUploadMinimalUi,

@@ -193,27 +193,54 @@ export async function appendMetrocountItems(
     setBannerAlert({ summary: "MetroCount accepts .txt or .prn files only." });
     return;
   }
-  const seen = new Set(fileItems.map((item) => metrocountFileKey(item.file)));
+  // Build a lookup of existing queue items by lowercase filename so we can
+  // detect when the same filename is re-added (possibly with changed content).
+  const existingByName = new Map(
+    fileItems.map((item) => [getBaseName(item.relativePath).toLowerCase(), item])
+  );
+  // Also track exact file-identity keys to skip truly identical drops.
+  const seenKeys = new Set(fileItems.map((item) => metrocountFileKey(item.file)));
+
   const dedupedIncoming = [];
+  const seenInBatch = new Set();
   for (const file of mcFiles) {
     const key = metrocountFileKey(file);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const nameLower = file.name.toLowerCase();
+    // Skip if this exact file object (name+size+lastModified) is already
+    // in the queue or was already processed in this batch.
+    if (seenKeys.has(key) || seenInBatch.has(key)) continue;
+    seenInBatch.add(key);
     const mcKind = await detectMetrocountKind(file);
     const fileMovement = movementFromFilename(file.name);
+    const isFilenameConflict = existingByName.has(nameLower);
     dedupedIncoming.push({
       file,
       relativePath: file.name,
       mcKind,
       fileMovement,
       requiresMovementChoice: mcKind === "class" && !fileMovement,
+      // Flag set when this file replaces an existing queue item with the same
+      // filename. The upload confirm modal will always show for these files so
+      // the user is aware they are re-uploading.
+      pendingFilenameConflict: isFilenameConflict,
     });
   }
   if (!dedupedIncoming.length) {
     setBannerAlert({ summary: "All selected files are already in queue." });
     return;
   }
-  const next = [...fileItems, ...dedupedIncoming];
+
+  // Replace existing queue entries that share a filename with incoming files;
+  // append genuinely new files at the end.
+  const replacedNames = new Set(
+    dedupedIncoming
+      .filter((item) => item.pendingFilenameConflict)
+      .map((item) => item.file.name.toLowerCase())
+  );
+  const retained = fileItems.filter(
+    (item) => !replacedNames.has(getBaseName(item.relativePath).toLowerCase())
+  );
+  const next = [...retained, ...dedupedIncoming];
   setFileItems(next);
   setFolderLabel(`${next.length} MetroCount file(s)`);
   setPostUploadMinimalUi(false);

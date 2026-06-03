@@ -119,18 +119,13 @@ function fmtHour(h) {
   return h < 12 ? `${h}am` : `${h - 12}pm`;
 }
 
-function inferMovementConfigFromFileName(fileName) {
+function hasDirectionTokenInFileName(fileName) {
   const safe = String(fileName || "").trim();
-  if (!safe) return { hasBound: false, movementOptions: [] };
+  if (!safe) return false;
   const stem = safe.replace(/\.[^/.]+$/, "");
   const parts = stem.split(/[\s_-]+/).filter(Boolean);
   const token = (parts[1] || "").toUpperCase();
-  const match = token.match(/^([NSEW])B?\d*$/);
-  if (!match) return { hasBound: false, movementOptions: [] };
-  const bound = match[1];
-  if (bound === "N" || bound === "S") return { hasBound: true, movementOptions: ["NT", "ST"] };
-  if (bound === "E" || bound === "W") return { hasBound: true, movementOptions: ["ET", "WT"] };
-  return { hasBound: false, movementOptions: [] };
+  return /^[NSEW]B?\d*$/.test(token);
 }
 
 function detectSuddenShifts(series) {
@@ -711,17 +706,15 @@ export default function McAnalytics({ analyticsRows, d }) {
   );
   const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
   const rawRows = useMemo(() => activeFile?.rows ?? [], [activeFile]);
-  const fileMovementConfig = useMemo(
-    () => inferMovementConfigFromFileName(activeFile?.fileName),
+  const fileHasDirectionToken = useMemo(
+    () => hasDirectionTokenInFileName(activeFile?.fileName),
     [activeFile?.fileName],
   );
-  const movements = useMemo(() => {
-    const fromData = [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort();
-    if (fileMovementConfig.hasBound && fileMovementConfig.movementOptions.length > 0) {
-      return fileMovementConfig.movementOptions;
-    }
-    return fromData;
-  }, [rawRows, fileMovementConfig]);
+  const movements = useMemo(
+    () => [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort(),
+    [rawRows],
+  );
+  const movementFilterOptions = fileHasDirectionToken ? ["all"] : (movements.length > 1 ? ["all", ...movements] : []);
   const lanes = useMemo(
     () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
     [rawRows],
@@ -1653,10 +1646,10 @@ export default function McAnalytics({ analyticsRows, d }) {
           </div>
         ) : null}
 
-        {movements.length > 1 && (
+        {movementFilterOptions.length > 0 && (
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Dir</span>
-            {["all", ...movements].map((m) => (
+            {movementFilterOptions.map((m) => (
               <button key={m} onClick={() => setMovement(m)} className={`${chipBase} ${movement === m ? chipOn : chipOff}`}>{m === "all" ? "All" : m}</button>
             ))}
           </div>

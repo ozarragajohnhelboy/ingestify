@@ -41,13 +41,18 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
       >
         <h2 className={`text-base font-bold ${theme.text}`}>Existing MetroCount files detected</h2>
         <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-          The following filenames already exist in the database for the resolved project.
-          Continuing will add a new version transaction for each file.
+          The following files already exist in the database. Continuing will add a new
+          version transaction for each file.
         </p>
         <ul className={`max-h-52 overflow-y-auto text-xs space-y-1.5 rounded-xl border p-3 ${theme.cardInner}`}>
           {preview.map((row, index) => (
-            <li key={`${row.file_name}-${index}`} className={`font-mono break-all ${theme.text}`}>
-              {row.file_name}
+            <li key={`${row.file_name}-${index}`} className={`flex flex-wrap items-center gap-2 ${theme.text}`}>
+              <span className="font-mono break-all">{row.file_name}</span>
+              {row.changes_found ? (
+                <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                  Changes found
+                </span>
+              ) : null}
             </li>
           ))}
           {remaining > 0 ? (
