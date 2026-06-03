@@ -130,6 +130,7 @@ def ingest_trj_files_to_database(
     location_id: str,
     source_prefix: str | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
     created_by: str | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
@@ -211,6 +212,8 @@ def ingest_trj_files_to_database(
             )
 
         for index, blob in enumerate(blobs_to_process, start=1):
+            if cancel_check and cancel_check():
+                raise InterruptedError("TRJ ingest canceled by user.")
             object_name = str(blob.name)
             file_name = Path(object_name).name
             source = {
@@ -222,11 +225,14 @@ def ingest_trj_files_to_database(
 
             logger.info("Downloading TRJ from GCS: %s", object_name)
             try:
+                content = blob.download_as_bytes()
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
                 dim_file = ingest_trj_bytes(
                     db,
                     run=trj_ingest_job,
                     source=source,
-                    content=blob.download_as_bytes(),
+                    content=content,
                 )
             except AttributeError:
                 with tempfile.TemporaryDirectory() as tmpdir:

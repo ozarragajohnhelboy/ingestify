@@ -15,6 +15,7 @@ from app.services.async_jobs import (
     find_completed_async_job_by_idempotency_key,
     get_async_job,
     get_async_job_payload,
+    is_async_job_cancel_requested,
     set_async_job_progress,
     set_async_job_status,
 )
@@ -70,6 +71,17 @@ def _record_trj_progress(job_id: str, progress: dict) -> None:
         session.close()
 
 
+def _trj_cancel_requested(job_id: str) -> bool:
+    session = get_session_factory()()
+    try:
+        return is_async_job_cancel_requested(session, job_id=job_id)
+    except Exception:
+        logger.exception("TRJ cancel check failed for job %s", job_id)
+        return False
+    finally:
+        session.close()
+
+
 def _complete_trj_job(job_id: str, result: dict) -> None:
     last_exc: Exception | None = None
     for attempt in range(3):
@@ -101,6 +113,8 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
         current = get_async_job(session, job_id=envelope.job_id)
         if current is not None and current.status == AsyncJobStatus.COMPLETED.value:
             return current.payload.get("result") if current.payload else {}
+        if current is not None and current.status == AsyncJobStatus.CANCELED.value:
+            return {}
 
         if envelope.job_type == AsyncJobType.TRJ_INGEST:
             acquired, lock_keys = _try_acquire_trj_job_lock(session, envelope.job_id)
@@ -109,6 +123,15 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 session.rollback()
                 return {}
             trj_lock_keys = lock_keys
+            if _trj_cancel_requested(envelope.job_id):
+                set_async_job_status(
+                    session,
+                    job_id=envelope.job_id,
+                    status=AsyncJobStatus.CANCELED,
+                    error="TRJ processing was canceled before database work started.",
+                )
+                session.commit()
+                return {}
 
         if envelope.job_type != AsyncJobType.TRJ_INGEST:
             duplicate = find_completed_async_job_by_idempotency_key(
@@ -144,14 +167,36 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
             return result
 
         if envelope.job_type == AsyncJobType.TRJ_INGEST:
-            result = ingest_trj_files_to_database(
-                session,
-                project_id=str(payload.get("project_id") or ""),
-                location_id=str(payload.get("location_id") or ""),
-                source_prefix=payload.get("source_prefix"),
-                progress_callback=lambda progress: _record_trj_progress(envelope.job_id, progress),
-                created_by=created_by,
-            )
+            try:
+                result = ingest_trj_files_to_database(
+                    session,
+                    project_id=str(payload.get("project_id") or ""),
+                    location_id=str(payload.get("location_id") or ""),
+                    source_prefix=payload.get("source_prefix"),
+                    progress_callback=lambda progress: _record_trj_progress(envelope.job_id, progress),
+                    cancel_check=lambda: _trj_cancel_requested(envelope.job_id),
+                    created_by=created_by,
+                )
+            except InterruptedError as exc:
+                session.rollback()
+                set_async_job_status(
+                    session,
+                    job_id=envelope.job_id,
+                    status=AsyncJobStatus.CANCELED,
+                    error=str(exc) or "TRJ processing was canceled.",
+                )
+                session.commit()
+                return {}
+            if _trj_cancel_requested(envelope.job_id):
+                session.rollback()
+                set_async_job_status(
+                    session,
+                    job_id=envelope.job_id,
+                    status=AsyncJobStatus.CANCELED,
+                    error="TRJ processing was canceled before commit. No database rows were saved.",
+                )
+                session.commit()
+                return {}
             session.commit()
             _complete_trj_job(envelope.job_id, result)
             return result

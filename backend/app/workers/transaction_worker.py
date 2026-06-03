@@ -50,6 +50,19 @@ def main() -> None:
                     if current is not None and current.status == AsyncJobStatus.COMPLETED.value:
                         ch.basic_ack(delivery_tag=method.delivery_tag)
                         return
+                    if current is not None and current.status == AsyncJobStatus.CANCELED.value:
+                        ch.basic_ack(delivery_tag=method.delivery_tag)
+                        return
+                    if current is not None and current.status == AsyncJobStatus.CANCELING.value:
+                        set_async_job_status(
+                            session,
+                            job_id=envelope.job_id,
+                            status=AsyncJobStatus.CANCELED,
+                            error="TRJ processing was canceled before database work started.",
+                        )
+                        session.commit()
+                        ch.basic_ack(delivery_tag=method.delivery_tag)
+                        return
 
                     if envelope.job_type != AsyncJobType.TRJ_INGEST:
                         duplicate = find_completed_async_job_by_idempotency_key(
