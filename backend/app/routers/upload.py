@@ -115,6 +115,10 @@ class PlotRequest(BaseModel):
         None,
         description="Optional NN-NNNNNN project for Locations List dim_loc (dominant CSV project in batch)",
     )
+    content_b64: str | None = Field(
+        None,
+        description="Optional file bytes (base64). When set, plot uses these bytes instead of downloading from GCS.",
+    )
 
 
 class PlotResponse(BaseModel):
@@ -633,12 +637,20 @@ async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotRespons
     Called by the frontend after each eligible file finishes uploading.
     GCS errors or DB errors are returned as plotted=False (never raise 5xx).
     """
+    plot_bytes: bytes | None = None
+    if body.content_b64:
+        try:
+            plot_bytes = decode_validation_b64(body.content_b64)
+        except ValueError as exc:
+            raise _err(400, "INVALID_PLOT_CONTENT", str(exc), request) from exc
+
     outcome = execute_plot_job(
         gcs_uri=body.gcs_uri,
         object_name=body.object_name,
         destination_prefix=body.destination_prefix,
         plot_project_code=body.plot_project_code,
         created_by=getattr(request.state, "created_by", None),
+        file_bytes=plot_bytes,
     )
     _log_event(
         request,

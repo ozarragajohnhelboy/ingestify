@@ -3,7 +3,7 @@ import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidat
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
-import { ConfirmUploadModal, BtPreUploadCheckModal } from "./components/ConfirmUploadModal.jsx";
+import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
@@ -14,6 +14,7 @@ import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
+import { sanitizeProjectIdInput } from "./lib/uploadClassification.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
 
 /** Centered app column — ~75% viewport width, capped on ultrawide screens. */
@@ -129,6 +130,53 @@ function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d,
   );
 }
 
+function TrjCancelConfirmModal({ onConfirm, onCancel, d, theme }) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
+      onClick={onCancel}
+    >
+      <div
+        className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="space-y-2">
+          <h2 className={`text-base font-bold ${theme.text}`}>Cancel TRJ processing?</h2>
+          <p className={`text-sm leading-relaxed ${theme.textSub}`}>
+            This will stop the current TRJ processing run.
+          </p>
+        </div>
+        <div className={`rounded-xl border p-4 text-sm leading-relaxed ${theme.cardInner} ${theme.textSub}`}>
+          Files already checked during this run will not be saved to the database. You can start processing again later.
+        </div>
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
+              d
+                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                : "border-slate-300 text-slate-600 hover:border-slate-400"
+            }`}
+          >
+            Keep Processing
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${
+              d ? "bg-red-500 text-white hover:bg-red-400" : "bg-red-600 text-white hover:bg-red-700"
+            }`}
+          >
+            Cancel Processing
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [activeUploadTab, setActiveUploadTab] = useState("bt");
@@ -151,6 +199,7 @@ export default function App() {
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
+  const [showTrjCancelConfirm, setShowTrjCancelConfirm] = useState(false);
 
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
@@ -160,7 +209,8 @@ export default function App() {
   }, [trjResultTab]);
   useEffect(() => {
     if (!u.isTrjUpload) setShowTrjProcessConfirm(false);
-  }, [u.isTrjUpload]);
+    if (!u.isTrjUpload || !u.loading) setShowTrjCancelConfirm(false);
+  }, [u.isTrjUpload, u.loading]);
 
   // Fetch the Windows AD user once on mount and set as default header for all uploads.
   useEffect(() => {
@@ -488,15 +538,6 @@ export default function App() {
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
-      {u.isBtUpload && u.showPreUploadCheck && (
-        <BtPreUploadCheckModal
-          missingItems={u.preUploadMissingItems}
-          onProceed={u.onProceedDespiteMissingItems}
-          onCancel={u.onCancelPreUploadCheck}
-          d={u.d}
-          theme={u.theme}
-        />
-      )}
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
         <BtUploadReviewModal
           diff={u.uploadReviewDiff}
@@ -533,6 +574,17 @@ export default function App() {
             void u.onUpload();
           }}
           onCancel={() => setShowTrjProcessConfirm(false)}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
+      {u.isTrjUpload && showTrjCancelConfirm && (
+        <TrjCancelConfirmModal
+          onConfirm={() => {
+            setShowTrjCancelConfirm(false);
+            void u.onCancelUpload();
+          }}
+          onCancel={() => setShowTrjCancelConfirm(false)}
           d={u.d}
           theme={u.theme}
         />
@@ -784,7 +836,7 @@ export default function App() {
                 <input
                   type="text"
                   value={u.projectId}
-                  onChange={(e) => u.setProjectId(e.target.value)}
+                  onChange={(e) => u.setProjectId(sanitizeProjectIdInput(e.target.value))}
                   placeholder="e.g. 26-360050"
                   className={`${u.inputCls} ${
                     u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
@@ -800,8 +852,9 @@ export default function App() {
                 )}
                 {u.projectId.trim() && !u.projectIdValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Use one folder name only. Do not include slashes, <span className="font-mono">.</span>, or{" "}
-                    <span className="font-mono">..</span>.
+                    Use digits only: <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
+                    <span className="font-mono">26-360050</span>) or{" "}
+                    <span className="font-mono">26-360050-001</span> with a numeric extension. No letters.
                   </p>
                 )}
               </div>
@@ -1331,26 +1384,51 @@ export default function App() {
 
             {!u.postUploadMinimalUi && (
               <div className={`border-t pt-5 ${u.theme.divider}`}>
-                <button
-                  type="button"
-                  disabled={!u.canUpload}
-                  onClick={u.isTrjUpload ? () => setShowTrjProcessConfirm(true) : u.onUpload}
-                  className={`flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
-                    u.canUpload ? u.theme.btn : u.theme.btnDisabled
-                  }`}
-                >
-                  {u.loading ? (
-                    <>
-                      <Spinner size={15} />
-                      {u.isTrjUpload ? "Processing…" : "Uploading…"}
-                    </>
-                  ) : (
-                    u.isTrjUpload ? "Process" : "Upload"
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={!u.canUpload}
+                    onClick={u.isTrjUpload ? () => setShowTrjProcessConfirm(true) : u.onUpload}
+                    className={`flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
+                      u.canUpload ? u.theme.btn : u.theme.btnDisabled
+                    }`}
+                  >
+                    {u.loading ? (
+                      <>
+                        <Spinner size={15} />
+                        {u.isTrjUpload ? "Processing…" : "Uploading…"}
+                      </>
+                    ) : (
+                      u.isTrjUpload ? "Process" : "Upload"
+                    )}
+                  </button>
+                  {u.isTrjUpload && u.loading && (
+                    <button
+                      type="button"
+                      disabled={u.canceling || !u.trjJobId}
+                      onClick={() => setShowTrjCancelConfirm(true)}
+                      className={`flex items-center justify-center gap-2 rounded-xl border px-5 py-3 text-sm font-semibold transition-all duration-200 ${
+                        u.canceling || !u.trjJobId
+                          ? "cursor-not-allowed border-slate-500/40 text-slate-400 opacity-70"
+                          : u.d
+                            ? "border-red-400/50 bg-red-950/30 text-red-100 hover:bg-red-900/40"
+                            : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                      }`}
+                    >
+                      {u.canceling ? (
+                        <>
+                          <Spinner size={15} />
+                          Canceling…
+                        </>
+                      ) : (
+                        "Cancel"
+                      )}
+                    </button>
                   )}
-                </button>
+                </div>
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Process stays disabled until both Project ID and Location / Custom ID are valid.
+                    Process stays disabled until Project ID is valid (digits only, e.g. 26-360050) and Location / Custom ID is set.
                   </p>
                 )}
                 {u.isTrjUpload && u.destinationReady && !u.trjSourceReady && (
@@ -1378,7 +1456,7 @@ export default function App() {
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until Project ID is a valid folder name.
+                    Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
                   </p>
                 )}
                 {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (

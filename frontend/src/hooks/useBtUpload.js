@@ -36,7 +36,6 @@ import {
   buildGeneratedUploadPlan,
   dbPlotType,
   checkProjectIdMajorityMismatch,
-  checkBtUploadCompleteness,
   findFilesWithoutProjectCode,
   getBaseName,
   getExtension,
@@ -47,6 +46,7 @@ import {
   groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
+import { BT_SKIP_GCS_OVERWRITE } from "../lib/featureFlags.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UPLOAD_TABS } from "../lib/uploadConstants.js";
 import {
@@ -113,8 +113,6 @@ export function useBtUpload(shell = {}) {
   });
 
   /** Pre-upload completeness check modal (BT only). */
-  const [showPreUploadCheck, setShowPreUploadCheck] = useState(false);
-  const [preUploadMissingItems, setPreUploadMissingItems] = useState([]);
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / removed files */
@@ -860,8 +858,6 @@ export function useBtUpload(shell = {}) {
     setCsvValidationOk(true);
     setCsvValidating(false);
     csvValidationGen.current += 1;
-    setShowPreUploadCheck(false);
-    setPreUploadMissingItems([]);
     setShowConfirmModal(false);
     setConfirmModalKind(null);
     setUploadReviewDiff(null);
@@ -973,27 +969,7 @@ export function useBtUpload(shell = {}) {
     if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk) {
       return;
     }
-    // Folder pick mode only — skip missing-folder warning when uploading individual files.
-    if (filePickMode === "folder") {
-      const missing = checkBtUploadCompleteness(fileItems);
-      if (missing.length > 0) {
-        setPreUploadMissingItems(missing);
-        setShowPreUploadCheck(true);
-        return;
-      }
-    }
     void _runPrepareBtUpload();
-  };
-
-  const onProceedDespiteMissingItems = () => {
-    setShowPreUploadCheck(false);
-    setPreUploadMissingItems([]);
-    void _runPrepareBtUpload({ skipReadyConfirm: true });
-  };
-
-  const onCancelPreUploadCheck = () => {
-    setShowPreUploadCheck(false);
-    setPreUploadMissingItems([]);
   };
 
   const onUpload = () => {
@@ -1213,7 +1189,14 @@ export function useBtUpload(shell = {}) {
       }
 
       const btUploadConfig = isBtUpload
-        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        ? {
+            plotTypeFn: btDbPlotType,
+            isLocationsListFn: isBtLocationsListPath,
+            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
+            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
+              ? new Set((reviewChoices?.diff?.overwrites || []).map((e) => e.object_name))
+              : new Set(),
+          }
         : {};
       const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
         tasks,
@@ -1301,7 +1284,14 @@ export function useBtUpload(shell = {}) {
       }
 
       const btRetryConfig = isBtUpload
-        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        ? {
+            plotTypeFn: btDbPlotType,
+            isLocationsListFn: isBtLocationsListPath,
+            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
+            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
+              ? new Set((uploadReviewDiff?.overwrites || []).map((e) => e.object_name))
+              : new Set(),
+          }
         : {};
       const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
         await executeResumableUpload(
@@ -1486,10 +1476,6 @@ export function useBtUpload(shell = {}) {
     canUpload,
     canRetryFailed,
     // pre-upload completeness check modal
-    showPreUploadCheck,
-    preUploadMissingItems,
-    onProceedDespiteMissingItems,
-    onCancelPreUploadCheck,
     // confirm modal
     showConfirmModal,
     confirmModalKind,
