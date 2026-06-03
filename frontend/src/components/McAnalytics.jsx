@@ -7,7 +7,7 @@ import {
   RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
   Treemap,
   ComposedChart,
-  XAxis, YAxis, CartesianGrid, Tooltip,
+  XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea,
   ResponsiveContainer,
   PieChart, Pie, Cell, Legend,
   ZAxis,
@@ -272,12 +272,17 @@ function StatCard({ label, value, sub, d }) {
 
 function ChartTip({ active, payload, label, d }) {
   if (!active || !payload?.length) return null;
+  const visible = payload.filter(p => p.name !== "_nullIndicator");
+  if (!visible.length) return null;
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 max-w-[200px] truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
-      {payload.map((p, i) => (
-        <p key={i} style={{ color: p.color }}>
-          <strong>{Number(p.value).toLocaleString()}</strong> {p.name}
+      {visible.map((p, i) => (
+        <p key={i} style={{ color: p.value == null ? "#ef4444" : p.color }}>
+          {p.value == null
+            ? <><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing)</span></>
+            : <><strong>{Number(p.value).toLocaleString()}</strong> {p.name}</>
+          }
         </p>
       ))}
     </div>
@@ -308,6 +313,7 @@ function ClassTip({ active, payload, label, d, totalCount = 0 }) {
 function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
   const maxVal = Math.max(...data.map((r) => Number(r[valueKey]) || 0), 1);
   const accent = d ? [56, 189, 248] : [37, 99, 235];
+  const totalSum = data.reduce((s, r) => s + (Number(r[valueKey]) || 0), 0);
   return (
     <div className="overflow-auto" style={{ maxHeight: height }}>
       <table className="w-full text-xs border-collapse">
@@ -321,23 +327,36 @@ function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
         </thead>
         <tbody>
           {data.map((row, i) => {
-            const val = Number(row[valueKey]) || 0;
+            const isNull = row[valueKey] == null;
+            const val = isNull ? 0 : Number(row[valueKey]) || 0;
             const pct = (val / maxVal) * 100;
-            const totalSum = data.reduce((s, r) => s + (Number(r[valueKey]) || 0), 0);
             const share = totalSum > 0 ? ((val / totalSum) * 100).toFixed(1) : "0.0";
             return (
-              <tr key={i} className={`border-t ${d ? "border-slate-700/40 hover:bg-slate-700/30" : "border-slate-100 hover:bg-slate-50"} transition-colors`}>
-                <td className={`px-3 py-1.5 font-medium ${d ? "text-slate-300" : "text-slate-700"}`}>{row[labelKey]}</td>
-                <td className={`px-3 py-1.5 text-right font-mono font-semibold ${d ? "text-slate-100" : "text-slate-900"}`}>{val.toLocaleString()}</td>
-                <td className="px-3 py-1.5 w-32">
-                  <div className={`h-4 rounded-sm overflow-hidden ${d ? "bg-slate-700" : "bg-slate-200"}`}>
-                    <div
-                      className="h-full rounded-sm transition-all"
-                      style={{ width: `${pct}%`, backgroundColor: `rgba(${accent[0]},${accent[1]},${accent[2]},0.8)` }}
-                    />
-                  </div>
+              <tr key={i} className={`border-t ${
+                isNull
+                  ? d ? "border-red-900/40 bg-red-950/20" : "border-red-100 bg-red-50/60"
+                  : d ? "border-slate-700/40 hover:bg-slate-700/30" : "border-slate-100 hover:bg-slate-50"
+              } transition-colors`}>
+                <td className={`px-3 py-1.5 font-medium ${isNull ? (d ? "text-red-400" : "text-red-600") : (d ? "text-slate-300" : "text-slate-700")}`}>
+                  {row[labelKey]}
+                  {isNull && <span className={`ml-1.5 text-[9px] px-1 py-0.5 rounded font-bold ${d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-600"}`}>MISSING</span>}
                 </td>
-                <td className={`px-3 py-1.5 text-right font-mono text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>{share}%</td>
+                <td className={`px-3 py-1.5 text-right font-mono font-semibold ${isNull ? (d ? "text-red-400" : "text-red-500") : (d ? "text-slate-100" : "text-slate-900")}`}>
+                  {isNull ? "—" : val.toLocaleString()}
+                </td>
+                <td className="px-3 py-1.5 w-32">
+                  {isNull ? (
+                    <div className={`h-4 rounded-sm overflow-hidden relative ${d ? "bg-slate-700" : "bg-slate-200"}`}
+                      style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.15)"} 0px, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.15)"} 3px, transparent 3px, transparent 8px)` }} />
+                  ) : (
+                    <div className={`h-4 rounded-sm overflow-hidden ${d ? "bg-slate-700" : "bg-slate-200"}`}>
+                      <div className="h-full rounded-sm transition-all" style={{ width: `${pct}%`, backgroundColor: `rgba(${accent[0]},${accent[1]},${accent[2]},0.8)` }} />
+                    </div>
+                  )}
+                </td>
+                <td className={`px-3 py-1.5 text-right font-mono text-[11px] ${isNull ? (d ? "text-red-400" : "text-red-500") : (d ? "text-slate-400" : "text-slate-500")}`}>
+                  {isNull ? "—" : `${share}%`}
+                </td>
               </tr>
             );
           })}
@@ -350,12 +369,16 @@ function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
 // ── Bubble chart (single series) ─────────────────────────────────────────────
 function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }) {
   const maxVal = Math.max(...data.map((r) => Number(r[valueKey]) || 0), 1);
-  const scatterData = data.map((row, i) => ({
-    x: i,
-    y: Number(row[valueKey]) || 0,
-    z: Math.max(8, Math.sqrt((Number(row[valueKey]) || 0) / maxVal) * 40),
-    label: row[labelKey],
-  }));
+  // Skip null entries — they have no meaningful position/size
+  const scatterData = data
+    .map((row, i) => ({
+      x: i,
+      y: Number(row[valueKey]) || 0,
+      z: Math.max(8, Math.sqrt((Number(row[valueKey]) || 0) / maxVal) * 40),
+      label: row[labelKey],
+      isNull: row[valueKey] == null,
+    }))
+    .filter((pt) => !pt.isNull);
   const axisColor = d ? "#64748b" : "#94a3b8";
   const gridColor = d ? "rgba(71,85,105,0.2)" : "rgba(148,163,184,0.15)";
   return (
@@ -385,7 +408,7 @@ function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }) {
 
 // ── Inline heatmap (single series — shows value intensity as cell color) ──────
 function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220 }) {
-  const vals = data.map((r) => Number(r[valueKey]) || 0);
+  const vals = data.map((r) => (r[valueKey] == null ? 0 : Number(r[valueKey]) || 0));
   const maxVal = Math.max(...vals, 1);
   const accent = color
     ? color.startsWith("#")
@@ -401,27 +424,33 @@ function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220 }) {
     return alpha > 0.55 ? "#fff" : (d ? "#cbd5e1" : "#334155");
   };
   const perRow = Math.ceil(Math.sqrt(data.length * 1.5));
+  const nullCount = data.filter(row => row[valueKey] == null).length;
   return (
     <div style={{ maxHeight: height, overflowY: "auto" }}>
       <div className="flex flex-wrap gap-1 p-1">
         {data.map((row, i) => {
-          const val = Number(row[valueKey]) || 0;
-          const pct = maxVal > 0 ? ((val / maxVal) * 100).toFixed(0) : 0;
+          const isNull = row[valueKey] == null;
+          const val = isNull ? 0 : Number(row[valueKey]) || 0;
           return (
             <div
               key={i}
-              title={`${row[labelKey]}: ${val.toLocaleString()} vehicles`}
-              className="flex flex-col items-center justify-center rounded text-center transition-all cursor-default"
+              title={isNull ? `${row[labelKey]}: Missing / No data (gap in database)` : `${row[labelKey]}: ${val.toLocaleString()} vehicles`}
+              className="flex flex-col items-center justify-center rounded text-center transition-all cursor-default hover:ring-2"
               style={{
                 width: `calc(${100 / perRow}% - 4px)`,
                 minWidth: 40,
                 padding: "6px 4px",
-                backgroundColor: cellBg(val),
-                color: textColor(val),
+                background: isNull
+                  ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 0px, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 9px)`
+                  : cellBg(val),
+                color: isNull ? (d ? "#f87171" : "#dc2626") : textColor(val),
+                border: isNull ? `2px dashed ${d ? "rgba(239,68,68,0.5)" : "rgba(220,38,38,0.4)"}` : "none",
+                outlineColor: isNull ? (d ? "#ef4444" : "#dc2626") : (d ? "#3b82f6" : "#2563eb"),
               }}
             >
               <span className="text-[10px] font-bold leading-tight truncate w-full text-center">{row[labelKey]}</span>
-              <span className="text-[9px] mt-0.5 opacity-80">{val.toLocaleString()}</span>
+              <span className="text-[9px] mt-0.5 opacity-80">{isNull ? "—" : val.toLocaleString()}</span>
+              {isNull && <span className="text-[8px] mt-0.5 font-bold">GAP</span>}
             </div>
           );
         })}
@@ -430,6 +459,10 @@ function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220 }) {
         <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
         <div className="flex-1 h-2 rounded-full" style={{ background: `linear-gradient(to right, rgba(${accent.join(",")},0.08), rgba(${accent.join(",")},1))` }} />
         <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({maxVal.toLocaleString()})</span>
+        <span className="ml-3 flex items-center gap-1.5">
+          <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 0px, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 3px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 3px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 7px)`, borderColor: `${d ? "rgba(239,68,68,0.5)" : "rgba(220,38,38,0.4)"}` }} />
+          <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing ({nullCount})</span>
+        </span>
       </div>
     </div>
   );
@@ -488,12 +521,28 @@ function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, d, heig
   const allVals = data.flatMap((row) => seriesKeys.map((k) => Number(row[k]) || 0));
   const maxVal = Math.max(...allVals, 1);
   const cellBg = (val) => {
-    const alpha = Math.min(1, 0.05 + (val / maxVal) * 0.95);
-    return `rgba(56,189,248,${alpha.toFixed(2)})`;
+    if (val === 0) return d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)";
+    // Green (low) to Red (high) gradient
+    const ratio = Math.min(1, val / maxVal);
+    if (ratio < 0.5) {
+      // Green to Yellow: 0 -> 0.5
+      const t = ratio * 2;
+      const r = Math.round(34 + (255 - 34) * t);
+      const g = Math.round(197 + (193 - 197) * t);
+      const b = Math.round(94 + (61 - 94) * t);
+      return `rgba(${r},${g},${b},0.8)`;
+    } else {
+      // Yellow to Red: 0.5 -> 1
+      const t = (ratio - 0.5) * 2;
+      const r = Math.round(255);
+      const g = Math.round(193 - (193 - 59) * t);
+      const b = Math.round(61 - (61 - 13) * t);
+      return `rgba(${r},${g},${b},0.9)`;
+    }
   };
   const textColor = (val) => {
     const alpha = val / maxVal;
-    return alpha > 0.5 ? "#fff" : (d ? "#94a3b8" : "#475569");
+    return alpha > 0.5 ? "#fff" : (d ? "#cbd5e1" : "#475569");
   };
   return (
     <div className="overflow-auto" style={{ maxHeight: height }}>
@@ -514,14 +563,20 @@ function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, d, heig
               <td className={`px-3 py-1 font-medium ${d ? "text-slate-300" : "text-slate-700"}`}>{row[labelKey]}</td>
               {seriesKeys.map((key) => {
                 const val = Number(row[key]) || 0;
+                const isNull = row[key] == null;
                 return (
                   <td key={key} className="px-1 py-0.5">
                     <div
-                      title={`${row[labelKey]} / ${key}: ${val.toLocaleString()}`}
-                      className="rounded text-center text-[10px] font-semibold py-1"
-                      style={{ backgroundColor: cellBg(val), color: textColor(val) }}
+                      title={isNull ? `${row[labelKey]} / ${key}: Missing / Gap` : `${row[labelKey]} / ${key}: ${val.toLocaleString()}`}
+                      className="rounded text-center text-[10px] font-semibold py-1 border"
+                      style={{
+                        background: isNull ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 8px)` : cellBg(val),
+                        color: isNull ? (d ? "#f87171" : "#dc2626") : textColor(val),
+                        borderColor: isNull ? (d ? "#ef4444" : "#dc2626") : "transparent",
+                        borderWidth: isNull ? "2px" : "1px",
+                      }}
                     >
-                      {val > 0 ? val.toLocaleString() : "—"}
+                      {isNull ? "GAP" : (val > 0 ? val.toLocaleString() : "—")}
                     </div>
                   </td>
                 );
@@ -531,9 +586,11 @@ function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, d, heig
         </tbody>
       </table>
       <div className="flex items-center gap-2 mt-2 px-2 pb-1">
-        <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
-        <div className="flex-1 h-2 rounded-full" style={{ background: "linear-gradient(to right, rgba(56,189,248,0.05), rgba(56,189,248,1))" }} />
-        <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({maxVal.toLocaleString()})</span>
+        <span className={`text-[9px] font-semibold ${d ? "text-green-400" : "text-green-600"}`}>Low (Green)</span>
+        <div className="flex-1 h-2.5 rounded-full" style={{ background: "linear-gradient(to right, rgba(34,197,94,0.8), rgba(255,193,61,0.8), rgba(239,68,68,0.9))" }} />
+        <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {maxVal.toLocaleString()}</span>
+        <span className="ml-2 inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, transparent 3px, transparent 6px)`, borderColor: d ? "#ef4444" : "#dc2626" }} />
+        <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing</span>
       </div>
     </div>
   );
@@ -692,7 +749,10 @@ export default function McAnalytics({ analyticsRows, d }) {
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
+      const ex = byTs.get(r.interval_start) ?? { sum: 0, hasData: false, hasNull: false };
+      if (r.count_value == null) { ex.hasNull = true; }
+      else { ex.sum += r.count_value; ex.hasData = true; }
+      byTs.set(r.interval_start, ex);
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
@@ -701,21 +761,51 @@ export default function McAnalytics({ analyticsRows, d }) {
       const byDay = new Map();
       for (const [ts, v] of sorted) {
         const k = ts.slice(0, 10);
-        byDay.set(k, (byDay.get(k) ?? 0) + v);
+        if (!byDay.has(k)) byDay.set(k, { sum: 0, hasData: false, hasNull: false });
+        const entry = byDay.get(k);
+        if (v.hasData) { entry.sum += v.sum; entry.hasData = true; }
+        if (v.hasNull) entry.hasNull = true;
       }
-      return [...byDay.entries()].map(([day, count]) => ({
-        label: new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-        count,
-      }));
+      // Fill in calendar gaps between first and last observed day as missing (null)
+      const sortedDayKeys = [...byDay.keys()].sort();
+      if (sortedDayKeys.length >= 2) {
+        const cursor = new Date(sortedDayKeys[0] + "T00:00:00Z");
+        const endDay = new Date(sortedDayKeys.at(-1) + "T00:00:00Z");
+        while (cursor <= endDay) {
+          const k = cursor.toISOString().slice(0, 10);
+          if (!byDay.has(k)) byDay.set(k, { sum: 0, hasData: false, hasNull: true });
+          cursor.setUTCDate(cursor.getUTCDate() + 1);
+        }
+      }
+      return [...byDay.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([day, v]) => ({
+          label: new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+          count: v.hasData ? v.sum : (v.hasNull ? null : 0),
+        }));
     }
-    const byHour = new Array(24).fill(0);
+    // Hourly view: MetroCount files have exactly 24 × 1-hr intervals per day.
+    // Any hour slot with no rows at all is a missing timestamp — mark as null, not 0.
+    const byHour = Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false }));
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
       const hour = dt.getUTCHours();
-      byHour[hour] += r.count_value ?? 0;
+      if (r.count_value == null) { byHour[hour].hasNull = true; }
+      else { byHour[hour].sum += r.count_value; byHour[hour].hasData = true; }
     }
-    return byHour.map((count, h) => ({ label: fmtHour(h), hourNum: h, count }));
+    // If the file has any data at all, every hour with zero rows is a missing interval
+    const anyHourHasRows = byHour.some((v) => v.hasData || v.hasNull);
+    if (anyHourHasRows) {
+      byHour.forEach((v) => {
+        if (!v.hasData && !v.hasNull) v.hasNull = true;
+      });
+    }
+    return byHour.map((v, h) => ({
+      label: fmtHour(h),
+      hourNum: h,
+      count: v.hasData ? v.sum : (v.hasNull ? null : 0),
+    }));
   }, [rows, kind]);
 
   // ── Class Distribution ─────────────────────────────────────────────
@@ -848,14 +938,27 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   // ── Hourly Volume ──────────────────────────────────────────────────
   const hourlyVolumeData = useMemo(() => {
-    const byHour = new Array(24).fill(0);
+    const byHour = Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false }));
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
       const hour = dt.getUTCHours();
-      byHour[hour] += r.count_value ?? 0;
+      if (r.count_value == null) { byHour[hour].hasNull = true; }
+      else { byHour[hour].sum += r.count_value; byHour[hour].hasData = true; }
     }
-    return byHour.map((count, h) => ({ hour: fmtHour(h), label: fmtHour(h), hourNum: h, count }));
+    // MetroCount = 24 × 1-hr intervals. Any hour with zero rows is a missing timestamp, not true zero.
+    const anyHourHasRows = byHour.some((v) => v.hasData || v.hasNull);
+    if (anyHourHasRows) {
+      byHour.forEach((v) => {
+        if (!v.hasData && !v.hasNull) v.hasNull = true;
+      });
+    }
+    return byHour.map((v, h) => ({
+      hour: fmtHour(h),
+      label: fmtHour(h),
+      hourNum: h,
+      count: v.hasData ? v.sum : (v.hasNull ? null : 0),
+    }));
   }, [rows]);
 
   // ── Detail Insights ────────────────────────────────────────────────
@@ -982,6 +1085,12 @@ export default function McAnalytics({ analyticsRows, d }) {
 
     if (chartType === "pie" || chartType === "donut") {
       const RADIAN = Math.PI / 180;
+      // Separate nulls from real data — add a "Missing" slice for nulls
+      const nullCount = data.filter((r) => r[dataKey] == null).length;
+      const pieData = [
+        ...data.filter((r) => r[dataKey] != null),
+        ...(nullCount > 0 ? [{ [labelKey]: `🔴 DATABASE GAPS`, [dataKey]: nullCount, _isMissing: true }] : []),
+      ];
       const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent, index }) => {
         const r = innerRadius + (outerRadius - innerRadius) * 0.5;
         const x = cx + r * Math.cos(-midAngle * RADIAN);
@@ -990,49 +1099,134 @@ export default function McAnalytics({ analyticsRows, d }) {
         return <text x={x} y={y} fill="#fff" textAnchor="middle" dominantBaseline="central" fontSize={9} fontWeight="bold">{`${(percent * 100).toFixed(0)}%`}</text>;
       };
       return (
-        <ResponsiveContainer width="100%" height={height}>
-          <PieChart>
-            <Pie data={data} dataKey={dataKey} nameKey={labelKey}
-              cx="50%" cy="50%"
-              innerRadius={chartType === "donut" ? "45%" : 0}
-              outerRadius="72%"
-              labelLine={false}
-              label={renderLabel}
-            >
-              {data.map((_, i) => <Cell key={i} fill={palette[i % palette.length]} />)}
-            </Pie>
-            <Tooltip formatter={(v) => [Number(v).toLocaleString(), name]} contentStyle={{ background: d ? "#0f172a" : "#fff", border: `1px solid ${d ? "#334155" : "#e2e8f0"}`, borderRadius: 8, fontSize: 11 }} />
-            <Legend wrapperStyle={{ fontSize: 10 }} formatter={(val) => val} />
-          </PieChart>
-        </ResponsiveContainer>
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <PieChart>
+              <Pie data={pieData} dataKey={dataKey} nameKey={labelKey}
+                cx="50%" cy="50%"
+                innerRadius={chartType === "donut" ? "45%" : 0}
+                outerRadius="72%"
+                labelLine={false}
+                label={renderLabel}
+              >
+                {pieData.map((entry, i) => (
+                  <Cell key={i} fill={entry._isMissing ? (d ? "#ef4444" : "#dc2626") : palette[i % palette.length]} fillOpacity={entry._isMissing ? 0.75 : 1} stroke={entry._isMissing ? (d ? "#7f1d1d" : "#991b1b") : "none"} strokeWidth={entry._isMissing ? 2 : 0} />
+                ))}
+              </Pie>
+              <Tooltip
+                formatter={(v, n, props) => {
+                  if (props.payload?._isMissing) return [`${v} gap(s) / missing data points`, "Database Gaps"];
+                  return [Number(v).toLocaleString(), name];
+                }}
+                contentStyle={{ background: d ? "#0f172a" : "#fff", border: `1px solid ${d ? "#334155" : "#e2e8f0"}`, borderRadius: 8, fontSize: 11 }}
+              />
+              <Legend wrapperStyle={{ fontSize: 10 }} formatter={(val) => val} />
+            </PieChart>
+          </ResponsiveContainer>
+          {nullCount > 0 && (
+            <div className={`flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg`} style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+              <div className="w-4 h-4 rounded-full border-2" style={{ backgroundColor: d ? "#ef4444" : "#dc2626", borderColor: d ? "#7f1d1d" : "#991b1b" }} />
+              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+                Red slice = {nullCount} missing/null data point{nullCount > 1 ? "s" : ""}
+              </span>
+            </div>
+          )}
+        </>
       );
     }
 
     if (chartType === "radar") {
+      // Radar can't show gaps — replace nulls with 0 but mark them via a secondary dot series
+      const radarData = data.map((row) => ({
+        ...row,
+        [dataKey]: row[dataKey] == null ? 0 : row[dataKey],
+        _isNull: row[dataKey] == null,
+      }));
+      const hasNulls = radarData.some((r) => r._isNull);
+      const nullCount = radarData.filter((r) => r._isNull).length;
       return (
-        <ResponsiveContainer width="100%" height={height}>
-          <RadarChart data={data} margin={commonMargin}>
-            <PolarGrid stroke={gridColor} />
-            <PolarAngleAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} />
-            <PolarRadiusAxis tick={{ fill: axisColor, fontSize: 8 }} />
-            <Radar name={name} dataKey={dataKey} stroke={color} fill={color} fillOpacity={0.3} />
-            <Tooltip content={TipComp} />
-          </RadarChart>
-        </ResponsiveContainer>
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <RadarChart data={radarData} margin={commonMargin}>
+              <PolarGrid stroke={gridColor} />
+              <PolarAngleAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} />
+              <PolarRadiusAxis tick={{ fill: axisColor, fontSize: 8 }} />
+              <Radar name={name} dataKey={dataKey} stroke={color} fill={color} fillOpacity={0.3} />
+              <Tooltip content={(props) => {
+                if (!props.active || !props.payload?.length) return null;
+                const row = props.payload[0]?.payload;
+                return (
+                  <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                    <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{row?.[labelKey]}</p>
+                    {row?._isNull
+                      ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap — shown as 0)</span></p>
+                      : <p style={{ color: color }}><strong>{Number(row?.[dataKey]).toLocaleString()}</strong> {name}</p>
+                    }
+                  </div>
+                );
+              }} />
+            </RadarChart>
+          </ResponsiveContainer>
+          {hasNulls && (
+            <div className={`flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg`} style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+                ⚠ {nullCount} missing/null value{nullCount > 1 ? "s" : ""} plotted as 0 on radar (gaps cannot be shown)
+              </span>
+            </div>
+          )}
+        </>
       );
     }
 
     if (chartType === "hbar") {
+      // Coerce nulls to 0 for layout but color them red
+      const hbarData = data.map((row) => ({ ...row, [dataKey]: row[dataKey] ?? 0 }));
+      const hasNullBars = data.some((r) => r[dataKey] == null);
       return (
-        <ResponsiveContainer width="100%" height={height}>
-          <BarChart data={data} layout="vertical" margin={{ top: 4, right: 30, bottom: 4, left: 30 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} horizontal={false} />
-            <XAxis type="number" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-            <YAxis type="category" dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={36} />
-            <Tooltip content={TipComp} />
-            <Bar dataKey={dataKey} name={name} fill={color} radius={[0, 3, 3, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <BarChart data={hbarData} layout="vertical" margin={{ top: 4, right: 30, bottom: 4, left: 30 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} horizontal={false} />
+              <XAxis type="number" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <YAxis type="category" dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={36} />
+              <Tooltip content={(props) => {
+                if (!props.active || !props.payload?.length) return null;
+                const entry = props.payload[0];
+                const origRow = data.find((r) => r[labelKey] === props.label);
+                const isNull = origRow?.[dataKey] == null;
+                return (
+                  <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                    <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{props.label}</p>
+                    {isNull
+                      ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
+                      : <p style={{ color: entry.fill }}><strong>{Number(entry.value).toLocaleString()}</strong> {name}</p>
+                    }
+                  </div>
+                );
+              }} />
+              <Bar dataKey={dataKey} name={name} radius={[0, 3, 3, 0]}>
+                {hbarData.map((entry, i) => {
+                  const isNull = data[i]?.[dataKey] == null;
+                  return (
+                    <Cell
+                      key={i}
+                      fill={isNull ? (d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)") : color}
+                      stroke={isNull ? (d ? "#ef4444" : "#dc2626") : "none"}
+                      strokeWidth={isNull ? 2 : 0}
+                      strokeDasharray={isNull ? "4 3" : undefined}
+                    />
+                  );
+                })}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+          {hasNullBars && (
+            <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg" style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+              <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
+              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>⚠ Red bars indicate missing / null data (gap in database)</span>
+            </div>
+          )}
+        </>
       );
     }
 
@@ -1049,59 +1243,81 @@ export default function McAnalytics({ analyticsRows, d }) {
     }
 
     if (chartType === "scatter") {
-      const scatterData = data.map((item, i) => ({ x: i, y: Number(item[dataKey]) || 0, label: item[labelKey] }));
+      // Null points are omitted — they have no valid Y value to plot
+      const scatterData = data
+        .map((item, i) => ({ x: i, y: Number(item[dataKey]) || 0, label: item[labelKey], isNull: item[dataKey] == null }))
+        .filter((pt) => !pt.isNull);
+      const nullLabels = data.filter((r) => r[dataKey] == null).map((r) => r[labelKey]);
       return (
-        <ResponsiveContainer width="100%" height={height}>
-          <ScatterChart margin={commonMargin}>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-            <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={Math.floor(data.length / 8)} />
-            <YAxis type="number" dataKey="y" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-            <ZAxis range={[30, 30]} />
-            <Tooltip cursor={{ strokeDasharray: "3 3" }} content={(props) => {
-              if (!props.active || !props.payload?.length) return null;
-              const pt = props.payload[0].payload;
-              return (
-                <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
-                  <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{pt.label}</p>
-                  <p style={{ color }}><strong>{Number(pt.y).toLocaleString()}</strong> {name}</p>
-                </div>
-              );
-            }} />
-            <Scatter name={name} data={scatterData} fill={color} />
-          </ScatterChart>
-        </ResponsiveContainer>
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <ScatterChart margin={commonMargin}>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+              <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={Math.floor(data.length / 8)} />
+              <YAxis type="number" dataKey="y" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <ZAxis range={[30, 30]} />
+              <Tooltip cursor={{ strokeDasharray: "3 3" }} content={(props) => {
+                if (!props.active || !props.payload?.length) return null;
+                const pt = props.payload[0].payload;
+                return (
+                  <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                    <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{pt.label}</p>
+                    <p style={{ color }}><strong>{Number(pt.y).toLocaleString()}</strong> {name}</p>
+                  </div>
+                );
+              }} />
+              <Scatter name={name} data={scatterData} fill={color} />
+            </ScatterChart>
+          </ResponsiveContainer>
+          {nullLabels.length > 0 && (
+            <div className={`flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg`} style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+                ⚠ {nullLabels.length} missing point{nullLabels.length > 1 ? "s" : ""} omitted from scatter: {nullLabels.slice(0, 5).join(", ")}{nullLabels.length > 5 ? ` +${nullLabels.length - 5} more` : ""}
+              </span>
+            </div>
+          )}
+        </>
       );
     }
 
     if (chartType === "waterfall") {
-      const wfData = buildWaterfallData(data);
+      // Skip null entries in waterfall — they break the running total flow
+      const nonNullData = data.filter((r) => r[dataKey] != null);
+      const nullLabels = data.filter((r) => r[dataKey] == null).map((r) => r[labelKey]);
+      const wfData = buildWaterfallData(nonNullData);
       return (
-        <ResponsiveContainer width="100%" height={height}>
-          <ComposedChart data={wfData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-            <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} angle={-45} textAnchor="end" height={60} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-            <Tooltip content={(props) => {
-              if (!props.active || !props.payload?.length) return null;
-              const row = props.payload[0]?.payload;
-              return (
-                <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
-                  <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{row?.[labelKey]}</p>
-                  <p style={{ color }}><strong>{Number(row?.value).toLocaleString()}</strong> {name}</p>
-                  <p className={`text-[10px] mt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>Cumulative: {Number(row?.total).toLocaleString()}</p>
-                </div>
-              );
-            }} />
-            {/* Invisible base bar to stack on */}
-            <Bar dataKey="base" stackId="wf" fill="transparent" legendType="none" />
-            <Bar dataKey="value" stackId="wf" name={name} radius={[2, 2, 0, 0]}
-              fill={color}
-              label={false}
-            >
-              {wfData.map((entry, i) => <Cell key={i} fill={entry.isNeg ? (d ? "#f87171" : "#dc2626") : color} />)}
-            </Bar>
-          </ComposedChart>
-        </ResponsiveContainer>
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <ComposedChart data={wfData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} angle={-45} textAnchor="end" height={60} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <Tooltip content={(props) => {
+                if (!props.active || !props.payload?.length) return null;
+                const row = props.payload[0]?.payload;
+                return (
+                  <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                    <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{row?.[labelKey]}</p>
+                    <p style={{ color }}><strong>{Number(row?.value).toLocaleString()}</strong> {name}</p>
+                    <p className={`text-[10px] mt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>Cumulative: {Number(row?.total).toLocaleString()}</p>
+                  </div>
+                );
+              }} />
+              {/* Invisible base bar to stack on */}
+              <Bar dataKey="base" stackId="wf" fill="transparent" legendType="none" />
+              <Bar dataKey="value" stackId="wf" name={name} radius={[2, 2, 0, 0]} fill={color} label={false}>
+                {wfData.map((entry, i) => <Cell key={i} fill={entry.isNeg ? (d ? "#f87171" : "#dc2626") : color} />)}
+              </Bar>
+            </ComposedChart>
+          </ResponsiveContainer>
+          {nullLabels.length > 0 && (
+            <div className={`flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg`} style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+                ⚠ {nullLabels.length} missing period{nullLabels.length > 1 ? "s" : ""} excluded from waterfall: {nullLabels.slice(0, 5).join(", ")}{nullLabels.length > 5 ? ` +${nullLabels.length - 5} more` : ""}
+              </span>
+            </div>
+          )}
+        </>
       );
     }
 
@@ -1120,49 +1336,135 @@ export default function McAnalytics({ analyticsRows, d }) {
     // Standard: area, line, bar, stackedArea (single series → same as area)
     const angleOpts = data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
     if (chartType === "area" || chartType === "stackedArea") {
+      const nullPoints = data.filter(item => item[dataKey] == null);
       return (
-        <ResponsiveContainer width="100%" height={height}>
-          <AreaChart data={data} margin={commonMargin}>
-            <defs>
-              <linearGradient id={`areaGrad_${dataKey}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor={color} stopOpacity={0.3} />
-                <stop offset="95%" stopColor={color} stopOpacity={0} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-            <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-            <Tooltip content={TipComp} />
-            <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2} fill={`url(#areaGrad_${dataKey})`} dot={false} activeDot={{ r: 4 }} />
-          </AreaChart>
-        </ResponsiveContainer>
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <AreaChart data={data} margin={commonMargin}>
+              <defs>
+                <linearGradient id={`areaGrad_${dataKey}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={color} stopOpacity={0.3} />
+                  <stop offset="95%" stopColor={color} stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <Tooltip content={TipComp} />
+              {nullPoints.map((item, i) => (
+                <ReferenceArea key={i} x1={item[labelKey]} x2={item[labelKey]} 
+                  fill={d ? "rgba(239,68,68,0.35)" : "rgba(220,38,38,0.25)"} 
+                  stroke={d ? "#ef4444" : "#dc2626"} strokeWidth={1.5} strokeDasharray="3 3" />
+              ))}
+              <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2} fill={`url(#areaGrad_${dataKey})`} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
+            </AreaChart>
+          </ResponsiveContainer>
+          {nullPoints.length > 0 && (
+            <div className="flex items-center justify-center gap-1.5 mt-2">
+              <div className={`w-4 h-4 rounded border-2 border-dashed`} style={{ borderColor: d ? "#ef4444" : "#dc2626", backgroundColor: d ? "rgba(239,68,68,0.35)" : "rgba(220,38,38,0.25)" }} />
+              <span className={`text-[10px] font-medium ${d ? "text-red-400" : "text-red-600"}`}>
+                {nullPoints.length} gap{nullPoints.length > 1 ? "s" : ""} / missing data point{nullPoints.length > 1 ? "s" : ""} (highlighted in red)
+              </span>
+            </div>
+          )}
+        </>
       );
     }
     if (chartType === "line") {
+      const nullPoints = data.filter(item => item[dataKey] == null);
       return (
-        <ResponsiveContainer width="100%" height={height}>
-          <LineChart data={data} margin={commonMargin}>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-            <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-            <Tooltip content={TipComp} />
-            <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
-          </LineChart>
-        </ResponsiveContainer>
+        <>
+          <ResponsiveContainer width="100%" height={height}>
+            <LineChart data={data} margin={commonMargin}>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <Tooltip content={TipComp} />
+              {nullPoints.map((item, i) => (
+                <ReferenceArea key={i} x1={item[labelKey]} x2={item[labelKey]} 
+                  fill={d ? "rgba(239,68,68,0.35)" : "rgba(220,38,38,0.25)"} 
+                  stroke={d ? "#ef4444" : "#dc2626"} strokeWidth={1.5} strokeDasharray="3 3" />
+              ))}
+              <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
+            </LineChart>
+          </ResponsiveContainer>
+          {nullPoints.length > 0 && (
+            <div className="flex items-center justify-center gap-1.5 mt-2">
+              <div className={`w-4 h-4 rounded border-2 border-dashed`} style={{ borderColor: d ? "#ef4444" : "#dc2626", backgroundColor: d ? "rgba(239,68,68,0.35)" : "rgba(220,38,38,0.25)" }} />
+              <span className={`text-[10px] font-medium ${d ? "text-red-400" : "text-red-600"}`}>
+                {nullPoints.length} gap{nullPoints.length > 1 ? "s" : ""} / missing data point{nullPoints.length > 1 ? "s" : ""} (highlighted in red)
+              </span>
+            </div>
+          )}
+        </>
       );
     }
-    // default: bar
+    // default: bar — null values rendered as short red bars at minimum height
+    const barData = data.map((row) => ({ ...row, [dataKey]: row[dataKey] == null ? 0 : row[dataKey] }));
+    const hasNullBars = data.some((r) => r[dataKey] == null);
     return (
-      <ResponsiveContainer width="100%" height={height}>
-        <BarChart data={data} margin={commonMargin}>
-          <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-          <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-          <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-          <Tooltip content={TipComp} />
-          <Bar dataKey={dataKey} name={name} fill={color} radius={[3, 3, 0, 0]} />
-        </BarChart>
-      </ResponsiveContainer>
+      <>
+        <ResponsiveContainer width="100%" height={height}>
+          <BarChart data={barData} margin={commonMargin}>
+            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+            <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
+            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+            <Tooltip content={(props) => {
+              if (!props.active || !props.payload?.length) return null;
+              const entry = props.payload[0];
+              const origRow = data.find((r) => r[labelKey] === props.label);
+              const isNull = origRow?.[dataKey] == null;
+              return (
+                <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                  <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{props.label}</p>
+                  {isNull
+                    ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
+                    : <p style={{ color: entry.fill }}><strong>{Number(entry.value).toLocaleString()}</strong> {name}</p>
+                  }
+                </div>
+              );
+            }} />
+            <Bar dataKey={dataKey} name={name} radius={[3, 3, 0, 0]}>
+              {barData.map((entry, i) => {
+                const isNull = data[i]?.[dataKey] == null;
+                return (
+                  <Cell
+                    key={i}
+                    fill={isNull ? (d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)") : color}
+                    stroke={isNull ? (d ? "#ef4444" : "#dc2626") : "none"}
+                    strokeWidth={isNull ? 2 : 0}
+                    strokeDasharray={isNull ? "4 3" : undefined}
+                  />
+                );
+              })}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+        {hasNullBars && (
+          <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg" style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
+            <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
+            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>⚠ Red bars indicate missing / null data (gap in database)</span>
+          </div>
+        )}
+      </>
     );
+  }
+
+  // ── Null-aware bar Cell helper ──────────────────────────────────────────────
+  // Returns a red semi-transparent fill for bars where the source value is null.
+  function NullAwareBarCells({ data, dataKey, normalColor }) {
+    return data.map((entry, i) => {
+      const isNull = entry[dataKey] == null;
+      return (
+        <Cell
+          key={i}
+          fill={isNull ? (d ? "rgba(239,68,68,0.55)" : "rgba(220,38,38,0.45)") : normalColor}
+          stroke={isNull ? (d ? "#ef4444" : "#dc2626") : "none"}
+          strokeWidth={isNull ? 1 : 0}
+          strokeDasharray={isNull ? "3 2" : undefined}
+        />
+      );
+    });
   }
 
   // Multi-series renderer (classInterval, dirComparison)
@@ -1528,7 +1830,10 @@ export default function McAnalytics({ analyticsRows, d }) {
                     return (
                       <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                         <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{pd.label}</p>
-                        <p style={{ color: accentColor }}><strong>{Number(pd.count).toLocaleString()}</strong> vehicles</p>
+                        {pd.count == null
+                          ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
+                          : <p style={{ color: accentColor }}><strong>{Number(pd.count).toLocaleString()}</strong> vehicles</p>
+                        }
                         {anomaly && <p className={`mt-1 text-[10px] font-semibold ${anomaly.type === "spike" ? "text-red-500" : "text-orange-500"}`}>⚠ {anomaly.type === "spike" ? "Spike" : "Drop"}: {anomaly.pctChange > 0 ? "+" : ""}{anomaly.pctChange}%</p>}
                       </div>
                     );
@@ -1537,36 +1842,68 @@ export default function McAnalytics({ analyticsRows, d }) {
                   if (type === "area" || type === "stackedArea") {
                     const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
                     const angleOpts = volumeAnomalies.data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
+                    const nullPts = volumeAnomalies.data.filter(item => item.count == null);
                     return (
-                      <ResponsiveContainer width="100%" height={240}>
-                        <AreaChart data={volumeAnomalies.data} margin={commonMargin}>
-                          <defs>
-                            <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
-                              <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
-                            </linearGradient>
-                          </defs>
-                          <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                          <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-                          <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-                          <Tooltip content={anomalyTip} />
-                          <Area type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2} fill="url(#mcAreaGrad)" dot={anomalyDot} activeDot={{ r: 4 }} />
-                        </AreaChart>
-                      </ResponsiveContainer>
+                      <>
+                        <ResponsiveContainer width="100%" height={240}>
+                          <AreaChart data={volumeAnomalies.data} margin={commonMargin}>
+                            <defs>
+                              <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
+                                <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                            <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
+                            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                            <Tooltip content={anomalyTip} />
+                            {nullPts.map((item, i) => (
+                              <ReferenceArea key={i} x1={item.label} x2={item.label} 
+                                fill={d ? "rgba(239,68,68,0.4)" : "rgba(220,38,38,0.3)"} 
+                                stroke={d ? "#ef4444" : "#dc2626"} strokeWidth={2} strokeDasharray="4 4" />
+                            ))}
+                            <Area type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2} fill="url(#mcAreaGrad)" dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false} />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                        {nullPts.length > 0 && (
+                          <div className="flex items-center justify-center gap-1.5 mt-2">
+                            <div className={`w-4 h-4 rounded border-2 border-dashed`} style={{ borderColor: d ? "#ef4444" : "#dc2626", backgroundColor: d ? "rgba(239,68,68,0.4)" : "rgba(220,38,38,0.3)" }} />
+                            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+                              ⚠ {nullPts.length} gap{nullPts.length > 1 ? "s" : ""} detected (missing data)
+                            </span>
+                          </div>
+                        )}
+                      </>
                     );
                   }
                   if (type === "line") {
                     const angleOpts = volumeAnomalies.data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
+                    const nullPts = volumeAnomalies.data.filter(item => item.count == null);
                     return (
-                      <ResponsiveContainer width="100%" height={240}>
-                        <LineChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
-                          <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                          <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-                          <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-                          <Tooltip content={anomalyTip} />
-                          <Line type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2} dot={anomalyDot} activeDot={{ r: 4 }} />
-                        </LineChart>
-                      </ResponsiveContainer>
+                      <>
+                        <ResponsiveContainer width="100%" height={240}>
+                          <LineChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                            <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
+                            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                            <Tooltip content={anomalyTip} />
+                            {nullPts.map((item, i) => (
+                              <ReferenceArea key={i} x1={item.label} x2={item.label} 
+                                fill={d ? "rgba(239,68,68,0.4)" : "rgba(220,38,38,0.3)"} 
+                                stroke={d ? "#ef4444" : "#dc2626"} strokeWidth={2} strokeDasharray="4 4" />
+                            ))}
+                            <Line type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2} dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false} />
+                          </LineChart>
+                        </ResponsiveContainer>
+                        {nullPts.length > 0 && (
+                          <div className="flex items-center justify-center gap-1.5 mt-2">
+                            <div className={`w-4 h-4 rounded border-2 border-dashed`} style={{ borderColor: d ? "#ef4444" : "#dc2626", backgroundColor: d ? "rgba(239,68,68,0.4)" : "rgba(220,38,38,0.3)" }} />
+                            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+                              ⚠ {nullPts.length} gap{nullPts.length > 1 ? "s" : ""} detected (missing data)
+                            </span>
+                          </div>
+                        )}
+                      </>
                     );
                   }
                   return renderSingleSeries(type, volumeAnomalies.data, "count", "vehicles", accentColor, 240);
@@ -1614,15 +1951,47 @@ export default function McAnalytics({ analyticsRows, d }) {
                           <div className={`w-12 text-[11px] font-medium text-right pr-2 ${d ? "text-slate-400" : "text-slate-500"}`}>{day}</div>
                           {Array.from({ length: 24 }, (_, h) => {
                             const val = heatmap.grid[h][dow];
-                            return <div key={h} title={`${day} ${fmtHour(h)} → ${val.toLocaleString()}`} className="w-10 h-8 rounded transition-all hover:ring-2 hover:ring-blue-400 cursor-pointer" style={{ backgroundColor: heatBg(val) }} />;
+                            const isZero = val === 0;
+                            // Green (low) to Red (high) gradient
+                            let cellColor = (d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)");
+                            if (val > 0) {
+                              const ratio = Math.min(1, val / heatmap.max);
+                              if (ratio < 0.5) {
+                                const t = ratio * 2;
+                                const r = Math.round(34 + (255 - 34) * t);
+                                const g = Math.round(197 + (193 - 197) * t);
+                                const b = Math.round(94 + (61 - 94) * t);
+                                cellColor = `rgba(${r},${g},${b},0.85)`;
+                              } else {
+                                const t = (ratio - 0.5) * 2;
+                                const r = 255;
+                                const g = Math.round(193 - (193 - 59) * t);
+                                const b = Math.round(61 - (61 - 13) * t);
+                                cellColor = `rgba(${r},${g},${b},0.9)`;
+                              }
+                            }
+                            return (
+                              <div
+                                key={h}
+                                title={isZero ? `${day} ${fmtHour(h)} → No data (gap)` : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles`}
+                                className={`w-10 h-8 rounded hover:ring-2 ${isZero ? "hover:ring-red-500" : "hover:ring-blue-400"} cursor-pointer border-2`}
+                                style={{
+                                  background: isZero ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 6px)` : cellColor,
+                                  borderColor: isZero ? (d ? "#ef4444" : "#dc2626") : "transparent",
+                                  borderStyle: isZero ? "dashed" : "solid",
+                                }}
+                              />
+                            );
                           })}
                         </div>
                       );
                     })}
-                    <div className="flex items-center gap-2 mt-3 pl-12">
-                      <span className={`text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
-                      <div className="w-24 h-2.5 rounded-full" style={{ background: d ? `linear-gradient(to right, rgba(30,41,59,0.4), rgba(${heatHigh.join(",")},0.5), rgba(${heatHigh.join(",")},1))` : `linear-gradient(to right, rgba(241,245,249,0.8), rgba(${heatHigh.join(",")},0.4), rgba(${heatHigh.join(",")},1))` }} />
-                      <span className={`text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({heatmap.max.toLocaleString()})</span>
+                    <div className="flex items-center gap-2 mt-3 pl-12 flex-wrap">
+                      <span className={`text-[10px] font-semibold ${d ? "text-green-400" : "text-green-600"}`}>Low (Green)</span>
+                      <div className="w-24 h-2.5 rounded-full" style={{ background: "linear-gradient(to right, rgba(34,197,94,0.8), rgba(255,193,61,0.8), rgba(239,68,68,0.9))" }} />
+                      <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {heatmap.max.toLocaleString()}</span>
+                      <span className="ml-2 inline-block w-3 h-3 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 2px, transparent 2px, transparent 5px)`, borderColor: d ? "#ef4444" : "#dc2626" }} />
+                      <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing</span>
                     </div>
                   </div>
                 </div>

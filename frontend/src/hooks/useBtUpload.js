@@ -1005,18 +1005,28 @@ export function useBtUpload(shell = {}) {
       return;
     }
     const requestId = newRequestId();
+    setLoading(true);
+    setBannerAlert(null);
+    setResult(null);
+    setRetryQueue([]);
+    setUploadProgress(null);
+    setMetrocountExistingFiles([]);
     try {
       const fileNames = metrocountPlan.tasks.map((item) => item.fileName || item.file?.name).filter(Boolean);
       const projectRef = projectId.trim() || undefined;
       const data = await checkMetrocountExisting(fileNames, projectRef, requestId);
       const existing = Array.isArray(data?.existing) ? data.existing : [];
       if (existing.length > 0) {
+        setLoading(false);
         setMetrocountExistingFiles(existing);
         setShowMetrocountExistingModal(true);
         return;
       }
+      // Don't setLoading(false) here — _runUpload / uploadMetrocountQueue owns the loading state from here.
       await _runUpload();
     } catch (err) {
+      setLoading(false);
+      setUploadProgress(null);
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
       setBannerAlert({
         summary: `Could not verify existing MetroCount files before upload. ${summary}`,
@@ -1032,6 +1042,8 @@ export function useBtUpload(shell = {}) {
 
   const onConfirmMetrocountExisting = async () => {
     setShowMetrocountExistingModal(false);
+    setMetrocountExistingFiles([]);
+    setLoading(true);
     await _runUpload();
   };
 
@@ -1041,7 +1053,6 @@ export function useBtUpload(shell = {}) {
     if (isMetrocountUpload) {
       await uploadMetrocountQueue({
         metrocountPlan,
-        loading,
         projectId,
         setLoading,
         setBannerAlert,
