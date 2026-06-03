@@ -63,7 +63,7 @@ export function BtDbValidationPanel({
         <div>
           <p className={`text-xs font-bold uppercase tracking-wider ${theme.text}`}>DB Check</p>
           <p className={`mt-1 text-xs leading-relaxed ${theme.textSub}`}>
-            Validates <span className="font-mono">tbl_job_trans</span> records in the database.
+            Validates records in the database.
           </p>
         </div>
         <div className="flex flex-shrink-0 items-center gap-2">
