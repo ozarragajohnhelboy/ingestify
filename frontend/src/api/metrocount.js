@@ -118,10 +118,11 @@ export async function processMetrocountTxt(file, projectRef, requestId, movement
   return status.result || {};
 }
 
-export async function checkMetrocountExisting(fileNames, projectRef, requestId) {
+export async function checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes = null) {
   const payload = {
     file_names: fileNames,
     project_ref: projectRef || null,
+    file_hashes: fileHashes || null,
   };
   let attempt = 0;
   const maxAttempts = 3;
