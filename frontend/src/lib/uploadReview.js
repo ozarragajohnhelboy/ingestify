@@ -6,6 +6,13 @@ import { fetchUploadDiff, removeUploadOrphans } from "../api/upload.js";
 
 export { fetchUploadDiff, removeUploadOrphans };
 
+/** @param {string} destinationPrefix @param {string} objectName */
+export function blobNameForUpload(destinationPrefix, objectName) {
+  const prefix = destinationPrefix.trim().replace(/\/+$/, "");
+  const rel = objectName.replace(/^\/+/, "").replace(/\\/g, "/");
+  return prefix ? `${prefix}/${rel}` : rel;
+}
+
 /**
  * @param {import("../api/upload.js").UploadDiffResponse | null} diff
  */

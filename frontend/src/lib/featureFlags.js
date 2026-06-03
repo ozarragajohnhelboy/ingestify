@@ -5,6 +5,12 @@
 export const BT_DB_CHECK_ENABLED = true;
 export const BT_DATA_VISUAL_ENABLED = false;
 
+/**
+ * When true, re-uploads keep the first file in GCS (no blob replace) but still plot to DB
+ * from the user's local selection. Use when the service account lacks GCS overwrite permission.
+ */
+export const BT_SKIP_GCS_OVERWRITE = true;
+
 /** TRJ Analytics */
 export const TRJ_ANALYTICS_ENABLED = true;
 
