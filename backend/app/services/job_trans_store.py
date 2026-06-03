@@ -417,7 +417,6 @@ def find_existing_source_by_hash(
 ) -> DimJobTrans | None:
     stmt = (
         select(DimJobTrans)
-        .where(DimJobTrans.proj_id == proj_id)
         .where(DimJobTrans.source == source)
         .where(DimJobTrans.trans_type == "source_file")
         .where(DimJobTrans.payload["status"].astext == "downloaded")
@@ -430,6 +429,8 @@ def find_existing_source_by_hash(
         .order_by(DimJobTrans.created_at.desc())
         .limit(1)
     )
+    if proj_id is not None:
+        stmt = stmt.where(DimJobTrans.proj_id == proj_id)
     return db.scalars(stmt).first()
 
 

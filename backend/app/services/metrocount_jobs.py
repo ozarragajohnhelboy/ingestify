@@ -168,7 +168,7 @@ def process_metrocount_payload(
 
         existing = job_trans_store.find_existing_source_by_hash(
             db,
-            proj_id=run.proj_id,
+            proj_id=None,
             source="mc_txt",
             content_hash=content_hash,
         )
