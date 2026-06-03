@@ -25,6 +25,7 @@ def execute_plot_job(
     destination_prefix: str,
     plot_project_code: str | None = None,
     created_by: str | None = None,
+    file_bytes: bytes | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     plot_type = classify_for_plot(object_name)
@@ -55,17 +56,18 @@ def execute_plot_job(
     filename = Path(object_name).name
 
     try:
-        try:
-            file_bytes = download_blob_bytes(bucket_name, blob_name, for_bt_upload=True)
-        except Exception as exc:
-            return {
-                "plotted": False,
-                "table": None,
-                "rows_inserted": 0,
-                "skipped_reason": f"GCS download failed: {exc}",
-                "plot_type": plot_type,
-                "duration_ms": int((time.perf_counter() - t0) * 1000),
-            }
+        if file_bytes is None:
+            try:
+                file_bytes = download_blob_bytes(bucket_name, blob_name, for_bt_upload=True)
+            except Exception as exc:
+                return {
+                    "plotted": False,
+                    "table": None,
+                    "rows_inserted": 0,
+                    "skipped_reason": f"GCS download failed: {exc}",
+                    "plot_type": plot_type,
+                    "duration_ms": int((time.perf_counter() - t0) * 1000),
+                }
 
         if plot_type == "excel":
             result = plot_locations_list(

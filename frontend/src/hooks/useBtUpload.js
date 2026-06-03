@@ -45,6 +45,7 @@ import {
   parseProjectInput,
   groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
+import { BT_SKIP_GCS_OVERWRITE } from "../lib/featureFlags.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UPLOAD_TABS } from "../lib/uploadConstants.js";
 import {
@@ -1181,7 +1182,14 @@ export function useBtUpload(shell = {}) {
       }
 
       const btUploadConfig = isBtUpload
-        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        ? {
+            plotTypeFn: btDbPlotType,
+            isLocationsListFn: isBtLocationsListPath,
+            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
+            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
+              ? new Set((reviewChoices?.diff?.overwrites || []).map((e) => e.object_name))
+              : new Set(),
+          }
         : {};
       const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
         tasks,
@@ -1269,7 +1277,14 @@ export function useBtUpload(shell = {}) {
       }
 
       const btRetryConfig = isBtUpload
-        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        ? {
+            plotTypeFn: btDbPlotType,
+            isLocationsListFn: isBtLocationsListPath,
+            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
+            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
+              ? new Set((uploadReviewDiff?.overwrites || []).map((e) => e.object_name))
+              : new Set(),
+          }
         : {};
       const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
         await executeResumableUpload(

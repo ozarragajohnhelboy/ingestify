@@ -1,7 +1,9 @@
 import { initResumableUpload, plotUploadedFile } from "../api/upload.js";
+import { readFileBase64Limited } from "./btFolderValidation.js";
 import { mapPool, uploadFileResumable } from "./gcsResumable.js";
 import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
 import { friendlyUploadFailure } from "./uploadErrors.js";
+import { blobNameForUpload } from "./uploadReview.js";
 
 /**
  * @typedef {Object} UploadConfig
@@ -10,6 +12,10 @@ import { friendlyUploadFailure } from "./uploadErrors.js";
  * @property {(generatedPath: string) => boolean} [isLocationsListFn]
  *   Override the Locations-List detection used to inject `plot_project_code`.
  *   Defaults to the standard `isLocationsListPlotPath`.
+ * @property {boolean} [skipGcsOverwrite]
+ *   Keep existing GCS blobs; plot from local file bytes (no Contributor overwrite needed).
+ * @property {Set<string>} [gcsExistingPaths]
+ *   object_name paths already in GCS (from upload diff overwrites).
  */
 
 /** Max concurrent /plot calls (separate from GCS upload concurrency). */
@@ -35,7 +41,10 @@ export async function executeResumableUpload(
 ) {
   const resolvedPlotTypeFn = uploadConfig.plotTypeFn ?? dbPlotType;
   const resolvedIsLocListFn = uploadConfig.isLocationsListFn ?? isLocationsListPlotPath;
+  const skipGcsOverwrite = Boolean(uploadConfig.skipGcsOverwrite);
+  const gcsExistingPaths = uploadConfig.gcsExistingPaths ?? new Set();
   const refreshedConcurrent = limits.max_concurrent_resumable;
+  const bucket = limits.bucket || "";
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
     return { uploaded: [], errorItems: [], failedRows: [], plotPromises: [] };
@@ -65,28 +74,41 @@ export async function executeResumableUpload(
 
   const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
     try {
-      const init = await initResumableUpload(
-        {
-          destination_prefix: destinationPrefix,
-          object_name: row.generatedPath,
-          content_type: row.file.type || "application/octet-stream",
-          size_bytes: row.file.size,
-          upload_origin: origin,
-        },
-        requestId
-      );
-      await uploadFileResumable(init.upload_url, row.file, {
-        onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
-      });
+      const keepGcsAsIs = skipGcsOverwrite && gcsExistingPaths.has(row.generatedPath);
+      let gcsUri;
+
+      if (keepGcsAsIs) {
+        const blobName = blobNameForUpload(destinationPrefix, row.generatedPath);
+        gcsUri = `gs://${bucket}/${blobName}`;
+        bumpProgress(row.generatedPath, row.file.size);
+      } else {
+        const init = await initResumableUpload(
+          {
+            destination_prefix: destinationPrefix,
+            object_name: row.generatedPath,
+            content_type: row.file.type || "application/octet-stream",
+            size_bytes: row.file.size,
+            upload_origin: origin,
+          },
+          requestId
+        );
+        await uploadFileResumable(init.upload_url, row.file, {
+          onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
+        });
+        gcsUri = init.gcs_uri;
+      }
 
       if (resolvedPlotTypeFn(row.generatedPath)) {
         const body = {
-          gcs_uri: init.gcs_uri,
+          gcs_uri: gcsUri,
           object_name: row.generatedPath,
           destination_prefix: destinationPrefix,
         };
         if (manualCountProject && resolvedIsLocListFn(row.generatedPath)) {
           body.plot_project_code = manualCountProject;
+        }
+        if (keepGcsAsIs) {
+          body.content_b64 = await readFileBase64Limited(row.file, row.file.size);
         }
         plotPromises.push(
           schedulePlot(async () => {
@@ -100,8 +122,9 @@ export async function executeResumableUpload(
         ok: true,
         row,
         filename: row.generatedPath,
-        gcs_path: init.gcs_uri,
+        gcs_path: gcsUri,
         size_bytes: row.file.size,
+        gcs_kept: keepGcsAsIs,
       };
     } catch (e) {
       const raw = e?.message || String(e);
