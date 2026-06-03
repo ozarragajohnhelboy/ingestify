@@ -156,6 +156,54 @@ class MetroCountPrevalidationResponse(BaseModel):
     files: list[MetroCountPrevalidationFile]
 
 
+def _check_existing_metrocount_sources(
+    *,
+    db: Session,
+    file_names: list[str],
+    file_hashes: list[str] | None = None,
+    project_ref: str | None = None,
+) -> MetroCountExistingCheckResponse:
+    names = [str(name).strip() for name in (file_names or [])]
+    hashes = [str(h).strip().lower() if h else "" for h in (file_hashes or [])]
+    requested = [name for name in names if name]
+    if not requested:
+        return MetroCountExistingCheckResponse(total_checked=0, existing=[])
+
+    found: dict[str, MetroCountExistingFile] = {}
+
+    # Primary: match by content hash (filename- and project-independent).
+    # Pair each requested name with its hash by index; collect distinct hashes.
+    name_by_hash: dict[str, str] = {}
+    for idx, name in enumerate(names):
+        if not name:
+            continue
+        file_hash = hashes[idx] if idx < len(hashes) else ""
+        if file_hash:
+            name_by_hash.setdefault(file_hash, name)
+
+    matched_hashes: set[str] = set()
+    if name_by_hash:
+        hash_rows = job_trans_store.find_existing_sources_by_hashes(
+            db,
+            source="mc_txt",
+            content_hashes=list(name_by_hash.keys()),
+        )
+        for row in hash_rows:  # newest-first; keep the latest per hash
+            row_hash = _stored_content_hash(row)
+            if not row_hash or row_hash in matched_hashes:
+                continue
+            display_name = name_by_hash.get(row_hash) or str(row.file_name or "")
+            matched_hashes.add(row_hash)
+            found[f"hash:{row_hash}"] = MetroCountExistingFile(
+                file_name=display_name,
+                trans_id=str(row.trans_id),
+                created_at=row.created_at,
+            )
+
+    existing_sorted = sorted(found.values(), key=lambda row: row.file_name.lower())
+    return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
+
+
 def _prepare_metrocount_file_for_bulk_insert(
     *,
     db: Session,
@@ -309,7 +357,7 @@ def _prepare_metrocount_file_for_bulk_insert(
 
         existing = job_trans_store.find_existing_source_by_hash(
             db,
-            proj_id=run.proj_id,
+            proj_id=None,
             source="mc_txt",
             content_hash=content_hash,
         )
@@ -517,6 +565,12 @@ async def check_existing_files(
     db: Session = Depends(get_db),
 ) -> MetroCountExistingCheckResponse:
     del request
+    return _check_existing_metrocount_sources(
+        db=db,
+        file_names=payload.file_names,
+        file_hashes=payload.file_hashes,
+        project_ref=payload.project_ref,
+    )
     names = [str(name).strip() for name in (payload.file_names or [])]
     hashes = [str(h).strip().lower() if h else "" for h in (payload.file_hashes or [])]
     requested = [name for name in names if name]

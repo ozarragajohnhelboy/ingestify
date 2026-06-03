@@ -54,3 +54,34 @@ def test_existing_check_matches_hash_stored_as_object_etag(monkeypatch) -> None:
     assert response.existing[0].file_name == "new-name.txt"
     assert response.existing[0].trans_id == "existing-trans-id"
     assert response.existing[0].created_at == created_at
+
+
+def test_existing_check_does_not_fallback_to_filename(monkeypatch) -> None:
+    def fake_find_existing_sources_by_hashes(db, *, source, content_hashes):
+        assert source == "mc_txt"
+        assert content_hashes == []
+        return []
+
+    def fail_filename_lookup(*args, **kwargs):
+        raise AssertionError("MetroCount existing check must stay hash-based")
+
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_sources_by_hashes",
+        fake_find_existing_sources_by_hashes,
+    )
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_sources_by_filenames",
+        fail_filename_lookup,
+    )
+
+    response = metrocount._check_existing_metrocount_sources(
+        db=object(),
+        file_names=["same-name.txt"],
+        file_hashes=[""],
+        project_ref="PROJECT-1",
+    )
+
+    assert response.total_checked == 1
+    assert response.existing == []
