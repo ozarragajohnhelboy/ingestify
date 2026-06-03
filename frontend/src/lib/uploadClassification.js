@@ -37,12 +37,31 @@ export function isSafePathSegment(value) {
   return Boolean(trimmed) && !/[\\/]/.test(trimmed) && trimmed !== "." && trimmed !== "..";
 }
 
-export function parseProjectInput(value) {
+/** BT/TRJ project ID: YY-NNNNNN with optional numeric extension (26-360050 or 26-360050-001). */
+export function isNumericProjectIdInput(value) {
   const trimmed = value.trim();
-  if (!isSafePathSegment(trimmed)) return null;
+  if (!trimmed || !isSafePathSegment(trimmed)) return false;
 
   const parts = trimmed.split("-");
-  if (parts.some((part) => !part || part === "." || part === "..")) return null;
+  if (parts.length < 2) return false;
+  if (!/^\d{2}$/.test(parts[0])) return false;
+  if (!/^\d{6}$/.test(parts[1])) return false;
+  for (let i = 2; i < parts.length; i++) {
+    if (!parts[i] || !/^\d+$/.test(parts[i])) return false;
+  }
+  return true;
+}
+
+/** Strip non-digits and hyphens while typing in the Project ID field. */
+export function sanitizeProjectIdInput(value) {
+  return String(value ?? "").replace(/[^\d-]/g, "");
+}
+
+export function parseProjectInput(value) {
+  const trimmed = value.trim();
+  if (!isNumericProjectIdInput(trimmed)) return null;
+
+  const parts = trimmed.split("-");
 
   if (parts.length >= 3) {
     return [parts.slice(0, 2).join("-"), parts.slice(2).join("-")];
@@ -356,305 +375,4 @@ export function groupUploadedByExtension(uploaded) {
       count: files.length,
       files: files.sort((a, b) => a.fileName.localeCompare(b.fileName)),
     }));
-}
-
-/* ------------------------------------------------------------------ */
-/* BT upload completeness check                                         */
-/* ------------------------------------------------------------------ */
-
-function normBtPath(p) {
-  return (p || "").replace(/\\/g, "/").toLowerCase();
-}
-
-/**
- * When the user picks a folder, paths may be `file.pdf` or `26-450017/file.pdf`.
- * Returns the shared first-segment prefix (with trailing slash) when present.
- */
-function inferSelectionRootPrefix(paths) {
-  if (!paths.length) return "";
-  const first = normBtPath(paths[0]);
-  const seg = first.split("/").filter(Boolean)[0];
-  if (!seg) return "";
-  const prefix = `${seg}/`;
-  const allUnderPrefix = paths.every((p) => {
-    const n = normBtPath(p);
-    return n === seg || n.startsWith(prefix);
-  });
-  return allUnderPrefix ? prefix : "";
-}
-
-function stripRootPrefix(p, rootPrefix) {
-  const n = normBtPath(p);
-  return rootPrefix && n.startsWith(rootPrefix) ? n.slice(rootPrefix.length) : n;
-}
-
-/** True when relPath contains folderRelPath as a path segment (works with any pick root). */
-function pathContainsFolder(relPath, folderRelPath) {
-  const target = folderRelPath.toLowerCase().replace(/\\/g, "/").replace(/\/?$/, "/");
-  const rel = relPath.toLowerCase().replace(/\\/g, "/");
-  return rel.startsWith(target) || rel.includes(`/${target}`);
-}
-
-/** True when at least one selected file lives under the given folder path. */
-function hasFolder({ paths, rootPrefix }, folderRelPath) {
-  return paths.some((p) => {
-    const rel = stripRootPrefix(p, rootPrefix);
-    return pathContainsFolder(rel, folderRelPath) || pathContainsFolder(normBtPath(p), folderRelPath);
-  });
-}
-
-/**
- * Match a specific expected file by location + filename pattern.
- * @param {BtCompletenessContext} ctx
- * @param {{ atRoot?: boolean, underFolder?: string, namePattern: RegExp, extPattern?: RegExp }} spec
- */
-function hasFile(ctx, { atRoot = false, underFolder = null, namePattern, extPattern = null }) {
-  return ctx.paths.some((p) => {
-    const rel = stripRootPrefix(p, ctx.rootPrefix);
-    const full = normBtPath(p);
-
-    if (atRoot && rel.includes("/")) return false;
-
-    if (underFolder) {
-      const folder = underFolder.toLowerCase().replace(/\\/g, "/");
-      if (!pathContainsFolder(rel, folder) && !pathContainsFolder(full, folder)) return false;
-    }
-
-    const filePart = rel.includes("/") ? rel.slice(rel.lastIndexOf("/") + 1) : rel;
-    const base = getBaseName(filePart);
-    const dotIx = base.lastIndexOf(".");
-    const stem = dotIx > 0 ? base.slice(0, dotIx) : base;
-    const nameTarget = extPattern ? stem : base;
-    if (!namePattern.test(nameTarget)) return false;
-    if (extPattern && !extPattern.test(filePart)) return false;
-    return true;
-  });
-}
-
-/**
- * @typedef {{ paths: string[], rootPrefix: string }} BtCompletenessContext
- */
-
-/** Expected standard files in a BT project upload (26-450017 layout). */
-export const BT_EXPECTED_FILE_CHECKS = [
-  {
-    key: "cover_sheet",
-    label: "Cover Sheet",
-    description: "Cover Sheet PDF at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /cover.?sheet/i,
-        extPattern: /\.pdf$/i,
-      }),
-  },
-  {
-    key: "locations_list",
-    label: "Locations List",
-    description: "Locations List Excel at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /locations[_\s-]*list/i,
-        extPattern: /\.(xls|xlsx)$/i,
-      }),
-  },
-  {
-    key: "map_kmz",
-    label: "Project Map (.kmz)",
-    description: "Project map KMZ at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /(?:_map\b|map v\d)/i,
-        extPattern: /\.kmz$/i,
-      }),
-  },
-  {
-    key: "tmc_google_map_kmz",
-    label: "TMC Google Map (.kmz)",
-    description: "TMC Google Map KMZ at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /tmc.*google.?map|google.?map.*tmc/i,
-        extPattern: /\.kmz$/i,
-      }),
-  },
-  {
-    key: "notes_txt",
-    label: "Notes.txt",
-    description: "Notes.txt file at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /^notes$/i,
-        extPattern: /\.txt$/i,
-      }),
-  },
-  {
-    key: "notes_png",
-    label: "Notes.png",
-    description: "Notes.png image at the project root",
-    test: (ctx) =>
-      hasFile(ctx, {
-        atRoot: true,
-        namePattern: /^notes$/i,
-        extPattern: /\.png$/i,
-      }),
-  },
-  {
-    key: "export_csv",
-    label: "Export CSV files",
-    description: "Plottable CSV files inside Data Archive BT/Export/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Data Archive BT/Export",
-        namePattern: /.+/,
-        extPattern: /\.csv$/i,
-      }),
-  },
-  {
-    key: "spotcheck",
-    label: "Spotcheck file",
-    description: "Spotcheck Excel in Data Archive BT/Raw/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Data Archive BT/Raw",
-        namePattern: /spotcheck/i,
-        extPattern: /\.(xls|xlsx)$/i,
-      }),
-  },
-  {
-    key: "raw_wtd",
-    label: "Raw WTD data (.zraw)",
-    description: "Raw sensor files (.zraw) inside Data Archive BT/Raw/WTD/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Data Archive BT/Raw/WTD",
-        namePattern: /.+/,
-        extPattern: /\.zraw$/i,
-      }),
-  },
-  {
-    key: "count_notations",
-    label: "Count Notations",
-    description: "Count Notations Excel inside Notes BT/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Notes BT",
-        namePattern: /count.?notations/i,
-        extPattern: /\.(xls|xlsx)$/i,
-      }),
-  },
-  {
-    key: "screenshot_001",
-    label: "Screenshot — Location 001",
-    description: "North-facing photo for location 001 in Notes BT/Screenshots/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Notes BT/Screenshots",
-        namePattern: /-001.*north|001.*north/i,
-        extPattern: /\.(jpe?g|png)$/i,
-      }),
-  },
-  {
-    key: "screenshot_002",
-    label: "Screenshot — Location 002",
-    description: "North-facing photo for location 002 in Notes BT/Screenshots/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Notes BT/Screenshots",
-        namePattern: /-002.*north|002.*north/i,
-        extPattern: /\.(jpe?g|png)$/i,
-      }),
-  },
-  {
-    key: "screenshot_003",
-    label: "Screenshot — Location 003",
-    description: "North-facing photo for location 003 in Notes BT/Screenshots/",
-    test: (ctx) =>
-      hasFile(ctx, {
-        underFolder: "Notes BT/Screenshots",
-        namePattern: /-003.*north|003.*north/i,
-        extPattern: /\.(jpe?g|png)$/i,
-      }),
-  },
-];
-
-/** Standard folders expected in a typical BT project upload (26-450017 layout). */
-export const BT_EXPECTED_FOLDER_CHECKS = [
-  {
-    key: "folder_data_archive_bt",
-    label: "Data Archive BT folder",
-    description: "Main count-data folder (Data Archive BT/)",
-    test: (ctx) => hasFolder(ctx, "Data Archive BT"),
-  },
-  {
-    key: "folder_notes_bt",
-    label: "Notes BT folder",
-    description: "Field notes folder (Notes BT/)",
-    test: (ctx) => hasFolder(ctx, "Notes BT"),
-  },
-  {
-    key: "folder_export",
-    label: "Export folder",
-    description: "Data Archive BT/Export/ subfolder (plottable CSV location)",
-    test: (ctx) => hasFolder(ctx, "Data Archive BT/Export"),
-  },
-  {
-    key: "folder_flowed",
-    label: "Flowed folder",
-    description: "Data Archive BT/Flowed/ subfolder",
-    test: (ctx) => hasFolder(ctx, "Data Archive BT/Flowed"),
-  },
-  {
-    key: "folder_raw",
-    label: "Raw folder",
-    description: "Data Archive BT/Raw/ subfolder",
-    test: (ctx) => hasFolder(ctx, "Data Archive BT/Raw"),
-  },
-  {
-    key: "folder_raw_wtd",
-    label: "Raw/WTD folder",
-    description: "Data Archive BT/Raw/WTD/ subfolder (raw sensor data)",
-    test: (ctx) => hasFolder(ctx, "Data Archive BT/Raw/WTD"),
-  },
-  {
-    key: "folder_processed",
-    label: "Processed folder",
-    description: "Data Archive BT/Processed/ subfolder",
-    test: (ctx) => hasFolder(ctx, "Data Archive BT/Processed"),
-  },
-  {
-    key: "folder_processed_original",
-    label: "Processed Original folder",
-    description: "Data Archive BT/Processed Original/ subfolder",
-    test: (ctx) => hasFolder(ctx, "Data Archive BT/Processed Original"),
-  },
-  {
-    key: "folder_screenshots",
-    label: "Screenshots folder",
-    description: "Notes BT/Screenshots/ subfolder (intersection photos)",
-    test: (ctx) => hasFolder(ctx, "Notes BT/Screenshots"),
-  },
-];
-
-/** File + folder completeness checks (folder pick mode only). */
-export const BT_ALL_EXPECTED_CHECKS = [
-  ...BT_EXPECTED_FILE_CHECKS,
-  ...BT_EXPECTED_FOLDER_CHECKS,
-];
-
-/**
- * Check a BT upload selection for missing standard files and folders.
- *
- * @param {{ relativePath: string }[]} items
- * @returns {{ key: string, label: string, description: string }[]}  missing items (empty = all present)
- */
-export function checkBtUploadCompleteness(items) {
-  const paths = items.map((item) => normBtPath(item.relativePath));
-  const rootPrefix = inferSelectionRootPrefix(paths);
-  const ctx = { paths, rootPrefix };
-  return BT_ALL_EXPECTED_CHECKS.filter((check) => !check.test(ctx));
 }

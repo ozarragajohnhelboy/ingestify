@@ -94,7 +94,7 @@ def maybe_fail_stale_async_job(db: Session, *, job_id: str, now: datetime | None
     except ValueError:
         return False
 
-    if status in {AsyncJobStatus.COMPLETED, AsyncJobStatus.FAILED}:
+    if status in {AsyncJobStatus.COMPLETED, AsyncJobStatus.FAILED, AsyncJobStatus.CANCELED}:
         return False
 
     payload = row.payload or {}
@@ -207,6 +207,47 @@ def maybe_requeue_stale_trj_job(db: Session, *, job_id: str, now: datetime | Non
     return True
 
 
+def request_async_job_cancel(db: Session, *, job_id: str, reason: str | None = None) -> AsyncJobStatus:
+    row = get_async_job(db, job_id=job_id)
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+
+    try:
+        status = AsyncJobStatus(row.status)
+    except ValueError:
+        raise ValueError(f"Async job has unsupported status: {row.status}")
+
+    if status in {AsyncJobStatus.COMPLETED, AsyncJobStatus.FAILED, AsyncJobStatus.CANCELED}:
+        return status
+
+    row._payload_set("cancel_requested", True)
+    row._payload_set("cancel_reason", reason or "Canceled by user.")
+    row._payload_set("updated_at", _utcnow().isoformat())
+
+    if status in {AsyncJobStatus.QUEUED, AsyncJobStatus.DB_QUEUED, AsyncJobStatus.RETRYING}:
+        row.status = AsyncJobStatus.CANCELED.value
+        row._payload_set("status", AsyncJobStatus.CANCELED.value)
+        row._payload_set("error", reason or "Canceled by user before processing started.")
+        return AsyncJobStatus.CANCELED
+
+    row.status = AsyncJobStatus.CANCELING.value
+    row._payload_set("status", AsyncJobStatus.CANCELING.value)
+    row._payload_set("error", reason or "Cancel requested. Waiting for worker to stop.")
+    return AsyncJobStatus.CANCELING
+
+
+def is_async_job_cancel_requested(db: Session, *, job_id: str) -> bool:
+    row = get_async_job(db, job_id=job_id)
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+    payload = row.payload or {}
+    try:
+        status = AsyncJobStatus(row.status)
+    except ValueError:
+        return bool(payload.get("cancel_requested"))
+    return bool(payload.get("cancel_requested")) or status in {AsyncJobStatus.CANCELING, AsyncJobStatus.CANCELED}
+
+
 def build_idempotency_key(job_type: AsyncJobType, payload: dict[str, Any]) -> str:
     canonical = json.dumps(
         {"job_type": job_type.value, "payload": payload},
@@ -310,6 +351,7 @@ def set_async_job_status(
         raise ValueError(f"Async job not found: {job_id}")
     row.status = status.value
     row._payload_set("updated_at", _utcnow().isoformat())
+    row._payload_set("status", status.value)
     if result is not None:
         row._payload_set("result", result)
     if error is not None:

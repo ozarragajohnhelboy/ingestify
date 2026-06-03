@@ -19,6 +19,8 @@ class AsyncJobStatus(str, Enum):
     VALIDATING = "validating"
     DB_QUEUED = "db_queued"
     DB_PROCESSING = "db_processing"
+    CANCELING = "canceling"
+    CANCELED = "canceled"
     STATUS_QUEUED = "status_queued"
     COMPLETED = "completed"
     FAILED = "failed"

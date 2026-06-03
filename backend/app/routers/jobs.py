@@ -15,6 +15,7 @@ from app.services.async_jobs import (
     list_failed_async_jobs,
     maybe_fail_stale_async_job,
     maybe_requeue_stale_trj_job,
+    request_async_job_cancel,
 )
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -24,6 +25,10 @@ class FailedJobsResponse(BaseModel):
     job_type: str | None
     count: int
     jobs: list[AsyncJobStatusResponse]
+
+
+class CancelJobRequest(BaseModel):
+    reason: str | None = None
 
 
 @router.get("/failed", response_model=FailedJobsResponse)
@@ -45,6 +50,16 @@ def read_job_status(job_id: str, db: Session = Depends(get_db)) -> AsyncJobStatu
     try:
         if maybe_requeue_stale_trj_job(db, job_id=job_id) or maybe_fail_stale_async_job(db, job_id=job_id):
             db.commit()
+        return get_async_job_status(db, job_id=job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{job_id}/cancel", response_model=AsyncJobStatusResponse)
+def cancel_job(job_id: str, body: CancelJobRequest | None = None, db: Session = Depends(get_db)) -> AsyncJobStatusResponse:
+    try:
+        request_async_job_cancel(db, job_id=job_id, reason=body.reason if body else None)
+        db.commit()
         return get_async_job_status(db, job_id=job_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

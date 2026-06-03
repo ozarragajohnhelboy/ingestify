@@ -96,7 +96,7 @@ export async function waitForJob(jobId, requestId, timeoutMs = 600000, pollInter
         headers: correlationHeaders(requestId),
       });
       if (options.onUpdate) options.onUpdate(data);
-      if (data.status === "completed" || data.status === "failed") {
+      if (data.status === "completed" || data.status === "failed" || data.status === "canceled") {
         return data;
       }
     } catch (err) {
@@ -105,4 +105,13 @@ export async function waitForJob(jobId, requestId, timeoutMs = 600000, pollInter
     await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
   }
   throw new Error(`Timed out waiting for job ${jobId}`);
+}
+
+export async function cancelJob(jobId, requestId, reason = "Canceled by user.") {
+  const { data } = await api.post(
+    `/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { reason },
+    { headers: correlationHeaders(requestId), timeout: 30000 }
+  );
+  return data;
 }

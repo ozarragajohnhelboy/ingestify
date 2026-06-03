@@ -1,5 +1,5 @@
 import axios from "axios";
-import { waitForJob } from "./jobs.js";
+import { cancelJob, waitForJob } from "./jobs.js";
 import { getCreatedBy } from "./ad.js";
 
 const api = axios.create({
@@ -251,18 +251,31 @@ export async function detectTrjFiles(payload, requestId) {
 
 export async function ingestTrjToDatabase(payload, requestId, onProgress) {
   try {
-    const { data } = await api.post("/trj-ingest/async", payload, {
+    const { onAccepted, ...requestPayload } = payload || {};
+    const { data } = await api.post("/trj-ingest/async", requestPayload, {
       headers: correlationHeaders(requestId),
     });
+    onAccepted?.(data.job_id);
     const status = await waitForJob(data.job_id, requestId, 60 * 60 * 1000, 1500, {
       forcePolling: true,
       resilient: true,
       onUpdate: onProgress,
     });
+    if (String(status?.status || "").toLowerCase() === "canceled") {
+      throw new Error(status?.error || "TRJ processing was canceled. No database rows were saved.");
+    }
     if (String(status?.status || "").toLowerCase() === "failed") {
       throw new Error(status?.error || "TRJ ingest failed.");
     }
     return status.result || {};
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+export async function cancelTrjIngest(jobId, requestId) {
+  try {
+    return await cancelJob(jobId, requestId, "Canceled by user from TRJ upload screen.");
   } catch (err) {
     throw new Error(formatApiError(err));
   }
