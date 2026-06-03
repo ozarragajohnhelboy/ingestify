@@ -172,13 +172,13 @@ def process_metrocount_payload(
             source="mc_txt",
             content_hash=content_hash,
         )
-        if existing is not None and str((existing.file_name or "")).strip().lower() == str(filename).strip().lower():
+        if existing is not None:
             existing_payload = existing.payload or {}
             existing_signature = existing_payload.get("class_movement_selection")
             if selection_signature is not None and existing_signature != selection_signature:
                 existing = None
 
-        if existing is not None and str((existing.file_name or "")).strip().lower() == str(filename).strip().lower():
+        if existing is not None:
             run.status = "reused"
             run.file_name = filename
             run.parsing_method = "metrocount_txt_duplicate"
