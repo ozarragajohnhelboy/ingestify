@@ -1023,6 +1023,82 @@ def normalize_mc_txt_rows(
     return rows
 
 
+def fill_missing_hourly_timestamps(
+    rows: list[dict[str, Any]],
+    *,
+    kind: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    MetroCount files are expected to have 24 hours of data at 1-hour intervals.
+    If timestamps are missing, fill them with NULL placeholder rows so the frontend
+    can detect and visualize gaps (missing data vs genuine zero values).
+    """
+    if not rows:
+        return rows
+
+    # Extract all timestamps and sort
+    timestamps = []
+    for row in rows:
+        ts = row.get("interval_start")
+        if isinstance(ts, datetime):
+            timestamps.append(ts)
+    
+    if not timestamps:
+        return rows
+
+    timestamps.sort()
+    start_time = timestamps[0]
+    end_time = timestamps[-1]
+
+    # Generate all expected hourly timestamps
+    expected_timestamps = set()
+    current = start_time
+    while current <= end_time:
+        expected_timestamps.add(current)
+        current += timedelta(hours=1)
+
+    # Find missing timestamps
+    existing_timestamps = set(timestamps)
+    missing_timestamps = expected_timestamps - existing_timestamps
+
+    if not missing_timestamps:
+        return rows
+
+    # Group rows by timestamp to get template data
+    rows_by_timestamp = {}
+    for row in rows:
+        ts = row.get("interval_start")
+        if isinstance(ts, datetime):
+            if ts not in rows_by_timestamp:
+                rows_by_timestamp[ts] = []
+            rows_by_timestamp[ts].append(row)
+
+    # Use first row as template for structure
+    template_row = rows[0]
+    
+    # Create placeholder rows for missing timestamps
+    filled_rows = list(rows)
+    for missing_ts in sorted(missing_timestamps):
+        placeholder = {
+            "interval_start": missing_ts,
+            "movement": template_row.get("movement"),
+            "types": template_row.get("types"),
+            "lane": template_row.get("lane"),
+            "count_value": None,  # NULL to indicate missing data
+            "entry_name": template_row.get("entry_name"),
+            "exit_name": template_row.get("exit_name"),
+            "payload": {
+                **(template_row.get("payload") or {}),
+                "missing_timestamp": True,  # Flag to indicate this is synthesized
+            },
+        }
+        filled_rows.append(placeholder)
+
+    # Sort by timestamp for consistent ordering
+    filled_rows.sort(key=lambda r: r.get("interval_start") or datetime.min)
+    return filled_rows
+
+
 def _coerce_dt(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value
@@ -1330,10 +1406,15 @@ def ingest_mc_txt_rows(
         error_message=None,
         payload=dim_payload,
     )
+    
+    # Normalize rows and fill missing hourly timestamps
+    normalized = normalize_mc_txt_rows({**parsed, "kind": _KIND_VOLUME, "source_file": object_name})
+    filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_VOLUME)
+    
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
-        rows=normalize_mc_txt_rows({**parsed, "kind": _KIND_VOLUME, "source_file": object_name}),
+        rows=filled_rows,
     )
 
 
@@ -1373,14 +1454,19 @@ def ingest_mc_class_txt_rows(
         error_message=None,
         payload=dim_payload,
     )
+    
+    # Normalize rows and fill missing hourly timestamps
+    normalized = normalize_mc_txt_rows(
+        {**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name},
+        class_movement_pair=class_movement_pair,
+        class_movement_override=class_movement_override,
+    )
+    filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_CLASS)
+    
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
-        rows=normalize_mc_txt_rows(
-            {**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name},
-            class_movement_pair=class_movement_pair,
-            class_movement_override=class_movement_override,
-        ),
+        rows=filled_rows,
     )
 
 

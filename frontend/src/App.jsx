@@ -392,6 +392,7 @@ export default function App() {
               id: `ok-${row.fileName}-${i}`,
               fileName: row.fileName,
               status: row.db_saved ? "Saved" : row.duplicate_skipped ? "Duplicate skipped" : "Not saved",
+              isDuplicateSkipped: !!row.duplicate_skipped,
               kind: normalizeMetrocountKind(row.kind),
               sourceFormat: metrocountSourceFormat(row.fileName),
               isFailed: false,
@@ -399,6 +400,7 @@ export default function App() {
               rows: Array.isArray(row.rows) ? row.rows : [],
               run_trans_id: row.run_trans_id || null,
               source_trans_id: row.source_trans_id || null,
+              existing_trans_id: row.existing_trans_id || null,
             }))
           : []),
         ...(Array.isArray(u.result?.errorItems)
@@ -1698,11 +1700,13 @@ export default function App() {
                             className={`rounded-2xl border overflow-hidden ${
                               row.isFailed
                                 ? u.d ? "border-red-800/50" : "border-red-200"
-                                : row.validation?.status === "error"
-                                  ? u.d ? "border-red-800/50" : "border-red-200"
-                                  : row.validation?.status === "warning"
-                                    ? u.d ? "border-amber-700/40" : "border-amber-200"
-                                    : u.d ? "border-emerald-800/40" : "border-emerald-200"
+                                : row.isDuplicateSkipped
+                                  ? u.d ? "border-amber-700/40" : "border-amber-300"
+                                  : row.validation?.status === "error"
+                                    ? u.d ? "border-red-800/50" : "border-red-200"
+                                    : row.validation?.status === "warning"
+                                      ? u.d ? "border-amber-700/40" : "border-amber-200"
+                                      : u.d ? "border-emerald-800/40" : "border-emerald-200"
                             }`}
                           >
                             {/* Card header strip */}
@@ -1710,18 +1714,20 @@ export default function App() {
                               className={`flex flex-wrap items-center gap-2 px-4 py-3 ${
                                 row.isFailed
                                   ? u.d ? "bg-red-950/40" : "bg-red-50"
-                                  : row.validation?.status === "error"
-                                    ? u.d ? "bg-red-950/40" : "bg-red-50"
-                                    : row.validation?.status === "warning"
-                                      ? u.d ? "bg-amber-950/30" : "bg-amber-50"
-                                      : u.d ? "bg-emerald-950/30" : "bg-emerald-50"
+                                  : row.isDuplicateSkipped
+                                    ? u.d ? "bg-amber-950/30" : "bg-amber-50"
+                                    : row.validation?.status === "error"
+                                      ? u.d ? "bg-red-950/40" : "bg-red-50"
+                                      : row.validation?.status === "warning"
+                                        ? u.d ? "bg-amber-950/30" : "bg-amber-50"
+                                        : u.d ? "bg-emerald-950/30" : "bg-emerald-50"
                               }`}
                             >
                               <div
                                 className={`flex-shrink-0 h-2 w-2 rounded-full mt-0.5 ${
                                   row.isFailed || row.validation?.status === "error"
                                     ? "bg-red-500"
-                                    : row.validation?.status === "warning"
+                                    : row.isDuplicateSkipped || row.validation?.status === "warning"
                                       ? "bg-amber-500"
                                       : "bg-emerald-500"
                                 }`}
@@ -1740,7 +1746,9 @@ export default function App() {
                                   className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
                                     row.isFailed
                                       ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
-                                      : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
+                                      : row.isDuplicateSkipped
+                                        ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
+                                        : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
                                   }`}
                                 >
                                   {row.status}
@@ -1780,6 +1788,17 @@ export default function App() {
                                     </pre>
                                   </details>
                                 ) : null}
+                              </div>
+                            ) : row.isDuplicateSkipped ? (
+                              <div className={`px-4 py-3 ${u.d ? "bg-amber-950/25" : "bg-amber-50/70"}`}>
+                                <p className={`text-xs leading-relaxed ${u.d ? "text-amber-200" : "text-amber-800"}`}>
+                                  This file has already been uploaded and its data is already present in the database. No new rows were inserted.
+                                  {row.existing_trans_id && (
+                                    <span className={`ml-1 font-mono ${u.d ? "text-amber-300" : "text-amber-700"}`}>
+                                      (Existing transaction: {row.existing_trans_id})
+                                    </span>
+                                  )}
+                                </p>
                               </div>
                             ) : row.validation ? (
                               <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>

@@ -268,7 +268,6 @@ export function clearMetrocountQueue(setFileItems, setFolderLabel, setPostUpload
  */
 export async function uploadMetrocountQueue({
   metrocountPlan,
-  loading,
   projectId,
   setLoading,
   setBannerAlert,
@@ -279,7 +278,7 @@ export async function uploadMetrocountQueue({
   setFileItems,
   setFolderLabel
 }) {
-  if (!metrocountPlan.tasks.length || loading) return;
+  if (!metrocountPlan.tasks.length) return;
   const missingMovement = metrocountPlan.tasks.filter(
     (item) => item.requiresMovementChoice && !item.classMovementPair
   );
