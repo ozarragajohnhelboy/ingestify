@@ -93,6 +93,10 @@ class MetroCountProcessResponse(BaseModel):
 class MetroCountExistingCheckRequest(BaseModel):
     file_names: list[str]
     project_ref: str | None = None
+    # sha256 hex of each file's raw bytes, aligned by index with file_names.
+    # When present, duplicates are detected by content hash (robust against
+    # filename suffixes / project-ID differences) rather than by filename.
+    file_hashes: list[str] | None = None
 
 
 class MetroCountExistingFile(BaseModel):
@@ -508,14 +512,52 @@ async def check_existing_files(
     db: Session = Depends(get_db),
 ) -> MetroCountExistingCheckResponse:
     del request
-    requested = [str(name).strip() for name in (payload.file_names or []) if str(name).strip()]
+    names = [str(name).strip() for name in (payload.file_names or [])]
+    hashes = [str(h).strip().lower() if h else "" for h in (payload.file_hashes or [])]
+    requested = [name for name in names if name]
     if not requested:
         return MetroCountExistingCheckResponse(total_checked=0, existing=[])
 
     project_ref_fallback = payload.project_ref.strip() if payload.project_ref else None
-    found_by_filename: dict[str, MetroCountExistingFile] = {}
+    found: dict[str, MetroCountExistingFile] = {}
 
-    for file_name in requested:
+    # ── Primary: match by content hash (filename- and project-independent). ──
+    # Pair each requested name with its hash by index; collect distinct hashes.
+    name_by_hash: dict[str, str] = {}
+    for idx, name in enumerate(names):
+        if not name:
+            continue
+        file_hash = hashes[idx] if idx < len(hashes) else ""
+        if file_hash:
+            name_by_hash.setdefault(file_hash, name)
+
+    matched_hashes: set[str] = set()
+    if name_by_hash:
+        hash_rows = job_trans_store.find_existing_sources_by_hashes(
+            db,
+            source="mc_txt",
+            content_hashes=list(name_by_hash.keys()),
+        )
+        for row in hash_rows:  # newest-first; keep the latest per hash
+            row_hash = str((row.payload or {}).get("content_hash") or "").strip().lower()
+            if not row_hash or row_hash in matched_hashes:
+                continue
+            display_name = name_by_hash.get(row_hash) or str(row.file_name or "")
+            matched_hashes.add(row_hash)
+            found[f"hash:{row_hash}"] = MetroCountExistingFile(
+                file_name=display_name,
+                trans_id=str(row.trans_id),
+                created_at=row.created_at,
+            )
+
+    # ── Fallback: filename match for entries we couldn't hash client-side. ──
+    for idx, file_name in enumerate(names):
+        if not file_name:
+            continue
+        file_hash = hashes[idx] if idx < len(hashes) else ""
+        if file_hash:
+            continue  # already covered by the hash pass
+
         derived_project_ref = _project_ref_from_filename(file_name)
         effective_project_ref = derived_project_ref or project_ref_fallback
         if not effective_project_ref:
@@ -535,14 +577,17 @@ async def check_existing_files(
             continue
 
         latest = existing_rows[0]
-        key = str(latest.file_name or file_name).strip().lower()
-        found_by_filename[key] = MetroCountExistingFile(
-            file_name=str(latest.file_name or file_name),
-            trans_id=str(latest.trans_id),
-            created_at=latest.created_at,
+        key = f"name:{str(latest.file_name or file_name).strip().lower()}"
+        found.setdefault(
+            key,
+            MetroCountExistingFile(
+                file_name=str(latest.file_name or file_name),
+                trans_id=str(latest.trans_id),
+                created_at=latest.created_at,
+            ),
         )
 
-    existing_sorted = sorted(found_by_filename.values(), key=lambda row: row.file_name.lower())
+    existing_sorted = sorted(found.values(), key=lambda row: row.file_name.lower())
     return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
 
 

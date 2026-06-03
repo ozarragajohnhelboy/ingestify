@@ -428,6 +428,34 @@ def find_existing_source_by_hash(
     return db.scalars(stmt).first()
 
 
+def find_existing_sources_by_hashes(
+    db: Session,
+    *,
+    source: str,
+    content_hashes: list[str],
+) -> list[DimJobTrans]:
+    """Find prior downloaded source files by raw-content hash, across all projects.
+
+    Matching on the file's sha256 content hash is independent of filename or
+    project resolution, so a previously uploaded file is detected even when its
+    name carries a movement/direction suffix or the project ID was typed
+    differently. Returns newest-first; callers pick the latest per hash.
+    """
+    cleaned = [str(h).strip().lower() for h in (content_hashes or []) if str(h).strip()]
+    if not cleaned:
+        return []
+
+    stmt = (
+        select(DimJobTrans)
+        .where(DimJobTrans.source == source)
+        .where(DimJobTrans.trans_type == "source_file")
+        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(func.lower(DimJobTrans.payload["content_hash"].astext).in_(cleaned))
+        .order_by(DimJobTrans.created_at.desc())
+    )
+    return list(db.scalars(stmt).all())
+
+
 def find_existing_sources_by_filenames(
     db: Session,
     *,

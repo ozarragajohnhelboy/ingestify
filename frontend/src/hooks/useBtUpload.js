@@ -45,6 +45,8 @@ import {
   parseProjectInput,
   groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
+import { sha256HexOfFiles } from "../lib/fileHash.js";
+import { BT_SKIP_GCS_OVERWRITE } from "../lib/featureFlags.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { UPLOAD_TABS } from "../lib/uploadConstants.js";
 import {
@@ -1017,9 +1019,15 @@ export function useBtUpload(shell = {}) {
     setUploadProgress(null);
     setMetrocountExistingFiles([]);
     try {
-      const fileNames = metrocountPlan.tasks.map((item) => item.fileName || item.file?.name).filter(Boolean);
+      // Pair each task's display name with its file so names and content
+      // hashes stay index-aligned for the existing-file check.
+      const namedTasks = metrocountPlan.tasks
+        .map((item) => ({ name: item.fileName || item.file?.name, file: item.file }))
+        .filter((t) => t.name);
+      const fileNames = namedTasks.map((t) => t.name);
+      const fileHashes = await sha256HexOfFiles(namedTasks.map((t) => t.file));
       const projectRef = projectId.trim() || undefined;
-      const data = await checkMetrocountExisting(fileNames, projectRef, requestId);
+      const data = await checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes);
       const existing = Array.isArray(data?.existing) ? data.existing : [];
       if (existing.length > 0) {
         setLoading(false);
@@ -1181,7 +1189,14 @@ export function useBtUpload(shell = {}) {
       }
 
       const btUploadConfig = isBtUpload
-        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        ? {
+            plotTypeFn: btDbPlotType,
+            isLocationsListFn: isBtLocationsListPath,
+            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
+            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
+              ? new Set((reviewChoices?.diff?.overwrites || []).map((e) => e.object_name))
+              : new Set(),
+          }
         : {};
       const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
         tasks,
@@ -1269,7 +1284,14 @@ export function useBtUpload(shell = {}) {
       }
 
       const btRetryConfig = isBtUpload
-        ? { plotTypeFn: btDbPlotType, isLocationsListFn: isBtLocationsListPath }
+        ? {
+            plotTypeFn: btDbPlotType,
+            isLocationsListFn: isBtLocationsListPath,
+            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
+            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
+              ? new Set((uploadReviewDiff?.overwrites || []).map((e) => e.object_name))
+              : new Set(),
+          }
         : {};
       const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
         await executeResumableUpload(
