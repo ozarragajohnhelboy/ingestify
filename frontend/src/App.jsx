@@ -3,7 +3,7 @@ import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidat
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
-import { ConfirmUploadModal, BtPreUploadCheckModal } from "./components/ConfirmUploadModal.jsx";
+import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
@@ -14,6 +14,7 @@ import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
+import { sanitizeProjectIdInput } from "./lib/uploadClassification.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
 
 /** Centered app column — ~75% viewport width, capped on ultrawide screens. */
@@ -537,15 +538,6 @@ export default function App() {
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
-      {u.isBtUpload && u.showPreUploadCheck && (
-        <BtPreUploadCheckModal
-          missingItems={u.preUploadMissingItems}
-          onProceed={u.onProceedDespiteMissingItems}
-          onCancel={u.onCancelPreUploadCheck}
-          d={u.d}
-          theme={u.theme}
-        />
-      )}
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
         <BtUploadReviewModal
           diff={u.uploadReviewDiff}
@@ -844,7 +836,7 @@ export default function App() {
                 <input
                   type="text"
                   value={u.projectId}
-                  onChange={(e) => u.setProjectId(e.target.value)}
+                  onChange={(e) => u.setProjectId(sanitizeProjectIdInput(e.target.value))}
                   placeholder="e.g. 26-360050"
                   className={`${u.inputCls} ${
                     u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
@@ -860,8 +852,9 @@ export default function App() {
                 )}
                 {u.projectId.trim() && !u.projectIdValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Use one folder name only. Do not include slashes, <span className="font-mono">.</span>, or{" "}
-                    <span className="font-mono">..</span>.
+                    Use digits only: <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
+                    <span className="font-mono">26-360050</span>) or{" "}
+                    <span className="font-mono">26-360050-001</span> with a numeric extension. No letters.
                   </p>
                 )}
               </div>
@@ -1435,7 +1428,7 @@ export default function App() {
                 </div>
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Process stays disabled until both Project ID and Location / Custom ID are valid.
+                    Process stays disabled until Project ID is valid (digits only, e.g. 26-360050) and Location / Custom ID is set.
                   </p>
                 )}
                 {u.isTrjUpload && u.destinationReady && !u.trjSourceReady && (
@@ -1463,7 +1456,7 @@ export default function App() {
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until Project ID is a valid folder name.
+                    Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
                   </p>
                 )}
                 {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (

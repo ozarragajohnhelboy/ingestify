@@ -36,7 +36,6 @@ import {
   buildGeneratedUploadPlan,
   dbPlotType,
   checkProjectIdMajorityMismatch,
-  checkBtUploadCompleteness,
   findFilesWithoutProjectCode,
   getBaseName,
   getExtension,
@@ -112,8 +111,6 @@ export function useBtUpload(shell = {}) {
   });
 
   /** Pre-upload completeness check modal (BT only). */
-  const [showPreUploadCheck, setShowPreUploadCheck] = useState(false);
-  const [preUploadMissingItems, setPreUploadMissingItems] = useState([]);
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / removed files */
@@ -859,8 +856,6 @@ export function useBtUpload(shell = {}) {
     setCsvValidationOk(true);
     setCsvValidating(false);
     csvValidationGen.current += 1;
-    setShowPreUploadCheck(false);
-    setPreUploadMissingItems([]);
     setShowConfirmModal(false);
     setConfirmModalKind(null);
     setUploadReviewDiff(null);
@@ -972,27 +967,7 @@ export function useBtUpload(shell = {}) {
     if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk) {
       return;
     }
-    // Folder pick mode only — skip missing-folder warning when uploading individual files.
-    if (filePickMode === "folder") {
-      const missing = checkBtUploadCompleteness(fileItems);
-      if (missing.length > 0) {
-        setPreUploadMissingItems(missing);
-        setShowPreUploadCheck(true);
-        return;
-      }
-    }
     void _runPrepareBtUpload();
-  };
-
-  const onProceedDespiteMissingItems = () => {
-    setShowPreUploadCheck(false);
-    setPreUploadMissingItems([]);
-    void _runPrepareBtUpload({ skipReadyConfirm: true });
-  };
-
-  const onCancelPreUploadCheck = () => {
-    setShowPreUploadCheck(false);
-    setPreUploadMissingItems([]);
   };
 
   const onUpload = () => {
@@ -1479,10 +1454,6 @@ export function useBtUpload(shell = {}) {
     canUpload,
     canRetryFailed,
     // pre-upload completeness check modal
-    showPreUploadCheck,
-    preUploadMissingItems,
-    onProceedDespiteMissingItems,
-    onCancelPreUploadCheck,
     // confirm modal
     showConfirmModal,
     confirmModalKind,
