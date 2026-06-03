@@ -555,7 +555,7 @@ export default function App() {
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (
-    <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
+    <div className={`min-h-screen transition-colors duration-300 flex flex-col ${u.theme.bg}`}>
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
         <BtUploadReviewModal
           diff={u.uploadReviewDiff}
@@ -654,7 +654,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className={`${APP_SHELL} py-8 space-y-5`}>
+      <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
         <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {UPLOAD_TABS.map((tab) => {
@@ -2206,14 +2206,20 @@ export default function App() {
           </section>
         )}
       </main>
-      <footer className={`${APP_SHELL} pb-6`}>
-        <div
-          className={`flex flex-col gap-2 border-t pt-4 text-xs sm:flex-row sm:items-center sm:justify-between ${
-            u.d ? "border-[#1e3052] text-slate-400" : "border-slate-200 text-slate-500"
-          }`}
-        >
-          <span>Version: {footerVersion}</span>
-          <span>Created by: ORO</span>
+      <footer
+        className={`fixed bottom-0 left-0 right-0 z-20 border-t ${u.theme.bg} ${
+          u.d ? "border-[#1e3052]" : "border-slate-200"
+        }`}
+      >
+        <div className={`${APP_SHELL} py-4`}>
+          <div
+            className={`flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between ${
+              u.d ? "text-slate-400" : "text-slate-500"
+            }`}
+          >
+            <span>Version: {footerVersion}</span>
+            <span>Created by: ORO</span>
+          </div>
         </div>
       </footer>
     </div>
