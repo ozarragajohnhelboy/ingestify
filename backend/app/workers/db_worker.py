@@ -162,6 +162,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 movement_override=payload.get("movement_override"),
                 request_id=envelope.correlation_id,
                 created_by=created_by,
+                job_trans_id=envelope.job_id,
             )
             session.commit()
             return result

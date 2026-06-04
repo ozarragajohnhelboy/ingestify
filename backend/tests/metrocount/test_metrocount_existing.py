@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from starlette.requests import Request
 
 from app.routers import metrocount
+from app.processors.metrocount import MC_DIM_JOB_TRANS_SOURCES
 
 
 def test_existing_check_matches_hash_stored_as_object_etag(monkeypatch) -> None:
@@ -20,14 +21,22 @@ def test_existing_check_matches_hash_stored_as_object_etag(monkeypatch) -> None:
     )
 
     def fake_find_existing_sources_by_hashes(db, *, source, content_hashes):
-        assert source == "mc_txt"
+        assert source == MC_DIM_JOB_TRANS_SOURCES
         assert content_hashes == [content_hash]
         return [stored]
+
+    def fake_find_existing_sources_by_filenames_global(db, *, source, file_names):
+        return []
 
     monkeypatch.setattr(
         metrocount.job_trans_store,
         "find_existing_sources_by_hashes",
         fake_find_existing_sources_by_hashes,
+    )
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_sources_by_filenames_global",
+        fake_find_existing_sources_by_filenames_global,
     )
 
     response = asyncio.run(
@@ -68,7 +77,7 @@ def test_existing_check_marks_same_filename_with_changed_hash(monkeypatch) -> No
     )
 
     def fake_find_existing_sources_by_hashes(db, *, source, content_hashes):
-        assert source == "mc_txt"
+        assert source == MC_DIM_JOB_TRANS_SOURCES
         assert content_hashes == [incoming_hash]
         return []
 
@@ -78,7 +87,7 @@ def test_existing_check_marks_same_filename_with_changed_hash(monkeypatch) -> No
 
     def fake_find_existing_sources_by_filenames(db, *, proj_id, source, file_names):
         assert proj_id == "project-uuid"
-        assert source == "mc_txt"
+        assert source == MC_DIM_JOB_TRANS_SOURCES
         assert file_names == ["same-name.txt"]
         return [stored]
 
@@ -126,12 +135,12 @@ def test_existing_check_falls_back_to_global_filename_search_when_no_project_ref
 
     def fake_find_existing_sources_by_hashes(db, *, source, content_hashes):
         # No hash match — file content has changed.
-        assert source == "mc_txt"
+        assert source == MC_DIM_JOB_TRANS_SOURCES
         assert content_hashes == [incoming_hash]
         return []
 
     def fake_find_existing_sources_by_filenames_global(db, *, source, file_names):
-        assert source == "mc_txt"
+        assert source == MC_DIM_JOB_TRANS_SOURCES
         assert file_names == ["UNNAMED_STATION.txt"]
         return [stored]
 
