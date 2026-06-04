@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     # When true, BT upload (/api/upload/*) uses fake GCS even if GCS_ENV=production (UAT hybrid).
     bt_upload_gcs_emulator_enabled: bool = True
     bt_upload_gcs_emulator_host: str = "192.168.10.254:4444"
+    # When true, orphan remove skips GCS delete but still removes plotted CSV rows from DB.
+    bt_skip_gcs_delete: bool = True
     gcs_bucket_name: str = ""
     gcs_moved_from_prefix: str = "moved-from-storage/"
     gcs_key_file: str = ""

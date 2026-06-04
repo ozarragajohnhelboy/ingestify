@@ -152,6 +152,10 @@ class RemoveOrphansRequest(BaseModel):
     destination_prefix: str
     object_names: list[str] = Field(..., description="Relative paths to delete from GCS (and CSV plots from DB)")
     project_code: str | None = Field(None, description="dim_proj.project_code for CSV DB cleanup")
+    skip_gcs_delete: bool | None = Field(
+        None,
+        description="When true, skip GCS blob delete but still remove CSV plots from DB (limited GCS access).",
+    )
 
 
 class ValidateCsvItem(BaseModel):
@@ -307,6 +311,7 @@ async def upload_remove_orphans(request: Request, body: RemoveOrphansRequest) ->
             destination_prefix=prefix,
             object_names=body.object_names,
             project_code=body.project_code,
+            skip_gcs_delete=body.skip_gcs_delete,
         )
     except Exception as exc:
         logger.exception("upload_remove_orphans failed")
