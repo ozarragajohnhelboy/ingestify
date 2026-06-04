@@ -33,18 +33,25 @@ class ObjectEntry(BaseModel):
     size_bytes: int = 0
 
 
+class TrjFolderSummary(BaseModel):
+    valid_trj_count: int = 0
+    invalid_trj_count: int = 0
+
+
 class GcsBrowseResponse(BaseModel):
     bucket: str
     prefix: str = Field(description="Listing prefix used (virtual folder)")
     delimiter: str
     folders: list[str] = Field(description="Child prefixes ending with /")
     objects: list[ObjectEntry] = Field(description="Files directly under this prefix")
+    folder_trj_summary: dict[str, TrjFolderSummary] = Field(default_factory=dict)
 
 
 class GcsFolderSearchResponse(BaseModel):
     bucket: str
     query: str
     folders: list[str] = Field(description="Matching project-level prefixes ending with /")
+    folder_trj_summary: dict[str, TrjFolderSummary] = Field(default_factory=dict)
 
 
 class ResolveCustomIdResponse(BaseModel):
@@ -71,6 +78,10 @@ def _normalize_prefix(prefix: str, delimiter: str) -> str:
 def _with_trailing_slash(prefix: str) -> str:
     p = prefix.strip().replace("\\", "/").strip("/")
     return f"{p}/" if p else ""
+
+
+def _prefix_depth(prefix: str) -> int:
+    return len([p for p in str(prefix or "").replace("\\", "/").split("/") if p])
 
 
 def _folder_label(prefix: str) -> str:
@@ -100,6 +111,33 @@ def _child_prefixes(
     )
     list(iterator)
     return sorted(str(p) for p in (iterator.prefixes or []))
+
+
+def _trj_summary_for_prefix(client, bucket_name: str, prefix: str, *, max_results: int = 5000) -> TrjFolderSummary:
+    valid = 0
+    invalid = 0
+    iterator = client.list_blobs(
+        bucket_name,
+        prefix=_with_trailing_slash(prefix) or None,
+        max_results=max_results,
+    )
+    for blob in iterator:
+        if not str(getattr(blob, "name", "") or "").lower().endswith(".trj"):
+            continue
+        if int(getattr(blob, "size", 0) or 0) <= 0:
+            invalid += 1
+        else:
+            valid += 1
+    return TrjFolderSummary(valid_trj_count=valid, invalid_trj_count=invalid)
+
+
+def _trj_summaries_for_folders(client, bucket_name: str, folders: list[str]) -> dict[str, TrjFolderSummary]:
+    summaries: dict[str, TrjFolderSummary] = {}
+    for folder in folders:
+        summary = _trj_summary_for_prefix(client, bucket_name, folder)
+        if summary.valid_trj_count or summary.invalid_trj_count:
+            summaries[folder] = summary
+    return summaries
 
 
 @router.get("/browse", response_model=GcsBrowseResponse)
@@ -143,6 +181,11 @@ def browse_bucket(
             delimiter=delimiter or "",
             folders=folders,
             objects=objects,
+            folder_trj_summary=(
+                _trj_summaries_for_folders(client, bucket_name, folders)
+                if _prefix_depth(norm_prefix) >= 1
+                else {}
+            ),
         )
     except Exception as exc:
         logger.exception("browse_bucket failed")
@@ -189,7 +232,12 @@ def search_trj_folders(
             }
         )
 
-        return GcsFolderSearchResponse(bucket=bucket_name, query=q, folders=matches)
+        return GcsFolderSearchResponse(
+            bucket=bucket_name,
+            query=q,
+            folders=matches,
+            folder_trj_summary=_trj_summaries_for_folders(client, bucket_name, matches),
+        )
     except Exception as exc:
         logger.exception("search_trj_folders failed")
         raise HTTPException(status_code=502, detail=f"GCS folder search failed: {exc}") from exc

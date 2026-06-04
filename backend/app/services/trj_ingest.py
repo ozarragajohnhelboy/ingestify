@@ -129,12 +129,14 @@ def ingest_trj_files_to_database(
     project_id: str,
     location_id: str,
     source_prefix: str | None = None,
+    source_prefixes: list[str] | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     created_by: str | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
+    commit_every_files = max(0, int(getattr(settings, "trj_commit_every_files", 25)))
 
     project_id = str(project_id or "").strip()
     location_id = str(location_id or "").strip()
@@ -145,15 +147,28 @@ def ingest_trj_files_to_database(
     if not location_id:
         raise ValueError("Location / Custom ID is required.")
 
-    final_source_prefix = _normalize_prefix(
-        source_prefix
-        or build_trj_source_prefix(
-            project_id=project_id,
-            location_id=location_id,
-        )
-    )
+    source_prefix_values = [
+        _normalize_prefix(p)
+        for p in (source_prefixes or ([source_prefix] if source_prefix else []))
+        if _normalize_prefix(p)
+    ]
+    if not source_prefix_values:
+        source_prefix_values = [
+            _normalize_prefix(
+                build_trj_source_prefix(
+                    project_id=project_id,
+                    location_id=location_id,
+                )
+            )
+        ]
+    source_prefix_values = list(dict.fromkeys(source_prefix_values))
+    final_source_prefix = source_prefix_values[0] if len(source_prefix_values) == 1 else ";".join(source_prefix_values)
 
-    blobs = find_trj_blobs(source_prefix=final_source_prefix)
+    blobs_by_name: dict[str, Any] = {}
+    for prefix in source_prefix_values:
+        for blob in find_trj_blobs(source_prefix=prefix):
+            blobs_by_name[str(blob.name)] = blob
+    blobs = sorted(blobs_by_name.values(), key=lambda blob: str(blob.name))
 
     if not blobs:
         raise FileNotFoundError(
@@ -189,6 +204,7 @@ def ingest_trj_files_to_database(
     trj_ingest_job.extra_params = {
         "project_id": project_id,
         "location_id": location_id,
+        "source_prefixes": source_prefix_values,
         "duplicate_check_basis": "disabled",
     }
 
@@ -198,6 +214,21 @@ def ingest_trj_files_to_database(
     total_rows = 0
     ingested_files = 0
     ingested_objects: list[str] = []
+
+    def _update_run_progress(status: str = "processing") -> None:
+        processed_files = ingested_files + len(skipped_objects)
+        trj_ingest_job.status = status
+        trj_ingest_job.row_count = total_rows
+        trj_ingest_job.extra_params = {
+            **(trj_ingest_job.extra_params or {}),
+            "trj_file_count": ingested_files,
+            "trajectory_count": total_rows,
+            "skipped_file_count": len(skipped_objects),
+            "skipped_objects": skipped_objects,
+            "processed_file_count": processed_files,
+            "total_detected_trj_file_count": len(blobs),
+            "commit_every_files": commit_every_files,
+        }
 
     try:
         if progress_callback:
@@ -225,25 +256,65 @@ def ingest_trj_files_to_database(
 
             logger.info("Downloading TRJ from GCS: %s", object_name)
             try:
-                content = blob.download_as_bytes()
-                if cancel_check and cancel_check():
-                    raise InterruptedError("TRJ ingest canceled by user.")
-                dim_file = ingest_trj_bytes(
-                    db,
-                    run=trj_ingest_job,
-                    source=source,
-                    content=content,
-                )
-            except AttributeError:
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    local_path = Path(tmpdir) / file_name
-                    blob.download_to_filename(str(local_path))
-                    dim_file = ingest_trj_file(
+                with db.begin_nested():
+                    content = blob.download_as_bytes()
+                    if cancel_check and cancel_check():
+                        raise InterruptedError("TRJ ingest canceled by user.")
+                    dim_file = ingest_trj_bytes(
                         db,
                         run=trj_ingest_job,
                         source=source,
-                        local_path=local_path,
+                        content=content,
                     )
+            except AttributeError:
+                try:
+                    with db.begin_nested():
+                        with tempfile.TemporaryDirectory() as tmpdir:
+                            local_path = Path(tmpdir) / file_name
+                            blob.download_to_filename(str(local_path))
+                            dim_file = ingest_trj_file(
+                                db,
+                                run=trj_ingest_job,
+                                source=source,
+                                local_path=local_path,
+                            )
+                except Exception as exc:
+                    skipped_objects.append(f"{object_name}: {exc}")
+                    logger.warning("Skipping invalid TRJ file %s: %s", object_name, exc)
+                    dim_file = None
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                skipped_objects.append(f"{object_name}: {exc}")
+                logger.warning("Skipping invalid TRJ file %s: %s", object_name, exc)
+                dim_file = None
+
+            if dim_file is None:
+                if commit_every_files and (ingested_files + len(skipped_objects)) % commit_every_files == 0:
+                    _update_run_progress()
+                    db.commit()
+                    logger.info(
+                        "TRJ ingest committed batch: processed=%s/%s ingested=%s skipped=%s rows=%s prefix=%s",
+                        ingested_files + len(skipped_objects),
+                        total_files,
+                        ingested_files,
+                        len(skipped_objects),
+                        total_rows,
+                        final_source_prefix,
+                    )
+                if progress_callback:
+                    progress_callback(
+                        {
+                            "stage": "processing",
+                            "processed_files": ingested_files + len(skipped_objects),
+                            "total_files": total_files,
+                            "current_file": file_name,
+                            "trajectory_count": total_rows,
+                            "skipped_file_count": len(skipped_objects),
+                            "percent": round((index / total_files) * 100, 2) if total_files else 100,
+                        }
+                    )
+                continue
 
             trajectory_count = 0
             if getattr(dim_file, "payload", None):
@@ -254,27 +325,32 @@ def ingest_trj_files_to_database(
             total_rows += trajectory_count
             ingested_files += 1
             ingested_objects.append(object_name)
+            if commit_every_files and (ingested_files + len(skipped_objects)) % commit_every_files == 0:
+                _update_run_progress()
+                db.commit()
+                logger.info(
+                    "TRJ ingest committed batch: processed=%s/%s ingested=%s skipped=%s rows=%s prefix=%s",
+                    ingested_files + len(skipped_objects),
+                    total_files,
+                    ingested_files,
+                    len(skipped_objects),
+                    total_rows,
+                    final_source_prefix,
+                )
             if progress_callback:
                 progress_callback(
                     {
                         "stage": "processing",
-                        "processed_files": ingested_files,
+                        "processed_files": ingested_files + len(skipped_objects),
                         "total_files": total_files,
                         "current_file": file_name,
                         "trajectory_count": total_rows,
+                        "skipped_file_count": len(skipped_objects),
                         "percent": round((index / total_files) * 100, 2) if total_files else 100,
                     }
                 )
 
-        trj_ingest_job.status = "completed"
-        trj_ingest_job.row_count = total_rows
-        trj_ingest_job.extra_params = {
-            **(trj_ingest_job.extra_params or {}),
-            "trj_file_count": ingested_files,
-            "trajectory_count": total_rows,
-            "skipped_file_count": len(skipped_objects),
-            "total_detected_trj_file_count": len(blobs),
-        }
+        _update_run_progress("completed")
 
         db.flush()
         if progress_callback:
@@ -289,7 +365,12 @@ def ingest_trj_files_to_database(
             )
 
         if ingested_files == 0:
-            message = "No new TRJ files ingested. All detected TRJ files were already processed."
+            message = "No TRJ files were ingested."
+        elif skipped_objects:
+            message = (
+                f"TRJ ingest completed with {len(skipped_objects)} skipped file"
+                f"{'s' if len(skipped_objects) != 1 else ''}. Good files were saved to the database."
+            )
         else:
             message = "TRJ files uploaded to database successfully."
 
@@ -311,9 +392,15 @@ def ingest_trj_files_to_database(
         }
 
     except Exception:
-        # Let the caller roll back and record the async job failure. If the
-        # original exception came from PostgreSQL, this transaction is already
-        # aborted, and another flush here would mask the real error.
+        # Batches may already be committed. Roll back the current partial batch,
+        # then best-effort mark the run failed so it does not stay "processing".
+        try:
+            db.rollback()
+            _update_run_progress("failed")
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("TRJ failed status update failed")
         logger.exception(
             "TRJ ingest failed after %s/%s files and %s rows for prefix %s",
             ingested_files,
