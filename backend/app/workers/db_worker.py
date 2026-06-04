@@ -173,6 +173,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                     project_id=str(payload.get("project_id") or ""),
                     location_id=str(payload.get("location_id") or ""),
                     source_prefix=payload.get("source_prefix"),
+                    source_prefixes=payload.get("source_prefixes"),
                     progress_callback=lambda progress: _record_trj_progress(envelope.job_id, progress),
                     cancel_check=lambda: _trj_cancel_requested(envelope.job_id),
                     created_by=created_by,

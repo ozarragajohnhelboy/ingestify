@@ -234,13 +234,18 @@ export async function plotUploadedFile(body, requestId) {
  */
 export async function detectTrjFiles(payload, requestId) {
   try {
+    const params = new URLSearchParams();
+    params.set("project_id", payload.project_id || "");
+    params.set("location_id", payload.location_id || "");
+    const sourcePrefixes = Array.isArray(payload.source_prefixes) ? payload.source_prefixes : [];
+    if (sourcePrefixes.length) {
+      sourcePrefixes.forEach((prefix) => params.append("source_prefixes", prefix));
+    } else if (payload.source_prefix) {
+      params.set("source_prefix", payload.source_prefix);
+    }
     const { data } = await api.get("/trj-ingest/detect", {
       headers: correlationHeaders(requestId),
-      params: {
-        project_id: payload.project_id,
-        location_id: payload.location_id,
-        source_prefix: payload.source_prefix,
-      },
+      params,
       timeout: 120000,
     });
     return data;

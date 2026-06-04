@@ -129,6 +129,7 @@ def ingest_trj_files_to_database(
     project_id: str,
     location_id: str,
     source_prefix: str | None = None,
+    source_prefixes: list[str] | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     created_by: str | None = None,
@@ -146,15 +147,28 @@ def ingest_trj_files_to_database(
     if not location_id:
         raise ValueError("Location / Custom ID is required.")
 
-    final_source_prefix = _normalize_prefix(
-        source_prefix
-        or build_trj_source_prefix(
-            project_id=project_id,
-            location_id=location_id,
-        )
-    )
+    source_prefix_values = [
+        _normalize_prefix(p)
+        for p in (source_prefixes or ([source_prefix] if source_prefix else []))
+        if _normalize_prefix(p)
+    ]
+    if not source_prefix_values:
+        source_prefix_values = [
+            _normalize_prefix(
+                build_trj_source_prefix(
+                    project_id=project_id,
+                    location_id=location_id,
+                )
+            )
+        ]
+    source_prefix_values = list(dict.fromkeys(source_prefix_values))
+    final_source_prefix = source_prefix_values[0] if len(source_prefix_values) == 1 else ";".join(source_prefix_values)
 
-    blobs = find_trj_blobs(source_prefix=final_source_prefix)
+    blobs_by_name: dict[str, Any] = {}
+    for prefix in source_prefix_values:
+        for blob in find_trj_blobs(source_prefix=prefix):
+            blobs_by_name[str(blob.name)] = blob
+    blobs = sorted(blobs_by_name.values(), key=lambda blob: str(blob.name))
 
     if not blobs:
         raise FileNotFoundError(
@@ -190,6 +204,7 @@ def ingest_trj_files_to_database(
     trj_ingest_job.extra_params = {
         "project_id": project_id,
         "location_id": location_id,
+        "source_prefixes": source_prefix_values,
         "duplicate_check_basis": "disabled",
     }
 
