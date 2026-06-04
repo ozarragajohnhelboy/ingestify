@@ -118,13 +118,11 @@ def remove_orphan_objects(
     destination_prefix: str,
     object_names: list[str],
     project_code: str | None = None,
-    skip_gcs_delete: bool | None = None,
 ) -> dict[str, Any]:
     """Delete GCS blobs and plotted CSV rows for paths no longer in the user's selection."""
     from app.services.gcs_client import delete_blob
 
     settings = get_settings()
-    skip_gcs = settings.bt_skip_gcs_delete if skip_gcs_delete is None else skip_gcs_delete
     bucket = settings.gcs_bucket_name.strip()
     prefix = normalize_prefix(destination_prefix)
     code = (project_code or "").strip()
@@ -145,15 +143,12 @@ def remove_orphan_objects(
 
     for object_name in unique_names:
         blob_name = blob_name_for_upload(prefix, object_name)
-        if skip_gcs:
+        try:
+            delete_blob(bucket, blob_name, for_bt_upload=True)
             deleted_gcs.append(object_name)
-        else:
-            try:
-                delete_blob(bucket, blob_name, for_bt_upload=True)
-                deleted_gcs.append(object_name)
-            except Exception as exc:
-                errors.append(f"{object_name}: GCS delete failed — {exc}")
-                continue
+        except Exception as exc:
+            errors.append(f"{object_name}: GCS delete failed — {exc}")
+            continue
 
         if not code or not object_name.lower().endswith(".csv"):
             continue

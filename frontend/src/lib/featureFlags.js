@@ -6,9 +6,8 @@ export const BT_DB_CHECK_ENABLED = true;
 export const BT_DATA_VISUAL_ENABLED = false;
 
 /**
- * Limited GCS write access (Contributor / no overwrite-delete on live bucket):
- * - Re-upload: UI shows overwrite; GCS file unchanged; DB plots from local file.
- * - Remove orphans: UI shows remove; GCS file unchanged; DB plot rows deleted for CSVs.
+ * When true, re-uploads keep the first file in GCS (no blob replace) but still plot to DB
+ * from the user's local selection. Use when the service account lacks GCS overwrite permission.
  */
 export const BT_SKIP_GCS_OVERWRITE = true;
 
