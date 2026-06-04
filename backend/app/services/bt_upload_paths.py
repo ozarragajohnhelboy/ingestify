@@ -56,9 +56,48 @@ def manual_count_folder_from_filename(file_name: str) -> str | None:
     return None
 
 
+def is_bt_export_csv_path(path: str) -> bool:
+    """CSV under any …/Export/… segment."""
+    norm = normalize_object_path(path)
+    return bool(_EXPORT_FOLDER_RE.search(norm)) and norm.lower().endswith(".csv")
+
+
+def is_bt_any_csv_path(path: str) -> bool:
+    norm = normalize_object_path(path)
+    return norm.lower().endswith(".csv")
+
+
+def resolve_bt_manual_count_csv_scope(object_names: list[str]) -> str:
+    """
+    Export-first scope for a batch of uploaded paths.
+    - export: at least one CSV under Export/ → only those CSVs
+    - all_csv: no Export/ CSV → every .csv in the batch
+    """
+    norms = [normalize_object_path(p) for p in object_names if p]
+    if any(is_bt_export_csv_path(n) for n in norms):
+        return "export"
+    return "all_csv"
+
+
+def is_bt_scoped_csv_path(path: str, scope: str) -> bool:
+    if scope == "export":
+        return is_bt_export_csv_path(path)
+    return is_bt_any_csv_path(path)
+
+
+def filter_bt_scoped_csv_paths(object_names: list[str]) -> list[str]:
+    scope = resolve_bt_manual_count_csv_scope(object_names)
+    out: list[str] = []
+    for raw in object_names:
+        norm = normalize_object_path(raw)
+        if is_bt_scoped_csv_path(norm, scope):
+            out.append(norm)
+    return out
+
+
 def is_bt_manual_count_csv_path(path: str) -> bool:
     """
-    Plottable / validatable manual-count CSV.
+    Legacy single-path check (no batch context).
 
     Accepts:
     - …/Export/…/*.csv
@@ -100,12 +139,6 @@ def normalize_plot_object_name(object_name: str) -> str:
     return normalize_object_path(object_name).lstrip("/")
 
 
-def is_bt_export_csv_path(path: str) -> bool:
-    """True when path is a CSV under Data Archive BT/Export/ (or any …/Export/… segment)."""
-    norm = normalize_object_path(path)
-    return bool(_EXPORT_FOLDER_RE.search(norm)) and norm.lower().endswith(".csv")
-
-
 def is_bt_flowed_csv_path(path: str) -> bool:
     """Deprecated alias — use is_bt_export_csv_path."""
     return is_bt_export_csv_path(path)
@@ -118,24 +151,53 @@ def is_bt_locations_list_path(path: str) -> bool:
     return is_locations_list_excel(name, ext)
 
 
-def classify_bt_plot_path(object_name: str) -> str | None:
-    """Return 'excel' for Locations List, 'csv' for plottable manual-count CSVs, or None."""
+def classify_bt_plot_path(
+    object_name: str,
+    *,
+    selection_object_names: list[str] | None = None,
+) -> str | None:
+    """Return 'excel' for Locations List, 'csv' for scoped manual-count CSVs, or None."""
     path = normalize_object_path(object_name)
     if is_bt_locations_list_path(path) or is_legacy_locations_list_path(path):
         return "excel"
+    if selection_object_names is not None:
+        scope = resolve_bt_manual_count_csv_scope(selection_object_names)
+        if is_bt_scoped_csv_path(path, scope):
+            return "csv"
+        return None
     if is_bt_manual_count_csv_path(path):
         return "csv"
     return None
 
 
-def is_valid_bt_csv_validation_path(object_name: str) -> bool:
-    """Paths eligible for pre-upload CSV content validation."""
-    return is_bt_manual_count_csv_path(normalize_object_path(object_name))
+def is_valid_bt_csv_validation_path(
+    object_name: str,
+    *,
+    selection_object_names: list[str] | None = None,
+) -> bool:
+    """Paths eligible for pre-upload CSV content validation (Export-first when batch given)."""
+    return (
+        classify_bt_plot_path(
+            object_name,
+            selection_object_names=selection_object_names,
+        )
+        == "csv"
+    )
 
 
-def is_plottable_csv_object_path(object_name: str) -> bool:
+def is_plottable_csv_object_path(
+    object_name: str,
+    *,
+    selection_object_names: list[str] | None = None,
+) -> bool:
     """CSV paths eligible for validate-job-trans / data-visual."""
-    return classify_bt_plot_path(object_name) == "csv"
+    return (
+        classify_bt_plot_path(
+            object_name,
+            selection_object_names=selection_object_names,
+        )
+        == "csv"
+    )
 
 
 def normalize_plottable_object_path(object_name: str) -> str:
