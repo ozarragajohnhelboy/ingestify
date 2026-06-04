@@ -1120,13 +1120,6 @@ export default function App() {
                   </button>
                 </div>
               )}
-
-              {!u.supportsDirectoryPicker && u.filePickMode === "folder" && (
-                <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                  This browser uses the legacy folder picker (webkit). For the native folder dialog, use Chrome or Edge
-                  on HTTPS or localhost.
-                </p>
-              )}
             </div>
             )}
 
