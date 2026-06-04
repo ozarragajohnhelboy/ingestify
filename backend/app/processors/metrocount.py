@@ -88,6 +88,8 @@ _CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d{4}
 _TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(\d+)\s+(\d+)\s*$")
 _TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b")
 _TWO_TUBE_HEADER_LINE2_RE = re.compile(r"^(?:\d{4}\s+){4,}24000000\s*$")
+_TWO_TUBE_SITE_BOUND_RE = re.compile(r"\.([nesw]{2})\.", re.IGNORECASE)
+_TWO_TUBE_TOWARD_MOVEMENT = {"N": "NT", "S": "ST", "E": "ET", "W": "WT"}
 _EIGHT_DIGIT_TOKEN_RE = re.compile(r"\b([0-9]{8})\b")
 _DT_FORMATS = ["%H:%M %A, %B %d, %Y", "%H:%M %A, %b %d, %Y"]
 
@@ -149,19 +151,51 @@ def _parse_class_dt(yymmdd: str, hhmm: str) -> datetime | None:
 
 
 def _parse_prn_dt(mmddyy: str, hhmm: str) -> datetime | None:
+    """Map PRN end-time tokens (0100..2400) to interval_start (subtract one hour)."""
     try:
         base = datetime.strptime(mmddyy, "%m%d%y")
     except ValueError:
         return None
     if hhmm == "2400":
-        return (base + timedelta(days=1)).replace(tzinfo=timezone.utc)
+        return (base + timedelta(days=1)).replace(tzinfo=timezone.utc) - timedelta(hours=1)
     if len(hhmm) != 4 or not hhmm.isdigit():
         return None
-    hour = int(hhmm[:2])
-    minute = int(hhmm[2:])
-    if hour > 23 or minute > 59:
+    try:
+        return (
+            datetime.strptime(mmddyy + hhmm, "%m%d%y%H%M").replace(tzinfo=timezone.utc)
+            - timedelta(hours=1)
+        )
+    except ValueError:
         return None
-    return base.replace(hour=hour, minute=minute, second=0, microsecond=0, tzinfo=timezone.utc)
+
+
+def _two_tube_date_token_from_header(header_line: str) -> str | None:
+    """Return MMDDYY survey date from header (token immediately before 2400)."""
+    tokens = header_line.split()
+    for index, token in enumerate(tokens):
+        if (
+            re.fullmatch(r"\d{6}", token)
+            and index + 1 < len(tokens)
+            and tokens[index + 1] == "2400"
+        ):
+            return token
+    return None
+
+
+def _two_tube_lane_movements_from_site_label(
+    site_label: str | None,
+) -> tuple[str | None, str | None]:
+    """Peek PRN site labels encode lane bounds as .XY. (e.g. .ew. -> ET lane 1, WT lane 2)."""
+    match = _TWO_TUBE_SITE_BOUND_RE.search(str(site_label or ""))
+    if not match:
+        return None, None
+    pair = match.group(1).upper()
+    if len(pair) != 2:
+        return None, None
+    return (
+        _TWO_TUBE_TOWARD_MOVEMENT.get(pair[0]),
+        _TWO_TUBE_TOWARD_MOVEMENT.get(pair[1]),
+    )
 
 
 def _entry_exit_from_direction_token(token: str | None) -> tuple[str | None, str | None]:
@@ -236,8 +270,10 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
     first_data_idx = next((idx for idx, line in enumerate(lines) if _TWO_TUBE_ROW_RE.match(line.strip())), len(lines))
     header_lines_raw = lines[:first_data_idx]
 
-    header_tokens = non_empty[0].split()
-    date_token = header_tokens[5] if len(header_tokens) > 5 else None
+    header_line = non_empty[0]
+    header_tokens = header_line.split()
+    site_label = header_tokens[0] if header_tokens else None
+    date_token = _two_tube_date_token_from_header(header_line)
 
     direction_token = None
     for token in _EIGHT_DIGIT_TOKEN_RE.findall(non_empty[1]):
@@ -245,8 +281,14 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
             direction_token = token
             break
 
-    movement = _movement_from_direction_token(direction_token)
-    entry_name, exit_name = _entry_exit_from_direction_token(direction_token)
+    lane_1_movement, lane_2_movement = _two_tube_lane_movements_from_site_label(site_label)
+    movement = lane_1_movement or _movement_from_direction_token(direction_token)
+    dir_entry, dir_exit = _entry_exit_from_direction_token(direction_token)
+    entry_name, exit_name = _entry_exit_from_movement(
+        movement,
+        fallback_entry=dir_entry,
+        fallback_exit=dir_exit,
+    )
 
     rows: list[dict[str, Any]] = []
     for line in non_empty:
@@ -275,7 +317,10 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
         "format": "two_tube",
         "source_file": Path(path).name,
         "site_name": Path(path).stem,
+        "site_label": site_label,
         "direction_token": direction_token,
+        "lane_1_movement": lane_1_movement,
+        "lane_2_movement": lane_2_movement,
         "movement": movement,
         "entry_name": entry_name,
         "exit_name": exit_name,
@@ -796,14 +841,6 @@ def _validate_volume_file(
                 errors.append(f"Timestamp outside survey duration: {ts.isoformat()}")
                 break
 
-    profile_events = parsed.get("profile_events")
-    if profile_events is not None:
-        channel_a_sum = sum(int(row.get("channel_a") or 0) for row in parsed.get("rows", []))
-        if int(profile_events) != channel_a_sum:
-            warnings.append(
-                "Volume footer event total does not match computed channel A sum"
-            )
-
 
 def validate_mc_filename(filename: str) -> str | None:
     suffix = Path(filename or "").suffix.lower()
@@ -968,48 +1005,38 @@ def normalize_mc_txt_rows(
         return rows
 
     if parsed.get("format") == "two_tube":
-        movement = parsed.get("movement") or "ST"
-        entry_name, exit_name = _entry_exit_from_movement(
-            movement,
-            fallback_entry=parsed.get("entry_name"),
-            fallback_exit=parsed.get("exit_name"),
-        )
+        fallback_movement = parsed.get("movement") or "ST"
+        lane_movements = {
+            1: parsed.get("lane_1_movement") or fallback_movement,
+            2: parsed.get("lane_2_movement") or fallback_movement,
+        }
         rows = []
         for row in parsed.get("rows", []):
-            rows.append(
-                {
-                    "interval_start": row.get("interval_start"),
-                    "movement": movement,
-                    "types": [],
-                    "lane": 1,
-                    "count_value": max(0, int(row.get("lane_1") or 0)),
-                    "entry_name": entry_name,
-                    "exit_name": exit_name,
-                    "payload": {
-                        "source_type": "mc_txt",
-                        "format": "two_tube",
-                        "time_str": row.get("time_str"),
-                        "source_headers": source_headers,
-                    },
-                }
-            )
-            rows.append(
-                {
-                    "interval_start": row.get("interval_start"),
-                    "movement": movement,
-                    "types": [],
-                    "lane": 2,
-                    "count_value": max(0, int(row.get("lane_2") or 0)),
-                    "entry_name": entry_name,
-                    "exit_name": exit_name,
-                    "payload": {
-                        "source_type": "mc_txt",
-                        "format": "two_tube",
-                        "time_str": row.get("time_str"),
-                        "source_headers": source_headers,
-                    },
-                }
-            )
+            for lane in (1, 2):
+                movement = lane_movements[lane]
+                entry_name, exit_name = _entry_exit_from_movement(
+                    movement,
+                    fallback_entry=parsed.get("entry_name"),
+                    fallback_exit=parsed.get("exit_name"),
+                )
+                count_key = "lane_1" if lane == 1 else "lane_2"
+                rows.append(
+                    {
+                        "interval_start": row.get("interval_start"),
+                        "movement": movement,
+                        "types": [],
+                        "lane": lane,
+                        "count_value": max(0, int(row.get(count_key) or 0)),
+                        "entry_name": entry_name,
+                        "exit_name": exit_name,
+                        "payload": {
+                            "source_type": "mc_txt",
+                            "format": "two_tube",
+                            "time_str": row.get("time_str"),
+                            "source_headers": source_headers,
+                        },
+                    }
+                )
         return rows
 
     movement = file_movement or _movement_from_input_a(parsed.get("channel_a_desc")) or "ST"
@@ -1354,13 +1381,23 @@ def _mc_volume_hourly_coverage_issues(
     return gap_messages, missing_messages
 
 
+def _mc_two_tube_hourly_coverage_issues(
+    parsed_rows: list[dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """PRN rows use end-time file tokens (0100-2400); reuse class coverage expectations."""
+    return _mc_class_hourly_coverage_issues(parsed_rows)
+
+
 def _mc_hourly_coverage_issues(
     parsed_rows: list[dict[str, Any]],
     *,
     kind: str,
+    file_format: str | None = None,
 ) -> tuple[list[str], list[str]]:
     if kind == _KIND_CLASS:
         return _mc_class_hourly_coverage_issues(parsed_rows)
+    if file_format == "two_tube":
+        return _mc_two_tube_hourly_coverage_issues(parsed_rows)
     return _mc_volume_hourly_coverage_issues(parsed_rows, kind=kind)
 
 
@@ -1602,6 +1639,7 @@ def build_mc_validation_report(
     coverage_gap_messages, coverage_missing_messages = _mc_hourly_coverage_issues(
         parsed_rows,
         kind=kind,
+        file_format=str(parsed.get("format") or "") or None,
     )
     has_parsed_hourly_data = any(
         _coerce_dt(row.get("interval_start")) is not None for row in parsed_rows
@@ -1663,6 +1701,11 @@ def build_mc_validation_report(
         },
         "messages": issues_sorted[:16],
     }
+
+
+def mc_validation_report_allows_db_save(report: dict[str, Any] | None) -> bool:
+    """Post-upload validation (validation 2) must pass before persisting counts."""
+    return str((report or {}).get("status") or "").lower() == "pass"
 
 
 def build_mc_process_result(

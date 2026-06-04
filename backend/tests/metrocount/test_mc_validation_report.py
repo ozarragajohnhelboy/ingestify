@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from app.processors.metrocount import (
     build_mc_validation_report,
+    mc_validation_report_allows_db_save,
     normalize_mc_txt_rows,
     parse_mc_txt_file,
     validate_mc_upload_file,
@@ -65,3 +66,17 @@ def test_validation_report_gap_and_missing_hours(tmp_path) -> None:
     assert "06:00" in missing_msg
     assert "07:00" in missing_msg
     assert "2 warnings" not in report["summary"].lower() or "time gap" in report["summary"].lower()
+    assert mc_validation_report_allows_db_save(report) is False
+
+
+def test_validation_report_pass_allows_db_save() -> None:
+    report = {
+        "status": "pass",
+        "error_count": 0,
+        "warning_count": 0,
+        "checks": {},
+        "messages": [],
+    }
+    assert mc_validation_report_allows_db_save(report) is True
+    assert mc_validation_report_allows_db_save({"status": "warning"}) is False
+    assert mc_validation_report_allows_db_save({"status": "error"}) is False

@@ -471,6 +471,7 @@ export default function App() {
               fileName: row.fileName,
               status: row.db_saved ? "Saved" : row.duplicate_skipped ? "Duplicate skipped" : "Not saved",
               isDuplicateSkipped: !!row.duplicate_skipped,
+              isNotSaved: !row.db_saved && !row.duplicate_skipped,
               kind: normalizeMetrocountKind(row.kind),
               sourceFormat: metrocountSourceFormat(row.fileName),
               isFailed: false,
@@ -1847,7 +1848,11 @@ export default function App() {
                                       ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
                                       : row.isDuplicateSkipped
                                         ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
-                                        : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
+                                        : row.isNotSaved
+                                          ? row.validation?.status === "error"
+                                            ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
+                                            : u.d ? "border-orange-500/60 bg-orange-900/30 text-orange-200" : "border-orange-300 bg-orange-100 text-orange-800"
+                                          : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
                                   }`}
                                 >
                                   {row.status}

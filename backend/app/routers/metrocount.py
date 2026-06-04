@@ -16,6 +16,7 @@ from app.config import get_settings
 from app.db import get_db, get_session_factory
 from app.processors.metrocount import (
     build_mc_validation_report,
+    mc_validation_report_allows_db_save,
     extract_mc_movement_from_filename,
     extract_mc_site_id_from_filename,
     MC_DIM_JOB_TRANS_SOURCES,
@@ -422,6 +423,21 @@ def _prepare_metrocount_file_for_bulk_insert(
                     run_trans_id=None,
                     existing_trans_id=str(existing.trans_id),
                     source_trans_id=str(existing.trans_id),
+                    overwritten=False,
+                ),
+                None,
+            )
+
+        if not mc_validation_report_allows_db_save(result["validation_report"]):
+            return (
+                MetroCountProcessResponse(
+                    **result,
+                    db_saved=False,
+                    duplicate_skipped=False,
+                    inserted_count=0,
+                    run_trans_id=None,
+                    source_trans_id=None,
+                    existing_trans_id=None,
                     overwritten=False,
                 ),
                 None,

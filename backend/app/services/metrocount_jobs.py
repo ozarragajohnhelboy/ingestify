@@ -12,6 +12,7 @@ from app.models.generator import DimJobTrans
 from app.processors.metrocount import (
     MC_DIM_JOB_TRANS_SOURCES,
     build_mc_validation_report,
+    mc_validation_report_allows_db_save,
     extract_mc_movement_from_filename,
     extract_mc_site_id_from_filename,
     ingest_mc_class_txt_rows,
@@ -220,6 +221,19 @@ def process_metrocount_payload(
             )
             db.commit()
             return response
+
+        if not mc_validation_report_allows_db_save(result["validation_report"]):
+            db.commit()
+            return {
+                **result,
+                "db_saved": False,
+                "duplicate_skipped": False,
+                "inserted_count": 0,
+                "run_trans_id": str(dim.trans_id) if dim is not None else None,
+                "source_trans_id": None,
+                "existing_trans_id": None,
+                "overwritten": False,
+            }
 
         source = {
             "object_name": filename,
