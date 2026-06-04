@@ -3,7 +3,7 @@
  * BT upload UAT: upload-only — DB Check and Data Visual off.
  */
 export const BT_DB_CHECK_ENABLED = true;
-export const BT_DATA_VISUAL_ENABLED = true;
+export const BT_DATA_VISUAL_ENABLED = false;
 
 /**
  * Limited GCS write access (Contributor / no overwrite-delete on live bucket):
