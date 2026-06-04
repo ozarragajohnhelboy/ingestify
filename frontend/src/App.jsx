@@ -345,8 +345,9 @@ export default function App() {
       return (
         text.includes(" key(s) were detected") ||
         text.includes(" unexpected timestamp gap(s) detected") ||
+        text.includes("validation found") && text.includes("error(s)") ||
         text.endsWith("were detected.") ||
-        text.endsWith("detected.")
+        (text.endsWith("detected.") && !text.startsWith("gap "))
       );
     };
 
@@ -385,11 +386,15 @@ export default function App() {
     const warningCount = Number(report.warning_count || 0);
     const passedCount = checks.filter((item) => item.status === "pass").length;
 
+    const displayMessage = issues.length > 0
+      ? (issues[0]?.message || summary || firstMessage)
+      : (summary || firstMessage || "Validation checks passed.");
+
     if (status === "error") {
       return {
         status: "error",
         label: "Validation error",
-        message: summary || firstMessage || "Validation errors were detected.",
+        message: displayMessage || "Validation errors were detected.",
         checks,
         issues,
         groupedIssues,
@@ -402,7 +407,7 @@ export default function App() {
       return {
         status: "warning",
         label: "Validation warning",
-        message: summary || firstMessage || "Validation warnings were detected.",
+        message: displayMessage || "Validation warnings were detected.",
         checks,
         issues,
         groupedIssues,
@@ -1911,21 +1916,33 @@ export default function App() {
                                         </div>
                                       ))}
                                     </div>
-
-                                    <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
-                                      <span>{row.validation.message}</span>
-                                      <span className={`flex gap-2 ${u.theme.textMuted}`}>
-                                        <span>{row.validation.passedCount} passed</span>
-                                        {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
-                                        {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
-                                      </span>
-                                    </div>
                                   </>
                                 ) : null}
 
                                 {row.validation.groupedIssues.length > 0 ? (
                                   <div className="space-y-3">
                                     {(() => {
+                                      const formatIssueLine = (value) => String(value || "").split("\n")[0].trim();
+
+                                      const gapDisplayValue = (msg) => {
+                                        const text = formatIssueLine(msg);
+                                        const clockRange = text.match(/Gap\s+\d+min:\s*(\d{2}:\d{2})-(\d{2}:\d{2})/i);
+                                        if (clockRange) return `${clockRange[1]}-${clockRange[2]}`;
+                                        const isoRange = text.match(/Gap\s+\d+min:\s*(.+?)\s*->\s*(.+)$/i);
+                                        if (isoRange) {
+                                          const toHm = (s) => {
+                                            const m = String(s || "").match(/T(\d{2}):(\d{2})/);
+                                            return m ? `${m[1]}:${m[2]}` : String(s || "").trim();
+                                          };
+                                          return `${toHm(isoRange[1])}-${toHm(isoRange[2])}`;
+                                        }
+                                        const stamps = text.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/g);
+                                        if (stamps && stamps.length >= 2) {
+                                          return `${stamps[0].slice(11, 16)}-${stamps[1].slice(11, 16)}`;
+                                        }
+                                        return text;
+                                      };
+
                                       const parseIssues = (issues) => {
                                         const result = { duplicates: [], gaps: [], nonNumeric: [], negative: [], missing: [], invalid: [], notOnHour: [], outsideDuration: [], other: [] };
                                         issues.forEach(g => {
@@ -1939,33 +1956,11 @@ export default function App() {
                                             const classDateMatch = msg.match(/(\d{6})\s+(\d{4})/); // YYMMDD HHMM format
                                             
                                             if (msgLower.includes('gap') || msgLower.includes('non-chronological')) {
-                                              // New format: "Gap 240min: TS1 -> TS2"
-                                              const newGapMatch = msg.match(/Gap (\d+)min: ([^-]+)->(.+)/);
-                                              // Old format: "Volume rows have unexpected gap of X minutes between TS1 and TS2"
-                                              const oldGapMatch = timestampMatch && timestampMatch.length >= 2;
-                                              const minutesMatch = msgLower.includes('non-chronological') ? null : (newGapMatch ? parseInt(newGapMatch[1]) : null);
-                                              
-                                              if (newGapMatch) {
-                                                const mins = parseInt(newGapMatch[1]);
-                                                const ts1 = newGapMatch[2].trim();
-                                                const ts2 = newGapMatch[3].trim();
-                                                if (mins === 0 || ts1 === ts2) {
-                                                  result.duplicates.push({ severity, value: ts1 });
-                                                } else {
-                                                  result.gaps.push({ severity, value: `${ts1} to ${ts2}` });
-                                                }
-                                              } else if (oldGapMatch) {
-                                                const ts1 = timestampMatch[0];
-                                                const ts2 = timestampMatch[1];
-                                                if (ts1 === ts2) {
-                                                  result.duplicates.push({ severity, value: ts1 });
-                                                } else if (!msgLower.includes('non-chronological')) {
-                                                  result.gaps.push({ severity, value: `${ts1} to ${ts2}` });
-                                                } else {
-                                                  result.other.push({ severity, value: `${ts1} -> ${ts2}` });
-                                                }
+                                              const gapValue = gapDisplayValue(msg);
+                                              if (msgLower.includes('non-chronological')) {
+                                                result.other.push({ severity, value: gapValue });
                                               } else {
-                                                result.gaps.push({ severity, value: msg });
+                                                result.gaps.push({ severity, value: gapValue });
                                               }
                                             } else if (msgLower.includes('duplicate')) {
                                               if (timestampMatch && timestampMatch.length > 0) {
@@ -2023,8 +2018,12 @@ export default function App() {
                                               } else {
                                                 result.other.push({ severity, value: msg });
                                               }
-                                            } else if (msgLower.includes('missing')) {
-                                              result.missing.push({ severity, value: msg });
+                                            } else if (msgLower.includes('missing direction')) {
+                                              result.other.push({ severity, value: formatIssueLine(msg) });
+                                            } else if (msgLower.includes('missing') && msgLower.includes('hourly interval')) {
+                                              result.missing.push({ severity, value: formatIssueLine(msg) });
+                                            } else if (msgLower.includes('missing') && !msgLower.includes('gap')) {
+                                              result.missing.push({ severity, value: formatIssueLine(msg) });
                                             } else if (msgLower.includes('invalid')) {
                                               if (timestampMatch && timestampMatch.length > 0) {
                                                 result.invalid.push({ severity, value: timestampMatch[0] });
@@ -2041,6 +2040,7 @@ export default function App() {
                                         return result;
                                       };
                                       const parsed = parseIssues(row.validation.groupedIssues);
+
                                       const renderSection = (title, items, icon) => {
                                         if (items.length === 0) return null;
                                         const hasError = items.some(i => i.severity === 'error');
@@ -2051,7 +2051,11 @@ export default function App() {
                                               <span className={`text-xs font-semibold ${u.theme.text}`}>{title}:</span>
                                             </div>
                                             <ul className="space-y-0.5 pl-5">
-                                              {items.map((item, idx) => <li key={idx} className={`text-xs font-mono ${u.d ? 'text-slate-300' : 'text-slate-700'}`}>{item.value}</li>)}
+                                              {items.map((item, idx) => (
+                                                <li key={idx} className={`text-xs font-mono break-all ${u.d ? 'text-slate-300' : 'text-slate-700'}`}>
+                                                  {formatIssueLine(item.value)}
+                                                </li>
+                                              ))}
                                             </ul>
                                           </div>
                                         );
