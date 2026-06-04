@@ -49,6 +49,7 @@ class TrjIngestRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
     source_prefix: str | None = None
+    source_prefixes: list[str] | None = None
 
 """
 Description: Response model returned by the TRJ ingest endpoint.
@@ -377,6 +378,7 @@ def ingest_trj_endpoint(
             project_id=body.project_id,
             location_id=body.location_id,
             source_prefix=body.source_prefix,
+            source_prefixes=body.source_prefixes,
         )
 
         db.commit()
@@ -416,21 +418,30 @@ def detect_trj_files_endpoint(
     project_id: str = Query(""),
     location_id: str = Query(""),
     source_prefix: str | None = None,
+    source_prefixes: list[str] = Query(default_factory=list),
 ) -> TrjDetectResponse:
     settings = get_settings()
     project_id = str(project_id or "").strip()
     location_id = str(location_id or "").strip()
+    source_prefix_values = [str(p or "").strip() for p in source_prefixes if str(p or "").strip()]
     source_prefix = str(source_prefix or "").strip() or None
-    if not source_prefix and (not project_id or not location_id):
+    if source_prefix and not source_prefix_values:
+        source_prefix_values = [source_prefix]
+    if not source_prefix_values and (not project_id or not location_id):
         raise HTTPException(status_code=400, detail="Select a TRJ folder or enter Project ID and Location / Custom ID.")
-    final_source_prefix = (
-        source_prefix
-        or build_trj_source_prefix(
-            project_id=project_id,
-            location_id=location_id,
-        )
-    )
-    blobs = find_trj_blobs(source_prefix=final_source_prefix)
+    if not source_prefix_values:
+        source_prefix_values = [
+            build_trj_source_prefix(
+                project_id=project_id,
+                location_id=location_id,
+            )
+        ]
+    final_source_prefix = source_prefix_values[0] if len(source_prefix_values) == 1 else ";".join(source_prefix_values)
+    blobs_by_name: dict[str, Any] = {}
+    for prefix in source_prefix_values:
+        for blob in find_trj_blobs(source_prefix=prefix):
+            blobs_by_name[str(blob.name)] = blob
+    blobs = sorted(blobs_by_name.values(), key=lambda blob: str(blob.name))
     valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=False)
     valid_count = len(valid_blobs)
     total_count = len(blobs)
@@ -473,31 +484,28 @@ def ingest_trj_endpoint_async(
     body: TrjIngestRequest,
     db: Session = Depends(get_db),
 ) -> AsyncJobAcceptedResponse:
-    source_prefix = (
-        body.source_prefix
-        or build_trj_source_prefix(
-            project_id=body.project_id,
-            location_id=body.location_id,
-        )
-    )
-    blobs = find_trj_blobs(source_prefix=source_prefix)
+    source_prefixes = body.source_prefixes or ([body.source_prefix] if body.source_prefix else [])
+    if not source_prefixes:
+        source_prefixes = [
+            build_trj_source_prefix(
+                project_id=body.project_id,
+                location_id=body.location_id,
+            )
+        ]
+    source_prefixes = [str(p or "").strip() for p in source_prefixes if str(p or "").strip()]
+    blobs_by_name: dict[str, Any] = {}
+    for prefix in source_prefixes:
+        for blob in find_trj_blobs(source_prefix=prefix):
+            blobs_by_name[str(blob.name)] = blob
+    blobs = sorted(blobs_by_name.values(), key=lambda blob: str(blob.name))
     if not blobs:
         raise HTTPException(
             status_code=404,
             detail=no_trj_files_message(
                 project_id=body.project_id,
                 location_id=body.location_id,
-                source_prefix=source_prefix,
+                source_prefix=";".join(source_prefixes),
             ),
-        )
-    _valid_blobs, invalid_files = _validate_trj_blobs_for_detection(blobs, decode_payloads=False)
-    if invalid_files:
-        names = ", ".join(file.file_name for file in invalid_files[:5])
-        if len(invalid_files) > 5:
-            names = f"{names}, and {len(invalid_files) - 5} more"
-        raise HTTPException(
-            status_code=400,
-            detail=f"{_invalid_trj_message(invalid_files)} Remove or replace invalid file(s): {names}",
         )
 
     run = create_async_job(
@@ -510,12 +518,14 @@ def ingest_trj_endpoint_async(
                 "project_id": body.project_id,
                 "location_id": body.location_id,
                 "source_prefix": body.source_prefix,
+                "source_prefixes": source_prefixes,
             },
         ),
         payload={
             "project_id": body.project_id,
             "location_id": body.location_id,
             "source_prefix": body.source_prefix,
+            "source_prefixes": source_prefixes,
         },
         project_ref=body.project_id,
         created_by=getattr(request.state, "created_by", None),
@@ -530,6 +540,7 @@ def ingest_trj_endpoint_async(
                 "project_id": body.project_id,
                 "location_id": body.location_id,
                 "source_prefix": body.source_prefix,
+                "source_prefixes": source_prefixes,
             },
         ),
     )

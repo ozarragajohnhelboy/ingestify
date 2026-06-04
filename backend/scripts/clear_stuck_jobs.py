@@ -10,7 +10,7 @@ sql = text(
     "    jsonb_set(payload, '{status}', '\"failed\"'),"
     "    '{error_message}', '\"stress-test backlog cleared\"'"
     ") "
-    "WHERE source = 'async_job' "
+    "WHERE source IN ('async_job', 'mc') "
     "AND payload->>'status' IN ('queued','db_queued','db_processing')"
 )
 

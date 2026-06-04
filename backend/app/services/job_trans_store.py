@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import csv
 import io
 import json
@@ -18,6 +20,24 @@ from app.services.project_identity import parse_project_code
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _match_dim_source(source: str | Collection[str]):
+    if isinstance(source, str):
+        return DimJobTrans.source == source
+    values = tuple(source)
+    if not values:
+        raise ValueError("source must not be empty")
+    if len(values) == 1:
+        return DimJobTrans.source == values[0]
+    return DimJobTrans.source.in_(values)
+
+
+def _ingest_downloaded_filter():
+    return or_(
+        DimJobTrans.payload["status"].astext == "downloaded",
+        DimJobTrans.payload["ingest_status"].astext == "downloaded",
+    )
 
 
 _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
@@ -306,7 +326,7 @@ def find_reusable_dim_for_run(
         .where(DimJobTrans.source == source)
         .where(DimJobTrans.trans_type == "source_file")
         .where(DimJobTrans.file_name == object_name)
-        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(_ingest_downloaded_filter())
     )
     if object_etag is not None:
         stmt = stmt.where(DimJobTrans.payload["object_etag"].astext == object_etag)
@@ -329,13 +349,62 @@ def find_reusable_dim_for_run_by_etag(
         .where(DimJobTrans.proj_id == proj_id)
         .where(DimJobTrans.source == source)
         .where(DimJobTrans.trans_type == "source_file")
-        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(_ingest_downloaded_filter())
         .where(DimJobTrans.payload["object_etag"].astext == object_etag)
     )
     if exclude_run_trans_id is not None:
         stmt = stmt.where(DimJobTrans.parent_trans_id != exclude_run_trans_id)
     stmt = stmt.order_by(DimJobTrans.created_at.desc()).limit(1)
     return db.scalars(stmt).first()
+
+
+def create_mc_dim_job_trans(
+    db: Session,
+    *,
+    project_ref: str | UUID | None,
+    trans_id: UUID | None = None,
+    file_name: str | None = None,
+    object_etag: str | None = None,
+    file_size_bytes: int | None = None,
+    capture_date: datetime | None = None,
+    parsing_method: str | None = None,
+    status: str = "pending",
+    error_message: str | None = None,
+    payload: dict | None = None,
+    created_by: str | None = None,
+) -> DimJobTrans:
+    """One dim_job_trans row per MetroCount file (source=mc, trans_type=source_file)."""
+    from app.processors.metrocount import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
+
+    project = ensure_project(db, project_ref)
+    row = DimJobTrans(
+        trans_id=trans_id or uuid.uuid4(),
+        parent_trans_id=None,
+        trans_type=MC_DIM_JOB_TRANS_TYPE,
+        proj_id=project.proj_id if project else None,
+        source=MC_DIM_JOB_TRANS_SOURCE,
+        capture_date=capture_date,
+        file_name=Path(file_name).name if file_name else None,
+        parsing_method=parsing_method,
+        parse_date=_now() if status in {"downloaded", "reused"} else None,
+    )
+    row.status = status
+    row.error_message = error_message
+    row.object_name = file_name
+    row.object_etag = object_etag
+    row.file_size_bytes = file_size_bytes
+    row.created_by = created_by
+    if project:
+        row._payload_set("project_code", project.project_code)
+        row._payload_set("project_name", project.project_code)
+    row.payload = {**(row.payload or {}), **(_clean_dim_payload(payload) or {})}
+    if status in {"downloaded", "reused"}:
+        row._payload_set("ingest_status", status)
+    if file_name:
+        sync_project_identity_from_source(db, row, file_name)
+    db.add(row)
+    db.flush()
+    return row
 
 
 def create_dim_job_trans(
@@ -408,18 +477,26 @@ def create_processing_run(
     return row
 
 
+def get_dim_job_trans_by_trans_id(db: Session, trans_id: UUID | str) -> DimJobTrans | None:
+    uid = trans_id if isinstance(trans_id, UUID) else UUID(str(trans_id))
+    return db.scalars(
+        select(DimJobTrans).where(DimJobTrans.trans_id == uid).limit(1)
+    ).first()
+
+
 def find_existing_source_by_hash(
     db: Session,
     *,
     proj_id: UUID | None,
-    source: str,
+    source: str | Collection[str],
     content_hash: str,
+    exclude_trans_id: UUID | str | None = None,
 ) -> DimJobTrans | None:
     stmt = (
         select(DimJobTrans)
-        .where(DimJobTrans.source == source)
+        .where(_match_dim_source(source))
         .where(DimJobTrans.trans_type == "source_file")
-        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(_ingest_downloaded_filter())
         .where(
             or_(
                 func.lower(DimJobTrans.payload["content_hash"].astext) == content_hash.lower(),
@@ -431,13 +508,20 @@ def find_existing_source_by_hash(
     )
     if proj_id is not None:
         stmt = stmt.where(DimJobTrans.proj_id == proj_id)
+    if exclude_trans_id is not None:
+        exclude_uid = (
+            exclude_trans_id
+            if isinstance(exclude_trans_id, UUID)
+            else UUID(str(exclude_trans_id))
+        )
+        stmt = stmt.where(DimJobTrans.trans_id != exclude_uid)
     return db.scalars(stmt).first()
 
 
 def find_existing_sources_by_hashes(
     db: Session,
     *,
-    source: str,
+    source: str | Collection[str],
     content_hashes: list[str],
 ) -> list[DimJobTrans]:
     """Find prior downloaded source files by raw-content hash, across all projects.
@@ -455,9 +539,9 @@ def find_existing_sources_by_hashes(
 
     stmt = (
         select(DimJobTrans)
-        .where(DimJobTrans.source == source)
+        .where(_match_dim_source(source))
         .where(DimJobTrans.trans_type == "source_file")
-        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(_ingest_downloaded_filter())
         .where(
             or_(
                 func.lower(DimJobTrans.payload["content_hash"].astext).in_(cleaned),
@@ -473,7 +557,7 @@ def find_existing_sources_by_filenames(
     db: Session,
     *,
     proj_id: UUID | None,
-    source: str,
+    source: str | Collection[str],
     file_names: list[str],
 ) -> list[DimJobTrans]:
     cleaned = [str(name).strip() for name in (file_names or []) if str(name).strip()]
@@ -484,9 +568,9 @@ def find_existing_sources_by_filenames(
     stmt = (
         select(DimJobTrans)
         .where(DimJobTrans.proj_id == proj_id)
-        .where(DimJobTrans.source == source)
+        .where(_match_dim_source(source))
         .where(DimJobTrans.trans_type == "source_file")
-        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(_ingest_downloaded_filter())
         .where(func.lower(DimJobTrans.file_name).in_(lowered))
         .order_by(DimJobTrans.created_at.desc())
     )
@@ -496,7 +580,7 @@ def find_existing_sources_by_filenames(
 def find_existing_sources_by_filenames_global(
     db: Session,
     *,
-    source: str,
+    source: str | Collection[str],
     file_names: list[str],
 ) -> list[DimJobTrans]:
     """Find prior downloaded source files by filename across **all** projects.
@@ -514,9 +598,9 @@ def find_existing_sources_by_filenames_global(
     lowered = [name.lower() for name in cleaned]
     stmt = (
         select(DimJobTrans)
-        .where(DimJobTrans.source == source)
+        .where(_match_dim_source(source))
         .where(DimJobTrans.trans_type == "source_file")
-        .where(DimJobTrans.payload["status"].astext == "downloaded")
+        .where(_ingest_downloaded_filter())
         .where(func.lower(DimJobTrans.file_name).in_(lowered))
         .order_by(DimJobTrans.created_at.desc())
     )

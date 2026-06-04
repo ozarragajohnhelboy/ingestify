@@ -264,9 +264,10 @@ def test_two_tube_prn_volume_parses_lane_rows_and_direction_token(tmp_path) -> N
     assert len(rows) == 4
     assert rows[0]["lane"] == 1
     assert rows[1]["lane"] == 2
-    assert rows[0]["movement"] == "WT"
-    assert rows[0]["entry_name"] == "E"
-    assert rows[0]["exit_name"] == "W"
+    assert rows[0]["movement"] == "ET"
+    assert rows[1]["movement"] == "WT"
+    assert rows[0]["entry_name"] == "W"
+    assert rows[0]["exit_name"] == "E"
     assert "source_headers" in rows[0]["payload"]
     assert rows[0]["payload"]["source_headers"].get("format") == "two_tube"
     assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
