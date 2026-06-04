@@ -116,6 +116,10 @@ export function useTrjUpload({
   const trjCurrentFolderSelected = Boolean(
     trjSourcePrefix && trjSourcePrefix === trjCurrentFolderPrefix
   );
+  const trjFolderSelected = (prefix) => {
+    const normalized = String(prefix || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+    return Boolean(trjSourcePrefix && trjSourcePrefix === normalized);
+  };
   const trjSearchQuery = trjSearchTerm.trim().toLowerCase();
   const trjBrowseFolders = useMemo(() => {
     const folders = Array.isArray(trjBrowse.folders) ? trjBrowse.folders : [];
@@ -281,6 +285,9 @@ export function useTrjUpload({
   const onOpenTrjFolder = (prefix) => {
     const normalized = String(prefix || "").replace(/\\/g, "/").replace(/^\/+/, "");
     setTrjSearchTerm("");
+    setTrjSourcePrefix("");
+    setTrjDetection(EMPTY_TRJ_DETECTION);
+    resetUploadSession();
     setTrjBrowsePrefix(normalized ? (normalized.endsWith("/") ? normalized : `${normalized}/`) : ROOT_PREFIX);
   };
 
@@ -486,6 +493,7 @@ export function useTrjUpload({
     trjSourcePrefix,
     trjCurrentFolderSelected,
     trjFolderLabel,
+    trjFolderSelected,
     onOpenTrjFolder,
     onSelectTrjFolder,
     projectId,

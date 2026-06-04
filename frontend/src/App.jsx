@@ -156,7 +156,7 @@ function TrjCancelConfirmModal({ onConfirm, onCancel, d, theme }) {
           </p>
         </div>
         <div className={`rounded-xl border p-4 text-sm leading-relaxed ${theme.cardInner} ${theme.textSub}`}>
-          Files already checked during this run will not be saved to the database. You can start processing again later.
+          Files already committed in completed batches will stay in the database. The current unfinished batch will stop.
         </div>
         <div className="flex gap-3 pt-2">
           <button
@@ -812,29 +812,36 @@ export default function App() {
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Loading folders...</p>
                   ) : u.trjBrowseFolders.length > 0 ? (
                     <ul className="divide-y divide-slate-500/20">
-                      {u.trjBrowseFolders.map((folder) => (
-                        <li key={folder} className="flex items-center justify-between gap-3 px-3 py-2">
-                          <button
-                            type="button"
-                            onClick={() => u.onSelectTrjFolder(folder)}
-                            className={`min-w-0 flex-1 text-left text-sm font-semibold hover:underline ${u.theme.text}`}
-                            title={folder}
-                          >
-                            {u.trjFolderLabel(folder)}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => u.onOpenTrjFolder(folder)}
-                            className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                              u.d
-                                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
-                                : "border-slate-300 text-slate-600 hover:border-slate-400"
-                            }`}
-                          >
-                            Open
-                          </button>
-                        </li>
-                      ))}
+                      {u.trjBrowseFolders.map((folder) => {
+                        const folderSelected = u.trjFolderSelected(folder);
+                        return (
+                          <li key={folder} className="flex items-center justify-between gap-3 px-3 py-2">
+                            <button
+                              type="button"
+                              onClick={() => u.onOpenTrjFolder(folder)}
+                              className={`min-w-0 flex-1 text-left text-sm font-semibold hover:underline ${u.theme.text}`}
+                              title={folder}
+                            >
+                              {u.trjFolderLabel(folder)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => u.onSelectTrjFolder(folder)}
+                              className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                                folderSelected
+                                  ? u.d
+                                    ? "border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
+                                    : "border-emerald-400 bg-emerald-50 text-emerald-700"
+                                  : u.d
+                                    ? "border-blue-500/60 text-blue-200 hover:border-blue-400"
+                                    : "border-blue-300 text-blue-700 hover:border-blue-500"
+                              }`}
+                            >
+                              {folderSelected ? "Selected" : "Select this folder"}
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
                   ) : (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
@@ -1651,9 +1658,23 @@ export default function App() {
                   {u.result.ingest_summary.trj_file_count || 0} TRJ file(s) uploaded,{" "}
                   {u.result.ingest_summary.trajectory_count || 0} trajectory row(s).
                   {(u.result.ingest_summary.skipped_file_count || 0) > 0
-                    ? ` ${u.result.ingest_summary.skipped_file_count} file(s) skipped (already processed).`
+                    ? ` ${u.result.ingest_summary.skipped_file_count} file(s) skipped.`
                     : null}
                 </p>
+                {(u.result.ingest_summary.skipped_objects || []).length > 0 ? (
+                  <details className={`mt-3 text-xs ${u.theme.textSub}`}>
+                    <summary className="cursor-pointer font-semibold hover:underline">
+                      Skipped / corrupted TRJ files ({u.result.ingest_summary.skipped_objects.length})
+                    </summary>
+                    <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto font-mono">
+                      {u.result.ingest_summary.skipped_objects.map((item, index) => (
+                        <li key={`${item}-${index}`} className="break-all">
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
               </div>
             )}
 
