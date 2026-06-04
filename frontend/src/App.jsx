@@ -16,12 +16,15 @@ import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featu
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { sanitizeProjectIdInput } from "./lib/uploadClassification.js";
 import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
+import { fetchAppInfo } from "./api/ops.js";
+import appPackage from "../package.json";
 
 /** Centered app column — ~75% viewport width, capped on ultrawide screens. */
 const APP_SHELL = "w-[75%] max-w-[1500px] min-w-[min(100%,320px)] mx-auto px-4 sm:px-6";
 /** Drop / pick area — taller min height so the box is not overly flat at wide widths. */
 const PICK_AREA_CLASS =
   "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
+const APP_VERSION = appPackage.version || "unknown";
 
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
@@ -38,13 +41,18 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
       >
         <h2 className={`text-base font-bold ${theme.text}`}>Existing MetroCount files detected</h2>
         <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-          The following filenames already exist in the database for the resolved project.
-          Continuing will add a new version transaction for each file.
+          The following files already exist in the database. Continuing will add a new
+          version transaction for each file.
         </p>
         <ul className={`max-h-52 overflow-y-auto text-xs space-y-1.5 rounded-xl border p-3 ${theme.cardInner}`}>
           {preview.map((row, index) => (
-            <li key={`${row.file_name}-${index}`} className={`font-mono break-all ${theme.text}`}>
-              {row.file_name}
+            <li key={`${row.file_name}-${index}`} className={`flex flex-wrap items-center gap-2 ${theme.text}`}>
+              <span className="font-mono break-all">{row.file_name}</span>
+              {row.changes_found ? (
+                <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                  Changes found
+                </span>
+              ) : null}
             </li>
           ))}
           {remaining > 0 ? (
@@ -200,6 +208,7 @@ export default function App() {
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
   const [showTrjCancelConfirm, setShowTrjCancelConfirm] = useState(false);
+  const [appInfo, setAppInfo] = useState(null);
 
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
@@ -221,10 +230,24 @@ export default function App() {
       }
     });
   }, []);
+  useEffect(() => {
+    let alive = true;
+    fetchAppInfo()
+      .then((info) => {
+        if (alive) setAppInfo(info);
+      })
+      .catch(() => {
+        if (alive) setAppInfo({ database_configured: false, database_label: "Not configured" });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const uploadPct =
     u.uploadProgress && u.uploadProgress.total > 0
       ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
       : 0;
+  const footerVersion = `${APP_VERSION}.${appInfo?.database_ip_suffix || "0"}`;
   const metrocountProgressLabel =
     uploadPct < 8
       ? "Queuing files..."
@@ -537,7 +560,7 @@ export default function App() {
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (
-    <div className={`min-h-screen transition-colors duration-300 ${u.theme.bg}`}>
+    <div className={`min-h-screen transition-colors duration-300 flex flex-col ${u.theme.bg}`}>
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
         <BtUploadReviewModal
           diff={u.uploadReviewDiff}
@@ -636,7 +659,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className={`${APP_SHELL} py-8 space-y-5`}>
+      <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
         <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {UPLOAD_TABS.map((tab) => {
@@ -2188,6 +2211,22 @@ export default function App() {
           </section>
         )}
       </main>
+      <footer
+        className={`fixed bottom-0 left-0 right-0 z-20 border-t ${u.theme.bg} ${
+          u.d ? "border-[#1e3052]" : "border-slate-200"
+        }`}
+      >
+        <div className={`${APP_SHELL} py-4`}>
+          <div
+            className={`flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between ${
+              u.d ? "text-slate-400" : "text-slate-500"
+            }`}
+          >
+            <span>Version: {footerVersion}</span>
+            <span>Created by: ORO</span>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

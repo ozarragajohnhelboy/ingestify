@@ -108,6 +108,7 @@ class MetroCountExistingFile(BaseModel):
     file_name: str
     trans_id: str
     created_at: datetime | None = None
+    changes_found: bool = False
 
 
 class MetroCountExistingCheckResponse(BaseModel):
@@ -170,7 +171,6 @@ def _check_existing_metrocount_sources(
         return MetroCountExistingCheckResponse(total_checked=0, existing=[])
 
     found: dict[str, MetroCountExistingFile] = {}
-
     # Primary: match by content hash (filename- and project-independent).
     # Pair each requested name with its hash by index; collect distinct hashes.
     name_by_hash: dict[str, str] = {}
@@ -194,11 +194,66 @@ def _check_existing_metrocount_sources(
                 continue
             display_name = name_by_hash.get(row_hash) or str(row.file_name or "")
             matched_hashes.add(row_hash)
-            found[f"hash:{row_hash}"] = MetroCountExistingFile(
+            found[f"name:{display_name.strip().lower()}"] = MetroCountExistingFile(
                 file_name=display_name,
                 trans_id=str(row.trans_id),
                 created_at=row.created_at,
             )
+
+    # Exact filename matches should always prompt the MetroCount modal. When a
+    # current file hash is available, compare it with the latest stored hash so
+    # the UI can flag same-name uploads whose contents changed.
+    #
+    # Primary path: search within the file's own project (derived from the
+    # filename or the caller-supplied project_ref).
+    # Fallback path: when no project reference can be determined, search across
+    # all projects by filename — so the modal still fires even for files whose
+    # names carry no project-ID prefix.
+    project_ref_fallback = project_ref.strip() if project_ref else None
+    for idx, file_name in enumerate(names):
+        if not file_name:
+            continue
+
+        file_hash = hashes[idx] if idx < len(hashes) else ""
+        derived_project_ref = _project_ref_from_filename(file_name)
+        lookup_project_ref = derived_project_ref or project_ref_fallback
+
+        if not lookup_project_ref:
+            # No project reference available — fall back to a global (cross-
+            # project) filename search so the modal is not silently suppressed.
+            existing_rows = job_trans_store.find_existing_sources_by_filenames_global(
+                db,
+                source="mc_txt",
+                file_names=[file_name],
+            )
+        else:
+            project = job_trans_store.ensure_project(db, lookup_project_ref)
+            if project is None:
+                continue
+            existing_rows = job_trans_store.find_existing_sources_by_filenames(
+                db,
+                proj_id=project.proj_id,
+                source="mc_txt",
+                file_names=[file_name],
+            )
+
+        if not existing_rows:
+            continue
+
+        latest = existing_rows[0]
+        stored_hash = _stored_content_hash(latest)
+        changes_found = bool(file_hash and stored_hash and file_hash != stored_hash)
+        key = f"name:{file_name.strip().lower()}"
+        existing_file = found.get(key)
+        if existing_file is None:
+            found[key] = MetroCountExistingFile(
+                file_name=str(latest.file_name or file_name),
+                trans_id=str(latest.trans_id),
+                created_at=latest.created_at,
+                changes_found=changes_found,
+            )
+        else:
+            existing_file.changes_found = existing_file.changes_found or changes_found
 
     existing_sorted = sorted(found.values(), key=lambda row: row.file_name.lower())
     return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
@@ -571,83 +626,6 @@ async def check_existing_files(
         file_hashes=payload.file_hashes,
         project_ref=payload.project_ref,
     )
-    names = [str(name).strip() for name in (payload.file_names or [])]
-    hashes = [str(h).strip().lower() if h else "" for h in (payload.file_hashes or [])]
-    requested = [name for name in names if name]
-    if not requested:
-        return MetroCountExistingCheckResponse(total_checked=0, existing=[])
-
-    project_ref_fallback = payload.project_ref.strip() if payload.project_ref else None
-    found: dict[str, MetroCountExistingFile] = {}
-
-    # ── Primary: match by content hash (filename- and project-independent). ──
-    # Pair each requested name with its hash by index; collect distinct hashes.
-    name_by_hash: dict[str, str] = {}
-    for idx, name in enumerate(names):
-        if not name:
-            continue
-        file_hash = hashes[idx] if idx < len(hashes) else ""
-        if file_hash:
-            name_by_hash.setdefault(file_hash, name)
-
-    matched_hashes: set[str] = set()
-    if name_by_hash:
-        hash_rows = job_trans_store.find_existing_sources_by_hashes(
-            db,
-            source="mc_txt",
-            content_hashes=list(name_by_hash.keys()),
-        )
-        for row in hash_rows:  # newest-first; keep the latest per hash
-            row_hash = _stored_content_hash(row)
-            if not row_hash or row_hash in matched_hashes:
-                continue
-            display_name = name_by_hash.get(row_hash) or str(row.file_name or "")
-            matched_hashes.add(row_hash)
-            found[f"hash:{row_hash}"] = MetroCountExistingFile(
-                file_name=display_name,
-                trans_id=str(row.trans_id),
-                created_at=row.created_at,
-            )
-
-    # ── Fallback: filename match for entries we couldn't hash client-side. ──
-    for idx, file_name in enumerate(names):
-        if not file_name:
-            continue
-        file_hash = hashes[idx] if idx < len(hashes) else ""
-        if file_hash:
-            continue  # already covered by the hash pass
-
-        derived_project_ref = _project_ref_from_filename(file_name)
-        effective_project_ref = derived_project_ref or project_ref_fallback
-        if not effective_project_ref:
-            continue
-
-        project = job_trans_store.ensure_project(db, effective_project_ref)
-        if project is None:
-            continue
-
-        existing_rows = job_trans_store.find_existing_sources_by_filenames(
-            db,
-            proj_id=project.proj_id,
-            source="mc_txt",
-            file_names=[file_name],
-        )
-        if not existing_rows:
-            continue
-
-        latest = existing_rows[0]
-        key = f"name:{str(latest.file_name or file_name).strip().lower()}"
-        found.setdefault(
-            key,
-            MetroCountExistingFile(
-                file_name=str(latest.file_name or file_name),
-                trans_id=str(latest.trans_id),
-                created_at=latest.created_at,
-            ),
-        )
-
-    existing_sorted = sorted(found.values(), key=lambda row: row.file_name.lower())
-    return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
 
 
 @router.post("/validate/bulk", response_model=MetroCountPrevalidationResponse)
