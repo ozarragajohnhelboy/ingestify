@@ -1208,6 +1208,7 @@ export function useBtUpload(shell = {}) {
             destination_prefix: destinationPrefix,
             object_names: [...reviewChoices.removeSelected],
             project_code: resolveProjectCodeForDb(manualCountProject, projectPathSegments),
+            skip_gcs_delete: BT_SKIP_GCS_OVERWRITE,
           },
           requestId
         );
