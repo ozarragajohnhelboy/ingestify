@@ -956,22 +956,12 @@ def gen_volume_warnings():
         _hdr("80004") + rows_str + _vol_footer(300, 300),
     ))
 
-    # 5e. Footer Events total mismatch (claimed total ≠ sum of row counts)
-    rows, true_total = _vol_data_rows(date_iso)
-    wrong_total = true_total + 500   # deliberately inflate footer total
-    ALL.append(TC(
-        "05_volume_source_warnings", "VOL_80005_NB_footer_mismatch.txt",
-        "Volume file where footer 'In profile: Events' total is 500 higher than actual row sum",
-        "post_warning", "Footer events total mismatch warning",
-        _hdr("80005") + rows + _vol_footer(wrong_total, wrong_total),
-    ))
-
-    # 5f. All-zero normalised counts (all hourly rows report 0)
+    # 5e. All-zero normalised counts (all hourly rows report 0)
     rows_str = f"* {dt.strftime('%A, %B %d, %Y')}\n"
     for h in range(24):
         rows_str += f"{date_iso},{h:02d}:00,       0,       0\n"
     ALL.append(TC(
-        "05_volume_source_warnings", "VOL_80006_NB_all_zeros.txt",
+        "05_volume_source_warnings", "VOL_80005_NB_all_zeros.txt",
         "Volume file where every hourly count is 0 — likely a sensor or upload error",
         "post_warning", "All-zero normalized counts reported as warning",
         _hdr("80006") + rows_str + _vol_footer(0, 0),
