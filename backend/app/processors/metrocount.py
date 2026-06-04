@@ -751,7 +751,7 @@ def _validate_volume_file(
         (parsed.get("survey_start") is None or parsed.get("survey_end") is None)
         and (parsed.get("filter_start") is None or parsed.get("filter_end") is None)
     ):
-        warnings.append("Missing Survey Duration header")
+        warnings.append("Volume file missing parseable Survey Duration")
 
     seen_times: set[datetime] = set()
     prev_ts: datetime | None = None
@@ -795,6 +795,14 @@ def _validate_volume_file(
             if not (start_utc <= ts <= end_utc + timedelta(hours=1)):
                 errors.append(f"Timestamp outside survey duration: {ts.isoformat()}")
                 break
+
+    profile_events = parsed.get("profile_events")
+    if profile_events is not None:
+        channel_a_sum = sum(int(row.get("channel_a") or 0) for row in parsed.get("rows", []))
+        if int(profile_events) != channel_a_sum:
+            warnings.append(
+                "Volume footer event total does not match computed channel A sum"
+            )
 
 
 def validate_mc_filename(filename: str) -> str | None:
