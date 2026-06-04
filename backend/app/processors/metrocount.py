@@ -635,11 +635,14 @@ def _validate_class_file(
             delta = ts - prev_ts
             if delta.total_seconds() < 0:
                 warnings.append(
-                    f"Non-chronological: {prev_ts.isoformat()} -> {ts.isoformat()}"
+                    "Non-chronological: "
+                    f"{_format_gap_clock_label(prev_ts, kind=_KIND_CLASS)} -> "
+                    f"{_format_gap_clock_label(ts, kind=_KIND_CLASS)}"
                 )
             elif delta.total_seconds() not in {0, 3600}:
                 warnings.append(
-                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} -> {ts.isoformat()}"
+                    f"Gap {int(delta.total_seconds() // 60)}min: "
+                    f"{_format_gap_range_label(prev_ts, ts, kind=_KIND_CLASS)}"
                 )
         prev_ts = ts
 
@@ -765,11 +768,14 @@ def _validate_volume_file(
             delta = ts - prev_ts
             if delta.total_seconds() < 0:
                 warnings.append(
-                    f"Non-chronological: {prev_ts.isoformat()} -> {ts.isoformat()}"
+                    "Non-chronological: "
+                    f"{_format_gap_clock_label(prev_ts, kind=_KIND_VOLUME)} -> "
+                    f"{_format_gap_clock_label(ts, kind=_KIND_VOLUME)}"
                 )
             elif delta.total_seconds() != 3600:
                 warnings.append(
-                    f"Gap {int(delta.total_seconds() // 60)}min: {prev_ts.isoformat()} -> {ts.isoformat()}"
+                    f"Gap {int(delta.total_seconds() // 60)}min: "
+                    f"{_format_gap_range_label(prev_ts, ts, kind=_KIND_VOLUME)}"
                 )
         prev_ts = ts
         a_val = int(row.get("channel_a") or 0)
@@ -1122,6 +1128,284 @@ def _severity_rank(severity: str) -> int:
     return 0
 
 
+_COVERAGE_GAP_RE = re.compile(r"^Gap\s+\d+min:", re.IGNORECASE)
+_IMPORTED_GAP_SUMMARY_RE = re.compile(
+    r"\bunexpected timestamp gap\b",
+    re.IGNORECASE,
+)
+
+
+_CLASS_EXPECTED_FILE_HOURS = tuple(range(100, 2500, 100))
+
+
+def _class_file_token_from_interval(interval_start: datetime) -> tuple[str, str]:
+    """Map stored interval_start back to YYMMDD + HHMM tokens shown in class files."""
+    probe = interval_start + timedelta(hours=1)
+    if interval_start.hour == 23 and probe.hour == 0:
+        return interval_start.strftime("%y%m%d"), "2400"
+    return probe.strftime("%y%m%d"), probe.strftime("%H%M")
+
+
+def _class_display_clock_from_file_token(hhmm: str) -> str:
+    if hhmm == "2400":
+        return "24:00"
+    return f"{hhmm[:2]}:{hhmm[2:]}"
+
+
+def _class_display_clock_from_interval(interval_start: datetime) -> str:
+    """Operator-facing class hour (file time), offset +1h from interval_start."""
+    _, hhmm = _class_file_token_from_interval(interval_start)
+    return _class_display_clock_from_file_token(hhmm)
+
+
+def _hourly_start_clock_label(interval_start: datetime) -> str:
+    """Wall-clock label for the hour represented by interval_start."""
+    return interval_start.strftime("%H:%M")
+
+
+def _hourly_start_gap_range_end(block_end: datetime) -> str:
+    """Exclusive end of a contiguous missing block on the interval_start axis."""
+    next_hour = block_end + timedelta(hours=1)
+    if block_end.hour == 23 and next_hour.date() != block_end.date():
+        return "24:00"
+    return next_hour.strftime("%H:%M")
+
+
+def _format_gap_clock_label(interval_start: datetime, *, kind: str) -> str:
+    if kind == _KIND_CLASS:
+        return _hourly_start_clock_label(interval_start)
+    return interval_start.strftime("%H:%M")
+
+
+def _format_gap_range_label(start: datetime, end: datetime, *, kind: str) -> str:
+    return f"{_format_gap_clock_label(start, kind=kind)}-{_format_gap_clock_label(end, kind=kind)}"
+
+
+def _format_missing_hour_label(interval_start: datetime, *, kind: str) -> str:
+    return _format_gap_clock_label(interval_start, kind=kind)
+
+
+def _append_hourly_gap(
+    *,
+    gap_start: datetime,
+    gap_end: datetime,
+    kind: str,
+    observed_hours: set[datetime],
+    gap_messages: list[str],
+    missing_hours: list[str],
+) -> None:
+    delta_seconds = int((gap_end - gap_start).total_seconds())
+    if delta_seconds < 3600:
+        return
+    cursor = gap_start + (
+        timedelta(hours=1) if gap_start in observed_hours else timedelta(0)
+    )
+    gap_missing: list[str] = []
+    while cursor < gap_end:
+        gap_missing.append(_format_missing_hour_label(cursor, kind=kind))
+        cursor += timedelta(hours=1)
+    if not gap_missing:
+        return
+    gap_messages.append(
+        f"Gap {delta_seconds // 60}min: {_format_gap_range_label(gap_start, gap_end, kind=kind)}"
+    )
+    missing_hours.extend(gap_missing)
+
+
+def _mc_class_hourly_coverage_issues(
+    parsed_rows: list[dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """
+    Class files should include every hour from 01:00 through 24:00 (file tokens 0100-2400)
+    for each calendar date present in the upload.
+    """
+    observed_intervals: set[datetime] = set()
+    observed_file_hours: dict[str, set[int]] = {}
+
+    for row in parsed_rows:
+        ts = _coerce_dt(row.get("interval_start"))
+        if ts is None:
+            continue
+        observed_intervals.add(ts)
+        date_token, hhmm = _class_file_token_from_interval(ts)
+        observed_file_hours.setdefault(date_token, set()).add(int(hhmm))
+
+    if not observed_file_hours:
+        return [], []
+
+    expected_sorted: list[datetime] = []
+    for date_token in sorted(observed_file_hours):
+        max_hour = max(observed_file_hours[date_token])
+        for hour in _CLASS_EXPECTED_FILE_HOURS:
+            if hour < 100 or hour > max_hour:
+                continue
+            ts = _parse_class_dt(date_token, f"{hour:04d}")
+            if ts is not None:
+                expected_sorted.append(ts)
+
+    missing_intervals = [ts for ts in expected_sorted if ts not in observed_intervals]
+    if not missing_intervals:
+        return [], []
+
+    gap_messages: list[str] = []
+    missing_display: list[str] = []
+    idx = 0
+    while idx < len(missing_intervals):
+        block_start = missing_intervals[idx]
+        block_end = block_start
+        next_idx = idx + 1
+        while (
+            next_idx < len(missing_intervals)
+            and (missing_intervals[next_idx] - block_end).total_seconds() == 3600
+        ):
+            block_end = missing_intervals[next_idx]
+            next_idx += 1
+
+        block_end_exclusive = block_end + timedelta(hours=1)
+        delta_seconds = int((block_end_exclusive - block_start).total_seconds())
+        gap_messages.append(
+            "Gap "
+            f"{delta_seconds // 60}min: "
+            f"{_hourly_start_clock_label(block_start)}-"
+            f"{_hourly_start_gap_range_end(block_end)}"
+        )
+
+        cursor = block_start
+        while cursor <= block_end:
+            missing_display.append(_hourly_start_clock_label(cursor))
+            cursor += timedelta(hours=1)
+        idx = next_idx
+
+    preview = ", ".join(missing_display[:12])
+    extra = len(missing_display) - 12
+    suffix = f" (+{extra} more)" if extra > 0 else ""
+    missing_messages = [
+        "Missing "
+        f"{len(missing_display)} hourly start interval(s) within observed date range: "
+        f"{preview}{suffix}"
+    ]
+    return gap_messages, missing_messages
+
+
+def _mc_volume_hourly_coverage_issues(
+    parsed_rows: list[dict[str, Any]],
+    *,
+    kind: str,
+) -> tuple[list[str], list[str]]:
+    """Detect gaps and missing hours using unique hourly timestamps (not per-direction rows)."""
+    unique_sorted: list[datetime] = []
+    seen: set[datetime] = set()
+    for row in parsed_rows:
+        ts = _coerce_dt(row.get("interval_start"))
+        if ts is None or ts in seen:
+            continue
+        seen.add(ts)
+        unique_sorted.append(ts)
+    unique_sorted.sort()
+    observed_hours = set(unique_sorted)
+
+    gap_messages: list[str] = []
+    missing_hours: list[str] = []
+
+    if unique_sorted:
+        first = unique_sorted[0]
+        day_start = first.replace(hour=0, minute=0, second=0, microsecond=0)
+        _append_hourly_gap(
+            gap_start=day_start,
+            gap_end=first,
+            kind=kind,
+            observed_hours=observed_hours,
+            gap_messages=gap_messages,
+            missing_hours=missing_hours,
+        )
+
+    for index in range(1, len(unique_sorted)):
+        prev = unique_sorted[index - 1]
+        curr = unique_sorted[index]
+        _append_hourly_gap(
+            gap_start=prev,
+            gap_end=curr,
+            kind=kind,
+            observed_hours=observed_hours,
+            gap_messages=gap_messages,
+            missing_hours=missing_hours,
+        )
+
+    missing_messages: list[str] = []
+    if missing_hours:
+        preview = ", ".join(missing_hours[:12])
+        extra = len(missing_hours) - 12
+        suffix = f" (+{extra} more)" if extra > 0 else ""
+        missing_messages.append(
+            f"Missing {len(missing_hours)} hourly interval(s): {preview}{suffix}"
+        )
+
+    return gap_messages, missing_messages
+
+
+def _mc_hourly_coverage_issues(
+    parsed_rows: list[dict[str, Any]],
+    *,
+    kind: str,
+) -> tuple[list[str], list[str]]:
+    if kind == _KIND_CLASS:
+        return _mc_class_hourly_coverage_issues(parsed_rows)
+    return _mc_volume_hourly_coverage_issues(parsed_rows, kind=kind)
+
+
+def _should_skip_imported_coverage_warning(
+    text: str,
+    *,
+    has_parsed_hourly_data: bool,
+) -> bool:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return True
+    lowered = cleaned.lower()
+    if _IMPORTED_GAP_SUMMARY_RE.search(lowered):
+        return True
+    if "unexpected timestamp gap(s) detected" in lowered:
+        return True
+    # Row-order Gap warnings are superseded by hourly coverage analysis.
+    if has_parsed_hourly_data and _COVERAGE_GAP_RE.match(cleaned):
+        return True
+    return False
+
+
+def _build_mc_validation_summary(
+    *,
+    status: str,
+    issues: list[dict[str, str]],
+    error_count: int,
+    warning_count: int,
+) -> str:
+    if status == "pass":
+        return "Validation passed: column mapping, timestamps, and values look consistent."
+
+    parts: list[str] = []
+    gap_count = sum(1 for issue in issues if issue["message"].lower().startswith("gap "))
+    missing_hourly = next(
+        (
+            issue["message"]
+            for issue in issues
+            if issue["message"].lower().startswith("missing ")
+            and "hourly interval" in issue["message"].lower()
+        ),
+        None,
+    )
+    if gap_count:
+        parts.append(f"{gap_count} time gap{'s' if gap_count != 1 else ''}")
+    if missing_hourly:
+        parts.append(missing_hourly.split(":", 1)[0].strip())
+    if error_count:
+        parts.append(f"{error_count} error{'s' if error_count != 1 else ''}")
+    if parts:
+        return "; ".join(parts)
+    if warning_count:
+        return f"{warning_count} warning{'s' if warning_count != 1 else ''} detected"
+    return "Validation completed with issues."
+
+
 def build_mc_validation_report(
     parsed: dict[str, Any],
     normalized_rows: list[dict[str, Any]],
@@ -1160,10 +1444,19 @@ def build_mc_validation_report(
             lowered = text.lower()
 
         category = "source"
+        timestamp_terms = (
+            "gap ",
+            "non-chronological",
+            "duplicate timestamp",
+            "duplicate class row",
+            "missing direction",
+            "missing hourly interval",
+            "timestamp not on the hour",
+            "timestamp outside survey",
+            "invalid date/time",
+        )
         data_terms = (
             "count",
-            "timestamp",
-            "duplicate",
             "non-numeric",
             "malformed",
             "negative",
@@ -1171,13 +1464,12 @@ def build_mc_validation_report(
             "row time must be on the hour",
             "data row",
         )
-        if any(term in lowered for term in data_terms):
+        if any(term in lowered for term in timestamp_terms):
+            category = "timestamps"
+        elif any(term in lowered for term in data_terms):
             category = "values"
 
         add_issue(severity, category, text)
-
-    for warning in validation_warnings or []:
-        add_validator_message(warning)
 
     kind = str(parsed.get("kind") or "").lower()
     parsed_rows = list(parsed.get("rows") or [])
@@ -1296,14 +1588,31 @@ def build_mc_validation_report(
     if duplicate_keys:
         add_issue("error", "timestamps", f"{duplicate_keys} duplicate timestamp key(s) were detected.")
 
-    sorted_times = sorted(set(timeline))
-    gap_count = 0
-    for idx in range(1, len(sorted_times)):
-        seconds = (sorted_times[idx] - sorted_times[idx - 1]).total_seconds()
-        if seconds != 3600:
-            gap_count += 1
-    if gap_count:
-        add_issue("warning", "timestamps", f"{gap_count} unexpected timestamp gap(s) detected.")
+    coverage_gap_messages, coverage_missing_messages = _mc_hourly_coverage_issues(
+        parsed_rows,
+        kind=kind,
+    )
+    has_parsed_hourly_data = any(
+        _coerce_dt(row.get("interval_start")) is not None for row in parsed_rows
+    )
+    for message in coverage_gap_messages:
+        add_issue("warning", "timestamps", message)
+    for message in coverage_missing_messages:
+        add_issue("warning", "timestamps", message)
+
+    for warning in validation_warnings or []:
+        text = str(warning or "").strip()
+        if not text:
+            continue
+        severity = "warning"
+        if text.lower().startswith("[error]"):
+            severity = "error"
+            text = text[len("[error]"):].strip()
+        elif text.lower().startswith("[warning]"):
+            text = text[len("[warning]"):].strip()
+        if _should_skip_imported_coverage_warning(text, has_parsed_hourly_data=has_parsed_hourly_data):
+            continue
+        add_validator_message(f"[{severity}] {text}")
 
     category_levels: dict[str, str] = {
         "column_mapping": "pass",
@@ -1322,10 +1631,12 @@ def build_mc_validation_report(
     warning_count = sum(1 for issue in issues if issue["severity"] == "warning")
     status = "error" if error_count else ("warning" if warning_count else "pass")
 
-    if status == "pass":
-        summary = "Validation passed: column mapping, timestamps, and values look consistent."
-    else:
-        summary = f"Validation found {error_count} error(s) and {warning_count} warning(s)."
+    summary = _build_mc_validation_summary(
+        status=status,
+        issues=issues,
+        error_count=error_count,
+        warning_count=warning_count,
+    )
 
     issues_sorted = sorted(issues, key=lambda issue: _severity_rank(issue["severity"]), reverse=True)
     return {
@@ -1339,7 +1650,7 @@ def build_mc_validation_report(
             "values": category_levels.get("values", "pass"),
             "source": category_levels.get("source", "pass"),
         },
-        "messages": issues_sorted[:8],
+        "messages": issues_sorted[:16],
     }
 
 
