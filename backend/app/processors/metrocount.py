@@ -11,6 +11,9 @@ if TYPE_CHECKING:
 
 _KIND_CLASS = "class"
 _KIND_VOLUME = "volume"
+MC_DIM_JOB_TRANS_SOURCE = "mc"
+MC_DIM_JOB_TRANS_TYPE = "source_file"
+MC_DIM_JOB_TRANS_SOURCES = (MC_DIM_JOB_TRANS_SOURCE, "mc_txt", "mc_txt_api")
 _OPPOSITE_MOVEMENT = {
     "NT": "ST",
     "ST": "NT",
@@ -1681,14 +1684,15 @@ def build_mc_process_result(
 
 def ingest_mc_txt_rows(
     db: "Session",
-    run: "DimJobTrans",
+    *,
+    dim: "DimJobTrans",
     source: dict,
     parsed: dict,
 ) -> int:
     from app.services import job_trans_store
 
     object_name = source.get("object_name") or parsed.get("source_file")
-    job_trans_store.sync_project_identity_from_source(db, run, object_name)
+    job_trans_store.sync_project_identity_from_source(db, dim, object_name)
     dim_payload = {
         "kind": _KIND_VOLUME,
         "format": parsed.get("format") or "standard",
@@ -1703,28 +1707,22 @@ def ingest_mc_txt_rows(
         "footer_lines_raw": parsed.get("footer_lines_raw"),
         "raw_text": parsed.get("raw_text"),
         "interval_count": len(parsed.get("rows", [])),
-        # Persist the raw-content sha256 at creation so the existing-file check
-        # can match duplicates by content regardless of filename/project.
         "content_hash": source.get("object_etag"),
     }
-    dim = job_trans_store.create_dim_job_trans(
-        db,
-        run=run,
-        source="mc_txt",
-        object_name=object_name,
-        object_etag=source.get("object_etag"),
-        file_size_bytes=source.get("file_size_bytes"),
-        capture_date=parsed.get("filter_start"),
-        parsing_method="metrocount_txt_volume",
-        status="downloaded",
-        error_message=None,
-        payload=dim_payload,
-    )
-    
-    # Normalize rows and fill missing hourly timestamps
+    dim.file_name = Path(object_name).name if object_name else dim.file_name
+    dim.object_name = object_name
+    dim.object_etag = source.get("object_etag")
+    dim.file_size_bytes = source.get("file_size_bytes")
+    dim.capture_date = parsed.get("filter_start")
+    dim.parsing_method = "metrocount_txt_volume"
+    dim.status = "downloaded"
+    dim._payload_set("ingest_status", "downloaded")
+    dim.parse_date = datetime.now(timezone.utc)
+    dim.payload = {**(dim.payload or {}), **dim_payload}
+
     normalized = normalize_mc_txt_rows({**parsed, "kind": _KIND_VOLUME, "source_file": object_name})
     filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_VOLUME)
-    
+
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
@@ -1734,10 +1732,10 @@ def ingest_mc_txt_rows(
 
 def ingest_mc_class_txt_rows(
     db: "Session",
-    run: "DimJobTrans",
+    *,
+    dim: "DimJobTrans",
     source: dict,
     parsed: dict,
-    *,
     class_movement_pair: str | None = None,
     class_movement_override: str | None = None,
 ) -> int:
@@ -1745,7 +1743,7 @@ def ingest_mc_class_txt_rows(
 
     object_name = source.get("object_name") or parsed.get("source_file")
     site_name = parsed.get("site_name") or Path(object_name).stem
-    job_trans_store.sync_project_identity_from_source(db, run, object_name)
+    job_trans_store.sync_project_identity_from_source(db, dim, object_name)
     dim_payload = {
         "kind": _KIND_CLASS,
         "site_name": site_name,
@@ -1753,33 +1751,27 @@ def ingest_mc_class_txt_rows(
         "footer_lines_raw": parsed.get("footer_lines_raw"),
         "raw_text": parsed.get("raw_text"),
         "interval_count": len(parsed.get("rows", [])),
-        # Persist the raw-content sha256 at creation so the existing-file check
-        # can match duplicates by content regardless of filename/project.
         "content_hash": source.get("object_etag"),
     }
     capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
-    dim = job_trans_store.create_dim_job_trans(
-        db,
-        run=run,
-        source="mc_txt",
-        object_name=object_name,
-        object_etag=source.get("object_etag"),
-        file_size_bytes=source.get("file_size_bytes"),
-        capture_date=capture_date,
-        parsing_method="metrocount_txt_class",
-        status="downloaded",
-        error_message=None,
-        payload=dim_payload,
-    )
-    
-    # Normalize rows and fill missing hourly timestamps
+    dim.file_name = Path(object_name).name if object_name else dim.file_name
+    dim.object_name = object_name
+    dim.object_etag = source.get("object_etag")
+    dim.file_size_bytes = source.get("file_size_bytes")
+    dim.capture_date = capture_date
+    dim.parsing_method = "metrocount_txt_class"
+    dim.status = "downloaded"
+    dim._payload_set("ingest_status", "downloaded")
+    dim.parse_date = datetime.now(timezone.utc)
+    dim.payload = {**(dim.payload or {}), **dim_payload}
+
     normalized = normalize_mc_txt_rows(
         {**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name},
         class_movement_pair=class_movement_pair,
         class_movement_override=class_movement_override,
     )
     filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_CLASS)
-    
+
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,

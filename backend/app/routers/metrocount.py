@@ -18,6 +18,7 @@ from app.processors.metrocount import (
     build_mc_validation_report,
     extract_mc_movement_from_filename,
     extract_mc_site_id_from_filename,
+    MC_DIM_JOB_TRANS_SOURCES,
     normalize_mc_txt_rows,
     parse_mc_txt_file,
     process_mc_txt_file,
@@ -185,7 +186,7 @@ def _check_existing_metrocount_sources(
     if name_by_hash:
         hash_rows = job_trans_store.find_existing_sources_by_hashes(
             db,
-            source="mc_txt",
+            source=MC_DIM_JOB_TRANS_SOURCES,
             content_hashes=list(name_by_hash.keys()),
         )
         for row in hash_rows:  # newest-first; keep the latest per hash
@@ -223,7 +224,7 @@ def _check_existing_metrocount_sources(
             # project) filename search so the modal is not silently suppressed.
             existing_rows = job_trans_store.find_existing_sources_by_filenames_global(
                 db,
-                source="mc_txt",
+                source=MC_DIM_JOB_TRANS_SOURCES,
                 file_names=[file_name],
             )
         else:
@@ -233,7 +234,7 @@ def _check_existing_metrocount_sources(
             existing_rows = job_trans_store.find_existing_sources_by_filenames(
                 db,
                 proj_id=project.proj_id,
-                source="mc_txt",
+                source=MC_DIM_JOB_TRANS_SOURCES,
                 file_names=[file_name],
             )
 
@@ -399,21 +400,10 @@ def _prepare_metrocount_file_for_bulk_insert(
         derived_project_ref = _project_ref_from_filename(file_name)
         effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
 
-        run = job_trans_store.create_processing_run(
-            db,
-            project_ref=effective_project_ref,
-            source="mc_txt_api",
-            payload={
-                "request_id": getattr(request.state, "correlation_id", "unknown"),
-                "location_id": None,
-            },
-            created_by=getattr(request.state, "created_by", None),
-        )
-
         existing = job_trans_store.find_existing_source_by_hash(
             db,
             proj_id=None,
-            source="mc_txt",
+            source=MC_DIM_JOB_TRANS_SOURCES,
             content_hash=content_hash,
         )
         if existing is not None:
@@ -423,69 +413,46 @@ def _prepare_metrocount_file_for_bulk_insert(
                 existing = None
 
         if existing is not None:
-            run.status = "reused"
-            run.file_name = file_name
-            run.parsing_method = "metrocount_txt_duplicate"
-            run.payload = {
-                **(run.payload or {}),
-                "kind": result["kind"],
-                "row_count": result["row_count"],
-                "content_hash": content_hash,
-                "class_movement_selection": selection_signature,
-                "existing_trans_id": str(existing.trans_id),
-            }
             return (
                 MetroCountProcessResponse(
                     **result,
                     db_saved=False,
                     duplicate_skipped=True,
                     inserted_count=0,
-                    run_trans_id=str(run.trans_id),
+                    run_trans_id=None,
                     existing_trans_id=str(existing.trans_id),
+                    source_trans_id=str(existing.trans_id),
                     overwritten=False,
                 ),
                 None,
             )
 
-        source = {
-            "object_name": file_name,
-            "object_etag": content_hash,
-            "file_size_bytes": len(payload),
-        }
-
-        source_dim = job_trans_store.create_dim_job_trans(
+        dim = job_trans_store.create_mc_dim_job_trans(
             db,
-            run=run,
-            source="mc_txt",
-            object_name=source["object_name"],
-            object_etag=source["object_etag"],
-            file_size_bytes=source["file_size_bytes"],
+            project_ref=effective_project_ref,
+            file_name=file_name,
+            object_etag=content_hash,
+            file_size_bytes=len(payload),
             capture_date=capture_date,
             parsing_method=parser_name,
             status="downloaded",
-            error_message=None,
-            payload=dim_payload,
+            payload={
+                **dim_payload,
+                "request_id": getattr(request.state, "correlation_id", "unknown"),
+                "content_hash": content_hash,
+                "class_movement_pair": class_movement_pair,
+                "class_movement_override": class_movement_override,
+                "class_movement_selection": selection_signature,
+            },
+            created_by=getattr(request.state, "created_by", None),
         )
-        source_dim.payload = {
-            **(source_dim.payload or {}),
-            "content_hash": content_hash,
-            "class_movement_pair": class_movement_pair,
-            "class_movement_override": class_movement_override,
-            "class_movement_selection": selection_signature,
-        }
 
         inserted_count = len(normalized_rows)
-        run.status = "completed"
-        run.file_name = file_name
-        run.capture_date = capture_date
-        run.parsing_method = parser_name
-        run.payload = {
-            **(run.payload or {}),
+        dim.payload = {
+            **(dim.payload or {}),
             "kind": result["kind"],
             "row_count": result["row_count"],
             "inserted_count": inserted_count,
-            "content_hash": content_hash,
-            "class_movement_selection": selection_signature,
             "overwritten": False,
             "overwritten_trans_id": None,
         }
@@ -496,12 +463,12 @@ def _prepare_metrocount_file_for_bulk_insert(
                 db_saved=True,
                 duplicate_skipped=False,
                 inserted_count=inserted_count,
-                run_trans_id=str(run.trans_id),
-                source_trans_id=str(source_dim.trans_id),
+                run_trans_id=str(dim.trans_id),
+                source_trans_id=str(dim.trans_id),
                 existing_trans_id=None,
                 overwritten=False,
             ),
-            (source_dim, normalized_rows),
+            (dim, normalized_rows),
         )
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -782,6 +749,7 @@ async def process_txt_file_async(
             "movement_override": movement_override,
             "content_hash": content_hash,
             "content_b64": encoded_payload,
+            "file_size_bytes": len(payload),
             "created_by": getattr(request.state, "created_by", None),
         },
         project_ref=effective_project_ref,
@@ -965,6 +933,7 @@ async def process_txt_files_bulk_async(
                 "movement_override": movement_override,
                 "content_hash": content_hash,
                 "content_b64": encoded_payload,
+                "file_size_bytes": len(payload),
                 "created_by": getattr(request.state, "created_by", None),
             },
             project_ref=effective_project_ref,
