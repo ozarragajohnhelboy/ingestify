@@ -1,0 +1,124 @@
+﻿import { CHART_OPTIONS, FHWA_NAMES } from "./constants.js";
+
+// â”€â”€ FIX 2: Reusable GapLegend component â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+export function GapBadge({ count, d }) {
+  if (!count) return null;
+  return (
+    <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+      d ? "bg-red-900/30 border-red-700/50 text-red-300" : "bg-red-50 border-red-200 text-red-600"
+    }`}>
+      <span className="inline-block w-3 h-3 rounded-sm border border-dashed shrink-0"
+        style={{
+          borderColor: d ? "#ef4444" : "#dc2626",
+          background: `repeating-linear-gradient(45deg,${d?"rgba(239,68,68,0.35)":"rgba(220,38,38,0.2)"} 0px,${d?"rgba(239,68,68,0.35)":"rgba(220,38,38,0.2)"} 2px,transparent 2px,transparent 5px)`,
+        }} />
+      {count} gap{count > 1 ? "s" : ""}
+    </span>
+  );
+}
+
+export function GapLegendBar({ count, d }) {
+  if (!count) return null;
+  return (
+    <div className={`flex items-center gap-2 mt-2.5 px-3 py-2 rounded-lg ${
+      d ? "bg-red-950/30 border border-red-800/40" : "bg-red-50 border border-red-200"
+    }`}>
+      <div className="w-5 h-4 rounded-sm border-2 border-dashed shrink-0" style={{
+        borderColor: d ? "#ef4444" : "#dc2626",
+        background: `repeating-linear-gradient(45deg,${d?"rgba(239,68,68,0.3)":"rgba(220,38,38,0.15)"} 0px,${d?"rgba(239,68,68,0.3)":"rgba(220,38,38,0.15)"} 3px,transparent 3px,transparent 7px)`,
+      }} />
+      <span className={`text-[11px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+        âš  {count} missing interval{count > 1 ? "s" : ""} â€” red shaded areas indicate data gaps in the database
+      </span>
+    </div>
+  );
+}
+
+// â”€â”€ ChartTypeDropdown â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+export function ChartTypeDropdown({ chartKey, value, onChange, d }) {
+  const options = CHART_OPTIONS[chartKey] ?? [];
+  return (
+    <div className="relative shrink-0">
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={`
+          appearance-none text-[11px] font-semibold pl-2 pr-6 py-1 rounded-lg border
+          cursor-pointer outline-none transition-all
+          ${d
+            ? "bg-slate-700/80 border-slate-600 text-slate-200 hover:border-sky-500/60 focus:border-sky-500/80"
+            : "bg-white border-slate-300 text-slate-700 hover:border-blue-400 focus:border-blue-500"
+          }
+        `}
+        style={{ backgroundImage: "none" }}
+      >
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.icon} {opt.label}
+          </option>
+        ))}
+      </select>
+      <span className={`pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[8px] ${d ? "text-slate-400" : "text-slate-400"}`}>
+        â–¾
+      </span>
+    </div>
+  );
+}
+
+export function StatCard({ label, value, sub, d }) {
+  return (
+    <div className={`rounded-xl border px-4 py-3 ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+      <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
+      <p className={`text-sm font-bold leading-tight truncate ${d ? "text-slate-100" : "text-slate-900"}`}>{value}</p>
+      {sub && <p className={`text-[11px] mt-0.5 truncate ${d ? "text-slate-400" : "text-slate-500"}`}>{sub}</p>}
+    </div>
+  );
+}
+
+export function ChartTip({ active, payload, label, d }) {
+  if (!active || !payload?.length) return null;
+  const visible = payload.filter(p => p.name !== "_nullIndicator");
+  if (!visible.length) return null;
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+      <p className={`font-semibold mb-0.5 max-w-[200px] truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
+      {visible.map((p, i) => (
+        <p key={i} style={{ color: p.value == null ? "#ef4444" : p.color }}>
+          {p.value == null
+            ? <><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing)</span></>
+            : <><strong>{Number(p.value).toLocaleString()}</strong> {p.name}</>
+          }
+        </p>
+      ))}
+    </div>
+  );
+}
+
+export function ClassTip({ active, payload, label, d, totalCount = 0 }) {
+  if (!active || !payload?.length) return null;
+  const num = parseInt((label ?? "").replace("C", ""), 10);
+  const value = Number(payload[0].value) || 0;
+  const pct = totalCount > 0 ? (value / totalCount) * 100 : 0;
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+      <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>
+        FHWA {num} â€” {FHWA_NAMES[num - 1] ?? label}
+      </p>
+      <p style={{ color: payload[0].color }}>
+        <strong>{value.toLocaleString()}</strong> vehicles
+      </p>
+      <p className={`text-[10px] mt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
+        {pct.toFixed(1)}% of all class counts
+      </p>
+    </div>
+  );
+}
+
+export function GapGradientDef({ id, d: dark }) {
+  return (
+    <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stopColor={dark ? "#ef4444" : "#dc2626"} stopOpacity={0.38} />
+      <stop offset="100%" stopColor={dark ? "#ef4444" : "#dc2626"} stopOpacity={0.08} />
+    </linearGradient>
+  );
+}

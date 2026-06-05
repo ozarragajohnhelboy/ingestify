@@ -17,5 +17,24 @@ export const GENERATED_FOLDERS = [
 export const UPLOAD_TABS = [
   { id: "bt", label: "BT Upload", short: "BT", subtitle: "" },
   { id: "trj", label: "TRJ Upload", short: "TRJ", subtitle: "" },
-  { id: "metrocount", label: "Metrocount .txt Upload", short: "Metrocount", subtitle: "" },
+  { id: "metrocount", label: "Tube count .txt /.prn Upload", short: "PRN / TXT", subtitle: "" },
 ];
+
+/** dim_proj.project_code placeholder when MetroCount upload has loc_index only (no project ID). */
+export const METROCOUNT_NO_PROJECT_ID = "NO_PROJ_ID";
+
+/** Resolve API project_ref from a bucket's Project ID field (empty → NO_PROJ_ID). */
+export function resolveMetrocountProjectRef(projectId) {
+  const trimmed = String(projectId || "").trim();
+  return trimmed || METROCOUNT_NO_PROJECT_ID;
+}
+
+export function isMetrocountLocationOnlyGroup(projectId) {
+  return !String(projectId || "").trim();
+}
+
+export function metrocountProjectDisplayLabel(projectId) {
+  return isMetrocountLocationOnlyGroup(projectId)
+    ? "Location only"
+    : String(projectId || "").trim();
+}

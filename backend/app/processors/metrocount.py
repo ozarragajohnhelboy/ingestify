@@ -861,6 +861,16 @@ def extract_mc_site_id_from_filename(filename: str) -> str | None:
     return str(int(first_token))
 
 
+def extract_mc_loc_index_from_filename(filename: str) -> str | None:
+    """Numeric site prefix in MetroCount filenames → dim_loc.loc_index (not project ID)."""
+    site = extract_mc_site_id_from_filename(filename)
+    if site is None:
+        return None
+    from app.services.alg_parity import parse_location_index
+
+    return parse_location_index(site) or site.strip()
+
+
 def _mc_filename_tokens(filename: str | None) -> list[str]:
     stem = Path(filename or "").stem.strip()
     if not stem:
@@ -946,9 +956,12 @@ def _json_ready(value: Any) -> Any:
     return value
 
 
+_MC_SOURCE_HEADER_SKIP_KEYS = frozenset({"rows", "raw_text"})
+
+
 def _mc_source_headers(parsed: dict[str, Any]) -> dict[str, Any]:
-    # Keep all parsed file-level metadata (including raw/header text) but exclude row payload data.
-    source_headers = {k: v for k, v in parsed.items() if k != "rows"}
+    # File-level metadata for row payloads; raw_text is stored once on dim_job_trans only.
+    source_headers = {k: v for k, v in parsed.items() if k not in _MC_SOURCE_HEADER_SKIP_KEYS}
     return _json_ready(source_headers)
 
 
@@ -1743,7 +1756,6 @@ def ingest_mc_txt_rows(
     from app.services import job_trans_store
 
     object_name = source.get("object_name") or parsed.get("source_file")
-    job_trans_store.sync_project_identity_from_source(db, dim, object_name)
     dim_payload = {
         "kind": _KIND_VOLUME,
         "format": parsed.get("format") or "standard",
@@ -1774,10 +1786,20 @@ def ingest_mc_txt_rows(
     normalized = normalize_mc_txt_rows({**parsed, "kind": _KIND_VOLUME, "source_file": object_name})
     filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_VOLUME)
 
+    site_name = parsed.get("site_name") or Path(object_name or "").stem
+    loc_id, loc_index = job_trans_store.ensure_mc_loc_id_for_file(
+        db, dim=dim, filename=object_name or "", site_name=site_name
+    )
+    if loc_index:
+        dim._payload_set("location_id", loc_index)
+        dim._payload_set("loc_index", loc_index)
+    if loc_id:
+        dim._payload_set("loc_id", str(loc_id))
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
         rows=filled_rows,
+        loc_id=loc_id,
     )
 
 
@@ -1794,7 +1816,6 @@ def ingest_mc_class_txt_rows(
 
     object_name = source.get("object_name") or parsed.get("source_file")
     site_name = parsed.get("site_name") or Path(object_name).stem
-    job_trans_store.sync_project_identity_from_source(db, dim, object_name)
     dim_payload = {
         "kind": _KIND_CLASS,
         "site_name": site_name,
@@ -1823,10 +1844,19 @@ def ingest_mc_class_txt_rows(
     )
     filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_CLASS)
 
+    loc_id, loc_index = job_trans_store.ensure_mc_loc_id_for_file(
+        db, dim=dim, filename=object_name or "", site_name=site_name
+    )
+    if loc_index:
+        dim._payload_set("location_id", loc_index)
+        dim._payload_set("loc_index", loc_index)
+    if loc_id:
+        dim._payload_set("loc_id", str(loc_id))
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
         rows=filled_rows,
+        loc_id=loc_id,
     )
 
 

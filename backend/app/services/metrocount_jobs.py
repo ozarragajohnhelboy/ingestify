@@ -14,7 +14,7 @@ from app.processors.metrocount import (
     build_mc_validation_report,
     mc_validation_report_allows_db_save,
     extract_mc_movement_from_filename,
-    extract_mc_site_id_from_filename,
+    extract_mc_loc_index_from_filename,
     ingest_mc_class_txt_rows,
     normalize_mc_txt_rows,
     ingest_mc_txt_rows,
@@ -28,8 +28,7 @@ from app.services import job_trans_store
 settings = get_settings()
 
 
-def _project_ref_from_filename(file_name: str) -> str | None:
-    return extract_mc_site_id_from_filename(file_name)
+from app.services.metrocount_project import effective_metrocount_project_ref as _effective_metrocount_project_ref
 
 
 def _class_selection_signature(
@@ -76,6 +75,9 @@ def _duplicate_response(
         "source_trans_id": str(existing.trans_id),
         "existing_trans_id": str(existing.trans_id),
         "overwritten": False,
+        "project_code": existing.project_code,
+        "loc_index": (existing.payload or {}).get("loc_index"),
+        "loc_id": (existing.payload or {}).get("loc_id"),
     }
 
 
@@ -193,8 +195,8 @@ def process_metrocount_payload(
             ],
         )
 
-        derived_project_ref = _project_ref_from_filename(filename)
-        effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+        effective_project_ref = _effective_metrocount_project_ref(project_ref)
+        loc_index = extract_mc_loc_index_from_filename(filename)
 
         dim = _load_mc_dim(db, job_trans_id)
         existing = job_trans_store.find_existing_source_by_hash(
@@ -247,7 +249,11 @@ def process_metrocount_payload(
                 file_name=filename,
                 object_etag=content_hash,
                 file_size_bytes=len(payload),
-                payload={"request_id": request_id, "location_id": None},
+                payload={
+                    "request_id": request_id,
+                    "location_id": loc_index,
+                    "loc_index": loc_index,
+                },
                 created_by=created_by,
             )
 
@@ -297,6 +303,10 @@ def process_metrocount_payload(
             "source_trans_id": trans_id,
             "existing_trans_id": None,
             "overwritten": False,
+            "project_id": effective_project_ref,
+            "project_code": dim.project_code,
+            "loc_index": dim._payload_get("loc_index") or loc_index,
+            "loc_id": dim._payload_get("loc_id"),
         }
     except Exception:
         db.rollback()

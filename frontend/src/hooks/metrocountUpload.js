@@ -2,7 +2,11 @@
 // MetroCount TXT Upload logic and helpers
 // All MetroCount-specific code is isolated here for clarity and maintainability.
 
-import { getBaseName, getExtension } from "../lib/uploadClassification.js";
+import { getBaseName, getExtension, parseProjectInput } from "../lib/uploadClassification.js";
+import {
+  METROCOUNT_NO_PROJECT_ID,
+  resolveMetrocountProjectRef,
+} from "../lib/uploadConstants.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { processMetrocountBulkAsync } from "../api/metrocount.js";
 import { waitForJob } from "../api/jobs.js";
@@ -293,6 +297,20 @@ export function clearMetrocountQueue(setFileItems, setFolderLabel, setPostUpload
  * On success: clears queue, shows minimal UI. On error: sets banner alert.
  * Debug: If upload fails for a file, check errorItems in result for details.
  */
+/**
+ * @returns {string} Stable id for a MetroCount project upload bucket.
+ */
+export function createMetrocountBucketId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `mc-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function createMetrocountBucket() {
+  return { id: createMetrocountBucketId(), projectId: "", items: [] };
+}
+
 export async function uploadMetrocountQueue({
   metrocountPlan,
   projectId,
@@ -303,9 +321,18 @@ export async function uploadMetrocountQueue({
   setUploadProgress,
   setPostUploadMinimalUi,
   setFileItems,
-  setFolderLabel
+  setFolderLabel,
+  keepLoading = false,
 }) {
   if (!metrocountPlan.tasks.length) return;
+  const trimmedProjectId = projectId.trim();
+  if (trimmedProjectId && !parseProjectInput(trimmedProjectId)) {
+    setBannerAlert({
+      summary: "Enter a valid Project ID (YY-NNNNNN) or leave blank for location-only uploads.",
+    });
+    return;
+  }
+  const projectRef = resolveMetrocountProjectRef(projectId);
   const missingMovement = metrocountPlan.tasks.filter(
     (item) => item.requiresMovementChoice && !item.classMovementPair
   );
@@ -365,7 +392,7 @@ export async function uploadMetrocountQueue({
     const uploaded = [];
     const errorItems = [];
     const dbRows = [];
-    const projectRef = projectId.trim() || undefined;
+    const displayProjectId = trimmedProjectId || METROCOUNT_NO_PROJECT_ID;
 
     const queueableItems = [];
     for (const item of txtItems) {
@@ -376,6 +403,7 @@ export async function uploadMetrocountQueue({
       }
       errorItems.push({
         path: item.fileName || item.file?.name || "unknown",
+        projectId: displayProjectId,
         summary: "MetroCount enqueue skipped.",
         technical: "File did not match known MetroCount class or volume patterns. Please verify file content and try again.",
         kind: kind,
@@ -423,6 +451,7 @@ export async function uploadMetrocountQueue({
             if (!accepted) {
               errorItems.push({
                 path: fileName,
+                projectId: displayProjectId,
                 summary: "MetroCount async bulk response missing file result.",
                 technical: "Expected accepted-file item was not returned by enqueue endpoint.",
                 kind: String(item.predictedKind || "").toLowerCase(),
@@ -434,6 +463,7 @@ export async function uploadMetrocountQueue({
             if (accepted.status !== "queued" || !accepted.job_id) {
               errorItems.push({
                 path: fileName,
+                projectId: displayProjectId,
                 summary: "MetroCount enqueue failed.",
                 technical: accepted.error || "Job could not be queued.",
                 kind: String(item.predictedKind || "").toLowerCase(),
@@ -459,6 +489,7 @@ export async function uploadMetrocountQueue({
                 if (String(status?.status || "").toLowerCase() === "failed") {
                   errorItems.push({
                     path: item.fileName || item.file.name,
+                    projectId: displayProjectId,
                     summary: "MetroCount job failed.",
                     technical: status?.error || "Async job reported failure.",
                     kind: String(item.predictedKind || "").toLowerCase(),
@@ -474,6 +505,9 @@ export async function uploadMetrocountQueue({
                 });
                 dbRows.push({
                   fileName: item.fileName || item.file.name,
+                  projectId: displayProjectId,
+                  projectCode: row.project_code || projectRef,
+                  locIndex: row.loc_index || null,
                   kind: row.kind,
                   db_saved: row.db_saved,
                   duplicate_skipped: row.duplicate_skipped,
@@ -488,6 +522,7 @@ export async function uploadMetrocountQueue({
                 const { summary, technical } = friendlyTopLevelApiError(jobErr, requestId);
                 errorItems.push({
                   path: item.fileName || item.file.name,
+                  projectId: displayProjectId,
                   summary,
                   technical,
                   kind: String(item.predictedKind || "").toLowerCase(),
@@ -507,6 +542,7 @@ export async function uploadMetrocountQueue({
               if (!accepted || accepted.status !== "queued" || !accepted.job_id) {
                 errorItems.push({
                   path: item.fileName || item.file.name,
+                  projectId: displayProjectId,
                   summary: "MetroCount enqueue failed.",
                   technical: accepted?.error || "No queued job returned in isolated fallback upload.",
                   kind: String(item.predictedKind || "").toLowerCase(),
@@ -525,6 +561,7 @@ export async function uploadMetrocountQueue({
                 if (String(status?.status || "").toLowerCase() === "failed") {
                   errorItems.push({
                     path: item.fileName || item.file.name,
+                    projectId: displayProjectId,
                     summary: "MetroCount job failed.",
                     technical: status?.error || "Async job reported failure.",
                     kind: String(item.predictedKind || "").toLowerCase(),
@@ -541,6 +578,9 @@ export async function uploadMetrocountQueue({
                 });
                 dbRows.push({
                   fileName: item.fileName || item.file.name,
+                  projectId: displayProjectId,
+                  projectCode: row.project_code || projectRef,
+                  locIndex: row.loc_index || null,
                   kind: row.kind,
                   db_saved: row.db_saved,
                   duplicate_skipped: row.duplicate_skipped,
@@ -558,6 +598,7 @@ export async function uploadMetrocountQueue({
               const { summary, technical } = friendlyTopLevelApiError(parsedErr, requestId);
               errorItems.push({
                 path: item.fileName || item.file.name,
+                projectId: displayProjectId,
                 summary,
                 technical,
                 kind: String(item.predictedKind || "").toLowerCase(),
@@ -600,7 +641,9 @@ export async function uploadMetrocountQueue({
     const { summary, technical } = friendlyTopLevelApiError(err, requestId);
     setBannerAlert({ summary, technical });
   } finally {
-    setLoading(false);
-    setUploadProgress(null);
+    if (!keepLoading) {
+      setLoading(false);
+      setUploadProgress(null);
+    }
   }
 }

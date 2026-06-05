@@ -16,7 +16,8 @@ import {
   removeMetrocountQueueItem,
   setMetrocountQueueMovement,
   clearMetrocountQueue,
-  uploadMetrocountQueue
+  uploadMetrocountQueue,
+  createMetrocountBucket,
 } from "./metrocountUpload.js";
 import {
   collectFilesFromDirectoryHandle,
@@ -48,7 +49,10 @@ import {
 import { sha256HexOfFiles } from "../lib/fileHash.js";
 import { BT_SKIP_GCS_OVERWRITE } from "../lib/featureFlags.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
-import { UPLOAD_TABS } from "../lib/uploadConstants.js";
+import {
+  UPLOAD_TABS,
+  resolveMetrocountProjectRef,
+} from "../lib/uploadConstants.js";
 import {
   BT_DB_CHECK_ENABLED,
   BT_DATA_VISUAL_ENABLED,
@@ -105,12 +109,13 @@ export function useBtUpload(shell = {}) {
   const [dataVisualError, setDataVisualError] = useState(null);
   const dataVisualGen = useRef(0);
 
-  const [metrocountPrevalidation, setMetrocountPrevalidation] = useState({
+  const METROCOUNT_PREVALIDATION_IDLE = {
     status: "idle",
     okFiles: 0,
     failedFiles: 0,
     files: [],
-  });
+  };
+  const [metrocountPrevalidationByBucket, setMetrocountPrevalidationByBucket] = useState({});
 
   /**
    * Tracks the lowercase filenames of every MetroCount file that was
@@ -133,6 +138,66 @@ export function useBtUpload(shell = {}) {
   /** MetroCount overwrite/version warning modal state. */
   const [showMetrocountExistingModal, setShowMetrocountExistingModal] = useState(false);
   const [metrocountExistingFiles, setMetrocountExistingFiles] = useState([]);
+  const initialMetrocountBucketRef = useRef(null);
+  if (!initialMetrocountBucketRef.current) {
+    initialMetrocountBucketRef.current = createMetrocountBucket();
+  }
+  const [metrocountBuckets, setMetrocountBuckets] = useState([
+    initialMetrocountBucketRef.current,
+  ]);
+  const [activeMetrocountBucketId, setActiveMetrocountBucketId] = useState(
+    initialMetrocountBucketRef.current.id
+  );
+  const activeMetrocountBucketIdRef = useRef(activeMetrocountBucketId);
+
+  const resetMetrocountBucketsState = () => {
+    const bucket = createMetrocountBucket();
+    setMetrocountBuckets([bucket]);
+    setActiveMetrocountBucketId(bucket.id);
+  };
+
+  const updateMetrocountBucketItems = (bucketId, updater) => {
+    setMetrocountBuckets((buckets) =>
+      buckets.map((bucket) => {
+        if (bucket.id !== bucketId) return bucket;
+        const nextItems = typeof updater === "function" ? updater(bucket.items) : updater;
+        return { ...bucket, items: nextItems };
+      })
+    );
+  };
+
+  const setMetrocountActiveProjectId = (value) => {
+    setMetrocountBuckets((buckets) =>
+      buckets.map((bucket) =>
+        bucket.id === activeMetrocountBucketId ? { ...bucket, projectId: value } : bucket
+      )
+    );
+  };
+
+  const setMetrocountBucketProjectId = (bucketId, value) => {
+    setMetrocountBuckets((buckets) =>
+      buckets.map((bucket) =>
+        bucket.id === bucketId ? { ...bucket, projectId: value } : bucket
+      )
+    );
+  };
+
+  const addMetrocountProjectBucket = () => {
+    const bucket = createMetrocountBucket();
+    setMetrocountBuckets((buckets) => [...buckets, bucket]);
+    setActiveMetrocountBucketId(bucket.id);
+  };
+
+  const removeMetrocountProjectBucket = (bucketId) => {
+    setMetrocountBuckets((buckets) => {
+      if (buckets.length <= 1) return buckets;
+      const next = buckets.filter((bucket) => bucket.id !== bucketId);
+      if (bucketId === activeMetrocountBucketId && next[0]) {
+        setActiveMetrocountBucketId(next[0].id);
+      }
+      return next;
+    });
+  };
 
   /** "folder" = whole-folder picker, "files" = individual file picker. */
   const [filePickMode, setFilePickMode] = useState("folder");
@@ -201,18 +266,84 @@ export function useBtUpload(shell = {}) {
         : buildGeneratedUploadPlan(fileItems),
     [isBtUpload, fileItems]
   );
-  const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
-  const metrocountValidationSignature = useMemo(
-    () => metrocountPlan.tasks.map((item) => metrocountFileKey(item.file)).sort().join("|"),
-    [metrocountPlan]
+  const activeMetrocountBucket = useMemo(() => {
+    if (!metrocountBuckets.length) return null;
+    return (
+      metrocountBuckets.find((bucket) => bucket.id === activeMetrocountBucketId) ??
+      metrocountBuckets[0]
+    );
+  }, [metrocountBuckets, activeMetrocountBucketId]);
+
+  const metrocountActiveFileItems = activeMetrocountBucket?.items ?? [];
+  const metrocountAllFileItems = useMemo(
+    () => metrocountBuckets.flatMap((bucket) => bucket.items),
+    [metrocountBuckets]
+  );
+
+  const metrocountPlan = useMemo(
+    () => computeMetrocountPlan(metrocountActiveFileItems),
+    [metrocountActiveFileItems]
+  );
+  const metrocountAllPlan = useMemo(
+    () => computeMetrocountPlan(metrocountAllFileItems),
+    [metrocountAllFileItems]
+  );
+  const metrocountBucketSignatures = useMemo(() => {
+    const signatures = {};
+    for (const bucket of metrocountBuckets) {
+      const plan = computeMetrocountPlan(bucket.items);
+      signatures[bucket.id] = plan.tasks.map((item) => metrocountFileKey(item.file)).sort().join("|");
+    }
+    return signatures;
+  }, [metrocountBuckets]);
+
+  const metrocountPrevalidation = useMemo(
+    () => metrocountPrevalidationByBucket[activeMetrocountBucketId] ?? METROCOUNT_PREVALIDATION_IDLE,
+    [metrocountPrevalidationByBucket, activeMetrocountBucketId]
+  );
+
+  const metrocountAnyPrevalidationChecking = useMemo(
+    () =>
+      metrocountBuckets.some((bucket) => {
+        if (!bucket.items.length) return false;
+        return metrocountPrevalidationByBucket[bucket.id]?.status === "checking";
+      }),
+    [metrocountBuckets, metrocountPrevalidationByBucket]
+  );
+
+  const metrocountAllBucketsPrevalidationReady = useMemo(
+    () =>
+      metrocountBuckets.every((bucket) => {
+        if (!bucket.items.length) return true;
+        const state = metrocountPrevalidationByBucket[bucket.id];
+        return state?.status === "ready" && state.failedFiles === 0;
+      }),
+    [metrocountBuckets, metrocountPrevalidationByBucket]
   );
   const metrocountMissingMovementCount = useMemo(
     () =>
-      metrocountPlan.tasks.filter(
+      metrocountAllPlan.tasks.filter(
         (item) => item.requiresMovementChoice && !item.classMovementPair
       ).length,
-    [metrocountPlan]
+    [metrocountAllPlan]
   );
+  const metrocountBucketsInvalidProjectId = useMemo(
+    () =>
+      metrocountBuckets.filter(
+        (bucket) =>
+          bucket.items.length > 0 &&
+          bucket.projectId.trim() &&
+          !parseProjectInput(bucket.projectId)
+      ).length,
+    [metrocountBuckets]
+  );
+  const metrocountActiveProjectId = activeMetrocountBucket?.projectId ?? "";
+  const metrocountActiveProjectIdValid = Boolean(parseProjectInput(metrocountActiveProjectId));
+
+  useEffect(() => {
+    activeMetrocountBucketIdRef.current = activeMetrocountBucketId;
+  }, [activeMetrocountBucketId]);
+
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const destinationPrefix = useMemo(
     () =>
@@ -234,7 +365,7 @@ export function useBtUpload(shell = {}) {
   );
   const btFolderValid = btFolderValidation.ok;
   const generatedPlanReady = isMetrocountUpload
-    ? metrocountPlan.tasks.length > 0
+    ? metrocountAllPlan.tasks.length > 0
     : isBtUpload
       ? btFolderValid && generatedPlan.totalClassified > 0
       : generatedPlan.totalClassified > 0;
@@ -290,24 +421,27 @@ export function useBtUpload(shell = {}) {
   const hasActiveSession = useMemo(() => {
     if (loading || csvValidating || dbValidationLoading) return true;
     if (fileItems.length > 0) return true;
+    if (isMetrocountUpload && metrocountAllFileItems.length > 0) return true;
     if (projectId.trim() || locationId.trim()) return true;
     if (result) return true;
     if (retryQueue.length > 0) return true;
     if (showConfirmModal || showMetrocountExistingModal) return true;
-    if (metrocountPrevalidation.status === "checking") return true;
+    if (metrocountAnyPrevalidationChecking) return true;
     return false;
   }, [
     loading,
     csvValidating,
     dbValidationLoading,
     fileItems.length,
+    isMetrocountUpload,
+    metrocountAllFileItems.length,
     projectId,
     locationId,
     result,
     retryQueue.length,
     showConfirmModal,
     showMetrocountExistingModal,
-    metrocountPrevalidation.status,
+    metrocountAnyPrevalidationChecking,
   ]);
 
   const dbValidationIssueCount = useMemo(() => {
@@ -518,57 +652,82 @@ export function useBtUpload(shell = {}) {
 
   useEffect(() => {
     if (!isMetrocountUpload) {
-      setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
+      setMetrocountPrevalidationByBucket({});
       return;
     }
 
-    const files = metrocountPlan.tasks.map((item) => item.file).filter(Boolean);
-    if (!files.length) {
-      setMetrocountPrevalidation({ status: "idle", okFiles: 0, failedFiles: 0, files: [] });
-      return;
-    }
+    const cleanups = [];
 
-    let cancelled = false;
-    const requestId = newRequestId();
-    setMetrocountPrevalidation((prev) => ({ ...prev, status: "checking", okFiles: 0, failedFiles: 0, files: [] }));
+    for (const bucket of metrocountBuckets) {
+      const bucketId = bucket.id;
+      const plan = computeMetrocountPlan(bucket.items);
+      const files = plan.tasks.map((item) => item.file).filter(Boolean);
 
-    void validateMetrocountBulk(files, requestId)
-      .then((data) => {
-        if (cancelled) return;
-        const rows = Array.isArray(data?.files) ? data.files : [];
-        const okFiles = rows.filter((row) => row?.ok).length;
-        const failedFiles = rows.length - okFiles;
-        setMetrocountPrevalidation({
-          status: "ready",
-          okFiles,
-          failedFiles,
-          files: rows,
+      if (!files.length) {
+        setMetrocountPrevalidationByBucket((prev) => {
+          if (prev[bucketId]?.status === "idle") return prev;
+          return { ...prev, [bucketId]: METROCOUNT_PREVALIDATION_IDLE };
         });
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-        setMetrocountPrevalidation({
-          status: "error",
-          okFiles: 0,
-          failedFiles: files.length,
-          files: files.map((file) => ({
-            file_name: file.name,
-            kind: null,
-            ok: false,
-            errors: [summary || "Could not complete pre-upload validation."],
-          })),
+        continue;
+      }
+
+      let cancelled = false;
+      const requestId = newRequestId();
+      setMetrocountPrevalidationByBucket((prev) => ({
+        ...prev,
+        [bucketId]: { status: "checking", okFiles: 0, failedFiles: 0, files: [] },
+      }));
+
+      void validateMetrocountBulk(files, requestId)
+        .then((data) => {
+          if (cancelled) return;
+          const rows = Array.isArray(data?.files) ? data.files : [];
+          const okFiles = rows.filter((row) => row?.ok).length;
+          const failedFiles = rows.length - okFiles;
+          setMetrocountPrevalidationByBucket((prev) => ({
+            ...prev,
+            [bucketId]: {
+              status: "ready",
+              okFiles,
+              failedFiles,
+              files: rows,
+            },
+          }));
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          const { summary, technical } = friendlyTopLevelApiError(err, requestId);
+          setMetrocountPrevalidationByBucket((prev) => ({
+            ...prev,
+            [bucketId]: {
+              status: "error",
+              okFiles: 0,
+              failedFiles: files.length,
+              files: files.map((file) => ({
+                file_name: file.name,
+                kind: null,
+                ok: false,
+                errors: [summary || "Could not complete pre-upload validation."],
+              })),
+            },
+          }));
+          if (bucketId === activeMetrocountBucketIdRef.current) {
+            setBannerAlert({
+              summary: `Could not run MetroCount pre-upload validation. ${summary}`,
+              technical,
+            });
+          }
         });
-        setBannerAlert({
-          summary: `Could not run MetroCount pre-upload validation. ${summary}`,
-          technical,
-        });
+
+      cleanups.push(() => {
+        cancelled = true;
       });
+    }
 
     return () => {
-      cancelled = true;
+      cleanups.forEach((fn) => fn());
     };
-  }, [isMetrocountUpload, metrocountValidationSignature]);
+  }, [isMetrocountUpload, metrocountBuckets, metrocountBucketSignatures]);
 
   const onSwitchUploadTab = (tabId) => {
     if (tabId === activeUploadTab) return;
@@ -589,6 +748,7 @@ export function useBtUpload(shell = {}) {
     if (tabId === "metrocount") {
       setProjectId("");
       setLocationId("");
+      resetMetrocountBucketsState();
     }
   };
 
@@ -737,8 +897,8 @@ export function useBtUpload(shell = {}) {
       }
       await appendMetrocountItems(
         list,
-        fileItems,
-        setFileItems,
+        metrocountActiveFileItems,
+        (updater) => updateMetrocountBucketItems(activeMetrocountBucketId, updater),
         setFolderLabel,
         setPostUploadMinimalUi,
         setRetryQueue,
@@ -777,8 +937,8 @@ export function useBtUpload(shell = {}) {
       }
       await appendMetrocountItems(
         droppedFiles,
-        fileItems,
-        setFileItems,
+        metrocountActiveFileItems,
+        (updater) => updateMetrocountBucketItems(activeMetrocountBucketId, updater),
         setFolderLabel,
         setPostUploadMinimalUi,
         setRetryQueue,
@@ -864,7 +1024,11 @@ export function useBtUpload(shell = {}) {
 
   const onClearSelection = () => {
     setFolderLabel("");
-    setFileItems([]);
+    if (isMetrocountUpload) {
+      resetMetrocountBucketsState();
+    } else {
+      setFileItems([]);
+    }
     setPostUploadMinimalUi(false);
     setFolderDragActive(false);
     setCsvValidationOk(true);
@@ -1014,13 +1178,22 @@ export function useBtUpload(shell = {}) {
   };
 
   const onPrepareMetrocountUpload = async () => {
-    if (!metrocountPlan.tasks.length || loading) return;
-    if (metrocountPrevalidation.status === "checking") {
+    if (!metrocountAllPlan.tasks.length || loading) return;
+    if (metrocountBucketsInvalidProjectId > 0) {
+      setBannerAlert({
+        summary: "Fix invalid Project IDs or clear them to use location-only uploads.",
+      });
+      return;
+    }
+    if (metrocountAnyPrevalidationChecking) {
       setBannerAlert({ summary: "Pre-upload MetroCount validation is still running." });
       return;
     }
-    if (metrocountPrevalidation.failedFiles > 0) {
-      setBannerAlert({ summary: "Fix MetroCount pre-upload validation errors before uploading." });
+    if (!metrocountAllBucketsPrevalidationReady) {
+      setBannerAlert({
+        summary:
+          "Fix MetroCount pre-upload validation errors in each project group before uploading.",
+      });
       return;
     }
     const requestId = newRequestId();
@@ -1031,59 +1204,52 @@ export function useBtUpload(shell = {}) {
     setUploadProgress(null);
     setMetrocountExistingFiles([]);
     try {
-      // Pair each task's display name with its file so names and content
-      // hashes stay index-aligned for the existing-file check.
-      const namedTasks = metrocountPlan.tasks
-        .map((item) => ({ name: item.fileName || item.file?.name, file: item.file, pendingFilenameConflict: item.pendingFilenameConflict }))
-        .filter((t) => t.name);
-      const fileNames = namedTasks.map((t) => t.name);
-      const fileHashes = await sha256HexOfFiles(namedTasks.map((t) => t.file));
-      const projectRef = projectId.trim() || undefined;
+      const existingByName = new Map();
+      const uploadBuckets = metrocountBuckets.filter((bucket) => bucket.items.length > 0);
 
-      // Two-layer local conflict detection — both must be checked because they
-      // cover different scenarios:
-      //
-      // 1. pendingFilenameConflict: set when the user drops a file whose name
-      //    matches an item *currently in the queue* (non-empty queue scenario).
-      //
-      // 2. lastMcUploadedNamesRef: persists the filenames from the most recent
-      //    completed upload session. resetUploadSession() does NOT clear this
-      //    ref, so it catches the most common case: re-uploading the same
-      //    filename right after a successful upload (queue was cleared, so
-      //    pendingFilenameConflict would always be false there).
-      const localConflictNames = new Set(
-        namedTasks
-          .filter(
-            (t) =>
-              t.pendingFilenameConflict ||
-              lastMcUploadedNamesRef.current.has(String(t.name).trim().toLowerCase())
-          )
-          .map((t) => String(t.name).trim().toLowerCase())
-      );
+      for (const bucket of uploadBuckets) {
+        const plan = computeMetrocountPlan(bucket.items);
+        const namedTasks = plan.tasks
+          .map((item) => ({
+            name: item.fileName || item.file?.name,
+            file: item.file,
+            pendingFilenameConflict: item.pendingFilenameConflict,
+          }))
+          .filter((t) => t.name);
+        if (!namedTasks.length) continue;
 
-      const data = await checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes);
-      const fromBackend = Array.isArray(data?.existing) ? data.existing : [];
+        const fileNames = namedTasks.map((t) => t.name);
+        const fileHashes = await sha256HexOfFiles(namedTasks.map((t) => t.file));
+        const projectRef = resolveMetrocountProjectRef(bucket.projectId);
 
-      // Merge: start with backend results, then inject any local filename
-      // conflicts that the backend did not return (e.g. file not yet in DB,
-      // or source record not yet committed by the async worker).
-      const existingByName = new Map(
-        fromBackend.map((e) => [String(e.file_name).trim().toLowerCase(), e])
-      );
-      for (const name of localConflictNames) {
-        if (!existingByName.has(name)) {
-          // File has the same name as a recently uploaded or queued item but
-          // the backend did not return a match — still show the modal so the
-          // user is explicitly aware they are re-uploading the file.
-          const displayName = namedTasks.find(
-            (t) => String(t.name).trim().toLowerCase() === name
-          )?.name ?? name;
-          existingByName.set(name, {
-            file_name: displayName,
-            trans_id: "",
-            created_at: null,
-            changes_found: true,
-          });
+        const localConflictNames = new Set(
+          namedTasks
+            .filter(
+              (t) =>
+                t.pendingFilenameConflict ||
+                lastMcUploadedNamesRef.current.has(String(t.name).trim().toLowerCase())
+            )
+            .map((t) => String(t.name).trim().toLowerCase())
+        );
+
+        const data = await checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes);
+        const fromBackend = Array.isArray(data?.existing) ? data.existing : [];
+
+        for (const row of fromBackend) {
+          const key = String(row.file_name).trim().toLowerCase();
+          if (key) existingByName.set(key, row);
+        }
+        for (const name of localConflictNames) {
+          if (!existingByName.has(name)) {
+            const displayName =
+              namedTasks.find((t) => String(t.name).trim().toLowerCase() === name)?.name ?? name;
+            existingByName.set(name, {
+              file_name: displayName,
+              trans_id: "",
+              created_at: null,
+              changes_found: true,
+            });
+          }
         }
       }
 
@@ -1145,18 +1311,52 @@ export function useBtUpload(shell = {}) {
           return next;
         });
       };
-      await uploadMetrocountQueue({
-        metrocountPlan,
-        projectId,
-        setLoading,
-        setBannerAlert,
-        setResult: setResultWithTracking,
-        setRetryQueue,
-        setUploadProgress,
-        setPostUploadMinimalUi,
-        setFileItems,
-        setFolderLabel
-      });
+      const mergeMetrocountResults = (prev, next) => {
+        if (!next) return prev;
+        if (!prev) return next;
+        return {
+          ...next,
+          uploaded: [...(prev.uploaded || []), ...(next.uploaded || [])],
+          dbRows: [...(prev.dbRows || []), ...(next.dbRows || [])],
+          errorItems: [...(prev.errorItems || []), ...(next.errorItems || [])],
+          skipped: [...(prev.skipped || []), ...(next.skipped || [])],
+          total_files: (prev.total_files || 0) + (next.total_files || 0),
+          bucket: "database",
+        };
+      };
+      const setMergedMetrocountResult = (resultOrUpdater) => {
+        setResultWithTracking((prev) => {
+          const next =
+            typeof resultOrUpdater === "function" ? resultOrUpdater(prev) : resultOrUpdater;
+          return mergeMetrocountResults(prev, next);
+        });
+      };
+
+      const uploadBuckets = metrocountBuckets.filter((bucket) => bucket.items.length > 0);
+      try {
+        for (let i = 0; i < uploadBuckets.length; i += 1) {
+          const bucket = uploadBuckets[i];
+          const plan = computeMetrocountPlan(bucket.items);
+          if (!plan.tasks.length) continue;
+          await uploadMetrocountQueue({
+            metrocountPlan: plan,
+            projectId: bucket.projectId,
+            setLoading,
+            setBannerAlert,
+            setResult: setMergedMetrocountResult,
+            setRetryQueue,
+            setUploadProgress,
+            setPostUploadMinimalUi,
+            setFileItems: (updater) => updateMetrocountBucketItems(bucket.id, updater),
+            setFolderLabel,
+            keepLoading: i < uploadBuckets.length - 1,
+          });
+        }
+      } finally {
+        setLoading(false);
+        setUploadProgress(null);
+      }
+      resetMetrocountBucketsState();
       return;
     }
 
@@ -1433,10 +1633,11 @@ export function useBtUpload(shell = {}) {
 
   const busy = loading;
   const canUpload = isMetrocountUpload
-      ? metrocountPlan.tasks.length > 0 &&
+      ? metrocountAllPlan.tasks.length > 0 &&
+        metrocountBucketsInvalidProjectId === 0 &&
         metrocountMissingMovementCount === 0 &&
-        metrocountPrevalidation.status === "ready" &&
-        metrocountPrevalidation.failedFiles === 0 &&
+        metrocountAllBucketsPrevalidationReady &&
+        !metrocountAnyPrevalidationChecking &&
         !busy
       : fileItems.length > 0 &&
         destinationReady &&
@@ -1484,26 +1685,55 @@ export function useBtUpload(shell = {}) {
     filePickMode,
     setFilePickMode,
     metrocountPlan,
+    metrocountAllPlan,
+    metrocountBuckets,
+    activeMetrocountBucketId,
+    setActiveMetrocountBucketId,
+    addMetrocountProjectBucket,
+    removeMetrocountProjectBucket,
+    metrocountActiveProjectId,
+    setMetrocountActiveProjectId,
+    setMetrocountBucketProjectId,
+    metrocountActiveProjectIdValid,
+    metrocountBucketsInvalidProjectId,
     metrocountPrevalidation,
+    metrocountAllBucketsPrevalidationReady,
+    metrocountAnyPrevalidationChecking,
     metrocountMissingMovementCount,
     metrocountFileKey,
     kindBadgeLabel,
     appendMetrocountItems: (incomingFiles) =>
       appendMetrocountItems(
         incomingFiles,
-        fileItems,
-        setFileItems,
+        metrocountActiveFileItems,
+        (updater) => updateMetrocountBucketItems(activeMetrocountBucketId, updater),
         setFolderLabel,
         setPostUploadMinimalUi,
         setRetryQueue,
         setClientHint,
         setBannerAlert
       ),
-    removeMetrocountQueueItem: (itemKey) =>
-      removeMetrocountQueueItem(itemKey, fileItems, setFileItems, setFolderLabel, setPostUploadMinimalUi),
-    setMetrocountQueueMovement: (itemKey, movement) =>
-      setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems),
-    clearMetrocountQueue: () => clearMetrocountQueue(setFileItems, setFolderLabel, setPostUploadMinimalUi),
+    removeMetrocountQueueItem: (itemKey, bucketId = activeMetrocountBucketId) =>
+      removeMetrocountQueueItem(
+        itemKey,
+        metrocountBuckets.find((b) => b.id === bucketId)?.items ?? [],
+        (updater) => updateMetrocountBucketItems(bucketId, updater),
+        setFolderLabel,
+        setPostUploadMinimalUi
+      ),
+    setMetrocountQueueMovement: (itemKey, movement, bucketId = activeMetrocountBucketId) =>
+      setMetrocountQueueMovement(
+        itemKey,
+        movement,
+        metrocountBuckets.find((b) => b.id === bucketId)?.items ?? [],
+        (updater) => updateMetrocountBucketItems(bucketId, updater)
+      ),
+    clearMetrocountQueue: (bucketId = activeMetrocountBucketId) =>
+      clearMetrocountQueue(
+        (updater) => updateMetrocountBucketItems(bucketId, updater),
+        setFolderLabel,
+        setPostUploadMinimalUi
+      ),
     showMetrocountUpload: () => setPostUploadMinimalUi(false),
     folderInputRef,
     fileInputRef,

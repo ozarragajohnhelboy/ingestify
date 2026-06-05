@@ -17,8 +17,8 @@ from app.db import get_db, get_session_factory
 from app.processors.metrocount import (
     build_mc_validation_report,
     mc_validation_report_allows_db_save,
+    extract_mc_loc_index_from_filename,
     extract_mc_movement_from_filename,
-    extract_mc_site_id_from_filename,
     MC_DIM_JOB_TRANS_SOURCES,
     normalize_mc_txt_rows,
     parse_mc_txt_file,
@@ -59,8 +59,7 @@ def _validate_metrocount_payload_or_raise(*, file_name: str, payload: bytes) -> 
         tmp_path.unlink(missing_ok=True)
 
 
-def _project_ref_from_filename(file_name: str) -> str | None:
-    return extract_mc_site_id_from_filename(file_name)
+from app.services.metrocount_project import effective_metrocount_project_ref as _effective_metrocount_project_ref
 
 
 def _class_selection_signature(
@@ -206,38 +205,24 @@ def _check_existing_metrocount_sources(
     # current file hash is available, compare it with the latest stored hash so
     # the UI can flag same-name uploads whose contents changed.
     #
-    # Primary path: search within the file's own project (derived from the
-    # filename or the caller-supplied project_ref).
-    # Fallback path: when no project reference can be determined, search across
-    # all projects by filename — so the modal still fires even for files whose
-    # names carry no project-ID prefix.
-    project_ref_fallback = project_ref.strip() if project_ref else None
+    # Scope filename lookup to the effective project (real project ID or
+    # NO_PROJ_ID for location-only uploads).
     for idx, file_name in enumerate(names):
         if not file_name:
             continue
 
         file_hash = hashes[idx] if idx < len(hashes) else ""
-        derived_project_ref = _project_ref_from_filename(file_name)
-        lookup_project_ref = derived_project_ref or project_ref_fallback
+        lookup_project_ref = _effective_metrocount_project_ref(project_ref)
 
-        if not lookup_project_ref:
-            # No project reference available — fall back to a global (cross-
-            # project) filename search so the modal is not silently suppressed.
-            existing_rows = job_trans_store.find_existing_sources_by_filenames_global(
-                db,
-                source=MC_DIM_JOB_TRANS_SOURCES,
-                file_names=[file_name],
-            )
-        else:
-            project = job_trans_store.ensure_project(db, lookup_project_ref)
-            if project is None:
-                continue
-            existing_rows = job_trans_store.find_existing_sources_by_filenames(
-                db,
-                proj_id=project.proj_id,
-                source=MC_DIM_JOB_TRANS_SOURCES,
-                file_names=[file_name],
-            )
+        project = job_trans_store.ensure_project(db, lookup_project_ref)
+        if project is None:
+            continue
+        existing_rows = job_trans_store.find_existing_sources_by_filenames(
+            db,
+            proj_id=project.proj_id,
+            source=MC_DIM_JOB_TRANS_SOURCES,
+            file_names=[file_name],
+        )
 
         if not existing_rows:
             continue
@@ -398,8 +383,8 @@ def _prepare_metrocount_file_for_bulk_insert(
             ],
         )
 
-        derived_project_ref = _project_ref_from_filename(file_name)
-        effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+        effective_project_ref = _effective_metrocount_project_ref(project_ref)
+        loc_index = extract_mc_loc_index_from_filename(file_name)
 
         existing = job_trans_store.find_existing_source_by_hash(
             db,
@@ -459,6 +444,8 @@ def _prepare_metrocount_file_for_bulk_insert(
                 "class_movement_pair": class_movement_pair,
                 "class_movement_override": class_movement_override,
                 "class_movement_selection": selection_signature,
+                "location_id": loc_index,
+                "loc_index": loc_index,
             },
             created_by=getattr(request.state, "created_by", None),
         )
@@ -738,8 +725,7 @@ async def process_txt_file_async(
     content_hash = hashlib.sha256(payload).hexdigest()
     encoded_payload = base64.b64encode(payload).decode("ascii")
 
-    derived_project_ref = _project_ref_from_filename(file.filename)
-    effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+    effective_project_ref = _effective_metrocount_project_ref(project_ref)
     correlation_id = getattr(request.state, "correlation_id", "unknown")
 
     run = create_async_job(
@@ -921,8 +907,7 @@ async def process_txt_files_bulk_async(
         content_hash = hashlib.sha256(payload).hexdigest()
         encoded_payload = base64.b64encode(payload).decode("ascii")
 
-        derived_project_ref = _project_ref_from_filename(file_name)
-        effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+        effective_project_ref = _effective_metrocount_project_ref(project_ref)
 
         idempotency_key = build_idempotency_key(
             AsyncJobType.METROCOUNT_PROCESS,

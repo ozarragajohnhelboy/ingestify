@@ -3,6 +3,13 @@ from __future__ import annotations
 from app.processors.metrocount import build_mc_process_result, detect_mc_txt_kind, normalize_mc_txt_rows, parse_mc_txt_file
 
 
+def test_extract_mc_loc_index_from_filename() -> None:
+    from app.processors.metrocount import extract_mc_loc_index_from_filename
+
+    assert extract_mc_loc_index_from_filename("000123.txt") == "123"
+    assert extract_mc_loc_index_from_filename("00004785_EB.prn") == "4785"
+
+
 def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
     path = tmp_path / "volume.txt"
     path.write_text(
@@ -36,6 +43,7 @@ def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
     assert "source_headers" in rows[0]["payload"]
     assert rows[0]["payload"]["source_headers"].get("kind") == "volume"
     assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert "raw_text" not in rows[0]["payload"]["source_headers"]
     assert parsed.get("header_lines_raw")
     assert any("MetroCount Traffic Executive" in line for line in parsed["header_lines_raw"])
     assert parsed.get("footer_lines_raw")
@@ -76,6 +84,7 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert "source_headers" in rows[0]["payload"]
     assert rows[0]["payload"]["source_headers"].get("kind") == "class"
     assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert "raw_text" not in rows[0]["payload"]["source_headers"]
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("*BEGIN")
     assert parsed.get("footer_lines_raw") == []
@@ -271,6 +280,7 @@ def test_two_tube_prn_volume_parses_lane_rows_and_direction_token(tmp_path) -> N
     assert "source_headers" in rows[0]["payload"]
     assert rows[0]["payload"]["source_headers"].get("format") == "two_tube"
     assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert "raw_text" not in rows[0]["payload"]["source_headers"]
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("040.ew.sa.pd")
     assert parsed.get("footer_lines_raw") == []
