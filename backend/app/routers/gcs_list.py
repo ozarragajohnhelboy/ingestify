@@ -113,31 +113,47 @@ def _child_prefixes(
     return sorted(str(p) for p in (iterator.prefixes or []))
 
 
-def _trj_summary_for_prefix(client, bucket_name: str, prefix: str, *, max_results: int = 5000) -> TrjFolderSummary:
-    valid = 0
-    invalid = 0
-    iterator = client.list_blobs(
-        bucket_name,
-        prefix=_with_trailing_slash(prefix) or None,
-        max_results=max_results,
-    )
+def _trj_summaries_for_child_folders(
+    client,
+    bucket_name: str,
+    parent_prefix: str,
+    folders: list[str],
+) -> dict[str, TrjFolderSummary]:
+    folder_set = {_with_trailing_slash(folder) for folder in folders}
+    if not folder_set:
+        return {}
+
+    parent = _with_trailing_slash(parent_prefix)
+    summaries = {
+        folder: TrjFolderSummary()
+        for folder in folder_set
+    }
+    iterator = client.list_blobs(bucket_name, prefix=parent or None)
     for blob in iterator:
-        if not str(getattr(blob, "name", "") or "").lower().endswith(".trj"):
+        name = str(getattr(blob, "name", "") or "")
+        if not name.lower().endswith(".trj") or not name.startswith(parent):
             continue
+
+        rest = name[len(parent):]
+        child = rest.split("/", 1)[0] if rest else ""
+        if not child:
+            continue
+
+        child_prefix = f"{parent}{child}/"
+        summary = summaries.get(child_prefix)
+        if summary is None:
+            continue
+
         if int(getattr(blob, "size", 0) or 0) <= 0:
-            invalid += 1
+            summary.invalid_trj_count += 1
         else:
-            valid += 1
-    return TrjFolderSummary(valid_trj_count=valid, invalid_trj_count=invalid)
+            summary.valid_trj_count += 1
 
-
-def _trj_summaries_for_folders(client, bucket_name: str, folders: list[str]) -> dict[str, TrjFolderSummary]:
-    summaries: dict[str, TrjFolderSummary] = {}
-    for folder in folders:
-        summary = _trj_summary_for_prefix(client, bucket_name, folder)
-        if summary.valid_trj_count or summary.invalid_trj_count:
-            summaries[folder] = summary
-    return summaries
+    return {
+        folder: summary
+        for folder, summary in summaries.items()
+        if summary.valid_trj_count or summary.invalid_trj_count
+    }
 
 
 @router.get("/browse", response_model=GcsBrowseResponse)
@@ -147,6 +163,7 @@ def browse_bucket(
     prefix: str = Query("", description="Path inside the bucket, e.g. moved-from-storage/ or moved-from-storage/26-040072/"),
     delimiter: str = Query("/", description="Use / for folder-style listing; empty for flat prefix scan"),
     max_results: int = Query(1000, ge=1, le=5000),
+    include_trj_summary: bool = Query(False, description="When true, count .trj files under each child folder."),
 ) -> GcsBrowseResponse:
     """List one level of folders and files in the configured bucket (emulator or production)."""
     settings = get_settings()
@@ -182,8 +199,8 @@ def browse_bucket(
             folders=folders,
             objects=objects,
             folder_trj_summary=(
-                _trj_summaries_for_folders(client, bucket_name, folders)
-                if _prefix_depth(norm_prefix) >= 1
+                _trj_summaries_for_child_folders(client, bucket_name, norm_prefix, folders)
+                if include_trj_summary and _prefix_depth(norm_prefix) >= 2
                 else {}
             ),
         )
@@ -236,7 +253,7 @@ def search_trj_folders(
             bucket=bucket_name,
             query=q,
             folders=matches,
-            folder_trj_summary=_trj_summaries_for_folders(client, bucket_name, matches),
+            folder_trj_summary={},
         )
     except Exception as exc:
         logger.exception("search_trj_folders failed")
