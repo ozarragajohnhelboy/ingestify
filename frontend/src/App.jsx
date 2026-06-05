@@ -839,6 +839,8 @@ export default function App() {
                         const folderSelected = u.trjFolderSelected(folder);
                         const folderPending = u.trjFolderPending(folder);
                         const folderSummary = u.trjFolderSummary(folder);
+                        const folderSummaryLoading = u.trjFolderSummaryLoading(folder);
+                        const folderSummaryError = u.trjFolderSummaryError(folder);
                         return (
                           <li key={folder} className="flex items-center justify-between gap-3 px-3 py-2">
                             <button
@@ -861,6 +863,14 @@ export default function App() {
                                       </span>
                                     </>
                                   ) : null}
+                                </span>
+                              ) : folderSummaryLoading ? (
+                                <span className={`ml-3 text-xs font-semibold ${u.theme.textMuted}`}>
+                                  counting trj...
+                                </span>
+                              ) : folderSummaryError ? (
+                                <span className={u.d ? "ml-3 text-xs font-semibold text-amber-300" : "ml-3 text-xs font-semibold text-amber-700"}>
+                                  count timed out
                                 </span>
                               ) : null}
                             </button>

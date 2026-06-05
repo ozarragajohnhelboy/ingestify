@@ -16,10 +16,17 @@ export const resolveCustomId = (customId, signal) =>
 /**
  * @param {string} prefix
  * @param {AbortSignal} [signal]
- * @returns {Promise<{ bucket: string; prefix: string; delimiter: string; folders: string[]; objects: { name: string; size_bytes: number }[] }>}
+ * @param {boolean} [includeTrjSummary]
+ * @returns {Promise<{ bucket: string; prefix: string; delimiter: string; folders: string[]; objects: { name: string; size_bytes: number }[]; folder_trj_summary?: Record<string, { valid_trj_count: number; invalid_trj_count: number }> }>}
  */
-export const browseGcs = (prefix = "", signal) =>
-  api.get("/gcs/browse", { params: { prefix, delimiter: "/" }, signal }).then((r) => r.data);
+export const browseGcs = (prefix = "", signal, includeTrjSummary = false) =>
+  api
+    .get("/gcs/browse", {
+      params: { prefix, delimiter: "/", include_trj_summary: includeTrjSummary },
+      signal,
+      timeout: includeTrjSummary ? 180000 : 60000,
+    })
+    .then((r) => r.data);
 
 /**
  * @param {string} query
