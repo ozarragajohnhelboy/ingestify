@@ -7,8 +7,8 @@
     LimitRequestBody 0
 
     # Auth-server (Express NTLM → JWT gateway)
-    ProxyPass /auth/ http://auth-server:3001/
-    ProxyPassReverse /auth/ http://auth-server:3001/
+    ProxyPass /auth/ http://${AUTH_SERVER_UPSTREAM}/
+    ProxyPassReverse /auth/ http://${AUTH_SERVER_UPSTREAM}/
 
     # FastAPI backend
     ProxyPass /api/ http://backend:8000/api/
