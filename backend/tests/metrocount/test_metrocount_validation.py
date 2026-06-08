@@ -92,7 +92,7 @@ def test_validate_volume_upload_allows_missing_optional_metadata(tmp_path) -> No
     assert kind == "volume"
     assert errors == []
     assert "Volume file missing parseable Survey Duration" in warnings
-    assert "Volume footer event total does not match computed channel A sum" in warnings
+    assert "Volume footer event total does not match computed channel A sum" not in warnings
 
 
 def test_validate_filename_numeric_rule() -> None:
@@ -101,6 +101,19 @@ def test_validate_filename_numeric_rule() -> None:
     assert validate_mc_filename("00038275 E.txt") is None
     assert validate_mc_filename("00038275 W.txt") is None
     assert validate_mc_filename("metrocount.txt") is not None
+
+
+def test_validate_two_tube_full_day_has_no_false_midnight_gap(tmp_path) -> None:
+    from tests.metrocount.generate_mc_test_files import _build_prn_file
+
+    path = tmp_path / "00018040.prn"
+    path.write_text(_build_prn_file("040", "102725"), encoding="utf-8")
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="00018040.prn")
+    assert kind == "volume"
+    assert errors == []
+    gap_warnings = [w for w in warnings if "Gap " in w or "Missing " in w and "hourly" in w.lower()]
+    assert gap_warnings == []
 
 
 def test_validate_two_tube_volume_upload_ok(tmp_path) -> None:

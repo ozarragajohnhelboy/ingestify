@@ -8,8 +8,11 @@ from typing import Any, Literal
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.models.generator import DimJobTrans
 from app.processors.metrocount import (
+    MC_DIM_JOB_TRANS_SOURCES,
     build_mc_validation_report,
+    mc_validation_report_allows_db_save,
     extract_mc_movement_from_filename,
     extract_mc_site_id_from_filename,
     ingest_mc_class_txt_rows,
@@ -46,6 +49,36 @@ def _class_selection_signature(
     return None
 
 
+def _load_mc_dim(db: Session, job_trans_id: str | None) -> DimJobTrans | None:
+    if not job_trans_id:
+        return None
+    return job_trans_store.get_dim_job_trans_by_trans_id(db, job_trans_id)
+
+
+def _duplicate_response(
+    *,
+    db: Session,
+    result: dict[str, Any],
+    dim: DimJobTrans | None,
+    existing: DimJobTrans,
+    content_hash: str,
+    selection_signature: str | None,
+) -> dict[str, Any]:
+    if dim is not None and dim.trans_id != existing.trans_id:
+        db.delete(dim)
+        dim = None
+    return {
+        **result,
+        "db_saved": False,
+        "duplicate_skipped": True,
+        "inserted_count": 0,
+        "run_trans_id": str(existing.trans_id),
+        "source_trans_id": str(existing.trans_id),
+        "existing_trans_id": str(existing.trans_id),
+        "overwritten": False,
+    }
+
+
 def process_metrocount_payload(
     db: Session,
     *,
@@ -57,6 +90,7 @@ def process_metrocount_payload(
     movement_override: Literal["NT", "ST", "ET", "WT"] | None,
     request_id: str,
     created_by: str | None = None,
+    job_trans_id: str | None = None,
 ) -> dict[str, Any]:
     if not filename:
         raise ValueError("Missing filename")
@@ -137,9 +171,13 @@ def process_metrocount_payload(
             raise ValueError("File parsed but has no data rows")
 
         if parsed.get("kind") == "class":
-            site_name = parsed.get("site_name") or Path(filename).stem
             normalized_rows = normalize_mc_txt_rows(
-                {**parsed, "kind": "class", "site_name": site_name, "source_file": filename},
+                {
+                    **parsed,
+                    "kind": "class",
+                    "site_name": parsed.get("site_name") or Path(filename).stem,
+                    "source_file": filename,
+                },
                 class_movement_pair=class_movement_pair,
                 class_movement_override=class_movement_override,
             )
@@ -158,19 +196,13 @@ def process_metrocount_payload(
         derived_project_ref = _project_ref_from_filename(filename)
         effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
 
-        run = job_trans_store.create_processing_run(
-            db,
-            project_ref=effective_project_ref,
-            source="mc_txt_api",
-            payload={"request_id": request_id, "location_id": None},
-            created_by=created_by,
-        )
-
+        dim = _load_mc_dim(db, job_trans_id)
         existing = job_trans_store.find_existing_source_by_hash(
             db,
             proj_id=None,
-            source="mc_txt",
+            source=MC_DIM_JOB_TRANS_SOURCES,
             content_hash=content_hash,
+            exclude_trans_id=dim.trans_id if dim is not None else None,
         )
         if existing is not None:
             existing_payload = existing.payload or {}
@@ -179,25 +211,27 @@ def process_metrocount_payload(
                 existing = None
 
         if existing is not None:
-            run.status = "reused"
-            run.file_name = filename
-            run.parsing_method = "metrocount_txt_duplicate"
-            run.payload = {
-                **(run.payload or {}),
-                "kind": result["kind"],
-                "row_count": result["row_count"],
-                "content_hash": content_hash,
-                "class_movement_selection": selection_signature,
-                "existing_trans_id": str(existing.trans_id),
-            }
+            response = _duplicate_response(
+                db=db,
+                result=result,
+                dim=dim,
+                existing=existing,
+                content_hash=content_hash,
+                selection_signature=selection_signature,
+            )
+            db.commit()
+            return response
+
+        if not mc_validation_report_allows_db_save(result["validation_report"]):
             db.commit()
             return {
                 **result,
                 "db_saved": False,
-                "duplicate_skipped": True,
+                "duplicate_skipped": False,
                 "inserted_count": 0,
-                "run_trans_id": str(run.trans_id),
-                "existing_trans_id": str(existing.trans_id),
+                "run_trans_id": str(dim.trans_id) if dim is not None else None,
+                "source_trans_id": None,
+                "existing_trans_id": None,
                 "overwritten": False,
             }
 
@@ -206,10 +240,21 @@ def process_metrocount_payload(
             "object_etag": content_hash,
             "file_size_bytes": len(payload),
         }
+        if dim is None:
+            dim = job_trans_store.create_mc_dim_job_trans(
+                db,
+                project_ref=effective_project_ref,
+                file_name=filename,
+                object_etag=content_hash,
+                file_size_bytes=len(payload),
+                payload={"request_id": request_id, "location_id": None},
+                created_by=created_by,
+            )
+
         if parsed.get("kind") == "class":
             inserted = ingest_mc_class_txt_rows(
                 db,
-                run=run,
+                dim=dim,
                 source=source,
                 parsed=parsed,
                 class_movement_pair=class_movement_pair,
@@ -218,43 +263,38 @@ def process_metrocount_payload(
             parser_name = "metrocount_txt_class"
             capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
         else:
-            inserted = ingest_mc_txt_rows(db, run=run, source=source, parsed=parsed)
+            inserted = ingest_mc_txt_rows(db, dim=dim, source=source, parsed=parsed)
             parser_name = "metrocount_txt_volume"
             capture_date = parsed.get("filter_start")
 
-        source_dim = job_trans_store.find_source_dim_for_run(db, run_trans_id=run.trans_id)
-        if source_dim is not None:
-            source_dim.payload = {
-                **(source_dim.payload or {}),
-                "content_hash": content_hash,
-                "class_movement_pair": class_movement_pair,
-                "class_movement_override": class_movement_override,
-                "class_movement_selection": selection_signature,
-            }
-
-        run.status = "completed"
-        run.file_name = filename
-        run.capture_date = capture_date
-        run.parsing_method = parser_name
-        run.payload = {
-            **(run.payload or {}),
+        dim.payload = {
+            **(dim.payload or {}),
+            "content_hash": content_hash,
+            "class_movement_pair": class_movement_pair,
+            "class_movement_override": class_movement_override,
+            "class_movement_selection": selection_signature,
             "kind": result["kind"],
             "row_count": result["row_count"],
             "inserted_count": inserted,
-            "content_hash": content_hash,
-            "class_movement_selection": selection_signature,
             "overwritten": False,
             "overwritten_trans_id": None,
         }
+        dim.status = "downloaded"
+        dim._payload_set("ingest_status", "downloaded")
+        dim.file_name = filename
+        dim.capture_date = capture_date
+        dim.parsing_method = parser_name
+
         db.commit()
 
+        trans_id = str(dim.trans_id)
         return {
             **result,
             "db_saved": True,
             "duplicate_skipped": False,
             "inserted_count": inserted,
-            "run_trans_id": str(run.trans_id),
-            "source_trans_id": str(source_dim.trans_id) if source_dim else None,
+            "run_trans_id": trans_id,
+            "source_trans_id": trans_id,
             "existing_trans_id": None,
             "overwritten": False,
         }

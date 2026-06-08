@@ -15,6 +15,8 @@ from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus, Async
 from app.services import job_trans_store
 from app.services.rabbitmq_client import publish_message
 
+_ASYNC_JOB_DIM_SOURCES = ("async_job", "mc")
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -258,6 +260,12 @@ def build_idempotency_key(job_type: AsyncJobType, payload: dict[str, Any]) -> st
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _async_job_dim_source(job_type: AsyncJobType) -> str:
+    if job_type == AsyncJobType.METROCOUNT_PROCESS:
+        return "mc"
+    return "async_job"
+
+
 def create_async_job(
     db: Session,
     *,
@@ -268,22 +276,35 @@ def create_async_job(
     project_ref: str | None = None,
     created_by: str | None = None,
 ) -> DimJobTrans:
-    run = job_trans_store.create_processing_run(
-        db,
-        project_ref=project_ref,
-        source="async_job",
-        created_by=created_by,
-        payload={
-            "job_type": job_type.value,
-            "request_id": correlation_id,
-            "idempotency_key": idempotency_key,
-            "requested_at": _utcnow().isoformat(),
-            "result": None,
-            "error": None,
-            **payload,
-            **({"created_by": created_by} if created_by else {}),
-        },
-    )
+    job_payload = {
+        "job_type": job_type.value,
+        "request_id": correlation_id,
+        "idempotency_key": idempotency_key,
+        "requested_at": _utcnow().isoformat(),
+        "result": None,
+        "error": None,
+        **payload,
+        **({"created_by": created_by} if created_by else {}),
+    }
+    if job_type == AsyncJobType.METROCOUNT_PROCESS:
+        run = job_trans_store.create_mc_dim_job_trans(
+            db,
+            project_ref=project_ref,
+            file_name=str(payload.get("filename") or "") or None,
+            object_etag=str(payload.get("content_hash") or "") or None,
+            file_size_bytes=int(payload["file_size_bytes"]) if payload.get("file_size_bytes") is not None else None,
+            payload=job_payload,
+            created_by=created_by,
+            status="pending",
+        )
+    else:
+        run = job_trans_store.create_processing_run(
+            db,
+            project_ref=project_ref,
+            source=_async_job_dim_source(job_type),
+            created_by=created_by,
+            payload=job_payload,
+        )
     run.status = AsyncJobStatus.QUEUED.value
     run._payload_set("updated_at", _utcnow().isoformat())
     db.flush()
@@ -293,7 +314,7 @@ def create_async_job(
 def find_async_job_by_idempotency_key(db: Session, *, idempotency_key: str) -> DimJobTrans | None:
     stmt = (
         select(DimJobTrans)
-        .where(DimJobTrans.source == "async_job")
+        .where(DimJobTrans.source.in_(_ASYNC_JOB_DIM_SOURCES))
         .where(DimJobTrans.payload["idempotency_key"].astext == idempotency_key)
         .order_by(DimJobTrans.created_at.desc())
         .limit(1)
@@ -309,7 +330,7 @@ def find_completed_async_job_by_idempotency_key(
 ) -> DimJobTrans | None:
     stmt = (
         select(DimJobTrans)
-        .where(DimJobTrans.source == "async_job")
+        .where(DimJobTrans.source.in_(_ASYNC_JOB_DIM_SOURCES))
         .where(DimJobTrans.payload["idempotency_key"].astext == idempotency_key)
         .where(DimJobTrans.payload["status"].astext == AsyncJobStatus.COMPLETED.value)
         .order_by(DimJobTrans.created_at.desc())
@@ -345,13 +366,23 @@ def set_async_job_status(
     retry_count: int | None = None,
     flush: bool = True,
 ) -> None:
+    from app.processors.metrocount import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
+
     uid = uuid.UUID(job_id)
     row = db.scalars(select(DimJobTrans).where(DimJobTrans.trans_id == uid)).first()
     if row is None:
         raise ValueError(f"Async job not found: {job_id}")
-    row.status = status.value
+    ingest_status = row._payload_get("ingest_status")
     row._payload_set("updated_at", _utcnow().isoformat())
+    row._payload_set("job_status", status.value)
+    row.status = status.value
     row._payload_set("status", status.value)
+    if (
+        row.source == MC_DIM_JOB_TRANS_SOURCE
+        and row.trans_type == MC_DIM_JOB_TRANS_TYPE
+        and ingest_status
+    ):
+        row._payload_set("ingest_status", ingest_status)
     if result is not None:
         row._payload_set("result", result)
     if error is not None:
@@ -393,7 +424,7 @@ def list_failed_async_jobs(
 ) -> list[AsyncJobStatusResponse]:
     stmt = (
         select(DimJobTrans)
-        .where(DimJobTrans.source == "async_job")
+        .where(DimJobTrans.source.in_(_ASYNC_JOB_DIM_SOURCES))
         .where(DimJobTrans.payload["status"].astext == AsyncJobStatus.FAILED.value)
         .order_by(DimJobTrans.created_at.desc())
         .limit(max(1, min(limit, 100)))

@@ -156,7 +156,7 @@ function TrjCancelConfirmModal({ onConfirm, onCancel, d, theme }) {
           </p>
         </div>
         <div className={`rounded-xl border p-4 text-sm leading-relaxed ${theme.cardInner} ${theme.textSub}`}>
-          Files already checked during this run will not be saved to the database. You can start processing again later.
+          Files already committed in completed batches will stay in the database. The current unfinished batch will stop.
         </div>
         <div className="flex gap-3 pt-2">
           <button
@@ -345,8 +345,9 @@ export default function App() {
       return (
         text.includes(" key(s) were detected") ||
         text.includes(" unexpected timestamp gap(s) detected") ||
+        text.includes("validation found") && text.includes("error(s)") ||
         text.endsWith("were detected.") ||
-        text.endsWith("detected.")
+        (text.endsWith("detected.") && !text.startsWith("gap "))
       );
     };
 
@@ -385,11 +386,15 @@ export default function App() {
     const warningCount = Number(report.warning_count || 0);
     const passedCount = checks.filter((item) => item.status === "pass").length;
 
+    const displayMessage = issues.length > 0
+      ? (issues[0]?.message || summary || firstMessage)
+      : (summary || firstMessage || "Validation checks passed.");
+
     if (status === "error") {
       return {
         status: "error",
         label: "Validation error",
-        message: summary || firstMessage || "Validation errors were detected.",
+        message: displayMessage || "Validation errors were detected.",
         checks,
         issues,
         groupedIssues,
@@ -402,7 +407,7 @@ export default function App() {
       return {
         status: "warning",
         label: "Validation warning",
-        message: summary || firstMessage || "Validation warnings were detected.",
+        message: displayMessage || "Validation warnings were detected.",
         checks,
         issues,
         groupedIssues,
@@ -466,6 +471,7 @@ export default function App() {
               fileName: row.fileName,
               status: row.db_saved ? "Saved" : row.duplicate_skipped ? "Duplicate skipped" : "Not saved",
               isDuplicateSkipped: !!row.duplicate_skipped,
+              isNotSaved: !row.db_saved && !row.duplicate_skipped,
               kind: normalizeMetrocountKind(row.kind),
               sourceFormat: metrocountSourceFormat(row.fileName),
               isFailed: false,
@@ -778,9 +784,9 @@ export default function App() {
                   ))}
                   <button
                     type="button"
-                    onClick={() => u.onSelectTrjFolder(u.trjBrowsePrefix)}
+                    onClick={u.onConfirmTrjFolderSelection}
                     className={`ml-auto rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                      u.trjCurrentFolderSelected
+                      u.trjCurrentFolderSelected || u.trjSourcePrefixes?.length > 0
                         ? u.d
                           ? "border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
                           : "border-emerald-400 bg-emerald-50 text-emerald-700"
@@ -789,7 +795,10 @@ export default function App() {
                           : "border-blue-300 text-blue-700 hover:border-blue-500"
                     }`}
                   >
-                    {u.trjCurrentFolderSelected ? "Selected" : "Select this folder"}
+                    {(u.trjSourcePrefixes?.length || 0) > 0 ? "Selected" : "Select this folder"}
+                    {(u.trjSourcePrefixes?.length || 0) === 0 && (u.trjPendingFolderPrefixes?.length || 0) > 0
+                      ? ` (${u.trjPendingFolderPrefixes.length})`
+                      : null}
                   </button>
                 </div>
                 <div className="mb-3">
@@ -802,9 +811,23 @@ export default function App() {
                     className={`${u.inputCls} text-sm`}
                   />
                 </div>
-                {u.trjSourcePrefix ? (
+                {u.trjSourcePrefixes?.length > 0 ? (
                   <div className={`mb-3 rounded-lg border px-3 py-2 text-xs ${u.theme.success}`}>
-                    Selected: <span className="font-mono break-all">{u.trjSourcePrefix}</span>
+                    Selected:{" "}
+                    <span className="font-mono break-all">
+                      {u.trjSourcePrefixes.length === 1
+                        ? u.trjSourcePrefixes[0]
+                        : `${u.trjSourcePrefixes.length} folders`}
+                    </span>
+                    {u.trjSourcePrefixes.length > 1 ? (
+                      <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto font-mono">
+                        {u.trjSourcePrefixes.map((prefix) => (
+                          <li key={prefix} className="break-all">
+                            {prefix}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                   </div>
                 ) : null}
                 <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-500/20">
@@ -812,29 +835,72 @@ export default function App() {
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Loading folders...</p>
                   ) : u.trjBrowseFolders.length > 0 ? (
                     <ul className="divide-y divide-slate-500/20">
-                      {u.trjBrowseFolders.map((folder) => (
-                        <li key={folder} className="flex items-center justify-between gap-3 px-3 py-2">
-                          <button
-                            type="button"
-                            onClick={() => u.onSelectTrjFolder(folder)}
-                            className={`min-w-0 flex-1 text-left text-sm font-semibold hover:underline ${u.theme.text}`}
-                            title={folder}
-                          >
-                            {u.trjFolderLabel(folder)}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => u.onOpenTrjFolder(folder)}
-                            className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                              u.d
-                                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
-                                : "border-slate-300 text-slate-600 hover:border-slate-400"
-                            }`}
-                          >
-                            Open
-                          </button>
-                        </li>
-                      ))}
+                      {u.trjBrowseFolders.map((folder) => {
+                        const folderSelected = u.trjFolderSelected(folder);
+                        const folderPending = u.trjFolderPending(folder);
+                        const folderSummary = u.trjFolderSummary(folder);
+                        const folderSummaryLoading = u.trjFolderSummaryLoading(folder);
+                        const folderSummaryError = u.trjFolderSummaryError(folder);
+                        return (
+                          <li key={folder} className="flex items-center justify-between gap-3 px-3 py-2">
+                            <button
+                              type="button"
+                              onClick={() => u.onOpenTrjFolder(folder)}
+                              className={`min-w-0 flex-1 text-left text-sm font-semibold hover:underline ${u.theme.text}`}
+                              title={folder}
+                            >
+                              {u.trjFolderLabel(folder)}
+                              {folderSummary ? (
+                                <span className="ml-3 text-xs font-bold">
+                                  <span className={u.d ? "text-lime-300" : "text-lime-700"}>
+                                    {folderSummary.valid_trj_count} valid trj
+                                  </span>
+                                  {folderSummary.invalid_trj_count > 0 ? (
+                                    <>
+                                      <span className={u.theme.textMuted}> / </span>
+                                      <span className={u.d ? "text-red-300" : "text-red-600"}>
+                                        {folderSummary.invalid_trj_count} invalid trj
+                                      </span>
+                                    </>
+                                  ) : null}
+                                </span>
+                              ) : folderSummaryLoading ? (
+                                <span className={`ml-3 text-xs font-semibold ${u.theme.textMuted}`}>
+                                  counting trj...
+                                </span>
+                              ) : folderSummaryError ? (
+                                <span className={u.d ? "ml-3 text-xs font-semibold text-amber-300" : "ml-3 text-xs font-semibold text-amber-700"}>
+                                  count timed out
+                                </span>
+                              ) : null}
+                            </button>
+                            <label
+                              className={`shrink-0 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border ${
+                                folderSelected
+                                  ? u.d
+                                    ? "border-emerald-500/70 bg-emerald-950/50"
+                                    : "border-emerald-400 bg-emerald-50"
+                                  : folderPending
+                                    ? u.d
+                                      ? "border-blue-500/70 bg-blue-950/40"
+                                      : "border-blue-400 bg-blue-50"
+                                    : u.d
+                                      ? "border-[#1e3052] hover:border-blue-500/60"
+                                      : "border-slate-300 hover:border-slate-400"
+                              }`}
+                              title={folderSelected ? "Selected folder" : "Mark this folder"}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={folderSelected || folderPending}
+                                onChange={() => u.onToggleTrjFolderPending(folder)}
+                                className="h-4 w-4 cursor-pointer accent-blue-500"
+                                aria-label={`Mark ${u.trjFolderLabel(folder)} folder`}
+                              />
+                            </label>
+                          </li>
+                        );
+                      })}
                     </ul>
                   ) : (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>
@@ -912,7 +978,7 @@ export default function App() {
                   <span className="font-mono">{u.destinationPrefix}/</span>
                 </div>
               )}
-              {u.isTrjUpload && u.trjSourcePrefix && (
+              {u.isTrjUpload && u.trjSourcePrefix && u.trjDetection.status !== "invalid" && (
                 <div
                   className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${
                     u.trjDetection.status === "ready"
@@ -951,13 +1017,32 @@ export default function App() {
                       ))}
                       <p className="font-semibold">
                         {u.trjDetection.count} total TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.
+                        {u.trjDetection.invalidFiles?.length > 0 ? (
+                          <>
+                            {" "}
+                            <span className={u.d ? "text-red-300" : "text-red-600"}>
+                              {u.trjDetection.invalidFiles.length} invalid TRJ file
+                              {u.trjDetection.invalidFiles.length === 1 ? "" : "s"} found.
+                            </span>
+                          </>
+                        ) : null}
                       </p>
                     </div>
                   ) : (
-                    u.trjDetection.message ||
-                    (u.trjDetection.status === "checking"
-                      ? "Checking GCS for TRJ files..."
-                      : "Enter Project ID and Location / Custom ID to check GCS.")
+                    u.trjDetection.status === "ready" && u.trjDetection.invalidFiles?.length > 0 ? (
+                      <span className="font-semibold">
+                        {u.trjDetection.count} valid TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.{" "}
+                        <span className={u.d ? "text-red-300" : "text-red-600"}>
+                          {u.trjDetection.invalidFiles.length} invalid TRJ file
+                          {u.trjDetection.invalidFiles.length === 1 ? "" : "s"} found.
+                        </span>
+                      </span>
+                    ) : (
+                      u.trjDetection.message ||
+                      (u.trjDetection.status === "checking"
+                        ? "Checking GCS for TRJ files..."
+                        : "Enter Project ID and Location / Custom ID to check GCS.")
+                    )
                   )}
                 </div>
               )}
@@ -1460,7 +1545,7 @@ export default function App() {
                     Process stays disabled because no TRJ files were found in the selected GCS folder.
                   </p>
                 )}
-                {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjDetection.status === "invalid" && (
+                {u.isTrjUpload && u.destinationReady && u.trjSourceReady && u.trjDetection.invalidFiles?.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Process stays disabled until invalid TRJ files are removed or replaced.
                   </p>
@@ -1651,9 +1736,23 @@ export default function App() {
                   {u.result.ingest_summary.trj_file_count || 0} TRJ file(s) uploaded,{" "}
                   {u.result.ingest_summary.trajectory_count || 0} trajectory row(s).
                   {(u.result.ingest_summary.skipped_file_count || 0) > 0
-                    ? ` ${u.result.ingest_summary.skipped_file_count} file(s) skipped (already processed).`
+                    ? ` ${u.result.ingest_summary.skipped_file_count} file(s) skipped.`
                     : null}
                 </p>
+                {(u.result.ingest_summary.skipped_objects || []).length > 0 ? (
+                  <details className={`mt-3 text-xs ${u.theme.textSub}`}>
+                    <summary className="cursor-pointer font-semibold hover:underline">
+                      Skipped / corrupted TRJ files ({u.result.ingest_summary.skipped_objects.length})
+                    </summary>
+                    <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto font-mono">
+                      {u.result.ingest_summary.skipped_objects.map((item, index) => (
+                        <li key={`${item}-${index}`} className="break-all">
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
               </div>
             )}
 
@@ -1842,7 +1941,11 @@ export default function App() {
                                       ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
                                       : row.isDuplicateSkipped
                                         ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
-                                        : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
+                                        : row.isNotSaved
+                                          ? row.validation?.status === "error"
+                                            ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
+                                            : u.d ? "border-orange-500/60 bg-orange-900/30 text-orange-200" : "border-orange-300 bg-orange-100 text-orange-800"
+                                          : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
                                   }`}
                                 >
                                   {row.status}
@@ -1911,21 +2014,33 @@ export default function App() {
                                         </div>
                                       ))}
                                     </div>
-
-                                    <div className={`flex flex-wrap gap-3 text-xs ${u.theme.textSub}`}>
-                                      <span>{row.validation.message}</span>
-                                      <span className={`flex gap-2 ${u.theme.textMuted}`}>
-                                        <span>{row.validation.passedCount} passed</span>
-                                        {row.validation.warningCount > 0 && <span>· {row.validation.warningCount} warning{row.validation.warningCount === 1 ? "" : "s"}</span>}
-                                        {row.validation.errorCount > 0 && <span>· {row.validation.errorCount} error{row.validation.errorCount === 1 ? "" : "s"}</span>}
-                                      </span>
-                                    </div>
                                   </>
                                 ) : null}
 
                                 {row.validation.groupedIssues.length > 0 ? (
                                   <div className="space-y-3">
                                     {(() => {
+                                      const formatIssueLine = (value) => String(value || "").split("\n")[0].trim();
+
+                                      const gapDisplayValue = (msg) => {
+                                        const text = formatIssueLine(msg);
+                                        const clockRange = text.match(/Gap\s+\d+min:\s*(\d{2}:\d{2})-(\d{2}:\d{2})/i);
+                                        if (clockRange) return `${clockRange[1]}-${clockRange[2]}`;
+                                        const isoRange = text.match(/Gap\s+\d+min:\s*(.+?)\s*->\s*(.+)$/i);
+                                        if (isoRange) {
+                                          const toHm = (s) => {
+                                            const m = String(s || "").match(/T(\d{2}):(\d{2})/);
+                                            return m ? `${m[1]}:${m[2]}` : String(s || "").trim();
+                                          };
+                                          return `${toHm(isoRange[1])}-${toHm(isoRange[2])}`;
+                                        }
+                                        const stamps = text.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/g);
+                                        if (stamps && stamps.length >= 2) {
+                                          return `${stamps[0].slice(11, 16)}-${stamps[1].slice(11, 16)}`;
+                                        }
+                                        return text;
+                                      };
+
                                       const parseIssues = (issues) => {
                                         const result = { duplicates: [], gaps: [], nonNumeric: [], negative: [], missing: [], invalid: [], notOnHour: [], outsideDuration: [], other: [] };
                                         issues.forEach(g => {
@@ -1939,33 +2054,11 @@ export default function App() {
                                             const classDateMatch = msg.match(/(\d{6})\s+(\d{4})/); // YYMMDD HHMM format
                                             
                                             if (msgLower.includes('gap') || msgLower.includes('non-chronological')) {
-                                              // New format: "Gap 240min: TS1 -> TS2"
-                                              const newGapMatch = msg.match(/Gap (\d+)min: ([^-]+)->(.+)/);
-                                              // Old format: "Volume rows have unexpected gap of X minutes between TS1 and TS2"
-                                              const oldGapMatch = timestampMatch && timestampMatch.length >= 2;
-                                              const minutesMatch = msgLower.includes('non-chronological') ? null : (newGapMatch ? parseInt(newGapMatch[1]) : null);
-                                              
-                                              if (newGapMatch) {
-                                                const mins = parseInt(newGapMatch[1]);
-                                                const ts1 = newGapMatch[2].trim();
-                                                const ts2 = newGapMatch[3].trim();
-                                                if (mins === 0 || ts1 === ts2) {
-                                                  result.duplicates.push({ severity, value: ts1 });
-                                                } else {
-                                                  result.gaps.push({ severity, value: `${ts1} to ${ts2}` });
-                                                }
-                                              } else if (oldGapMatch) {
-                                                const ts1 = timestampMatch[0];
-                                                const ts2 = timestampMatch[1];
-                                                if (ts1 === ts2) {
-                                                  result.duplicates.push({ severity, value: ts1 });
-                                                } else if (!msgLower.includes('non-chronological')) {
-                                                  result.gaps.push({ severity, value: `${ts1} to ${ts2}` });
-                                                } else {
-                                                  result.other.push({ severity, value: `${ts1} -> ${ts2}` });
-                                                }
+                                              const gapValue = gapDisplayValue(msg);
+                                              if (msgLower.includes('non-chronological')) {
+                                                result.other.push({ severity, value: gapValue });
                                               } else {
-                                                result.gaps.push({ severity, value: msg });
+                                                result.gaps.push({ severity, value: gapValue });
                                               }
                                             } else if (msgLower.includes('duplicate')) {
                                               if (timestampMatch && timestampMatch.length > 0) {
@@ -2023,8 +2116,12 @@ export default function App() {
                                               } else {
                                                 result.other.push({ severity, value: msg });
                                               }
-                                            } else if (msgLower.includes('missing')) {
-                                              result.missing.push({ severity, value: msg });
+                                            } else if (msgLower.includes('missing direction')) {
+                                              result.other.push({ severity, value: formatIssueLine(msg) });
+                                            } else if (msgLower.includes('missing') && msgLower.includes('hourly interval')) {
+                                              result.missing.push({ severity, value: formatIssueLine(msg) });
+                                            } else if (msgLower.includes('missing') && !msgLower.includes('gap')) {
+                                              result.missing.push({ severity, value: formatIssueLine(msg) });
                                             } else if (msgLower.includes('invalid')) {
                                               if (timestampMatch && timestampMatch.length > 0) {
                                                 result.invalid.push({ severity, value: timestampMatch[0] });
@@ -2041,6 +2138,7 @@ export default function App() {
                                         return result;
                                       };
                                       const parsed = parseIssues(row.validation.groupedIssues);
+
                                       const renderSection = (title, items, icon) => {
                                         if (items.length === 0) return null;
                                         const hasError = items.some(i => i.severity === 'error');
@@ -2051,7 +2149,11 @@ export default function App() {
                                               <span className={`text-xs font-semibold ${u.theme.text}`}>{title}:</span>
                                             </div>
                                             <ul className="space-y-0.5 pl-5">
-                                              {items.map((item, idx) => <li key={idx} className={`text-xs font-mono ${u.d ? 'text-slate-300' : 'text-slate-700'}`}>{item.value}</li>)}
+                                              {items.map((item, idx) => (
+                                                <li key={idx} className={`text-xs font-mono break-all ${u.d ? 'text-slate-300' : 'text-slate-700'}`}>
+                                                  {formatIssueLine(item.value)}
+                                                </li>
+                                              ))}
                                             </ul>
                                           </div>
                                         );
