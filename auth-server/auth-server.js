@@ -16,9 +16,15 @@ const AD_BASE_DN  = process.env.AD_BASE_DN  || "DC=ad,DC=one-nds,DC=net";
 const AD_BIND_USER= process.env.AD_BIND_USER;    // e.g. sa_app_ldap@ad.one-nds.net
 const AD_BIND_PW  = process.env.AD_BIND_PASSWORD;
 
-if (!JWT_SECRET)  throw new Error("JWT_SECRET env variable is required.");
-if (!AD_BIND_USER)throw new Error("AD_BIND_USER env variable is required.");
-if (!AD_BIND_PW)  throw new Error("AD_BIND_PASSWORD env variable is required.");
+const missing = [];
+if (!JWT_SECRET)   missing.push("JWT_SECRET");
+if (!AD_BIND_USER) missing.push("AD_BIND_USER");
+if (!AD_BIND_PW)   missing.push("AD_BIND_PASSWORD");
+if (missing.length) {
+  console.error("[auth-server] FATAL — missing required env var(s):", missing.join(", "));
+  console.error("[auth-server] Add them to .env / BT_UPLOAD_APP_ENV on the server, then redeploy.");
+  process.exit(1);
+}
 
 const CORS_ORIGINS = (process.env.CORS_ORIGINS || "http://localhost,http://localhost:5173")
   .split(",").map((s) => s.trim()).filter(Boolean);
