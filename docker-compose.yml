@@ -142,7 +142,6 @@ services:
     build:
       context: ./auth-server
       dockerfile: Dockerfile
-    network_mode: ${AUTH_SERVER_NETWORK_MODE:-bridge}
     ports:
       - "${AUTH_PORT:-3001}:3001"
     env_file:
