@@ -16,7 +16,7 @@ export const BT_SKIP_GCS_OVERWRITE = true;
 export const TRJ_ANALYTICS_ENABLED = false;
 
 /** Metrocount Analytics */
-export const METROCOUNT_ANALYTICS_ENABLED = true;
+export const METROCOUNT_ANALYTICS_ENABLED = false;
 
 /** Post-upload minimal UI (hide Upload, show side tabs) — only when a BT post-upload feature is on. */
 export const BT_POST_UPLOAD_MINIMAL_UI_ENABLED =

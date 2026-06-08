@@ -1,6 +1,7 @@
-﻿import { CHART_OPTIONS, FHWA_NAMES } from "./constants.js";
+﻿import { useEffect, useRef, useState } from "react";
+import { CHART_OPTIONS, FHWA_NAMES } from "./constants.js";
+import { chartSlotWidth } from "./utils.js";
 
-// â”€â”€ FIX 2: Reusable GapLegend component â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 export function GapBadge({ count, d }) {
   if (!count) return null;
   return (
@@ -28,13 +29,12 @@ export function GapLegendBar({ count, d }) {
         background: `repeating-linear-gradient(45deg,${d?"rgba(239,68,68,0.3)":"rgba(220,38,38,0.15)"} 0px,${d?"rgba(239,68,68,0.3)":"rgba(220,38,38,0.15)"} 3px,transparent 3px,transparent 7px)`,
       }} />
       <span className={`text-[11px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
-        âš  {count} missing interval{count > 1 ? "s" : ""} â€” red shaded areas indicate data gaps in the database
+        {count} missing interval{count > 1 ? "s" : ""} - red shaded areas indicate data gaps in the database
       </span>
     </div>
   );
 }
 
-// â”€â”€ ChartTypeDropdown â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 export function ChartTypeDropdown({ chartKey, value, onChange, d }) {
   const options = CHART_OPTIONS[chartKey] ?? [];
   return (
@@ -59,7 +59,7 @@ export function ChartTypeDropdown({ chartKey, value, onChange, d }) {
         ))}
       </select>
       <span className={`pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[8px] ${d ? "text-slate-400" : "text-slate-400"}`}>
-        â–¾
+        v
       </span>
     </div>
   );
@@ -102,7 +102,7 @@ export function ClassTip({ active, payload, label, d, totalCount = 0 }) {
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>
-        FHWA {num} â€” {FHWA_NAMES[num - 1] ?? label}
+        FHWA {num} - {FHWA_NAMES[num - 1] ?? label}
       </p>
       <p style={{ color: payload[0].color }}>
         <strong>{value.toLocaleString()}</strong> vehicles
@@ -120,5 +120,45 @@ export function GapGradientDef({ id, d: dark }) {
       <stop offset="0%" stopColor={dark ? "#ef4444" : "#dc2626"} stopOpacity={0.38} />
       <stop offset="100%" stopColor={dark ? "#ef4444" : "#dc2626"} stopOpacity={0.08} />
     </linearGradient>
+  );
+}
+
+const CHART_MIN_W = 320;
+
+export function xAxisInterval(dataLength) {
+  if (dataLength <= 12) return 0;
+  if (dataLength <= 24) return 1;
+  if (dataLength <= 48) return 2;
+  return Math.max(1, Math.floor(dataLength / 16));
+}
+
+export function McScrollableChart({ dataLength, height = 240, intervalMinutes = 60, children }) {
+  const containerRef = useRef(null);
+  const [containerW, setContainerW] = useState(CHART_MIN_W);
+  const slotW = chartSlotWidth(dataLength, intervalMinutes);
+  const minContentW = Math.max(CHART_MIN_W, 72 + dataLength * slotW);
+  const chartW = Math.max(containerW, minContentW);
+  const needsScroll = minContentW > containerW;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => setContainerW(el.clientWidth || CHART_MIN_W);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [dataLength, intervalMinutes]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`w-full ${needsScroll ? "overflow-x-auto" : ""}`}
+      style={{ minHeight: height }}
+    >
+      <div style={{ width: needsScroll ? chartW : "100%", height }}>
+        {children(chartW, needsScroll)}
+      </div>
+    </div>
   );
 }

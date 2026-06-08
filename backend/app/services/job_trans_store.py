@@ -582,6 +582,39 @@ def find_existing_sources_by_hashes(
     return list(db.scalars(stmt).all())
 
 
+def find_existing_source_by_filename(
+    db: Session,
+    *,
+    proj_id: UUID | None,
+    source: str | Collection[str],
+    file_name: str,
+    exclude_trans_id: UUID | str | None = None,
+) -> DimJobTrans | None:
+    rows = find_existing_sources_by_filenames(
+        db,
+        proj_id=proj_id,
+        source=source,
+        file_names=[file_name],
+    )
+    if exclude_trans_id is not None:
+        exclude_uid = (
+            exclude_trans_id
+            if isinstance(exclude_trans_id, UUID)
+            else UUID(str(exclude_trans_id))
+        )
+        rows = [row for row in rows if row.trans_id != exclude_uid]
+    return rows[0] if rows else None
+
+
+def delete_tbl_job_trans_for_dim(db: Session, dim: DimJobTrans) -> int:
+    deleted = (
+        db.query(JobTrans)
+        .filter(JobTrans.trans_id == dim.trans_id)
+        .delete(synchronize_session=False)
+    )
+    return int(deleted or 0)
+
+
 def find_existing_sources_by_filenames(
     db: Session,
     *,

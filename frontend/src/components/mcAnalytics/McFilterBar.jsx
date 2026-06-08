@@ -40,39 +40,28 @@ const PEAK_PRESETS = [
 
 const EXPORT_FORMATS = [
   {
-    value: "csv_pbi",
-    label: "Power BI Ready",
+    value: "csv",
+    label: "CSV",
     ext: "CSV",
-    icon: "⚡",
-    desc: "Normalized with Date_Key, Hour_Interval, Day_Of_Week & Peak_Period columns for DAX relationships in Power BI Desktop.",
-  },
-  {
-    value: "csv_flat",
-    label: "Standard CSV",
-    ext: "CSV",
-    icon: "📊",
-    desc: "Simple flat table. Compatible with Excel, Tableau, Google Sheets, and general data tools.",
-  },
-  {
-    value: "csv_excel",
-    label: "Excel Optimized",
-    ext: "CSV",
-    icon: "📗",
-    desc: "UTF-8 BOM encoded CSV. Opens without encoding artifacts in Microsoft Excel across all platforms.",
+    desc: "Comma-separated values for Excel, Tableau, Power BI, and other data tools.",
   },
   {
     value: "json",
     label: "JSON",
     ext: "JSON",
-    icon: "{}",
-    desc: "Structured JSON array or envelope object. Ideal for API integration, dashboards, or programmatic consumption.",
+    desc: "Structured JSON for APIs, dashboards, or programmatic consumption.",
   },
   {
     value: "pdf",
-    label: "PDF Summary Report",
+    label: "PDF",
     ext: "PDF",
-    icon: "📄",
-    desc: "Print-formatted report with KPIs, peak breakdown, day-of-week breakdown, and data table via browser print dialog.",
+    desc: "Full analytics report with summary stats, chart snapshots, and data sample.",
+  },
+  {
+    value: "docx",
+    label: "DOCX",
+    ext: "DOCX",
+    desc: "Editable Word document with charts, summary metrics, and data table.",
   },
 ];
 
@@ -117,9 +106,11 @@ export default function McFilterBar({
   setHourRange,
   rows = [],
   stats = {},
+  dataQuality = null,
   onResetFilters,
   timeInterval = "15m",
   setTimeInterval,
+  minIntervalMinutes = 1,
   selectedDays = [0, 1, 2, 3, 4, 5, 6],
   setSelectedDays,
   // Extended optional props — all have internal fallback state
@@ -156,7 +147,7 @@ export default function McFilterBar({
   const [customIntervalUnit,setCustomIntervalUnit]= useState("min");
 
   // ── Export state ────────────────────────────────────────────────────────────
-  const [exportFormat,    setExportFormat]    = useState("csv_pbi");
+  const [exportFormat,    setExportFormat]    = useState("csv");
   const [includeMetadata, setIncludeMetadata] = useState(false);
   const [includeStats,    setIncludeStats]    = useState(true);
   const [appendTimestamp, setAppendTimestamp] = useState(true);
@@ -195,7 +186,8 @@ export default function McFilterBar({
   };
 
   const applyCustomInterval = () => {
-    const mins = customIntervalUnit === "hr" ? customIntervalVal * 60 : customIntervalVal;
+    const rawMins = customIntervalUnit === "hr" ? customIntervalVal * 60 : customIntervalVal;
+    const mins = Math.max(customIntervalMin, rawMins);
     setTimeInterval?.(`custom:${mins}`);
   };
 
@@ -210,7 +202,7 @@ export default function McFilterBar({
   const handleExport = async () => {
     setExportLoading(true);
     await new Promise((r) => setTimeout(r, 100));
-    exportMcData(rows, {
+    await exportMcData(rows, {
       format: exportFormat,
       includeMetadata,
       includeStats,
@@ -218,6 +210,12 @@ export default function McFilterBar({
       appendTimestamp,
       stats,
       selectedCols,
+      report: {
+        fileName: activeFile?.fileName || customFileName || "metrocount-export",
+        kind,
+        dataQuality,
+        rootSelector: "#mc-analytics-report",
+      },
     });
     setExportLoading(false);
   };
@@ -230,6 +228,25 @@ export default function McFilterBar({
   }`;
 
   const currentInterval = isCustomInterval ? "custom" : timeInterval;
+
+  const intervalPresetMinutes = {
+    raw: 0,
+    "1m": 1,
+    "5m": 5,
+    "15m": 15,
+    "30m": 30,
+    "1h": 60,
+    "2h": 120,
+    "4h": 240,
+    "6h": 360,
+    "12h": 720,
+    "24h": 24 * 60,
+  };
+  const allowedIntervalPresets = INTERVAL_PRESETS.filter((opt) => {
+    const mins = intervalPresetMinutes[opt.value] ?? 0;
+    return mins === 0 || mins >= minIntervalMinutes;
+  });
+  const customIntervalMin = Math.max(1, minIntervalMinutes);
 
   // ── Separator ───────────────────────────────────────────────────────────────
   const Sep = () => (
@@ -271,7 +288,14 @@ export default function McFilterBar({
                     : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
                 }`}
               >
-                {analyticsRows.map((f) => <option key={f.id} value={f.id}>{f.fileName}</option>)}
+                {analyticsRows.map((f) => {
+                  const sameNameCount = analyticsRows.filter((row) => row.fileName === f.fileName).length;
+                  const versionTag = String(f.run_trans_id || f.id || "").slice(0, 8);
+                  const label = sameNameCount > 1 && versionTag
+                    ? `${f.fileName} (${versionTag})`
+                    : f.fileName;
+                  return <option key={f.id} value={f.id}>{label}</option>;
+                })}
               </select>
             </div>
           ) : null}
@@ -282,7 +306,7 @@ export default function McFilterBar({
           <div className="flex flex-col gap-0.5 min-w-0">
             <span className="text-[9px] font-bold uppercase tracking-widest text-slate-400">Interval</span>
             <div className="flex items-center gap-0.5 flex-wrap">
-              {INTERVAL_PRESETS.map((opt) => (
+              {allowedIntervalPresets.map((opt) => (
                 <button
                   key={opt.value}
                   onClick={() => handleSelectInterval(opt.value)}
@@ -308,8 +332,8 @@ export default function McFilterBar({
               d ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-300"
             }`}>
               <input
-                type="number" min={1} max={1440} value={customIntervalVal}
-                onChange={(e) => setCustomIntervalVal(Number(e.target.value))}
+                type="number" min={customIntervalMin} max={1440} value={Math.max(customIntervalVal, customIntervalMin)}
+                onChange={(e) => setCustomIntervalVal(Math.max(customIntervalMin, Number(e.target.value) || customIntervalMin))}
                 className={`w-10 text-[11px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
                   d ? "text-slate-100" : "text-slate-800"
                 }`}

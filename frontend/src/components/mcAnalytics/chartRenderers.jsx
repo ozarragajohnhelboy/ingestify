@@ -12,12 +12,12 @@
   ZAxis,
 } from "recharts";
 import { buildGapSpans, buildWaterfallData } from "./utils.js";
-import { ChartTip, GapGradientDef, GapLegendBar } from "./McChartPrimitives.jsx";
+import { ChartTip, GapGradientDef, GapLegendBar, McScrollableChart, xAxisInterval } from "./McChartPrimitives.jsx";
 import { MatrixChart, BubbleChart, InlineHeatmap, MatrixMultiChart, MultiHeatmap, TreemapContent } from "./McAltCharts.jsx";
 
 export function createChartRenderers(theme) {
   const { d, accentColor, accentStroke, barColor, axisColor, gridColor, palette } = theme;
-  // â”€â”€ Generic single-series renderer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // €€ Generic single-series renderer €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
   function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null) {
     const TipComp = tip ?? ((props) => <ChartTip {...props} d={d} />);
     const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
@@ -88,7 +88,7 @@ export function createChartRenderers(theme) {
                   <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                     <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{row?.[labelKey]}</p>
                     {row?._isNull
-                      ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap â€” shown as 0)</span></p>
+                      ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap - shown as 0)</span></p>
                       : <p style={{ color: color }}><strong>{Number(row?.[dataKey]).toLocaleString()}</strong> {name}</p>
                     }
                   </div>
@@ -100,7 +100,7 @@ export function createChartRenderers(theme) {
             <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
               style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
-                âš  {nullCount} missing/null value{nullCount > 1 ? "s" : ""} plotted as 0 on radar (gaps cannot be shown)
+                {nullCount} missing/null value{nullCount > 1 ? "s" : ""} plotted as 0 on radar (gaps cannot be shown)
               </span>
             </div>
           )}
@@ -150,7 +150,7 @@ export function createChartRenderers(theme) {
             <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
               style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
-              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>âš  Red bars indicate missing / null data (gap in database)</span>
+              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Red bars indicate missing / null data (gap in database)</span>
             </div>
           )}
         </>
@@ -201,7 +201,7 @@ export function createChartRenderers(theme) {
             <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
               style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
-                âš  {nullLabels.length} missing point{nullLabels.length > 1 ? "s" : ""} omitted from scatter: {nullLabels.slice(0, 5).join(", ")}{nullLabels.length > 5 ? ` +${nullLabels.length - 5} more` : ""}
+                {nullLabels.length} missing point{nullLabels.length > 1 ? "s" : ""} omitted from scatter: {nullLabels.slice(0, 5).join(", ")}{nullLabels.length > 5 ? ` +${nullLabels.length - 5} more` : ""}
               </span>
             </div>
           )}
@@ -241,7 +241,7 @@ export function createChartRenderers(theme) {
             <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
               style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
-                âš  {nullLabels.length} missing period{nullLabels.length > 1 ? "s" : ""} excluded from waterfall: {nullLabels.slice(0, 5).join(", ")}{nullLabels.length > 5 ? ` +${nullLabels.length - 5} more` : ""}
+                {nullLabels.length} missing period{nullLabels.length > 1 ? "s" : ""} excluded from waterfall: {nullLabels.slice(0, 5).join(", ")}{nullLabels.length > 5 ? ` +${nullLabels.length - 5} more` : ""}
               </span>
             </div>
           )}
@@ -253,17 +253,26 @@ export function createChartRenderers(theme) {
     if (chartType === "bubble")  return <BubbleChart data={data} labelKey={labelKey} valueKey={dataKey} color={color} d={d} height={height} />;
     if (chartType === "heatmap") return <InlineHeatmap data={data} labelKey={labelKey} valueKey={dataKey} color={color} d={d} height={height} />;
 
-    // â”€â”€ Area / Stacked Area â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    const angleOpts = data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
     const gapSpans = buildGapSpans(data, labelKey, dataKey);
+    const xInterval = xAxisInterval(data.length);
+    const angleOpts = data.length > 12 ? { angle: -45, textAnchor: "end", height: 72 } : { height: 36 };
+    const scrollChart = (chartBody) => (
+      <McScrollableChart dataLength={data.length} height={height}>
+        {(chartW) => (
+          <ResponsiveContainer width={chartW} height={height}>
+            {chartBody(chartW)}
+          </ResponsiveContainer>
+        )}
+      </McScrollableChart>
+    );
     const gradId = `areaGrad_${dataKey}_${chartType}`;
     const gapGradId = `gapGrad_${dataKey}`;
 
     if (chartType === "area" || chartType === "stackedArea") {
       return (
         <>
-          <ResponsiveContainer width="100%" height={height}>
-            <AreaChart data={data} margin={commonMargin}>
+          {scrollChart(() => (
+            <AreaChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
               <defs>
                 <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor={color} stopOpacity={0.3} />
@@ -272,8 +281,8 @@ export function createChartRenderers(theme) {
                 <GapGradientDef id={gapGradId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip content={TipComp} />
               {gapSpans.map((span, i) => (
                 <ReferenceArea key={i} x1={span.x1} x2={span.x2}
@@ -284,25 +293,25 @@ export function createChartRenderers(theme) {
               <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
                 fill={`url(#${gradId})`} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
             </AreaChart>
-          </ResponsiveContainer>
+          ))}
           <GapLegendBar count={nullCount} d={d} />
         </>
       );
     }
 
-    // â”€â”€ Line â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // €€ Line €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
     if (chartType === "line") {
       const lineGapGradId = `lineGapGrad_${dataKey}`;
       return (
         <>
-          <ResponsiveContainer width="100%" height={height}>
-            <LineChart data={data} margin={commonMargin}>
+          {scrollChart(() => (
+            <LineChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
               <defs>
                 <GapGradientDef id={lineGapGradId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip content={TipComp} />
               {gapSpans.map((span, i) => (
                 <ReferenceArea key={i} x1={span.x1} x2={span.x2}
@@ -313,22 +322,22 @@ export function createChartRenderers(theme) {
               <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
                 dot={false} activeDot={{ r: 4 }} connectNulls={false} />
             </LineChart>
-          </ResponsiveContainer>
+          ))}
           <GapLegendBar count={nullCount} d={d} />
         </>
       );
     }
 
-    // â”€â”€ Bar (default) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // €€ Bar (default) €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
     const barData = data.map((row) => ({ ...row, [dataKey]: row[dataKey] == null ? 0 : row[dataKey] }));
     const hasNullBars = nullCount > 0;
     return (
       <>
-        <ResponsiveContainer width="100%" height={height}>
-          <BarChart data={barData} margin={commonMargin}>
+        {scrollChart(() => (
+          <BarChart data={barData} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-            <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+            <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
+            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
             <Tooltip content={(props) => {
               if (!props.active || !props.payload?.length) return null;
               const origRow = data.find((r) => r[labelKey] === props.label);
@@ -356,23 +365,33 @@ export function createChartRenderers(theme) {
               })}
             </Bar>
           </BarChart>
-        </ResponsiveContainer>
+        ))}
         {hasNullBars && (
           <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
             style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,68,0.2)"}` }}>
             <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed"
               style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
-            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>âš  Red bars indicate missing / null data (gap in database)</span>
+            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Red bars indicate missing / null data (gap in database)</span>
           </div>
         )}
       </>
     );
   }
 
-  // â”€â”€ FIX 3: Multi-series renderer with gap overlays on area/line â”€â”€â”€â”€
+  // €€ FIX 3: Multi-series renderer with gap overlays on area/line €€€€
   function renderMultiSeries(chartType, data, seriesKeys, seriesNames, colors, height = 260, labelKey = "label") {
     const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
-    const angleOpts = data.length > 8 ? { angle: -45, textAnchor: "end", height: 60 } : {};
+    const xInterval = xAxisInterval(data.length);
+    const angleOpts = data.length > 12 ? { angle: -45, textAnchor: "end", height: 72 } : { height: 36 };
+    const scrollChart = (chartBody) => (
+      <McScrollableChart dataLength={data.length} height={height}>
+        {(chartW) => (
+          <ResponsiveContainer width={chartW} height={height}>
+            {chartBody()}
+          </ResponsiveContainer>
+        )}
+      </McScrollableChart>
+    );
 
     if (chartType === "pie" || chartType === "donut") {
       const pieData = seriesKeys.map((key, i) => ({
@@ -424,23 +443,21 @@ export function createChartRenderers(theme) {
 
     if (chartType === "stackedBar" || chartType === "bar") {
       const stackId = chartType === "stackedBar" ? "s" : undefined;
-      return (
-        <ResponsiveContainer width="100%" height={height}>
-          <BarChart data={data} margin={commonMargin}>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-            <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-            <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-            <Legend wrapperStyle={{ fontSize: 10 }} />
-            {seriesKeys.map((key, i) => (
-              <Bar key={key} dataKey={key} stackId={stackId} name={seriesNames[i] ?? key} fill={colors[i % colors.length]} />
-            ))}
-          </BarChart>
-        </ResponsiveContainer>
-      );
+      return scrollChart(() => (
+        <BarChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+          <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
+          <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+          <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+          <Legend wrapperStyle={{ fontSize: 10 }} />
+          {seriesKeys.map((key, i) => (
+            <Bar key={key} dataKey={key} stackId={stackId} name={seriesNames[i] ?? key} fill={colors[i % colors.length]} />
+          ))}
+        </BarChart>
+      ));
     }
 
-    // â”€â”€ FIX 3a: Multi-series Area with gap overlays â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // €€ FIX 3a: Multi-series Area with gap overlays €€€€€€€€€€€€€€€€
     if (chartType === "stackedArea" || chartType === "area") {
       const stackId = chartType === "stackedArea" ? "a" : undefined;
       // Detect gaps: a row is "gapped" if ALL series keys are null/0 for that period
@@ -452,8 +469,8 @@ export function createChartRenderers(theme) {
 
       return (
         <>
-          <ResponsiveContainer width="100%" height={height}>
-            <AreaChart data={data} margin={commonMargin}>
+          {scrollChart(() => (
+            <AreaChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
               <defs>
                 {seriesKeys.map((key, i) => (
                   <linearGradient key={key} id={`multiAreaGrad_${key}`} x1="0" y1="0" x2="0" y2="1">
@@ -464,8 +481,8 @@ export function createChartRenderers(theme) {
                 <GapGradientDef id={multiGapGradId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {gapSpans.map((span, i) => (
@@ -480,7 +497,7 @@ export function createChartRenderers(theme) {
                   fill={`url(#multiAreaGrad_${key})`} dot={false} connectNulls={false} />
               ))}
             </AreaChart>
-          </ResponsiveContainer>
+          ))}
           {anyGaps && <GapLegendBar count={gapSpans.length} d={d} />}
         </>
       );
@@ -497,7 +514,7 @@ export function createChartRenderers(theme) {
       return <BubbleChart data={bubbleData} labelKey="label" valueKey="count" color={colors[0] ?? accentColor} d={d} height={height} />;
     }
 
-    // â”€â”€ FIX 3b: Multi-series Line with gap overlays â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // €€ FIX 3b: Multi-series Line with gap overlays €€€€€€€€€€€€€€€€
     {
       const firstKey = seriesKeys[0];
       const gapSpans = firstKey ? buildGapSpans(data, labelKey, firstKey) : [];
@@ -505,14 +522,14 @@ export function createChartRenderers(theme) {
       const anyGaps = gapSpans.length > 0;
       return (
         <>
-          <ResponsiveContainer width="100%" height={height}>
-            <LineChart data={data} margin={commonMargin}>
+          {scrollChart(() => (
+            <LineChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
               <defs>
                 <GapGradientDef id={lineMultiGapId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={0} {...angleOpts} />
-              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
+              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {gapSpans.map((span, i) => (
@@ -526,7 +543,7 @@ export function createChartRenderers(theme) {
                   stroke={colors[i % colors.length]} strokeWidth={1.5} dot={false} connectNulls={false} />
               ))}
             </LineChart>
-          </ResponsiveContainer>
+          ))}
           {anyGaps && <GapLegendBar count={gapSpans.length} d={d} />}
         </>
       );

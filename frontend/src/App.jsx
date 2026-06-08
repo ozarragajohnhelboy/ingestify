@@ -34,6 +34,8 @@ const APP_VERSION = appPackage.version || "unknown";
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
   const remaining = Math.max(0, existingFiles.length - preview.length);
+  const projectLabel = (row) =>
+    row.project_ref ? metrocountProjectDisplayLabel(row.project_ref) : null;
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
@@ -53,6 +55,9 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
           {preview.map((row, index) => (
             <li key={`${row.file_name}-${index}`} className={`flex flex-wrap items-center gap-2 ${theme.text}`}>
               <span className="font-mono break-all">{row.file_name}</span>
+              {projectLabel(row) ? (
+                <span className={`text-[10px] ${theme.textMuted}`}>({projectLabel(row)})</span>
+              ) : null}
               {row.changes_found ? (
                 <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
                   Changes found
@@ -472,7 +477,7 @@ export default function App() {
         ...(Array.isArray(u.result?.dbRows)
           ? u.result.dbRows.map((row, i) => ({
               validation: metrocountValidationSummary(row.validation_report),
-              id: `ok-${row.fileName}-${i}`,
+              id: row.run_trans_id || `ok-${row.fileName}-${i}`,
               fileName: row.fileName,
               projectId: row.projectCode || row.projectId || "",
               locIndex: row.locIndex || null,
@@ -484,6 +489,7 @@ export default function App() {
               isFailed: false,
               error: "",
               rows: Array.isArray(row.rows) ? row.rows : [],
+              validation_report: row.validation_report || null,
               run_trans_id: row.run_trans_id || null,
               source_trans_id: row.source_trans_id || null,
               existing_trans_id: row.existing_trans_id || null,
@@ -756,12 +762,6 @@ export default function App() {
           <p className={`text-sm ${u.isTrjUpload ? "mb-3" : "mb-6"} ${u.theme.textSub}`}>
             {u.isMetrocountUpload ? (
               <>
-                Add an upload group with an optional <strong className={u.theme.text}>Project ID</strong>.
-                Leave Project ID blank for location-only files — they are stored under{" "}
-                <span className="font-mono">NO_PROJ_ID</span> so they stay separate from the same{" "}
-                <span className="font-mono">loc_index</span> under a real project. Numeric file
-                prefixes (e.g. <span className="font-mono">000123.txt</span>) map to{" "}
-                <span className="font-mono">loc_index</span> in dim_loc.
               </>
             ) : u.isTrjUpload ? (
               <>Select the GCS folder that contains the TRJ files.</>
@@ -1243,6 +1243,33 @@ export default function App() {
               </div>
             )}
 
+            {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && (
+              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                <div className="flex gap-2">
+                  <span className="font-bold flex-shrink-0">⚠</span>
+                  <div className="space-y-2 min-w-0">
+                    <p className="font-semibold leading-snug">Duplicate file across upload groups</p>
+                    <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
+                      The same file is queued in multiple groups under the same project scope. Remove it
+                      from all but one group before uploading. Different project scopes (e.g. location-only
+                      vs a real Project ID) may reuse the same file.
+                    </p>
+                    <ul className={`text-xs space-y-1 ${u.theme.text}`}>
+                      {u.metrocountCrossGroupDuplicates.slice(0, 8).map((row) => (
+                        <li key={`${row.fileName}-${row.projectRef}`} className="font-mono break-all">
+                          {row.fileName}{" "}
+                          <span className={u.theme.textMuted}>
+                            ({row.projectLabel}) — groups{" "}
+                            {row.buckets.map((bucket) => bucket.bucketIndex + 1).join(", ")}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {u.isMetrocountUpload && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1262,10 +1289,14 @@ export default function App() {
                   </button>
                 </div>
                 {u.metrocountBuckets.map((bucket, bucketIndex) => {
-                  const bucketPlan = computeMetrocountPlan(bucket.items);
+                  const bucketPlan = computeMetrocountPlan(
+                    bucket.items,
+                    u.metrocountPrevalidationByBucket?.[bucket.id]?.files || []
+                  );
                   const isActive = bucket.id === u.activeMetrocountBucketId;
-                  const locationOnly = isMetrocountLocationOnlyGroup(bucket.projectId);
+                  const locationOnly = isMetrocountLocationOnlyGroup(bucket.projectId, bucket.projectIdNotApplicable);
                   const bucketProjectValid = locationOnly || Boolean(parseProjectInput(bucket.projectId));
+                  const projectIdRequired = !bucket.projectIdNotApplicable;
                   return (
                     <div
                       key={bucket.id}
@@ -1286,7 +1317,7 @@ export default function App() {
                           }`}
                         >
                           <p className={`text-sm font-bold ${u.theme.text}`}>
-                            {locationOnly ? "Location-only group" : "Project group"} {bucketIndex + 1}
+                            {locationOnly ? "Project Group" : "Project group"} {bucketIndex + 1}
                             {isActive ? (
                               <span className={`ml-2 text-[10px] font-semibold uppercase ${u.d ? "text-blue-300" : "text-blue-600"}`}>
                                 Active
@@ -1296,7 +1327,6 @@ export default function App() {
                           <p className={`mt-0.5 text-xs ${u.theme.textSub}`}>
                             {locationOnly ? (
                               <>
-                                Uses <span className="font-mono">NO_PROJ_ID</span> in the database
                                 {bucketPlan.tasks.length
                                   ? ` · ${bucketPlan.tasks.length} file${bucketPlan.tasks.length === 1 ? "" : "s"} queued`
                                   : ""}
@@ -1327,7 +1357,11 @@ export default function App() {
                       </div>
                       <label className={u.labelCls}>
                         Project ID{" "}
-                        <span className={`font-normal normal-case ${u.theme.textMuted}`}>(optional)</span>
+                        {projectIdRequired ? (
+                          <span className="text-red-500">*</span>
+                        ) : (
+                          <span className={`font-normal normal-case ${u.theme.textMuted}`}>(not applicable)</span>
+                        )}
                       </label>
                       <input
                         type="text"
@@ -1340,14 +1374,21 @@ export default function App() {
                           );
                         }}
                         onFocus={() => u.setActiveMetrocountBucketId(bucket.id)}
-                        placeholder="Leave blank for location-only (NO_PROJ_ID), or e.g. 26-360050"
+                        placeholder={projectIdRequired ? "e.g. 26-360050" : "Not required for this group"}
                         className={u.inputCls}
                         autoComplete="off"
+                        disabled={!projectIdRequired}
+                        required={projectIdRequired}
                       />
-                      {bucket.projectId.trim() && !bucketProjectValid ? (
+                      {projectIdRequired && !bucket.projectId.trim() ? (
+                        <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                          Project ID is required. Use <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
+                          <span className="font-mono">26-360050</span>), or check Project ID not applicable below.
+                        </p>
+                      ) : projectIdRequired && bucket.projectId.trim() && !bucketProjectValid ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                           Use <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                          <span className="font-mono">26-360050</span>), or clear the field for location-only uploads.
+                          <span className="font-mono">26-360050</span>).
                         </p>
                       ) : locationOnly ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -1355,6 +1396,18 @@ export default function App() {
                           <span className="font-mono">NO_PROJ_ID</span>.
                         </p>
                       ) : null}
+                      <label className={`mt-3 flex items-center gap-2 text-xs cursor-pointer ${u.theme.textSub}`}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(bucket.projectIdNotApplicable)}
+                          onChange={(e) => {
+                            if (!isActive) u.setActiveMetrocountBucketId(bucket.id);
+                            u.setMetrocountBucketProjectIdNotApplicable(bucket.id, e.target.checked);
+                          }}
+                          className="accent-blue-500"
+                        />
+                        Project ID not applicable
+                      </label>
                       {bucketPlan.tasks.length > 0 ? (
                         <div className="mt-3">
                           <div className="flex items-center justify-between mb-2">
@@ -1383,12 +1436,17 @@ export default function App() {
                                     {item.requiresMovementChoice ? (
                                       <div className="mt-1 flex items-center gap-2">
                                         <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
-                                          Direction map
+                                          {item.predictedKind === "volume" ? "Direction bound" : "Direction map"}
                                         </label>
                                         <select
                                           value={item.classMovementPair || ""}
                                           onChange={(e) =>
-                                            u.setMetrocountQueueMovement(itemKey, e.target.value, bucket.id)
+                                            u.setMetrocountQueueMovement(
+                                              itemKey,
+                                              e.target.value,
+                                              bucket.id,
+                                              item.predictedKind
+                                            )
                                           }
                                           className={`rounded border px-1.5 py-0.5 text-[11px] ${
                                             u.d
@@ -1397,10 +1455,21 @@ export default function App() {
                                           }`}
                                         >
                                           <option value="">Select</option>
-                                          <option value="NT/ST">1=NT, 2=ST</option>
-                                          <option value="ST/NT">1=ST, 2=NT</option>
-                                          <option value="ET/WT">1=ET, 2=WT</option>
-                                          <option value="WT/ET">1=WT, 2=ET</option>
+                                          {item.predictedKind === "volume" ? (
+                                            <>
+                                              <option value="NT">Northbound (NT)</option>
+                                              <option value="ST">Southbound (ST)</option>
+                                              <option value="ET">Eastbound (ET)</option>
+                                              <option value="WT">Westbound (WT)</option>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <option value="NT/ST">1=NT, 2=ST</option>
+                                              <option value="ST/NT">1=ST, 2=NT</option>
+                                              <option value="ET/WT">1=ET, 2=WT</option>
+                                              <option value="WT/ET">1=WT, 2=ET</option>
+                                            </>
+                                          )}
                                         </select>
                                       </div>
                                     ) : null}
@@ -1756,13 +1825,28 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && !u.metrocountAllPlan.tasks.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Select an upload group, optionally enter a Project ID, then add .txt or .prn files.
+                    Select an upload group, enter a Project ID (or mark not applicable), then add .txt or .prn files.
+                  </p>
+                )}
+                {u.isMetrocountUpload && u.metrocountCrossGroupChecking && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Checking for duplicate files across upload groups…
+                  </p>
+                )}
+                {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.warning}`}>
+                    Upload stays disabled until duplicate files are removed from overlapping groups with the
+                    same project scope.
+                  </p>
+                )}
+                {u.isMetrocountUpload && u.metrocountBucketsMissingProjectId > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.warning}`}>
+                    Enter a valid Project ID for each group with files, or check Project ID not applicable.
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountBucketsInvalidProjectId > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.warning}`}>
-                    Fix invalid Project IDs or clear them to use location-only uploads (
-                    <span className="font-mono">NO_PROJ_ID</span>).
+                    Fix invalid Project IDs (use <span className="font-mono">YY-NNNNNN</span> format).
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountAnyPrevalidationChecking && (

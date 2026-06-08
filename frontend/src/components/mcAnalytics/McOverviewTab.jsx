@@ -28,7 +28,7 @@ export default function McOverviewTab({
         renderSingleSeries={renderSingleSeries}
       />
 
-      <div className={`${card} p-4`}>
+      <div className={`${card} p-4`} data-mc-chart-export="Hour x Day Heatmap">
         <p className={secTitle}>Traffic Pattern — Hour × Day of Week</p>
         <div className="w-full overflow-x-auto">
           <div className="inline-flex flex-col gap-1 min-w-max">

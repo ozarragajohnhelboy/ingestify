@@ -18,6 +18,7 @@ import {
   clearMetrocountQueue,
   uploadMetrocountQueue,
   createMetrocountBucket,
+  findMetrocountCrossGroupDuplicateFiles,
 } from "./metrocountUpload.js";
 import {
   collectFilesFromDirectoryHandle,
@@ -52,6 +53,8 @@ import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   UPLOAD_TABS,
   resolveMetrocountProjectRef,
+  metrocountProjectDisplayLabel,
+  metrocountUploadScopeKey,
 } from "../lib/uploadConstants.js";
 import {
   BT_DB_CHECK_ENABLED,
@@ -138,6 +141,8 @@ export function useBtUpload(shell = {}) {
   /** MetroCount overwrite/version warning modal state. */
   const [showMetrocountExistingModal, setShowMetrocountExistingModal] = useState(false);
   const [metrocountExistingFiles, setMetrocountExistingFiles] = useState([]);
+  const [metrocountCrossGroupDuplicates, setMetrocountCrossGroupDuplicates] = useState([]);
+  const [metrocountCrossGroupChecking, setMetrocountCrossGroupChecking] = useState(false);
   const initialMetrocountBucketRef = useRef(null);
   if (!initialMetrocountBucketRef.current) {
     initialMetrocountBucketRef.current = createMetrocountBucket();
@@ -178,6 +183,20 @@ export function useBtUpload(shell = {}) {
     setMetrocountBuckets((buckets) =>
       buckets.map((bucket) =>
         bucket.id === bucketId ? { ...bucket, projectId: value } : bucket
+      )
+    );
+  };
+
+  const setMetrocountBucketProjectIdNotApplicable = (bucketId, value) => {
+    setMetrocountBuckets((buckets) =>
+      buckets.map((bucket) =>
+        bucket.id === bucketId
+          ? {
+              ...bucket,
+              projectIdNotApplicable: Boolean(value),
+              projectId: value ? "" : bucket.projectId,
+            }
+          : bucket
       )
     );
   };
@@ -280,14 +299,29 @@ export function useBtUpload(shell = {}) {
     [metrocountBuckets]
   );
 
+  const metrocountPrevalidation = useMemo(
+    () => metrocountPrevalidationByBucket[activeMetrocountBucketId] ?? METROCOUNT_PREVALIDATION_IDLE,
+    [metrocountPrevalidationByBucket, activeMetrocountBucketId]
+  );
+
   const metrocountPlan = useMemo(
-    () => computeMetrocountPlan(metrocountActiveFileItems),
-    [metrocountActiveFileItems]
+    () => computeMetrocountPlan(metrocountActiveFileItems, metrocountPrevalidation.files),
+    [metrocountActiveFileItems, metrocountPrevalidation.files]
   );
-  const metrocountAllPlan = useMemo(
-    () => computeMetrocountPlan(metrocountAllFileItems),
-    [metrocountAllFileItems]
-  );
+  const metrocountAllPlan = useMemo(() => {
+    const tasks = [];
+    const skipped = [];
+    for (const bucket of metrocountBuckets) {
+      const prevalidation = metrocountPrevalidationByBucket[bucket.id]?.files || [];
+      const plan = computeMetrocountPlan(bucket.items, prevalidation);
+      tasks.push(...plan.tasks);
+      skipped.push(...plan.skipped);
+    }
+    return { tasks, skipped };
+  }, [metrocountBuckets, metrocountPrevalidationByBucket]);
+
+  // File-identity only — must NOT depend on prevalidation results or the validate
+  // effect re-runs after every check completes and gets stuck at "checking".
   const metrocountBucketSignatures = useMemo(() => {
     const signatures = {};
     for (const bucket of metrocountBuckets) {
@@ -296,11 +330,6 @@ export function useBtUpload(shell = {}) {
     }
     return signatures;
   }, [metrocountBuckets]);
-
-  const metrocountPrevalidation = useMemo(
-    () => metrocountPrevalidationByBucket[activeMetrocountBucketId] ?? METROCOUNT_PREVALIDATION_IDLE,
-    [metrocountPrevalidationByBucket, activeMetrocountBucketId]
-  );
 
   const metrocountAnyPrevalidationChecking = useMemo(
     () =>
@@ -327,18 +356,57 @@ export function useBtUpload(shell = {}) {
       ).length,
     [metrocountAllPlan]
   );
+  const metrocountBucketsMissingProjectId = useMemo(
+    () =>
+      metrocountBuckets.filter(
+        (bucket) =>
+          bucket.items.length > 0 &&
+          !bucket.projectIdNotApplicable &&
+          !parseProjectInput(bucket.projectId)
+      ).length,
+    [metrocountBuckets]
+  );
   const metrocountBucketsInvalidProjectId = useMemo(
     () =>
       metrocountBuckets.filter(
         (bucket) =>
           bucket.items.length > 0 &&
+          !bucket.projectIdNotApplicable &&
           bucket.projectId.trim() &&
           !parseProjectInput(bucket.projectId)
       ).length,
     [metrocountBuckets]
   );
+
+  useEffect(() => {
+    if (!isMetrocountUpload) {
+      setMetrocountCrossGroupDuplicates([]);
+      setMetrocountCrossGroupChecking(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setMetrocountCrossGroupChecking(true);
+    void findMetrocountCrossGroupDuplicateFiles(metrocountBuckets)
+      .then((conflicts) => {
+        if (!cancelled) setMetrocountCrossGroupDuplicates(conflicts);
+      })
+      .catch(() => {
+        if (!cancelled) setMetrocountCrossGroupDuplicates([]);
+      })
+      .finally(() => {
+        if (!cancelled) setMetrocountCrossGroupChecking(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isMetrocountUpload, metrocountBuckets, metrocountBucketSignatures]);
   const metrocountActiveProjectId = activeMetrocountBucket?.projectId ?? "";
-  const metrocountActiveProjectIdValid = Boolean(parseProjectInput(metrocountActiveProjectId));
+  const metrocountActiveProjectIdValid = Boolean(
+    activeMetrocountBucket?.projectIdNotApplicable ||
+      parseProjectInput(metrocountActiveProjectId)
+  );
 
   useEffect(() => {
     activeMetrocountBucketIdRef.current = activeMetrocountBucketId;
@@ -1179,9 +1247,33 @@ export function useBtUpload(shell = {}) {
 
   const onPrepareMetrocountUpload = async () => {
     if (!metrocountAllPlan.tasks.length || loading) return;
+    if (metrocountBucketsMissingProjectId > 0) {
+      setBannerAlert({
+        summary: "Enter a valid Project ID for each upload group, or check Project ID not applicable.",
+      });
+      return;
+    }
     if (metrocountBucketsInvalidProjectId > 0) {
       setBannerAlert({
-        summary: "Fix invalid Project IDs or clear them to use location-only uploads.",
+        summary: "Fix invalid Project IDs (use YY-NNNNNN format).",
+      });
+      return;
+    }
+    if (metrocountCrossGroupChecking) {
+      setBannerAlert({ summary: "Checking for duplicate files across upload groups…" });
+      return;
+    }
+    if (metrocountCrossGroupDuplicates.length > 0) {
+      setBannerAlert({
+        summary:
+          "Remove duplicate files queued in multiple groups under the same project scope before uploading.",
+        technical: metrocountCrossGroupDuplicates
+          .slice(0, 5)
+          .map(
+            (row) =>
+              `${row.fileName} (${row.projectLabel}) in groups ${row.buckets.map((b) => b.bucketIndex + 1).join(", ")}`
+          )
+          .join("; "),
       });
       return;
     }
@@ -1203,8 +1295,26 @@ export function useBtUpload(shell = {}) {
     setRetryQueue([]);
     setUploadProgress(null);
     setMetrocountExistingFiles([]);
+    let runUploadStarted = false;
     try {
-      const existingByName = new Map();
+      const crossGroupConflicts = await findMetrocountCrossGroupDuplicateFiles(metrocountBuckets);
+      if (crossGroupConflicts.length > 0) {
+        setMetrocountCrossGroupDuplicates(crossGroupConflicts);
+        setBannerAlert({
+          summary:
+            "Remove duplicate files queued in multiple groups under the same project scope before uploading.",
+          technical: crossGroupConflicts
+            .slice(0, 5)
+            .map(
+              (row) =>
+                `${row.fileName} (${row.projectLabel}) in groups ${row.buckets.map((b) => b.bucketIndex + 1).join(", ")}`
+            )
+            .join("; "),
+        });
+        return;
+      }
+
+      const existingByScope = new Map();
       const uploadBuckets = metrocountBuckets.filter((bucket) => bucket.items.length > 0);
 
       for (const bucket of uploadBuckets) {
@@ -1220,47 +1330,53 @@ export function useBtUpload(shell = {}) {
 
         const fileNames = namedTasks.map((t) => t.name);
         const fileHashes = await sha256HexOfFiles(namedTasks.map((t) => t.file));
-        const projectRef = resolveMetrocountProjectRef(bucket.projectId);
+        const projectRef = resolveMetrocountProjectRef(bucket.projectId, bucket.projectIdNotApplicable);
 
-        const localConflictNames = new Set(
+        const localConflictScopes = new Set(
           namedTasks
-            .filter(
-              (t) =>
+            .filter((t) => {
+              const scopeKey = metrocountUploadScopeKey(projectRef, t.name);
+              return (
                 t.pendingFilenameConflict ||
-                lastMcUploadedNamesRef.current.has(String(t.name).trim().toLowerCase())
-            )
-            .map((t) => String(t.name).trim().toLowerCase())
+                (scopeKey && lastMcUploadedNamesRef.current.has(scopeKey))
+              );
+            })
+            .map((t) => metrocountUploadScopeKey(projectRef, t.name))
+            .filter(Boolean)
         );
 
         const data = await checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes);
         const fromBackend = Array.isArray(data?.existing) ? data.existing : [];
 
         for (const row of fromBackend) {
-          const key = String(row.file_name).trim().toLowerCase();
-          if (key) existingByName.set(key, row);
+          const scopeKey = metrocountUploadScopeKey(projectRef, row.file_name);
+          if (scopeKey) existingByScope.set(scopeKey, { ...row, project_ref: projectRef });
         }
-        for (const name of localConflictNames) {
-          if (!existingByName.has(name)) {
+        for (const scopeKey of localConflictScopes) {
+          if (!existingByScope.has(scopeKey)) {
+            const fileNameLower = scopeKey.split(":").slice(1).join(":");
             const displayName =
-              namedTasks.find((t) => String(t.name).trim().toLowerCase() === name)?.name ?? name;
-            existingByName.set(name, {
+              namedTasks.find(
+                (t) => String(t.name).trim().toLowerCase() === fileNameLower
+              )?.name ?? fileNameLower;
+            existingByScope.set(scopeKey, {
               file_name: displayName,
               trans_id: "",
               created_at: null,
               changes_found: true,
+              project_ref: projectRef,
             });
           }
         }
       }
 
-      const existing = [...existingByName.values()];
+      const existing = [...existingByScope.values()];
       if (existing.length > 0) {
-        setLoading(false);
         setMetrocountExistingFiles(existing);
         setShowMetrocountExistingModal(true);
         return;
       }
-      // Don't setLoading(false) here — _runUpload / uploadMetrocountQueue owns the loading state from here.
+      runUploadStarted = true;
       await _runUpload();
     } catch (err) {
       setLoading(false);
@@ -1270,6 +1386,11 @@ export function useBtUpload(shell = {}) {
         summary: `Could not verify existing MetroCount files before upload. ${summary}`,
         technical,
       });
+    } finally {
+      if (!runUploadStarted) {
+        setLoading(false);
+        setUploadProgress(null);
+      }
     }
   };
 
@@ -1282,7 +1403,12 @@ export function useBtUpload(shell = {}) {
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
     setLoading(true);
-    await _runUpload();
+    try {
+      await _runUpload();
+    } finally {
+      setLoading(false);
+      setUploadProgress(null);
+    }
   };
 
   const _runUpload = async (reviewChoices = null) => {
@@ -1299,12 +1425,18 @@ export function useBtUpload(shell = {}) {
           if (next) {
             const names = new Set(lastMcUploadedNamesRef.current);
             for (const row of (next.dbRows || [])) {
-              const name = String(row.fileName || "").trim().toLowerCase();
-              if (name) names.add(name);
+              const scopeKey = metrocountUploadScopeKey(
+                row.projectCode || row.projectId,
+                row.fileName
+              );
+              if (scopeKey) names.add(scopeKey);
             }
             for (const row of (next.uploaded || [])) {
-              const name = String(row.filename || "").trim().toLowerCase();
-              if (name) names.add(name);
+              const scopeKey = metrocountUploadScopeKey(
+                row.projectCode || row.projectId || row.project_ref,
+                row.filename || row.fileName
+              );
+              if (scopeKey) names.add(scopeKey);
             }
             lastMcUploadedNamesRef.current = names;
           }
@@ -1341,6 +1473,7 @@ export function useBtUpload(shell = {}) {
           await uploadMetrocountQueue({
             metrocountPlan: plan,
             projectId: bucket.projectId,
+            projectIdNotApplicable: bucket.projectIdNotApplicable,
             setLoading,
             setBannerAlert,
             setResult: setMergedMetrocountResult,
@@ -1634,7 +1767,10 @@ export function useBtUpload(shell = {}) {
   const busy = loading;
   const canUpload = isMetrocountUpload
       ? metrocountAllPlan.tasks.length > 0 &&
+        metrocountBucketsMissingProjectId === 0 &&
         metrocountBucketsInvalidProjectId === 0 &&
+        metrocountCrossGroupDuplicates.length === 0 &&
+        !metrocountCrossGroupChecking &&
         metrocountMissingMovementCount === 0 &&
         metrocountAllBucketsPrevalidationReady &&
         !metrocountAnyPrevalidationChecking &&
@@ -1694,9 +1830,14 @@ export function useBtUpload(shell = {}) {
     metrocountActiveProjectId,
     setMetrocountActiveProjectId,
     setMetrocountBucketProjectId,
+    setMetrocountBucketProjectIdNotApplicable,
     metrocountActiveProjectIdValid,
+    metrocountBucketsMissingProjectId,
     metrocountBucketsInvalidProjectId,
+    metrocountCrossGroupDuplicates,
+    metrocountCrossGroupChecking,
     metrocountPrevalidation,
+    metrocountPrevalidationByBucket,
     metrocountAllBucketsPrevalidationReady,
     metrocountAnyPrevalidationChecking,
     metrocountMissingMovementCount,
@@ -1721,12 +1862,13 @@ export function useBtUpload(shell = {}) {
         setFolderLabel,
         setPostUploadMinimalUi
       ),
-    setMetrocountQueueMovement: (itemKey, movement, bucketId = activeMetrocountBucketId) =>
+    setMetrocountQueueMovement: (itemKey, movement, bucketId = activeMetrocountBucketId, kind = "class") =>
       setMetrocountQueueMovement(
         itemKey,
         movement,
         metrocountBuckets.find((b) => b.id === bucketId)?.items ?? [],
-        (updater) => updateMetrocountBucketItems(bucketId, updater)
+        (updater) => updateMetrocountBucketItems(bucketId, updater),
+        kind
       ),
     clearMetrocountQueue: (bucketId = activeMetrocountBucketId) =>
       clearMetrocountQueue(

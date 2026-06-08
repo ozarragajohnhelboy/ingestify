@@ -3,8 +3,10 @@
 // All MetroCount-specific code is isolated here for clarity and maintainability.
 
 import { getBaseName, getExtension, parseProjectInput } from "../lib/uploadClassification.js";
+import { sha256HexOfFiles } from "../lib/fileHash.js";
 import {
   METROCOUNT_NO_PROJECT_ID,
+  metrocountProjectDisplayLabel,
   resolveMetrocountProjectRef,
 } from "../lib/uploadConstants.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
@@ -13,8 +15,17 @@ import { waitForJob } from "../api/jobs.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 
 const CLASS_MOVEMENT_PAIR_OPTIONS = new Set(["NT/ST", "ST/NT", "ET/WT", "WT/ET"]);
+const VOLUME_MOVEMENT_OPTIONS = new Set(["NT", "ST", "ET", "WT"]);
+const INPUT_A_BOUND_RE = /north\s*bound|south\s*bound|east\s*bound|west\s*bound|northbound|southbound|eastbound|westbound/i;
+const INPUT_A_LINE_RE = /Input\s+A:\s*\d+\s*-\s*(.*?)\s*-\s*Lane=/i;
+const TWO_TUBE_SITE_BOUND_RE = /\.([nesw]{2})\./i;
 const TWO_TUBE_HEADER_LINE1_RE = /\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b/;
+const TWO_TUBE_HEADER_LINE1_ALT_RE = /\b\d{2}\s+0000\s+\d{6}\b/;
+const TWO_TUBE_HEADER_NUMERIC_SITE_RE = /^\d{8,9}\s+\d{8,9}\s+/;
 const TWO_TUBE_HEADER_LINE2_RE = /^(?:\d{4}\s+){4,}24000000\s*$/;
+const TWO_TUBE_HEADER_LINE2_ALT_RE = /^(?:\d{4}\s+){4,}\d{8}\s*$/;
+const TWO_TUBE_ROW_RE = /^\d{2}\s+\d{2}\s+2\s+\d{4}\s+\d+\s+\d+\s*$/;
+const TWO_TUBE_ROW_ZERO_RE = /^\d{2}\s+\d{2}\s+0\s+\d{4}\s+\d+\s*$/;
 const MC_BULK_MAX_FILES_PER_REQUEST = 24;
 const MC_BULK_GROUP_CONCURRENCY = 3;
 const MC_PROGRESS_HOLD_PCT = 97;
@@ -46,9 +57,27 @@ async function animateMetrocountProgressToFull(totalBytes, completedBytes, setUp
   await delay(MC_PROGRESS_FINAL_PAUSE_MS);
 }
 
+function isTwoTubeDataRow(line) {
+  return TWO_TUBE_ROW_RE.test(line) || TWO_TUBE_ROW_ZERO_RE.test(line);
+}
+
 function looksLikeTwoTubeHeader(lines) {
   const sample = lines.slice(0, 6);
-  return sample.some((l) => TWO_TUBE_HEADER_LINE1_RE.test(l)) && sample.some((l) => TWO_TUBE_HEADER_LINE2_RE.test(l));
+  const hasFirst = sample.some(
+    (line) =>
+      TWO_TUBE_HEADER_LINE1_RE.test(line)
+      || TWO_TUBE_HEADER_LINE1_ALT_RE.test(line)
+      || TWO_TUBE_HEADER_NUMERIC_SITE_RE.test(line)
+  );
+  const hasSecond = sample.some(
+    (line) => TWO_TUBE_HEADER_LINE2_RE.test(line) || TWO_TUBE_HEADER_LINE2_ALT_RE.test(line)
+  );
+  return hasFirst && hasSecond;
+}
+
+function isTwoTubeVolumeContent(lines) {
+  const sample = lines.slice(0, 20);
+  return looksLikeTwoTubeHeader(sample) || sample.some((line) => isTwoTubeDataRow(line));
 }
 
 function movementFromFilename(fileName) {
@@ -75,6 +104,43 @@ function normalizeMovementPair(value) {
     .replace(/_/g, "/")
     .replace(/-/g, "/");
   return CLASS_MOVEMENT_PAIR_OPTIONS.has(next) ? next : "";
+}
+
+function normalizeVolumeMovement(value) {
+  const next = String(value || "").toUpperCase().trim();
+  return VOLUME_MOVEMENT_OPTIONS.has(next) ? next : "";
+}
+
+function normalizeMovementSelection(value, kind) {
+  if (String(kind || "").toLowerCase() === "volume") {
+    return normalizeVolumeMovement(value);
+  }
+  return normalizeMovementPair(value);
+}
+
+async function detectVolumeRequiresDirectionChoice(file, fileName) {
+  if (movementFromFilename(fileName)) return false;
+  try {
+    const head = await file.slice(0, 65536).text();
+    const lines = head
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    if (isTwoTubeVolumeContent(lines)) {
+      const siteLine = lines[0] || "";
+      if (TWO_TUBE_SITE_BOUND_RE.test(siteLine)) return false;
+      const line2 = lines[1] || "";
+      return !/\b([1234])([1234])\d{6}\b/.test(line2);
+    }
+    const inputALine = lines.find((line) => /^Input\s+A:/i.test(line));
+    if (!inputALine) return true;
+    const match = inputALine.match(INPUT_A_LINE_RE);
+    if (!match) return true;
+    return !INPUT_A_BOUND_RE.test(match[1] || "");
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -106,8 +172,7 @@ export async function detectMetrocountKind(file) {
     if (!lines.length) return "unknown";
     if (lines.some((l) => l.startsWith("*BEGIN"))) return "class";
     if (lines.some((l) => /^\d{6}\s+\d{4}\s+[12]\s+/.test(l))) return "class";
-    if (looksLikeTwoTubeHeader(lines)) return "volume";
-    if (lines.some((l) => /^\d{2}\s+\d{2}\s+2\s+\d{4}\s+\d+\s+\d+\s*$/.test(l))) return "volume";
+    if (isTwoTubeVolumeContent(lines)) return "volume";
     const text = lines.join("\n").toLowerCase();
     if (text.includes("event list report") || text.includes("column legend:")) return "volume";
     return "unknown";
@@ -134,10 +199,13 @@ export function kindBadgeLabel(kind) {
  * - skipped: reasons for exclusion (non-txt, duplicate)
  * Debug: If queue is empty or files are skipped, check file extensions and duplicates.
  */
-export function computeMetrocountPlan(fileItems) {
+export function computeMetrocountPlan(fileItems, prevalidationFiles = []) {
   const skipped = [];
   const tasks = [];
   const seen = new Set();
+  const prevalidationByName = new Map(
+    (prevalidationFiles || []).map((row) => [String(row.file_name || "").toLowerCase(), row])
+  );
   for (const item of fileItems) {
     const fileName = getBaseName(item.relativePath);
     const ext = getExtension(fileName);
@@ -151,18 +219,84 @@ export function computeMetrocountPlan(fileItems) {
       continue;
     }
     seen.add(key);
-    const predictedKind = item.mcKind || "unknown";
+    const prevalidationRow = prevalidationByName.get(fileName.toLowerCase());
+    const predictedKind = prevalidationRow?.kind || item.mcKind || "unknown";
     const fileMovement = movementFromFilename(fileName);
+    const requiresDirectionChoice =
+      predictedKind === "volume" &&
+      (Boolean(item.mcRequiresDirectionChoice) || Boolean(prevalidationRow?.requires_direction_choice));
     tasks.push({
       ...item,
       fileName,
       predictedKind,
       fileMovement,
-      requiresMovementChoice: predictedKind === "class" && !fileMovement,
-      classMovementPair: normalizeMovementPair(item.mcClassMovementPair),
+      requiresMovementChoice:
+        (predictedKind === "class" && !fileMovement) || requiresDirectionChoice,
+      classMovementPair: normalizeMovementSelection(
+        item.mcClassMovementPair,
+        requiresDirectionChoice ? "volume" : predictedKind
+      ),
     });
   }
   return { tasks, skipped };
+}
+
+/**
+ * Detect the same file bytes queued in multiple upload groups under the same
+ * project scope (including multiple location-only / NO_PROJ_ID groups).
+ */
+export async function findMetrocountCrossGroupDuplicateFiles(metrocountBuckets) {
+  const uploadBuckets = (metrocountBuckets || []).filter((bucket) => bucket.items?.length > 0);
+  if (uploadBuckets.length < 2) return [];
+
+  const entries = [];
+  for (let bucketIndex = 0; bucketIndex < uploadBuckets.length; bucketIndex += 1) {
+    const bucket = uploadBuckets[bucketIndex];
+    const plan = computeMetrocountPlan(bucket.items);
+    if (!plan.tasks.length) continue;
+
+    const projectRef = resolveMetrocountProjectRef(bucket.projectId, bucket.projectIdNotApplicable);
+    const hashes = await sha256HexOfFiles(plan.tasks.map((task) => task.file));
+    for (let i = 0; i < plan.tasks.length; i += 1) {
+      const hash = hashes[i];
+      if (!hash) continue;
+      const task = plan.tasks[i];
+      entries.push({
+        hash,
+        projectRef,
+        bucketId: bucket.id,
+        bucketIndex,
+        fileName: task.fileName || task.file?.name || "unknown",
+        projectLabel: metrocountProjectDisplayLabel(bucket.projectId, bucket.projectIdNotApplicable),
+      });
+    }
+  }
+
+  const byScope = new Map();
+  for (const entry of entries) {
+    const scopeKey = `${entry.hash}|${entry.projectRef}`;
+    if (!byScope.has(scopeKey)) byScope.set(scopeKey, []);
+    byScope.get(scopeKey).push(entry);
+  }
+
+  const conflicts = [];
+  for (const group of byScope.values()) {
+    if (group.length < 2) continue;
+    const bucketIds = new Set(group.map((entry) => entry.bucketId));
+    if (bucketIds.size < 2) continue;
+    conflicts.push({
+      fileName: group[0].fileName,
+      projectRef: group[0].projectRef,
+      projectLabel: group[0].projectLabel,
+      buckets: group.map((entry) => ({
+        bucketId: entry.bucketId,
+        bucketIndex: entry.bucketIndex,
+        fileName: entry.fileName,
+      })),
+    });
+  }
+
+  return conflicts.sort((a, b) => String(a.fileName).localeCompare(String(b.fileName)));
 }
 
 /**
@@ -216,13 +350,17 @@ export async function appendMetrocountItems(
     seenInBatch.add(key);
     const mcKind = await detectMetrocountKind(file);
     const fileMovement = movementFromFilename(file.name);
+    const mcRequiresDirectionChoice =
+      mcKind === "volume" ? await detectVolumeRequiresDirectionChoice(file, file.name) : false;
     const isFilenameConflict = existingByName.has(nameLower);
     dedupedIncoming.push({
       file,
       relativePath: file.name,
       mcKind,
       fileMovement,
-      requiresMovementChoice: mcKind === "class" && !fileMovement,
+      mcRequiresDirectionChoice,
+      requiresMovementChoice:
+        (mcKind === "class" && !fileMovement) || mcRequiresDirectionChoice,
       // Flag set when this file replaces an existing queue item with the same
       // filename. The upload confirm modal will always show for these files so
       // the user is aware they are re-uploading.
@@ -272,8 +410,8 @@ export function removeMetrocountQueueItem(
 /**
  * Sets per-file movement override for class files that have no movement token in filename.
  */
-export function setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems) {
-  const normalized = normalizeMovementPair(movement);
+export function setMetrocountQueueMovement(itemKey, movement, fileItems, setFileItems, kind = "class") {
+  const normalized = normalizeMovementSelection(movement, kind);
   setFileItems(
     fileItems.map((item) => {
       if (metrocountFileKey(item.file) !== itemKey) return item;
@@ -308,12 +446,18 @@ export function createMetrocountBucketId() {
 }
 
 export function createMetrocountBucket() {
-  return { id: createMetrocountBucketId(), projectId: "", items: [] };
+  return {
+    id: createMetrocountBucketId(),
+    projectId: "",
+    projectIdNotApplicable: false,
+    items: [],
+  };
 }
 
 export async function uploadMetrocountQueue({
   metrocountPlan,
   projectId,
+  projectIdNotApplicable = false,
   setLoading,
   setBannerAlert,
   setResult,
@@ -324,15 +468,26 @@ export async function uploadMetrocountQueue({
   setFolderLabel,
   keepLoading = false,
 }) {
-  if (!metrocountPlan.tasks.length) return;
-  const trimmedProjectId = projectId.trim();
-  if (trimmedProjectId && !parseProjectInput(trimmedProjectId)) {
-    setBannerAlert({
-      summary: "Enter a valid Project ID (YY-NNNNNN) or leave blank for location-only uploads.",
-    });
+  const finishLoading = () => {
+    if (!keepLoading) {
+      setLoading(false);
+      setUploadProgress(null);
+    }
+  };
+
+  if (!metrocountPlan.tasks.length) {
+    finishLoading();
     return;
   }
-  const projectRef = resolveMetrocountProjectRef(projectId);
+  const trimmedProjectId = projectId.trim();
+  if (!projectIdNotApplicable && !parseProjectInput(trimmedProjectId)) {
+    setBannerAlert({
+      summary: "Enter a valid Project ID (YY-NNNNNN), or check Project ID not applicable.",
+    });
+    finishLoading();
+    return;
+  }
+  const projectRef = resolveMetrocountProjectRef(projectId, projectIdNotApplicable);
   const missingMovement = metrocountPlan.tasks.filter(
     (item) => item.requiresMovementChoice && !item.classMovementPair
   );
@@ -340,11 +495,13 @@ export async function uploadMetrocountQueue({
     const preview = missingMovement.slice(0, 3).map((item) => item.fileName).join(", ");
     const extraCount = Math.max(0, missingMovement.length - 3);
     setBannerAlert({
-      summary: `Select an ordered movement pair (NT/ST, ST/NT, ET/WT, WT/ET) for all class files with no bounds in the filename before upload.`,
+      summary:
+        "Select direction mapping for all files missing bound/direction in the header or filename before upload.",
       technical: extraCount
         ? `Missing selection for: ${preview}, and ${extraCount} more.`
         : `Missing selection for: ${preview}.`,
     });
+    finishLoading();
     return;
   }
   const requestId = newRequestId();
@@ -392,7 +549,9 @@ export async function uploadMetrocountQueue({
     const uploaded = [];
     const errorItems = [];
     const dbRows = [];
-    const displayProjectId = trimmedProjectId || METROCOUNT_NO_PROJECT_ID;
+    const displayProjectId = projectIdNotApplicable
+      ? METROCOUNT_NO_PROJECT_ID
+      : trimmedProjectId;
 
     const queueableItems = [];
     for (const item of txtItems) {
@@ -641,9 +800,6 @@ export async function uploadMetrocountQueue({
     const { summary, technical } = friendlyTopLevelApiError(err, requestId);
     setBannerAlert({ summary, technical });
   } finally {
-    if (!keepLoading) {
-      setLoading(false);
-      setUploadProgress(null);
-    }
+    finishLoading();
   }
 }

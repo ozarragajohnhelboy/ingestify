@@ -1,7 +1,23 @@
 import { fmtTs } from "./utils.js";
 
+function issueChipCls(key, d) {
+  const errorLike = key === "missing_intervals" || key === "duplicate_timestamps" || key === "missing_timestamps";
+  const warningLike = key === "time_gaps" || key === "high_values";
+  if (errorLike) {
+    return d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200";
+  }
+  if (warningLike) {
+    return d ? "bg-amber-500/15 text-amber-300 border-amber-700/40" : "bg-amber-50 text-amber-700 border-amber-200";
+  }
+  if (key === "volume_anomalies") {
+    return d ? "bg-orange-500/15 text-orange-300 border-orange-700/40" : "bg-orange-50 text-orange-700 border-orange-200";
+  }
+  return d ? "bg-indigo-500/15 text-indigo-300 border-indigo-700/40" : "bg-indigo-50 text-indigo-700 border-indigo-200";
+}
+
 export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMetrics }) {
   const { card } = theme;
+  const breakdown = dataQuality.issueBreakdown || [];
   return (
     <div className="space-y-4">
 
@@ -31,9 +47,9 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
                   <div className="flex-1 grid grid-cols-2 sm:grid-cols-4 gap-2 min-w-0">
                     {[
                       { label: "Total Rows",    val: dataQuality.totalRows,                                  accent: d ? "text-sky-400" : "text-sky-700"  },
-                      { label: "Issues Found",  val: dataQuality.totalIssues,                                accent: dataQuality.totalIssues > 0 ? (d ? "text-red-400" : "text-red-700") : (d ? "text-green-400" : "text-green-700") },
-                      { label: "Clean Rows",    val: dataQuality.totalRows - dataQuality.totalIssues,        accent: d ? "text-emerald-400" : "text-emerald-700" },
-                      { label: "Zero Values",   val: dataQuality.zeroValues,                                 accent: d ? "text-slate-300" : "text-slate-700" },
+                      { label: "Quality Issues",val: dataQuality.totalIssues,                                accent: dataQuality.totalIssues > 0 ? (d ? "text-red-400" : "text-red-700") : (d ? "text-green-400" : "text-green-700") },
+                      { label: "Warnings",      val: dataQuality.warningCount ?? 0,                          accent: d ? "text-amber-400" : "text-amber-700" },
+                      { label: "Validation",    val: dataQuality.validationStatus || "pass",                 accent: d ? "text-slate-300" : "text-slate-700" },
                     ].map((item, i) => (
                       <div key={i} className={`rounded-lg border px-3 py-2.5 ${d ? "bg-slate-700/30 border-slate-600/40" : "bg-slate-50 border-slate-200"}`}>
                         <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>{item.label}</p>
@@ -47,25 +63,20 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
                 <div className={`mt-4 pt-4 border-t ${d ? "border-slate-700/50" : "border-slate-200"}`}>
                   <p className={`text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-500" : "text-slate-400"}`}>Issue Breakdown</p>
                   <div className="space-y-2">
-                    {[
-                      { label: "Missing Timestamps",  count: dataQuality.missingTimestamps,          barColor: d ? "#f87171" : "#ef4444",  chipCls: d ? "bg-red-500/15 text-red-300 border-red-700/40"    : "bg-red-50 text-red-700 border-red-200" },
-                      { label: "Null Values",         count: dataQuality.nullValues,                 barColor: d ? "#fbbf24" : "#d97706",  chipCls: d ? "bg-amber-500/15 text-amber-300 border-amber-700/40" : "bg-amber-50 text-amber-700 border-amber-200" },
-                      { label: "Non-Numerical",       count: dataQuality.nonNumericalValues,         barColor: d ? "#fb923c" : "#ea580c",  chipCls: d ? "bg-orange-500/15 text-orange-300 border-orange-700/40" : "bg-orange-50 text-orange-700 border-orange-200" },
-                      { label: "Negative Values",     count: dataQuality.negativeValues,             barColor: d ? "#c084fc" : "#7c3aed",  chipCls: d ? "bg-violet-500/15 text-violet-300 border-violet-700/40" : "bg-violet-50 text-violet-700 border-violet-200" },
-                      { label: "Duplicate Timestamps",count: dataQuality.duplicateTimestamps.length, barColor: d ? "#818cf8" : "#4f46e5",  chipCls: d ? "bg-indigo-500/15 text-indigo-300 border-indigo-700/40" : "bg-indigo-50 text-indigo-700 border-indigo-200" },
-                      { label: "Sudden Rise",         count: dataQuality.suddenRiseCount,            barColor: d ? "#f87171" : "#dc2626",  chipCls: d ? "bg-red-500/15 text-red-300 border-red-700/40"    : "bg-red-50 text-red-700 border-red-200" },
-                      { label: "Sudden Drop",         count: dataQuality.suddenDropCount,            barColor: d ? "#fb923c" : "#ea580c",  chipCls: d ? "bg-orange-500/15 text-orange-300 border-orange-700/40" : "bg-orange-50 text-orange-700 border-orange-200" },
-                    ].map((issue, idx) => {
-                      const pct = Math.min(100, (issue.count / Math.max(dataQuality.totalRows, 1)) * 100);
+                    {breakdown.length === 0 ? (
+                      <p className={`text-xs ${d ? "text-slate-400" : "text-slate-500"}`}>No categorized quality issues detected.</p>
+                    ) : breakdown.map((issue, idx) => {
+                      const pct = Math.min(100, (issue.count / Math.max(dataQuality.totalIssues, 1)) * 100);
+                      const chipCls = issueChipCls(issue.key, d);
                       return (
-                        <div key={idx} className="flex items-center gap-3">
-                          <div className={`text-[11px] font-semibold shrink-0 w-36 ${d ? "text-slate-300" : "text-slate-600"}`}>{issue.label}</div>
+                        <div key={issue.key || idx} className="flex items-center gap-3">
+                          <div className={`text-[11px] font-semibold shrink-0 w-36 truncate ${d ? "text-slate-300" : "text-slate-600"}`} title={issue.label}>{issue.label}</div>
                           <div className="flex-1 relative h-5 rounded overflow-hidden" style={{ backgroundColor: d ? "rgba(51,65,85,0.5)" : "rgba(226,232,240,0.7)" }}>
                             <div className="absolute inset-y-0 left-0 rounded transition-all duration-500"
-                              style={{ width: issue.count > 0 ? `${Math.max(pct, 0.5)}%` : "0%", backgroundColor: issue.barColor, opacity: 0.75 }} />
+                              style={{ width: `${Math.max(pct, 0.5)}%`, backgroundColor: issue.barColor, opacity: 0.75 }} />
                           </div>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded border shrink-0 tabular-nums w-24 text-center ${issue.chipCls}`}>
-                            {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}` : "✓ None"}
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded border shrink-0 tabular-nums w-24 text-center ${chipCls}`}>
+                            {`${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`}
                           </span>
                         </div>
                       );
@@ -131,6 +142,20 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
                     col2: row.movement ?? "—",
                     col3: row.lane != null ? `Lane ${row.lane}` : "—",
                     badge: { label: row.value.toLocaleString(), cls: d ? "bg-violet-500/15 text-violet-300 border-violet-700/40 font-mono" : "bg-violet-50 text-violet-700 border-violet-200 font-mono" },
+                  })),
+                },
+                {
+                  key: "gaps",
+                  show: (dataQuality.gapRanges || []).length > 0,
+                  title: "Time Gaps",
+                  count: (dataQuality.gapRanges || []).length,
+                  chipCls: d ? "bg-amber-500/15 text-amber-300 border-amber-700/40" : "bg-amber-50 text-amber-700 border-amber-200",
+                  borderColor: d ? "border-l-amber-500" : "border-l-amber-500",
+                  rows: (dataQuality.gapRanges || []).map((gap) => ({
+                    timestamp: gap.start && gap.end ? `${gap.start}-${gap.end}` : (gap.start || "—"),
+                    col2: gap.minutes != null ? `${gap.minutes} min` : "—",
+                    col3: null,
+                    badge: { label: "Gap", cls: d ? "bg-amber-500/15 text-amber-300 border-amber-700/40" : "bg-amber-50 text-amber-700 border-amber-200" },
                   })),
                 },
                 {

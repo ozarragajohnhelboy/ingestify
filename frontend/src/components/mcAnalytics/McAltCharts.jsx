@@ -1,11 +1,11 @@
-﻿import {
+import {
   ResponsiveContainer,
   ScatterChart, Scatter,
   Treemap,
   CartesianGrid, Tooltip,
   XAxis, YAxis, ZAxis,
 } from "recharts";
-// â”€â”€ Matrix/Table chart â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// €€ Matrix/Table chart €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
   const maxVal = Math.max(...data.map((r) => Number(r[valueKey]) || 0), 1);
   const accent = d ? [56, 189, 248] : [37, 99, 235];
@@ -62,7 +62,7 @@ export function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
   );
 }
 
-// â”€â”€ Bubble chart (single series) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// €€ Bubble chart (single series) €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }) {
   const maxVal = Math.max(...data.map((r) => Number(r[valueKey]) || 0), 1);
   const scatterData = data
@@ -101,7 +101,7 @@ export function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }
   );
 }
 
-// â”€â”€ Inline heatmap (single series) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// €€ Inline heatmap (single series) €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220 }) {
   const vals = data.map((r) => (r[valueKey] == null ? 0 : Number(r[valueKey]) || 0));
   const maxVal = Math.max(...vals, 1);
@@ -163,7 +163,7 @@ export function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220
   );
 }
 
-// â”€â”€ Multi-series data table â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// €€ Multi-series data table €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function MatrixMultiChart({ data, labelKey, seriesKeys, seriesNames, colors, d, height = 300 }) {
   const totals = seriesKeys.map((key) => data.reduce((s, row) => s + (Number(row[key]) || 0), 0));
   const grandTotal = totals.reduce((s, v) => s + v, 0);
@@ -211,7 +211,7 @@ export function MatrixMultiChart({ data, labelKey, seriesKeys, seriesNames, colo
   );
 }
 
-// â”€â”€ Multi-series heatmap â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// €€ Multi-series heatmap €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, d, height = 300 }) {
   const allVals = data.flatMap((row) => seriesKeys.map((k) => Number(row[k]) || 0));
   const maxVal = Math.max(...allVals, 1);
@@ -288,7 +288,7 @@ export function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, 
   );
 }
 
-// â”€â”€ Treemap custom content â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// €€ Treemap custom content €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function TreemapContent({ x, y, width, height, name, value, depth, index, d, palette }) {
   if (width < 20 || height < 20) return null;
   const color = palette[index % palette.length];

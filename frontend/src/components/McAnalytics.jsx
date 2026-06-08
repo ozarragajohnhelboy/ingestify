@@ -1,6 +1,5 @@
 import { StatCard } from "./mcAnalytics/McChartPrimitives.jsx";
 import { createChartRenderers } from "./mcAnalytics/chartRenderers.jsx";
-import { exportMcAnalyticsCsv } from "./mcAnalytics/exportCsv.js";
 import { getMcTheme } from "./mcAnalytics/theme.js";
 import { resetFilters, useMcAnalyticsData } from "./mcAnalytics/useMcAnalyticsData.js";
 import McFilterBar from "./mcAnalytics/McFilterBar.jsx";
@@ -22,6 +21,13 @@ export default function McAnalytics({ analyticsRows, d }) {
     chartTab, setChartTab,
     hourRange, setHourRange,
     showFilters, setShowFilters,
+    timeInterval, setTimeInterval,
+    minIntervalMinutes,
+    selectedDays, setSelectedDays,
+    dateRangeStart, setDateRangeStart,
+    dateRangeEnd, setDateRangeEnd,
+    volumeRange, setVolumeRange,
+    showAnomaliesOnly, setShowAnomaliesOnly,
     chartTypes, setChartType,
     activeFile, kind,
     movementFilterOptions, lanes, availableDates,
@@ -38,7 +44,18 @@ export default function McAnalytics({ analyticsRows, d }) {
   const { renderSingleSeries, renderMultiSeries } = createChartRenderers(theme);
 
   const handleResetFilters = () => resetFilters({
-    setHourRange, setMovement, setLane, setClassType, setDirection, setDateFilter,
+    setHourRange,
+    setMovement,
+    setLane,
+    setClassType,
+    setDirection,
+    setDateFilter,
+    setSelectedDays,
+    setDateRangeStart,
+    setDateRangeEnd,
+    setVolumeRange,
+    setShowAnomaliesOnly,
+    setTimeInterval,
   });
 
   if (!analyticsRows.length) {
@@ -60,7 +77,7 @@ export default function McAnalytics({ analyticsRows, d }) {
   ];
 
   return (
-    <div className="space-y-4">
+    <div id="mc-analytics-report" className="space-y-4">
       <McFilterBar
         d={d}
         theme={theme}
@@ -84,9 +101,22 @@ export default function McAnalytics({ analyticsRows, d }) {
         setShowFilters={setShowFilters}
         hourRange={hourRange}
         setHourRange={setHourRange}
+        timeInterval={timeInterval}
+        setTimeInterval={setTimeInterval}
+        minIntervalMinutes={minIntervalMinutes}
+        selectedDays={selectedDays}
+        setSelectedDays={setSelectedDays}
+        dateRangeStart={dateRangeStart}
+        setDateRangeStart={setDateRangeStart}
+        dateRangeEnd={dateRangeEnd}
+        setDateRangeEnd={setDateRangeEnd}
+        volumeRange={volumeRange}
+        setVolumeRange={setVolumeRange}
+        showAnomaliesOnly={showAnomaliesOnly}
+        setShowAnomaliesOnly={setShowAnomaliesOnly}
         rows={rows}
         stats={stats}
-        onExport={() => exportMcAnalyticsCsv(rows)}
+        dataQuality={dataQuality}
         onResetFilters={handleResetFilters}
       />
 
@@ -96,7 +126,7 @@ export default function McAnalytics({ analyticsRows, d }) {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3" data-mc-chart-export="Summary Statistics">
             <StatCard label="Total Count" value={stats.total.toLocaleString()} d={d} />
             <StatCard label="Avg Count/Hour" value={stats.avg.toLocaleString()} d={d} />
             <StatCard label="Peak Hour" value={stats.peakLabel} sub={stats.peakCount ? `${stats.peakCount.toLocaleString()} vehicles` : undefined} d={d} />

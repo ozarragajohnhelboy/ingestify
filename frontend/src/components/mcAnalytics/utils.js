@@ -13,6 +13,77 @@ export function fmtHour(h) {
   return h < 12 ? `${h}am` : `${h - 12}pm`;
 }
 
+/** Format interval_start for chart axes — always UTC, never local timezone. */
+export function fmtIntervalLabel(iso, { includeDate = false, intervalMinutes = 60 } = {}) {
+  if (!iso) return "—";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return String(iso);
+  const hh = String(dt.getUTCHours()).padStart(2, "0");
+  const mm = String(dt.getUTCMinutes()).padStart(2, "0");
+  const timePart = intervalMinutes >= 60 && mm === "00"
+    ? fmtHour(dt.getUTCHours())
+    : `${hh}:${mm}`;
+  if (!includeDate) return timePart;
+  const datePart = dt.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return `${datePart} ${timePart}`;
+}
+
+export function bucketIntervalStart(iso, intervalMinutes) {
+  if (!iso || intervalMinutes <= 0) return iso || "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  if (intervalMinutes >= 24 * 60) {
+    return new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate())).toISOString();
+  }
+  const bucketMs = intervalMinutes * 60 * 1000;
+  const dayStart = Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
+  const offsetMs = dt.getTime() - dayStart;
+  const floored = dayStart + Math.floor(offsetMs / bucketMs) * bucketMs;
+  return new Date(floored).toISOString();
+}
+
+/** Insert null-count slots for missing intervals so charts do not connect across gaps. */
+export function fillTimeSeriesGaps(points, intervalMinutes, { includeDate = false } = {}) {
+  if (!Array.isArray(points) || points.length < 2 || intervalMinutes <= 0) {
+    return Array.isArray(points) ? points : [];
+  }
+  const stepMs = intervalMinutes * 60_000;
+  const filled = [];
+
+  for (let i = 0; i < points.length; i += 1) {
+    const curr = points[i];
+    filled.push(curr);
+    if (i >= points.length - 1) continue;
+
+    const currTs = curr.ts || bucketIntervalStart(curr.label, intervalMinutes);
+    const nextTs = points[i + 1].ts || bucketIntervalStart(points[i + 1].label, intervalMinutes);
+    let probeMs = +new Date(currTs) + stepMs;
+    const nextMs = +new Date(nextTs);
+    while (probeMs < nextMs - 1) {
+      const bucketed = bucketIntervalStart(new Date(probeMs).toISOString(), intervalMinutes);
+      filled.push({
+        ts: bucketed,
+        count: null,
+        label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
+      });
+      probeMs += stepMs;
+    }
+  }
+
+  return filled;
+}
+
+export function chartSlotWidth(dataLength, intervalMinutes = 60) {
+  if (dataLength <= 8) return 56;
+  if (intervalMinutes <= 15) return 40;
+  if (intervalMinutes <= 60) return 48;
+  return 44;
+}
+
 export function hasDirectionTokenInFileName(fileName) {
   const safe = String(fileName || "").trim();
   if (!safe) return false;
@@ -24,9 +95,9 @@ export function hasDirectionTokenInFileName(fileName) {
 
 export function detectSuddenShifts(series) {
   const WINDOW = 4;
-  const Z_THRESHOLD = 3.0;
-  const MIN_BASELINE = 3;
-  const MIN_ABS_CHANGE = 1;
+  const Z_THRESHOLD = 3.5;
+  const MIN_BASELINE = 5;
+  const MIN_ABS_CHANGE = 5;
 
   if (!Array.isArray(series) || series.length < WINDOW + 1) {
     return {
