@@ -3,10 +3,12 @@
  */
 
 import {
-  btDbPlotType,
   buildBtGeneratedUploadPlan,
   getBaseName,
   getExtension,
+  isBtLocationsListPath,
+  isBtManualCountCsvInScope,
+  resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
 import { validateUploadCsvs } from "../api/upload.js";
 
@@ -134,10 +136,10 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     if (getExtension(getBaseName(relativePath)) === ".csv") csvFiles += 1;
   }
 
+  const csvScope = resolveBtManualCountCsvScope(plan.uploadItems.map((r) => r.generatedPath));
   for (const row of plan.uploadItems) {
-    const plotType = btDbPlotType(row.generatedPath);
-    if (plotType === "csv") plottableCsv += 1;
-    else if (plotType === "excel") plottableExcel += 1;
+    if (isBtManualCountCsvInScope(row.generatedPath, csvScope)) plottableCsv += 1;
+    else if (isBtLocationsListPath(row.generatedPath)) plottableExcel += 1;
   }
 
   return {
@@ -156,7 +158,8 @@ export function validateBtFolderStructure(fileItems, options = {}) {
  */
 export function plottableCsvUploadRows(fileItems, options = {}) {
   const plan = buildBtGeneratedUploadPlan(fileItems);
-  return plan.uploadItems.filter((row) => btDbPlotType(row.generatedPath) === "csv");
+  const csvScope = resolveBtManualCountCsvScope(plan.uploadItems.map((r) => r.generatedPath));
+  return plan.uploadItems.filter((row) => isBtManualCountCsvInScope(row.generatedPath, csvScope));
 }
 
 const MAX_VALIDATE_FILES = 24;

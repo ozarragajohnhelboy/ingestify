@@ -411,8 +411,10 @@ def iter_csv_count_rows_from_bytes(
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
     headers: list[str] | None = None
+    line_no = 0
 
     for raw_row in reader:
+        line_no += 1
         if not raw_row:
             continue
         if headers is None:
@@ -459,6 +461,7 @@ def iter_csv_count_rows_from_bytes(
                         "source_cell": source_cell,
                         "source_headers": headers,
                         "source_row": source_row,
+                        "source_line": line_no,
                         "time_source": "csv_time_column",
                         "header": header_meta,
                     },

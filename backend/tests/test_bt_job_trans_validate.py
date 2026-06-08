@@ -63,6 +63,7 @@ def test_cell_issues_from_plot_rows_detects_bad_cells() -> None:
             "payload": {
                 "time": "01/01/2024 08:00",
                 "source_cell": "abc",
+                "source_line": 5,
                 "source_row": {"TIME": "01/01/2024 08:00", "NL": "abc", "NT": "1"},
             },
         },
@@ -72,6 +73,7 @@ def test_cell_issues_from_plot_rows_detects_bad_cells() -> None:
             "payload": {
                 "time": "01/01/2024 08:00",
                 "source_cell": "-2",
+                "source_line": 5,
                 "source_row": {"TIME": "01/01/2024 08:00", "NL": "abc", "NT": "-2"},
             },
         },
@@ -81,6 +83,7 @@ def test_cell_issues_from_plot_rows_detects_bad_cells() -> None:
             "payload": {
                 "time": "01/01/2024 08:30",
                 "source_cell": "",
+                "source_line": 6,
                 "source_row": {"TIME": "01/01/2024 08:30", "NL": ""},
             },
         },
@@ -88,9 +91,12 @@ def test_cell_issues_from_plot_rows_detects_bad_cells() -> None:
     empty_cells, decimal_cells, negative_cells, invalid_cells, missing_intervals = _cell_issues_from_plot_rows(rows)
     assert len(invalid_cells) == 1
     assert invalid_cells[0]["column"] == "NL"
+    assert invalid_cells[0]["line"] == 5
     assert len(negative_cells) == 1
     assert negative_cells[0]["column"] == "NT"
+    assert negative_cells[0]["line"] == 5
     assert len(empty_cells) == 1
+    assert empty_cells[0]["line"] == 6
     assert missing_intervals == [{"interval": "01/01/2024 08:15"}]
 
 
@@ -109,9 +115,12 @@ def test_cell_issues_from_csv_bytes_detects_bad_cells() -> None:
     )
     assert len(invalid_cells) == 1
     assert invalid_cells[0]["column"] == "NL"
+    assert invalid_cells[0]["line"] == 5
     assert len(negative_cells) == 1
     assert negative_cells[0]["column"] == "NT"
+    assert negative_cells[0]["line"] == 5
     assert len(empty_cells) == 2
+    assert {cell["line"] for cell in empty_cells} == {6}
     assert decimal_cells == []
 
 

@@ -1,0 +1,39 @@
+# Host-native Apache vhost (optional — default deploy uses Apache in Docker; see deploy/apache/README.md)
+# Install: mod_ssl mod_proxy mod_proxy_http mod_headers mod_auth_gssapi
+# Keytab: HTTP/bt-upload.ad.one-nds.net@AD.ONE-NDS.NET
+
+<VirtualHost *:443>
+    ServerName bt-upload.ad.one-nds.net
+
+    SSLEngine on
+    # SSLCertificateFile /etc/pki/tls/certs/bt-upload.crt
+    # SSLCertificateKeyFile /etc/pki/tls/private/bt-upload.key
+
+    # Kerberos / GSSAPI (domain SSO)
+    AuthType GSSAPI
+    AuthName "AD.ONE-NDS.NET"
+    GssapiCredStore keytab:/etc/httpd/conf/keytabs/bt-upload.keytab
+    GssapiLocalName On
+    Require valid-user
+
+    # Forward authenticated user to BT Upload API (LDAP display name resolution)
+    RequestHeader set X-Remote-User %{REMOTE_USER}e
+
+    # React static build (adjust path)
+    DocumentRoot /var/www/bt-upload-app/frontend/dist
+    <Directory /var/www/bt-upload-app/frontend/dist>
+        Require valid-user
+        Options -Indexes +FollowSymLinks
+        AllowOverride None
+        FallbackResource /index.html
+    </Directory>
+
+    # API (adjust backend host:port)
+    ProxyPreserveHost On
+    ProxyPass /api/ http://127.0.0.1:10010/api/
+    ProxyPassReverse /api/ http://127.0.0.1:10010/api/
+
+    # Large uploads
+    LimitRequestBody 0
+    ProxyTimeout 600
+</VirtualHost>

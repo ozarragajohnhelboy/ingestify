@@ -1,26 +1,40 @@
-"""AD identity endpoint — returns current user's AD info."""
+"""Current user from Apache GSSAPI identity + LDAP (same as created_by resolution)."""
+
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request
 
-from app.config import get_settings
 from app.services.ad_client import lookup_ad_user
 
 router = APIRouter(prefix="/api/ad", tags=["ad"])
 
 
 @router.get("/me")
-def get_current_ad_user() -> dict:
-    """Return AD info for the logged-in Windows user (WINDOWS_USER env var)."""
-    settings = get_settings()
-    username = (settings.windows_user or "").strip()
+def get_current_ad_user(request: Request) -> dict:
+    """Return AD profile for the user authenticated by Apache (REMOTE_USER + LDAP)."""
+    remote_user = getattr(request.state, "remote_user", None)
+    if not remote_user:
+        raise HTTPException(
+            status_code=401,
+            detail="Not authenticated. Use Apache reverse proxy with Kerberos/GSSAPI.",
+        )
 
-    if not username:
-        return {"sam_account_name": None, "distinguished_name": None, "member_of": []}
+    sam = getattr(request.state, "sam_account_name", None) or ""
+    created_by = getattr(request.state, "created_by", None)
 
-    ad_info = lookup_ad_user(username)
+    ad_info = lookup_ad_user(sam) if sam else None
     if ad_info:
-        return ad_info
+        return {
+            **ad_info,
+            "created_by": created_by,
+            "remote_user": remote_user,
+        }
 
-    # Fallback: return the raw username if LDAP is unreachable.
-    return {"sam_account_name": username, "distinguished_name": None, "member_of": []}
+    return {
+        "sam_account_name": sam or None,
+        "distinguished_name": None,
+        "member_of": [],
+        "display_name": created_by,
+        "created_by": created_by,
+        "remote_user": remote_user,
+    }

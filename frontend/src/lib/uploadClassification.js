@@ -138,23 +138,78 @@ export function isBtPlottableManualCountCsvPath(generatedPath) {
   return isBtManualCountCsvFileName(getBaseName(norm));
 }
 
+/** CSV under any …/Export/… segment in the upload tree. */
+export function isBtExportCsvPath(generatedPath) {
+  const norm = String(generatedPath || "").replace(/\\/g, "/");
+  return /\/export\//i.test(norm) && getExtension(getBaseName(norm)) === ".csv";
+}
+
+/** Any .csv in the upload (fallback when no Export/ CSV is present). */
+export function isBtAnyCsvPath(generatedPath) {
+  const norm = String(generatedPath || "").replace(/\\/g, "/");
+  return getExtension(getBaseName(norm)) === ".csv";
+}
+
 /**
- * BT new-flow plot-type resolver.
- * - "excel"  →  any Locations List Excel file (from any subfolder)
- * - "csv"    →  Export/ path, Manual-counts/<Type>/*.csv, or classifiable manual-count filename
- * - null     →  not plottable
+ * Export-first manual-count CSV scope for a folder/file selection.
+ * - "export"  →  at least one CSV under Export/; only those CSVs are used
+ * - "all-csv" →  no Export/ CSV; every .csv in the selection is used
  *
- * @param {string} generatedPath  original relative path from the selected root folder
+ * @param {string[]} generatedPaths
+ * @returns {"export" | "all-csv"}
+ */
+export function resolveBtManualCountCsvScope(generatedPaths) {
+  const paths = generatedPaths || [];
+  if (paths.some((p) => isBtExportCsvPath(p))) return "export";
+  return "all-csv";
+}
+
+/**
+ * @param {string} generatedPath
+ * @param {"export" | "all-csv"} scope
+ */
+export function isBtManualCountCsvInScope(generatedPath, scope) {
+  if (scope === "export") return isBtExportCsvPath(generatedPath);
+  return isBtAnyCsvPath(generatedPath);
+}
+
+/**
+ * Plot-type resolver for one BT upload selection (Export-first, else all CSV).
+ *
+ * @param {{ generatedPath: string }[]} uploadItems
+ * @returns {(generatedPath: string) => "excel" | "csv" | null}
+ */
+export function createBtDbPlotTypeFn(uploadItems) {
+  const paths = (uploadItems || []).map((r) => r.generatedPath);
+  const csvScope = resolveBtManualCountCsvScope(paths);
+  return (generatedPath) => {
+    const norm = generatedPath.replace(/\\/g, "/");
+    const fileName = getBaseName(norm);
+    const ext = getExtension(fileName);
+    if (isLocationsListExcel(fileName, ext)) return "excel";
+    if (isBtManualCountCsvInScope(generatedPath, csvScope)) return "csv";
+    return null;
+  };
+}
+
+/**
+ * Single-path helper (no selection context). Prefer createBtDbPlotTypeFn for uploads.
+ *
+ * @param {string} generatedPath
  * @returns {"excel" | "csv" | null}
  */
 export function btDbPlotType(generatedPath) {
-  const norm = generatedPath.replace(/\\/g, "/");
-  const fileName = getBaseName(norm);
-  const ext = getExtension(fileName);
-  if (isLocationsListExcel(fileName, ext)) return "excel";
-  if (/\/export\//i.test(norm) && ext === ".csv") return "csv";
-  if (isBtPlottableManualCountCsvPath(norm)) return "csv";
-  return null;
+  return createBtDbPlotTypeFn([{ generatedPath }])(generatedPath);
+}
+
+/**
+ * @param {{ filename: string }[]} uploadedItems
+ */
+export function filterBtPlottableCsvUploads(uploadedItems) {
+  const list = uploadedItems || [];
+  if (!list.length) return [];
+  const scope = resolveBtManualCountCsvScope(list.map((item) => item.filename));
+  return list.filter((item) => isBtManualCountCsvInScope(item.filename, scope));
 }
 
 /**

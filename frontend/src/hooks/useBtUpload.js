@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { waitForCreatedBy } from "../api/ad.js";
 import {
   fetchDataVisual,
   fetchUploadDiff,
@@ -29,7 +28,8 @@ import {
   settlePlotPromises,
 } from "../lib/executeResumableUpload.js";
 import {
-  btDbPlotType,
+  createBtDbPlotTypeFn,
+  filterBtPlottableCsvUploads,
   buildBtDestinationPrefix,
   buildBtGeneratedUploadPlan,
   buildDestinationPrefix,
@@ -201,6 +201,13 @@ export function useBtUpload(shell = {}) {
         : buildGeneratedUploadPlan(fileItems),
     [isBtUpload, fileItems]
   );
+  const btPlotTypeFn = useMemo(
+    () =>
+      isBtUpload && generatedPlan.uploadItems.length > 0
+        ? createBtDbPlotTypeFn(generatedPlan.uploadItems)
+        : null,
+    [isBtUpload, generatedPlan.uploadItems]
+  );
   const metrocountPlan = useMemo(() => computeMetrocountPlan(fileItems), [fileItems]);
   const metrocountValidationSignature = useMemo(
     () => metrocountPlan.tasks.map((item) => metrocountFileKey(item.file)).sort().join("|"),
@@ -264,13 +271,12 @@ export function useBtUpload(shell = {}) {
     [result?.uploaded]
   );
 
-  const plottableUploadedCsvs = useMemo(
-    () =>
-      (result?.uploaded || []).filter(
-        (item) => (isBtUpload ? btDbPlotType : dbPlotType)(item.filename) === "csv"
-      ),
-    [isBtUpload, result?.uploaded]
-  );
+  const plottableUploadedCsvs = useMemo(() => {
+    const uploaded = result?.uploaded || [];
+    if (!uploaded.length) return [];
+    if (isBtUpload) return filterBtPlottableCsvUploads(uploaded);
+    return uploaded.filter((item) => dbPlotType(item.filename) === "csv");
+  }, [isBtUpload, result?.uploaded]);
 
   const showBtDbValidationTab =
     BT_DB_CHECK_ENABLED &&
@@ -363,8 +369,9 @@ export function useBtUpload(shell = {}) {
 
   const runDbValidation = async (uploadedList = plottableUploadedCsvs) => {
     if (!BT_DB_CHECK_ENABLED) return;
-    const plotFn = isBtUpload ? btDbPlotType : dbPlotType;
-    const csvFiles = (uploadedList || []).filter((item) => plotFn(item.filename) === "csv");
+    const csvFiles = isBtUpload
+      ? filterBtPlottableCsvUploads(uploadedList)
+      : (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
     const gen = ++dbValidationGen.current;
@@ -450,8 +457,9 @@ export function useBtUpload(shell = {}) {
 
   const runDataVisual = async (uploadedList = plottableUploadedCsvs) => {
     if (!BT_DATA_VISUAL_ENABLED) return;
-    const plotFn = isBtUpload ? btDbPlotType : dbPlotType;
-    const csvFiles = (uploadedList || []).filter((item) => plotFn(item.filename) === "csv");
+    const csvFiles = isBtUpload
+      ? filterBtPlottableCsvUploads(uploadedList)
+      : (uploadedList || []).filter((item) => dbPlotType(item.filename) === "csv");
     if (!csvFiles.length || !destinationPrefix || !projectPathSegments) return;
 
     const gen = ++dataVisualGen.current;
@@ -597,7 +605,7 @@ export function useBtUpload(shell = {}) {
     const structural = validateBtFolderStructure(items, { filePickMode });
     if (!structural.ok) return;
     if (structural.plottableCsv === 0) {
-      // No Export/ plottable CSV files to validate — upload is still allowed.
+      // No Export/ (or fallback) plottable CSV files to validate — upload is still allowed.
       setCsvValidationOk(true);
       setCsvValidating(false);
       return;
@@ -1120,8 +1128,6 @@ export function useBtUpload(shell = {}) {
   };
 
   const _runUpload = async (reviewChoices = null) => {
-    await waitForCreatedBy();
-
     if (isMetrocountUpload) {
       // Intercept setResult so we can record uploaded filenames before the
       // queue is cleared. lastMcUploadedNamesRef is NOT reset by
@@ -1208,7 +1214,6 @@ export function useBtUpload(shell = {}) {
             destination_prefix: destinationPrefix,
             object_names: [...reviewChoices.removeSelected],
             project_code: resolveProjectCodeForDb(manualCountProject, projectPathSegments),
-            skip_gcs_delete: BT_SKIP_GCS_OVERWRITE,
           },
           requestId
         );
@@ -1272,7 +1277,7 @@ export function useBtUpload(shell = {}) {
 
       const btUploadConfig = isBtUpload
         ? {
-            plotTypeFn: btDbPlotType,
+            plotTypeFn: btPlotTypeFn ?? dbPlotType,
             isLocationsListFn: isBtLocationsListPath,
             skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
             gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
@@ -1339,7 +1344,13 @@ export function useBtUpload(shell = {}) {
           .catch((err) => {
             console.warn("[db-plot]", err?.message || err);
           });
-      } else if (uploaded.some((item) => dbPlotType(item.filename) === "csv")) {
+      } else if (
+        uploaded.some((item) =>
+          isBtUpload
+            ? filterBtPlottableCsvUploads([item]).length > 0
+            : dbPlotType(item.filename) === "csv"
+        )
+      ) {
         void runDbValidation(uploaded);
       }
     } catch (err) {
@@ -1367,7 +1378,7 @@ export function useBtUpload(shell = {}) {
 
       const btRetryConfig = isBtUpload
         ? {
-            plotTypeFn: btDbPlotType,
+            plotTypeFn: btPlotTypeFn ?? dbPlotType,
             isLocationsListFn: isBtLocationsListPath,
             skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
             gcsExistingPaths: BT_SKIP_GCS_OVERWRITE

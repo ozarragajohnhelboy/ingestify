@@ -1,0 +1,20 @@
+# Copy to krb5.conf on the server or override via APACHE_KRB5_CONF mount.
+# IT: adjust realm and KDC hostnames for your AD.
+
+[libdefaults]
+    default_realm = AD.ONE-NDS.NET
+    dns_lookup_realm = false
+    dns_lookup_kdc = false
+    rdns = false
+    ticket_lifetime = 24h
+    forwardable = true
+
+[realms]
+    AD.ONE-NDS.NET = {
+        kdc = samba-ad.ad.one-nds.net
+        admin_server = samba-ad.ad.one-nds.net
+    }
+
+[domain_realm]
+    .ad.one-nds.net = AD.ONE-NDS.NET
+    ad.one-nds.net = AD.ONE-NDS.NET

@@ -70,8 +70,6 @@ class Settings(BaseSettings):
     # When true, BT upload (/api/upload/*) uses fake GCS even if GCS_ENV=production (UAT hybrid).
     bt_upload_gcs_emulator_enabled: bool = True
     bt_upload_gcs_emulator_host: str = "192.168.10.254:4444"
-    # When true, orphan remove skips GCS delete but still removes plotted CSV rows from DB.
-    bt_skip_gcs_delete: bool = True
     gcs_bucket_name: str = ""
     gcs_moved_from_prefix: str = "moved-from-storage/"
     gcs_key_file: str = ""
@@ -127,8 +125,11 @@ class Settings(BaseSettings):
     db_secret_name: str = ""
     database_url: str = ""
 
-    # Windows Active Directory (LDAP). Set via env or .env file.
-    # WINDOWS_USER is passed from the host OS via docker-compose (USERNAME env var).
+    # Auth method: "ntlm" = pure-Python NTLM handshake (no keytab);
+    #              "proxy" = Apache GSSAPI X-Remote-User (default, requires keytab).
+    auth_method: str = "proxy"
+
+    # Local dev only: sAMAccountName when Apache X-Remote-User is absent. Leave empty in prod.
     windows_user: str = ""
     ad_dc: str = "samba-ad.ad.one-nds.net"
     ad_base_dn: str = "DC=ad,DC=one-nds,DC=net"

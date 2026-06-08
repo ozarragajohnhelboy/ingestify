@@ -1,0 +1,14 @@
+# Generated at container start when no keytab (local dev). No GSSAPI — use WINDOWS_USER on backend.
+<VirtualHost *:80>
+    ServerName ${APACHE_SERVER_NAME}
+
+    ProxyPreserveHost On
+    ProxyTimeout 600
+    LimitRequestBody 0
+
+    ProxyPass /api/ http://backend:8000/api/
+    ProxyPassReverse /api/ http://backend:8000/api/
+
+    ProxyPass / http://frontend:80/
+    ProxyPassReverse / http://frontend:80/
+</VirtualHost>
