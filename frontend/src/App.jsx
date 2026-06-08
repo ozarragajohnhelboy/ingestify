@@ -221,25 +221,24 @@ export default function App() {
     if (!u.isTrjUpload || !u.loading) setShowTrjCancelConfirm(false);
   }, [u.isTrjUpload, u.loading]);
 
-  useEffect(() => {
-    fetchAdUser()
-      .then((info) => {
-        if (info?.created_by) {
-          setAdUser(info);
-        }
-      })
-      .catch(() => setAdUser(null));
-  }, []);
-
+  // Bootstrap auth first (NTLM handshake), then load other API data — avoids parallel 401 storms.
   useEffect(() => {
     let alive = true;
-    fetchAppInfo()
-      .then((info) => {
+    (async () => {
+      try {
+        const userInfo = await fetchAdUser();
+        if (alive && userInfo?.created_by) setAdUser(userInfo);
+      } catch {
+        if (alive) setAdUser(null);
+      }
+      if (!alive) return;
+      try {
+        const info = await fetchAppInfo();
         if (alive) setAppInfo(info);
-      })
-      .catch(() => {
+      } catch {
         if (alive) setAppInfo({ database_configured: false, database_label: "Not configured" });
-      });
+      }
+    })();
     return () => {
       alive = false;
     };

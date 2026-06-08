@@ -1,10 +1,5 @@
-import axios from "axios";
+import { api } from "./client.js";
 import { waitForJob } from "./jobs.js";
-
-const api = axios.create({
-  baseURL: "/api",
-  timeout: 600000,
-});
 
 function correlationHeaders(requestId) {
   return requestId ? { "X-Request-ID": requestId } : {};

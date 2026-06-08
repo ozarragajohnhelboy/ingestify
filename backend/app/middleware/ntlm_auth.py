@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import logging
 import struct
 import uuid
@@ -34,6 +36,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.config import get_settings
 from app.services.ad_identity import (
     normalize_sam_account_name,
     resolve_created_by_display_name,
@@ -43,6 +46,8 @@ logger = logging.getLogger(__name__)
 
 _NTLM_EXEMPT = ("/health", "/docs", "/openapi.json", "/redoc", "/static", "/favicon.ico")
 _NTLMSSP_SIGNATURE = b"NTLMSSP\x00"
+_SESSION_COOKIE = "bt_ntlm_session"
+_SESSION_MAX_AGE = 86400  # 24h — avoids re-handshake on every API call
 
 
 class PurePythonNtlmMiddleware(BaseHTTPMiddleware):
@@ -80,6 +85,10 @@ class PurePythonNtlmMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             response.headers["X-Request-ID"] = cid
             return response
+
+        session_user = _session_user_from_cookie(request.cookies.get(_SESSION_COOKIE))
+        if session_user:
+            return await self._authorize_user(request, call_next, session_user, cid)
 
         auth = request.headers.get("Authorization", "")
 
@@ -122,24 +131,10 @@ class PurePythonNtlmMiddleware(BaseHTTPMiddleware):
         if msg_type == 3:
             username = _extract_username(token)
             if username:
-                sam = normalize_sam_account_name(username)
-                created_by = await asyncio.to_thread(
-                    resolve_created_by_display_name, username
+                logger.info("NTLM handshake complete for user=%r", username)
+                return await self._authorize_user(
+                    request, call_next, username, cid, set_session_cookie=True
                 )
-
-                request.state.remote_user = username
-                request.state.sam_account_name = sam or None
-                request.state.created_by = created_by
-
-                logger.info(
-                    "NTLM auth: user=%r sam=%r created_by=%r", username, sam, created_by
-                )
-
-                response = await call_next(request)
-                response.headers["X-Request-ID"] = cid
-                if created_by:
-                    response.headers["X-Created-By"] = created_by
-                return response
 
         # Unknown message type or empty username
         return Response(
@@ -147,12 +142,88 @@ class PurePythonNtlmMiddleware(BaseHTTPMiddleware):
             headers={"WWW-Authenticate": "NTLM", "X-Request-ID": cid},
         )
 
+    async def _authorize_user(
+        self,
+        request: Request,
+        call_next,
+        username: str,
+        cid: str,
+        *,
+        set_session_cookie: bool = False,
+    ) -> Response:
+        sam = normalize_sam_account_name(username)
+        created_by = await asyncio.to_thread(resolve_created_by_display_name, username)
+
+        request.state.remote_user = username
+        request.state.sam_account_name = sam or None
+        request.state.created_by = created_by
+
+        logger.info(
+            "NTLM auth: user=%r sam=%r created_by=%r", username, sam, created_by
+        )
+
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = cid
+        if created_by:
+            response.headers["X-Created-By"] = created_by
+        if set_session_cookie:
+            response.set_cookie(
+                key=_SESSION_COOKIE,
+                value=_sign_session(username),
+                max_age=_SESSION_MAX_AGE,
+                httponly=True,
+                samesite="lax",
+                path="/",
+            )
+        return response
+
     @staticmethod
     def _is_exempt(path: str) -> bool:
         return any(
             path == p or path.startswith(p + "/")
             for p in _NTLM_EXEMPT
         )
+
+
+# ── Session cookie helpers ─────────────────────────────────────────────────────
+
+def _session_secret() -> str:
+    settings = get_settings()
+    explicit = (getattr(settings, "ntlm_session_secret", None) or "").strip()
+    if explicit:
+        return explicit
+    bind_pw = (settings.ad_bind_password or "").strip()
+    if bind_pw:
+        return hashlib.sha256(f"bt-ntlm:{bind_pw}".encode()).hexdigest()
+    return "bt-upload-ntlm-dev-only"
+
+
+def _sign_session(username: str) -> str:
+    payload = base64.urlsafe_b64encode(username.encode("utf-8")).decode("ascii")
+    sig = hmac.new(
+        _session_secret().encode("utf-8"),
+        payload.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _session_user_from_cookie(cookie_value: str | None) -> str | None:
+    if not cookie_value or "." not in cookie_value:
+        return None
+    payload, sig = cookie_value.rsplit(".", 1)
+    expected = hmac.new(
+        _session_secret().encode("utf-8"),
+        payload.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        username = base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8").strip()
+    except Exception:
+        return None
+    return username or None
 
 
 # ── NTLM binary helpers ────────────────────────────────────────────────────────
