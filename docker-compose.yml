@@ -142,6 +142,7 @@ services:
     build:
       context: ./auth-server
       dockerfile: Dockerfile
+    network_mode: ${AUTH_SERVER_NETWORK_MODE:-bridge}
     ports:
       - "${AUTH_PORT:-3001}:3001"
     env_file:
@@ -186,8 +187,11 @@ services:
     environment:
       APACHE_SERVER_NAME: ${APACHE_SERVER_NAME:-localhost}
       KRB5_REALM: ${KRB5_REALM:-AD.ONE-NDS.NET}
+      AUTH_SERVER_UPSTREAM: ${AUTH_SERVER_UPSTREAM:-auth-server:3001}
       # Pass auth method so entrypoint knows whether to use GSSAPI or plain proxy.
       AUTH_METHOD: ${AUTH_METHOD:-proxy}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./deploy/apache/keytab:/etc/httpd/conf/keytabs:ro
       - ${APACHE_KRB5_CONF:-./deploy/apache/krb5.conf.example}:/etc/krb5.conf:ro

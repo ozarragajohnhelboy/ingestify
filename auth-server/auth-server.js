@@ -191,8 +191,15 @@ app.get(
       console.log("[NTLM] success — issuing JWT for:", user.username, "name:", user.name);
       res.json({ token: signToken(user), user });
     } catch (err) {
-      console.error("[NTLM] AD lookup error:", err.message);
-      res.status(502).json({ error: "AD lookup failed.", detail: err.message });
+      // NTLM succeeded — issue JWT from Windows identity when LDAP unreachable from Docker.
+      // Backend /api/ad/me may still enrich via its own LDAP lookup. Not a manual-login fallback.
+      console.error("[NTLM] AD lookup error:", err.message, "— issuing JWT from NTLM identity");
+      const ntlmUser = {
+        username: sAMAccountName,
+        name: sAMAccountName,
+        email: "",
+      };
+      res.json({ token: signToken(ntlmUser), user: ntlmUser });
     }
   }
 );
