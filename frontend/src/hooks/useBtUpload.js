@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { waitForCreatedBy } from "../api/ad.js";
 import {
   fetchDataVisual,
   fetchUploadDiff,
@@ -1129,8 +1128,6 @@ export function useBtUpload(shell = {}) {
   };
 
   const _runUpload = async (reviewChoices = null) => {
-    await waitForCreatedBy();
-
     if (isMetrocountUpload) {
       // Intercept setResult so we can record uploaded filenames before the
       // queue is cleared. lastMcUploadedNamesRef is NOT reset by

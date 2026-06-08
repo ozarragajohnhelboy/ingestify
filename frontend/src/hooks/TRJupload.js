@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { waitForCreatedBy } from "../api/ad.js";
 import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import { cancelTrjIngest, detectTrjFiles, ingestTrjToDatabase, validateTrjJobTransData } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
@@ -552,7 +551,6 @@ export function useTrjUpload({
   };
 
   const onUpload = async () => {
-    await waitForCreatedBy();
     if (!destinationReady || !trjSourceReady || !trjFilesReady || loading) return;
 
     const requestId = newRequestId();

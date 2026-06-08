@@ -125,8 +125,11 @@ class Settings(BaseSettings):
     db_secret_name: str = ""
     database_url: str = ""
 
-    # Windows Active Directory (LDAP). Set via env or .env file.
-    # WINDOWS_USER is passed from the host OS via docker-compose (USERNAME env var).
+    # Auth method: "ntlm" = pure-Python NTLM handshake (no keytab);
+    #              "proxy" = Apache GSSAPI X-Remote-User (default, requires keytab).
+    auth_method: str = "proxy"
+
+    # Local dev only: sAMAccountName when Apache X-Remote-User is absent. Leave empty in prod.
     windows_user: str = ""
     ad_dc: str = "samba-ad.ad.one-nds.net"
     ad_base_dn: str = "DC=ad,DC=one-nds,DC=net"
