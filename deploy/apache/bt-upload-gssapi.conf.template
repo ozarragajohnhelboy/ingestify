@@ -1,0 +1,24 @@
+# Generated at container start when keytab is present.
+<VirtualHost *:80>
+    ServerName ${APACHE_SERVER_NAME}
+
+    AuthType GSSAPI
+    AuthName "${KRB5_REALM}"
+    GssapiCredStore keytab:/etc/httpd/conf/keytabs/bt-upload.keytab
+    GssapiLocalName On
+    Require valid-user
+
+    RequestHeader set X-Remote-User %{REMOTE_USER}e
+
+    ProxyPreserveHost On
+    ProxyTimeout 600
+    LimitRequestBody 0
+
+    # API direct to backend (forwards X-Remote-User)
+    ProxyPass /api/ http://backend:8000/api/
+    ProxyPassReverse /api/ http://backend:8000/api/
+
+    # SPA via internal frontend container
+    ProxyPass / http://frontend:80/
+    ProxyPassReverse / http://frontend:80/
+</VirtualHost>

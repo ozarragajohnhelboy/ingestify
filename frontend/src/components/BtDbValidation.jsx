@@ -1,22 +1,40 @@
+/** Max issue rows shown per category; additional issues are summarized below. */
+const ISSUE_PREVIEW_ROWS = 3;
+
+function linePrefix(item) {
+  const line = item?.line;
+  if (line == null || line === "") return "";
+  return `Line ${line} · `;
+}
 
 const ISSUE_SECTIONS = [
-  { key: "empty_cells", label: "Empty count cells", detail: (item) => `${item.time} · ${item.column}` },
+  {
+    key: "empty_cells",
+    label: "Empty count cells",
+    detail: (item) => `${linePrefix(item)}${item.time} · ${item.column}`,
+  },
   {
     key: "decimal_count_cells",
     label: "Decimal count cells",
-    detail: (item) => `${item.time} · ${item.column} = "${item.value}" (must be whole number)`,
+    detail: (item) =>
+      `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}" (must be whole number)`,
   },
   {
     key: "negative_count_cells",
     label: "Negative count cells",
-    detail: (item) => `${item.time} · ${item.column} = "${item.value}" (must be zero or greater)`,
+    detail: (item) =>
+      `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}" (must be zero or greater)`,
   },
   {
     key: "invalid_numeric_cells",
     label: "Non-numeric count cells",
-    detail: (item) => `${item.time} · ${item.column} = "${item.value}"`,
+    detail: (item) => `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}"`,
   },
-  { key: "null_count_values", label: "Null count values in database", detail: (item) => `${item.interval} · ${item.column}` },
+  {
+    key: "null_count_values",
+    label: "Null count values in database",
+    detail: (item) => `${linePrefix(item)}${item.interval} · ${item.column}`,
+  },
   {
     key: "validation_incomplete",
     label: "Validation could not run",
@@ -172,15 +190,18 @@ export function BtDbValidationPanel({
                             <span className="tabular-nums text-amber-400/90">({items.length})</span>
                           </summary>
                           <ul className={`mt-1.5 space-y-1 text-xs font-mono ${theme.textMuted}`}>
-                            {items.slice(0, 12).map((item, idx) => (
+                            {items.slice(0, ISSUE_PREVIEW_ROWS).map((item, idx) => (
                               <li key={`${key}-${idx}`} className="break-all">
                                 {detail(item)}
                               </li>
                             ))}
-                            {items.length > 12 ? (
-                              <li className="font-sans not-italic">+{items.length - 12} more</li>
-                            ) : null}
                           </ul>
+                          {items.length > ISSUE_PREVIEW_ROWS ? (
+                            <p className={`mt-1 text-[11px] font-sans ${theme.textMuted}`}>
+                              +{items.length - ISSUE_PREVIEW_ROWS} more issue
+                              {items.length - ISSUE_PREVIEW_ROWS === 1 ? "" : "s"} in this category
+                            </p>
+                          ) : null}
                         </details>
                       );
                     })}

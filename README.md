@@ -1,22 +1,18 @@
 # bt-upload-app
 An uploader application for BT’s manual count that directly uploads to GCS and automatically organizes the folder structure. The app also includes validation messages for the folder being uploaded.
 
-## Docker + automatic Windows username (no Python install)
+## Authentication (Apache + Kerberos/GSSAPI + LDAP)
 
-Uploads record `created_by` from a small **user-agent** on your PC (`127.0.0.1:9876`).
-It must run on the **Windows host** (not inside a container).
+**Apache runs in Docker** (`apache` service on port 80). With a keytab from IT, users get domain SSO; the API receives `X-Remote-User` and resolves **display name** via LDAP into `created_by`.
 
-| Situation | Command |
-|-----------|---------|
-| **First time** on this PC | `./scripts/docker-up.sh up -d --build` (installs agent + compose) |
-| **After that** (agent in Startup) | `docker compose up -d --build` — OK if username already shows in the app header |
-| **Want plain `docker compose` always** (WSL) | One-time: `./scripts/install-docker-compose-hook.sh` then `source ~/.bashrc` |
+See [docs/apache-gssapi.md](docs/apache-gssapi.md) and [deploy/apache/README.md](deploy/apache/README.md).
 
-The user-agent runs on the Windows host (not in Docker). Use `docker-up` scripts or the WSL hook once per PC.
-On Windows, if the agent fails to bind, run `ensure-user-agent.ps1` as Administrator once (see `desktop/user-agent/README.md`).
+```bash
+docker compose up -d --build
+# App URL: http://localhost (apache) — not :10000
+```
 
-If the header has no username after `docker compose up`, run once:
-`powershell.exe -File scripts/ensure-user-agent.ps1` (from repo root on Windows path).
+Without keytab (local): set `WINDOWS_USER` in `.env`. Direct `http://localhost:10010/api/...` without auth still returns **401**.
 
 ## Live operations
 
@@ -27,7 +23,7 @@ If the header has no username after `docker compose up`, run once:
 
 Set `BACKEND_BASE_URL`, `TRJ_SOURCE_PREFIX`, `TRJ_PROJECT_ID`, and `TRJ_LOCATION_ID` if you want to point the run at a live environment with existing GCS/TRJ data.
 
-Default local app ports are now `http://localhost:10010` for the backend and `http://localhost:10000` for the frontend.
+Default ports: **`http://localhost`** (apache → frontend + API), backend debug `http://localhost:10010`.
 
 ## Backend unit tests & coverage (70% gate)
 

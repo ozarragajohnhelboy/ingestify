@@ -1,0 +1,16 @@
+{
+  "name": "bt-upload-auth-server",
+  "version": "1.0.0",
+  "description": "NTLM → LDAP → JWT auth gateway for BT Upload App",
+  "main": "auth-server.js",
+  "scripts": {
+    "start": "node auth-server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "express-ntlm": "^2.6.1",
+    "jsonwebtoken": "^9.0.2",
+    "ldapjs": "^3.0.7"
+  }
+}

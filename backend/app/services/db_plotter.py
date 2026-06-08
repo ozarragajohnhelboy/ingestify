@@ -566,7 +566,7 @@ def _insert_tbl_job_trans_batch(
 
 
 def _find_existing_trans_id_by_object(conn: Any, proj_id: str, object_name: str) -> str | None:
-    """Find a prior plot for the same project + GCS object path (re-upload replaces this record)."""
+    """Find the latest plot for the same project + GCS object path (newest created_at)."""
     norm_object = normalize_plot_object_name(object_name)
     row = conn.execute(
         text(
@@ -793,7 +793,8 @@ def plot_csv_file(
     TTST, Class 1–13). Links to dim_loc only when a Locations List row already exists;
     otherwise loc_id stays NULL.
 
-    Re-upload of the same GCS object path deletes old tbl_job_trans rows and refreshes dim_job_trans.
+    Each plot appends a new dim_job_trans source row and new tbl_job_trans interval rows.
+    Re-upload of the same GCS object path does not delete prior database rows.
     Same filename in different folders (different object paths) each get their own trans_id.
     """
     engine = get_engine()
@@ -851,36 +852,15 @@ def plot_csv_file(
                 project_code=project_code,
             )
 
-            existing_trans_id = _find_existing_trans_id_by_object(conn, proj_id, object_name)
-            replaced = bool(existing_trans_id)
-            trans_id = existing_trans_id or str(uuid.uuid4())
-
-            # Same object path → keep trans_id, wipe interval rows, update file metadata.
-            if existing_trans_id:
-                deleted = _delete_tbl_job_trans_for_trans(conn, trans_id)
-                _update_dim_job_trans_source(
-                    conn,
-                    trans_id=trans_id,
-                    proj_id=proj_id,
-                    file_name=file_name,
-                    dim_payload=dim_payload,
-                    created_by=created_by,
-                )
-                logger.info(
-                    "plot_csv_file: replacing existing CSV plot trans_id=%s file=%s (deleted %d rows)",
-                    trans_id,
-                    file_name,
-                    deleted,
-                )
-            else:
-                _insert_dim_job_trans_source(
-                    conn,
-                    trans_id=trans_id,
-                    proj_id=proj_id,
-                    file_name=file_name,
-                    dim_payload=dim_payload,
-                    created_by=created_by,
-                )
+            trans_id = str(uuid.uuid4())
+            _insert_dim_job_trans_source(
+                conn,
+                trans_id=trans_id,
+                proj_id=proj_id,
+                file_name=file_name,
+                dim_payload=dim_payload,
+                created_by=created_by,
+            )
 
             if location_index and not loc_id:
                 logger.warning(
@@ -900,10 +880,8 @@ def plot_csv_file(
             )
             _insert_tbl_job_trans_batch(conn, batch)
 
-        action = "replaced" if replaced else "inserted"
         logger.info(
-            "plot_csv_file: %s %d tbl_job_trans rows for %s (trans_id=%s loc_id=%s location_index=%s)",
-            action,
+            "plot_csv_file: appended %d tbl_job_trans rows for %s (trans_id=%s loc_id=%s location_index=%s)",
             len(data_rows),
             filename,
             trans_id,
@@ -917,7 +895,8 @@ def plot_csv_file(
             "skipped_reason": None,
             "loc_id": loc_id,
             "location_index": location_index,
-            "replaced_existing": replaced,
+            "replaced_existing": False,
+            "appended_new_source": True,
         }
     except Exception as exc:
         logger.exception("plot_csv_file DB error for %s", filename)

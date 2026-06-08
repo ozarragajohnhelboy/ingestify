@@ -1,0 +1,20 @@
+# Generated at container start when no keytab (local dev). No GSSAPI — use WINDOWS_USER on backend.
+<VirtualHost *:80>
+    ServerName ${APACHE_SERVER_NAME}
+
+    ProxyPreserveHost On
+    ProxyTimeout 600
+    LimitRequestBody 0
+
+    # Auth-server (Express NTLM → JWT gateway)
+    ProxyPass /auth/ http://auth-server:3001/
+    ProxyPassReverse /auth/ http://auth-server:3001/
+
+    # FastAPI backend
+    ProxyPass /api/ http://backend:8000/api/
+    ProxyPassReverse /api/ http://backend:8000/api/
+
+    # React SPA
+    ProxyPass / http://frontend:80/
+    ProxyPassReverse / http://frontend:80/
+</VirtualHost>

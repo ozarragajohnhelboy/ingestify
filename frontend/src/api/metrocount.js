@@ -1,18 +1,5 @@
-import axios from "axios";
+import { api } from "./client.js";
 import { waitForJob } from "./jobs.js";
-import { getCreatedBy } from "./ad.js";
-
-const api = axios.create({
-  baseURL: "/api",
-  timeout: 600000,
-});
-
-// Attach X-Created-By header when an AD user has been resolved.
-api.interceptors.request.use((config) => {
-  const user = getCreatedBy();
-  if (user) config.headers["X-Created-By"] = user;
-  return config;
-});
 
 function correlationHeaders(requestId) {
   return requestId ? { "X-Request-ID": requestId } : {};
