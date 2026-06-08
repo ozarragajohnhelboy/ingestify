@@ -15,6 +15,9 @@ const AD_DC       = process.env.AD_DC       || "samba-ad.ad.one-nds.net";
 const AD_BASE_DN  = process.env.AD_BASE_DN  || "DC=ad,DC=one-nds,DC=net";
 const AD_BIND_USER= process.env.AD_BIND_USER;    // e.g. sa_app_ldap@ad.one-nds.net
 const AD_BIND_PW  = process.env.AD_BIND_PASSWORD;
+const AD_LDAP_URL = process.env.AD_LDAP_URL || `ldap://${AD_DC}:389`;
+const LDAP_CONNECT_MS = parseInt(process.env.LDAP_CONNECT_TIMEOUT_MS || "10000", 10);
+const LDAP_OP_MS      = parseInt(process.env.LDAP_TIMEOUT_MS || "10000", 10);
 
 const missing = [];
 if (!JWT_SECRET)   missing.push("JWT_SECRET");
@@ -51,19 +54,43 @@ app.use(cors({
 }));
 
 // ── LDAP helper ───────────────────────────────────────────────────────────────
+function createLdapClient() {
+  return ldap.createClient({
+    url: AD_LDAP_URL,
+    connectTimeout: LDAP_CONNECT_MS,
+    timeout: LDAP_OP_MS,
+    reconnect: false,
+  });
+}
+
+function closeLdapClient(client) {
+  if (!client) return;
+  try { client.unbind(); } catch { /* already closed */ }
+  try { client.destroy(); } catch { /* already destroyed */ }
+}
+
 function lookupAdUser(sAMAccountName) {
   return new Promise((resolve, reject) => {
-    const client = ldap.createClient({ url: `ldap://${AD_DC}` });
+    let settled = false;
+    const finish = (err, result) => {
+      if (settled) return;
+      settled = true;
+      closeLdapClient(client);
+      if (err) reject(err);
+      else resolve(result);
+    };
+
+    const client = createLdapClient();
 
     client.on("error", (err) => {
-      client.destroy();
-      reject(err);
+      console.error("[LDAP] connection error:", err.message, "| url:", AD_LDAP_URL);
+      finish(new Error(`LDAP connection failed: ${err.message}`));
     });
 
     client.bind(AD_BIND_USER, AD_BIND_PW, (bindErr) => {
       if (bindErr) {
-        client.destroy();
-        return reject(bindErr);
+        console.error("[LDAP] bind failed:", bindErr.message, "| user:", AD_BIND_USER);
+        return finish(new Error(`LDAP bind failed: ${bindErr.message}`));
       }
 
       const opts = {
@@ -74,25 +101,47 @@ function lookupAdUser(sAMAccountName) {
 
       client.search(AD_BASE_DN, opts, (searchErr, res) => {
         if (searchErr) {
-          client.destroy();
-          return reject(searchErr);
+          console.error("[LDAP] search failed:", searchErr.message);
+          return finish(new Error(`LDAP search failed: ${searchErr.message}`));
         }
 
         const entries = [];
         res.on("searchEntry", (entry) => entries.push(entry.pojo));
-        res.on("error",       (err)   => { client.destroy(); reject(err); });
-        res.on("end",         ()      => {
-          client.unbind();
-          if (!entries.length) return resolve(null);
+        res.on("error", (err) => {
+          console.error("[LDAP] search stream error:", err.message);
+          finish(new Error(`LDAP search error: ${err.message}`));
+        });
+        res.on("end", () => {
+          if (!entries.length) return finish(null, null);
           const attrs = {};
           for (const a of entries[0].attributes) attrs[a.type] = a.values[0] || "";
-          resolve({
+          finish(null, {
             username: attrs.sAMAccountName || sAMAccountName,
             name:     attrs.displayName    || sAMAccountName,
             email:    attrs.mail           || "",
           });
         });
       });
+    });
+  });
+}
+
+/** Startup probe — logs whether the auth-server container can reach AD. */
+function probeLdap() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok, detail) => {
+      if (settled) return;
+      settled = true;
+      closeLdapClient(client);
+      resolve({ ok, detail });
+    };
+
+    const client = createLdapClient();
+    client.on("error", (err) => finish(false, err.message));
+    client.bind(AD_BIND_USER, AD_BIND_PW, (bindErr) => {
+      if (bindErr) return finish(false, bindErr.message);
+      finish(true, "bind ok");
     });
   });
 }
@@ -201,6 +250,10 @@ app.get("/health", (_req, res) => res.json({ status: "ok", service: "bt-upload-a
 
 app.listen(PORT, () => {
   console.log(`[auth-server] Listening on port ${PORT}`);
-  console.log(`[auth-server] AD: ldap://${AD_DC}  Base: ${AD_BASE_DN}`);
+  console.log(`[auth-server] LDAP url: ${AD_LDAP_URL}  Base: ${AD_BASE_DN}`);
   console.log(`[auth-server] CORS origins: ${CORS_ORIGINS.join(", ")}`);
+  probeLdap().then(({ ok, detail }) => {
+    if (ok) console.log("[auth-server] LDAP startup probe: OK");
+    else console.error("[auth-server] LDAP startup probe FAILED:", detail);
+  });
 });
