@@ -1,6 +1,21 @@
 from __future__ import annotations
 
-from app.processors.metrocount import build_mc_process_result, detect_mc_txt_kind, normalize_mc_txt_rows, parse_mc_txt_file
+from app.processors.metrocount import (
+    build_mc_process_result,
+    detect_mc_txt_kind,
+    mc_volume_requires_direction_choice,
+    normalize_mc_txt_rows,
+    parse_mc_txt_file,
+    validate_mc_preupload_file,
+    validate_mc_upload_file,
+)
+
+
+def test_extract_mc_loc_index_from_filename() -> None:
+    from app.processors.metrocount import extract_mc_loc_index_from_filename
+
+    assert extract_mc_loc_index_from_filename("000123.txt") == "123"
+    assert extract_mc_loc_index_from_filename("00004785_EB.prn") == "4785"
 
 
 def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
@@ -36,6 +51,7 @@ def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
     assert "source_headers" in rows[0]["payload"]
     assert rows[0]["payload"]["source_headers"].get("kind") == "volume"
     assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert "raw_text" not in rows[0]["payload"]["source_headers"]
     assert parsed.get("header_lines_raw")
     assert any("MetroCount Traffic Executive" in line for line in parsed["header_lines_raw"])
     assert parsed.get("footer_lines_raw")
@@ -76,6 +92,7 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert "source_headers" in rows[0]["payload"]
     assert rows[0]["payload"]["source_headers"].get("kind") == "class"
     assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert "raw_text" not in rows[0]["payload"]["source_headers"]
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("*BEGIN")
     assert parsed.get("footer_lines_raw") == []
@@ -97,11 +114,12 @@ def test_build_process_result_returns_auto_classified_payload(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    result = build_mc_process_result(path)
+    result = build_mc_process_result(path, class_movement_override="ST")
     assert result is not None
     assert result["kind"] == "volume"
     assert result["row_count"] == 1
     assert result["rows"][0]["count_value"] == 1
+    assert result["rows"][0]["movement"] == "ST"
 
 
 def test_class_interval_start_uses_start_of_hour(tmp_path) -> None:
@@ -126,6 +144,55 @@ def test_class_interval_start_uses_start_of_hour(tmp_path) -> None:
     assert rows[0]["interval_start"].minute == 0
     assert rows[1]["interval_start"].hour == 23
     assert rows[1]["interval_start"].minute == 0
+
+
+def test_volume_without_direction_bound_requires_user_choice(tmp_path) -> None:
+    path = tmp_path / "00055001.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Site: [55001.VOL] MAIN ST",
+                "Input A: 4 - , A trigger first. - Lane= 1, Added to totals. (/2.000)",
+                "Input B: 0 - Unused or unknown. - Lane= 0, Added to totals. (/2.000)",
+                "Column Legend: Date,Time,A,B",
+                "2026-05-04,00:00, 5, 0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert mc_volume_requires_direction_choice(parsed, original_filename=path.name) is True
+    assert normalize_mc_txt_rows(parsed) == []
+    rows = normalize_mc_txt_rows(parsed, class_movement_override="ST")
+    assert rows[0]["movement"] == "ST"
+
+
+def test_volume_with_direction_bound_does_not_require_user_choice(tmp_path) -> None:
+    path = tmp_path / "00055002.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Site: [55002.VOL] MAIN ST",
+                "Input A: 3 - South bound, A trigger first. - Lane= 1, Added to totals. (/2.000)",
+                "Input B: 0 - Unused or unknown. - Lane= 0, Added to totals. (/2.000)",
+                "Column Legend: Date,Time,A,B",
+                "2026-05-04,00:00, 5, 0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert mc_volume_requires_direction_choice(parsed, original_filename=path.name) is False
+    rows = normalize_mc_txt_rows(parsed)
+    assert rows[0]["movement"] == "ST"
 
 
 def test_filename_direction_sets_volume_movement(tmp_path) -> None:
@@ -271,10 +338,216 @@ def test_two_tube_prn_volume_parses_lane_rows_and_direction_token(tmp_path) -> N
     assert "source_headers" in rows[0]["payload"]
     assert rows[0]["payload"]["source_headers"].get("format") == "two_tube"
     assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
+    assert "raw_text" not in rows[0]["payload"]["source_headers"]
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("040.ew.sa.pd")
     assert parsed.get("footer_lines_raw") == []
     assert isinstance(parsed.get("raw_text"), str)
+
+
+def _numeric_site_two_tube_prn_lines() -> list[str]:
+    return [
+        "311000099    311000099    01 0000 081225 2345 081325 0015 00 1 100    192  000",
+        "0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000",
+        "'Sample PRN Site     '                    '",
+        "01 01        0001",
+        "00 00",
+        "00 00",
+        "01 01 0 2400 0001",
+        "01 01 0 0015 0000",
+    ]
+
+
+def test_numeric_site_prn_volume_parses_header_and_zero_rows(tmp_path) -> None:
+    path = tmp_path / "311000099.prn"
+    path.write_text("\n".join(_numeric_site_two_tube_prn_lines()), encoding="utf-8")
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="311000099.prn")
+    assert kind == "volume"
+    assert errors == []
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["kind"] == "volume"
+    assert parsed.get("format") == "two_tube"
+    assert parsed.get("site_name") == "Sample PRN Site"
+    assert len(parsed.get("rows", [])) == 2
+    assert parsed["rows"][0]["lane_1"] == 1
+    assert parsed["rows"][0]["lane_2"] == 0
+    assert parsed["rows"][1]["lane_1"] == 0
+    assert parsed["rows"][1]["lane_2"] == 0
+
+
+def test_two_tube_prn_preupload_only_checks_file_type(tmp_path) -> None:
+    path = tmp_path / "311000099.prn"
+    path.write_text("\n".join(_numeric_site_two_tube_prn_lines()), encoding="utf-8")
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
+    assert kind == "volume"
+    assert errors == []
+
+
+def test_two_tube_prn_preupload_rejects_negative_counts(tmp_path) -> None:
+    lines = _numeric_site_two_tube_prn_lines()
+    lines[-1] = "01 01 0 0015 -0020"
+    path = tmp_path / "311000099.prn"
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
+    assert kind == "volume"
+    assert any("negative" in err.lower() for err in errors)
+
+
+def test_two_tube_prn_preupload_rejects_non_numeric_counts(tmp_path) -> None:
+    lines = _numeric_site_two_tube_prn_lines()
+    lines[-1] = "01 01 0 0015 ABCD"
+    path = tmp_path / "311000099.prn"
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
+    assert kind == "volume"
+    assert any("non-numeric" in err.lower() for err in errors)
+
+
+def test_numeric_site_prn_full_sample_detects_volume_and_parses_rows(tmp_path) -> None:
+    path = tmp_path / "311000099.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "311000099    311000099    01 0000 081225 2345 081325 0015 00 1 100    192  000",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000",
+                "'Lincoln Parish      '                    '",
+                "01 01        0001",
+                "00 00",
+                "00 00",
+                "01 01 0 2400 0001",
+                "01 01 0 0015 0000",
+                "01 01 0 0030 0003",
+                "01 01 0 0045 0001",
+                "01 01 0 0100 0001",
+                "01 01 0 0115 0000",
+                "01 01 0 0130 0000",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert detect_mc_txt_kind(path) == "volume"
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
+    assert pre_kind == "volume"
+    assert pre_errors == []
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["kind"] == "volume"
+    assert parsed.get("format") == "two_tube"
+    assert len(parsed.get("rows", [])) == 7
+    assert mc_volume_requires_direction_choice(parsed, original_filename="311000099.prn") is True
+
+    result = build_mc_process_result(path, class_movement_override="NT")
+    assert result is not None
+    assert result["kind"] == "volume"
+    assert result["row_count"] == 14
+
+
+def test_two_tube_prn_preupload_passes_header_only_without_data_rows(tmp_path) -> None:
+    path = tmp_path / "311000099.prn"
+    path.write_text(
+        "\n".join(_numeric_site_two_tube_prn_lines()[:3]),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
+    assert kind == "volume"
+    assert errors == []
+
+
+def test_two_tube_prn_end_time_semantics_offsets_first_row_by_interval(tmp_path) -> None:
+    path = tmp_path / "040_offset.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "040.ew.sa.pd va39xmfx0000 01 0000 102725 2400 102725 0060 02 2 100    54   210",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 24000000",
+                "'                    '                    'sells station road",
+                "01 02        0001 0002",
+                "00 00",
+                "01 01 2 0100 0001 0001",
+                "01 01 2 0200 0002 0001",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed.get("time_semantics") == "end_time"
+    assert parsed.get("detected_time_semantics") == "end_time"
+    rows = parsed.get("rows", [])
+    assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "102725 00:00"
+    assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "102725 01:00"
+
+
+def test_two_tube_prn_always_maps_end_time_rows_to_interval_start(tmp_path) -> None:
+    path = tmp_path / "311000099_start.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "311000099    311000099    01 0000 081225 2345 081325 0015 00 1 100    192  000",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000",
+                "'Lincoln Parish      '                    '",
+                "01 01        0001",
+                "00 00",
+                "00 00",
+                "01 01 0 2400 0001",
+                "01 01 0 0015 0000",
+                "01 01 0 0030 0003",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed.get("time_semantics") == "end_time"
+    assert parsed.get("detected_time_semantics") == "start_time"
+    rows = parsed.get("rows", [])
+    assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "081225 23:45"
+    assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:00"
+    assert rows[2]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:15"
+
+
+def test_two_tube_prn_multi_day_header_avoids_false_duplicate_timestamps(tmp_path) -> None:
+    path = tmp_path / "multi_day.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "311000099    311000099    01 0000 081225 2345 081325 0015 00 1 100    192  000",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000",
+                "'Lincoln Parish      '                    '",
+                "01 01        0001",
+                "00 00",
+                "00 00",
+                "01 01 0 2345 0002",
+                "01 01 0 2400 0001",
+                "01 01 0 0015 0000",
+                "01 01 0 0030 0003",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="multi_day.prn")
+    assert kind == "volume"
+    assert errors == []
+    assert not any("duplicate timestamp" in warning.lower() for warning in warnings)
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    rows = parsed.get("rows", [])
+    starts = [row["interval_start"] for row in rows]
+    assert len(starts) == len(set(starts))
+    assert rows[-1]["interval_start"].strftime("%m%d%y %H:%M") == "081325 00:15"
 
 
 def test_class_metadata_includes_footer_lines_for_reconstruction(tmp_path) -> None:

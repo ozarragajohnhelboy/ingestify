@@ -23,6 +23,7 @@ const FILE_ISSUE_SECTIONS = [
   { key: "null_movements", label: "Trajectory records missing movement direction", group: "Saved record completeness", detail: (item) => `${item.interval} - ${item.count} record(s)` },
   { key: "null_count_values", label: "Trajectory records missing vehicle count", group: "Saved record completeness", detail: (item) => `${item.interval} - ${item.count} record(s)` },
   { key: "unexpected_count_values", label: "Vehicle movement records with invalid count", group: "Saved record consistency", detail: (item) => `${item.interval} - ${item.count} record(s)` },
+  { key: "invalid_type_codes", label: "Vehicle records with invalid type code", group: "Saved record consistency", detail: (item) => item.detail || `${item.interval} - ${item.count} record(s)` },
   { key: "missing_entry_exit", label: "Trajectory records missing entry/exit direction", group: "Saved record consistency", detail: (item) => `${item.interval} - ${item.count} value(s)` },
   {
     key: "row_count_mismatches",

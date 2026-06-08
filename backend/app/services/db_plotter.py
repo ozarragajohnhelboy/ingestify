@@ -324,6 +324,40 @@ def _resolve_loc_id(
     return _find_loc_id_by_index(conn, proj_id, location_index)
 
 
+def ensure_dim_loc_for_metrocount(
+    conn: Any,
+    *,
+    proj_id: str,
+    location_index: str,
+    source_file: str | None = None,
+    site_name: str | None = None,
+) -> str | None:
+    """
+    Ensure dim_loc exists for a MetroCount file site prefix (loc_index).
+
+    Inserts a minimal dim_loc row when none exists for this project + loc_index.
+    """
+    refresh_dim_loc_schema_cache()
+    dim_payload: dict[str, Any] = {
+        "location_index": location_index,
+        "source": "metrocount",
+    }
+    if source_file:
+        dim_payload["source_file"] = source_file
+    if site_name:
+        dim_payload["site_name"] = site_name
+    return _ensure_dim_loc_location_index(
+        conn,
+        proj_id=proj_id,
+        location_index=location_index,
+        ns="",
+        ew="",
+        city=None,
+        source_file=source_file,
+        dim_payload=dim_payload,
+    )
+
+
 def _ensure_loc_id_for_csv(
     conn: Any,
     proj_id: str,

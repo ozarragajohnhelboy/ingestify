@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 
 from app.models.generator import DimJobTrans
 from app.services import job_trans_store
-from app.services.vehicle_type_lookup import canonicalize_types_for_storage
 
 _FPS = 25.0
 _MOVEMENT_BY_ENTRY_EXIT = {
@@ -120,6 +119,40 @@ def load_trj_payload_bytes(raw: bytes, *, suffix: str = "") -> dict:
     return _decode_cbor_value(cbor2.loads(raw))
 
 
+def validate_trj_payload_schema(payload: object) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid TRJ schema: decoded payload must be an object.")
+
+    zones = payload.get("zones")
+    if not isinstance(zones, list):
+        raise ValueError("Invalid TRJ schema: payload.zones must be an array.")
+
+    for zone_index, zone in enumerate(zones):
+        if not isinstance(zone, dict):
+            raise ValueError(f"Invalid TRJ schema: zones[{zone_index}] must be an object.")
+
+        trajectories = zone.get("trajectories")
+        if not isinstance(trajectories, list):
+            raise ValueError(
+                f"Invalid TRJ schema: zones[{zone_index}].trajectories must be an array."
+            )
+
+        for trajectory_index, trajectory in enumerate(trajectories):
+            if not isinstance(trajectory, dict):
+                raise ValueError(
+                    "Invalid TRJ schema: "
+                    f"zones[{zone_index}].trajectories[{trajectory_index}] must be an object."
+                )
+            types = trajectory.get("types")
+            if types is not None and not isinstance(types, list):
+                raise ValueError(
+                    "Invalid TRJ schema: "
+                    f"zones[{zone_index}].trajectories[{trajectory_index}].types must be an array."
+                )
+
+    return payload
+
+
 def build_trj_rows_from_payload(
     object_name: str | None,
     payload: dict,
@@ -130,20 +163,13 @@ def build_trj_rows_from_payload(
     if file_start is None:
         file_start = _parse_start_datetime_from_object_name(object_name)
 
+    payload = validate_trj_payload_schema(payload)
     zones = payload.get("zones", [])
-    if not isinstance(zones, list):
-        return rows
 
     for zone_index, zone in enumerate(zones):
-        if not isinstance(zone, dict):
-            continue
         trajectories = zone.get("trajectories", [])
-        if not isinstance(trajectories, list):
-            continue
 
         for trajectory_index, trajectory in enumerate(trajectories):
-            if not isinstance(trajectory, dict):
-                continue
             start_frame = _as_int(trajectory.get("start_frame"))
             end_frame = _as_int(trajectory.get("end_frame"))
             rows.append(
@@ -362,11 +388,6 @@ Input:
 Output:
     The created DimJobTrans record for the ingested TRJ file.
 """
-def _normalize_trj_row_types(db: Session, rows: list[dict], *, object_name: str | None) -> None:
-    for row in rows:
-        row["types"] = canonicalize_types_for_storage(db, row.get("types"), object_name=object_name)
-
-
 def ingest_trj_file(
     db: Session,
     *,
@@ -377,7 +398,6 @@ def ingest_trj_file(
     object_name = source.get("object_name")
     capture_date = _parse_start_datetime_from_object_name(object_name)
     rows = build_trj_rows(object_name, Path(local_path), file_start=capture_date)
-    _normalize_trj_row_types(db, rows, object_name=object_name)
     dim = job_trans_store.create_dim_job_trans(
         db,
         run=run,
@@ -406,7 +426,6 @@ def ingest_trj_bytes(
     capture_date = _parse_start_datetime_from_object_name(object_name)
     payload = load_trj_payload_bytes(content, suffix=Path(str(object_name or "")).suffix)
     rows = build_trj_rows_from_payload(object_name, payload, file_start=capture_date)
-    _normalize_trj_row_types(db, rows, object_name=object_name)
     dim = job_trans_store.create_dim_job_trans(
         db,
         run=run,

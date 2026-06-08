@@ -400,11 +400,40 @@ def create_mc_dim_job_trans(
     row.payload = {**(row.payload or {}), **(_clean_dim_payload(payload) or {})}
     if status in {"downloaded", "reused"}:
         row._payload_set("ingest_status", status)
-    if file_name:
-        sync_project_identity_from_source(db, row, file_name)
     db.add(row)
     db.flush()
     return row
+
+
+def ensure_mc_loc_id_for_file(
+    db: Session,
+    *,
+    dim: DimJobTrans,
+    filename: str | None,
+    site_name: str | None = None,
+) -> tuple[UUID | None, str | None]:
+    """Ensure dim_loc for MetroCount site prefix; return (loc_id, loc_index)."""
+    if not dim.proj_id or not filename:
+        return None, None
+    from app.processors.metrocount import extract_mc_loc_index_from_filename
+    from app.services.db_plotter import ensure_dim_loc_for_metrocount
+
+    loc_index = extract_mc_loc_index_from_filename(filename)
+    if not loc_index:
+        return None, None
+    loc_id_text = ensure_dim_loc_for_metrocount(
+        db.connection(),
+        proj_id=str(dim.proj_id),
+        location_index=loc_index,
+        source_file=Path(filename).name if filename else None,
+        site_name=site_name,
+    )
+    if not loc_id_text:
+        return None, loc_index
+    try:
+        return UUID(str(loc_id_text)), loc_index
+    except ValueError:
+        return None, loc_index
 
 
 def create_dim_job_trans(
@@ -551,6 +580,39 @@ def find_existing_sources_by_hashes(
         .order_by(DimJobTrans.created_at.desc())
     )
     return list(db.scalars(stmt).all())
+
+
+def find_existing_source_by_filename(
+    db: Session,
+    *,
+    proj_id: UUID | None,
+    source: str | Collection[str],
+    file_name: str,
+    exclude_trans_id: UUID | str | None = None,
+) -> DimJobTrans | None:
+    rows = find_existing_sources_by_filenames(
+        db,
+        proj_id=proj_id,
+        source=source,
+        file_names=[file_name],
+    )
+    if exclude_trans_id is not None:
+        exclude_uid = (
+            exclude_trans_id
+            if isinstance(exclude_trans_id, UUID)
+            else UUID(str(exclude_trans_id))
+        )
+        rows = [row for row in rows if row.trans_id != exclude_uid]
+    return rows[0] if rows else None
+
+
+def delete_tbl_job_trans_for_dim(db: Session, dim: DimJobTrans) -> int:
+    deleted = (
+        db.query(JobTrans)
+        .filter(JobTrans.trans_id == dim.trans_id)
+        .delete(synchronize_session=False)
+    )
+    return int(deleted or 0)
 
 
 def find_existing_sources_by_filenames(
@@ -727,15 +789,16 @@ def insert_mc_txt_transactions(
     *,
     dim: DimJobTrans,
     rows: list[dict],
+    loc_id: UUID | None = None,
 ) -> int:
-    return insert_mc_txt_transactions_bulk(db, row_groups=[(dim, rows)])
+    return insert_mc_txt_transactions_bulk(db, row_groups=[(dim, rows, loc_id)])
 
 
-def _mc_row_mapping(*, dim: DimJobTrans, row: dict, sequence_index: int) -> dict:
+def _mc_row_mapping(*, dim: DimJobTrans, row: dict, sequence_index: int, loc_id: UUID | None = None) -> dict:
     return {
         "id": uuid.uuid4(),
         "trans_id": dim.trans_id,
-        "loc_id": None,
+        "loc_id": loc_id,
         "created_by": dim.created_by,
         "sequence_index": sequence_index,
         "interval_start": row.get("interval_start"),
@@ -749,11 +812,11 @@ def _mc_row_mapping(*, dim: DimJobTrans, row: dict, sequence_index: int) -> dict
     }
 
 
-def _mc_bulk_mappings(row_groups: list[tuple[DimJobTrans, list[dict]]]) -> list[dict]:
+def _mc_bulk_mappings(row_groups: list[tuple[DimJobTrans, list[dict], UUID | None]]) -> list[dict]:
     mappings: list[dict] = []
-    for dim, rows in row_groups:
+    for dim, rows, loc_id in row_groups:
         for idx, row in enumerate(rows):
-            mappings.append(_mc_row_mapping(dim=dim, row=row, sequence_index=idx))
+            mappings.append(_mc_row_mapping(dim=dim, row=row, sequence_index=idx, loc_id=loc_id))
     return mappings
 
 
@@ -821,9 +884,17 @@ def _insert_mc_with_bulk_mappings(db: Session, mappings: list[dict]) -> int:
 def insert_mc_txt_transactions_bulk(
     db: Session,
     *,
-    row_groups: list[tuple[DimJobTrans, list[dict]]],
+    row_groups: list[tuple[DimJobTrans, list[dict], UUID | None] | tuple[DimJobTrans, list[dict]]],
 ) -> int:
-    mappings = _mc_bulk_mappings(row_groups)
+    normalized_groups: list[tuple[DimJobTrans, list[dict], UUID | None]] = []
+    for group in row_groups:
+        if len(group) == 3:
+            normalized_groups.append(group)
+        else:
+            dim, rows = group
+            loc_id, _ = ensure_mc_loc_id_for_file(db, dim=dim, filename=dim.file_name or dim.object_name)
+            normalized_groups.append((dim, rows, loc_id))
+    mappings = _mc_bulk_mappings(normalized_groups)
     if not mappings:
         return 0
 

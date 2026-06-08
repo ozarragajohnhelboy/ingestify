@@ -5,6 +5,7 @@ from app.services.trj_job_trans_validate import (
     _find_missing_intervals,
     _find_source_file_for_interval,
     _find_missing_trj_file_windows,
+    _invalid_type_code_summary,
     _latest_trj_run,
 )
 
@@ -54,6 +55,36 @@ def test_trj_file_issues_flags_row_count_mismatch() -> None:
     )
     assert issues["row_count_mismatches"][0]["expected"] == "3"
     assert issues["row_count_mismatches"][0]["actual"] == "2"
+
+
+def test_trj_file_issues_flags_invalid_type_codes() -> None:
+    type_summary = _invalid_type_code_summary(
+        [
+            {"types": ["FHWA1"], "count_value": 2},
+            {"types": ["UNKNOWN"], "count_value": 3},
+            {"types": [], "count_value": 1},
+        ],
+        {"FHWA1"},
+    )
+    issues = _file_issues(
+        {
+            "file_name": "20240101_084500.trj",
+            "capture_date": datetime(2024, 1, 1, 8, 45),
+            "payload": {"trajectory_count": 6},
+            "row_count": 6,
+            "null_interval_count": 0,
+            "null_movement_count": 0,
+            "null_entry_count": 0,
+            "null_exit_count": 0,
+            "null_count_count": 0,
+            "unexpected_count_count": 0,
+            **type_summary,
+        }
+    )
+
+    assert issues["invalid_type_codes"][0]["count"] == "4"
+    assert "UNKNOWN" in issues["invalid_type_codes"][0]["detail"]
+    assert "missing a vehicle type code" in issues["invalid_type_codes"][0]["detail"]
 
 
 def test_trj_missing_file_window_expands_to_two_15_minute_intervals() -> None:

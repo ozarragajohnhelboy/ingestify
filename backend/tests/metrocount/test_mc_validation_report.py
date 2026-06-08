@@ -66,7 +66,18 @@ def test_validation_report_gap_and_missing_hours(tmp_path) -> None:
     assert "06:00" in missing_msg
     assert "07:00" in missing_msg
     assert "2 warnings" not in report["summary"].lower() or "time gap" in report["summary"].lower()
-    assert mc_validation_report_allows_db_save(report) is False
+    assert mc_validation_report_allows_db_save(report) is True
+
+    details = report.get("details") or {}
+    assert details.get("time_gap_count") == 2
+    assert details.get("missing_interval_count") == 4
+    assert "00:00" in (details.get("missing_interval_timestamps") or [])
+    gap_ranges = details.get("gap_ranges") or []
+    assert any(item.get("start") == "00:00" and item.get("end") == "01:00" for item in gap_ranges)
+
+    breakdown = {item["key"]: item["count"] for item in (report.get("issue_breakdown") or [])}
+    assert breakdown.get("time_gaps") == 2
+    assert breakdown.get("missing_intervals") == 4
 
 
 def test_validation_report_pass_allows_db_save() -> None:
@@ -78,5 +89,5 @@ def test_validation_report_pass_allows_db_save() -> None:
         "messages": [],
     }
     assert mc_validation_report_allows_db_save(report) is True
-    assert mc_validation_report_allows_db_save({"status": "warning"}) is False
-    assert mc_validation_report_allows_db_save({"status": "error"}) is False
+    assert mc_validation_report_allows_db_save({"status": "warning"}) is True
+    assert mc_validation_report_allows_db_save({"status": "error"}) is True

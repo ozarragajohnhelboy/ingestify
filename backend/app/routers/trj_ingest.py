@@ -16,7 +16,7 @@ from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvel
 from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
 from app.services.gcs_client import get_gcs_client
 from app.services.rabbitmq_client import publish_message
-from app.services.raw_ingest import load_trj_payload_bytes
+from app.services.raw_ingest import load_trj_payload_bytes, validate_trj_payload_schema
 from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
 from app.services.trj_ingest import (
     build_trj_source_prefix,
@@ -135,6 +135,7 @@ class TrjValidationFileIssues(BaseModel):
     null_movements: list[TrjValidationIssueItem] = Field(default_factory=list)
     null_count_values: list[TrjValidationIssueItem] = Field(default_factory=list)
     unexpected_count_values: list[TrjValidationIssueItem] = Field(default_factory=list)
+    invalid_type_codes: list[TrjValidationIssueItem] = Field(default_factory=list)
     missing_entry_exit: list[TrjValidationIssueItem] = Field(default_factory=list)
     row_count_mismatches: list[TrjValidationIssueItem] = Field(default_factory=list)
 
@@ -281,8 +282,7 @@ def _validate_trj_blobs_for_detection(
                     blob.download_as_bytes(),
                     suffix=Path(object_name).suffix,
                 )
-                if not isinstance(payload, dict):
-                    raise ValueError("decoded payload is not an object")
+                validate_trj_payload_schema(payload)
             valid_blobs.append(blob)
         except Exception as exc:
             reason = (
