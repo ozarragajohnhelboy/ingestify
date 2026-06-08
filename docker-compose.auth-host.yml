@@ -1,0 +1,12 @@
+# Optional override — use ONLY when auth-server must reach AD via the host network (LDAP from Docker fails).
+# Deploy: docker compose -f docker-compose.yml -f docker-compose.auth-host.yml up -d --build
+#
+# Do NOT set AUTH_SERVER_NETWORK_MODE in .env — use this file instead.
+
+services:
+  auth-server:
+    network_mode: host
+
+  apache:
+    environment:
+      AUTH_SERVER_UPSTREAM: host.docker.internal:3001
