@@ -167,15 +167,17 @@ export function useBtUpload(shell = {}) {
 
   useEffect(() => {
     let cancelled = false;
-    fetchUploadLimits()
-      .then((data) => {
-        if (!cancelled) setUploadLimits(data);
-      })
-      .catch(() => {
-        if (!cancelled) setUploadLimits(null);
-      });
+    function loadLimits() {
+      if (!sessionStorage.getItem("bt_jwt")) return;
+      fetchUploadLimits()
+        .then((data) => { if (!cancelled) setUploadLimits(data); })
+        .catch(() => { if (!cancelled) setUploadLimits(null); });
+    }
+    loadLimits();
+    window.addEventListener("bt-auth-ready", loadLimits);
     return () => {
       cancelled = true;
+      window.removeEventListener("bt-auth-ready", loadLimits);
     };
   }, []);
 

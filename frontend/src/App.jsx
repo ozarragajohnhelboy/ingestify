@@ -15,8 +15,7 @@ import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { sanitizeProjectIdInput } from "./lib/uploadClassification.js";
-import { bootstrapAuth, fetchAdUser, shouldTryNtlm } from "./api/ad.js";
-import { LoginModal } from "./components/LoginModal.jsx";
+import { bootstrapAuth, fetchAdUser } from "./api/ad.js";
 import { fetchAppInfo } from "./api/ops.js";
 import appPackage from "../package.json";
 
@@ -205,7 +204,6 @@ export default function App() {
   const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   const [adUser, setAdUser] = useState(null);
-  const [showLogin, setShowLogin] = useState(false);
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
@@ -239,19 +237,19 @@ export default function App() {
     }
   }
 
-  // 1. Auth: silent NTLM on hostname only; manual login form on raw IP (dev).
+  // 1. NTLM bootstrap (browser prompt) → JWT, then load app data.
   useEffect(() => {
     const alive = { current: true };
     (async () => {
       if (!sessionStorage.getItem("bt_jwt")) {
-        if (shouldTryNtlm()) {
-          await bootstrapAuth().catch(() => {});
-        }
-        if (!sessionStorage.getItem("bt_jwt") && alive.current) {
-          setShowLogin(true);
-          return;
+        try {
+          const user = await bootstrapAuth();
+          if (user) window.dispatchEvent(new Event("bt-auth-ready"));
+        } catch {
+          // user cancelled browser prompt or auth failed
         }
       }
+      if (!alive.current) return;
       await loadAppData(alive);
     })();
     return () => { alive.current = false; };
@@ -637,18 +635,6 @@ export default function App() {
           onCancel={cancelReload}
           d={u.d}
           theme={u.theme}
-        />
-      )}
-      {showLogin && (
-        <LoginModal
-          d={u.d}
-          theme={u.theme}
-          onSuccess={async (user) => {
-            setShowLogin(false);
-            if (user?.name) setAdUser({ created_by: user.name, remote_user: user.username, sam_account_name: user.username });
-            const alive = { current: true };
-            await loadAppData(alive);
-          }}
         />
       )}
       <header
