@@ -17,5 +17,32 @@ export const GENERATED_FOLDERS = [
 export const UPLOAD_TABS = [
   { id: "bt", label: "BT Upload", short: "BT", subtitle: "" },
   { id: "trj", label: "TRJ Upload", short: "TRJ", subtitle: "" },
-  { id: "metrocount", label: "Metrocount .txt Upload", short: "Metrocount", subtitle: "" },
+  { id: "metrocount", label: "Tube count .txt /.prn Upload", short: "PRN / TXT", subtitle: "" },
 ];
+
+/** dim_proj.project_code placeholder when MetroCount upload has loc_index only (no project ID). */
+export const METROCOUNT_NO_PROJECT_ID = "NO_PROJ_ID";
+
+/** Resolve API project_ref from a bucket's Project ID field. */
+export function resolveMetrocountProjectRef(projectId, projectIdNotApplicable = false) {
+  if (projectIdNotApplicable) return METROCOUNT_NO_PROJECT_ID;
+  const text = String(projectId || "").trim();
+  return text || METROCOUNT_NO_PROJECT_ID;
+}
+
+/** Scope key for existing-file checks: same filename under different projects are distinct. */
+export function metrocountUploadScopeKey(projectRef, fileName) {
+  const project = String(projectRef || "").trim() || METROCOUNT_NO_PROJECT_ID;
+  const name = String(fileName || "").trim().toLowerCase();
+  return name ? `${project}:${name}` : "";
+}
+
+export function isMetrocountLocationOnlyGroup(projectId, projectIdNotApplicable = false) {
+  return Boolean(projectIdNotApplicable) || !String(projectId || "").trim();
+}
+
+export function metrocountProjectDisplayLabel(projectId, projectIdNotApplicable = false) {
+  return isMetrocountLocationOnlyGroup(projectId, projectIdNotApplicable)
+    ? "Location only"
+    : String(projectId || "").trim();
+}

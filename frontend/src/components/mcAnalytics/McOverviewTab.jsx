@@ -1,0 +1,93 @@
+import { DAYS } from "./constants.js";
+import { fmtHour } from "./utils.js";
+import { ChartTypeDropdown } from "./McChartPrimitives.jsx";
+import McVolumeOverTimeChart from "./McVolumeOverTimeChart.jsx";
+
+export default function McOverviewTab({
+  d,
+  theme,
+  kind,
+  chartTypes,
+  setChartType,
+  volumeAnomalies,
+  heatmap,
+  classIntervalSeries,
+  renderSingleSeries,
+  renderMultiSeries,
+}) {
+  const { card, secTitle, palette } = theme;
+
+  return (
+    <div className="space-y-4">
+      <McVolumeOverTimeChart
+        d={d}
+        theme={theme}
+        chartTypes={chartTypes}
+        setChartType={setChartType}
+        volumeAnomalies={volumeAnomalies}
+        renderSingleSeries={renderSingleSeries}
+      />
+
+      <div className={`${card} p-4`} data-mc-chart-export="Hour x Day Heatmap">
+        <p className={secTitle}>Traffic Pattern — Hour × Day of Week</p>
+        <div className="w-full overflow-x-auto">
+          <div className="inline-flex flex-col gap-1 min-w-max">
+            <div className="flex gap-1">
+              <div className="w-12" />
+              {Array.from({ length: 24 }, (_, h) => (
+                <div key={h} className={`w-10 text-center text-[10px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
+                  {h % 3 === 0 ? fmtHour(h) : ""}
+                </div>
+              ))}
+            </div>
+            {DAYS.map((day, dow) => {
+              if (!heatmap.activeDays[dow]) return null;
+              return (
+                <div key={day} className="flex gap-1 items-center">
+                  <div className={`w-12 text-[11px] font-medium text-right pr-2 ${d ? "text-slate-400" : "text-slate-500"}`}>{day}</div>
+                  {Array.from({ length: 24 }, (_, h) => {
+                    const val = heatmap.grid[h][dow];
+                    const isZero = val === 0;
+                    let cellColor = d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)";
+                    if (val > 0) {
+                      const ratio = Math.pow(Math.min(1, val / heatmap.max), 0.75);
+                      const hue = 120 - ratio * 120;
+                      cellColor = `hsl(${hue}, 85%, ${65 - ratio * 20}%)`;
+                    }
+                    return (
+                      <div key={h}
+                        title={isZero ? `${day} ${fmtHour(h)} → No data (gap)` : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles`}
+                        className={`w-10 h-8 rounded hover:ring-2 ${isZero ? "hover:ring-red-500" : "hover:ring-blue-400"} cursor-pointer border-2`}
+                        style={{
+                          background: isZero ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 6px)` : cellColor,
+                          borderColor: isZero ? (d ? "#ef4444" : "#dc2626") : "transparent",
+                          borderStyle: isZero ? "dashed" : "solid",
+                        }} />
+                    );
+                  })}
+                </div>
+              );
+            })}
+            <div className="flex items-center gap-2 mt-3 pl-12 flex-wrap">
+              <span className={`text-[10px] font-semibold ${d ? "text-green-400" : "text-green-600"}`}>Low (Green)</span>
+              <div className="w-24 h-2.5 rounded-full" style={{ background: "linear-gradient(to right, rgba(34,197,94,0.8), rgba(255,193,61,0.8), rgba(239,68,68,0.9))" }} />
+              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {heatmap.max.toLocaleString()}</span>
+              <span className="ml-2 inline-block w-3 h-3 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 2px, transparent 2px, transparent 5px)`, borderColor: d ? "#ef4444" : "#dc2626" }} />
+              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {kind === "class" && classIntervalSeries.keys.length > 0 && (
+        <div className={`${card} p-4`}>
+          <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+            <p className={secTitle + " mb-0"}>Class Type by Time Interval</p>
+            <ChartTypeDropdown chartKey="classInterval" value={chartTypes.classInterval} onChange={(v) => setChartType("classInterval", v)} d={d} />
+          </div>
+          {renderMultiSeries(chartTypes.classInterval, classIntervalSeries.data, classIntervalSeries.keys, classIntervalSeries.keys, palette, 260)}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -13,8 +13,13 @@ import { useTrjUpload } from "./hooks/TRJupload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
-import { UPLOAD_TABS } from "./lib/uploadConstants.js";
-import { sanitizeProjectIdInput } from "./lib/uploadClassification.js";
+import {
+  UPLOAD_TABS,
+  isMetrocountLocationOnlyGroup,
+  metrocountProjectDisplayLabel,
+} from "./lib/uploadConstants.js";
+import { parseProjectInput, sanitizeProjectIdInput } from "./lib/uploadClassification.js";
+import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
 import { bootstrapAuth, fetchAdUser } from "./api/ad.js";
 import { fetchAppInfo } from "./api/ops.js";
 import appPackage from "../package.json";
@@ -29,6 +34,8 @@ const APP_VERSION = appPackage.version || "unknown";
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
   const remaining = Math.max(0, existingFiles.length - preview.length);
+  const projectLabel = (row) =>
+    row.project_ref ? metrocountProjectDisplayLabel(row.project_ref) : null;
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
@@ -48,6 +55,9 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
           {preview.map((row, index) => (
             <li key={`${row.file_name}-${index}`} className={`flex flex-wrap items-center gap-2 ${theme.text}`}>
               <span className="font-mono break-all">{row.file_name}</span>
+              {projectLabel(row) ? (
+                <span className={`text-[10px] ${theme.textMuted}`}>({projectLabel(row)})</span>
+              ) : null}
               {row.changes_found ? (
                 <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
                   Changes found
@@ -478,8 +488,10 @@ export default function App() {
         ...(Array.isArray(u.result?.dbRows)
           ? u.result.dbRows.map((row, i) => ({
               validation: metrocountValidationSummary(row.validation_report),
-              id: `ok-${row.fileName}-${i}`,
+              id: row.run_trans_id || `ok-${row.fileName}-${i}`,
               fileName: row.fileName,
+              projectId: row.projectCode || row.projectId || "",
+              locIndex: row.locIndex || null,
               status: row.db_saved ? "Saved" : row.duplicate_skipped ? "Duplicate skipped" : "Not saved",
               isDuplicateSkipped: !!row.duplicate_skipped,
               isNotSaved: !row.db_saved && !row.duplicate_skipped,
@@ -488,6 +500,7 @@ export default function App() {
               isFailed: false,
               error: "",
               rows: Array.isArray(row.rows) ? row.rows : [],
+              validation_report: row.validation_report || null,
               run_trans_id: row.run_trans_id || null,
               source_trans_id: row.source_trans_id || null,
               existing_trans_id: row.existing_trans_id || null,
@@ -497,6 +510,7 @@ export default function App() {
           ? u.result.errorItems.map((item, i) => ({
               id: `err-${item.path}-${i}`,
               fileName: item.path,
+              projectId: item.projectId || "",
               status: "Failed",
               kind: normalizeMetrocountKind(item.kind),
               sourceFormat: metrocountSourceFormat(item.path, item.source_format),
@@ -758,7 +772,8 @@ export default function App() {
           </div>
           <p className={`text-sm ${u.isTrjUpload ? "mb-3" : "mb-6"} ${u.theme.textSub}`}>
             {u.isMetrocountUpload ? (
-              <>Upload MetroCount .txt or .prn files. Project ID is inferred from numeric filenames.</>
+              <>
+              </>
             ) : u.isTrjUpload ? (
               <>Select the GCS folder that contains the TRJ files.</>
             ) : (
@@ -1239,72 +1254,264 @@ export default function App() {
               </div>
             )}
 
-            {u.isMetrocountUpload && u.metrocountPlan.tasks.length > 0 && (
-              <div className={`rounded-xl border p-3 ${u.theme.cardInner}`}>
-                <div className="flex items-center justify-between mb-2">
+            {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && (
+              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                <div className="flex gap-2">
+                  <span className="font-bold flex-shrink-0">⚠</span>
+                  <div className="space-y-2 min-w-0">
+                    <p className="font-semibold leading-snug">Duplicate file across upload groups</p>
+                    <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
+                      The same file is queued in multiple groups under the same project scope. Remove it
+                      from all but one group before uploading. Different project scopes (e.g. location-only
+                      vs a real Project ID) may reuse the same file.
+                    </p>
+                    <ul className={`text-xs space-y-1 ${u.theme.text}`}>
+                      {u.metrocountCrossGroupDuplicates.slice(0, 8).map((row) => (
+                        <li key={`${row.fileName}-${row.projectRef}`} className="font-mono break-all">
+                          {row.fileName}{" "}
+                          <span className={u.theme.textMuted}>
+                            ({row.projectLabel}) — groups{" "}
+                            {row.buckets.map((bucket) => bucket.bucketIndex + 1).join(", ")}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {u.isMetrocountUpload && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                    Queue ({u.metrocountPlan.tasks.length})
+                    Upload groups
                   </p>
                   <button
                     type="button"
-                    onClick={u.clearMetrocountQueue}
-                    className={`text-xs font-semibold ${u.theme.textSub} hover:text-blue-400`}
+                    onClick={u.addMetrocountProjectBucket}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      u.d
+                        ? "border-blue-500/50 text-blue-200 hover:bg-blue-950/40"
+                        : "border-blue-300 text-blue-700 hover:bg-blue-50"
+                    }`}
                   >
-                    Clear
+                    + Add group
                   </button>
                 </div>
-                <ul className="space-y-1.5 max-h-44 overflow-y-auto">
-                  {u.metrocountPlan.tasks.map((item, index) => {
-                    const itemKey = u.metrocountFileKey(item.file);
-                    return (
-                      <li key={itemKey} className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 ${u.theme.cardInner}`}>
-                        <span className={`text-xs tabular-nums w-6 ${u.theme.textMuted}`}>{index + 1}.</span>
-                        <div className="flex-1 min-w-0">
-                          <span className={`text-xs font-mono break-all ${u.theme.text}`}>{item.fileName}</span>
-                          {item.requiresMovementChoice && (
-                            <div className="mt-1 flex items-center gap-2">
-                              <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>Direction map</label>
-                              <select
-                                value={item.classMovementPair || ""}
-                                onChange={(e) => u.setMetrocountQueueMovement(itemKey, e.target.value)}
-                                className={`rounded border px-1.5 py-0.5 text-[11px] ${
-                                  u.d
-                                    ? "bg-[#0a1525] border-[#2a3a57] text-slate-100"
-                                    : "bg-white border-slate-300 text-slate-900"
-                                }`}
-                              >
-                                <option value="" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>Select</option>
-                                <option value="NT/ST" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>1=NT, 2=ST</option>
-                                <option value="ST/NT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>1=ST, 2=NT</option>
-                                <option value="ET/WT" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>1=ET, 2=WT</option>
-                                <option value="WT/ET" className={u.d ? "bg-[#0a1525] text-slate-100" : "bg-white text-slate-900"}>1=WT, 2=ET</option>
-                              </select>
-                            </div>
-                          )}
-                        </div>
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded border ${
-                            item.predictedKind === "unknown"
-                              ? u.d
-                                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                                : "border-amber-300 bg-amber-50 text-amber-700"
-                              : u.theme.textSub
-                          }`}
-                        >
-                          {u.kindBadgeLabel(item.predictedKind)}
-                        </span>
+                {u.metrocountBuckets.map((bucket, bucketIndex) => {
+                  const bucketPlan = computeMetrocountPlan(
+                    bucket.items,
+                    u.metrocountPrevalidationByBucket?.[bucket.id]?.files || []
+                  );
+                  const isActive = bucket.id === u.activeMetrocountBucketId;
+                  const locationOnly = isMetrocountLocationOnlyGroup(bucket.projectId, bucket.projectIdNotApplicable);
+                  const bucketProjectValid = locationOnly || Boolean(parseProjectInput(bucket.projectId));
+                  const projectIdRequired = !bucket.projectIdNotApplicable;
+                  return (
+                    <div
+                      key={bucket.id}
+                      className={`rounded-xl border p-4 transition-colors ${
+                        isActive
+                          ? u.d
+                            ? "border-blue-500/60 bg-blue-950/20 shadow-[0_0_0_1px_rgba(59,130,246,0.25)]"
+                            : "border-blue-400 bg-blue-50/60 shadow-sm"
+                          : u.theme.cardInner
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
                         <button
                           type="button"
-                          onClick={() => u.removeMetrocountQueueItem(itemKey)}
-                          className="text-[11px] font-semibold text-red-400 hover:text-red-300"
+                          onClick={() => u.setActiveMetrocountBucketId(bucket.id)}
+                          className={`text-left rounded-lg px-1 py-0.5 -mx-1 ${
+                            isActive ? "" : "opacity-90 hover:opacity-100"
+                          }`}
                         >
-                          Remove
+                          <p className={`text-sm font-bold ${u.theme.text}`}>
+                            {locationOnly ? "Project Group" : "Project group"} {bucketIndex + 1}
+                            {isActive ? (
+                              <span className={`ml-2 text-[10px] font-semibold uppercase ${u.d ? "text-blue-300" : "text-blue-600"}`}>
+                                Active
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className={`mt-0.5 text-xs ${u.theme.textSub}`}>
+                            {locationOnly ? (
+                              <>
+                                {bucketPlan.tasks.length
+                                  ? ` · ${bucketPlan.tasks.length} file${bucketPlan.tasks.length === 1 ? "" : "s"} queued`
+                                  : ""}
+                              </>
+                            ) : bucket.projectId.trim() ? (
+                              <>
+                                Project: <span className="font-mono">{bucket.projectId.trim()}</span>
+                                {bucketPlan.tasks.length
+                                  ? ` · ${bucketPlan.tasks.length} file${bucketPlan.tasks.length === 1 ? "" : "s"} queued`
+                                  : ""}
+                              </>
+                            ) : bucketPlan.tasks.length ? (
+                              `${bucketPlan.tasks.length} file${bucketPlan.tasks.length === 1 ? "" : "s"} queued`
+                            ) : (
+                              "No files yet — select this group, then add .txt/.prn files below"
+                            )}
+                          </p>
                         </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-
+                        {u.metrocountBuckets.length > 1 ? (
+                          <button
+                            type="button"
+                            onClick={() => u.removeMetrocountProjectBucket(bucket.id)}
+                            className="text-xs font-semibold text-red-400 hover:text-red-300"
+                          >
+                            Remove group
+                          </button>
+                        ) : null}
+                      </div>
+                      <label className={u.labelCls}>
+                        Project ID{" "}
+                        {projectIdRequired ? (
+                          <span className="text-red-500">*</span>
+                        ) : (
+                          <span className={`font-normal normal-case ${u.theme.textMuted}`}>(not applicable)</span>
+                        )}
+                      </label>
+                      <input
+                        type="text"
+                        value={bucket.projectId}
+                        onChange={(e) => {
+                          if (!isActive) u.setActiveMetrocountBucketId(bucket.id);
+                          u.setMetrocountBucketProjectId(
+                            bucket.id,
+                            sanitizeProjectIdInput(e.target.value)
+                          );
+                        }}
+                        onFocus={() => u.setActiveMetrocountBucketId(bucket.id)}
+                        placeholder={projectIdRequired ? "e.g. 26-360050" : "Not required for this group"}
+                        className={u.inputCls}
+                        autoComplete="off"
+                        disabled={!projectIdRequired}
+                        required={projectIdRequired}
+                      />
+                      {projectIdRequired && !bucket.projectId.trim() ? (
+                        <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                          Project ID is required. Use <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
+                          <span className="font-mono">26-360050</span>), or check Project ID not applicable below.
+                        </p>
+                      ) : projectIdRequired && bucket.projectId.trim() && !bucketProjectValid ? (
+                        <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                          Use <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
+                          <span className="font-mono">26-360050</span>).
+                        </p>
+                      ) : locationOnly ? (
+                        <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                          Location-only group — files map to <span className="font-mono">loc_index</span> under project{" "}
+                          <span className="font-mono">NO_PROJ_ID</span>.
+                        </p>
+                      ) : null}
+                      <label className={`mt-3 flex items-center gap-2 text-xs cursor-pointer ${u.theme.textSub}`}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(bucket.projectIdNotApplicable)}
+                          onChange={(e) => {
+                            if (!isActive) u.setActiveMetrocountBucketId(bucket.id);
+                            u.setMetrocountBucketProjectIdNotApplicable(bucket.id, e.target.checked);
+                          }}
+                          className="accent-blue-500"
+                        />
+                        Project ID not applicable
+                      </label>
+                      {bucketPlan.tasks.length > 0 ? (
+                        <div className="mt-3">
+                          <div className="flex items-center justify-between mb-2">
+                            <p className={`text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                              Files ({bucketPlan.tasks.length})
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => u.clearMetrocountQueue(bucket.id)}
+                              className={`text-xs font-semibold ${u.theme.textSub} hover:text-blue-400`}
+                            >
+                              Clear files
+                            </button>
+                          </div>
+                          <ul className="space-y-1.5 max-h-40 overflow-y-auto">
+                            {bucketPlan.tasks.map((item, index) => {
+                              const itemKey = u.metrocountFileKey(item.file);
+                              return (
+                                <li
+                                  key={itemKey}
+                                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 ${u.theme.cardInner}`}
+                                >
+                                  <span className={`text-xs tabular-nums w-6 ${u.theme.textMuted}`}>{index + 1}.</span>
+                                  <div className="flex-1 min-w-0">
+                                    <span className={`text-xs font-mono break-all ${u.theme.text}`}>{item.fileName}</span>
+                                    {item.requiresMovementChoice ? (
+                                      <div className="mt-1 flex items-center gap-2">
+                                        <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
+                                          {item.predictedKind === "volume" ? "Direction bound" : "Direction map"}
+                                        </label>
+                                        <select
+                                          value={item.classMovementPair || ""}
+                                          onChange={(e) =>
+                                            u.setMetrocountQueueMovement(
+                                              itemKey,
+                                              e.target.value,
+                                              bucket.id,
+                                              item.predictedKind
+                                            )
+                                          }
+                                          className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                                            u.d
+                                              ? "bg-[#0a1525] border-[#2a3a57] text-slate-100"
+                                              : "bg-white border-slate-300 text-slate-900"
+                                          }`}
+                                        >
+                                          <option value="">Select</option>
+                                          {item.predictedKind === "volume" ? (
+                                            <>
+                                              <option value="NT">Northbound (NT)</option>
+                                              <option value="ST">Southbound (ST)</option>
+                                              <option value="ET">Eastbound (ET)</option>
+                                              <option value="WT">Westbound (WT)</option>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <option value="NT/ST">1=NT, 2=ST</option>
+                                              <option value="ST/NT">1=ST, 2=NT</option>
+                                              <option value="ET/WT">1=ET, 2=WT</option>
+                                              <option value="WT/ET">1=WT, 2=ET</option>
+                                            </>
+                                          )}
+                                        </select>
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                                      item.predictedKind === "unknown"
+                                        ? u.d
+                                          ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                                          : "border-amber-300 bg-amber-50 text-amber-700"
+                                        : u.theme.textSub
+                                    }`}
+                                  >
+                                    {u.kindBadgeLabel(item.predictedKind)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => u.removeMetrocountQueueItem(itemKey, bucket.id)}
+                                    className="text-[11px] font-semibold text-red-400 hover:text-red-300"
+                                  >
+                                    Remove
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -1318,7 +1525,23 @@ export default function App() {
                       : u.theme.success
                 }`}
               >
-                <p className="text-xs font-semibold uppercase tracking-wider mb-2">Pre-upload validation</p>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-2">
+                  Pre-upload validation
+                  {(() => {
+                    const idx = u.metrocountBuckets.findIndex((b) => b.id === u.activeMetrocountBucketId);
+                    const bucket = u.metrocountBuckets[idx];
+                    const label = bucket
+                      ? isMetrocountLocationOnlyGroup(bucket.projectId)
+                        ? " — Location only"
+                        : bucket.projectId?.trim()
+                          ? ` — ${bucket.projectId.trim()}`
+                          : idx >= 0
+                            ? ` — group ${idx + 1}`
+                            : ""
+                      : "";
+                    return <span className={`font-normal normal-case ${u.theme.textSub}`}>{label}</span>;
+                  })()}
+                </p>
                 <div className="flex flex-wrap gap-2 text-[11px] mb-2">
                   <span className={`rounded-full border px-2 py-0.5 ${u.theme.textSub}`}>
                     Status: {u.metrocountPrevalidation.status === "checking" ? "Checking" : u.metrocountPrevalidation.status === "ready" ? "Ready" : u.metrocountPrevalidation.status === "error" ? "Error" : "Idle"}
@@ -1341,7 +1564,14 @@ export default function App() {
                       </p>
                     ) : (
                       <p className={u.theme.textSub}>
-                        All {u.metrocountPrevalidation.okFiles} file{u.metrocountPrevalidation.okFiles === 1 ? "" : "s"} passed pre-upload validation.
+                        All {u.metrocountPrevalidation.okFiles} file
+                        {u.metrocountPrevalidation.okFiles === 1 ? "" : "s"} in this project group passed
+                        pre-upload validation.
+                        {!u.metrocountAllBucketsPrevalidationReady && u.metrocountAllPlan.tasks.length > u.metrocountPlan.tasks.length ? (
+                          <span className="block mt-1 text-amber-600/90">
+                            Other project groups still need validation before upload.
+                          </span>
+                        ) : null}
                       </p>
                     )}
                     <ul className="space-y-2 max-h-64 overflow-y-auto">
@@ -1604,17 +1834,40 @@ export default function App() {
                 {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && !u.fileItems.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select a folder to upload first.</p>
                 )}
-                {u.isMetrocountUpload && !u.metrocountPlan.tasks.length && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select one or more MetroCount TXT files first.</p>
+                {u.isMetrocountUpload && !u.metrocountAllPlan.tasks.length && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Select an upload group, enter a Project ID (or mark not applicable), then add .txt or .prn files.
+                  </p>
                 )}
-                {u.isMetrocountUpload && u.metrocountPrevalidation.status === "checking" && (
+                {u.isMetrocountUpload && u.metrocountCrossGroupChecking && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Checking for duplicate files across upload groups…
+                  </p>
+                )}
+                {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.warning}`}>
+                    Upload stays disabled until duplicate files are removed from overlapping groups with the
+                    same project scope.
+                  </p>
+                )}
+                {u.isMetrocountUpload && u.metrocountBucketsMissingProjectId > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.warning}`}>
+                    Enter a valid Project ID for each group with files, or check Project ID not applicable.
+                  </p>
+                )}
+                {u.isMetrocountUpload && u.metrocountBucketsInvalidProjectId > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.warning}`}>
+                    Fix invalid Project IDs (use <span className="font-mono">YY-NNNNNN</span> format).
+                  </p>
+                )}
+                {u.isMetrocountUpload && u.metrocountAnyPrevalidationChecking && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled while pre-upload validation checks acceptable MetroCount format and empty-count files.
                   </p>
                 )}
-                {u.isMetrocountUpload && u.metrocountPrevalidation.failedFiles > 0 && (
+                {u.isMetrocountUpload && !u.metrocountAllBucketsPrevalidationReady && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until all MetroCount files pass pre-upload acceptability checks.
+                    Upload stays disabled until every upload group with files passes pre-upload validation.
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountMissingMovementCount > 0 && (
@@ -1936,9 +2189,25 @@ export default function App() {
                                       : "bg-emerald-500"
                                 }`}
                               />
-                              <p className={`font-mono text-xs font-semibold break-all min-w-0 flex-1 ${u.theme.text}`}>
-                                {row.fileName}
-                              </p>
+                              <div className="min-w-0 flex-1">
+                                <p className={`font-mono text-xs font-semibold break-all ${u.theme.text}`}>
+                                  {row.fileName}
+                                </p>
+                                {row.projectId ? (
+                                  <p className={`mt-0.5 text-[10px] ${u.theme.textMuted}`}>
+                                    Project:{" "}
+                                    <span className="font-mono font-semibold text-inherit">
+                                      {metrocountProjectDisplayLabel(row.projectId)}
+                                    </span>
+                                    {row.locIndex ? (
+                                      <>
+                                        {" "}
+                                        · loc_index: <span className="font-mono">{row.locIndex}</span>
+                                      </>
+                                    ) : null}
+                                  </p>
+                                ) : null}
+                              </div>
                               <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
                                 <span className={`text-[10px] px-2 py-0.5 rounded-full border ${u.theme.textMuted} ${u.d ? "border-white/10 bg-white/5" : "border-slate-200 bg-white/70"}`}>
                                   {row.sourceFormat}

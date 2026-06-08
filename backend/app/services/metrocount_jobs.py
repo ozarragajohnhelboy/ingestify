@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -12,9 +13,10 @@ from app.models.generator import DimJobTrans
 from app.processors.metrocount import (
     MC_DIM_JOB_TRANS_SOURCES,
     build_mc_validation_report,
-    mc_validation_report_allows_db_save,
+    mc_volume_direction_resolved,
+    mc_volume_requires_direction_choice,
     extract_mc_movement_from_filename,
-    extract_mc_site_id_from_filename,
+    extract_mc_loc_index_from_filename,
     ingest_mc_class_txt_rows,
     normalize_mc_txt_rows,
     ingest_mc_txt_rows,
@@ -28,31 +30,107 @@ from app.services import job_trans_store
 settings = get_settings()
 
 
-def _project_ref_from_filename(file_name: str) -> str | None:
-    return extract_mc_site_id_from_filename(file_name)
+from app.services.metrocount_project import effective_metrocount_project_ref as _effective_metrocount_project_ref
 
 
-def _class_selection_signature(
+def _movement_selection_signature(
     *,
     detected_kind: str | None,
     filename_movement: str | None,
     class_movement_pair: str | None,
     class_movement_override: str | None,
+    volume_movement_override: str | None = None,
 ) -> str | None:
-    # Only class files with no filename movement require explicit UI mapping.
-    if detected_kind != "class" or filename_movement is not None:
-        return None
-    if class_movement_pair:
-        return f"pair:{class_movement_pair}"
-    if class_movement_override:
-        return f"override:{class_movement_override}"
+    if detected_kind == "class" and filename_movement is None:
+        if class_movement_pair:
+            return f"pair:{class_movement_pair}"
+        if class_movement_override:
+            return f"override:{class_movement_override}"
+    if detected_kind == "volume" and volume_movement_override:
+        return f"volume_override:{volume_movement_override}"
     return None
+
+
+def _is_async_job_dim(dim: DimJobTrans) -> bool:
+    payload = dim.payload or {}
+    return bool(payload.get("job_type")) or bool(payload.get("idempotency_key"))
 
 
 def _load_mc_dim(db: Session, job_trans_id: str | None) -> DimJobTrans | None:
     if not job_trans_id:
         return None
     return job_trans_store.get_dim_job_trans_by_trans_id(db, job_trans_id)
+
+
+def _stored_content_hash(dim: DimJobTrans) -> str:
+    payload = dim.payload or {}
+    return str(payload.get("content_hash") or payload.get("object_etag") or "").strip().lower()
+
+
+def _find_unchanged_upload(
+    db: Session,
+    *,
+    project,
+    content_hash: str,
+    selection_signature: str | None,
+    exclude_trans_id,
+) -> DimJobTrans | None:
+    """Prior upload with identical bytes and movement selection within project scope."""
+    existing = job_trans_store.find_existing_source_by_hash(
+        db,
+        proj_id=project.proj_id if project else None,
+        source=MC_DIM_JOB_TRANS_SOURCES,
+        content_hash=content_hash,
+        exclude_trans_id=exclude_trans_id,
+    )
+    if existing is None:
+        return None
+    existing_signature = (existing.payload or {}).get("class_movement_selection")
+    if selection_signature is not None and existing_signature != selection_signature:
+        return None
+    return existing
+
+
+def _should_append_prior_upload(
+    prior_upload: DimJobTrans | None,
+    *,
+    content_hash: str,
+    selection_signature: str | None,
+) -> bool:
+    if prior_upload is None:
+        return False
+    prior_hash = _stored_content_hash(prior_upload)
+    if prior_hash != content_hash.strip().lower():
+        return True
+    prior_signature = (prior_upload.payload or {}).get("class_movement_selection")
+    return selection_signature is not None and prior_signature != selection_signature
+
+
+def _find_latest_prior_upload(
+    db: Session,
+    *,
+    project,
+    filename: str,
+    exclude_trans_id,
+) -> DimJobTrans | None:
+    """Latest prior download for this filename within the effective project scope."""
+    if project is not None and project.proj_id is not None:
+        return job_trans_store.find_existing_source_by_filename(
+            db,
+            proj_id=project.proj_id,
+            source=MC_DIM_JOB_TRANS_SOURCES,
+            file_name=filename,
+            exclude_trans_id=exclude_trans_id,
+        )
+    rows = job_trans_store.find_existing_sources_by_filenames_global(
+        db,
+        source=MC_DIM_JOB_TRANS_SOURCES,
+        file_names=[filename],
+    )
+    if exclude_trans_id is not None:
+        exclude_uid = str(exclude_trans_id)
+        rows = [row for row in rows if str(row.trans_id) != exclude_uid]
+    return rows[0] if rows else None
 
 
 def _duplicate_response(
@@ -64,7 +142,7 @@ def _duplicate_response(
     content_hash: str,
     selection_signature: str | None,
 ) -> dict[str, Any]:
-    if dim is not None and dim.trans_id != existing.trans_id:
+    if dim is not None and dim.trans_id != existing.trans_id and not _is_async_job_dim(dim):
         db.delete(dim)
         dim = None
     return {
@@ -76,6 +154,11 @@ def _duplicate_response(
         "source_trans_id": str(existing.trans_id),
         "existing_trans_id": str(existing.trans_id),
         "overwritten": False,
+        "appended": False,
+        "prior_trans_id": None,
+        "project_code": existing.project_code,
+        "loc_index": (existing.payload or {}).get("loc_index"),
+        "loc_id": (existing.payload or {}).get("loc_id"),
     }
 
 
@@ -126,10 +209,28 @@ def process_metrocount_payload(
             tmp_path,
             original_filename=filename,
         )
+        if validation_errors:
+            raise ValueError(validation_errors[0])
 
         filename_movement = extract_mc_movement_from_filename(filename)
         class_movement_pair: str | None = None
         class_movement_override: str | None = None
+        volume_movement_override: str | None = None
+        if detected_kind == "volume":
+            parsed_for_direction = parse_mc_txt_file(tmp_path)
+            if parsed_for_direction and mc_volume_requires_direction_choice(
+                parsed_for_direction,
+                original_filename=filename,
+            ):
+                if not mc_volume_direction_resolved(
+                    parsed_for_direction,
+                    original_filename=filename,
+                    movement_override=movement_override,
+                ):
+                    raise ValueError(
+                        "Volume/PRN file is missing direction/bound in header; select a direction before upload"
+                    )
+                volume_movement_override = movement_override
         if detected_kind == "class" and filename_movement is None:
             has_dir1 = movement_dir_1 is not None
             has_dir2 = movement_dir_2 is not None
@@ -144,17 +245,18 @@ def process_metrocount_payload(
             else:
                 class_movement_override = movement_override
 
-        selection_signature = _class_selection_signature(
+        selection_signature = _movement_selection_signature(
             detected_kind=detected_kind,
             filename_movement=filename_movement,
             class_movement_pair=class_movement_pair,
             class_movement_override=class_movement_override,
+            volume_movement_override=volume_movement_override,
         )
 
         result = process_mc_txt_file(
             tmp_path,
             class_movement_pair=class_movement_pair,
-            class_movement_override=class_movement_override,
+            class_movement_override=class_movement_override or volume_movement_override,
         )
         if not result:
             raise ValueError("Unable to classify or parse MetroCount TXT")
@@ -182,7 +284,10 @@ def process_metrocount_payload(
                 class_movement_override=class_movement_override,
             )
         else:
-            normalized_rows = normalize_mc_txt_rows({**parsed, "kind": "volume", "source_file": filename})
+            normalized_rows = normalize_mc_txt_rows(
+                {**parsed, "kind": "volume", "source_file": filename},
+                class_movement_override=volume_movement_override,
+            )
 
         result["validation_report"] = build_mc_validation_report(
             {**parsed, "kind": parsed.get("kind") or result.get("kind")},
@@ -193,68 +298,75 @@ def process_metrocount_payload(
             ],
         )
 
-        derived_project_ref = _project_ref_from_filename(filename)
-        effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+        effective_project_ref = _effective_metrocount_project_ref(project_ref)
+        loc_index = extract_mc_loc_index_from_filename(filename)
 
-        dim = _load_mc_dim(db, job_trans_id)
-        existing = job_trans_store.find_existing_source_by_hash(
+        job_dim = _load_mc_dim(db, job_trans_id)
+        async_job_dim = job_dim if job_dim is not None and _is_async_job_dim(job_dim) else None
+        source_dim = None if async_job_dim is not None else job_dim
+
+        project = job_trans_store.ensure_project(db, effective_project_ref)
+        exclude_trans_id = job_dim.trans_id if job_dim is not None else None
+
+        unchanged_upload = _find_unchanged_upload(
             db,
-            proj_id=None,
-            source=MC_DIM_JOB_TRANS_SOURCES,
+            project=project,
             content_hash=content_hash,
-            exclude_trans_id=dim.trans_id if dim is not None else None,
+            selection_signature=selection_signature,
+            exclude_trans_id=exclude_trans_id,
         )
-        if existing is not None:
-            existing_payload = existing.payload or {}
-            existing_signature = existing_payload.get("class_movement_selection")
-            if selection_signature is not None and existing_signature != selection_signature:
-                existing = None
-
-        if existing is not None:
+        if unchanged_upload is not None:
             response = _duplicate_response(
                 db=db,
                 result=result,
-                dim=dim,
-                existing=existing,
+                dim=job_dim,
+                existing=unchanged_upload,
                 content_hash=content_hash,
                 selection_signature=selection_signature,
             )
             db.commit()
             return response
 
-        if not mc_validation_report_allows_db_save(result["validation_report"]):
-            db.commit()
-            return {
-                **result,
-                "db_saved": False,
-                "duplicate_skipped": False,
-                "inserted_count": 0,
-                "run_trans_id": str(dim.trans_id) if dim is not None else None,
-                "source_trans_id": None,
-                "existing_trans_id": None,
-                "overwritten": False,
-            }
+        prior_upload = _find_latest_prior_upload(
+            db,
+            project=project,
+            filename=filename,
+            exclude_trans_id=exclude_trans_id,
+        )
+        prior_trans_id = str(prior_upload.trans_id) if prior_upload is not None else None
+        appended = _should_append_prior_upload(
+            prior_upload,
+            content_hash=content_hash,
+            selection_signature=selection_signature,
+        )
 
         source = {
             "object_name": filename,
             "object_etag": content_hash,
             "file_size_bytes": len(payload),
         }
-        if dim is None:
-            dim = job_trans_store.create_mc_dim_job_trans(
-                db,
-                project_ref=effective_project_ref,
-                file_name=filename,
-                object_etag=content_hash,
-                file_size_bytes=len(payload),
-                payload={"request_id": request_id, "location_id": None},
-                created_by=created_by,
-            )
+        if source_dim is None:
+            if async_job_dim is not None:
+                source_dim = async_job_dim
+            else:
+                source_dim = job_trans_store.create_mc_dim_job_trans(
+                    db,
+                    project_ref=effective_project_ref,
+                    file_name=filename,
+                    object_etag=content_hash,
+                    file_size_bytes=len(payload),
+                    payload={
+                        "request_id": request_id,
+                        "location_id": loc_index,
+                        "loc_index": loc_index,
+                    },
+                    created_by=created_by,
+                )
 
         if parsed.get("kind") == "class":
             inserted = ingest_mc_class_txt_rows(
                 db,
-                dim=dim,
+                dim=source_dim,
                 source=source,
                 parsed=parsed,
                 class_movement_pair=class_movement_pair,
@@ -263,31 +375,44 @@ def process_metrocount_payload(
             parser_name = "metrocount_txt_class"
             capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
         else:
-            inserted = ingest_mc_txt_rows(db, dim=dim, source=source, parsed=parsed)
+            inserted = ingest_mc_txt_rows(
+                db,
+                dim=source_dim,
+                source=source,
+                parsed=parsed,
+                movement_override=volume_movement_override,
+            )
             parser_name = "metrocount_txt_volume"
             capture_date = parsed.get("filter_start")
 
-        dim.payload = {
-            **(dim.payload or {}),
+        source_dim.payload = {
+            **(source_dim.payload or {}),
             "content_hash": content_hash,
             "class_movement_pair": class_movement_pair,
             "class_movement_override": class_movement_override,
+            "volume_movement_override": volume_movement_override,
             "class_movement_selection": selection_signature,
             "kind": result["kind"],
             "row_count": result["row_count"],
             "inserted_count": inserted,
             "overwritten": False,
+            "appended": appended,
+            "prior_trans_id": prior_trans_id if appended else None,
             "overwritten_trans_id": None,
         }
-        dim.status = "downloaded"
-        dim._payload_set("ingest_status", "downloaded")
-        dim.file_name = filename
-        dim.capture_date = capture_date
-        dim.parsing_method = parser_name
+        source_dim.status = "downloaded"
+        source_dim._payload_set("ingest_status", "downloaded")
+        source_dim.file_name = filename
+        source_dim.object_name = filename
+        source_dim.object_etag = content_hash
+        source_dim.file_size_bytes = len(payload)
+        source_dim.capture_date = capture_date
+        source_dim.parsing_method = parser_name
+        source_dim.parse_date = datetime.now(timezone.utc)
 
         db.commit()
 
-        trans_id = str(dim.trans_id)
+        trans_id = str(source_dim.trans_id)
         return {
             **result,
             "db_saved": True,
@@ -295,8 +420,14 @@ def process_metrocount_payload(
             "inserted_count": inserted,
             "run_trans_id": trans_id,
             "source_trans_id": trans_id,
-            "existing_trans_id": None,
+            "existing_trans_id": prior_trans_id if appended else None,
             "overwritten": False,
+            "appended": appended,
+            "prior_trans_id": prior_trans_id if appended else None,
+            "project_id": effective_project_ref,
+            "project_code": source_dim.project_code,
+            "loc_index": source_dim._payload_get("loc_index") or loc_index,
+            "loc_id": source_dim._payload_get("loc_id"),
         }
     except Exception:
         db.rollback()

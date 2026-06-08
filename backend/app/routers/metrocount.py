@@ -16,9 +16,10 @@ from app.config import get_settings
 from app.db import get_db, get_session_factory
 from app.processors.metrocount import (
     build_mc_validation_report,
-    mc_validation_report_allows_db_save,
+    mc_volume_direction_resolved,
+    mc_volume_requires_direction_choice,
+    extract_mc_loc_index_from_filename,
     extract_mc_movement_from_filename,
-    extract_mc_site_id_from_filename,
     MC_DIM_JOB_TRANS_SOURCES,
     normalize_mc_txt_rows,
     parse_mc_txt_file,
@@ -59,24 +60,24 @@ def _validate_metrocount_payload_or_raise(*, file_name: str, payload: bytes) -> 
         tmp_path.unlink(missing_ok=True)
 
 
-def _project_ref_from_filename(file_name: str) -> str | None:
-    return extract_mc_site_id_from_filename(file_name)
+from app.services.metrocount_project import effective_metrocount_project_ref as _effective_metrocount_project_ref
 
 
-def _class_selection_signature(
+def _movement_selection_signature(
     *,
     detected_kind: str | None,
     filename_movement: str | None,
     class_movement_pair: str | None,
     class_movement_override: str | None,
+    volume_movement_override: str | None = None,
 ) -> str | None:
-    # Only class files with no filename movement require explicit UI mapping.
-    if detected_kind != "class" or filename_movement is not None:
-        return None
-    if class_movement_pair:
-        return f"pair:{class_movement_pair}"
-    if class_movement_override:
-        return f"override:{class_movement_override}"
+    if detected_kind == "class" and filename_movement is None:
+        if class_movement_pair:
+            return f"pair:{class_movement_pair}"
+        if class_movement_override:
+            return f"override:{class_movement_override}"
+    if detected_kind == "volume" and volume_movement_override:
+        return f"volume_override:{volume_movement_override}"
     return None
 
 
@@ -150,6 +151,7 @@ class MetroCountPrevalidationFile(BaseModel):
     kind: Literal["class", "volume"] | None = None
     ok: bool
     errors: list[str]
+    requires_direction_choice: bool = False
 
 
 class MetroCountPrevalidationResponse(BaseModel):
@@ -173,71 +175,50 @@ def _check_existing_metrocount_sources(
         return MetroCountExistingCheckResponse(total_checked=0, existing=[])
 
     found: dict[str, MetroCountExistingFile] = {}
-    # Primary: match by content hash (filename- and project-independent).
-    # Pair each requested name with its hash by index; collect distinct hashes.
-    name_by_hash: dict[str, str] = {}
-    for idx, name in enumerate(names):
-        if not name:
-            continue
-        file_hash = hashes[idx] if idx < len(hashes) else ""
-        if file_hash:
-            name_by_hash.setdefault(file_hash, name)
 
-    matched_hashes: set[str] = set()
-    if name_by_hash:
-        hash_rows = job_trans_store.find_existing_sources_by_hashes(
-            db,
-            source=MC_DIM_JOB_TRANS_SOURCES,
-            content_hashes=list(name_by_hash.keys()),
-        )
-        for row in hash_rows:  # newest-first; keep the latest per hash
-            row_hash = _stored_content_hash(row)
-            if not row_hash or row_hash in matched_hashes:
-                continue
-            display_name = name_by_hash.get(row_hash) or str(row.file_name or "")
-            matched_hashes.add(row_hash)
-            found[f"name:{display_name.strip().lower()}"] = MetroCountExistingFile(
-                file_name=display_name,
-                trans_id=str(row.trans_id),
-                created_at=row.created_at,
-            )
-
-    # Exact filename matches should always prompt the MetroCount modal. When a
-    # current file hash is available, compare it with the latest stored hash so
-    # the UI can flag same-name uploads whose contents changed.
-    #
-    # Primary path: search within the file's own project (derived from the
-    # filename or the caller-supplied project_ref).
-    # Fallback path: when no project reference can be determined, search across
-    # all projects by filename — so the modal still fires even for files whose
-    # names carry no project-ID prefix.
-    project_ref_fallback = project_ref.strip() if project_ref else None
+    # Hash and filename checks are scoped to the effective project (real ID or
+    # NO_PROJ_ID). The same bytes may exist under another project without
+    # blocking upload to this one.
     for idx, file_name in enumerate(names):
         if not file_name:
             continue
 
         file_hash = hashes[idx] if idx < len(hashes) else ""
-        derived_project_ref = _project_ref_from_filename(file_name)
-        lookup_project_ref = derived_project_ref or project_ref_fallback
+        lookup_project_ref = _effective_metrocount_project_ref(project_ref)
 
-        if not lookup_project_ref:
-            # No project reference available — fall back to a global (cross-
-            # project) filename search so the modal is not silently suppressed.
-            existing_rows = job_trans_store.find_existing_sources_by_filenames_global(
-                db,
-                source=MC_DIM_JOB_TRANS_SOURCES,
-                file_names=[file_name],
-            )
-        else:
-            project = job_trans_store.ensure_project(db, lookup_project_ref)
-            if project is None:
-                continue
-            existing_rows = job_trans_store.find_existing_sources_by_filenames(
+        project = job_trans_store.ensure_project(db, lookup_project_ref)
+        if project is None:
+            continue
+
+        key = f"name:{file_name.strip().lower()}"
+        existing_file = found.get(key)
+
+        if file_hash:
+            hash_row = job_trans_store.find_existing_source_by_hash(
                 db,
                 proj_id=project.proj_id,
                 source=MC_DIM_JOB_TRANS_SOURCES,
-                file_names=[file_name],
+                content_hash=file_hash,
             )
+            if hash_row is not None:
+                stored_hash = _stored_content_hash(hash_row)
+                changes_found = bool(stored_hash and file_hash != stored_hash.lower())
+                if existing_file is None:
+                    found[key] = MetroCountExistingFile(
+                        file_name=str(hash_row.file_name or file_name),
+                        trans_id=str(hash_row.trans_id),
+                        created_at=hash_row.created_at,
+                        changes_found=changes_found,
+                    )
+                else:
+                    existing_file.changes_found = existing_file.changes_found or changes_found
+
+        existing_rows = job_trans_store.find_existing_sources_by_filenames(
+            db,
+            proj_id=project.proj_id,
+            source=MC_DIM_JOB_TRANS_SOURCES,
+            file_names=[file_name],
+        )
 
         if not existing_rows:
             continue
@@ -245,7 +226,6 @@ def _check_existing_metrocount_sources(
         latest = existing_rows[0]
         stored_hash = _stored_content_hash(latest)
         changes_found = bool(file_hash and stored_hash and file_hash != stored_hash)
-        key = f"name:{file_name.strip().lower()}"
         existing_file = found.get(key)
         if existing_file is None:
             found[key] = MetroCountExistingFile(
@@ -303,6 +283,23 @@ def _prepare_metrocount_file_for_bulk_insert(
         filename_movement = extract_mc_movement_from_filename(file_name)
         class_movement_pair: str | None = None
         class_movement_override: str | None = None
+        volume_movement_override: str | None = None
+        if detected_kind == "volume":
+            parsed_for_direction = parse_mc_txt_file(tmp_path)
+            if parsed_for_direction and mc_volume_requires_direction_choice(
+                parsed_for_direction,
+                original_filename=file_name,
+            ):
+                if not mc_volume_direction_resolved(
+                    parsed_for_direction,
+                    original_filename=file_name,
+                    movement_override=movement_override,
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Volume/PRN file is missing direction/bound in header; select a direction before upload",
+                    )
+                volume_movement_override = movement_override
         if detected_kind == "class" and filename_movement is None:
             has_dir1 = movement_dir_1 is not None
             has_dir2 = movement_dir_2 is not None
@@ -325,17 +322,18 @@ def _prepare_metrocount_file_for_bulk_insert(
             else:
                 class_movement_override = movement_override
 
-        selection_signature = _class_selection_signature(
+        selection_signature = _movement_selection_signature(
             detected_kind=detected_kind,
             filename_movement=filename_movement,
             class_movement_pair=class_movement_pair,
             class_movement_override=class_movement_override,
+            volume_movement_override=volume_movement_override,
         )
 
         result = process_mc_txt_file(
             tmp_path,
             class_movement_pair=class_movement_pair,
-            class_movement_override=class_movement_override,
+            class_movement_override=class_movement_override or volume_movement_override,
         )
         if not result:
             raise HTTPException(status_code=400, detail="Unable to classify or parse MetroCount TXT")
@@ -370,12 +368,16 @@ def _prepare_metrocount_file_for_bulk_insert(
                 "interval_count": len(parsed.get("rows", [])),
             }
         else:
-            normalized_rows = normalize_mc_txt_rows({**parsed, "kind": "volume", "source_file": file_name})
+            normalized_rows = normalize_mc_txt_rows(
+                {**parsed, "kind": "volume", "source_file": file_name},
+                class_movement_override=volume_movement_override,
+            )
             parser_name = "metrocount_txt_volume"
             capture_date = parsed.get("filter_start")
             dim_payload = {
                 "kind": "volume",
                 "format": parsed.get("format") or "standard",
+                "volume_movement_override": volume_movement_override,
                 "site_id": parsed.get("site_id"),
                 "site_name": parsed.get("site_name"),
                 "channel_a_desc": parsed.get("channel_a_desc"),
@@ -398,50 +400,50 @@ def _prepare_metrocount_file_for_bulk_insert(
             ],
         )
 
-        derived_project_ref = _project_ref_from_filename(file_name)
-        effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+        effective_project_ref = _effective_metrocount_project_ref(project_ref)
+        loc_index = extract_mc_loc_index_from_filename(file_name)
+        project = job_trans_store.ensure_project(db, effective_project_ref)
 
-        existing = job_trans_store.find_existing_source_by_hash(
-            db,
-            proj_id=None,
-            source=MC_DIM_JOB_TRANS_SOURCES,
-            content_hash=content_hash,
+        from app.services.metrocount_jobs import (
+            _find_latest_prior_upload,
+            _find_unchanged_upload,
+            _should_append_prior_upload,
         )
-        if existing is not None:
-            existing_payload = existing.payload or {}
-            existing_signature = existing_payload.get("class_movement_selection")
-            if selection_signature is not None and existing_signature != selection_signature:
-                existing = None
 
-        if existing is not None:
+        unchanged_upload = _find_unchanged_upload(
+            db,
+            project=project,
+            content_hash=content_hash,
+            selection_signature=selection_signature,
+            exclude_trans_id=None,
+        )
+        if unchanged_upload is not None:
             return (
                 MetroCountProcessResponse(
                     **result,
                     db_saved=False,
                     duplicate_skipped=True,
                     inserted_count=0,
-                    run_trans_id=None,
-                    existing_trans_id=str(existing.trans_id),
-                    source_trans_id=str(existing.trans_id),
+                    run_trans_id=str(unchanged_upload.trans_id),
+                    source_trans_id=str(unchanged_upload.trans_id),
+                    existing_trans_id=str(unchanged_upload.trans_id),
                     overwritten=False,
                 ),
                 None,
             )
 
-        if not mc_validation_report_allows_db_save(result["validation_report"]):
-            return (
-                MetroCountProcessResponse(
-                    **result,
-                    db_saved=False,
-                    duplicate_skipped=False,
-                    inserted_count=0,
-                    run_trans_id=None,
-                    source_trans_id=None,
-                    existing_trans_id=None,
-                    overwritten=False,
-                ),
-                None,
-            )
+        prior_upload = _find_latest_prior_upload(
+            db,
+            project=project,
+            filename=file_name,
+            exclude_trans_id=None,
+        )
+        prior_trans_id = str(prior_upload.trans_id) if prior_upload is not None else None
+        appended = _should_append_prior_upload(
+            prior_upload,
+            content_hash=content_hash,
+            selection_signature=selection_signature,
+        )
 
         dim = job_trans_store.create_mc_dim_job_trans(
             db,
@@ -459,6 +461,10 @@ def _prepare_metrocount_file_for_bulk_insert(
                 "class_movement_pair": class_movement_pair,
                 "class_movement_override": class_movement_override,
                 "class_movement_selection": selection_signature,
+                "location_id": loc_index,
+                "loc_index": loc_index,
+                "prior_trans_id": prior_trans_id if appended else None,
+                "appended": appended,
             },
             created_by=getattr(request.state, "created_by", None),
         )
@@ -466,12 +472,27 @@ def _prepare_metrocount_file_for_bulk_insert(
         inserted_count = len(normalized_rows)
         dim.payload = {
             **(dim.payload or {}),
+            **dim_payload,
+            "content_hash": content_hash,
+            "class_movement_pair": class_movement_pair,
+            "class_movement_override": class_movement_override,
+            "class_movement_selection": selection_signature,
             "kind": result["kind"],
             "row_count": result["row_count"],
             "inserted_count": inserted_count,
             "overwritten": False,
+            "appended": appended,
+            "prior_trans_id": prior_trans_id if appended else None,
             "overwritten_trans_id": None,
         }
+        dim.status = "downloaded"
+        dim._payload_set("ingest_status", "downloaded")
+        dim.file_name = file_name
+        dim.object_name = file_name
+        dim.object_etag = content_hash
+        dim.file_size_bytes = len(payload)
+        dim.capture_date = capture_date
+        dim.parsing_method = parser_name
 
         return (
             MetroCountProcessResponse(
@@ -481,7 +502,7 @@ def _prepare_metrocount_file_for_bulk_insert(
                 inserted_count=inserted_count,
                 run_trans_id=str(dim.trans_id),
                 source_trans_id=str(dim.trans_id),
-                existing_trans_id=None,
+                existing_trans_id=prior_trans_id if appended else None,
                 overwritten=False,
             ),
             (dim, normalized_rows),
@@ -681,8 +702,16 @@ async def validate_txt_files_bulk(
             tmp.write(payload)
             tmp_path = Path(tmp.name)
 
+        requires_direction_choice = False
         try:
             errors, kind = validate_mc_preupload_file(tmp_path, original_filename=file_name)
+            if kind == "volume" and len(errors) == 0:
+                parsed = parse_mc_txt_file(tmp_path)
+                if parsed:
+                    requires_direction_choice = mc_volume_requires_direction_choice(
+                        parsed,
+                        original_filename=file_name,
+                    )
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -692,6 +721,7 @@ async def validate_txt_files_bulk(
                 kind=kind,
                 ok=len(errors) == 0,
                 errors=errors,
+                requires_direction_choice=requires_direction_choice,
             )
         )
 
@@ -738,8 +768,7 @@ async def process_txt_file_async(
     content_hash = hashlib.sha256(payload).hexdigest()
     encoded_payload = base64.b64encode(payload).decode("ascii")
 
-    derived_project_ref = _project_ref_from_filename(file.filename)
-    effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+    effective_project_ref = _effective_metrocount_project_ref(project_ref)
     correlation_id = getattr(request.state, "correlation_id", "unknown")
 
     run = create_async_job(
@@ -921,8 +950,7 @@ async def process_txt_files_bulk_async(
         content_hash = hashlib.sha256(payload).hexdigest()
         encoded_payload = base64.b64encode(payload).decode("ascii")
 
-        derived_project_ref = _project_ref_from_filename(file_name)
-        effective_project_ref = derived_project_ref or (project_ref.strip() if project_ref else None)
+        effective_project_ref = _effective_metrocount_project_ref(project_ref)
 
         idempotency_key = build_idempotency_key(
             AsyncJobType.METROCOUNT_PROCESS,
