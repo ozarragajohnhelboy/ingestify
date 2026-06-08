@@ -15,7 +15,7 @@ import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { sanitizeProjectIdInput } from "./lib/uploadClassification.js";
-import { fetchAdUser } from "./api/ad.js";
+import { bootstrapAuth, fetchAdUser } from "./api/ad.js";
 import { fetchAppInfo } from "./api/ops.js";
 import appPackage from "../package.json";
 
@@ -221,10 +221,15 @@ export default function App() {
     if (!u.isTrjUpload || !u.loading) setShowTrjCancelConfirm(false);
   }, [u.isTrjUpload, u.loading]);
 
-  // Bootstrap auth first (NTLM handshake), then load other API data — avoids parallel 401 storms.
+  // 1. Bootstrap auth (NTLM → JWT) first, then load app data — avoids parallel 401 storms.
   useEffect(() => {
     let alive = true;
     (async () => {
+      // Try seamless SSO; if no token yet, bootstrapAuth populates sessionStorage
+      if (!sessionStorage.getItem("bt_jwt")) {
+        await bootstrapAuth().catch(() => {});
+      }
+      if (!alive) return;
       try {
         const userInfo = await fetchAdUser();
         if (alive && userInfo?.created_by) setAdUser(userInfo);

@@ -16,6 +16,7 @@ from app.services.rabbitmq_client import ensure_topology_online
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 from app.middleware.proxy_auth import ProxyAuthMiddleware
 from app.middleware.ntlm_auth import PurePythonNtlmMiddleware
+from app.middleware.jwt_auth import JwtAuthMiddleware
 from app.rate_limit import limiter
 from app.routers import gcs_list, jobs, metrocount, ops, trj_ingest, upload
 from app.routers import ad as ad_router
@@ -29,7 +30,9 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 
 _auth_method = (settings.auth_method or "proxy").strip().lower()
-if _auth_method == "ntlm":
+if _auth_method == "jwt":
+    logger.info("Auth method: JWT (Express auth-server gateway)")
+elif _auth_method == "ntlm":
     logger.info("Auth method: pure-Python NTLM (no Kerberos / no keytab)")
 elif (settings.windows_user or "").strip():
     logger.warning("WINDOWS_USER is set — local dev identity (not for production)")
@@ -87,7 +90,9 @@ app.add_middleware(
     expose_headers=["X-Request-ID", "X-Created-By"],
 )
 
-if _auth_method == "ntlm":
+if _auth_method == "jwt":
+    app.add_middleware(JwtAuthMiddleware)
+elif _auth_method == "ntlm":
     app.add_middleware(PurePythonNtlmMiddleware)
 else:
     app.add_middleware(ProxyAuthMiddleware)

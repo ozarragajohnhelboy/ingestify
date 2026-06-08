@@ -125,9 +125,14 @@ class Settings(BaseSettings):
     db_secret_name: str = ""
     database_url: str = ""
 
-    # Auth method: "ntlm" = pure-Python NTLM handshake (no keytab);
-    #              "proxy" = Apache GSSAPI X-Remote-User (default, requires keytab).
+    # Auth method:
+    #   "jwt"   = Express auth-server issues JWT; FastAPI verifies it (recommended).
+    #   "ntlm"  = pure-Python NTLM handshake (legacy, no keytab).
+    #   "proxy" = Apache GSSAPI X-Remote-User (requires keytab).
     auth_method: str = "proxy"
+
+    # Shared secret with the Express auth-server. Required when AUTH_METHOD=jwt.
+    jwt_secret: str = ""
 
     # Local dev only: sAMAccountName when Apache X-Remote-User is absent. Leave empty in prod.
     windows_user: str = ""

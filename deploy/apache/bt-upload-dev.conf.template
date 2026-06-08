@@ -6,12 +6,15 @@
     ProxyTimeout 600
     LimitRequestBody 0
 
-    # Forward NTLM Authorization header to backend (required for AUTH_METHOD=ntlm).
-    RequestHeader set Authorization "%{Authorization}i"
+    # Auth-server (Express NTLM → JWT gateway)
+    ProxyPass /auth/ http://auth-server:3001/
+    ProxyPassReverse /auth/ http://auth-server:3001/
 
+    # FastAPI backend
     ProxyPass /api/ http://backend:8000/api/
     ProxyPassReverse /api/ http://backend:8000/api/
 
+    # React SPA
     ProxyPass / http://frontend:80/
     ProxyPassReverse / http://frontend:80/
 </VirtualHost>

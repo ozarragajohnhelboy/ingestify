@@ -138,6 +138,25 @@ services:
     command: ["python", "-m", "app.workers.status_worker"]
     restart: unless-stopped
 
+  auth-server:
+    build:
+      context: ./auth-server
+      dockerfile: Dockerfile
+    ports:
+      - "${AUTH_PORT:-3001}:3001"
+    env_file:
+      - .env
+    environment:
+      AUTH_PORT: "3001"
+      AD_DC: ${AD_DC:-samba-ad.ad.one-nds.net}
+      AD_BASE_DN: ${AD_BASE_DN:-DC=ad,DC=one-nds,DC=net}
+      AD_BIND_USER: ${AD_BIND_USER}
+      AD_BIND_PASSWORD: ${AD_BIND_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES: ${JWT_EXPIRES:-8h}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
@@ -166,6 +185,8 @@ services:
       - ./deploy/apache/keytab:/etc/httpd/conf/keytabs:ro
       - ${APACHE_KRB5_CONF:-./deploy/apache/krb5.conf.example}:/etc/krb5.conf:ro
     depends_on:
+      auth-server:
+        condition: service_healthy
       backend:
         condition: service_healthy
       frontend:
