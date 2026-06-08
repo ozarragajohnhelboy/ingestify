@@ -1,0 +1,200 @@
+"use strict";
+
+const express = require("express");
+const cors    = require("cors");
+const ntlm    = require("express-ntlm");
+const ldap    = require("ldapjs");
+const jwt     = require("jsonwebtoken");
+
+// ── Config (from environment) ─────────────────────────────────────────────────
+const PORT        = parseInt(process.env.AUTH_PORT  || "3001", 10);
+const JWT_SECRET  = process.env.JWT_SECRET;
+const JWT_EXPIRES = process.env.JWT_EXPIRES || "8h";
+
+const AD_DC       = process.env.AD_DC       || "samba-ad.ad.one-nds.net";
+const AD_BASE_DN  = process.env.AD_BASE_DN  || "DC=ad,DC=one-nds,DC=net";
+const AD_BIND_USER= process.env.AD_BIND_USER;    // e.g. sa_app_ldap@ad.one-nds.net
+const AD_BIND_PW  = process.env.AD_BIND_PASSWORD;
+
+if (!JWT_SECRET)  throw new Error("JWT_SECRET env variable is required.");
+if (!AD_BIND_USER)throw new Error("AD_BIND_USER env variable is required.");
+if (!AD_BIND_PW)  throw new Error("AD_BIND_PASSWORD env variable is required.");
+
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || "http://localhost,http://localhost:5173")
+  .split(",").map((s) => s.trim()).filter(Boolean);
+
+/** ldapjs v3 removed ldap.escape — inline RFC 4515 escape for filter values. */
+function ldapEscape(value) {
+  return String(value)
+    .replace(/\\/g, "\\5c")
+    .replace(/\*/g, "\\2a")
+    .replace(/\(/g, "\\28")
+    .replace(/\)/g, "\\29")
+    .replace(/\0/g, "\\00");
+}
+
+const app = express();
+app.use(express.json());
+
+// ── CORS ──────────────────────────────────────────────────────────────────────
+app.use(cors({
+  origin: CORS_ORIGINS,
+  credentials: true,
+  methods: ["GET", "POST", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+}));
+
+// ── LDAP helper ───────────────────────────────────────────────────────────────
+function lookupAdUser(sAMAccountName) {
+  return new Promise((resolve, reject) => {
+    const client = ldap.createClient({ url: `ldap://${AD_DC}` });
+
+    client.on("error", (err) => {
+      client.destroy();
+      reject(err);
+    });
+
+    client.bind(AD_BIND_USER, AD_BIND_PW, (bindErr) => {
+      if (bindErr) {
+        client.destroy();
+        return reject(bindErr);
+      }
+
+      const opts = {
+        filter: `(sAMAccountName=${ldapEscape(sAMAccountName)})`,
+        scope: "sub",
+        attributes: ["displayName", "mail", "sAMAccountName"],
+      };
+
+      client.search(AD_BASE_DN, opts, (searchErr, res) => {
+        if (searchErr) {
+          client.destroy();
+          return reject(searchErr);
+        }
+
+        const entries = [];
+        res.on("searchEntry", (entry) => entries.push(entry.pojo));
+        res.on("error",       (err)   => { client.destroy(); reject(err); });
+        res.on("end",         ()      => {
+          client.unbind();
+          if (!entries.length) return resolve(null);
+          const attrs = {};
+          for (const a of entries[0].attributes) attrs[a.type] = a.values[0] || "";
+          resolve({
+            username: attrs.sAMAccountName || sAMAccountName,
+            name:     attrs.displayName    || sAMAccountName,
+            email:    attrs.mail           || "",
+          });
+        });
+      });
+    });
+  });
+}
+
+function signToken(payload) {
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+}
+
+// ── Route 1: Seamless SSO — NTLM auto-negotiate ───────────────────────────────
+// Browser (domain-joined PC on intranet) hits this once; no credentials needed.
+// Note: express-ntlm responds 401 on the *first* request (Type 1 challenge) before
+// this handler runs — only the follow-up request with NTLM credentials reaches here.
+app.get(
+  "/api/auth/ntlm",
+  (req, _res, next) => {
+    const hasAuth = Boolean(req.headers.authorization);
+    console.log(
+      "[NTLM] request received —",
+      "method:", req.method,
+      "auth header:", hasAuth ? "yes (NTLM round 2+)" : "no (NTLM round 1 challenge)",
+      "ip:", req.headers["x-real-ip"] || req.socket.remoteAddress,
+    );
+    next();
+  },
+  ntlm(),
+  async (req, res) => {
+    console.log("[NTLM] handler reached (NTLM handshake complete)");
+    console.log("[NTLM] req.ntlm:", JSON.stringify(req.ntlm ?? null));
+
+    const sAMAccountName = req.ntlm?.UserName;
+    if (!sAMAccountName) {
+      console.warn("[NTLM] no username — req.ntlm was empty or missing UserName");
+      return res.status(401).json({ error: "NTLM authentication failed — no username received." });
+    }
+
+    console.log("[NTLM] sAMAccountName:", sAMAccountName);
+
+    try {
+      const user = await lookupAdUser(sAMAccountName);
+      console.log("[NTLM] AD lookup result:", JSON.stringify(user ?? null));
+
+      if (!user) {
+        console.warn("[NTLM] user not found in AD:", sAMAccountName);
+        return res.status(404).json({ error: `User '${sAMAccountName}' not found in AD.` });
+      }
+
+      console.log("[NTLM] success — issuing JWT for:", user.username, "name:", user.name);
+      res.json({ token: signToken(user), user });
+    } catch (err) {
+      console.error("[NTLM] AD lookup error:", err.message);
+      res.status(502).json({ error: "AD lookup failed.", detail: err.message });
+    }
+  }
+);
+
+// ── Route 2: Manual login — for dev (raw IP, no intranet zone) ────────────────
+// React POST { username, password } → validates creds via LDAP bind, returns JWT.
+app.post("/api/auth/login", async (req, res) => {
+  const { username, password } = req.body || {};
+  if (!username || !password) {
+    return res.status(400).json({ error: "username and password are required." });
+  }
+
+  // Attempt to bind as the user to validate password
+  const userDn = username.includes("@") ? username : `${username}@${AD_DC.split(".").slice(1).join(".")}`;
+  const verifyClient = ldap.createClient({ url: `ldap://${AD_DC}` });
+
+  verifyClient.on("error", (err) => {
+    verifyClient.destroy();
+    return res.status(502).json({ error: "AD connection failed.", detail: err.message });
+  });
+
+  verifyClient.bind(userDn, password, async (bindErr) => {
+    verifyClient.unbind();
+    if (bindErr) {
+      return res.status(401).json({ error: "Invalid credentials." });
+    }
+    // Credentials valid — pull display name from service account lookup
+    try {
+      const sAMAccountName = username.split("@")[0];
+      const user = await lookupAdUser(sAMAccountName);
+      const profile = user || { username: sAMAccountName, name: sAMAccountName, email: "" };
+      res.json({ token: signToken(profile), user: profile });
+    } catch (err) {
+      console.error("[LOGIN] AD lookup error:", err.message);
+      res.status(502).json({ error: "AD lookup failed.", detail: err.message });
+    }
+  });
+});
+
+// ── Route 3: Token refresh / profile ─────────────────────────────────────────
+app.get("/api/auth/me", (req, res) => {
+  const authHeader = req.headers.authorization || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+  if (!token) return res.status(401).json({ error: "No token." });
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    res.json({ user: { username: decoded.username, name: decoded.name, email: decoded.email } });
+  } catch {
+    res.status(401).json({ error: "Invalid or expired token." });
+  }
+});
+
+// ── Health ────────────────────────────────────────────────────────────────────
+app.get("/health", (_req, res) => res.json({ status: "ok", service: "bt-upload-auth-server" }));
+
+app.listen(PORT, () => {
+  console.log(`[auth-server] Listening on port ${PORT}`);
+  console.log(`[auth-server] AD: ldap://${AD_DC}  Base: ${AD_BASE_DN}`);
+  console.log(`[auth-server] CORS origins: ${CORS_ORIGINS.join(", ")}`);
+});

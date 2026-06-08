@@ -189,6 +189,7 @@ class JobTransIssueItem(BaseModel):
     column: str | None = None
     value: str | None = None
     detail: str | None = None
+    line: int | None = Field(None, description="1-based CSV/Excel row for the TIME data line")
 
 
 class JobTransFileIssues(BaseModel):
@@ -338,17 +339,22 @@ async def upload_limits(request: Request) -> UploadLimitsResponse:
 @limiter.limit(_RL_LIMITS)
 async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest) -> ValidateCsvsResponse:
     """Parse manual-count CSVs with the same logic as DB plot (pre-upload check)."""
+    selection_names = [
+        (item.object_name or "").replace("\\", "/").strip() for item in body.items
+    ]
     results: list[ValidateCsvResult] = []
     for item in body.items:
         name = (item.object_name or "").replace("\\", "/").strip()
-        if not is_valid_bt_csv_validation_path(name):
+        if not is_valid_bt_csv_validation_path(
+            name, selection_object_names=selection_names
+        ):
             results.append(
                 ValidateCsvResult(
                     object_name=name or item.object_name,
                     ok=False,
                     errors=[
-                        "Not a recognized manual-count CSV "
-                        "(use Data Archive BT/Export/ path or standard filename, e.g. 26-123456 Cars-001.csv)."
+                        "Not in scope for validation "
+                        "(use Export/ CSV when present, otherwise all CSVs in the folder)."
                     ],
                 )
             )
@@ -390,12 +396,17 @@ async def validate_job_trans_data(request: Request, body: ValidateJobTransReques
     if not project_code:
         raise _err(400, "INVALID_PROJECT", "Project code is required.", request)
 
+    selection_names = [
+        normalize_plottable_object_path(path)
+        for path in body.object_names
+        if not unsafe_relative_path(normalize_plottable_object_path(path))
+    ]
     object_names: list[str] = []
     for path in body.object_names:
         norm = normalize_plottable_object_path(path)
         if unsafe_relative_path(norm):
             raise _err(400, "INVALID_PATH", f"Invalid object path: {path}", request)
-        if is_plottable_csv_object_path(norm):
+        if is_plottable_csv_object_path(norm, selection_object_names=selection_names):
             object_names.append(norm)
 
     if not object_names:
@@ -421,12 +432,17 @@ async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisu
     if not project_code:
         raise _err(400, "INVALID_PROJECT", "Project code is required.", request)
 
+    selection_names = [
+        normalize_plottable_object_path(path)
+        for path in body.object_names
+        if not unsafe_relative_path(normalize_plottable_object_path(path))
+    ]
     object_names: list[str] = []
     for path in body.object_names:
         norm = normalize_plottable_object_path(path)
         if unsafe_relative_path(norm):
             raise _err(400, "INVALID_PATH", f"Invalid object path: {path}", request)
-        if is_plottable_csv_object_path(norm):
+        if is_plottable_csv_object_path(norm, selection_object_names=selection_names):
             object_names.append(norm)
 
     if not object_names:

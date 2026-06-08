@@ -20,7 +20,7 @@ import {
 } from "./lib/uploadConstants.js";
 import { parseProjectInput, sanitizeProjectIdInput } from "./lib/uploadClassification.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
-import { fetchAdUser, setCreatedByHeader } from "./api/ad.js";
+import { bootstrapAuth, fetchAdUser } from "./api/ad.js";
 import { fetchAppInfo } from "./api/ops.js";
 import appPackage from "../package.json";
 
@@ -231,27 +231,38 @@ export default function App() {
     if (!u.isTrjUpload || !u.loading) setShowTrjCancelConfirm(false);
   }, [u.isTrjUpload, u.loading]);
 
-  // Fetch the Windows AD user once on mount and set as default header for all uploads.
+  async function loadAppData(aliveRef) {
+    try {
+      const userInfo = await fetchAdUser();
+      if (aliveRef.current && userInfo?.created_by) setAdUser(userInfo);
+    } catch {
+      if (aliveRef.current) setAdUser(null);
+    }
+    if (!aliveRef.current) return;
+    try {
+      const info = await fetchAppInfo();
+      if (aliveRef.current) setAppInfo(info);
+    } catch {
+      if (aliveRef.current) setAppInfo({ database_configured: false, database_label: "Not configured" });
+    }
+  }
+
+  // 1. NTLM bootstrap (browser prompt) → JWT, then load app data.
   useEffect(() => {
-    fetchAdUser().then((info) => {
-      if (info?.sam_account_name) {
-        setAdUser(info);
-        setCreatedByHeader(info.sam_account_name);
+    const alive = { current: true };
+    (async () => {
+      if (!sessionStorage.getItem("bt_jwt")) {
+        try {
+          const user = await bootstrapAuth();
+          if (user) window.dispatchEvent(new Event("bt-auth-ready"));
+        } catch {
+          // user cancelled browser prompt or auth failed
+        }
       }
-    });
-  }, []);
-  useEffect(() => {
-    let alive = true;
-    fetchAppInfo()
-      .then((info) => {
-        if (alive) setAppInfo(info);
-      })
-      .catch(() => {
-        if (alive) setAppInfo({ database_configured: false, database_label: "Not configured" });
-      });
-    return () => {
-      alive = false;
-    };
+      if (!alive.current) return;
+      await loadAppData(alive);
+    })();
+    return () => { alive.current = false; };
   }, []);
   const uploadPct =
     u.uploadProgress && u.uploadProgress.total > 0
@@ -651,16 +662,16 @@ export default function App() {
             <span className={`ml-2 text-xs ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
           </div>
           <div className="flex items-center gap-2">
-            {adUser?.sam_account_name && (
+            {adUser?.created_by && (
               <span
-                className={`hidden sm:inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border font-mono ${
+                className={`hidden sm:inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border ${
                   u.d
                     ? "bg-[#0a1525] border-[#1e3052] text-slate-400"
                     : "bg-slate-100 border-slate-200 text-slate-500"
                 }`}
-                title={adUser.distinguished_name || adUser.sam_account_name}
+                title={adUser.sam_account_name || adUser.remote_user}
               >
-                {adUser.sam_account_name}
+                {adUser.created_by}
               </span>
             )}
             <button

@@ -11,3 +11,5 @@ backend/venv/
 node_modules/
 frontend/dist/
 .DS_Store
+deploy/apache/keytab/*.keytab
+deploy/apache/krb5.conf

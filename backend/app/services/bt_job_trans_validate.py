@@ -252,6 +252,36 @@ def _db_plot_has_source_cells(conn: Any, trans_id: str) -> bool:
     return row is not None
 
 
+def _source_line_from_payload(payload: dict) -> int | None:
+    """1-based spreadsheet row for the CSV TIME data row (Excel/CSV line number)."""
+    raw = payload.get("source_line")
+    if raw is None:
+        return None
+    try:
+        line = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return line if line > 0 else None
+
+
+def _cell_issue_fields(
+    *,
+    payload: dict,
+    time_label: str,
+    movement_key: str,
+    value: str,
+) -> dict[str, Any]:
+    issue: dict[str, Any] = {
+        "time": time_label,
+        "column": movement_key,
+        "value": value,
+    }
+    line = _source_line_from_payload(payload)
+    if line is not None:
+        issue["line"] = line
+    return issue
+
+
 def _raw_cell_from_payload(payload: dict, movement_key: str) -> Any:
     if "source_cell" in payload:
         return payload.get("source_cell")
@@ -351,24 +381,51 @@ def _cell_issues_from_plot_rows(data_rows: list[dict[str, Any]]) -> tuple[
         )
         kind = classify_count_cell(raw_cell)
         key = (time_label, movement_key)
-        issue = {"time": time_label, "column": movement_key, "value": cell}
 
         if kind == "empty":
             if key not in seen_empty and len(empty_cells) < _MAX_ISSUES_PER_FILE:
                 seen_empty.add(key)
-                empty_cells.append({**issue, "value": ""})
+                empty_cells.append(
+                    _cell_issue_fields(
+                        payload=payload,
+                        time_label=time_label,
+                        movement_key=movement_key,
+                        value="",
+                    )
+                )
         elif kind == "decimal":
             if key not in seen_decimal and len(decimal_count_cells) < _MAX_ISSUES_PER_FILE:
                 seen_decimal.add(key)
-                decimal_count_cells.append(issue)
+                decimal_count_cells.append(
+                    _cell_issue_fields(
+                        payload=payload,
+                        time_label=time_label,
+                        movement_key=movement_key,
+                        value=cell,
+                    )
+                )
         elif kind == "negative":
             if key not in seen_negative and len(negative_count_cells) < _MAX_ISSUES_PER_FILE:
                 seen_negative.add(key)
-                negative_count_cells.append(issue)
+                negative_count_cells.append(
+                    _cell_issue_fields(
+                        payload=payload,
+                        time_label=time_label,
+                        movement_key=movement_key,
+                        value=cell,
+                    )
+                )
         elif kind == "invalid":
             if key not in seen_invalid and len(invalid_numeric_cells) < _MAX_ISSUES_PER_FILE:
                 seen_invalid.add(key)
-                invalid_numeric_cells.append(issue)
+                invalid_numeric_cells.append(
+                    _cell_issue_fields(
+                        payload=payload,
+                        time_label=time_label,
+                        movement_key=movement_key,
+                        value=cell,
+                    )
+                )
 
         ts = _interval_time_from_payload(payload, interval_start)
         if ts is not None and ts not in seen_intervals:
@@ -490,24 +547,51 @@ def _db_payload_cell_issues(
 
         kind = classify_count_cell(raw_cell)
         key = (time_label, movement_key)
-        issue = {"time": time_label, "column": movement_key, "value": cell}
 
         if kind == "empty":
             if key not in seen_empty and len(empty_cells) < _MAX_ISSUES_PER_FILE:
                 seen_empty.add(key)
-                empty_cells.append({**issue, "value": ""})
+                empty_cells.append(
+                    _cell_issue_fields(
+                        payload=payload,
+                        time_label=time_label,
+                        movement_key=movement_key,
+                        value="",
+                    )
+                )
         elif kind == "decimal":
             if key not in seen_decimal and len(decimal_count_cells) < _MAX_ISSUES_PER_FILE:
                 seen_decimal.add(key)
-                decimal_count_cells.append(issue)
+                decimal_count_cells.append(
+                    _cell_issue_fields(
+                        payload=payload,
+                        time_label=time_label,
+                        movement_key=movement_key,
+                        value=cell,
+                    )
+                )
         elif kind == "negative":
             if key not in seen_negative and len(negative_count_cells) < _MAX_ISSUES_PER_FILE:
                 seen_negative.add(key)
-                negative_count_cells.append(issue)
+                negative_count_cells.append(
+                    _cell_issue_fields(
+                        payload=payload,
+                        time_label=time_label,
+                        movement_key=movement_key,
+                        value=cell,
+                    )
+                )
         elif kind == "invalid":
             if key not in seen_invalid and len(invalid_numeric_cells) < _MAX_ISSUES_PER_FILE:
                 seen_invalid.add(key)
-                invalid_numeric_cells.append(issue)
+                invalid_numeric_cells.append(
+                    _cell_issue_fields(
+                        payload=payload,
+                        time_label=time_label,
+                        movement_key=movement_key,
+                        value=cell,
+                    )
+                )
 
     return empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells
 

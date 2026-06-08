@@ -34,7 +34,15 @@ def lookup_ad_user(username: str) -> dict | None:
             settings.ad_base_dn,
             f"(sAMAccountName={safe_username})",
             SUBTREE,
-            attributes=["sAMAccountName", "distinguishedName", "memberOf"],
+            attributes=[
+                "sAMAccountName",
+                "distinguishedName",
+                "memberOf",
+                "displayName",
+                "cn",
+                "givenName",
+                "sn",
+            ],
         )
 
         if not conn.entries:
@@ -42,11 +50,30 @@ def lookup_ad_user(username: str) -> dict | None:
             return None
 
         entry = conn.entries[0]
-        return {
-            "sam_account_name": str(entry.sAMAccountName),
-            "distinguished_name": str(entry.distinguishedName),
+
+        def _attr(name: str) -> str | None:
+            if not hasattr(entry, name):
+                return None
+            value = getattr(entry, name)
+            if value is None:
+                return None
+            text = str(value).strip()
+            return text or None
+
+        sam = _attr("sAMAccountName") or username
+        record = {
+            "sam_account_name": sam,
+            "distinguished_name": _attr("distinguishedName"),
             "member_of": list(entry.memberOf) if entry.memberOf else [],
+            "displayName": _attr("displayName"),
+            "cn": _attr("cn"),
+            "givenName": _attr("givenName"),
+            "sn": _attr("sn"),
         }
+        from app.services.ad_identity import display_name_from_ad_record
+
+        record["display_name"] = display_name_from_ad_record(record)
+        return record
     except Exception as exc:
         logger.warning("AD lookup failed for %r: %s", username, exc)
         return None

@@ -1,15 +1,7 @@
 name: bt-upload-app
 
-# User identity (Windows PC, not inside containers):
-#   - Browser reads http://127.0.0.1:9876/whoami on the host.
-#   - docker-compose.yml CANNOT run host scripts before "docker compose up".
-#
-# To use plain:  docker compose up -d --build
-#   One-time:     ./scripts/install-docker-compose-hook.sh && source ~/.bashrc
-#   Or first run: ./scripts/docker-up.sh up -d --build
-#
-# Agent check runs on the Windows host via scripts/ensure-user-agent.ps1 (docker-up.ps1),
-# not inside Docker (containers cannot start PowerShell on the host).
+# Public entry: apache :80 (Kerberos when deploy/apache/keytab/bt-upload.keytab exists).
+# LDAP display name → created_by via AD_* in .env. Local dev without keytab: WINDOWS_USER.
 
 services:
   rabbitmq:
@@ -146,15 +138,57 @@ services:
     command: ["python", "-m", "app.workers.status_worker"]
     restart: unless-stopped
 
+  auth-server:
+    build:
+      context: ./auth-server
+      dockerfile: Dockerfile
+    ports:
+      - "${AUTH_PORT:-3001}:3001"
+    env_file:
+      - .env
+    environment:
+      AUTH_PORT: "3001"
+      AD_DC: ${AD_DC:-samba-ad.ad.one-nds.net}
+      AD_BASE_DN: ${AD_BASE_DN:-DC=ad,DC=one-nds,DC=net}
+      AD_BIND_USER: ${AD_BIND_USER}
+      AD_BIND_PASSWORD: ${AD_BIND_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES: ${JWT_EXPIRES:-8h}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
       args:
         VITE_API_URL: ""
-    ports:
-      - "${FRONTEND_PORT:-80}:80"
+    expose:
+      - "80"
     depends_on:
       backend:
         condition: service_healthy
+    restart: unless-stopped
+
+  apache:
+    build:
+      context: ./deploy/apache
+      dockerfile: Dockerfile
+    ports:
+      - "${APACHE_PORT:-80}:80"
+    environment:
+      APACHE_SERVER_NAME: ${APACHE_SERVER_NAME:-localhost}
+      KRB5_REALM: ${KRB5_REALM:-AD.ONE-NDS.NET}
+      # Pass auth method so entrypoint knows whether to use GSSAPI or plain proxy.
+      AUTH_METHOD: ${AUTH_METHOD:-proxy}
+    volumes:
+      - ./deploy/apache/keytab:/etc/httpd/conf/keytabs:ro
+      - ${APACHE_KRB5_CONF:-./deploy/apache/krb5.conf.example}:/etc/krb5.conf:ro
+    depends_on:
+      auth-server:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
     restart: unless-stopped
