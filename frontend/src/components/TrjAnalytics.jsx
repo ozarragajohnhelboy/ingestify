@@ -42,6 +42,7 @@ const TRJ_DATA_QUALITY_SECTIONS = [
   { scope: "file", key: "null_movements", label: "Missing Movement" },
   { scope: "file", key: "null_count_values", label: "Missing Count" },
   { scope: "file", key: "unexpected_count_values", label: "Invalid Count" },
+  { scope: "file", key: "invalid_type_codes", label: "Invalid Type Code" },
   { scope: "file", key: "missing_entry_exit", label: "Missing Entry/Exit" },
   { scope: "file", key: "row_count_mismatches", label: "Count Mismatch" },
 ];
@@ -53,6 +54,7 @@ const QUALITY_IMPACT_WEIGHTS = {
   "Count Mismatch": { weight: 0.7, cap: 20, impact: "High" },
   "Missing Count": { weight: 0.4, cap: 10, impact: "Medium" },
   "Invalid Count": { weight: 0.45, cap: 12, impact: "Medium" },
+  "Invalid Type Code": { weight: 0.35, cap: 10, impact: "Medium" },
   "Missing Time": { weight: 0.4, cap: 10, impact: "Medium" },
   "Missing Movement": { weight: 0.3, cap: 8, impact: "Medium" },
   "Missing Entry/Exit": { weight: 0.3, cap: 8, impact: "Medium" },

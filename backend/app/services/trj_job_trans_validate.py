@@ -7,13 +7,95 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import get_engine
 from app.services.alg_parity import floor_to_15_min
+from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
 
 _INTERVAL_STEP = timedelta(minutes=15)
 _TRJ_FILE_STEP = timedelta(minutes=30)
 _MAX_ISSUES_PER_SECTION = 80
+
+
+def _normalize_type_token(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _vehicle_type_tokens_from_seed() -> set[str]:
+    tokens: set[str] = set()
+    for row in VEHICLE_TYPE_SEED:
+        code = _normalize_type_token(row.get("type_code"))
+        if code:
+            tokens.add(code)
+        for legacy in row.get("legacy_codes") or []:
+            token = _normalize_type_token(legacy)
+            if token:
+                tokens.add(token)
+    return tokens
+
+
+def _vehicle_type_tokens(conn: Any) -> set[str]:
+    try:
+        rows = conn.execute(
+            text(
+                """
+                SELECT type_code, legacy_codes
+                FROM dim_vehicle_type
+                WHERE is_active = true
+                """
+            )
+        ).fetchall()
+    except SQLAlchemyError:
+        return _vehicle_type_tokens_from_seed()
+
+    tokens: set[str] = set()
+    for type_code, legacy_codes in rows:
+        code = _normalize_type_token(type_code)
+        if code:
+            tokens.add(code)
+        if isinstance(legacy_codes, list):
+            for legacy in legacy_codes:
+                token = _normalize_type_token(legacy)
+                if token:
+                    tokens.add(token)
+
+    return tokens or _vehicle_type_tokens_from_seed()
+
+
+def _invalid_type_code_summary(rows: list[dict[str, Any]], valid_tokens: set[str]) -> dict[str, Any]:
+    valid = {_normalize_type_token(token) for token in valid_tokens if _normalize_type_token(token)}
+    invalid_tokens: set[str] = set()
+    invalid_count = 0
+    missing_count = 0
+
+    for row in rows:
+        row_count = int(row.get("count_value") or 0)
+        types = row.get("types")
+        tokens = [_normalize_type_token(value) for value in types] if isinstance(types, list) else []
+        tokens = [token for token in tokens if token]
+        if not tokens:
+            invalid_count += row_count
+            missing_count += row_count
+            continue
+
+        unknown = [token for token in tokens if token not in valid]
+        if unknown:
+            invalid_count += row_count
+            invalid_tokens.update(unknown)
+
+    details: list[str] = []
+    if invalid_tokens:
+        details.append(f"Unknown type code(s): {', '.join(sorted(invalid_tokens))}.")
+    if missing_count:
+        details.append(f"{missing_count} row(s) are missing a vehicle type code.")
+
+    return {
+        "invalid_type_code_count": invalid_count,
+        "invalid_type_codes": sorted(invalid_tokens),
+        "missing_type_code_count": missing_count,
+        "invalid_type_code_detail": " ".join(details),
+    }
 
 
 def _norm_interval(dt: datetime) -> datetime:
@@ -324,6 +406,7 @@ def _file_issues(file_row: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
         "null_movements": [],
         "null_count_values": [],
         "unexpected_count_values": [],
+        "invalid_type_codes": [],
         "missing_entry_exit": [],
         "row_count_mismatches": [],
     }
@@ -370,6 +453,15 @@ def _file_issues(file_row: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
                 "interval": interval_label,
                 "file_name": file_name,
                 "count": str(file_row["unexpected_count_count"]),
+            }
+        )
+    if int(file_row.get("invalid_type_code_count") or 0):
+        issues["invalid_type_codes"].append(
+            {
+                "interval": interval_label,
+                "file_name": file_name,
+                "count": str(file_row["invalid_type_code_count"]),
+                "detail": file_row.get("invalid_type_code_detail") or "Vehicle type code needs review.",
             }
         )
     missing_entry_exit = int(file_row.get("null_entry_count") or 0) + int(file_row.get("null_exit_count") or 0)
@@ -428,6 +520,7 @@ def validate_latest_trj_job_trans(
         files = _trj_files_for_run(conn, run["trans_id"])
         interval_times = _interval_times_for_run(conn, run["trans_id"])
         analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
+        valid_type_tokens = _vehicle_type_tokens(conn)
 
     capture_times = [
         ts
@@ -455,6 +548,13 @@ def validate_latest_trj_job_trans(
 
     results: list[dict[str, Any]] = []
     for file_row in files:
+        file_row = {
+            **file_row,
+            **_invalid_type_code_summary(
+                analytics_rows_by_file.get(file_row["trans_id"], []),
+                valid_type_tokens,
+            ),
+        }
         issues = _file_issues(file_row)
         issue_counts = {key: len(value) for key, value in issues.items()}
         total = sum(issue_counts.values())
