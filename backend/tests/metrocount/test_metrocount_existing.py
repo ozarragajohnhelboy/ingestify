@@ -20,23 +20,29 @@ def test_existing_check_matches_hash_stored_as_object_etag(monkeypatch) -> None:
         created_at=created_at,
     )
 
-    def fake_find_existing_sources_by_hashes(db, *, source, content_hashes):
+    def fake_find_existing_source_by_hash(db, *, proj_id, source, content_hash: str, exclude_trans_id=None):
+        assert proj_id == "no-proj-uuid"
         assert source == MC_DIM_JOB_TRANS_SOURCES
-        assert content_hashes == [content_hash]
-        return [stored]
+        assert content_hash == "a" * 64
+        return stored
 
-    def fake_find_existing_sources_by_filenames_global(db, *, source, file_names):
+    def fake_ensure_project(db, project_ref):
+        assert project_ref == "NO_PROJ_ID"
+        return SimpleNamespace(proj_id="no-proj-uuid")
+
+    def fake_find_existing_sources_by_filenames(db, *, proj_id, source, file_names):
         return []
 
     monkeypatch.setattr(
         metrocount.job_trans_store,
-        "find_existing_sources_by_hashes",
-        fake_find_existing_sources_by_hashes,
+        "find_existing_source_by_hash",
+        fake_find_existing_source_by_hash,
     )
+    monkeypatch.setattr(metrocount.job_trans_store, "ensure_project", fake_ensure_project)
     monkeypatch.setattr(
         metrocount.job_trans_store,
-        "find_existing_sources_by_filenames_global",
-        fake_find_existing_sources_by_filenames_global,
+        "find_existing_sources_by_filenames",
+        fake_find_existing_sources_by_filenames,
     )
 
     response = asyncio.run(
@@ -60,7 +66,7 @@ def test_existing_check_matches_hash_stored_as_object_etag(monkeypatch) -> None:
 
     assert response.total_checked == 1
     assert len(response.existing) == 1
-    assert response.existing[0].file_name == "new-name.txt"
+    assert response.existing[0].file_name == "already-uploaded.txt"
     assert response.existing[0].trans_id == "existing-trans-id"
     assert response.existing[0].created_at == created_at
 
@@ -76,10 +82,8 @@ def test_existing_check_marks_same_filename_with_changed_hash(monkeypatch) -> No
         created_at=created_at,
     )
 
-    def fake_find_existing_sources_by_hashes(db, *, source, content_hashes):
-        assert source == MC_DIM_JOB_TRANS_SOURCES
-        assert content_hashes == [incoming_hash]
-        return []
+    def fake_find_existing_source_by_hash(db, *, proj_id, source, content_hash, exclude_trans_id=None):
+        return None
 
     def fake_ensure_project(db, project_ref):
         assert project_ref == "PROJECT-1"
@@ -93,8 +97,8 @@ def test_existing_check_marks_same_filename_with_changed_hash(monkeypatch) -> No
 
     monkeypatch.setattr(
         metrocount.job_trans_store,
-        "find_existing_sources_by_hashes",
-        fake_find_existing_sources_by_hashes,
+        "find_existing_source_by_hash",
+        fake_find_existing_source_by_hash,
     )
     monkeypatch.setattr(metrocount.job_trans_store, "ensure_project", fake_ensure_project)
     monkeypatch.setattr(
@@ -118,64 +122,136 @@ def test_existing_check_marks_same_filename_with_changed_hash(monkeypatch) -> No
     assert response.existing[0].changes_found is True
 
 
-def test_existing_check_falls_back_to_global_filename_search_when_no_project_ref(monkeypatch) -> None:
-    """When the filename carries no embedded project ID *and* no project_ref is
-    supplied, _check_existing_metrocount_sources must still detect a previously
-    uploaded file with the same name via the global (cross-project) filename
-    search, and set changes_found=True when the content hash differs."""
+def test_existing_check_uses_no_proj_id_scope_when_project_ref_missing(monkeypatch) -> None:
+    """Location-only uploads (no project_ref) must search within NO_PROJ_ID, not globally."""
     incoming_hash = "a" * 64
     stored_hash = "b" * 64
     created_at = datetime(2026, 3, 15, tzinfo=timezone.utc)
     stored = SimpleNamespace(
         payload={"status": "downloaded", "content_hash": stored_hash},
-        file_name="UNNAMED_STATION.txt",
-        trans_id="global-fallback-trans-id",
+        file_name="000123.txt",
+        trans_id="no-proj-trans-id",
         created_at=created_at,
     )
 
-    def fake_find_existing_sources_by_hashes(db, *, source, content_hashes):
-        # No hash match — file content has changed.
-        assert source == MC_DIM_JOB_TRANS_SOURCES
-        assert content_hashes == [incoming_hash]
-        return []
+    def fake_find_existing_source_by_hash(db, *, proj_id, source, content_hash, exclude_trans_id=None):
+        return None
 
-    def fake_find_existing_sources_by_filenames_global(db, *, source, file_names):
+    def fake_ensure_project(db, project_ref):
+        assert project_ref == "NO_PROJ_ID"
+        return SimpleNamespace(proj_id="no-proj-uuid")
+
+    def fake_find_existing_sources_by_filenames(db, *, proj_id, source, file_names):
+        assert proj_id == "no-proj-uuid"
         assert source == MC_DIM_JOB_TRANS_SOURCES
-        assert file_names == ["UNNAMED_STATION.txt"]
+        assert file_names == ["000123.txt"]
         return [stored]
 
     monkeypatch.setattr(
         metrocount.job_trans_store,
-        "find_existing_sources_by_hashes",
-        fake_find_existing_sources_by_hashes,
+        "find_existing_source_by_hash",
+        fake_find_existing_source_by_hash,
     )
+    monkeypatch.setattr(metrocount.job_trans_store, "ensure_project", fake_ensure_project)
     monkeypatch.setattr(
         metrocount.job_trans_store,
-        "find_existing_sources_by_filenames_global",
-        fake_find_existing_sources_by_filenames_global,
+        "find_existing_sources_by_filenames",
+        fake_find_existing_sources_by_filenames,
     )
 
-    # project_ref=None and filename has no numeric project-ID prefix,
-    # so lookup_project_ref will be None → global fallback is triggered.
     response = metrocount._check_existing_metrocount_sources(
         db=object(),
-        file_names=["UNNAMED_STATION.txt"],
+        file_names=["000123.txt"],
         file_hashes=[incoming_hash],
         project_ref=None,
     )
 
     assert response.total_checked == 1
     assert len(response.existing) == 1
-    assert response.existing[0].file_name == "UNNAMED_STATION.txt"
-    assert response.existing[0].trans_id == "global-fallback-trans-id"
-    assert response.existing[0].created_at == created_at
+    assert response.existing[0].file_name == "000123.txt"
+    assert response.existing[0].trans_id == "no-proj-trans-id"
     assert response.existing[0].changes_found is True
 
 
-def test_existing_check_global_fallback_no_changes_when_hashes_match(monkeypatch) -> None:
-    """Global fallback: when the stored hash matches the incoming hash, the file
-    is still surfaced in the modal (so the user knows it exists) but
-    changes_found must be False."""
+def test_existing_check_does_not_match_hash_from_other_project(monkeypatch) -> None:
+    content_hash = "d" * 64
+
+    def fake_find_existing_source_by_hash(db, *, proj_id, source, content_hash, exclude_trans_id=None):
+        assert proj_id == "project-b-uuid"
+        return None
+
+    def fake_ensure_project(db, project_ref):
+        assert project_ref == "26-360050"
+        return SimpleNamespace(proj_id="project-b-uuid")
+
+    def fake_find_existing_sources_by_filenames(db, *, proj_id, source, file_names):
+        return []
+
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_source_by_hash",
+        fake_find_existing_source_by_hash,
+    )
+    monkeypatch.setattr(metrocount.job_trans_store, "ensure_project", fake_ensure_project)
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_sources_by_filenames",
+        fake_find_existing_sources_by_filenames,
+    )
+
+    response = metrocount._check_existing_metrocount_sources(
+        db=object(),
+        file_names=["000123.txt"],
+        file_hashes=[content_hash],
+        project_ref="26-360050",
+    )
+
+    assert response.total_checked == 1
+    assert response.existing == []
+
+
+def test_existing_check_treats_empty_and_no_proj_id_as_same_scope(monkeypatch) -> None:
+    incoming_hash = "a" * 64
+    stored_hash = "b" * 64
+    stored = SimpleNamespace(
+        payload={"status": "downloaded", "content_hash": stored_hash},
+        file_name="000123.txt",
+        trans_id="no-proj-trans-id",
+        created_at=datetime(2026, 3, 15, tzinfo=timezone.utc),
+    )
+    ensured: list[str] = []
+
+    def fake_ensure_project(db, project_ref):
+        ensured.append(project_ref)
+        assert project_ref == "NO_PROJ_ID"
+        return SimpleNamespace(proj_id="no-proj-uuid")
+
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_source_by_hash",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(metrocount.job_trans_store, "ensure_project", fake_ensure_project)
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_sources_by_filenames",
+        lambda *_args, **_kwargs: [stored],
+    )
+
+    response = metrocount._check_existing_metrocount_sources(
+        db=object(),
+        file_names=["000123.txt"],
+        file_hashes=[incoming_hash],
+        project_ref="",
+    )
+
+    assert ensured == ["NO_PROJ_ID"]
+    assert len(response.existing) == 1
+    assert response.existing[0].changes_found is True
+
+
+def test_existing_check_no_proj_id_no_changes_when_hashes_match(monkeypatch) -> None:
+    """NO_PROJ_ID scope: same filename and matching hash → changes_found is False."""
     content_hash = "c" * 64
     created_at = datetime(2026, 3, 15, tzinfo=timezone.utc)
     stored = SimpleNamespace(
@@ -185,21 +261,27 @@ def test_existing_check_global_fallback_no_changes_when_hashes_match(monkeypatch
         created_at=created_at,
     )
 
-    def fake_find_existing_sources_by_hashes(db, *, source, content_hashes):
-        return []
+    def fake_find_existing_source_by_hash(db, *, proj_id, source, content_hash, exclude_trans_id=None):
+        return stored
 
-    def fake_find_existing_sources_by_filenames_global(db, *, source, file_names):
+    def fake_ensure_project(db, project_ref):
+        assert project_ref == "NO_PROJ_ID"
+        return SimpleNamespace(proj_id="no-proj-uuid")
+
+    def fake_find_existing_sources_by_filenames(db, *, proj_id, source, file_names):
+        assert proj_id == "no-proj-uuid"
         return [stored]
 
     monkeypatch.setattr(
         metrocount.job_trans_store,
-        "find_existing_sources_by_hashes",
-        fake_find_existing_sources_by_hashes,
+        "find_existing_source_by_hash",
+        fake_find_existing_source_by_hash,
     )
+    monkeypatch.setattr(metrocount.job_trans_store, "ensure_project", fake_ensure_project)
     monkeypatch.setattr(
         metrocount.job_trans_store,
-        "find_existing_sources_by_filenames_global",
-        fake_find_existing_sources_by_filenames_global,
+        "find_existing_sources_by_filenames",
+        fake_find_existing_sources_by_filenames,
     )
 
     response = metrocount._check_existing_metrocount_sources(
