@@ -6,21 +6,28 @@ import { api } from "./client.js";
 
 const AUTH_BASE = "/auth";   // proxied to auth-server via Apache/nginx
 
+/** Raw IP / localhost cannot do silent NTLM — calling /ntlm triggers browser login popup. */
+export function shouldTryNtlm() {
+  const host = window.location.hostname;
+  if (host === "localhost" || host === "127.0.0.1") return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;  // e.g. 192.168.0.13
+  return true;  // intranet hostname — ingestify.nds.internal, etc.
+}
+
 /**
- * Step 1 — called once on app load.
- * Tries seamless NTLM first (intranet hostname); falls back to manual login.
- * Stores the JWT in sessionStorage for all subsequent API calls.
+ * Step 1 — seamless SSO via express-ntlm (intranet hostname only).
+ * Skipped on raw IP to avoid the native browser login popup.
  */
 export async function bootstrapAuth() {
+  if (!shouldTryNtlm()) return null;
   try {
-    // withCredentials required so browser sends Windows creds for NTLM
     const { data } = await axios.get(`${AUTH_BASE}/api/auth/ntlm`, { withCredentials: true });
     if (data?.token) {
       sessionStorage.setItem("bt_jwt", data.token);
       return data.user;
     }
   } catch {
-    // Seamless NTLM unavailable (raw IP or non-domain PC) — fall through to manual
+    // fall through to manual login form
   }
   return null;
 }

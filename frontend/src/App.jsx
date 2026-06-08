@@ -15,7 +15,8 @@ import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
 import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { sanitizeProjectIdInput } from "./lib/uploadClassification.js";
-import { bootstrapAuth, fetchAdUser } from "./api/ad.js";
+import { bootstrapAuth, fetchAdUser, shouldTryNtlm } from "./api/ad.js";
+import { LoginModal } from "./components/LoginModal.jsx";
 import { fetchAppInfo } from "./api/ops.js";
 import appPackage from "../package.json";
 
@@ -204,6 +205,7 @@ export default function App() {
   const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   const [adUser, setAdUser] = useState(null);
+  const [showLogin, setShowLogin] = useState(false);
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
@@ -221,32 +223,38 @@ export default function App() {
     if (!u.isTrjUpload || !u.loading) setShowTrjCancelConfirm(false);
   }, [u.isTrjUpload, u.loading]);
 
-  // 1. Bootstrap auth (NTLM → JWT) first, then load app data — avoids parallel 401 storms.
+  async function loadAppData(aliveRef) {
+    try {
+      const userInfo = await fetchAdUser();
+      if (aliveRef.current && userInfo?.created_by) setAdUser(userInfo);
+    } catch {
+      if (aliveRef.current) setAdUser(null);
+    }
+    if (!aliveRef.current) return;
+    try {
+      const info = await fetchAppInfo();
+      if (aliveRef.current) setAppInfo(info);
+    } catch {
+      if (aliveRef.current) setAppInfo({ database_configured: false, database_label: "Not configured" });
+    }
+  }
+
+  // 1. Auth: silent NTLM on hostname only; manual login form on raw IP (dev).
   useEffect(() => {
-    let alive = true;
+    const alive = { current: true };
     (async () => {
-      // Try seamless SSO; if no token yet, bootstrapAuth populates sessionStorage
       if (!sessionStorage.getItem("bt_jwt")) {
-        await bootstrapAuth().catch(() => {});
+        if (shouldTryNtlm()) {
+          await bootstrapAuth().catch(() => {});
+        }
+        if (!sessionStorage.getItem("bt_jwt") && alive.current) {
+          setShowLogin(true);
+          return;
+        }
       }
-      if (!alive) return;
-      try {
-        const userInfo = await fetchAdUser();
-        if (alive && userInfo?.created_by) setAdUser(userInfo);
-      } catch {
-        if (alive) setAdUser(null);
-      }
-      if (!alive) return;
-      try {
-        const info = await fetchAppInfo();
-        if (alive) setAppInfo(info);
-      } catch {
-        if (alive) setAppInfo({ database_configured: false, database_label: "Not configured" });
-      }
+      await loadAppData(alive);
     })();
-    return () => {
-      alive = false;
-    };
+    return () => { alive.current = false; };
   }, []);
   const uploadPct =
     u.uploadProgress && u.uploadProgress.total > 0
@@ -629,6 +637,18 @@ export default function App() {
           onCancel={cancelReload}
           d={u.d}
           theme={u.theme}
+        />
+      )}
+      {showLogin && (
+        <LoginModal
+          d={u.d}
+          theme={u.theme}
+          onSuccess={async (user) => {
+            setShowLogin(false);
+            if (user?.name) setAdUser({ created_by: user.name, remote_user: user.username, sam_account_name: user.username });
+            const alive = { current: true };
+            await loadAppData(alive);
+          }}
         />
       )}
       <header
