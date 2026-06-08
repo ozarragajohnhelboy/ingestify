@@ -6,6 +6,9 @@
     ProxyTimeout 600
     LimitRequestBody 0
 
+    # Forward NTLM Authorization header to backend (required for AUTH_METHOD=ntlm).
+    RequestHeader set Authorization "%{Authorization}i"
+
     ProxyPass /api/ http://backend:8000/api/
     ProxyPassReverse /api/ http://backend:8000/api/
 
