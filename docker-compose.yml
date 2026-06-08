@@ -152,6 +152,7 @@ services:
       AD_BASE_DN: ${AD_BASE_DN:-DC=ad,DC=one-nds,DC=net}
       AD_BIND_USER: ${AD_BIND_USER}
       AD_BIND_PASSWORD: ${AD_BIND_PASSWORD}
+      AD_LDAP_URL: ${AD_LDAP_URL:-}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRES: ${JWT_EXPIRES:-8h}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
