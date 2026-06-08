@@ -97,17 +97,43 @@ function signToken(payload) {
 
 // ── Route 1: Seamless SSO — NTLM auto-negotiate ───────────────────────────────
 // Browser (domain-joined PC on intranet) hits this once; no credentials needed.
+// Note: express-ntlm responds 401 on the *first* request (Type 1 challenge) before
+// this handler runs — only the follow-up request with NTLM credentials reaches here.
 app.get(
   "/api/auth/ntlm",
+  (req, _res, next) => {
+    const hasAuth = Boolean(req.headers.authorization);
+    console.log(
+      "[NTLM] request received —",
+      "method:", req.method,
+      "auth header:", hasAuth ? "yes (NTLM round 2+)" : "no (NTLM round 1 challenge)",
+      "ip:", req.headers["x-real-ip"] || req.socket.remoteAddress,
+    );
+    next();
+  },
   ntlm(),
   async (req, res) => {
+    console.log("[NTLM] handler reached (NTLM handshake complete)");
+    console.log("[NTLM] req.ntlm:", JSON.stringify(req.ntlm ?? null));
+
     const sAMAccountName = req.ntlm?.UserName;
     if (!sAMAccountName) {
+      console.warn("[NTLM] no username — req.ntlm was empty or missing UserName");
       return res.status(401).json({ error: "NTLM authentication failed — no username received." });
     }
+
+    console.log("[NTLM] sAMAccountName:", sAMAccountName);
+
     try {
       const user = await lookupAdUser(sAMAccountName);
-      if (!user) return res.status(404).json({ error: `User '${sAMAccountName}' not found in AD.` });
+      console.log("[NTLM] AD lookup result:", JSON.stringify(user ?? null));
+
+      if (!user) {
+        console.warn("[NTLM] user not found in AD:", sAMAccountName);
+        return res.status(404).json({ error: `User '${sAMAccountName}' not found in AD.` });
+      }
+
+      console.log("[NTLM] success — issuing JWT for:", user.username, "name:", user.name);
       res.json({ token: signToken(user), user });
     } catch (err) {
       console.error("[NTLM] AD lookup error:", err.message);
