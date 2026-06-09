@@ -685,22 +685,36 @@ export function useBtUpload(shell = {}) {
     const objectNames = csvFiles.map((item) => item.filename);
     const projectCode = projectPathSegments.join("-");
     const requestId = newRequestId();
+    const BATCH_SIZE = 24;
 
     setDataVisualLoading(true);
     setDataVisualError(null);
     setDataVisualResult(null);
 
     try {
-      const data = await fetchDataVisual(
-        {
-          project_code: projectCode,
-          destination_prefix: destinationPrefix,
-          object_names: objectNames,
-        },
-        requestId
-      );
+      const mergedFiles = [];
+      let lastPayload = null;
+      for (let offset = 0; offset < objectNames.length; offset += BATCH_SIZE) {
+        if (gen !== dataVisualGen.current) return;
+        const batch = objectNames.slice(offset, offset + BATCH_SIZE);
+        const data = await fetchDataVisual(
+          {
+            project_code: projectCode,
+            destination_prefix: destinationPrefix,
+            object_names: batch,
+          },
+          requestId
+        );
+        lastPayload = data;
+        mergedFiles.push(...(data?.files || []));
+      }
       if (gen !== dataVisualGen.current) return;
-      setDataVisualResult(data);
+      setDataVisualResult({
+        ...(lastPayload || {}),
+        ok: mergedFiles.length > 0,
+        project_code: projectCode,
+        files: mergedFiles,
+      });
     } catch (err) {
       if (gen !== dataVisualGen.current) return;
       setDataVisualError(friendlyTopLevelApiError(err, requestId));

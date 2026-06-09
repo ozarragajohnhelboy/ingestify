@@ -134,6 +134,22 @@ export function friendlyTopLevelApiError(err, requestId) {
     return { summary: message, technical: `request id: ${requestId}` };
   }
 
+  if (status === 422) {
+    if (Array.isArray(detail)) {
+      const first = detail[0];
+      const field = Array.isArray(first?.loc) ? first.loc.slice(-1)[0] : "request";
+      const msg = first?.msg || "Request validation failed.";
+      return {
+        summary: `Invalid ${field}: ${msg}`,
+        technical: `request id: ${requestId}`,
+      };
+    }
+    return {
+      summary: message || "The server could not process this request (validation error).",
+      technical: `request id: ${requestId}`,
+    };
+  }
+
   const fallback = message || err?.message || "Something went wrong.";
   return {
     summary: typeof fallback === "string" ? fallback : "Something went wrong.",

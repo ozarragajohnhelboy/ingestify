@@ -9,6 +9,15 @@ export const DATA_VIS_DB_CHECK_WAIT_MESSAGE =
 export const DATA_VIS_DB_CHECK_PENDING_MESSAGE =
   "Please complete DB Check first.";
 
+function formatPanelError(error) {
+  if (!error) return "";
+  if (typeof error === "string") return error;
+  if (typeof error === "object" && error.summary) {
+    return error.technical ? `${error.summary} (${error.technical})` : error.summary;
+  }
+  return "Something went wrong loading chart data.";
+}
+
 /** Floating left-side tab button for Data Visual (BT upload only). */
 export function BtDataVisualTab({ open, onClick, loading, d }) {
   const base =
@@ -1192,7 +1201,7 @@ export function BtDataVisualPanel({
               : "bg-red-50 border-red-300 text-red-700"
           }`}
         >
-          {error}
+          {formatPanelError(error)}
         </div>
       )}
 
