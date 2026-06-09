@@ -27,6 +27,8 @@ services:
     environment:
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
       GCS_KEY_FILE: /run/secrets/gcs-key.json
+      AUTH_METHOD: ${AUTH_METHOD:-proxy}
+      JWT_SECRET: ${JWT_SECRET:-}
       # Set WINDOWS_USER in .env when using WSL (bash has no USERNAME; use Windows sAMAccountName).
       WINDOWS_USER: ${WINDOWS_USER:-${USERNAME:-}}
     volumes:
