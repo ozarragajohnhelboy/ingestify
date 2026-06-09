@@ -173,6 +173,32 @@ def parse_interval_start(value: str) -> datetime | None:
     return None
 
 
+def find_unparseable_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
+    """Spreadsheet rows after the TIME header whose TIME cell does not parse."""
+    issues: list[dict[str, Any]] = []
+    text_data = file_bytes.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text_data))
+    headers: list[str] | None = None
+    line_no = 0
+
+    for raw_row in reader:
+        line_no += 1
+        if not raw_row:
+            continue
+        if headers is None:
+            if (raw_row[0] or "").strip().upper() == "TIME":
+                headers = [(cell or "").strip().upper() for cell in raw_row]
+            continue
+
+        time_val = (raw_row[0] if raw_row else "").strip()
+        if not time_val:
+            continue
+        if parse_interval_start(time_val) is None:
+            issues.append({"line": line_no, "time": time_val})
+
+    return issues
+
+
 def parse_int(value: str) -> int:
     try:
         return int(float((value or "0").strip() or "0"))

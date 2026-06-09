@@ -1,9 +1,11 @@
 from datetime import datetime
 
+from app.services.alg_parity import find_unparseable_time_rows
 from app.services.bt_job_trans_validate import (
     _cell_issues_from_csv_bytes,
     _cell_issues_from_plot_rows,
     _find_missing_intervals,
+    _invalid_time_rows_from_bytes,
     _merge_cell_issue_lists,
     _raw_cell_from_payload,
     classify_count_cell,
@@ -122,6 +124,31 @@ def test_cell_issues_from_csv_bytes_detects_bad_cells() -> None:
     assert len(empty_cells) == 2
     assert {cell["line"] for cell in empty_cells} == {6}
     assert decimal_cells == []
+
+
+def test_find_unparseable_time_rows_detects_bad_formats() -> None:
+    csv_bytes = (
+        b"TIME,NL,NT\r\n"
+        b"01/01/2024 08:00,1,2\r\n"
+        b"15/01/2025 08:00,3,4\r\n"
+        b"not-a-date,5,6\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = find_unparseable_time_rows(csv_bytes)
+    assert len(issues) == 2
+    assert issues[0]["time"] == "15/01/2025 08:00"
+    assert issues[1]["time"] == "not-a-date"
+
+
+def test_invalid_time_rows_from_bytes_includes_line_numbers() -> None:
+    csv_bytes = (
+        b"TIME,NL,NT\r\n"
+        b"01/01/2024 08:00,1,2\r\n"
+        b"bad-time,3,4\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = _invalid_time_rows_from_bytes(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["time"] == "bad-time"
+    assert issues[0]["line"] == "3"
 
 
 def test_merge_cell_issue_lists_dedupes() -> None:

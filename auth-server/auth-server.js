@@ -239,7 +239,41 @@ app.post("/api/auth/login", async (req, res) => {
   });
 });
 
-// ── Route 3: Token refresh / profile ─────────────────────────────────────────
+// ── Route 3: Silent JWT refresh (no NTLM, no page reload) ────────────────────
+// Accepts a still-valid token, or one expired within JWT_REFRESH_GRACE_SEC.
+const JWT_REFRESH_GRACE_SEC = parseInt(process.env.JWT_REFRESH_GRACE_SEC || "900", 10);
+
+app.post("/api/auth/refresh", (req, res) => {
+  const authHeader = req.headers.authorization || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+  if (!token) return res.status(401).json({ error: "No token." });
+
+  try {
+    let decoded;
+    try {
+      decoded = jwt.verify(token, JWT_SECRET);
+    } catch (err) {
+      if (err.name !== "TokenExpiredError") throw err;
+      decoded = jwt.verify(token, JWT_SECRET, { ignoreExpiration: true });
+      const expiredBy = Math.floor(Date.now() / 1000) - decoded.exp;
+      if (expiredBy > JWT_REFRESH_GRACE_SEC) {
+        return res.status(401).json({ error: "Token expired." });
+      }
+    }
+
+    const user = {
+      username: decoded.username,
+      name: decoded.name || decoded.username,
+      email: decoded.email || "",
+    };
+    if (!user.username) return res.status(401).json({ error: "Invalid token payload." });
+    res.json({ token: signToken(user), user });
+  } catch {
+    res.status(401).json({ error: "Invalid token." });
+  }
+});
+
+// ── Route 4: Token profile ───────────────────────────────────────────────────
 app.get("/api/auth/me", (req, res) => {
   const authHeader = req.headers.authorization || "";
   const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;

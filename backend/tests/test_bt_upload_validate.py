@@ -28,8 +28,21 @@ Test,01/01/2024
 TIME,NL,NT
 """
     ok, errors, row_count = validate_manual_count_csv_bytes(header_only, object_name=OBJECT_NAME)
-    assert ok is False
-    assert "no count data" in errors[0].lower()
+    assert ok is True
+    assert errors == []
+    assert row_count == 0
+
+
+def test_validate_manual_count_csv_invalid_time_still_ok() -> None:
+    invalid_times = b"""Location,start
+Test,01/01/2024
+TIME,NL,NT
+15/01/2025 08:00,1,2
+not-a-date,3,4
+"""
+    ok, errors, row_count = validate_manual_count_csv_bytes(invalid_times, object_name=OBJECT_NAME)
+    assert ok is True
+    assert errors == []
     assert row_count == 0
 
 

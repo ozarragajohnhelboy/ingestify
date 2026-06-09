@@ -4,6 +4,7 @@ import {
   fetchUploadDiff,
   fetchUploadLimits,
   removeUploadOrphans,
+  settleBulkPlotItems,
   validateJobTransData,
 } from "../api/upload.js";
 import { checkMetrocountExisting, validateMetrocountBulk } from "../api/metrocount.js";
@@ -48,7 +49,7 @@ import {
   groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
-import { BT_SKIP_GCS_OVERWRITE } from "../lib/featureFlags.js";
+import { BT_BULK_PLOT_ENABLED, BT_SKIP_GCS_OVERWRITE } from "../lib/featureFlags.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   UPLOAD_TABS,
@@ -74,6 +75,20 @@ function resolveProjectCodeForDb(manualCountProject, projectPathSegments) {
   if (manualCountProject) return manualCountProject;
   if (projectPathSegments?.length) return projectPathSegments.join("-");
   return null;
+}
+
+async function runBtPlotSettlement({
+  plotPromises,
+  plotItems,
+  destinationPrefix,
+  manualCountProject,
+  requestId,
+  isBtUpload,
+}) {
+  if (isBtUpload && BT_BULK_PLOT_ENABLED && plotItems?.length) {
+    return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId);
+  }
+  return settlePlotPromises(plotPromises);
 }
 
 export function useBtUpload(shell = {}) {
@@ -670,22 +685,36 @@ export function useBtUpload(shell = {}) {
     const objectNames = csvFiles.map((item) => item.filename);
     const projectCode = projectPathSegments.join("-");
     const requestId = newRequestId();
+    const BATCH_SIZE = 24;
 
     setDataVisualLoading(true);
     setDataVisualError(null);
     setDataVisualResult(null);
 
     try {
-      const data = await fetchDataVisual(
-        {
-          project_code: projectCode,
-          destination_prefix: destinationPrefix,
-          object_names: objectNames,
-        },
-        requestId
-      );
+      const mergedFiles = [];
+      let lastPayload = null;
+      for (let offset = 0; offset < objectNames.length; offset += BATCH_SIZE) {
+        if (gen !== dataVisualGen.current) return;
+        const batch = objectNames.slice(offset, offset + BATCH_SIZE);
+        const data = await fetchDataVisual(
+          {
+            project_code: projectCode,
+            destination_prefix: destinationPrefix,
+            object_names: batch,
+          },
+          requestId
+        );
+        lastPayload = data;
+        mergedFiles.push(...(data?.files || []));
+      }
       if (gen !== dataVisualGen.current) return;
-      setDataVisualResult(data);
+      setDataVisualResult({
+        ...(lastPayload || {}),
+        ok: mergedFiles.length > 0,
+        project_code: projectCode,
+        files: mergedFiles,
+      });
     } catch (err) {
       if (gen !== dataVisualGen.current) return;
       setDataVisualError(friendlyTopLevelApiError(err, requestId));
@@ -1618,9 +1647,10 @@ export function useBtUpload(shell = {}) {
             gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
               ? new Set((reviewChoices?.diff?.overwrites || []).map((e) => e.object_name))
               : new Set(),
+            bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
           }
         : {};
-      const { uploaded, errorItems, failedRows, plotPromises } = await executeResumableUpload(
+      const { uploaded, errorItems, failedRows, plotPromises, plotItems } = await executeResumableUpload(
         tasks,
         limits,
         requestId,
@@ -1636,7 +1666,7 @@ export function useBtUpload(shell = {}) {
         errorItems,
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
-        plot_pending: plotPromises?.length ?? 0,
+        plot_pending: (plotItems?.length || plotPromises?.length) ?? 0,
         removed_gcs: removeResult?.deleted_gcs ?? [],
         removed_db: removeResult?.deleted_db ?? [],
       });
@@ -1648,8 +1678,15 @@ export function useBtUpload(shell = {}) {
         setPostUploadMinimalUi(true);
       }
 
-      if (plotPromises?.length) {
-        void settlePlotPromises(plotPromises)
+      if (plotPromises?.length || plotItems?.length) {
+        void runBtPlotSettlement({
+          plotPromises,
+          plotItems,
+          destinationPrefix,
+          manualCountProject,
+          requestId,
+          isBtUpload,
+        })
           .then((plotStats) => {
             setResult((prev) =>
               prev
@@ -1719,9 +1756,10 @@ export function useBtUpload(shell = {}) {
             gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
               ? new Set((uploadReviewDiff?.overwrites || []).map((e) => e.object_name))
               : new Set(),
+            bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
           }
         : {};
-      const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises } =
+      const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises, plotItems } =
         await executeResumableUpload(
           retried,
           limits,
@@ -1764,10 +1802,15 @@ export function useBtUpload(shell = {}) {
         setPostUploadMinimalUi(true);
       }
 
-      if (plotPromises?.length) {
-        void settlePlotPromises(plotPromises).catch((err) =>
-          console.warn("[db-plot]", err?.message || err)
-        );
+      if (plotPromises?.length || plotItems?.length) {
+        void runBtPlotSettlement({
+          plotPromises,
+          plotItems,
+          destinationPrefix,
+          manualCountProject,
+          requestId,
+          isBtUpload,
+        }).catch((err) => console.warn("[db-plot]", err?.message || err));
       }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);

@@ -11,6 +11,7 @@ class AsyncJobType(str, Enum):
     METROCOUNT_PROCESS = "metrocount_process"
     TRJ_INGEST = "trj_ingest"
     UPLOAD_PLOT = "upload_plot"
+    UPLOAD_PLOT_BULK = "upload_plot_bulk"
 
 
 class AsyncJobStatus(str, Enum):

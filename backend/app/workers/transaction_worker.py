@@ -29,6 +29,10 @@ def _validate_payload(envelope: AsyncJobEnvelope, payload: dict) -> None:
     elif envelope.job_type.value == "upload_plot":
         if not payload.get("gcs_uri") or not payload.get("object_name"):
             raise ValueError("Plot payload missing gcs_uri/object_name")
+    elif envelope.job_type.value == "upload_plot_bulk":
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            raise ValueError("Plot bulk payload missing items")
 
 
 def main() -> None:
