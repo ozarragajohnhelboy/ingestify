@@ -20,7 +20,7 @@ import {
 } from "./lib/uploadConstants.js";
 import { parseProjectInput, sanitizeProjectIdInput } from "./lib/uploadClassification.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
-import { bootstrapAuth, fetchAdUser } from "./api/ad.js";
+import { ensureValidAuth, fetchAdUser } from "./api/ad.js";
 import { fetchAppInfo } from "./api/ops.js";
 import appPackage from "../package.json";
 
@@ -234,7 +234,9 @@ export default function App() {
   async function loadAppData(aliveRef) {
     try {
       const userInfo = await fetchAdUser();
-      if (aliveRef.current && userInfo?.created_by) setAdUser(userInfo);
+      const displayName =
+        userInfo?.created_by || userInfo?.display_name || userInfo?.sam_account_name;
+      if (aliveRef.current && displayName) setAdUser({ ...userInfo, created_by: displayName });
     } catch {
       if (aliveRef.current) setAdUser(null);
     }
@@ -247,20 +249,21 @@ export default function App() {
     }
   }
 
-  // 1. NTLM bootstrap (browser prompt) → JWT, then load app data.
+  // 1. NTLM bootstrap → JWT, then load app data.
   useEffect(() => {
     const alive = { current: true };
     (async () => {
-      if (!sessionStorage.getItem("bt_jwt")) {
-        try {
-          const user = await bootstrapAuth();
-          if (user) window.dispatchEvent(new Event("bt-auth-ready"));
-        } catch {
-          // user cancelled browser prompt or auth failed
-        }
+      try {
+        const user = await ensureValidAuth();
+        if (user) window.dispatchEvent(new Event("bt-auth-ready"));
+      } catch {
+        // NTLM failed or browser blocked credentials
       }
       if (!alive.current) return;
       await loadAppData(alive);
+      if (!alive.current) return;
+      // limits hook may have skipped before JWT existed — fire again after auth
+      window.dispatchEvent(new Event("bt-auth-ready"));
     })();
     return () => { alive.current = false; };
   }, []);

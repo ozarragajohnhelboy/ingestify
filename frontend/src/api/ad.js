@@ -15,7 +15,28 @@ export async function bootstrapAuth() {
     sessionStorage.setItem("bt_jwt", data.token);
     return data.user;
   }
+  sessionStorage.removeItem("bt_jwt");
   return null;
+}
+
+/** Clear stale JWT and run NTLM bootstrap. */
+export async function ensureAuth() {
+  sessionStorage.removeItem("bt_jwt");
+  return bootstrapAuth();
+}
+
+/** Use existing JWT if /api/ad/me succeeds; otherwise re-run NTLM. */
+export async function ensureValidAuth() {
+  const token = sessionStorage.getItem("bt_jwt");
+  if (token) {
+    try {
+      await api.get("/ad/me");
+      return null;
+    } catch {
+      sessionStorage.removeItem("bt_jwt");
+    }
+  }
+  return bootstrapAuth();
 }
 
 /** Step 2 — returns current user from the FastAPI backend (uses JWT in api client). */

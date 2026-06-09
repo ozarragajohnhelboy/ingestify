@@ -11,3 +11,14 @@ api.interceptors.request.use((config) => {
   if (token) config.headers["Authorization"] = `Bearer ${token}`;
   return config;
 });
+
+/** On 401, drop stale JWT so the next page load re-runs NTLM bootstrap. */
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      sessionStorage.removeItem("bt_jwt");
+    }
+    return Promise.reject(error);
+  }
+);
