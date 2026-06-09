@@ -6,6 +6,10 @@
     ProxyTimeout 600
     LimitRequestBody 0
 
+    # Apache does not forward Authorization to upstream by default — required for JWT Bearer.
+    SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+    RequestHeader set Authorization "%{HTTP_AUTHORIZATION}e" env=HTTP_AUTHORIZATION
+
     # Auth-server (Express NTLM → JWT gateway)
     ProxyPass /auth/ http://${AUTH_SERVER_UPSTREAM}/
     ProxyPassReverse /auth/ http://${AUTH_SERVER_UPSTREAM}/
