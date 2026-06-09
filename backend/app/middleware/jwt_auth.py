@@ -28,7 +28,16 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-_EXEMPT_PREFIXES = ("/health", "/docs", "/openapi.json", "/redoc", "/static", "/favicon.ico")
+_EXEMPT_PREFIXES = (
+    "/health",
+    "/api/health",
+    "/api/ops/auth-status",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+    "/static",
+    "/favicon.ico",
+)
 
 
 class JwtAuthMiddleware(BaseHTTPMiddleware):

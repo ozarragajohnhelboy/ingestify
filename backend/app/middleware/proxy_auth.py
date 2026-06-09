@@ -18,6 +18,8 @@ from app.services.ad_identity import (
 
 _AUTH_EXEMPT_PREFIXES = (
     "/health",
+    "/api/health",
+    "/api/ops/auth-status",
     "/docs",
     "/openapi.json",
     "/redoc",
