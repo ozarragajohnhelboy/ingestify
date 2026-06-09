@@ -16,6 +16,8 @@ import { blobNameForUpload } from "./uploadReview.js";
  *   Keep existing GCS blobs; plot from local file bytes (no Contributor overwrite needed).
  * @property {Set<string>} [gcsExistingPaths]
  *   object_name paths already in GCS (from upload diff overwrites).
+ * @property {boolean} [bulkPlotEnabled]
+ *   MetroCount-style: collect plot items for bulk async job instead of per-file /plot.
  */
 
 /** Max concurrent /plot calls (separate from GCS upload concurrency). */
@@ -43,11 +45,12 @@ export async function executeResumableUpload(
   const resolvedIsLocListFn = uploadConfig.isLocationsListFn ?? isLocationsListPlotPath;
   const skipGcsOverwrite = Boolean(uploadConfig.skipGcsOverwrite);
   const gcsExistingPaths = uploadConfig.gcsExistingPaths ?? new Set();
+  const bulkPlotEnabled = Boolean(uploadConfig.bulkPlotEnabled);
   const refreshedConcurrent = limits.max_concurrent_resumable;
   const bucket = limits.bucket || "";
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
-    return { uploaded: [], errorItems: [], failedRows: [], plotPromises: [] };
+    return { uploaded: [], errorItems: [], failedRows: [], plotPromises: [], plotItems: [] };
   }
 
   onProgress({ done: 0, total: totalBytes });
@@ -64,6 +67,8 @@ export async function executeResumableUpload(
 
   /** @type {Promise<unknown>[]} */
   const plotPromises = [];
+  /** @type {object[]} */
+  const plotItems = [];
 
   const sortedRows = [...rows].sort(
     (a, b) =>
@@ -107,15 +112,18 @@ export async function executeResumableUpload(
         if (manualCountProject && resolvedIsLocListFn(row.generatedPath)) {
           body.plot_project_code = manualCountProject;
         }
-        if (keepGcsAsIs) {
-          body.content_b64 = await readFileBase64Limited(row.file, row.file.size);
+        // Plot from browser bytes — avoids backend re-download from GCS after upload.
+        body.content_b64 = await readFileBase64Limited(row.file, row.file.size);
+        if (bulkPlotEnabled) {
+          plotItems.push(body);
+        } else {
+          plotPromises.push(
+            schedulePlot(async () => {
+              const res = await plotUploadedFile(body, requestId);
+              return { ...res, object_name: row.generatedPath };
+            })
+          );
         }
-        plotPromises.push(
-          schedulePlot(async () => {
-            const res = await plotUploadedFile(body, requestId);
-            return { ...res, object_name: row.generatedPath };
-          })
-        );
       }
 
       return {
@@ -149,7 +157,7 @@ export async function executeResumableUpload(
       failedRows.push(o.row);
     }
   }
-  return { uploaded, errorItems, failedRows, plotPromises };
+  return { uploaded, errorItems, failedRows, plotPromises, plotItems };
 }
 
 function plotJobSortKey(generatedPath, isLocListFn = isLocationsListPlotPath) {

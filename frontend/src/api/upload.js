@@ -1,6 +1,11 @@
 import { api } from "./client.js";
 import { cancelJob, waitForJob } from "./jobs.js";
 
+const BT_BULK_PLOT_MAX_ITEMS = 24;
+const BT_BULK_PLOT_CONCURRENCY = 3;
+const BT_JOB_WAIT_TIMEOUT_MS = 600000;
+const BT_JOB_POLL_INTERVAL_MS = 1500;
+
 /** @param {string | undefined} requestId */
 function correlationHeaders(requestId) {
   return requestId ? { "X-Request-ID": requestId } : {};
@@ -206,6 +211,140 @@ export async function plotUploadedFile(body, requestId) {
     rows_inserted: data.rows_inserted,
     skipped_reason: data.skipped_reason,
   };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function isTransientAxiosError(err) {
+  const status = err?.response?.status;
+  if (status === 429 || status === 502 || status === 503 || status === 504) return true;
+  return Boolean(err?.code) && !status;
+}
+
+/**
+ * Enqueue one async bulk plot job (MetroCount-style).
+ * @param {{ destination_prefix: string; plot_project_code?: string | null; items: object[] }} payload
+ * @param {string | undefined} requestId
+ */
+export async function plotUploadedFilesBulkAsync(payload, requestId, options = {}) {
+  const { maxAttempts = 4, initialBackoffMs = 500 } = options;
+  let attempt = 0;
+  while (attempt < maxAttempts) {
+    try {
+      const { data } = await api.post("/upload/plot/bulk/async", payload, {
+        headers: correlationHeaders(requestId),
+        timeout: 600000,
+      });
+      return data;
+    } catch (err) {
+      attempt += 1;
+      if (attempt >= maxAttempts || !isTransientAxiosError(err)) {
+        throw err;
+      }
+      await sleep(initialBackoffMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 180));
+    }
+  }
+  throw new Error("BT bulk plot async exhausted retries");
+}
+
+/**
+ * Plot many BT files via async bulk jobs (batched + concurrent like MetroCount).
+ * @param {object[]} plotItems
+ * @param {string} destinationPrefix
+ * @param {string | null} plotProjectCode
+ * @param {string | undefined} requestId
+ */
+export async function settleBulkPlotItems(
+  plotItems,
+  destinationPrefix,
+  plotProjectCode,
+  requestId
+) {
+  if (!plotItems?.length) {
+    return { plotted: 0, failed: 0, failures: [] };
+  }
+
+  const batches = [];
+  for (let i = 0; i < plotItems.length; i += BT_BULK_PLOT_MAX_ITEMS) {
+    batches.push(plotItems.slice(i, i + BT_BULK_PLOT_MAX_ITEMS));
+  }
+
+  let cursor = 0;
+  const outcomes = [];
+  const workers = Array.from(
+    { length: Math.min(BT_BULK_PLOT_CONCURRENCY, batches.length) },
+    async () => {
+      while (true) {
+        const at = cursor;
+        cursor += 1;
+        if (at >= batches.length) return;
+
+        const items = batches[at];
+        const enqueue = await plotUploadedFilesBulkAsync(
+          {
+            destination_prefix: destinationPrefix,
+            plot_project_code: plotProjectCode || null,
+            items,
+          },
+          requestId
+        );
+        const status = await waitForJob(
+          enqueue.job_id,
+          requestId,
+          BT_JOB_WAIT_TIMEOUT_MS,
+          BT_JOB_POLL_INTERVAL_MS,
+          { resilient: true, forcePolling: true }
+        );
+        if (String(status?.status || "").toLowerCase() === "failed") {
+          for (const item of items) {
+            outcomes.push({
+              object_name: item.object_name,
+              plotted: false,
+              skipped_reason: status?.error || "Bulk plot job failed",
+            });
+          }
+          continue;
+        }
+        const result = status?.result || {};
+        const files = Array.isArray(result.files) ? result.files : [];
+        const byName = new Map(files.map((row) => [String(row.object_name || ""), row]));
+        for (const item of items) {
+          const row = byName.get(item.object_name);
+          if (!row) {
+            outcomes.push({
+              object_name: item.object_name,
+              plotted: false,
+              skipped_reason: "Missing file result from bulk plot job",
+            });
+            continue;
+          }
+          outcomes.push({
+            object_name: row.object_name || item.object_name,
+            plotted: Boolean(row.plotted),
+            skipped_reason: row.skipped_reason || null,
+          });
+        }
+      }
+    }
+  );
+
+  await Promise.all(workers);
+
+  let plotted = 0;
+  let failed = 0;
+  const failures = [];
+  for (const row of outcomes) {
+    if (row.plotted) plotted += 1;
+    else {
+      failed += 1;
+      if (row.skipped_reason) {
+        failures.push({ object_name: row.object_name, reason: row.skipped_reason });
+      }
+    }
+  }
+  return { plotted, failed, failures };
 }
 
 /**

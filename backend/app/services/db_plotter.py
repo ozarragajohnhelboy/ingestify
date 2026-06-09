@@ -10,6 +10,8 @@ Parsing lives in alg_parity.py; entry/exit mapping in job_trans_store.py.
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import re
@@ -529,12 +531,18 @@ def _insert_dim_job_trans_source(
     )
 
 
+_BT_CSV_COPY_CHUNK_SIZE = 5000
+
+
 def _insert_tbl_job_trans_batch(
     conn: Any,
     batch: list[dict[str, Any]],
 ) -> None:
     """Bulk insert interval/movement rows built by _build_csv_tbl_batch."""
     if not batch:
+        return
+    inserted = _copy_tbl_job_trans_csv_batch(conn, batch)
+    if inserted == len(batch):
         return
     conn.execute(
         text("""
@@ -563,6 +571,59 @@ def _insert_tbl_job_trans_batch(
         """),
         batch,
     )
+
+
+def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
+    """Fast path: PostgreSQL COPY for manual-count CSV interval rows."""
+    if not batch:
+        return 0
+    raw_conn = getattr(conn, "connection", None)
+    if raw_conn is not None:
+        raw_conn = raw_conn.connection
+    if raw_conn is None or not hasattr(raw_conn, "cursor"):
+        return 0
+
+    copy_sql = (
+        "COPY tbl_job_trans "
+        "(id, trans_id, loc_id, vehicle_type_id, created_by, sequence_index, "
+        "start_frame, end_frame, entry_name, exit_name, types, "
+        "interval_start, movement, count_value, payload) "
+        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
+    )
+    inserted = 0
+    for start in range(0, len(batch), _BT_CSV_COPY_CHUNK_SIZE):
+        chunk = batch[start : start + _BT_CSV_COPY_CHUNK_SIZE]
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        for row in chunk:
+            interval_start = row.get("interval_start")
+            writer.writerow(
+                [
+                    str(uuid.uuid4()),
+                    str(row["trans_id"]),
+                    str(row["loc_id"]) if row.get("loc_id") else "",
+                    str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else "",
+                    row.get("created_by") or "",
+                    row.get("seq_idx"),
+                    row.get("start_frame") if row.get("start_frame") is not None else "",
+                    row.get("end_frame") if row.get("end_frame") is not None else "",
+                    row.get("entry_name") or "",
+                    row.get("exit_name") or "",
+                    row.get("types") or "",
+                    interval_start.isoformat() if interval_start else "",
+                    row.get("movement") or "",
+                    row.get("count_value") if row.get("count_value") is not None else "",
+                    row.get("payload") or "",
+                ]
+            )
+        buffer.seek(0)
+        cursor = raw_conn.cursor()
+        try:
+            cursor.copy_expert(copy_sql, buffer)
+        finally:
+            cursor.close()
+        inserted += len(chunk)
+    return inserted
 
 
 def _find_existing_trans_id_by_object(conn: Any, proj_id: str, object_name: str) -> str | None:
@@ -778,6 +839,118 @@ def _build_csv_tbl_batch(
     return batch
 
 
+def plot_csv_file_mappings(
+    conn: Any,
+    file_bytes: bytes,
+    filename: str,
+    object_name: str,
+    destination_prefix: str,
+    *,
+    created_by: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """
+    Parse CSV and insert dim_job_trans; return outcome + tbl_job_trans row mappings (no tbl insert).
+    Used by bulk plot to merge many files into one COPY.
+    """
+    file_name = Path(filename).name
+    project_code, mismatch_warning = resolve_manual_count_project_code(
+        filename, destination_prefix, file_label="CSV"
+    )
+    if mismatch_warning:
+        logger.warning("csv_project_mismatch: %s", mismatch_warning)
+
+    if not project_code:
+        return (
+            {
+                "plotted": False,
+                "table": "tbl_job_trans",
+                "rows_inserted": 0,
+                "skipped_reason": "Could not resolve project code from filename or upload path",
+            },
+            [],
+        )
+
+    try:
+        header_meta, data_rows = parse_csv_for_plot(
+            file_bytes, object_name=object_name, filename=file_name
+        )
+    except Exception as exc:
+        logger.warning("CSV parse failed for %s: %s", filename, exc)
+        return (
+            {
+                "plotted": False,
+                "table": "tbl_job_trans",
+                "rows_inserted": 0,
+                "skipped_reason": f"Parse error: {exc}",
+            },
+            [],
+        )
+
+    if not data_rows:
+        return (
+            {
+                "plotted": False,
+                "table": "tbl_job_trans",
+                "rows_inserted": 0,
+                "skipped_reason": "No data rows parsed from CSV",
+            },
+            [],
+        )
+
+    proj_id = _ensure_project(conn, project_code)
+    location_index = parse_manual_count_location_index(file_name, header_meta)
+    loc_id = _ensure_loc_id_for_csv(
+        conn,
+        proj_id,
+        location_index,
+        source_file=file_name,
+    )
+    dim_payload = build_dim_csv_payload(
+        header_meta=header_meta,
+        interval_count=len(data_rows),
+        object_name=object_name,
+        project_code=project_code,
+    )
+    trans_id = str(uuid.uuid4())
+    _insert_dim_job_trans_source(
+        conn,
+        trans_id=trans_id,
+        proj_id=proj_id,
+        file_name=file_name,
+        dim_payload=dim_payload,
+        created_by=created_by,
+    )
+    if location_index and not loc_id:
+        logger.warning(
+            "csv_loc_id_unresolved: project=%s location_index=%s file=%s",
+            project_code,
+            location_index,
+            file_name,
+        )
+    batch = _build_csv_tbl_batch(
+        conn,
+        trans_id=trans_id,
+        loc_id=loc_id,
+        data_rows=data_rows,
+        object_name=object_name,
+        created_by=created_by,
+    )
+    return (
+        {
+            "plotted": True,
+            "table": "tbl_job_trans",
+            "rows_inserted": len(data_rows),
+            "skipped_reason": None,
+            "loc_id": loc_id,
+            "location_index": location_index,
+            "replaced_existing": False,
+            "appended_new_source": True,
+            "trans_id": trans_id,
+        },
+        batch,
+    )
+
+
 def plot_csv_file(
     file_bytes: bytes,
     filename: str,
@@ -801,103 +974,28 @@ def plot_csv_file(
     if engine is None:
         return {"plotted": False, "table": "tbl_job_trans", "rows_inserted": 0, "skipped_reason": "DB not configured"}
 
-    file_name = Path(filename).name
-
-    project_code, mismatch_warning = resolve_manual_count_project_code(
-        filename, destination_prefix, file_label="CSV"
-    )
-    if mismatch_warning:
-        logger.warning("csv_project_mismatch: %s", mismatch_warning)
-
-    if not project_code:
-        return {
-            "plotted": False,
-            "table": "tbl_job_trans",
-            "rows_inserted": 0,
-            "skipped_reason": "Could not resolve project code from filename or upload path",
-        }
-
-    try:
-        header_meta, data_rows = parse_csv_for_plot(
-            file_bytes, object_name=object_name, filename=file_name
-        )
-    except Exception as exc:
-        logger.warning("CSV parse failed for %s: %s", filename, exc)
-        return {"plotted": False, "table": "tbl_job_trans", "rows_inserted": 0, "skipped_reason": f"Parse error: {exc}"}
-
-    if not data_rows:
-        return {
-            "plotted": False,
-            "table": "tbl_job_trans",
-            "rows_inserted": 0,
-            "skipped_reason": "No data rows parsed from CSV",
-        }
-
     try:
         with engine.begin() as conn:
-            proj_id = _ensure_project(conn, project_code)
-
-            location_index = parse_manual_count_location_index(file_name, header_meta)
-            loc_id = _ensure_loc_id_for_csv(
+            outcome, batch = plot_csv_file_mappings(
                 conn,
-                proj_id,
-                location_index,
-                source_file=file_name,
-            )
-
-            dim_payload = build_dim_csv_payload(
-                header_meta=header_meta,
-                interval_count=len(data_rows),
-                object_name=object_name,
-                project_code=project_code,
-            )
-
-            trans_id = str(uuid.uuid4())
-            _insert_dim_job_trans_source(
-                conn,
-                trans_id=trans_id,
-                proj_id=proj_id,
-                file_name=file_name,
-                dim_payload=dim_payload,
+                file_bytes,
+                filename,
+                object_name,
+                destination_prefix,
                 created_by=created_by,
             )
-
-            if location_index and not loc_id:
-                logger.warning(
-                    "csv_loc_id_unresolved: project=%s location_index=%s file=%s",
-                    project_code,
-                    location_index,
-                    file_name,
-                )
-
-            batch = _build_csv_tbl_batch(
-                conn,
-                trans_id=trans_id,
-                loc_id=loc_id,
-                data_rows=data_rows,
-                object_name=object_name,
-                created_by=created_by,
+            if batch:
+                _insert_tbl_job_trans_batch(conn, batch)
+        if outcome.get("plotted"):
+            logger.info(
+                "plot_csv_file: appended %d tbl_job_trans rows for %s (trans_id=%s loc_id=%s location_index=%s)",
+                outcome.get("rows_inserted", 0),
+                filename,
+                outcome.get("trans_id"),
+                outcome.get("loc_id"),
+                outcome.get("location_index"),
             )
-            _insert_tbl_job_trans_batch(conn, batch)
-
-        logger.info(
-            "plot_csv_file: appended %d tbl_job_trans rows for %s (trans_id=%s loc_id=%s location_index=%s)",
-            len(data_rows),
-            filename,
-            trans_id,
-            loc_id,
-            location_index,
-        )
-        return {
-            "plotted": True,
-            "table": "tbl_job_trans",
-            "rows_inserted": len(data_rows),
-            "skipped_reason": None,
-            "loc_id": loc_id,
-            "location_index": location_index,
-            "replaced_existing": False,
-            "appended_new_source": True,
-        }
+        return {k: v for k, v in outcome.items() if k != "trans_id"}
     except Exception as exc:
         logger.exception("plot_csv_file DB error for %s", filename)
         return {"plotted": False, "table": "tbl_job_trans", "rows_inserted": 0, "skipped_reason": str(exc)}

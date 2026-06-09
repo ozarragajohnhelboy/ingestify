@@ -31,6 +31,12 @@ const ISSUE_SECTIONS = [
     detail: (item) => `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}"`,
   },
   {
+    key: "invalid_time_rows",
+    label: "Invalid TIME / date format (skipped rows)",
+    detail: (item) =>
+      `${linePrefix(item)}TIME = "${item.time}" (not plotted; fix format and re-upload)`,
+  },
+  {
     key: "null_count_values",
     label: "Null count values in database",
     detail: (item) => `${linePrefix(item)}${item.interval} · ${item.column}`,

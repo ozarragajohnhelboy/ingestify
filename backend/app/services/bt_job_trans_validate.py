@@ -13,6 +13,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.db import get_engine
 from app.services.alg_parity import (
+    find_unparseable_time_rows,
     floor_to_15_min,
     get_manual_count_project_base,
     get_project_base,
@@ -436,7 +437,21 @@ def _cell_issues_from_plot_rows(data_rows: list[dict[str, Any]]) -> tuple[
     return empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells, missing_intervals
 
 
-def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[str, list[dict[str, str]]] | None:
+def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in find_unparseable_time_rows(file_bytes)[:_MAX_ISSUES_PER_FILE]:
+        line = item.get("line")
+        time_val = str(item.get("time") or "").strip()
+        if not time_val:
+            continue
+        issue: dict[str, str] = {"time": time_val}
+        if line is not None:
+            issue["line"] = str(line)
+        out.append(issue)
+    return out
+
+
+def _try_gcs_csv_bytes(*, destination_prefix: str, object_name: str) -> bytes | None:
     from app.services.gcs_client import download_blob_bytes
 
     settings = get_settings()
@@ -445,13 +460,20 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
         return None
     blob_name = blob_name_for_upload(destination_prefix, object_name)
     try:
-        file_bytes = download_blob_bytes(bucket, blob_name, for_bt_upload=True)
+        return download_blob_bytes(bucket, blob_name, for_bt_upload=True)
     except Exception:
+        return None
+
+
+def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[str, list[dict[str, str]]] | None:
+    file_bytes = _try_gcs_csv_bytes(destination_prefix=destination_prefix, object_name=object_name)
+    if file_bytes is None:
         return None
     try:
         empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = _cell_issues_from_csv_bytes(
             file_bytes, object_name=object_name
         )
+        invalid_time_rows = _invalid_time_rows_from_bytes(file_bytes)
     except Exception:
         return None
     return {
@@ -459,6 +481,7 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
         "decimal_count_cells": decimal_count_cells,
         "negative_count_cells": negative_count_cells,
         "invalid_numeric_cells": invalid_numeric_cells,
+        "invalid_time_rows": invalid_time_rows,
     }
 
 
@@ -682,12 +705,17 @@ def validate_job_trans_file(
             )
             cell_validation_available = False
 
+        invalid_time_rows: list[dict[str, str]] = []
+        if gcs_issues:
+            invalid_time_rows = list(gcs_issues.get("invalid_time_rows") or [])
+
         issues = {
             "missing_intervals": [],
             "empty_cells": empty_cells,
             "decimal_count_cells": decimal_count_cells,
             "negative_count_cells": negative_count_cells,
             "invalid_numeric_cells": invalid_numeric_cells,
+            "invalid_time_rows": invalid_time_rows,
             "null_count_values": _db_null_counts(conn, trans_id),
             "db_missing_intervals": [],
         }
