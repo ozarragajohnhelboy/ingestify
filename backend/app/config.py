@@ -108,6 +108,7 @@ class Settings(BaseSettings):
     worker_max_retries: int = 2
     trj_worker_max_retries: int = 360
     trj_commit_every_files: int = 25
+    trj_max_concurrent_files: int = 100
     trj_stale_requeue_sec: int = 600
     worker_retry_delay_ms: int = 10000
     async_job_timeout_queued_sec: int = 900
@@ -124,6 +125,9 @@ class Settings(BaseSettings):
     # Set DATABASE_URL directly OR set DB_SECRET_NAME to a Google Secret Manager resource name.
     db_secret_name: str = ""
     database_url: str = ""
+    database_pool_size: int = 100
+    database_max_overflow: int = 20
+    database_pool_timeout_sec: int = 60
 
     # Auth method:
     #   "jwt"   = Express auth-server issues JWT; FastAPI verifies it (recommended).

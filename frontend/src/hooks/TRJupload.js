@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { browseGcs, searchTrjFolders } from "../api/gcs.js";
-import { cancelTrjIngest, detectTrjFiles, ingestTrjToDatabase, validateTrjJobTransData } from "../api/upload.js";
+import {
+  cancelTrjIngest,
+  cancelTrjIngestOnPageClose,
+  detectTrjFiles,
+  ingestTrjToDatabase,
+  validateTrjJobTransData,
+} from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { buildDestinationPrefix, isSafePathSegment, parseProjectInput } from "../lib/uploadClassification.js";
@@ -74,6 +80,9 @@ export function useTrjUpload({
   const [canceling, setCanceling] = useState(false);
   const [trjJobId, setTrjJobId] = useState("");
   const trjRequestIdRef = useRef("");
+  const trjJobIdRef = useRef("");
+  const trjProcessingRef = useRef(false);
+  const trjCancelOnCloseSentRef = useRef(false);
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
   const [trjProgress, setTrjProgress] = useState(0);
@@ -222,6 +231,9 @@ export function useTrjUpload({
     setTrjProgress(0);
     setCanceling(false);
     setTrjJobId("");
+    trjJobIdRef.current = "";
+    trjProcessingRef.current = false;
+    trjCancelOnCloseSentRef.current = false;
     trjRequestIdRef.current = "";
     resetDbValidation();
   };
@@ -423,6 +435,23 @@ export function useTrjUpload({
     };
   }, [isTrjUpload, trjSourcePrefixes]);
 
+  useEffect(() => {
+    const cancelActiveTrjJob = () => {
+      if (!trjProcessingRef.current || trjCancelOnCloseSentRef.current) return;
+      const jobId = trjJobIdRef.current;
+      if (!jobId) return;
+      trjCancelOnCloseSentRef.current = true;
+      cancelTrjIngestOnPageClose(jobId, trjRequestIdRef.current || newRequestId());
+    };
+
+    window.addEventListener("pagehide", cancelActiveTrjJob);
+    window.addEventListener("beforeunload", cancelActiveTrjJob);
+    return () => {
+      window.removeEventListener("pagehide", cancelActiveTrjJob);
+      window.removeEventListener("beforeunload", cancelActiveTrjJob);
+    };
+  }, []);
+
   const onOpenTrjFolder = (prefix) => {
     const normalized = String(prefix || "").replace(/\\/g, "/").replace(/^\/+/, "");
     for (const controller of trjFolderSummaryControllers.current.values()) controller.abort();
@@ -555,6 +584,9 @@ export function useTrjUpload({
 
     const requestId = newRequestId();
     trjRequestIdRef.current = requestId;
+    trjProcessingRef.current = true;
+    trjCancelOnCloseSentRef.current = false;
+    trjJobIdRef.current = "";
     setLoading(true);
     setCanceling(false);
     setTrjJobId("");
@@ -569,7 +601,11 @@ export function useTrjUpload({
           location_id: locationId.trim(),
           source_prefix: trjSourcePrefixes[0],
           source_prefixes: trjSourcePrefixes,
-          onAccepted: (jobId) => setTrjJobId(jobId || ""),
+          onAccepted: (jobId) => {
+            const nextJobId = jobId || "";
+            trjJobIdRef.current = nextJobId;
+            setTrjJobId(nextJobId);
+          },
         },
         requestId,
         (status) => {
@@ -604,39 +640,45 @@ export function useTrjUpload({
         technical: `Request id: ${requestId}`,
       });
     } finally {
+      trjProcessingRef.current = false;
       setLoading(false);
       setCanceling(false);
     }
   };
 
   const onCancelUpload = async () => {
-    if (!trjJobId || canceling) return;
+    const jobId = trjJobIdRef.current || trjJobId;
+    if (!jobId || canceling) return;
+    trjCancelOnCloseSentRef.current = true;
     setCanceling(true);
     try {
-      const status = await cancelTrjIngest(trjJobId, trjRequestIdRef.current || newRequestId());
+      const status = await cancelTrjIngest(jobId, trjRequestIdRef.current || newRequestId());
       const nextStatus = String(status?.status || "").toLowerCase();
       if (nextStatus === "completed") {
+        trjProcessingRef.current = false;
         setCanceling(false);
         setBannerAlert(null);
         return;
       }
       if (nextStatus === "failed") {
+        trjProcessingRef.current = false;
         setCanceling(false);
         setBannerAlert({
           summary: status?.error || "TRJ ingest finished with an error before cancellation could be applied.",
-          technical: `Job id: ${trjJobId}`,
+          technical: `Job id: ${jobId}`,
         });
         return;
       }
       setBannerAlert({
         summary: "Cancel requested. Waiting for the worker to stop safely.",
-        technical: `Job id: ${trjJobId}`,
+        technical: `Job id: ${jobId}`,
       });
     } catch (err) {
+      trjCancelOnCloseSentRef.current = false;
       setCanceling(false);
       setBannerAlert({
         summary: "Could not reach the backend to cancel. The TRJ job may still be running.",
-        technical: err?.message || `Job id: ${trjJobId}`,
+        technical: err?.message || `Job id: ${jobId}`,
       });
     }
   };
