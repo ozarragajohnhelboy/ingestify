@@ -25,9 +25,11 @@ def validate_manual_count_csv_bytes(
 ) -> tuple[bool, list[str], int]:
     """
     Returns (ok, errors, row_count).
-    Uses the same parse pipeline as db_plotter plot_csv_file.
+
+    Pre-upload check: corruption only (binary, UTF-8, malformed CSV syntax).
+    Unplottable data (invalid TIME, no count rows) is allowed here and surfaced
+    later in DB Check (validate-job-trans) when rows were plotted.
     """
-    errors: list[str] = []
     name = Path(object_name).name
     if not name.lower().endswith(".csv"):
         return False, ["Not a CSV file."], 0
@@ -38,8 +40,10 @@ def validate_manual_count_csv_bytes(
     if corrupt:
         return False, [corrupt], 0
 
+    row_count = 0
     try:
         _header, rows = parse_csv_for_plot(file_bytes, object_name=object_name, filename=name)
+        row_count = len(rows)
     except UnicodeDecodeError:
         return False, ["Corrupted or unreadable CSV (not valid UTF-8 text)."], 0
     except csv.Error as exc:
@@ -51,11 +55,7 @@ def validate_manual_count_csv_bytes(
             msg = "Corrupted or unreadable CSV (not valid UTF-8 text)."
         return False, [msg], 0
 
-    if not rows:
-        errors.append("No count data in file (empty after header or invalid TIME / movement columns).")
-        return False, errors, 0
-
-    return True, [], len(rows)
+    return True, [], row_count
 
 
 def decode_validation_b64(content_b64: str) -> bytes:

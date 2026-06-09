@@ -21,6 +21,7 @@ import {
 import { parseProjectInput, sanitizeProjectIdInput } from "./lib/uploadClassification.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
 import { ensureValidAuth, fetchAdUser } from "./api/ad.js";
+import { useAuthRefresh } from "./hooks/useAuthRefresh.js";
 import { fetchAppInfo } from "./api/ops.js";
 import appPackage from "../package.json";
 
@@ -213,6 +214,7 @@ export default function App() {
   });
   const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
+  useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");

@@ -207,30 +207,6 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
       failures.push({ label, error: "File is empty." });
       continue;
     }
-
-    if (file.size <= LOCAL_READ_MAX_BYTES) {
-      const lines = text.replace(/\r\n/g, "\n").split("\n");
-      let seenTime = false;
-      let dataRows = 0;
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const firstCell = trimmed.split(",")[0].replace(/^"|"$/g, "").trim().toUpperCase();
-        if (firstCell === "TIME") {
-          seenTime = true;
-          continue;
-        }
-        if (seenTime) dataRows += 1;
-      }
-      if (!seenTime) {
-        failures.push({ label, error: "Invalid CSV format (missing TIME row)." });
-      } else if (dataRows === 0) {
-        failures.push({
-          label,
-          error: "No count data in file (empty after header or no data rows).",
-        });
-      }
-    }
   }
 
   return failures;
@@ -325,7 +301,7 @@ export function formatCsvValidationAlert(data) {
   });
   const more = bad.length > 5 ? ` (+${bad.length - 5} more)` : "";
   return {
-    summary: `${bad.length} manual-count CSV file(s) are empty, corrupted, or invalid.${more}`,
+    summary: `${bad.length} manual-count CSV file(s) are empty or corrupted.${more}`,
     technical: lines.join("\n"),
   };
 }
