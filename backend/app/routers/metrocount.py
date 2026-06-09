@@ -81,6 +81,10 @@ def _movement_selection_signature(
     return None
 
 
+def _compact_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in payload.items() if value is not None}
+
+
 class MetroCountProcessResponse(BaseModel):
     kind: Literal["class", "volume"]
     source_file: str
@@ -359,14 +363,6 @@ def _prepare_metrocount_file_for_bulk_insert(
             )
             parser_name = "metrocount_txt_class"
             capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
-            dim_payload = {
-                "kind": "class",
-                "site_name": site_name,
-                "header_lines_raw": parsed.get("header_lines_raw"),
-                "footer_lines_raw": parsed.get("footer_lines_raw"),
-                "raw_text": parsed.get("raw_text"),
-                "interval_count": len(parsed.get("rows", [])),
-            }
         else:
             normalized_rows = normalize_mc_txt_rows(
                 {**parsed, "kind": "volume", "source_file": file_name},
@@ -374,22 +370,6 @@ def _prepare_metrocount_file_for_bulk_insert(
             )
             parser_name = "metrocount_txt_volume"
             capture_date = parsed.get("filter_start")
-            dim_payload = {
-                "kind": "volume",
-                "format": parsed.get("format") or "standard",
-                "volume_movement_override": volume_movement_override,
-                "site_id": parsed.get("site_id"),
-                "site_name": parsed.get("site_name"),
-                "channel_a_desc": parsed.get("channel_a_desc"),
-                "channel_b_desc": parsed.get("channel_b_desc"),
-                "direction_token": parsed.get("direction_token"),
-                "filter_start": parsed.get("filter_start").isoformat() if parsed.get("filter_start") else None,
-                "filter_end": parsed.get("filter_end").isoformat() if parsed.get("filter_end") else None,
-                "header_lines_raw": parsed.get("header_lines_raw"),
-                "footer_lines_raw": parsed.get("footer_lines_raw"),
-                "raw_text": parsed.get("raw_text"),
-                "interval_count": len(parsed.get("rows", [])),
-            }
 
         result["validation_report"] = build_mc_validation_report(
             parsed={**parsed, "kind": parsed.get("kind") or result.get("kind")},
@@ -454,36 +434,40 @@ def _prepare_metrocount_file_for_bulk_insert(
             capture_date=capture_date,
             parsing_method=parser_name,
             status="downloaded",
-            payload={
-                **dim_payload,
-                "request_id": getattr(request.state, "correlation_id", "unknown"),
-                "content_hash": content_hash,
-                "class_movement_pair": class_movement_pair,
-                "class_movement_override": class_movement_override,
-                "class_movement_selection": selection_signature,
-                "location_id": loc_index,
-                "loc_index": loc_index,
-                "prior_trans_id": prior_trans_id if appended else None,
-                "appended": appended,
-            },
+            payload=_compact_payload(
+                {
+                    "request_id": getattr(request.state, "correlation_id", "unknown"),
+                    "content_hash": content_hash,
+                    "interval_count": len(parsed.get("rows", [])),
+                    "class_movement_pair": class_movement_pair,
+                    "class_movement_override": class_movement_override,
+                    "volume_movement_override": volume_movement_override,
+                    "class_movement_selection": selection_signature,
+                    "location_id": loc_index,
+                    "loc_index": loc_index,
+                    "prior_trans_id": prior_trans_id if appended else None,
+                    "appended": appended,
+                }
+            ),
             created_by=getattr(request.state, "created_by", None),
         )
 
         inserted_count = len(normalized_rows)
         dim.payload = {
             **(dim.payload or {}),
-            **dim_payload,
-            "content_hash": content_hash,
-            "class_movement_pair": class_movement_pair,
-            "class_movement_override": class_movement_override,
-            "class_movement_selection": selection_signature,
-            "kind": result["kind"],
-            "row_count": result["row_count"],
-            "inserted_count": inserted_count,
-            "overwritten": False,
-            "appended": appended,
-            "prior_trans_id": prior_trans_id if appended else None,
-            "overwritten_trans_id": None,
+            **_compact_payload(
+                {
+                    "content_hash": content_hash,
+                    "class_movement_pair": class_movement_pair,
+                    "class_movement_override": class_movement_override,
+                    "volume_movement_override": volume_movement_override,
+                    "class_movement_selection": selection_signature,
+                    "row_count": result["row_count"],
+                    "inserted_count": inserted_count,
+                    "appended": appended,
+                    "prior_trans_id": prior_trans_id if appended else None,
+                }
+            ),
         }
         dim.status = "downloaded"
         dim._payload_set("ingest_status", "downloaded")

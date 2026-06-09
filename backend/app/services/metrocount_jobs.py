@@ -67,6 +67,11 @@ def _stored_content_hash(dim: DimJobTrans) -> str:
     return str(payload.get("content_hash") or payload.get("object_etag") or "").strip().lower()
 
 
+def _compact_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Drop null values before persisting JSON payload."""
+    return {key: value for key, value in payload.items() if value is not None}
+
+
 def _find_unchanged_upload(
     db: Session,
     *,
@@ -387,18 +392,19 @@ def process_metrocount_payload(
 
         source_dim.payload = {
             **(source_dim.payload or {}),
-            "content_hash": content_hash,
-            "class_movement_pair": class_movement_pair,
-            "class_movement_override": class_movement_override,
-            "volume_movement_override": volume_movement_override,
-            "class_movement_selection": selection_signature,
-            "kind": result["kind"],
-            "row_count": result["row_count"],
-            "inserted_count": inserted,
-            "overwritten": False,
-            "appended": appended,
-            "prior_trans_id": prior_trans_id if appended else None,
-            "overwritten_trans_id": None,
+            **_compact_payload(
+                {
+                    "content_hash": content_hash,
+                    "class_movement_pair": class_movement_pair,
+                    "class_movement_override": class_movement_override,
+                    "volume_movement_override": volume_movement_override,
+                    "class_movement_selection": selection_signature,
+                    "row_count": result["row_count"],
+                    "inserted_count": inserted,
+                    "appended": appended,
+                    "prior_trans_id": prior_trans_id if appended else None,
+                }
+            ),
         }
         source_dim.status = "downloaded"
         source_dim._payload_set("ingest_status", "downloaded")

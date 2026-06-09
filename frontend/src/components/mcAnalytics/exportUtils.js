@@ -1,350 +1,1050 @@
+/**
+ * MetroCount Export Utilities — v2
+ *
+ * New dependencies (add to your project):
+ *   npm install jspdf-autotable xlsx
+ *
+ * Existing (unchanged): html2canvas, jspdf, docx
+ */
+
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 import {
-  Document,
-  Packer,
-  Paragraph,
-  TextRun,
-  HeadingLevel,
-  Table,
-  TableRow,
-  TableCell,
-  WidthType,
-  ImageRun,
+  Document, Packer, Paragraph, TextRun, HeadingLevel,
+  Table, TableRow, TableCell, WidthType, ImageRun,
+  BorderStyle, ShadingType, AlignmentType,
 } from "docx";
+import * as XLSX from "xlsx";
 import { fmtTs } from "./utils.js";
 
+// ═══════════════════════════════════════════════════════════
+// PALETTE
+// ═══════════════════════════════════════════════════════════
+
+/** RGB triplets for jsPDF */
+const C = {
+  primary:     [37,  99,  235],   // blue-600
+  primaryDark: [29,  78,  216],   // blue-700
+  dark:        [15,  23,  42 ],   // slate-900
+  body:        [51,  65,  85 ],   // slate-700
+  muted:       [100, 116, 139],   // slate-500
+  subtle:      [148, 163, 184],   // slate-400
+  surface:     [248, 250, 252],   // slate-50
+  border:      [226, 232, 240],   // slate-200
+  rowAlt:      [241, 245, 249],   // slate-100
+  success:     [16,  185, 129],   // emerald-500
+  warning:     [245, 158, 11 ],   // amber-500
+  amPeak:      [217, 119, 6  ],   // amber-600
+  pmPeak:      [234, 88,  12 ],   // orange-600
+  white:       [255, 255, 255],
+};
+
+/** Hex strings for docx (no # prefix) */
+const H = {
+  primary:     "2563EB",
+  primaryDark: "1D4ED8",
+  dark:        "0F172A",
+  body:        "334155",
+  muted:       "64748B",
+  surface:     "F8FAFC",
+  border:      "E2E8F0",
+  rowAlt:      "F1F5F9",
+  success:     "10B981",
+  warning:     "F59E0B",
+  amPeak:      "D97706",
+  pmPeak:      "EA580C",
+  white:       "FFFFFF",
+};
+
+// ═══════════════════════════════════════════════════════════
+// COLUMN DEFINITIONS
+// ═══════════════════════════════════════════════════════════
+
+const COLUMN_MAP = {
+  interval_start: { header: "Timestamp",     value: (r) => r.interval_start },
+  count_value:    { header: "Volume Count",  value: (r) => r.count_value    },
+  movement:       { header: "Movement",      value: (r) => r.movement       },
+  lane:           { header: "Lane",          value: (r) => r.lane           },
+  date_key:       { header: "Date_Key",      value: (r) => r.date_key       },
+  hour_interval:  { header: "Hour_Interval", value: (r) => r.hour_interval  },
+  day_of_week:    { header: "Day_Of_Week",   value: (r) => r.day_of_week    },
+  peak_period:    { header: "Peak_Period",   value: (r) => r.peak_period    },
+  class_type:     { header: "Class_Type",    value: (r) => r.class_type     },
+};
+
+const ALL_COLS = Object.keys(COLUMN_MAP);
+
+// PDF layout constants (letter page = 612pt wide)
+const MARGIN   = 40;
+const INNER_W  = 532; // 612 − 2×40
+
+// ═══════════════════════════════════════════════════════════
+// CORE UTILITIES
+// ═══════════════════════════════════════════════════════════
+
 function deriveRowFields(row) {
-  const baseIso = row.interval_start ? new Date(row.interval_start).toISOString() : "";
-  const dateKey = baseIso ? baseIso.split("T")[0] : "";
+  const dt = row?.interval_start ? new Date(row.interval_start) : null;
+  const baseIso = dt && !Number.isNaN(dt.getTime()) ? dt.toISOString() : "";
+  const dateKey      = baseIso ? baseIso.split("T")[0] : "";
   const hourInterval = baseIso ? baseIso.split("T")[1].substring(0, 5) : "";
-  const dayOfWeek = baseIso
+  const dayOfWeek    = baseIso
     ? new Date(baseIso).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })
     : "";
   const peakPeriod =
-    hourInterval >= "06:00" && hourInterval < "09:00"
-      ? "AM Peak"
-      : hourInterval >= "15:00" && hourInterval < "18:00"
-        ? "PM Peak"
-        : "Off-Peak";
+    hourInterval >= "06:00" && hourInterval < "09:00" ? "AM Peak" :
+    hourInterval >= "15:00" && hourInterval < "18:00" ? "PM Peak" : "Off-Peak";
   return {
     interval_start: baseIso,
-    count_value: row.count_value ?? 0,
-    movement: row.movement || "",
-    lane: row.lane ?? "",
-    date_key: dateKey,
-    hour_interval: hourInterval,
-    day_of_week: dayOfWeek,
-    peak_period: peakPeriod,
-    class_type: Array.isArray(row.types) ? row.types.join(",") : "",
+    count_value:    Number.isFinite(Number(row?.count_value)) ? Number(row.count_value) : 0,
+    movement:       row.movement || "",
+    lane:           row.lane ?? "",
+    date_key:       dateKey,
+    hour_interval:  hourInterval,
+    day_of_week:    dayOfWeek,
+    peak_period:    peakPeriod,
+    class_type:     Array.isArray(row?.types)
+      ? row.types.join(",")
+      : String(row?.class_type ?? ""),
   };
 }
 
-const COLUMN_MAP = {
-  interval_start: { header: "Timestamp", value: (r) => r.interval_start },
-  count_value: { header: "Volume Count", value: (r) => r.count_value },
-  movement: { header: "Movement", value: (r) => r.movement },
-  lane: { header: "Lane", value: (r) => r.lane },
-  date_key: { header: "Date_Key", value: (r) => r.date_key },
-  hour_interval: { header: "Hour_Interval", value: (r) => r.hour_interval },
-  day_of_week: { header: "Day_Of_Week", value: (r) => r.day_of_week },
-  peak_period: { header: "Peak_Period", value: (r) => r.peak_period },
-  class_type: { header: "Class_Type", value: (r) => r.class_type },
-};
+/** Locale-formatted number; returns "—" for nullish. */
+function fmtN(n) {
+  return typeof n === "number" ? n.toLocaleString() : String(n ?? "—");
+}
 
-function escapeCsv(value) {
-  const text = String(value ?? "");
-  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
-  return text;
+function escapeCsv(v) {
+  const t = String(v ?? "");
+  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 }
 
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.style.display = "none";
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
+  const a   = Object.assign(document.createElement("a"), {
+    href: url, download: filename, style: "display:none",
+  });
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
 
 async function captureChartSnapshots(rootSelector = "#mc-analytics-report") {
   const root = document.querySelector(rootSelector);
   if (!root) return [];
-  const nodes = [...root.querySelectorAll("[data-mc-chart-export]")];
   const snapshots = [];
-  for (const node of nodes) {
-    const label = node.getAttribute("data-mc-chart-export") || "Chart";
+
+  const forceLightStyles = (target) => {
+    if (!target) return;
+
+    const setImportant = (el, prop, value) => {
+      if (!el?.style) return;
+      el.style.setProperty(prop, value, "important");
+    };
+
+    // Keep export images readable regardless of current dark UI theme.
+    setImportant(target, "background", "#ffffff");
+    setImportant(target, "color", "#0f172a");
+    setImportant(target, "border-color", "#e2e8f0");
+
+    target.querySelectorAll('[class*="bg-slate-9"], [class*="bg-slate-8"], [class*="bg-slate-7"]').forEach((el) => {
+      setImportant(el, "background", "#ffffff");
+      setImportant(el, "color", "#0f172a");
+      setImportant(el, "border-color", "#e2e8f0");
+    });
+
+    target.querySelectorAll('[class*="text-slate-"], [class*="text-white"]').forEach((el) => {
+      setImportant(el, "color", "#334155");
+    });
+
+    // Recharts axis/grid/legend labels need explicit overrides for snapshots.
+    target.querySelectorAll("svg text").forEach((el) => {
+      setImportant(el, "fill", "#334155");
+    });
+    target.querySelectorAll(".recharts-cartesian-axis line, .recharts-cartesian-axis path").forEach((el) => {
+      setImportant(el, "stroke", "#94a3b8");
+    });
+    target.querySelectorAll(".recharts-cartesian-grid line").forEach((el) => {
+      setImportant(el, "stroke", "#e2e8f0");
+    });
+
+    // Some heatmap labels are rendered as inline white text in dark mode.
+    target.querySelectorAll("span").forEach((el) => {
+      const c = String(el.style?.color || "").trim().toLowerCase();
+      if (c === "#fff" || c === "#ffffff" || c === "white" || c === "rgb(255, 255, 255)") {
+        setImportant(el, "color", "#0f172a");
+      }
+    });
+  };
+
+  const chartNodes = root.querySelectorAll("[data-mc-chart-export]");
+  for (const [idx, node] of Array.from(chartNodes).entries()) {
+    const exportId = `mc-export-${Date.now()}-${idx}`;
+    node.setAttribute("data-mc-export-id", exportId);
     try {
       const canvas = await html2canvas(node, {
-        backgroundColor: null,
+        backgroundColor: "#ffffff",
         scale: 2,
         logging: false,
         useCORS: true,
+        onclone: (clonedDoc) => {
+          const clonedNode = clonedDoc.querySelector(`[data-mc-export-id="${exportId}"]`);
+          forceLightStyles(clonedNode);
+        },
       });
       snapshots.push({
-        label,
+        label:   node.getAttribute("data-mc-chart-export") || "Chart",
         dataUrl: canvas.toDataURL("image/png"),
-        width: canvas.width,
-        height: canvas.height,
+        width:   canvas.width,
+        height:  canvas.height,
       });
-    } catch {
-      // Skip charts that cannot be rasterized.
+    } catch { /* skip unrenderable charts */ }
+    finally {
+      node.removeAttribute("data-mc-export-id");
     }
   }
   return snapshots;
 }
 
-function dataUrlToUint8Array(dataUrl) {
-  const base64 = dataUrl.split(",")[1] || "";
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+function dataUrlToBytes(dataUrl) {
+  const bin   = atob(dataUrl.split(",")[1] || "");
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
 
-function buildSummaryLines(stats = {}, report = {}) {
-  const lines = [
-    `Source file: ${report.fileName || "—"}`,
-    `Kind: ${String(report.kind || "volume").toUpperCase()}`,
-    `Total vehicles: ${(stats.total || 0).toLocaleString()}`,
-    `Average per interval: ${(stats.avg || 0).toLocaleString()}`,
-    `Peak hour: ${stats.peakLabel || "—"}${stats.peakCount ? ` (${stats.peakCount.toLocaleString()} vehicles)` : ""}`,
-    `Date range: ${stats.dateRange || "—"}`,
-    `Filtered rows: ${(report.rowCount ?? 0).toLocaleString()}`,
+// ── Shared data builders ───────────────────────────────────
+
+function buildKpis(stats, report) {
+  return [
+    { label: "Total Vehicles",   value: fmtN(stats.total),      accent: C.primary  },
+    { label: "Avg / Interval",   value: fmtN(stats.avg),        accent: C.success  },
+    { label: "Peak Hour Count",  value: fmtN(stats.peakCount),  accent: C.warning  },
+    { label: "Filtered Rows",    value: fmtN(report.rowCount),  accent: C.muted    },
+  ];
+}
+
+function buildSummaryRows(stats, report) {
+  const rows = [
+    ["Source File",        report.fileName || "—"],
+    ["Report Kind",        String(report.kind || "volume").toUpperCase()],
+    ["Date Range",         stats.dateRange || "—"],
+    ["Total Vehicles",     fmtN(stats.total)],
+    ["Average / Interval", fmtN(stats.avg)],
+    ["Peak Hour",          stats.peakLabel
+                             ? `${stats.peakLabel}  (${fmtN(stats.peakCount)} vehicles)`
+                             : "—"],
+    ["Filtered Rows",      fmtN(report.rowCount)],
   ];
   if (report.dataQuality) {
-    lines.push(`Validation: ${report.dataQuality.validationStatus ?? "PASSED"}`);
-    lines.push(`Quality issues: ${report.dataQuality.totalIssues ?? 0}`);
+    rows.push(["Validation Status", report.dataQuality.validationStatus ?? "PASSED"]);
+    rows.push(["Quality Issues",    String(report.dataQuality.totalIssues ?? 0)]);
   }
-  return lines;
+  return rows;
 }
+
+// ─── aggregation helpers ───────────────────────────────────
+const sumCount  = (arr) => arr.reduce((s, r) => s + (r.count_value ?? 0), 0);
+const meanCount = (arr) => arr.length ? Math.round(sumCount(arr) / arr.length) : 0;
+
+// ═══════════════════════════════════════════════════════════
+// PDF — DRAWING PRIMITIVES
+// ═══════════════════════════════════════════════════════════
+
+const setFill = (doc, rgb) => doc.setFillColor(...rgb);
+const setText = (doc, rgb) => doc.setTextColor(...rgb);
+const setDraw = (doc, rgb) => doc.setDrawColor(...rgb);
+
+/**
+ * Blue gradient header bar. Returns Y after header.
+ */
+function drawPdfHeader(doc, fileName) {
+  const W = doc.internal.pageSize.getWidth();
+  // Dark accent stripe at very top
+  setFill(doc, C.primaryDark); doc.rect(0, 0, W, 4,  "F");
+  // Main header band
+  setFill(doc, C.primary);     doc.rect(0, 4, W, 52, "F");
+
+  // Left: title + subtitle
+  setText(doc, C.white);
+  doc.setFont("helvetica", "bold");   doc.setFontSize(17);
+  doc.text("MetroCount Traffic Analytics", MARGIN, 30);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9);
+  doc.text("Comprehensive Traffic Count Report", MARGIN, 43);
+
+  // Right: timestamp + filename
+  const ts = `Generated ${new Date().toLocaleString()}`;
+  doc.text(ts,       W - MARGIN, 30, { align: "right" });
+  doc.text(fileName, W - MARGIN, 43, { align: "right" });
+
+  return 68; // Y cursor after header + gutter
+}
+
+/**
+ * Row of 4 KPI cards with colored top-accent bars. Returns new Y.
+ */
+function drawKpiCards(doc, kpis, y) {
+  const gap   = 8;
+  const cardW = (INNER_W - gap * (kpis.length - 1)) / kpis.length;
+  const cardH = 54;
+
+  kpis.forEach(({ label, value, accent }, i) => {
+    const x = MARGIN + i * (cardW + gap);
+
+    setFill(doc, C.surface);
+    doc.roundedRect(x, y, cardW, cardH, 3, 3, "F");
+
+    setDraw(doc, C.border);
+    doc.setLineWidth(0.4);
+    doc.roundedRect(x, y, cardW, cardH, 3, 3, "S");
+
+    // Top accent stripe
+    setFill(doc, accent);
+    doc.roundedRect(x, y, cardW, 3, 1.5, 1.5, "F");
+
+    // Value (large)
+    setText(doc, C.dark);
+    doc.setFont("helvetica", "bold");   doc.setFontSize(15);
+    doc.text(String(value), x + cardW / 2, y + 26, { align: "center" });
+
+    // Label (small, muted)
+    setText(doc, C.muted);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
+    doc.text(label.toUpperCase(), x + cardW / 2, y + 39, { align: "center" });
+  });
+
+  return y + cardH + 14;
+}
+
+/**
+ * Section divider with colored title bar. Returns new Y.
+ */
+function drawSection(doc, title, y) {
+  const W = doc.internal.pageSize.getWidth();
+  setText(doc, C.primary);
+  doc.setFont("helvetica", "bold"); doc.setFontSize(11);
+  doc.text(title, MARGIN, y + 10);
+  setDraw(doc, C.primary);
+  doc.setLineWidth(1.2);
+  doc.line(MARGIN, y + 14, W - MARGIN, y + 14);
+  return y + 24;
+}
+
+/**
+ * Stamp "Page X of N" footers on every page after content is finalized.
+ */
+function stampPdfFooters(doc, fileName) {
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const n = doc.internal.getNumberOfPages();
+  for (let p = 1; p <= n; p++) {
+    doc.setPage(p);
+    setDraw(doc, C.border);
+    doc.setLineWidth(0.4);
+    doc.line(MARGIN, H - 28, W - MARGIN, H - 28);
+    setText(doc, C.subtle);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
+    doc.text("NDS · MetroCount Traffic Analytics", MARGIN,     H - 16);
+    doc.text(fileName,                              W / 2,     H - 16, { align: "center" });
+    doc.text(`Page ${p} of ${n}`,                  W - MARGIN, H - 16, { align: "right"  });
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// PDF — MAIN GENERATOR
+// ═══════════════════════════════════════════════════════════
 
 async function generatePdfReport({ normalized, fileName, stats, report, snapshots }) {
-  const pdf = new jsPDF({ orientation: "portrait", unit: "pt", format: "letter" });
-  const margin = 40;
-  const pageW = pdf.internal.pageSize.getWidth();
-  const pageH = pdf.internal.pageSize.getHeight();
-  let y = margin;
+  const doc    = new jsPDF({ orientation: "portrait", unit: "pt", format: "letter" });
+  const pageH  = doc.internal.pageSize.getHeight();
+  const footH  = 46; // reserved for footer
 
-  const addPageIfNeeded = (needed = 24) => {
-    if (y + needed > pageH - margin) {
-      pdf.addPage();
-      y = margin;
-    }
+  /** Add a new page if `needed` points don't fit; return updated Y. */
+  const bump = (needed, y) => {
+    if (y + needed > pageH - footH) { doc.addPage(); return MARGIN + 8; }
+    return y;
   };
 
-  pdf.setFont("helvetica", "bold");
-  pdf.setFontSize(18);
-  pdf.setTextColor(37, 99, 235);
-  pdf.text("MetroCount Traffic Analytics Report", margin, y);
-  y += 22;
+  let y = drawPdfHeader(doc, fileName);
 
-  pdf.setFont("helvetica", "normal");
-  pdf.setFontSize(10);
-  pdf.setTextColor(100, 116, 139);
-  pdf.text(`Generated ${new Date().toLocaleString()} · ${fileName}`, margin, y);
-  y += 18;
+  // ── KPI CARDS ──────────────────────────────────────────────
+  const kpis = buildKpis(stats, { ...report, rowCount: normalized.length });
+  y = drawKpiCards(doc, kpis, y);
 
-  pdf.setTextColor(30, 41, 59);
-  for (const line of buildSummaryLines(stats, report)) {
-    addPageIfNeeded(14);
-    pdf.text(line, margin, y);
-    y += 14;
-  }
-  y += 8;
-
-  for (const snap of snapshots) {
-    addPageIfNeeded(40);
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(11);
-    pdf.text(snap.label, margin, y);
-    y += 12;
-    const maxW = pageW - margin * 2;
-    const ratio = snap.height / snap.width;
-    const imgW = maxW;
-    const imgH = imgW * ratio;
-    addPageIfNeeded(imgH + 12);
-    pdf.addImage(snap.dataUrl, "PNG", margin, y, imgW, imgH);
-    y += imgH + 16;
-  }
-
-  addPageIfNeeded(30);
-  pdf.setFont("helvetica", "bold");
-  pdf.setFontSize(12);
-  pdf.text("Data Sample (first 40 rows)", margin, y);
-  y += 16;
-
-  pdf.setFontSize(9);
-  const headers = ["Interval Start", "Count", "Movement", "Lane"];
-  const colW = [(pageW - margin * 2) * 0.42, (pageW - margin * 2) * 0.18, (pageW - margin * 2) * 0.22, (pageW - margin * 2) * 0.18];
-  addPageIfNeeded(14);
-  pdf.setFont("helvetica", "bold");
-  let x = margin;
-  headers.forEach((header, i) => {
-    pdf.text(header, x, y);
-    x += colW[i];
+  // ── REPORT SUMMARY TABLE ───────────────────────────────────
+  y = drawSection(doc, "Report Summary", y);
+  autoTable(doc, {
+    startY: y,
+    margin: { left: MARGIN, right: MARGIN },
+    theme:  "grid",
+    head:   [["Field", "Value"]],
+    body:   buildSummaryRows(stats, report),
+    headStyles: {
+      fillColor: C.primary, textColor: C.white,
+      fontStyle: "bold", fontSize: 9, halign: "left",
+    },
+    columnStyles: {
+      0: { cellWidth: 160, fontStyle: "bold", textColor: C.body },
+      1: { textColor: C.body },
+    },
+    bodyStyles:         { fontSize: 9, textColor: C.body },
+    alternateRowStyles: { fillColor: C.rowAlt },
+    styles: { cellPadding: 5, lineColor: C.border, lineWidth: 0.4 },
   });
-  y += 12;
-  pdf.setFont("helvetica", "normal");
+  y = (doc.lastAutoTable?.finalY ?? y) + 18;
 
-  for (const row of normalized.slice(0, 40)) {
-    addPageIfNeeded(12);
-    x = margin;
-    const cells = [
-      fmtTs(row.interval_start),
-      String(row.count_value ?? 0),
-      row.movement || "—",
-      row.lane ? String(row.lane) : "—",
-    ];
-    cells.forEach((cell, i) => {
-      pdf.text(String(cell).slice(0, 42), x, y);
-      x += colW[i];
-    });
-    y += 12;
+  // ── DATA QUALITY BANNER (if issues present) ────────────────
+  if (report.dataQuality?.totalIssues > 0) {
+    y = bump(28, y);
+    setFill(doc, [254, 243, 199]); // amber-100
+    doc.roundedRect(MARGIN, y, INNER_W, 22, 3, 3, "F");
+    setText(doc, [120, 53, 15]); // amber-900
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+    doc.text(
+      `⚠  Data Quality: ${report.dataQuality.validationStatus ?? "WARNING"}` +
+      `  ·  ${report.dataQuality.totalIssues} issue(s) detected`,
+      MARGIN + 10, y + 14
+    );
+    y += 32;
   }
 
-  pdf.save(`${fileName}.pdf`);
+  // ── CHART SNAPSHOTS ────────────────────────────────────────
+  if (snapshots.length) {
+    y = bump(40, y);
+    y = drawSection(doc, "Charts & Visualisations", y);
+
+    for (const snap of snapshots) {
+      const imgW = INNER_W;
+      const imgH = Math.min(imgW * (snap.height / snap.width), 260);
+      y = bump(imgH + 32, y);
+
+      setText(doc, C.body);
+      doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+      doc.text(snap.label, MARGIN, y);
+      y += 11;
+
+      // Image with light border frame
+      setFill(doc, C.surface);   doc.rect(MARGIN, y, imgW, imgH, "F");
+      setDraw(doc, C.border);    doc.setLineWidth(0.4);
+      doc.rect(MARGIN, y, imgW, imgH, "S");
+      doc.addImage(snap.dataUrl, "PNG", MARGIN + 2, y + 2, imgW - 4, imgH - 4);
+      y += imgH + 16;
+    }
+  }
+
+  // ── TRAFFIC DATA TABLE ─────────────────────────────────────
+  const rowLimit   = 500;
+  const tableTitle = normalized.length > rowLimit
+    ? `Traffic Data  ·  First ${rowLimit} of ${fmtN(normalized.length)} rows`
+    : `Traffic Data  ·  ${fmtN(normalized.length)} rows`;
+
+  y = bump(60, y);
+  y = drawSection(doc, tableTitle, y);
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: MARGIN, right: MARGIN },
+    theme:  "striped",
+    head: [["Timestamp", "Date", "Time", "Day of Week", "Period", "Movement", "Lane", "Count"]],
+    body: normalized.slice(0, rowLimit).map((r) => [
+      fmtTs(r.interval_start) || r.interval_start,
+      r.date_key,
+      r.hour_interval,
+      r.day_of_week,
+      r.peak_period,
+      r.movement || "—",
+      r.lane ? String(r.lane) : "—",
+      fmtN(r.count_value),
+    ]),
+    headStyles: {
+      fillColor: C.dark, textColor: C.white,
+      fontStyle: "bold", fontSize: 8,
+    },
+    bodyStyles:         { fontSize: 7.5, textColor: C.body },
+    alternateRowStyles: { fillColor: C.rowAlt },
+    columnStyles: {
+      0: { cellWidth: 106 },
+      1: { cellWidth: 62  },
+      2: { cellWidth: 38  },
+      3: { cellWidth: 72  },
+      4: { cellWidth: 52  },
+      5: { cellWidth: 60  },
+      6: { cellWidth: 34  },
+      7: { cellWidth: "auto", halign: "right" },
+    },
+    styles: {
+      cellPadding: 3.5,
+      lineColor:   C.border,
+      lineWidth:   0.3,
+      overflow:    "ellipsize",
+    },
+    // Colour-code the Period column cells
+    willDrawCell(data) {
+      if (data.section !== "body" || data.column.index !== 4) return;
+      const v = String(data.cell.raw ?? "");
+      if (v === "AM Peak") {
+        data.cell.styles.textColor = C.amPeak;
+        data.cell.styles.fontStyle = "bold";
+      } else if (v === "PM Peak") {
+        data.cell.styles.textColor = C.pmPeak;
+        data.cell.styles.fontStyle = "bold";
+      }
+    },
+  });
+
+  // ── FOOTERS ────────────────────────────────────────────────
+  stampPdfFooters(doc, fileName);
+  doc.save(`${fileName}.pdf`);
 }
+
+// ═══════════════════════════════════════════════════════════
+// DOCX — BUILDING BLOCKS
+// ═══════════════════════════════════════════════════════════
+
+const border = (color = H.border, size = 4) => ({ style: BorderStyle.SINGLE, size, color });
+const allBorders = (color = H.border) => ({
+  top: border(color), bottom: border(color),
+  left: border(color), right: border(color),
+});
+
+function dxHeaderCell(text, widthDxa) {
+  return new TableCell({
+    width:   widthDxa ? { size: widthDxa, type: WidthType.DXA } : undefined,
+    shading: { fill: H.primary, type: ShadingType.CLEAR, color: "auto" },
+    borders: allBorders(H.primaryDark),
+    children: [new Paragraph({
+      alignment: AlignmentType.LEFT,
+      children:  [new TextRun({ text, bold: true, color: H.white, size: 18 })],
+    })],
+  });
+}
+
+function dxBodyCell(text, isAlt = false, opts = {}) {
+  return new TableCell({
+    shading: isAlt ? { fill: H.rowAlt, type: ShadingType.CLEAR, color: "auto" } : undefined,
+    borders: allBorders(),
+    children: [new Paragraph({
+      alignment: opts.align === "right" ? AlignmentType.RIGHT : AlignmentType.LEFT,
+      children: [new TextRun({
+        text:  String(text ?? "—"),
+        size:  18,
+        bold:  opts.bold  ?? false,
+        color: opts.color ?? H.body,
+      })],
+    })],
+  });
+}
+
+function dxKpiTable(kpis) {
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({ children: kpis.map((k) => dxHeaderCell(k.label)) }),
+      new TableRow({
+        children: kpis.map((k) => new TableCell({
+          shading: { fill: H.surface, type: ShadingType.CLEAR, color: "auto" },
+          borders: allBorders(),
+          children: [new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children:  [new TextRun({ text: String(k.value), bold: true, size: 28, color: H.primary })],
+          })],
+        })),
+      }),
+    ],
+  });
+}
+
+function dxSummaryTable(rows) {
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({ children: [dxHeaderCell("Field"), dxHeaderCell("Value")] }),
+      ...rows.map(([f, v], i) => new TableRow({
+        children: [
+          dxBodyCell(f, i % 2 === 1, { bold: true }),
+          dxBodyCell(v, i % 2 === 1),
+        ],
+      })),
+    ],
+  });
+}
+
+function dxDataTable(normalized, maxRows = 500) {
+  const heads = ["Timestamp", "Date", "Interval", "Day of Week", "Period", "Movement", "Lane", "Count"];
+  const peakColor = (p) =>
+    p === "AM Peak" ? H.amPeak : p === "PM Peak" ? H.pmPeak : H.muted;
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({
+        tableHeader: true,
+        children:    heads.map((h) => dxHeaderCell(h)),
+      }),
+      ...normalized.slice(0, maxRows).map((r, i) => new TableRow({
+        children: [
+          dxBodyCell(fmtTs(r.interval_start) || r.interval_start, i % 2 === 1),
+          dxBodyCell(r.date_key,              i % 2 === 1),
+          dxBodyCell(r.hour_interval,         i % 2 === 1),
+          dxBodyCell(r.day_of_week,           i % 2 === 1),
+          dxBodyCell(r.peak_period,           i % 2 === 1, {
+            color: peakColor(r.peak_period),
+            bold:  r.peak_period !== "Off-Peak",
+          }),
+          dxBodyCell(r.movement || "—",       i % 2 === 1),
+          dxBodyCell(r.lane ? String(r.lane) : "—", i % 2 === 1),
+          dxBodyCell(fmtN(r.count_value),     i % 2 === 1, { align: "right" }),
+        ],
+      })),
+    ],
+  });
+}
+
+const dxH1 = (text) => new Paragraph({
+  heading: HeadingLevel.HEADING_1,
+  spacing: { before: 0, after: 120 },
+  children: [new TextRun({ text, bold: true, color: H.primary, size: 36 })],
+});
+
+const dxH2 = (text) => new Paragraph({
+  heading: HeadingLevel.HEADING_2,
+  spacing: { before: 280, after: 120 },
+  children: [new TextRun({ text, bold: true, color: H.primaryDark, size: 26 })],
+});
+
+const dxSpacer = () => new Paragraph({ spacing: { after: 200 }, children: [new TextRun("")] });
+
+// ═══════════════════════════════════════════════════════════
+// DOCX — MAIN GENERATOR
+// ═══════════════════════════════════════════════════════════
 
 async function generateDocxReport({ normalized, fileName, stats, report, snapshots }) {
+  const kpis  = buildKpis(stats, { ...report, rowCount: normalized.length });
+  const sRows = buildSummaryRows(stats, report);
+  const rowLimit   = 500;
+  const tableTitle = normalized.length > rowLimit
+    ? `Traffic Data — First ${rowLimit} of ${fmtN(normalized.length)} rows`
+    : `Traffic Data — ${fmtN(normalized.length)} rows`;
+
   const children = [
+    // ── TITLE ───────────────────────────────────────────────
+    dxH1("MetroCount Traffic Analytics Report"),
     new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      children: [new TextRun({ text: "MetroCount Traffic Analytics Report", bold: true })],
+      spacing: { after: 200 },
+      children: [new TextRun({
+        text:    `Generated ${new Date().toLocaleString()}  ·  ${fileName}`,
+        italics: true, color: H.muted, size: 18,
+      })],
     }),
-    new Paragraph({
-      children: [new TextRun({ text: `Generated ${new Date().toLocaleString()} · ${fileName}`, italics: true })],
-    }),
-    ...buildSummaryLines(stats, report).map(
-      (line) => new Paragraph({ children: [new TextRun(line)] })
-    ),
+
+    // ── KPI CARDS ───────────────────────────────────────────
+    dxH2("Key Performance Indicators"),
+    dxKpiTable(kpis),
+    dxSpacer(),
+
+    // ── REPORT SUMMARY ──────────────────────────────────────
+    dxH2("Report Summary"),
+    dxSummaryTable(sRows),
+    dxSpacer(),
   ];
 
-  for (const snap of snapshots) {
-    children.push(
-      new Paragraph({
-        heading: HeadingLevel.HEADING_2,
-        children: [new TextRun({ text: snap.label, bold: true })],
-      })
-    );
-    const bytes = dataUrlToUint8Array(snap.dataUrl);
-    const targetW = 520;
-    const targetH = Math.round((snap.height / snap.width) * targetW);
-    children.push(
-      new Paragraph({
-        children: [
-          new ImageRun({
-            data: bytes,
-            transformation: { width: targetW, height: targetH },
-            type: "png",
-          }),
-        ],
-      })
+  // ── DATA QUALITY ──────────────────────────────────────────
+  if (report.dataQuality) {
+    const status   = report.dataQuality.validationStatus ?? "PASSED";
+    const issues   = report.dataQuality.totalIssues ?? 0;
+    const hasIssue = issues > 0;
+    children.push(dxH2("Data Quality"));
+    children.push(new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: [
+        new TableRow({ children: [dxHeaderCell("Status"), dxHeaderCell("Issues Detected")] }),
+        new TableRow({
+          children: [
+            new TableCell({
+              shading: { fill: hasIssue ? "FEF3C7" : "ECFDF5", type: ShadingType.CLEAR, color: "auto" },
+              borders: allBorders(),
+              children: [new Paragraph({
+                children: [new TextRun({
+                  text: status, bold: true, size: 20,
+                  color: hasIssue ? H.amPeak : H.success,
+                })],
+              })],
+            }),
+            new TableCell({
+              borders: allBorders(),
+              children: [new Paragraph({
+                children: [new TextRun({ text: String(issues), size: 20, color: H.body })],
+              })],
+            }),
+          ],
+        }),
+      ],
+    }));
+    children.push(dxSpacer());
+  }
+
+  // ── CHARTS ────────────────────────────────────────────────
+  if (snapshots.length) {
+    children.push(dxH2("Charts & Visualisations"));
+    for (const s of snapshots) {
+      children.push(new Paragraph({
+        spacing: { before: 160, after: 80 },
+        children: [new TextRun({ text: s.label, bold: true, color: H.body, size: 20 })],
+      }));
+      const tw = 520;
+      const th = Math.round((s.height / s.width) * tw);
+      children.push(new Paragraph({
+        spacing: { after: 240 },
+        children: [new ImageRun({
+          data: dataUrlToBytes(s.dataUrl),
+          transformation: { width: tw, height: th },
+          type: "png",
+        })],
+      }));
+    }
+    children.push(dxSpacer());
+  }
+
+  // ── DATA TABLE ────────────────────────────────────────────
+  children.push(dxH2(tableTitle));
+  children.push(dxDataTable(normalized, rowLimit));
+  children.push(dxSpacer());
+
+  const doc = new Document({
+    creator:     "NDS MetroCount Analytics",
+    title:       `Traffic Report — ${fileName}`,
+    description: "MetroCount comprehensive traffic analytics export",
+    styles: {
+      default: {
+        document: { run: { font: "Calibri", size: 20 } },
+      },
+    },
+    sections: [{ children }],
+  });
+
+  downloadBlob(await Packer.toBlob(doc), `${fileName}.docx`);
+}
+
+// ═══════════════════════════════════════════════════════════
+// CSV — MAIN GENERATOR
+// ═══════════════════════════════════════════════════════════
+
+function generateCsvReport({ normalized, fileName, stats, report, selectedCols, includeMetadata, includeStats }) {
+  const cols    = (Array.isArray(selectedCols) ? selectedCols : ALL_COLS).filter((k) => COLUMN_MAP[k]);
+  const safeCols = cols.length ? cols : ALL_COLS;
+  const headers = safeCols.map((k) => COLUMN_MAP[k].header).join(",");
+  const lines   = normalized.map((r) =>
+    safeCols.map((k) => escapeCsv(COLUMN_MAP[k].value(r))).join(",")
+  );
+
+  const bar = "# " + "═".repeat(54);
+  let out   = "";
+
+  if (includeMetadata) {
+    out = [
+      bar,
+      "# METROCOUNT TRAFFIC DATA EXPORT",
+      bar,
+      `# Source File     : ${report.fileName || "—"}`,
+      `# Report Kind     : ${String(report.kind || "volume").toUpperCase()}`,
+      `# Generated       : ${new Date().toISOString()}`,
+      `# Date Range      : ${stats.dateRange || "—"}`,
+      `# Total Vehicles  : ${fmtN(stats.total)}`,
+      `# Avg / Interval  : ${fmtN(stats.avg)}`,
+      `# Peak Hour       : ${stats.peakLabel || "—"}`,
+      `# Peak Hour Count : ${fmtN(stats.peakCount)}`,
+      `# Filtered Rows   : ${normalized.length}`,
+      `# Columns         : ${safeCols.join(", ")}`,
+      bar,
+      "",
+    ].join("\n");
+  }
+
+  out += [headers, ...lines].join("\n");
+
+  if (includeStats) {
+    out += [
+      "",
+      "",
+      "# ── Summary Statistics " + "─".repeat(31),
+      `# Total Vehicles   : ${fmtN(stats.total  ?? 0)}`,
+      `# Avg / Interval   : ${fmtN(stats.avg    ?? 0)}`,
+      `# Peak Hour        : ${stats.peakLabel   ?? "—"}`,
+      `# Peak Hour Count  : ${fmtN(stats.peakCount ?? 0)}`,
+      `# Date Range       : ${stats.dateRange   ?? "—"}`,
+      "# " + "─".repeat(54),
+    ].join("\n");
+  }
+
+  downloadBlob(
+    new Blob([out], { type: "text/csv;charset=utf-8;" }),
+    `${fileName}.csv`
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// EXCEL — MAIN GENERATOR  (5 worksheets)
+// ═══════════════════════════════════════════════════════════
+
+function xlsColWidths(rows, headers) {
+  return headers.map((h, i) => ({
+    wch: Math.max(h.length, ...rows.map((r) => String(r[i] ?? "").length), 8) + 2,
+  }));
+}
+
+function generateExcelReport({ normalized, fileName, stats, report }) {
+  const wb = XLSX.utils.book_new();
+  wb.Props = {
+    Title:       `Traffic Report — ${fileName}`,
+    Author:      "NDS MetroCount Analytics",
+    CreatedDate: new Date(),
+  };
+
+  // ──────────────────────────────────────────────────────────
+  // Sheet 1: Executive Summary
+  // ──────────────────────────────────────────────────────────
+  const kpis  = buildKpis(stats, { ...report, rowCount: normalized.length });
+  const sRows = buildSummaryRows(stats, report);
+
+  const summaryAoa = [
+    ["MetroCount Traffic Analytics Report"],
+    [`Source: ${report.fileName || "—"}  ·  Generated: ${new Date().toLocaleString()}`],
+    [],
+    ["KEY PERFORMANCE INDICATORS"],
+    kpis.map((k) => k.label),
+    kpis.map((k) => k.value),
+    [],
+    ["REPORT SUMMARY"],
+    ["Field", "Value"],
+    ...sRows,
+  ];
+
+  if (report.dataQuality) {
+    summaryAoa.push(
+      [],
+      ["DATA QUALITY"],
+      ["Validation Status", "Issues Detected"],
+      [report.dataQuality.validationStatus ?? "PASSED", report.dataQuality.totalIssues ?? 0]
     );
   }
 
-  children.push(
-    new Paragraph({
-      heading: HeadingLevel.HEADING_2,
-      children: [new TextRun({ text: "Data Sample (first 40 rows)", bold: true })],
-    })
-  );
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
+  wsSummary["!cols"] = [{ wch: 30 }, { wch: 50 }, { wch: 20 }, { wch: 20 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, "Summary");
 
-  const tableRows = [
-    new TableRow({
-      children: ["Interval Start", "Count", "Movement", "Lane"].map(
-        (text) => new TableCell({ children: [new Paragraph({ children: [new TextRun({ text, bold: true })] })] })
-      ),
-    }),
-    ...normalized.slice(0, 40).map(
-      (row) => new TableRow({
-        children: [
-          fmtTs(row.interval_start),
-          String(row.count_value ?? 0),
-          row.movement || "—",
-          row.lane ? String(row.lane) : "—",
-        ].map(
-          (text) => new TableCell({ children: [new Paragraph(String(text))] })
-        ),
-      })
-    ),
+  // ──────────────────────────────────────────────────────────
+  // Sheet 2: Full Traffic Data
+  // ──────────────────────────────────────────────────────────
+  const dataHeaders = ALL_COLS.map((k) => COLUMN_MAP[k].header);
+  const dataRows    = normalized.map((r) => ALL_COLS.map((k) => COLUMN_MAP[k].value(r)));
+
+  const wsData = XLSX.utils.aoa_to_sheet([dataHeaders, ...dataRows]);
+  wsData["!cols"] = xlsColWidths(dataRows, dataHeaders);
+  XLSX.utils.book_append_sheet(wb, wsData, "Traffic Data");
+
+  // ──────────────────────────────────────────────────────────
+  // Sheet 3: Peak Period Analysis
+  // ──────────────────────────────────────────────────────────
+  const amPeak  = normalized.filter((r) => r.peak_period === "AM Peak");
+  const pmPeak  = normalized.filter((r) => r.peak_period === "PM Peak");
+  const offPeak = normalized.filter((r) => r.peak_period === "Off-Peak");
+  const pct     = (n) => normalized.length
+    ? +(n / normalized.length * 100).toFixed(1)
+    : 0;
+
+  const peakAoa = [
+    ["Peak Period Analysis"],
+    [],
+    ["Period", "Row Count", "Total Vehicles", "Avg / Interval", "% of Total"],
+    ["AM Peak",  amPeak.length,  sumCount(amPeak),  meanCount(amPeak),  pct(amPeak.length) ],
+    ["PM Peak",  pmPeak.length,  sumCount(pmPeak),  meanCount(pmPeak),  pct(pmPeak.length) ],
+    ["Off-Peak", offPeak.length, sumCount(offPeak), meanCount(offPeak), pct(offPeak.length)],
+    ["TOTAL",    normalized.length, sumCount(normalized), meanCount(normalized), 100],
+    [],
+    [`AM Peak Detail (showing up to 500 rows)`],
+    ["Timestamp", "Date", "Interval", "Day", "Movement", "Lane", "Count"],
+    ...amPeak.slice(0, 500).map((r) => [
+      r.interval_start, r.date_key, r.hour_interval, r.day_of_week,
+      r.movement || "—", r.lane || "—", r.count_value,
+    ]),
+    [],
+    [`PM Peak Detail (showing up to 500 rows)`],
+    ["Timestamp", "Date", "Interval", "Day", "Movement", "Lane", "Count"],
+    ...pmPeak.slice(0, 500).map((r) => [
+      r.interval_start, r.date_key, r.hour_interval, r.day_of_week,
+      r.movement || "—", r.lane || "—", r.count_value,
+    ]),
   ];
 
-  children.push(
-    new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      rows: tableRows,
-    })
-  );
+  const wsPeak = XLSX.utils.aoa_to_sheet(peakAoa);
+  wsPeak["!cols"] = [
+    { wch: 22 }, { wch: 14 }, { wch: 18 }, { wch: 14 },
+    { wch: 12  }, { wch: 10 }, { wch: 10 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsPeak, "Peak Analysis");
 
-  const doc = new Document({ sections: [{ children }] });
-  const blob = await Packer.toBlob(doc);
-  downloadBlob(blob, `${fileName}.docx`);
+  // ──────────────────────────────────────────────────────────
+  // Sheet 4: Daily Summary
+  // ──────────────────────────────────────────────────────────
+  const byDay = {};
+  for (const r of normalized) {
+    if (!r.date_key) continue;
+    if (!byDay[r.date_key]) {
+      byDay[r.date_key] = { date: r.date_key, dow: r.day_of_week,
+        total: 0, intervals: 0, am: 0, pm: 0, off: 0 };
+    }
+    const d = byDay[r.date_key];
+    d.total += r.count_value;
+    d.intervals += 1;
+    if      (r.peak_period === "AM Peak")  d.am  += r.count_value;
+    else if (r.peak_period === "PM Peak")  d.pm  += r.count_value;
+    else                                   d.off += r.count_value;
+  }
+
+  const dailyAoa = [
+    ["Daily Traffic Summary"],
+    [],
+    ["Date", "Day of Week", "Total Vehicles", "Interval Count",
+     "Avg / Interval", "AM Peak Total", "PM Peak Total", "Off-Peak Total"],
+    ...Object.values(byDay)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((d) => [
+        d.date, d.dow, d.total, d.intervals,
+        d.intervals > 0 ? Math.round(d.total / d.intervals) : 0,
+        d.am, d.pm, d.off,
+      ]),
+  ];
+
+  const wsDaily = XLSX.utils.aoa_to_sheet(dailyAoa);
+  wsDaily["!cols"] = [
+    { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 16 },
+    { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsDaily, "Daily Summary");
+
+  // ──────────────────────────────────────────────────────────
+  // Sheet 5: Hourly Distribution
+  // ──────────────────────────────────────────────────────────
+  const byHour = {};
+  for (const r of normalized) {
+    if (!r.hour_interval) continue;
+    if (!byHour[r.hour_interval]) {
+      byHour[r.hour_interval] = { hour: r.hour_interval, total: 0, count: 0 };
+    }
+    byHour[r.hour_interval].total += r.count_value;
+    byHour[r.hour_interval].count += 1;
+  }
+
+  const hourlyAoa = [
+    ["Hourly Traffic Distribution"],
+    [],
+    ["Hour", "Total Vehicles", "Interval Count", "Avg / Interval", "Period"],
+    ...Object.values(byHour)
+      .sort((a, b) => a.hour.localeCompare(b.hour))
+      .map((h) => {
+        const period =
+          h.hour >= "06:00" && h.hour < "09:00" ? "AM Peak" :
+          h.hour >= "15:00" && h.hour < "18:00" ? "PM Peak" : "Off-Peak";
+        return [
+          h.hour,
+          h.total,
+          h.count,
+          h.count > 0 ? Math.round(h.total / h.count) : 0,
+          period,
+        ];
+      }),
+  ];
+
+  const wsHourly = XLSX.utils.aoa_to_sheet(hourlyAoa);
+  wsHourly["!cols"] = [
+    { wch: 10 }, { wch: 16 }, { wch: 16 }, { wch: 18 }, { wch: 12 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsHourly, "Hourly Distribution");
+
+  // ── Write & download ───────────────────────────────────────
+  const buf  = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  downloadBlob(
+    new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+    `${fileName}.xlsx`
+  );
 }
 
-async function generateFullAnalyticsReport({ normalized, fileName, stats, report }) {
+// ═══════════════════════════════════════════════════════════
+// REPORT ORCHESTRATOR  (PDF / DOCX)
+// ═══════════════════════════════════════════════════════════
+
+async function generateFullReport({ normalized, fileName, stats, report }) {
   const snapshots = await captureChartSnapshots(report?.rootSelector);
   if (report?.format === "docx") {
-    await generateDocxReport({ normalized, fileName, stats, report, snapshots });
-    return;
+    return generateDocxReport({ normalized, fileName, stats, report, snapshots });
   }
-  await generatePdfReport({ normalized, fileName, stats, report, snapshots });
+  return generatePdfReport({ normalized, fileName, stats, report, snapshots });
 }
+
+// ═══════════════════════════════════════════════════════════
+// PUBLIC API
+// ═══════════════════════════════════════════════════════════
 
 export async function exportMcData(rows, config = {}) {
   const {
-    format = "csv",
+    format          = "csv",
     includeMetadata = false,
-    includeStats = false,
-    fileName = "metrocount-export",
+    includeStats    = false,
+    fileName        = "metrocount-export",
     appendTimestamp = true,
-    stats = {},
-    report = {},
-    selectedCols = ["interval_start", "count_value", "movement", "lane"],
+    stats           = {},
+    report          = {},
+    selectedCols    = ALL_COLS,   // ← now defaults to all 9 columns
   } = config;
 
-  const baseName = fileName.replace(/\.[^/.]+$/, "");
+  const base   = fileName.replace(/\.[^/.]+$/, "");
   const suffix = appendTimestamp ? `-${Date.now()}` : "";
-  const normalized = rows.map(deriveRowFields);
-  const cols = selectedCols.filter((key) => COLUMN_MAP[key]);
+  const name   = `${base}${suffix}`;
+  const inputRows = Array.isArray(rows) ? rows : [];
+  const normalized = inputRows.map(deriveRowFields);
 
-  if (format === "pdf" || format === "docx") {
-    await generateFullAnalyticsReport({
-      normalized,
-      fileName: `${baseName}${suffix}`,
-      stats,
-      report: { ...report, format, rowCount: rows.length },
-    });
-    return;
+  switch (format) {
+    case "pdf":
+    case "docx":
+      await generateFullReport({
+        normalized,
+        fileName: name,
+        stats,
+        report: { ...report, format, rowCount: inputRows.length },
+      });
+      break;
+
+    case "excel":
+    case "xlsx":
+      generateExcelReport({
+        normalized,
+        fileName: name,
+        stats,
+        report: { ...report, rowCount: inputRows.length },
+      });
+      break;
+
+    case "json": {
+      const payload = includeStats
+        ? { exported_at: new Date().toISOString(), stats, rows: normalized }
+        : normalized;
+      downloadBlob(
+        new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8;" }),
+        `${name}.json`
+      );
+      break;
+    }
+
+    default: // "csv"
+      generateCsvReport({
+        normalized,
+        fileName: name,
+        stats,
+        report: { ...report, rowCount: inputRows.length },
+        selectedCols,
+        includeMetadata,
+        includeStats,
+      });
   }
-
-  if (format === "json") {
-    const payload = includeStats
-      ? { exported_at: new Date().toISOString(), stats, rows: normalized }
-      : normalized;
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8;" });
-    downloadBlob(blob, `${baseName}${suffix}.json`);
-    return;
-  }
-
-  const headers = cols.map((key) => COLUMN_MAP[key].header).join(",");
-  const lines = normalized.map((row) =>
-    cols.map((key) => escapeCsv(COLUMN_MAP[key].value(row))).join(",")
-  );
-  let fileContent = [headers, ...lines].join("\n");
-
-  if (includeMetadata) {
-    const metaHeader = `# METROCOUNT EXPORT\n# Generated: ${new Date().toISOString()}\n# Rows: ${rows.length}\n# Total Count: ${stats.total ?? "N/A"}\n# ------------------------------------------------\n`;
-    fileContent = metaHeader + fileContent;
-  }
-
-  if (includeStats) {
-    fileContent += `\n\n# Summary Stats\n# Total Vehicles: ${stats.total ?? 0}\n# Avg/Hour: ${stats.avg ?? 0}\n# Peak Hour: ${stats.peakLabel ?? "—"}\n`;
-  }
-
-  const blob = new Blob([fileContent], { type: "text/csv;charset=utf-8;" });
-  downloadBlob(blob, `${baseName}${suffix}.csv`);
 }

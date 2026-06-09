@@ -1405,25 +1405,6 @@ def _class_direction_movements(
     return {1: "NT", 2: "ST"}
 
 
-def _json_ready(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, dict):
-        return {str(k): _json_ready(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_json_ready(v) for v in value]
-    return value
-
-
-_MC_SOURCE_HEADER_SKIP_KEYS = frozenset({"rows", "raw_text"})
-
-
-def _mc_source_headers(parsed: dict[str, Any]) -> dict[str, Any]:
-    # File-level metadata for row payloads; raw_text is stored once on dim_job_trans only.
-    source_headers = {k: v for k, v in parsed.items() if k not in _MC_SOURCE_HEADER_SKIP_KEYS}
-    return _json_ready(source_headers)
-
-
 def normalize_mc_txt_rows(
     parsed: dict[str, Any],
     *,
@@ -1431,7 +1412,6 @@ def normalize_mc_txt_rows(
     class_movement_override: str | None = None,
 ) -> list[dict[str, Any]]:
     kind = parsed.get("kind")
-    source_headers = _mc_source_headers(parsed)
     site_name = parsed.get("site_name") or Path(parsed.get("source_file") or "").stem
     source_name = parsed.get("source_file") or parsed.get("object_name")
     file_movement = extract_mc_movement_from_filename(source_name)
@@ -1466,11 +1446,8 @@ def normalize_mc_txt_rows(
                         "entry_name": entry_name,
                         "exit_name": exit_name,
                         "payload": {
-                            "source_type": "mc_txt",
                             "direction": direction,
                             "class_number": class_idx,
-                            "movement_pair": class_movement_pair,
-                            "source_headers": source_headers,
                         },
                     }
                 )
@@ -1508,10 +1485,7 @@ def normalize_mc_txt_rows(
                         "entry_name": entry_name,
                         "exit_name": exit_name,
                         "payload": {
-                            "source_type": "mc_txt",
-                            "format": "two_tube",
                             "time_str": row.get("time_str"),
-                            "source_headers": source_headers,
                         },
                     }
                 )
@@ -1535,12 +1509,9 @@ def normalize_mc_txt_rows(
                 "entry_name": entry_name,
                 "exit_name": exit_name,
                 "payload": {
-                    "source_type": "mc_txt",
                     "date_str": row.get("date_str"),
                     "time_str": row.get("time_str"),
-                    "channel": "A",
                     "channel_b": max(0, int(row.get("channel_b") or 0)),
-                    "source_headers": source_headers,
                 },
             }
         )
@@ -1612,7 +1583,6 @@ def fill_missing_hourly_timestamps(
             "entry_name": template_row.get("entry_name"),
             "exit_name": template_row.get("exit_name"),
             "payload": {
-                **(template_row.get("payload") or {}),
                 "missing_timestamp": True,  # Flag to indicate this is synthesized
             },
         }
@@ -2288,18 +2258,6 @@ def ingest_mc_txt_rows(
 
     object_name = source.get("object_name") or parsed.get("source_file")
     dim_payload = {
-        "kind": _KIND_VOLUME,
-        "format": parsed.get("format") or "standard",
-        "site_id": parsed.get("site_id"),
-        "site_name": parsed.get("site_name"),
-        "channel_a_desc": parsed.get("channel_a_desc"),
-        "channel_b_desc": parsed.get("channel_b_desc"),
-        "direction_token": parsed.get("direction_token"),
-        "filter_start": parsed.get("filter_start").isoformat() if parsed.get("filter_start") else None,
-        "filter_end": parsed.get("filter_end").isoformat() if parsed.get("filter_end") else None,
-        "header_lines_raw": parsed.get("header_lines_raw"),
-        "footer_lines_raw": parsed.get("footer_lines_raw"),
-        "raw_text": parsed.get("raw_text"),
         "interval_count": len(parsed.get("rows", [])),
         "content_hash": source.get("object_etag"),
     }
@@ -2356,11 +2314,6 @@ def ingest_mc_class_txt_rows(
     object_name = source.get("object_name") or parsed.get("source_file")
     site_name = parsed.get("site_name") or Path(object_name).stem
     dim_payload = {
-        "kind": _KIND_CLASS,
-        "site_name": site_name,
-        "header_lines_raw": parsed.get("header_lines_raw"),
-        "footer_lines_raw": parsed.get("footer_lines_raw"),
-        "raw_text": parsed.get("raw_text"),
         "interval_count": len(parsed.get("rows", [])),
         "content_hash": source.get("object_etag"),
     }
