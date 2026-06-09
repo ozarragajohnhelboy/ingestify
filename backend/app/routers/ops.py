@@ -73,6 +73,19 @@ def read_queue_health() -> QueueHealthResponse:
     return QueueHealthResponse(**payload)
 
 
+@router.get("/auth-status")
+def auth_status() -> dict:
+    """Public deploy check — which auth middleware is active (no secrets)."""
+    method = (settings.auth_method or "proxy").strip().lower()
+    return {
+        "auth_method": method,
+        "jwt_configured": bool((settings.jwt_secret or "").strip()),
+        "ldap_configured": bool(
+            (settings.ad_bind_user or "").strip() and (settings.ad_bind_password or "").strip()
+        ),
+    }
+
+
 @router.get("/app-info", response_model=AppInfoResponse)
 def read_app_info() -> AppInfoResponse:
     database_url = (settings.database_url or "").strip()
