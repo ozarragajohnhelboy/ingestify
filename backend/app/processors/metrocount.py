@@ -1200,16 +1200,6 @@ def _validate_volume_file(
             return
         header_range = parsed_two_tube.get("header_range")
         detected_semantics = parsed_two_tube.get("detected_time_semantics")
-        if header_range and detected_semantics and detected_semantics != "end_time":
-            warnings.append(
-                "PRN header/data time tokens suggest start-time semantics; "
-                "interval_start is stored using end-time offset per volume PRN rules."
-            )
-        if header_range:
-            start_mmddyy = str(header_range.get("start_mmddyy") or "")
-            end_mmddyy = str(header_range.get("end_mmddyy") or "")
-            if not _valid_mmddyy_token(start_mmddyy) or not _valid_mmddyy_token(end_mmddyy):
-                warnings.append("PRN header survey dates could not be verified")
         seen_times: set[datetime] = set()
         for row in parsed_two_tube.get("rows", []):
             ts = row.get("interval_start")
@@ -2202,31 +2192,28 @@ def build_mc_validation_report(
     )
 
     issues_sorted = sorted(issues, key=lambda issue: _severity_rank(issue["severity"]), reverse=True)
+    missing_data_count = (
+        len(coverage_missing_labels)
+        + len(coverage_gap_ranges)
+        + null_count_values
+        + non_numeric_count_values
+        + negative_count_values
+    )
     issue_breakdown = [
-        {
-            "key": "missing_intervals",
-            "label": "Missing Intervals",
-            "count": len(coverage_missing_labels),
-        },
-        {
-            "key": "time_gaps",
-            "label": "Time Gaps",
-            "count": len(coverage_gap_ranges),
-        },
-        {
-            "key": "duplicate_timestamps",
-            "label": "Duplicate Timestamps",
-            "count": duplicate_keys,
-        },
         {
             "key": "missing_timestamps",
             "label": "Missing Timestamps",
             "count": missing_timestamps,
         },
         {
-            "key": "high_values",
-            "label": "High Values",
-            "count": high_count_values,
+            "key": "missing_data",
+            "label": "Missing Data",
+            "count": missing_data_count,
+        },
+        {
+            "key": "duplicate_timestamps",
+            "label": "Duplicate Timestamps",
+            "count": duplicate_keys,
         },
     ]
     return {
@@ -2248,6 +2235,7 @@ def build_mc_validation_report(
             "missing_interval_count": len(coverage_missing_labels),
             "duplicate_timestamp_count": duplicate_keys,
             "missing_timestamp_count": missing_timestamps,
+            "missing_data_count": missing_data_count,
             "null_count_values": null_count_values,
             "negative_count_values": negative_count_values,
             "non_numeric_count_values": non_numeric_count_values,

@@ -116,7 +116,7 @@ function buildSummaryLines(stats = {}, report = {}) {
     `Filtered rows: ${(report.rowCount ?? 0).toLocaleString()}`,
   ];
   if (report.dataQuality) {
-    lines.push(`Data quality score: ${report.dataQuality.qualityScore ?? 100}%`);
+    lines.push(`Validation: ${report.dataQuality.validationStatus ?? "PASSED"}`);
     lines.push(`Quality issues: ${report.dataQuality.totalIssues ?? 0}`);
   }
   return lines;

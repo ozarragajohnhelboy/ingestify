@@ -123,22 +123,70 @@ export function GapGradientDef({ id, d: dark }) {
   );
 }
 
+export function formatChartValue(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "";
+  const n = Number(value);
+  if (n === 0) return "";
+  if (n >= 10000) return `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k`;
+  return n.toLocaleString();
+}
+
+export function chartLabelStep(dataLength) {
+  if (dataLength <= 0) return 1;
+  if (dataLength <= 16) return 1;
+  return Math.max(1, Math.ceil(dataLength / 12));
+}
+
+export function createTopValueLabel(d, dataLength) {
+  const step = chartLabelStep(dataLength);
+  const fill = d ? "#94a3b8" : "#64748b";
+  return function TopValueLabel(props) {
+    const { x, y, width, value, index } = props;
+    if (index == null || index % step !== 0) return null;
+    const text = formatChartValue(value);
+    if (!text) return null;
+    return (
+      <text x={x + (width || 0) / 2} y={(y ?? 0) - 4} fill={fill} textAnchor="middle" fontSize={9} fontWeight={600}>
+        {text}
+      </text>
+    );
+  };
+}
+
+export function createRightValueLabel(d, dataLength) {
+  const fill = d ? "#94a3b8" : "#64748b";
+  return function RightValueLabel(props) {
+    const { x, y, width, height, value } = props;
+    const text = formatChartValue(value);
+    if (!text) return null;
+    return (
+      <text x={(x ?? 0) + (width || 0) + 6} y={(y ?? 0) + (height || 0) / 2} fill={fill} textAnchor="start" dominantBaseline="middle" fontSize={9} fontWeight={600}>
+        {text}
+      </text>
+    );
+  };
+}
+
+export function chartMarginWithLabels(base = {}) {
+  return { top: 18, right: 8, bottom: 0, left: -10, ...base };
+}
+
 const CHART_MIN_W = 320;
 
 export function xAxisInterval(dataLength) {
-  if (dataLength <= 12) return 0;
-  if (dataLength <= 24) return 1;
-  if (dataLength <= 48) return 2;
-  return Math.max(1, Math.floor(dataLength / 16));
+  if (dataLength <= 1) return 0;
+  const targetTicks = 10;
+  if (dataLength <= targetTicks) return 0;
+  return Math.max(1, Math.ceil(dataLength / targetTicks) - 1);
 }
 
 export function McScrollableChart({ dataLength, height = 240, intervalMinutes = 60, children }) {
   const containerRef = useRef(null);
   const [containerW, setContainerW] = useState(CHART_MIN_W);
-  const slotW = chartSlotWidth(dataLength, intervalMinutes);
-  const minContentW = Math.max(CHART_MIN_W, 72 + dataLength * slotW);
-  const chartW = Math.max(containerW, minContentW);
-  const needsScroll = minContentW > containerW;
+  const idealSlotW = chartSlotWidth(dataLength, intervalMinutes);
+  const idealContentW = Math.max(CHART_MIN_W, 72 + dataLength * idealSlotW);
+  const needsScroll = dataLength > 48 && idealContentW > containerW;
+  const chartW = needsScroll ? idealContentW : containerW;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -153,8 +201,8 @@ export function McScrollableChart({ dataLength, height = 240, intervalMinutes = 
   return (
     <div
       ref={containerRef}
-      className={`w-full ${needsScroll ? "overflow-x-auto" : ""}`}
-      style={{ minHeight: height }}
+      className={`w-full ${needsScroll ? "overflow-x-auto" : "overflow-hidden"}`}
+      style={{ height }}
     >
       <div style={{ width: needsScroll ? chartW : "100%", height }}>
         {children(chartW, needsScroll)}

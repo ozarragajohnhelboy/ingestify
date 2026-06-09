@@ -10,14 +10,15 @@ export default function McDetailsTab({ d, theme, peakHoursData, detailInsights }
         <div className="space-y-2">
           {peakHoursData.slice(0, 10).map((item, idx) => {
             const maxCount = peakHoursData[0]?.count || 1;
-            const pct = (item.count / maxCount) * 100;
+            const count = Number(item.count) || 0;
+            const pct = maxCount > 0 ? (count / maxCount) * 100 : 0;
             return (
               <div key={idx} className="flex items-center gap-3">
                 <div className={`text-[11px] font-semibold w-7 text-right ${d ? "text-slate-400" : "text-slate-500"}`}>#{idx + 1}</div>
                 <div className={`text-xs font-medium w-12 ${d ? "text-slate-300" : "text-slate-700"}`}>{item.hour}</div>
                 <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
                   <div className="absolute inset-y-0 left-0 transition-all duration-300" style={{ width: `${pct}%`, backgroundColor: d ? "#3b82f6" : "#2563eb" }} />
-                  <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>{item.count.toLocaleString()} vehicles</div>
+                  <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>{count.toLocaleString()} vehicles</div>
                 </div>
               </div>
             );

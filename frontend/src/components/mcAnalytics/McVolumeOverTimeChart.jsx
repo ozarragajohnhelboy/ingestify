@@ -2,10 +2,10 @@ import {
   AreaChart, Area,
   LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea,
-  ResponsiveContainer,
+  ResponsiveContainer, LabelList,
 } from "recharts";
 import { buildGapSpans } from "./utils.js";
-import { GapBadge, GapLegendBar, ChartTypeDropdown, GapGradientDef, McScrollableChart, xAxisInterval } from "./McChartPrimitives.jsx";
+import { GapBadge, GapLegendBar, ChartTypeDropdown, GapGradientDef, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels } from "./McChartPrimitives.jsx";
 
 export default function McVolumeOverTimeChart({
   d,
@@ -45,7 +45,12 @@ export default function McVolumeOverTimeChart({
   const gapSpans = buildGapSpans(volumeAnomalies.data, "label", "count");
   const dataLen = volumeAnomalies.data.length;
   const xInterval = xAxisInterval(dataLen);
-  const angleOpts = dataLen > 12 ? { angle: -45, textAnchor: "end", height: 72 } : { height: 36 };
+  const xAxisHeight = dataLen > 12 ? 52 : 28;
+  const angleOpts = dataLen > 12
+    ? { angle: -45, textAnchor: "end", height: xAxisHeight }
+    : { height: xAxisHeight };
+  const chartMargin = chartMarginWithLabels({ left: -4 });
+  const TopLabel = createTopValueLabel(d, dataLen);
   const scrollChart = (chartBody) => (
     <McScrollableChart dataLength={dataLen} height={240}>
       {(chartW) => (
@@ -61,7 +66,7 @@ export default function McVolumeOverTimeChart({
     chartContent = (
       <>
         {scrollChart(() => (
-          <AreaChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: angleOpts.height ? angleOpts.height - 8 : 8, left: -4 }}>
+          <AreaChart data={volumeAnomalies.data} margin={chartMargin}>
             <defs>
               <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
@@ -80,7 +85,9 @@ export default function McVolumeOverTimeChart({
                 strokeWidth={2} strokeDasharray="4 3" />
             ))}
             <Area type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2}
-              fill="url(#mcAreaGrad)" dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false} />
+              fill="url(#mcAreaGrad)" dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false}>
+              <LabelList dataKey="count" content={TopLabel} />
+            </Area>
           </AreaChart>
         ))}
         <GapLegendBar count={nullPts.length} d={d} />
@@ -90,7 +97,7 @@ export default function McVolumeOverTimeChart({
     chartContent = (
       <>
         {scrollChart(() => (
-          <LineChart data={volumeAnomalies.data} margin={{ top: 4, right: 4, bottom: angleOpts.height ? angleOpts.height - 8 : 8, left: -4 }}>
+          <LineChart data={volumeAnomalies.data} margin={chartMargin}>
             <defs>
               <GapGradientDef id="mcLineGapGrad" d={d} />
             </defs>
@@ -105,7 +112,9 @@ export default function McVolumeOverTimeChart({
                 strokeWidth={2} strokeDasharray="4 3" />
             ))}
             <Line type="monotone" dataKey="count" name="vehicles" stroke={accentStroke} strokeWidth={2}
-              dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false} />
+              dot={anomalyDot} activeDot={{ r: 4 }} connectNulls={false}>
+              <LabelList dataKey="count" content={TopLabel} />
+            </Line>
           </LineChart>
         ))}
         <GapLegendBar count={nullPts.length} d={d} />

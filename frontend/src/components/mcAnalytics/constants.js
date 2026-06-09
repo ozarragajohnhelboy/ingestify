@@ -90,7 +90,7 @@ export const CLASS_PALETTE_DARK  = ["#60a5fa","#34d399","#f59e0b","#a78bfa","#fb
 export const CLASS_PALETTE_LIGHT = ["#2563eb","#059669","#d97706","#7c3aed","#e11d48","#475569","#0891b2","#be185d","#ca8a04","#16a34a","#9333ea","#dc2626","#0f766e"];
 
 export const DEFAULT_CHART_TYPES = {
-  volumeOverTime:     "area",
+  volumeOverTime:     "line",
   hourlyDistribution: "bar",
   classDistribution:  "bar",
   dayOfWeek:          "bar",
