@@ -1,5 +1,5 @@
 import { api } from "./client.js";
-import { cancelJob, waitForJob } from "./jobs.js";
+import { cancelJob, cancelJobOnPageClose, waitForJob } from "./jobs.js";
 
 /** @param {string | undefined} requestId */
 function correlationHeaders(requestId) {
@@ -271,4 +271,8 @@ export async function cancelTrjIngest(jobId, requestId) {
   } catch (err) {
     throw new Error(formatApiError(err));
   }
+}
+
+export function cancelTrjIngestOnPageClose(jobId, requestId) {
+  return cancelJobOnPageClose(jobId, requestId, "Canceled because the TRJ upload app tab was closed.");
 }

@@ -110,3 +110,28 @@ export async function cancelJob(jobId, requestId, reason = "Canceled by user.") 
   );
   return data;
 }
+
+export function cancelJobOnPageClose(jobId, requestId, reason = "Canceled because the app tab was closed.") {
+  const cleanJobId = String(jobId || "").trim();
+  if (!cleanJobId || typeof fetch === "undefined") return false;
+
+  const headers = {
+    "Content-Type": "application/json",
+    ...correlationHeaders(requestId),
+  };
+  const token = sessionStorage.getItem("bt_jwt");
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  try {
+    fetch(`/api/jobs/${encodeURIComponent(cleanJobId)}/cancel`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ reason }),
+      credentials: "same-origin",
+      keepalive: true,
+    }).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}

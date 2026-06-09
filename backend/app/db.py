@@ -31,7 +31,15 @@ def get_engine():
     connect_args = {}
     if database_url.startswith("postgresql+psycopg2://"):
         connect_args["connect_timeout"] = 10
-    return create_engine(database_url, future=True, pool_pre_ping=True, connect_args=connect_args)
+    return create_engine(
+        database_url,
+        future=True,
+        pool_pre_ping=True,
+        connect_args=connect_args,
+        pool_size=max(1, int(settings.database_pool_size)),
+        max_overflow=max(0, int(settings.database_max_overflow)),
+        pool_timeout=max(1, int(settings.database_pool_timeout_sec)),
+    )
 
 
 @lru_cache
