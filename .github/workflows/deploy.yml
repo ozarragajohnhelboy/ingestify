@@ -85,6 +85,17 @@ jobs:
             docker image prune -f
           EOF
 
+      - name: Verify auth config on server
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
+            set -euo pipefail
+            cd ${DEPLOY_APP_DIR}
+            echo "===== .env AUTH_METHOD ====="
+            grep -E '^AUTH_METHOD=' .env || echo "AUTH_METHOD not set in .env (defaults to proxy)"
+            echo "===== backend auth-status ====="
+            curl -fsS http://127.0.0.1:10010/api/ops/auth-status || curl -fsS http://127.0.0.1/api/ops/auth-status
+          EOF
+
       - name: Collect Docker diagnostics from server
         if: ${{ always() && steps.compose_up.outcome != 'success' }}
         run: |
