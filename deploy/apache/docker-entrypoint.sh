@@ -10,8 +10,8 @@ OUT="/etc/httpd/conf.d/bt-upload.conf"
 
 AUTH_METHOD="${AUTH_METHOD:-proxy}"
 
-if [ "$AUTH_METHOD" = "ntlm" ]; then
-  echo "Apache: NTLM mode — pure proxy, backend handles NTLM handshake"
+if [ "$AUTH_METHOD" = "jwt" ] || [ "$AUTH_METHOD" = "ntlm" ]; then
+  echo "Apache: ${AUTH_METHOD} mode — auth-server + JWT (dev proxy template)"
   envsubst '${APACHE_SERVER_NAME} ${AUTH_SERVER_UPSTREAM}' \
     < /etc/httpd/templates/bt-upload-dev.conf.template > "$OUT"
 elif [ -f "$KEYTAB" ] && [ -s "$KEYTAB" ]; then
