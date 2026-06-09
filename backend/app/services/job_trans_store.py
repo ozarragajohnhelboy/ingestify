@@ -65,6 +65,7 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
     "count_value",
 }
 _TRJ_BULK_INSERT_CHUNK_SIZE = 1000
+_TRJ_COPY_INSERT_CHUNK_SIZE = 5000
 _MC_COPY_INSERT_CHUNK_SIZE = 5000
 
 # ── Manual-count CSV: movement → compass entry/exit (db_plotter via apply_csv_entry_exit_for_row) ──
@@ -680,6 +681,116 @@ def find_source_dim_for_run(db: Session, *, run_trans_id: UUID) -> DimJobTrans |
     return db.scalars(stmt).first()
 
 
+def _trj_row_mapping(*, dim: DimJobTrans, row: dict) -> dict:
+    return {
+        "id": uuid.uuid4(),
+        "trans_id": dim.trans_id,
+        "loc_id": None,
+        "created_by": dim.created_by,
+        "zone_index": row.get("zone_index"),
+        "trajectory_index": row.get("trajectory_index"),
+        "sequence_index": row.get("sequence_index"),
+        "start_frame": row.get("start_frame"),
+        "end_frame": row.get("end_frame"),
+        "entry_name": row.get("entry_name"),
+        "exit_name": row.get("exit_name"),
+        "types": row.get("types"),
+        "speed": row.get("speed"),
+        "lane": row.get("lane"),
+        "track_points_count": row.get("track_points_count"),
+        "wheel_records_count": row.get("wheel_records_count"),
+        "confidence_values": row.get("confidence_values"),
+        "interval_start": row.get("interval_start"),
+        "movement": row.get("movement"),
+        "count_value": 1,
+        "payload": _clean_job_payload(row.get("payload")),
+    }
+
+
+def _trj_bulk_mappings(*, dim: DimJobTrans, rows: list[dict]) -> list[dict]:
+    return [_trj_row_mapping(dim=dim, row=row) for row in rows]
+
+
+def _json_copy_value(value) -> str:
+    return json.dumps(value, default=str) if value is not None else ""
+
+
+def _datetime_copy_value(value) -> str:
+    return value.isoformat() if value else ""
+
+
+def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
+    if not mappings:
+        return 0
+    bind = db.get_bind()
+    if bind.dialect.name != "postgresql":
+        return 0
+
+    raw_conn = db.connection().connection
+    if not hasattr(raw_conn, "cursor"):
+        return 0
+
+    inserted = 0
+    copy_sql = (
+        "COPY tbl_job_trans "
+        "(id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
+        "entry_name, exit_name, types, speed, lane, track_points_count, wheel_records_count, confidence_values, "
+        "interval_start, movement, count_value, payload) "
+        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
+    )
+
+    for start in range(0, len(mappings), _TRJ_COPY_INSERT_CHUNK_SIZE):
+        chunk = mappings[start : start + _TRJ_COPY_INSERT_CHUNK_SIZE]
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        for row in chunk:
+            writer.writerow(
+                [
+                    str(row["id"]),
+                    str(row["trans_id"]),
+                    "",
+                    row.get("created_by") or "",
+                    row.get("zone_index") if row.get("zone_index") is not None else "",
+                    row.get("trajectory_index") if row.get("trajectory_index") is not None else "",
+                    row.get("sequence_index") if row.get("sequence_index") is not None else "",
+                    row.get("start_frame") if row.get("start_frame") is not None else "",
+                    row.get("end_frame") if row.get("end_frame") is not None else "",
+                    row.get("entry_name") or "",
+                    row.get("exit_name") or "",
+                    _json_copy_value(row.get("types")),
+                    row.get("speed") if row.get("speed") is not None else "",
+                    row.get("lane") if row.get("lane") is not None else "",
+                    row.get("track_points_count") if row.get("track_points_count") is not None else "",
+                    row.get("wheel_records_count") if row.get("wheel_records_count") is not None else "",
+                    _json_copy_value(row.get("confidence_values")),
+                    _datetime_copy_value(row.get("interval_start")),
+                    row.get("movement") or "",
+                    row.get("count_value") if row.get("count_value") is not None else "",
+                    _json_copy_value(row.get("payload")),
+                ]
+            )
+        buffer.seek(0)
+
+        cursor = raw_conn.cursor()
+        try:
+            if not hasattr(cursor, "copy_expert"):
+                return 0
+            cursor.copy_expert(copy_sql, buffer)
+        finally:
+            cursor.close()
+        inserted += len(chunk)
+    return inserted
+
+
+def _insert_trj_with_bulk_mappings(db: Session, mappings: list[dict]) -> int:
+    if not mappings:
+        return 0
+    for start in range(0, len(mappings), _TRJ_BULK_INSERT_CHUNK_SIZE):
+        chunk = mappings[start : start + _TRJ_BULK_INSERT_CHUNK_SIZE]
+        db.bulk_insert_mappings(JobTrans, chunk)
+    return len(mappings)
+
+
 def insert_trj_transactions(
     db: Session,
     *,
@@ -688,38 +799,13 @@ def insert_trj_transactions(
 ) -> int:
     if not rows:
         return 0
-    for start in range(0, len(rows), _TRJ_BULK_INSERT_CHUNK_SIZE):
-        chunk = rows[start : start + _TRJ_BULK_INSERT_CHUNK_SIZE]
-        db.bulk_insert_mappings(
-            JobTrans,
-            [
-                {
-                    "id": uuid.uuid4(),
-                    "trans_id": dim.trans_id,
-                    "loc_id": None,
-                    "created_by": dim.created_by,
-                    "zone_index": row.get("zone_index"),
-                    "trajectory_index": row.get("trajectory_index"),
-                    "sequence_index": row.get("sequence_index"),
-                    "start_frame": row.get("start_frame"),
-                    "end_frame": row.get("end_frame"),
-                    "entry_name": row.get("entry_name"),
-                    "exit_name": row.get("exit_name"),
-                    "types": row.get("types"),
-                    "speed": row.get("speed"),
-                    "lane": row.get("lane"),
-                    "track_points_count": row.get("track_points_count"),
-                    "wheel_records_count": row.get("wheel_records_count"),
-                    "confidence_values": row.get("confidence_values"),
-                    "interval_start": row.get("interval_start"),
-                    "movement": row.get("movement"),
-                    "count_value": 1,
-                    "payload": _clean_job_payload(row.get("payload")),
-                }
-                for row in chunk
-            ],
-        )
-    return len(rows)
+    mappings = _trj_bulk_mappings(dim=dim, rows=rows)
+    inserted = _insert_trj_with_copy(db, mappings)
+    if inserted == len(mappings):
+        return inserted
+
+    return _insert_trj_with_bulk_mappings(db, mappings)
+
 
 
 def insert_ec_transactions(
