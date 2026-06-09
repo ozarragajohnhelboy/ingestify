@@ -16,7 +16,8 @@ COPY bt-upload-gssapi.conf.template /etc/httpd/templates/
 COPY bt-upload-dev.conf.template /etc/httpd/templates/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh \
     && rm -f /etc/httpd/conf.d/welcome.conf \
     && rm -f /etc/httpd/conf.d/ssl.conf
 
