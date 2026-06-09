@@ -807,6 +807,25 @@ def insert_trj_transactions(
     return _insert_trj_with_bulk_mappings(db, mappings)
 
 
+def insert_trj_transaction_groups(
+    db: Session,
+    *,
+    row_groups: list[tuple[DimJobTrans, list[dict]]],
+) -> int:
+    mappings: list[dict] = []
+    for dim, rows in row_groups:
+        if rows:
+            mappings.extend(_trj_bulk_mappings(dim=dim, rows=rows))
+    if not mappings:
+        return 0
+
+    inserted = _insert_trj_with_copy(db, mappings)
+    if inserted == len(mappings):
+        return inserted
+
+    return _insert_trj_with_bulk_mappings(db, mappings)
+
+
 
 def insert_ec_transactions(
     db: Session,
