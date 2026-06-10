@@ -2562,27 +2562,6 @@ export default function App() {
               </div>
             )}
 
-            {!u.isTrjUpload &&
-              !u.isMetrocountUpload &&
-              ((u.result.removed_gcs?.length ?? 0) > 0 || (u.result.removed_db?.length ?? 0) > 0) && (
-              <div className={`rounded-xl border p-4 ${u.theme.cardInner}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-2">Removed from storage</p>
-                {(u.result.removed_gcs?.length ?? 0) > 0 && (
-                  <ul className="text-xs space-y-1 max-h-32 overflow-y-auto font-mono">
-                    {u.result.removed_gcs.map((p) => (
-                      <li key={p}>{p}</li>
-                    ))}
-                  </ul>
-                )}
-                {(u.result.removed_db?.length ?? 0) > 0 && (
-                  <p className={`text-xs mt-2 ${u.theme.textMuted}`}>
-                    Database plot removed for {u.result.removed_db.length} CSV file
-                    {u.result.removed_db.length === 1 ? "" : "s"}.
-                  </p>
-                )}
-              </div>
-            )}
-
             {(u.result.errorItems?.length ?? 0) > 0 && !u.isMetrocountUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-1">Could not upload</p>

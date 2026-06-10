@@ -847,7 +847,7 @@ def _build_csv_tbl_batch(
     created_by: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build tbl_job_trans insert rows for a parsed manual-count CSV."""
-    type_resolver = VehicleTypeResolver(conn)
+    type_resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
     type_resolver.set_default_from_object_name(object_name)
     batch: list[dict[str, Any]] = []
     for idx, raw_row in enumerate(data_rows):
