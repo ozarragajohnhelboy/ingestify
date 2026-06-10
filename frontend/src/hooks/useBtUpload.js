@@ -3,7 +3,6 @@ import {
   fetchDataVisual,
   fetchUploadDiff,
   fetchUploadLimits,
-  removeUploadOrphans,
   settleBulkPlotItems,
   validateJobTransData,
 } from "../api/upload.js";
@@ -152,7 +151,7 @@ export function useBtUpload(shell = {}) {
   /** Pre-upload completeness check modal (BT only). */
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
-  /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / removed files */
+  /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / append */
   const [confirmModalKind, setConfirmModalKind] = useState(null);
   const [uploadReviewDiff, setUploadReviewDiff] = useState(null);
   /** MetroCount overwrite/version warning modal state. */
@@ -1232,7 +1231,6 @@ export function useBtUpload(shell = {}) {
         await _runUpload({
           diff,
           overwriteSelected: new Set(),
-          removeSelected: new Set(),
         });
         setUploadReviewDiff(null);
       } else {
@@ -1281,7 +1279,6 @@ export function useBtUpload(shell = {}) {
     await _runUpload({
       diff: uploadReviewDiff,
       overwriteSelected: choices?.overwriteSelected ?? new Set(),
-      removeSelected: choices?.removeSelected ?? new Set(),
     });
     setUploadReviewDiff(null);
   };
@@ -1580,22 +1577,6 @@ export function useBtUpload(shell = {}) {
         candidateRows = applyGcsAppendPaths(candidateRows, existingPaths);
       }
 
-      /** @type {{ deleted_gcs?: string[]; deleted_db?: string[]; errors?: string[] } | null} */
-      let removeResult = null;
-      if (reviewChoices?.removeSelected?.size) {
-        removeResult = await removeUploadOrphans(
-          {
-            destination_prefix: destinationPrefix,
-            object_names: [...reviewChoices.removeSelected],
-            project_code: resolveProjectCodeForDb(manualCountProject, projectPathSegments),
-          },
-          requestId
-        );
-        if (removeResult.errors?.length) {
-          skipped.push(...removeResult.errors.map((e) => `remove: ${e}`));
-        }
-      }
-
       const tasks = [];
       for (const row of candidateRows) {
         if (row.file.size > refreshedMaxFile) {
@@ -1606,24 +1587,6 @@ export function useBtUpload(shell = {}) {
       }
 
       if (tasks.length === 0) {
-        const removedAny =
-          removeResult &&
-          ((removeResult.deleted_gcs?.length ?? 0) > 0 || (removeResult.deleted_db?.length ?? 0) > 0);
-        if (removedAny || skipped.length) {
-          setResult({
-            uploaded: [],
-            skipped,
-            errorItems: [],
-            total_files: generatedPlan.uploadItems.length,
-            bucket: limits.bucket,
-            removed_gcs: removeResult?.deleted_gcs ?? [],
-            removed_db: removeResult?.deleted_db ?? [],
-          });
-          setLoading(false);
-          setUploadProgress(null);
-          if (removedAny && BT_POST_UPLOAD_MINIMAL_UI_ENABLED) setPostUploadMinimalUi(true);
-          return;
-        }
         setBannerAlert({
           summary: skipped.length
             ? `No files meet the size limit (${limits.max_file_mb} MB per file).`
@@ -1673,8 +1636,6 @@ export function useBtUpload(shell = {}) {
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
         plot_pending: (plotItems?.length || plotPromises?.length) ?? 0,
-        removed_gcs: removeResult?.deleted_gcs ?? [],
-        removed_db: removeResult?.deleted_db ?? [],
       });
 
       setRetryQueue(failedRows);

@@ -2,9 +2,9 @@
  * Helpers for BT upload review: diff fetch, task filtering, default selections.
  */
 
-import { fetchUploadDiff, removeUploadOrphans } from "../api/upload.js";
+import { fetchUploadDiff } from "../api/upload.js";
 
-export { fetchUploadDiff, removeUploadOrphans };
+export { fetchUploadDiff };
 
 /** @param {string} destinationPrefix @param {string} objectName */
 export function blobNameForUpload(destinationPrefix, objectName) {
@@ -21,10 +21,10 @@ export function defaultOverwriteSelection(diff) {
   return new Set(diff.overwrites.map((e) => e.object_name));
 }
 
-/** True when user should see overwrite / removed-file review (re-upload scenarios). */
+/** True when user should see overwrite/append review (re-upload scenarios). */
 export function uploadDiffNeedsReview(diff) {
   if (!diff) return false;
-  return (diff.overwrites?.length ?? 0) > 0 || (diff.removed?.length ?? 0) > 0;
+  return (diff.overwrites?.length ?? 0) > 0;
 }
 
 /**
