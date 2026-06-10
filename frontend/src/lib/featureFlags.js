@@ -20,7 +20,14 @@ export const BT_BULK_PLOT_ENABLED = true;
 export const TRJ_ANALYTICS_ENABLED = false;
 
 /** Metrocount Analytics */
-export const METROCOUNT_ANALYTICS_ENABLED = false;
+export const METROCOUNT_ANALYTICS_ENABLED =  false;
+
+/**
+ * MetroCount analytics export formats.
+ * - "csvonly": only CSV is selectable in the export tab
+ * - "all": CSV + JSON + PDF + DOCX
+ */
+export const MC_ANALYTICS_EXPORT_FORMATS = "csvonly";
 
 /** Post-upload minimal UI (hide Upload, show side tabs) — only when a BT post-upload feature is on. */
 export const BT_POST_UPLOAD_MINIMAL_UI_ENABLED =

@@ -18,7 +18,6 @@ from app.processors.metrocount import (
     build_mc_validation_report,
     mc_volume_direction_resolved,
     mc_volume_requires_direction_choice,
-    extract_mc_loc_index_from_filename,
     extract_mc_movement_from_filename,
     MC_DIM_JOB_TRANS_SOURCES,
     normalize_mc_txt_rows,
@@ -79,10 +78,6 @@ def _movement_selection_signature(
     if detected_kind == "volume" and volume_movement_override:
         return f"volume_override:{volume_movement_override}"
     return None
-
-
-def _compact_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in payload.items() if value is not None}
 
 
 class MetroCountProcessResponse(BaseModel):
@@ -381,13 +376,14 @@ def _prepare_metrocount_file_for_bulk_insert(
         )
 
         effective_project_ref = _effective_metrocount_project_ref(project_ref)
-        loc_index = extract_mc_loc_index_from_filename(file_name)
         project = job_trans_store.ensure_project(db, effective_project_ref)
 
         from app.services.metrocount_jobs import (
             _find_latest_prior_upload,
             _find_unchanged_upload,
             _should_append_prior_upload,
+            apply_mc_dim_extra_payload,
+            mc_dim_extra_payload,
         )
 
         unchanged_upload = _find_unchanged_upload(
@@ -434,43 +430,23 @@ def _prepare_metrocount_file_for_bulk_insert(
             capture_date=capture_date,
             parsing_method=parser_name,
             status="downloaded",
-            payload=_compact_payload(
-                {
-                    "request_id": getattr(request.state, "correlation_id", "unknown"),
-                    "content_hash": content_hash,
-                    "interval_count": len(parsed.get("rows", [])),
-                    "class_movement_pair": class_movement_pair,
-                    "class_movement_override": class_movement_override,
-                    "volume_movement_override": volume_movement_override,
-                    "class_movement_selection": selection_signature,
-                    "location_id": loc_index,
-                    "loc_index": loc_index,
-                    "prior_trans_id": prior_trans_id if appended else None,
-                    "appended": appended,
-                }
+            payload=mc_dim_extra_payload(
+                request_id=getattr(request.state, "correlation_id", "unknown"),
+                class_movement_selection=selection_signature,
+                prior_trans_id=prior_trans_id,
+                appended=appended,
             ),
             created_by=getattr(request.state, "created_by", None),
         )
 
         inserted_count = len(normalized_rows)
-        dim.payload = {
-            **(dim.payload or {}),
-            **_compact_payload(
-                {
-                    "content_hash": content_hash,
-                    "class_movement_pair": class_movement_pair,
-                    "class_movement_override": class_movement_override,
-                    "volume_movement_override": volume_movement_override,
-                    "class_movement_selection": selection_signature,
-                    "row_count": result["row_count"],
-                    "inserted_count": inserted_count,
-                    "appended": appended,
-                    "prior_trans_id": prior_trans_id if appended else None,
-                }
-            ),
-        }
+        apply_mc_dim_extra_payload(
+            dim,
+            class_movement_selection=selection_signature,
+            prior_trans_id=prior_trans_id,
+            appended=appended,
+        )
         dim.status = "downloaded"
-        dim._payload_set("ingest_status", "downloaded")
         dim.file_name = file_name
         dim.object_name = file_name
         dim.object_etag = content_hash
