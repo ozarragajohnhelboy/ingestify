@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from "react";
+import { BtFlowCompareModal } from "./BtFlowCompare.jsx";
 
 export const DATA_VIS_DB_CHECK_BLOCK_MESSAGE =
   "Please check DB Check first. There is a problem with your data.";
@@ -1033,6 +1034,7 @@ export function BtDataVisualPanel({
   const [toIdx, setToIdx] = useState(null);
   const [showRunningAvg, setShowRunningAvg] = useState(true);
   const [highlightedIntervalIdx, setHighlightedIntervalIdx] = useState(null);
+  const [flowCompareOpen, setFlowCompareOpen] = useState(false);
 
   // Reset all selections when result changes
   useEffect(() => {
@@ -1115,6 +1117,18 @@ export function BtDataVisualPanel({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
+          {!blockedByDbCheck && files.length > 0 ? (
+            <button
+              onClick={() => setFlowCompareOpen(true)}
+              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+                d
+                  ? "border-violet-700/60 text-violet-300 hover:bg-violet-950/40"
+                  : "border-violet-300 text-violet-700 hover:bg-violet-50"
+              }`}
+            >
+              Flow Compare
+            </button>
+          ) : null}
           {!blockedByDbCheck ? (
             <button
               onClick={onRecheck}
@@ -1548,6 +1562,15 @@ export function BtDataVisualPanel({
           ) : null}
         </div>
       )}
+
+      <BtFlowCompareModal
+        open={flowCompareOpen}
+        onClose={() => setFlowCompareOpen(false)}
+        result={result}
+        projectId={projectId}
+        theme={theme}
+        d={d}
+      />
     </div>
   );
 }

@@ -182,12 +182,21 @@ class UploadDiffRequest(BaseModel):
     planned_paths: list[str] = Field(..., description="Relative paths from upload plan (Manual-counts/...)")
 
 
+class AppendRenameEntry(BaseModel):
+    planned_path: str
+    upload_path: str
+    blob_name: str
+
+
 class UploadDiffResponse(BaseModel):
     bucket: str
     prefix: str
     new_files: list[str]
     overwrites: list[UploadDiffEntry]
     removed: list[UploadDiffEntry]
+    existing_paths: list[str] = Field(default_factory=list)
+    upload_path_map: dict[str, str] = Field(default_factory=dict)
+    append_renames: list[AppendRenameEntry] = Field(default_factory=list)
 
 
 class RemoveOrphansRequest(BaseModel):

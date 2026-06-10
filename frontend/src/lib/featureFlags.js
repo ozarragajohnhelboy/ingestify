@@ -6,10 +6,9 @@ export const BT_DB_CHECK_ENABLED = true;
 export const BT_DATA_VISUAL_ENABLED = false;
 
 /**
- * When true, re-uploads keep the first file in GCS (no blob replace) but still plot to DB
- * from the user's local selection. Use when the service account lacks GCS overwrite permission.
+ * When true, re-uploads append to GCS as base(1).ext, base(2).ext, … (no blob replace).
  */
-export const BT_SKIP_GCS_OVERWRITE = true;
+export const BT_GCS_APPEND_ON_REUPLOAD = true;
 
 /**
  * MetroCount-style bulk plot: one async job per batch (COPY insert) instead of per-file /plot calls.

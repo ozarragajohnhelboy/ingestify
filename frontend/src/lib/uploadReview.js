@@ -31,13 +31,15 @@ export function uploadDiffNeedsReview(diff) {
  * @param {object[]} uploadItems rows with generatedPath
  * @param {import("../api/upload.js").UploadDiffResponse | null} diff
  * @param {Set<string>} overwriteSelected
+ * @param {{ appendMode?: boolean }} [opts]
  * @returns {{ tasks: object[]; skipped: string[] }}
  */
-export function filterUploadItemsForReview(uploadItems, diff, overwriteSelected) {
+export function filterUploadItemsForReview(uploadItems, diff, overwriteSelected, opts = {}) {
   if (!diff) {
     return { tasks: [...uploadItems], skipped: [] };
   }
 
+  const appendMode = Boolean(opts.appendMode);
   const newSet = new Set(diff.new_files || []);
   const overwriteSet = new Set((diff.overwrites || []).map((e) => e.object_name));
   const tasks = [];
@@ -50,7 +52,7 @@ export function filterUploadItemsForReview(uploadItems, diff, overwriteSelected)
       continue;
     }
     if (overwriteSet.has(path)) {
-      if (overwriteSelected.has(path)) {
+      if (appendMode || overwriteSelected.has(path)) {
         tasks.push(row);
       } else {
         skipped.push(`${path}: skipped overwrite (keeping existing file in GCS)`);
