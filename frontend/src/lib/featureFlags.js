@@ -24,6 +24,9 @@ export const TRJ_INGEST_TIMINGS_ENABLED = false;
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED =  false;
 
+/** Top-level unified DB analytics explorer tab. */
+export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
+
 /**
  * MetroCount analytics export formats.
  * - "csvonly": only CSV is selectable in the export tab

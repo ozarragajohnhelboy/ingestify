@@ -105,12 +105,6 @@ function buildMissingDataRows(details, rowDetails) {
       lane: null,
       badge: { label: "Missing interval" },
     })),
-    ...gapRanges.map((gap) => ({
-      timestamp: gap.start && gap.end ? `${gap.start}–${gap.end}` : (gap.start || "—"),
-      movement: gap.minutes != null ? `${gap.minutes} min` : null,
-      lane: null,
-      badge: { label: "Gap" },
-    })),
     ...rowDetails.nullValueRows.map((row) => ({
       timestamp: row.timestamp,
       movement: row.movement,

@@ -8,12 +8,14 @@ import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
+import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import {
+  DATA_ANALYTICS_EXPLORER_ENABLED,
   METROCOUNT_ANALYTICS_ENABLED,
   TRJ_ANALYTICS_ENABLED,
   TRJ_INGEST_TIMINGS_ENABLED,
@@ -228,6 +230,11 @@ export default function App() {
     selectedUploadType: btUpload.selectedUploadType,
   });
   const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
+  const isUnifiedAnalyticsTab =
+    DATA_ANALYTICS_EXPLORER_ENABLED && u.activeUploadTab === "analytics";
+  const visibleUploadTabs = DATA_ANALYTICS_EXPLORER_ENABLED
+    ? UPLOAD_TABS
+    : UPLOAD_TABS.filter((tab) => tab.id !== "analytics");
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
@@ -713,15 +720,15 @@ export default function App() {
 
       <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
         <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {UPLOAD_TABS.map((tab) => {
+          <div className="flex items-stretch gap-2">
+            {visibleUploadTabs.map((tab) => {
               const active = tab.id === u.activeUploadTab;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => u.onSwitchUploadTab(tab.id)}
-                  className={`rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
+                  className={`flex-1 min-w-0 rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
                     active
                       ? u.d
                         ? "border-blue-500 bg-blue-950/40"
@@ -741,6 +748,10 @@ export default function App() {
         </section>
 
         <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
+          {isUnifiedAnalyticsTab ? (
+            <UnifiedAnalyticsDashboard d={u.d} theme={u.theme} />
+          ) : (
+            <>
           {u.showDbValidationTab ? (
             <div className="absolute left-0 top-8 z-20 flex flex-col gap-2 -translate-x-[calc(100%-6px)]">
               <BtDbValidationTab
@@ -1973,9 +1984,11 @@ export default function App() {
           </div> : null}
             </>
           )}
+            </>
+          )}
         </section>
 
-        {u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
+        {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <div className="flex items-center justify-between gap-3">
               <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>

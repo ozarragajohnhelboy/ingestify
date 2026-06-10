@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 from ipaddress import ip_address
+from typing import Any
 
-from fastapi import APIRouter
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from app.config import get_settings
+from app.db import get_engine
 from app.services.rabbitmq_admin import queue_health
+from app.services.bt_data_visual import get_data_visual_series
+from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 settings = get_settings()
@@ -28,6 +33,21 @@ class AppInfoResponse(BaseModel):
     database_port: int | None = None
     database_name: str | None = None
     database_driver: str | None = None
+
+
+class AnalyticsSearchRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    location_id: str = Field(..., min_length=1)
+
+
+class AnalyticsSearchResponse(BaseModel):
+    project_id: str
+    location_id: str
+    available_upload_types: list[str]
+    available_sources: list[str]
+    metrocount: dict[str, Any]
+    trj: dict[str, Any]
+    bt: dict[str, Any]
 
 
 def _is_local_host(host: str) -> bool:
@@ -60,6 +80,212 @@ def _ip_suffix(host: str) -> str | None:
     if parsed.version != 4:
         return None
     return str(int(str(parsed).rsplit(".", 1)[-1]))
+
+
+def _mc_rows_for_trans(conn: Any, *, trans_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        text(
+            """
+            SELECT
+              t.interval_start,
+              t.movement,
+              t.entry_name,
+              t.exit_name,
+              t.types,
+              t.lane,
+              t.count_value,
+              t.payload
+            FROM tbl_job_trans t
+            WHERE t.trans_id = CAST(:trans_id AS uuid)
+            ORDER BY t.interval_start NULLS LAST, t.sequence_index NULLS LAST, t.id
+            """
+        ),
+        {"trans_id": trans_id},
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        interval_start = row[0]
+        out.append(
+            {
+                "interval_start": interval_start.isoformat() if hasattr(interval_start, "isoformat") else interval_start,
+                "movement": row[1],
+                "entry_name": row[2],
+                "exit_name": row[3],
+                "types": row[4] if isinstance(row[4], list) else [],
+                "lane": row[5],
+                "count_value": row[6],
+                "payload": row[7] if isinstance(row[7], dict) else {},
+            }
+        )
+    return out
+
+
+def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: str) -> tuple[Any, str, Any, str]:
+    project_row = conn.execute(
+        text(
+            """
+            SELECT p.proj_id, p.project_code
+            FROM dim_proj p
+            WHERE LOWER(COALESCE(p.project_code, '')) = LOWER(:project_id)
+            LIMIT 1
+            """
+        ),
+        {"project_id": project_id},
+    ).fetchone()
+    if not project_row:
+        raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found in dim_proj.")
+
+    location_row = conn.execute(
+        text(
+            """
+            SELECT l.loc_id, l.loc_index
+            FROM dim_loc l
+            WHERE l.proj_id = :proj_id
+              AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+            LIMIT 1
+            """
+        ),
+        {"proj_id": project_row[0], "location_id": location_id},
+    ).fetchone()
+    if not location_row:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Location ID '{location_id}' was not found in dim_loc for project '{project_id}'.",
+        )
+
+    return project_row[0], str(project_row[1]), location_row[0], str(location_row[1])
+
+
+def _normalize_source(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _available_upload_sources(conn: Any, *, proj_id: Any, loc_id: Any, loc_index: str) -> list[str]:
+    rows = conn.execute(
+        text(
+            """
+            SELECT DISTINCT LOWER(COALESCE(d.source, '')) AS source
+            FROM dim_job_trans d
+            WHERE d.proj_id = :proj_id
+              AND d.trans_type = 'source_file'
+              AND (
+                EXISTS (
+                  SELECT 1
+                  FROM tbl_job_trans t
+                  WHERE t.trans_id = d.trans_id
+                    AND t.loc_id = :loc_id
+                  LIMIT 1
+                )
+                OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
+                OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
+              )
+            ORDER BY source
+            """
+        ),
+        {"proj_id": proj_id, "loc_id": loc_id, "loc_index": loc_index},
+    ).fetchall()
+    return [source for (source,) in rows if source]
+
+
+def _available_upload_types_from_sources(sources: list[str]) -> list[str]:
+    source_set = {_normalize_source(source) for source in sources}
+    upload_types: list[str] = []
+    if source_set.intersection({"mc", "mc_txt", "mc_txt_api"}):
+        upload_types.append("metrocount")
+    if "trj" in source_set:
+        upload_types.append("trj")
+    if "csv" in source_set:
+        upload_types.append("bt")
+    return upload_types
+
+
+def _metrocount_dashboard_payload(*, proj_id: Any, loc_id: Any, loc_index: str) -> dict[str, Any]:
+    engine = get_engine()
+    if engine is None:
+        return {"ok": False, "files": [], "error": "Database is not configured."}
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT
+                  d.trans_id::text,
+                  d.file_name,
+                  d.created_at
+                FROM dim_job_trans d
+                WHERE d.proj_id = :proj_id
+                  AND d.trans_type = 'source_file'
+                  AND d.source IN ('mc', 'mc_txt', 'mc_txt_api')
+                  AND (
+                    EXISTS (
+                      SELECT 1
+                      FROM tbl_job_trans t
+                      WHERE t.trans_id = d.trans_id
+                        AND t.loc_id = :loc_id
+                      LIMIT 1
+                    )
+                    OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
+                    OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
+                  )
+                ORDER BY d.created_at DESC
+                LIMIT 6
+                """
+            ),
+            {"proj_id": proj_id, "loc_id": loc_id, "loc_index": loc_index},
+        ).fetchall()
+        files = []
+        for trans_id, file_name, created_at in rows:
+            db_rows = _mc_rows_for_trans(conn, trans_id=str(trans_id))
+            files.append(
+                {
+                    "trans_id": str(trans_id),
+                    "file_name": str(file_name or ""),
+                    "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+                    "rows": db_rows,
+                }
+            )
+    return {"ok": True, "files": files, "source": "mc"}
+
+
+def _bt_dashboard_payload(*, project_code: str, proj_id: Any, loc_id: Any, loc_index: str) -> dict[str, Any]:
+    engine = get_engine()
+    if engine is None:
+        return {"ok": False, "files": [], "error": "Database is not configured."}
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT DISTINCT
+                  COALESCE(d.payload->>'object_name', d.file_name) AS object_name
+                FROM dim_job_trans d
+                WHERE d.proj_id = :proj_id
+                  AND d.source = 'csv'
+                  AND d.trans_type = 'source_file'
+                  AND (
+                    EXISTS (
+                      SELECT 1
+                      FROM tbl_job_trans t
+                      WHERE t.trans_id = d.trans_id
+                        AND t.loc_id = :loc_id
+                      LIMIT 1
+                    )
+                    OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
+                    OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
+                    OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.payload->>'object_name', ''))) > 0
+                  )
+                ORDER BY object_name
+                LIMIT 20
+                """
+            ),
+            {"proj_id": proj_id, "loc_id": loc_id, "loc_index": loc_index},
+        ).fetchall()
+    object_names = [str(row[0]) for row in rows if row and row[0]]
+    if not object_names:
+        return {"ok": False, "files": [], "error": "No matching BT uploads found."}
+    return get_data_visual_series(
+        project_code=project_code,
+        destination_prefix="",
+        object_names=object_names,
+    )
 
 
 @router.get("/queue-health", response_model=QueueHealthResponse)
@@ -112,4 +338,55 @@ def read_app_info() -> AppInfoResponse:
         database_port=url.port,
         database_name=database or None,
         database_driver=url.drivername,
+    )
+
+
+@router.post("/analytics-search", response_model=AnalyticsSearchResponse)
+def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchResponse:
+    project_id = str(body.project_id or "").strip()
+    location_id = str(body.location_id or "").strip()
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    with engine.connect() as conn:
+        proj_id, project_code, loc_id, loc_index = _resolve_project_and_location(
+            conn, project_id=project_id, location_id=location_id
+        )
+        available_sources = _available_upload_sources(conn, proj_id=proj_id, loc_id=loc_id, loc_index=loc_index)
+
+    available_upload_types = _available_upload_types_from_sources(available_sources)
+
+    if "trj" in available_upload_types:
+        try:
+            trj = validate_latest_trj_job_trans(project_code=project_code, location_id=loc_index)
+        except Exception as exc:
+            trj = {"ok": False, "results": [], "error": f"TRJ analytics lookup failed: {exc}"}
+    else:
+        trj = {"ok": False, "results": [], "error": "No TRJ source data found for this project/location."}
+
+    if "metrocount" in available_upload_types:
+        try:
+            metrocount = _metrocount_dashboard_payload(proj_id=proj_id, loc_id=loc_id, loc_index=loc_index)
+        except Exception as exc:
+            metrocount = {"ok": False, "files": [], "error": f"Metrocount analytics lookup failed: {exc}"}
+    else:
+        metrocount = {"ok": False, "files": [], "error": "No Metrocount source data found for this project/location."}
+
+    if "bt" in available_upload_types:
+        try:
+            bt = _bt_dashboard_payload(project_code=project_code, proj_id=proj_id, loc_id=loc_id, loc_index=loc_index)
+        except Exception as exc:
+            bt = {"ok": False, "files": [], "error": f"BT analytics lookup failed: {exc}"}
+    else:
+        bt = {"ok": False, "files": [], "error": "No BT CSV source data found for this project/location."}
+
+    return AnalyticsSearchResponse(
+        project_id=project_code,
+        location_id=loc_index,
+        available_upload_types=available_upload_types,
+        available_sources=available_sources,
+        trj=trj,
+        metrocount=metrocount,
+        bt=bt,
     )
