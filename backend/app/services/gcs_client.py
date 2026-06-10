@@ -8,11 +8,32 @@ from google.api_core.exceptions import NotFound
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import storage
 from google.oauth2 import service_account
+from requests.adapters import HTTPAdapter
 
 from app.config import get_settings
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
+
+
+def _configure_connection_pool(client: storage.Client) -> storage.Client:
+    """Size the client's HTTP connection pool to match download concurrency.
+
+    google-cloud-storage shares a single ``requests`` session whose urllib3
+    pool defaults to 10 connections. When many threads download blobs at once
+    (see ``trj_max_concurrent_files``), the surplus threads block waiting for a
+    free connection, silently capping real parallelism at ~10. We mount an
+    adapter sized to the configured concurrency so the threads run in parallel.
+    """
+    try:
+        pool_size = max(int(settings.trj_max_concurrent_files), 16) + 8
+        adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+        http = client._http  # lazily builds the AuthorizedSession
+        http.mount("https://", adapter)
+        http.mount("http://", adapter)
+    except Exception:
+        logger.debug("Could not size GCS connection pool", exc_info=True)
+    return client
 
 
 def _normalize_emulator_host(host: str) -> str:
@@ -53,9 +74,9 @@ def get_gcs_client(*, for_bt_upload: bool = False) -> storage.Client:
                     scopes=["https://www.googleapis.com/auth/cloud-platform"],
                 )
                 project = settings.gcs_project_id or creds.project_id
-                return storage.Client(project=project, credentials=creds)
+                return _configure_connection_pool(storage.Client(project=project, credentials=creds))
             else:
-                return storage.Client(project=settings.gcs_project_id or None)
+                return _configure_connection_pool(storage.Client(project=settings.gcs_project_id or None))
         except Exception as exc:
             raise RuntimeError(f"GCS authentication failed: {exc}") from exc
 

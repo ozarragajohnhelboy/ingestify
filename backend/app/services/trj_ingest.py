@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import itertools
 import logging
 import os
+import queue
+import shutil
+import threading
 import time
 import tempfile
 from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator
 
 from google.api_core.exceptions import NotFound
 from sqlalchemy.orm import Session
@@ -21,7 +25,9 @@ from app.services.raw_ingest import (
     _parse_start_datetime_from_object_name,
     build_trj_rows,
     build_trj_rows_from_payload,
+    load_trj_payload,
     load_trj_payload_bytes,
+    load_trj_payload_stream,
 )
 
 logger = logging.getLogger(__name__)
@@ -206,6 +212,118 @@ def find_trj_blobs(
     return blobs
 
 
+def find_trj_blobs_iter(*, source_prefix: str) -> Iterator[Any]:
+    """Lazily yield TRJ blobs under a prefix.
+
+    Unlike :func:`find_trj_blobs`, this does not materialize or sort the full
+    listing, so callers can begin work as soon as the first GCS listing page
+    arrives. GCS already returns objects in lexicographic (name) order, so a
+    single prefix is effectively yielded in sorted order.
+    """
+    settings = get_settings()
+    bucket_name = settings.gcs_bucket_name
+
+    prefix = _normalize_prefix(source_prefix)
+    if prefix:
+        prefix = f"{prefix}/"
+    client = get_gcs_client()
+
+    try:
+        for blob in client.list_blobs(bucket_name, prefix=prefix):
+            if str(blob.name).lower().endswith(".trj"):
+                yield blob
+    except NotFound:
+        return
+
+
+def trj_blobs_exist(*, source_prefixes: list[str]) -> bool:
+    """Cheap existence probe: returns on the first TRJ object found.
+
+    Avoids materializing the entire folder listing just to decide whether a
+    404 is warranted; only as many GCS pages are fetched as needed to find one
+    ``.trj`` object.
+    """
+    for prefix in source_prefixes:
+        for _blob in find_trj_blobs_iter(source_prefix=prefix):
+            return True
+    return False
+
+
+@dataclass
+class _BlobStreamCounts:
+    discovered: int = 0
+    total: int | None = None  # set once listing has fully completed
+
+
+class _BlobStream:
+    """Lists TRJ blobs on a background thread so downloads can overlap listing.
+
+    The producer thread pushes blobs onto a bounded queue (back-pressured) and
+    updates :attr:`counts`. Consumers iterate this object exactly once. Call
+    :meth:`stop` to abort listing early (e.g. on cancel) without leaking the
+    thread on a full queue.
+    """
+
+    _SENTINEL = object()
+
+    def __init__(self, source_prefix_values: Iterable[str]) -> None:
+        self.counts = _BlobStreamCounts()
+        self._queue: "queue.Queue[Any]" = queue.Queue(maxsize=2000)
+        self._error: BaseException | None = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._produce,
+            args=(list(source_prefix_values),),
+            name="trj-listing",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _produce(self, source_prefix_values: list[str]) -> None:
+        seen: set[str] = set()
+        try:
+            for prefix in source_prefix_values:
+                for blob in find_trj_blobs_iter(source_prefix=prefix):
+                    if self._stop.is_set():
+                        return
+                    name = str(getattr(blob, "name", "") or "")
+                    if name in seen:
+                        continue
+                    seen.add(name)
+                    self.counts.discovered += 1
+                    while not self._stop.is_set():
+                        try:
+                            self._queue.put(blob, timeout=0.5)
+                            break
+                        except queue.Full:
+                            continue
+                    else:
+                        return
+        except BaseException as exc:  # surfaced to the consumer on next pull
+            self._error = exc
+        finally:
+            self.counts.total = self.counts.discovered
+            self._queue.put(self._SENTINEL)
+
+    def __iter__(self) -> Iterator[Any]:
+        while True:
+            item = self._queue.get()
+            if item is self._SENTINEL:
+                if self._error is not None:
+                    raise self._error
+                return
+            yield item
+
+    def stop(self) -> None:
+        self._stop.set()
+        # Drain anything queued so a blocked producer can observe the stop flag.
+        try:
+            while True:
+                self._queue.get_nowait()
+        except queue.Empty:
+            pass
+
+
 def _blob_source(blob: Any) -> tuple[str, str, dict[str, Any]]:
     object_name = str(getattr(blob, "name", "") or "")
     file_name = Path(object_name).name
@@ -218,9 +336,60 @@ def _blob_source(blob: Any) -> tuple[str, str, dict[str, Any]]:
     return object_name, file_name, source
 
 
+def _remove_temp_file(path: str | Path | None) -> None:
+    if not path:
+        return
+    try:
+        Path(path).unlink(missing_ok=True)
+    except Exception:
+        logger.debug("Could not remove temporary TRJ file %s", path, exc_info=True)
+
+
+def _cleanup_downloaded_file(downloaded: _TrjDownloadedFile) -> None:
+    # In-memory downloads hold no OS resources; the bytes are released by GC
+    # once the parse result is recorded. Kept for call-site symmetry.
+    return None
+
+
+def _stream_blob_to_temp_file(blob: Any, file_name: str) -> tuple[str, int]:
+    suffix = Path(file_name).suffix or ".trj"
+    handle = tempfile.NamedTemporaryFile(prefix="trj-", suffix=suffix, delete=False)
+    local_path = Path(handle.name)
+    handle.close()
+
+    t0 = time.perf_counter()
+    try:
+        if hasattr(blob, "open"):
+            with blob.open("rb") as source:
+                with local_path.open("wb") as target:
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+        elif hasattr(blob, "download_to_filename"):
+            blob.download_to_filename(str(local_path))
+        else:
+            raise AttributeError("GCS blob does not support streaming open or download_to_filename.")
+        read_duration_ms = int((time.perf_counter() - t0) * 1000)
+        return str(local_path), read_duration_ms
+    except BaseException:
+        _remove_temp_file(local_path)
+        raise
+
+
+def load_trj_payload_from_blob(blob: Any, object_name: str) -> dict:
+    suffix = Path(str(object_name or "")).suffix
+    if hasattr(blob, "open"):
+        with blob.open("rb") as stream:
+            return load_trj_payload_stream(stream, suffix=suffix)
+
+    local_path, _read_duration_ms = _stream_blob_to_temp_file(blob, Path(str(object_name or "")).name)
+    try:
+        return load_trj_payload(Path(local_path))
+    finally:
+        _remove_temp_file(local_path)
+
+
 def _download_trj_blob(index: int, blob: Any) -> _TrjDownloadedFile:
     object_name, file_name, source = _blob_source(blob)
-    logger.info("Downloading TRJ from GCS: %s", object_name)
+    logger.info("Downloading TRJ from GCS into memory: %s", object_name)
     t0 = time.perf_counter()
     content = blob.download_as_bytes()
     read_duration_ms = int((time.perf_counter() - t0) * 1000)
@@ -238,15 +407,9 @@ def _parse_trj_content_for_database(downloaded: _TrjDownloadedFile) -> _TrjParse
     t0 = time.perf_counter()
     try:
         object_name = downloaded.object_name
-        payload = load_trj_payload_bytes(
-            downloaded.content,
-            suffix=Path(str(object_name or "")).suffix,
-        )
-        rows = build_trj_rows_from_payload(
-            object_name,
-            payload,
-            file_start=None,
-        )
+        suffix = Path(str(object_name or "")).suffix
+        payload = load_trj_payload_bytes(downloaded.content, suffix=suffix)
+        rows = build_trj_rows_from_payload(object_name, payload, file_start=None)
         parse_duration_ms = int((time.perf_counter() - t0) * 1000)
         return _TrjParsedFileResult(
             index=downloaded.index,
@@ -290,17 +453,15 @@ def _ingest_trj_blob_to_database(
         read_duration_ms = 0
         parse_duration_ms = 0
         write_duration_ms = 0
-        logger.info("Downloading TRJ from GCS: %s", object_name)
+        logger.info("Streaming TRJ from GCS: %s", object_name)
+        local_path: str | None = None
         try:
-            t0 = time.perf_counter()
-            content = blob.download_as_bytes()
-            read_duration_ms = int((time.perf_counter() - t0) * 1000)
+            local_path, read_duration_ms = _stream_blob_to_temp_file(blob, file_name)
             if cancel_check and cancel_check():
                 raise InterruptedError("TRJ ingest canceled by user.")
             capture_date = _parse_start_datetime_from_object_name(object_name)
             t0 = time.perf_counter()
-            payload = load_trj_payload_bytes(content, suffix=Path(str(object_name or "")).suffix)
-            rows = build_trj_rows_from_payload(object_name, payload, file_start=capture_date)
+            rows = build_trj_rows(object_name, Path(local_path), file_start=capture_date)
             parse_duration_ms = int((time.perf_counter() - t0) * 1000)
             t0 = time.perf_counter()
             dim_file = job_trans_store.create_dim_job_trans(
@@ -318,34 +479,8 @@ def _ingest_trj_blob_to_database(
             )
             job_trans_store.insert_trj_transactions(session, dim=dim_file, rows=rows)
             write_duration_ms = int((time.perf_counter() - t0) * 1000)
-        except AttributeError:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                local_path = Path(tmpdir) / file_name
-                t0 = time.perf_counter()
-                blob.download_to_filename(str(local_path))
-                read_duration_ms = int((time.perf_counter() - t0) * 1000)
-                if cancel_check and cancel_check():
-                    raise InterruptedError("TRJ ingest canceled by user.")
-                capture_date = _parse_start_datetime_from_object_name(object_name)
-                t0 = time.perf_counter()
-                rows = build_trj_rows(object_name, local_path, file_start=capture_date)
-                parse_duration_ms = int((time.perf_counter() - t0) * 1000)
-                t0 = time.perf_counter()
-                dim_file = job_trans_store.create_dim_job_trans(
-                    session,
-                    run=run,
-                    source="trj",
-                    object_name=object_name,
-                    object_etag=source.get("object_etag"),
-                    file_size_bytes=source.get("file_size_bytes"),
-                    capture_date=capture_date,
-                    parsing_method="trj_cbor_json_parser",
-                    status="downloaded",
-                    payload={"trajectory_count": len(rows)},
-                    sync_project_from_source=False,
-                )
-                job_trans_store.insert_trj_transactions(session, dim=dim_file, rows=rows)
-                write_duration_ms = int((time.perf_counter() - t0) * 1000)
+        finally:
+            _remove_temp_file(local_path)
 
         trajectory_count = 0
         if getattr(dim_file, "payload", None):
@@ -506,7 +641,7 @@ def _write_parsed_trj_batch(
 def _ingest_trj_blobs_optimized(
     db: Session,
     *,
-    blobs: list[Any],
+    blobs: Iterable[Any],
     run: DimJobTrans,
     max_concurrent_files: int,
     parse_processes: int,
@@ -514,24 +649,36 @@ def _ingest_trj_blobs_optimized(
     progress_commit_every_files: int,
     cancel_check: Callable[[], bool] | None = None,
     on_file_complete: Callable[[_TrjBatchIngestSummary, _TrjFileIngestResult, int, int], None] | None = None,
+    counts: _BlobStreamCounts | None = None,
 ) -> _TrjBatchIngestSummary:
     summary = _TrjBatchIngestSummary()
-    total_files = len(blobs)
-    if total_files == 0:
+
+    if counts is None:
+        # Eager/list mode (direct callers and tests): the full count is known
+        # up front and listing is already complete.
+        blob_list = list(blobs)
+        counts = _BlobStreamCounts(discovered=len(blob_list), total=len(blob_list))
+        blobs = blob_list
+
+    def _known_total() -> int:
+        # Best-known file count: the final total once listing finishes,
+        # otherwise how many have been discovered so far.
+        return counts.total if counts.total is not None else counts.discovered
+
+    if counts.total == 0:
         return summary
     if cancel_check and cancel_check():
         raise InterruptedError("TRJ ingest canceled by user.")
 
-    download_workers = min(total_files, max(1, int(max_concurrent_files)))
+    download_workers = max(1, int(max_concurrent_files))
     if parse_processes:
         process_workers = max(1, int(parse_processes))
     else:
         process_workers = max(1, min(4, os.cpu_count() or 1))
-    process_workers = min(total_files, process_workers)
     copy_batch_files = max(1, int(copy_batch_files))
     max_parse_backlog = max(process_workers * 2, process_workers)
 
-    blob_iter = iter(enumerate(blobs, start=1))
+    blob_iter = enumerate(blobs, start=1)
     download_futures: dict[Future[_TrjDownloadedFile], tuple[int, Any]] = {}
     parse_futures: dict[Future[_TrjParsedFileResult], _TrjDownloadedFile] = {}
     parsed_batch: list[_TrjParsedFileResult] = []
@@ -555,7 +702,7 @@ def _ingest_trj_blobs_optimized(
         return len(download_futures) + len(parse_futures)
 
     def _queued_files() -> int:
-        return max(0, total_files - submitted_downloads)
+        return max(0, _known_total() - submitted_downloads)
 
     def _cancel_pending(message: str = "TRJ ingest canceled by user.") -> None:
         nonlocal cancel_error
@@ -602,6 +749,7 @@ def _ingest_trj_blobs_optimized(
     def _drain_parse_futures(done: set[Future[_TrjParsedFileResult]]) -> None:
         for future in done:
             downloaded = parse_futures.pop(future)
+            result: _TrjParsedFileResult | None = None
             try:
                 result = future.result()
             except InterruptedError as exc:
@@ -618,7 +766,10 @@ def _ingest_trj_blobs_optimized(
                     source=downloaded.source,
                     skipped_reason=str(exc),
                 )
-            _record_parsed_result(result)
+            finally:
+                _cleanup_downloaded_file(downloaded)
+            if result is not None:
+                _record_parsed_result(result)
 
     with ThreadPoolExecutor(max_workers=download_workers, thread_name_prefix="trj-download") as download_pool:
         with ProcessPoolExecutor(max_workers=process_workers) as parse_pool:
@@ -667,6 +818,19 @@ def _ingest_trj_blobs_optimized(
                 else:
                     _drain_parse_futures(done)
 
+    for future in list(download_futures):
+        try:
+            downloaded = future.result()
+        except Exception:
+            pass
+        else:
+            _cleanup_downloaded_file(downloaded)
+    download_futures.clear()
+
+    for downloaded in list(parse_futures.values()):
+        _cleanup_downloaded_file(downloaded)
+    parse_futures.clear()
+
     if cancel_error is not None:
         raise cancel_error
 
@@ -683,8 +847,8 @@ def _ingest_trj_blobs_optimized(
         3. Finds TRJ files from GCS.
         4. Processes all detected TRJ files, even if the same file was already ingested before.
         5. Creates a trj_ingest_run record in dim_job_trans.
-        6. Downloads new TRJ files to a temporary folder.
-        7. Calls ingest_trj_file() to store TRJ data in the database.
+        6. Streams TRJ files through temporary files.
+        7. Stores parsed TRJ data in the database.
         8. Updates the run status, counts, and metadata.
         9. Returns the ingestion summary.
 
@@ -755,13 +919,31 @@ def ingest_trj_files_to_database(
     source_prefix_values = list(dict.fromkeys(source_prefix_values))
     final_source_prefix = source_prefix_values[0] if len(source_prefix_values) == 1 else ";".join(source_prefix_values)
 
-    blobs_by_name: dict[str, Any] = {}
-    for prefix in source_prefix_values:
-        for blob in find_trj_blobs(source_prefix=prefix):
-            blobs_by_name[str(blob.name)] = blob
-    blobs = sorted(blobs_by_name.values(), key=lambda blob: str(blob.name))
+    if progress_callback:
+        progress_callback(
+            {
+                "stage": "preparing",
+                "message": "Listing TRJ files in GCS…",
+                "processed_files": 0,
+                "total_files": 0,
+                "active_files": 0,
+                "queued_files": 0,
+                "max_concurrent_files": max_concurrent_files,
+                "percent": 0,
+            }
+        )
 
-    if not blobs:
+    # Stream the GCS listing on a background thread so downloads (read work)
+    # overlap the listing instead of waiting for the full folder scan.
+    blob_stream = _BlobStream(source_prefix_values)
+    stream_iter = iter(blob_stream)
+    try:
+        first_blob = next(stream_iter)
+    except StopIteration:
+        first_blob = None
+
+    if first_blob is None:
+        blob_stream.stop()
         raise FileNotFoundError(
             no_trj_files_message(
                 project_id=project_id,
@@ -772,15 +954,18 @@ def ingest_trj_files_to_database(
 
     project = job_trans_store.ensure_project(db, project_id)
 
-    # Always process all detected TRJ files.
-    # This allows the same file/project/location to be ingested again
-    # and creates another set of tbl_job_trans rows.
-    blobs_to_process = blobs
+    # Always process all detected TRJ files (the same file/project/location may
+    # be ingested again, creating another set of tbl_job_trans rows).
+    blobs_to_process: Iterator[Any] = itertools.chain([first_blob], stream_iter)
 
-    total_files = len(blobs_to_process)
+    def _known_total() -> int:
+        # Final total once listing finishes; otherwise the running discovered count.
+        total = blob_stream.counts.total
+        return total if total is not None else blob_stream.counts.discovered
+
     summary = _TrjBatchIngestSummary()
     active_files = 0
-    queued_files = total_files
+    queued_files = _known_total()
 
     trj_ingest_job = DimJobTrans(
         trans_type="trj_ingest_run",
@@ -817,7 +1002,7 @@ def ingest_trj_files_to_database(
             "skipped_file_count": summary.skipped_file_count,
             "skipped_objects": summary.skipped_messages(),
             "processed_file_count": summary.processed_files,
-            "total_detected_trj_file_count": len(blobs),
+            "total_detected_trj_file_count": _known_total(),
             "commit_every_files": commit_every_files,
             "max_concurrent_files": max_concurrent_files,
             "optimized_pipeline_enabled": optimized_pipeline_enabled,
@@ -837,6 +1022,7 @@ def ingest_trj_files_to_database(
         summary = current_summary
         active_files = current_active_files
         queued_files = current_queued_files
+        total_files = _known_total()
         if commit_every_files and current_summary.processed_files % commit_every_files == 0:
             _update_run_progress()
             db.commit()
@@ -875,10 +1061,10 @@ def ingest_trj_files_to_database(
                 {
                     "stage": "processing",
                     "processed_files": 0,
-                    "total_files": total_files,
+                    "total_files": _known_total(),
                     "trajectory_count": 0,
                     "active_files": 0,
-                    "queued_files": total_files,
+                    "queued_files": _known_total(),
                     "max_concurrent_files": max_concurrent_files,
                     "percent": 0,
                 }
@@ -895,10 +1081,12 @@ def ingest_trj_files_to_database(
                 progress_commit_every_files=commit_every_files,
                 cancel_check=cancel_check,
                 on_file_complete=_on_file_complete,
+                counts=blob_stream.counts,
             )
         else:
+            # The legacy path needs the full list up front; materialize the stream.
             summary = _ingest_trj_blobs_concurrently(
-                blobs=blobs_to_process,
+                blobs=list(blobs_to_process),
                 run_trans_id=trj_ingest_job.trans_id,
                 max_concurrent_files=max_concurrent_files,
                 cancel_check=cancel_check,
@@ -915,7 +1103,7 @@ def ingest_trj_files_to_database(
                 {
                     "stage": "completed",
                     "processed_files": summary.processed_files,
-                    "total_files": total_files,
+                    "total_files": _known_total(),
                     "trajectory_count": summary.total_rows,
                     "skipped_file_count": summary.skipped_file_count,
                     "active_files": 0,
@@ -949,7 +1137,7 @@ def ingest_trj_files_to_database(
             "ingested_objects": ingested_objects,
             "skipped_file_count": len(skipped_objects),
             "skipped_objects": skipped_objects,
-            "total_detected_trj_file_count": len(blobs),
+            "total_detected_trj_file_count": _known_total(),
             "run_id": str(trj_ingest_job.id),
             "run_trans_id": str(trj_ingest_job.trans_id),
             "timings": summary.timing_summary(),
@@ -967,7 +1155,7 @@ def ingest_trj_files_to_database(
         logger.info(
             "TRJ ingest canceled after %s/%s files and %s rows for prefix %s",
             summary.processed_files,
-            len(blobs),
+            _known_total(),
             summary.total_rows,
             final_source_prefix,
         )
@@ -986,8 +1174,11 @@ def ingest_trj_files_to_database(
         logger.exception(
             "TRJ ingest failed after %s/%s files and %s rows for prefix %s",
             summary.ingested_files,
-            len(blobs),
+            _known_total(),
             summary.total_rows,
             final_source_prefix,
         )
         raise
+
+    finally:
+        blob_stream.stop()

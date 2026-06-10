@@ -16,13 +16,15 @@ from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvel
 from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
 from app.services.gcs_client import get_gcs_client
 from app.services.rabbitmq_client import publish_message
-from app.services.raw_ingest import load_trj_payload_bytes, validate_trj_payload_schema
+from app.services.raw_ingest import validate_trj_payload_schema
 from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
 from app.services.trj_ingest import (
     build_trj_source_prefix,
     find_trj_blobs,
     ingest_trj_files_to_database,
+    load_trj_payload_from_blob,
     no_trj_files_message,
+    trj_blobs_exist,
 )
 
 router = APIRouter(prefix="/api/trj-ingest", tags=["trj-ingest"])
@@ -279,10 +281,7 @@ def _validate_trj_blobs_for_detection(
             if size_value is not None and int(size_value or 0) == 0:
                 raise ValueError("empty TRJ file")
             if decode_payloads:
-                payload = load_trj_payload_bytes(
-                    blob.download_as_bytes(),
-                    suffix=Path(object_name).suffix,
-                )
+                payload = load_trj_payload_from_blob(blob, object_name)
                 validate_trj_payload_schema(payload)
             valid_blobs.append(blob)
         except Exception as exc:
@@ -494,12 +493,9 @@ def ingest_trj_endpoint_async(
             )
         ]
     source_prefixes = [str(p or "").strip() for p in source_prefixes if str(p or "").strip()]
-    blobs_by_name: dict[str, Any] = {}
-    for prefix in source_prefixes:
-        for blob in find_trj_blobs(source_prefix=prefix):
-            blobs_by_name[str(blob.name)] = blob
-    blobs = sorted(blobs_by_name.values(), key=lambda blob: str(blob.name))
-    if not blobs:
+    # Cheap existence probe only — the worker does the one authoritative listing.
+    # Avoids materializing every object under the folder on the request path.
+    if not trj_blobs_exist(source_prefixes=source_prefixes):
         raise HTTPException(
             status_code=404,
             detail=no_trj_files_message(
@@ -546,8 +542,12 @@ def ingest_trj_endpoint_async(
         ),
     )
     try:
+        # TRJ ingest is processed by the DB worker; publish straight to the DB
+        # queue instead of routing through the transaction worker (which only
+        # forwards TRJ jobs), removing one queue hop from the 0% startup window.
+        set_async_job_status(db, job_id=str(run.trans_id), status=AsyncJobStatus.DB_QUEUED)
         db.commit()
-        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
+        publish_message(settings.queue_db, envelope.model_dump(mode="json"))
     except Exception as exc:
         db.rollback()
         try:
@@ -568,7 +568,7 @@ def ingest_trj_endpoint_async(
 
     return AsyncJobAcceptedResponse(
         job_id=str(run.trans_id),
-        status=AsyncJobStatus.QUEUED,
-        queue=settings.queue_transaction,
+        status=AsyncJobStatus.DB_QUEUED,
+        queue=settings.queue_db,
         request_id=getattr(request.state, "correlation_id", "unknown"),
     )
