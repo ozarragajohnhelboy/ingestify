@@ -7,6 +7,7 @@ from app.services.bt_job_trans_validate import (
     _find_missing_intervals,
     _invalid_time_rows_from_bytes,
     _merge_cell_issue_lists,
+    _parse_tbl_payload,
     _raw_cell_from_payload,
     classify_count_cell,
 )
@@ -156,3 +157,13 @@ def test_merge_cell_issue_lists_dedupes() -> None:
     right = [{"time": "01/01/2024 08:00", "column": "NL", "value": "abc"}]
     merged = _merge_cell_issue_lists(left, right)
     assert len(merged) == 1
+
+
+def test_parse_tbl_payload_accepts_text_json_and_dict() -> None:
+    assert _parse_tbl_payload('{"source_cell": "1", "time": "08:00"}') == {
+        "source_cell": "1",
+        "time": "08:00",
+    }
+    assert _parse_tbl_payload({"source_row": {"NL": "2"}}) == {"source_row": {"NL": "2"}}
+    assert _parse_tbl_payload("") == {}
+    assert _parse_tbl_payload("not-json") == {}

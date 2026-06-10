@@ -2,6 +2,7 @@
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
+import { BT_GCS_APPEND_ON_REUPLOAD } from "./lib/featureFlags.js";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
@@ -604,6 +605,7 @@ export default function App() {
           onCancel={u.onCancelConfirm}
           d={u.d}
           theme={u.theme}
+          appendMode={BT_GCS_APPEND_ON_REUPLOAD}
         />
       )}
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "ready" && (

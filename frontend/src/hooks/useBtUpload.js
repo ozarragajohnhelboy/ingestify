@@ -20,6 +20,7 @@ import {
   createMetrocountBucket,
   findMetrocountCrossGroupDuplicateFiles,
 } from "./metrocountUpload.js";
+import { ensureValidAuth, waitForAuthToken } from "../api/ad.js";
 import {
   collectFilesFromDirectoryHandle,
   collectFilesFromDropDirectory,
@@ -49,7 +50,8 @@ import {
   groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
-import { BT_BULK_PLOT_ENABLED, BT_SKIP_GCS_OVERWRITE } from "../lib/featureFlags.js";
+import { BT_BULK_PLOT_ENABLED, BT_GCS_APPEND_ON_REUPLOAD } from "../lib/featureFlags.js";
+import { applyGcsAppendPaths } from "../lib/gcsAppendPaths.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   UPLOAD_TABS,
@@ -1564,10 +1566,18 @@ export function useBtUpload(shell = {}) {
         const filtered = filterUploadItemsForReview(
           candidateRows,
           reviewChoices.diff,
-          reviewChoices.overwriteSelected ?? new Set()
+          reviewChoices.overwriteSelected ?? new Set(),
+          { appendMode: BT_GCS_APPEND_ON_REUPLOAD }
         );
         candidateRows = filtered.tasks;
         skipped.push(...filtered.skipped);
+      }
+
+      if (BT_GCS_APPEND_ON_REUPLOAD && candidateRows.length) {
+        const existingPaths =
+          reviewChoices?.diff?.existing_paths ??
+          Object.keys(reviewChoices?.diff?.upload_path_map ?? {});
+        candidateRows = applyGcsAppendPaths(candidateRows, existingPaths);
       }
 
       /** @type {{ deleted_gcs?: string[]; deleted_db?: string[]; errors?: string[] } | null} */
@@ -1643,10 +1653,6 @@ export function useBtUpload(shell = {}) {
         ? {
             plotTypeFn: btPlotTypeFn ?? dbPlotType,
             isLocationsListFn: isBtLocationsListPath,
-            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
-            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
-              ? new Set((reviewChoices?.diff?.overwrites || []).map((e) => e.object_name))
-              : new Set(),
             bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
           }
         : {};
@@ -1748,20 +1754,28 @@ export function useBtUpload(shell = {}) {
         setUploadLimits(limits);
       }
 
+      let retryRows = retried;
+      if (BT_GCS_APPEND_ON_REUPLOAD) {
+        const retryDiff = await fetchUploadDiff(
+          {
+            destination_prefix: destinationPrefix,
+            planned_paths: retried.map((r) => r.generatedPath),
+          },
+          requestId
+        );
+        retryRows = applyGcsAppendPaths(retried, retryDiff.existing_paths || []);
+      }
+
       const btRetryConfig = isBtUpload
         ? {
             plotTypeFn: btPlotTypeFn ?? dbPlotType,
             isLocationsListFn: isBtLocationsListPath,
-            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
-            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
-              ? new Set((uploadReviewDiff?.overwrites || []).map((e) => e.object_name))
-              : new Set(),
             bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
           }
         : {};
       const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises, plotItems } =
         await executeResumableUpload(
-          retried,
+          retryRows,
           limits,
           requestId,
           destinationPrefix,
