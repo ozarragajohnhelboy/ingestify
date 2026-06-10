@@ -18,6 +18,7 @@ export const UPLOAD_TABS = [
   { id: "bt", label: "BT Upload", short: "BT", subtitle: "" },
   { id: "trj", label: "TRJ Upload", short: "TRJ", subtitle: "" },
   { id: "metrocount", label: "Tube count .txt /.prn Upload", short: "PRN / TXT", subtitle: "" },
+  { id: "analytics", label: "View and Analyze Data", short: "Data Analytics Explorer", subtitle: "" },
 ];
 
 /** dim_proj.project_code placeholder when MetroCount upload has loc_index only (no project ID). */

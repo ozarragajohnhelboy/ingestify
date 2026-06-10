@@ -1518,78 +1518,6 @@ def normalize_mc_txt_rows(
     return rows
 
 
-def fill_missing_hourly_timestamps(
-    rows: list[dict[str, Any]],
-    *,
-    kind: str | None = None,
-) -> list[dict[str, Any]]:
-    """
-    MetroCount files are expected to have 24 hours of data at 1-hour intervals.
-    If timestamps are missing, fill them with NULL placeholder rows so the frontend
-    can detect and visualize gaps (missing data vs genuine zero values).
-    """
-    if not rows:
-        return rows
-
-    # Extract all timestamps and sort
-    timestamps = []
-    for row in rows:
-        ts = row.get("interval_start")
-        if isinstance(ts, datetime):
-            timestamps.append(ts)
-    
-    if not timestamps:
-        return rows
-
-    timestamps.sort()
-    start_time = timestamps[0]
-    end_time = timestamps[-1]
-
-    # Generate all expected hourly timestamps
-    expected_timestamps = set()
-    current = start_time
-    while current <= end_time:
-        expected_timestamps.add(current)
-        current += timedelta(hours=1)
-
-    # Find missing timestamps
-    existing_timestamps = set(timestamps)
-    missing_timestamps = expected_timestamps - existing_timestamps
-
-    if not missing_timestamps:
-        return rows
-
-    # Group rows by timestamp to get template data
-    rows_by_timestamp = {}
-    for row in rows:
-        ts = row.get("interval_start")
-        if isinstance(ts, datetime):
-            if ts not in rows_by_timestamp:
-                rows_by_timestamp[ts] = []
-            rows_by_timestamp[ts].append(row)
-
-    # Use first row as template for structure
-    template_row = rows[0]
-    
-    # Create placeholder rows for missing timestamps
-    filled_rows = list(rows)
-    for missing_ts in sorted(missing_timestamps):
-        placeholder = {
-            "interval_start": missing_ts,
-            "movement": template_row.get("movement"),
-            "types": template_row.get("types"),
-            "lane": template_row.get("lane"),
-            "count_value": None,  # NULL to indicate missing data
-            "entry_name": template_row.get("entry_name"),
-            "exit_name": template_row.get("exit_name"),
-        }
-        filled_rows.append(placeholder)
-
-    # Sort by timestamp for consistent ordering
-    filled_rows.sort(key=lambda r: r.get("interval_start") or datetime.min)
-    return filled_rows
-
-
 def _coerce_dt(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value
@@ -1704,31 +1632,25 @@ def _mc_class_hourly_coverage_issues(
     Class files should include every hour from 01:00 through 24:00 (file tokens 0100-2400)
     for each calendar date present in the upload.
     """
-    observed_intervals: set[datetime] = set()
-    observed_file_hours: dict[str, set[int]] = {}
-
-    for row in parsed_rows:
-        ts = _coerce_dt(row.get("interval_start"))
-        if ts is None:
-            continue
-        observed_intervals.add(ts)
-        date_token, hhmm = _class_file_token_from_interval(ts)
-        observed_file_hours.setdefault(date_token, set()).add(int(hhmm))
-
-    if not observed_file_hours:
+    observed_intervals = sorted(
+        {
+            ts.replace(minute=0, second=0, microsecond=0)
+            for row in parsed_rows
+            for ts in [_coerce_dt(row.get("interval_start"))]
+            if ts is not None
+        }
+    )
+    if not observed_intervals:
         return [], [], []
-
+    observed_interval_set = set(observed_intervals)
+    day_cursor = observed_intervals[0].replace(hour=0, minute=0, second=0, microsecond=0)
+    last_day = observed_intervals[-1].replace(hour=0, minute=0, second=0, microsecond=0)
     expected_sorted: list[datetime] = []
-    for date_token in sorted(observed_file_hours):
-        max_hour = max(observed_file_hours[date_token])
-        for hour in _CLASS_EXPECTED_FILE_HOURS:
-            if hour < 100 or hour > max_hour:
-                continue
-            ts = _parse_class_dt(date_token, f"{hour:04d}")
-            if ts is not None:
-                expected_sorted.append(ts)
+    while day_cursor <= last_day:
+        expected_sorted.extend(day_cursor.replace(hour=hour) for hour in range(24))
+        day_cursor += timedelta(days=1)
 
-    missing_intervals = [ts for ts in expected_sorted if ts not in observed_intervals]
+    missing_intervals = [ts for ts in expected_sorted if ts not in observed_interval_set]
     if not missing_intervals:
         return [], [], []
 
@@ -1778,43 +1700,51 @@ def _mc_volume_hourly_coverage_issues(
     kind: str,
 ) -> tuple[list[str], list[str], list[str]]:
     """Detect gaps and missing hours using unique hourly timestamps (not per-direction rows)."""
-    unique_sorted: list[datetime] = []
-    seen: set[datetime] = set()
-    for row in parsed_rows:
-        ts = _coerce_dt(row.get("interval_start"))
-        if ts is None or ts in seen:
-            continue
-        seen.add(ts)
-        unique_sorted.append(ts)
-    unique_sorted.sort()
+    unique_sorted = sorted(
+        {
+            ts.replace(minute=0, second=0, microsecond=0)
+            for row in parsed_rows
+            for ts in [_coerce_dt(row.get("interval_start"))]
+            if ts is not None
+        }
+    )
+    if not unique_sorted:
+        return [], [], []
     observed_hours = set(unique_sorted)
+    day_cursor = unique_sorted[0].replace(hour=0, minute=0, second=0, microsecond=0)
+    last_day = unique_sorted[-1].replace(hour=0, minute=0, second=0, microsecond=0)
+    expected_sorted: list[datetime] = []
+    while day_cursor <= last_day:
+        expected_sorted.extend(day_cursor.replace(hour=hour) for hour in range(24))
+        day_cursor += timedelta(days=1)
+    missing_intervals = [ts for ts in expected_sorted if ts not in observed_hours]
 
     gap_messages: list[str] = []
     missing_hours: list[str] = []
-
-    if unique_sorted:
-        first = unique_sorted[0]
-        day_start = first.replace(hour=0, minute=0, second=0, microsecond=0)
-        _append_hourly_gap(
-            gap_start=day_start,
-            gap_end=first,
-            kind=kind,
-            observed_hours=observed_hours,
-            gap_messages=gap_messages,
-            missing_hours=missing_hours,
+    idx = 0
+    while idx < len(missing_intervals):
+        block_start = missing_intervals[idx]
+        block_end = block_start
+        next_idx = idx + 1
+        while (
+            next_idx < len(missing_intervals)
+            and (missing_intervals[next_idx] - block_end).total_seconds() == 3600
+        ):
+            block_end = missing_intervals[next_idx]
+            next_idx += 1
+        block_end_exclusive = block_end + timedelta(hours=1)
+        delta_seconds = int((block_end_exclusive - block_start).total_seconds())
+        gap_messages.append(
+            "Gap "
+            f"{delta_seconds // 60}min: "
+            f"{_hourly_start_clock_label(block_start)}-"
+            f"{_hourly_start_gap_range_end(block_end)}"
         )
-
-    for index in range(1, len(unique_sorted)):
-        prev = unique_sorted[index - 1]
-        curr = unique_sorted[index]
-        _append_hourly_gap(
-            gap_start=prev,
-            gap_end=curr,
-            kind=kind,
-            observed_hours=observed_hours,
-            gap_messages=gap_messages,
-            missing_hours=missing_hours,
-        )
+        cursor = block_start
+        while cursor <= block_end:
+            missing_hours.append(_format_missing_hour_label(cursor, kind=kind))
+            cursor += timedelta(hours=1)
+        idx = next_idx
 
     missing_messages: list[str] = []
     if missing_hours:
@@ -2268,7 +2198,6 @@ def ingest_mc_txt_rows(
         {**parsed, "kind": _KIND_VOLUME, "source_file": object_name},
         class_movement_override=resolved_override,
     )
-    filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_VOLUME)
 
     site_name = parsed.get("site_name") or Path(object_name or "").stem
     loc_id, _ = job_trans_store.ensure_mc_loc_id_for_file(
@@ -2279,7 +2208,7 @@ def ingest_mc_txt_rows(
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
-        rows=filled_rows,
+        rows=normalized,
         loc_id=loc_id,
     )
 
@@ -2312,7 +2241,6 @@ def ingest_mc_class_txt_rows(
         class_movement_pair=class_movement_pair,
         class_movement_override=class_movement_override,
     )
-    filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_CLASS)
 
     loc_id, _ = job_trans_store.ensure_mc_loc_id_for_file(
         db, dim=dim, filename=object_name or "", site_name=site_name
@@ -2322,7 +2250,7 @@ def ingest_mc_class_txt_rows(
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
-        rows=filled_rows,
+        rows=normalized,
         loc_id=loc_id,
     )
 

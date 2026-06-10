@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -78,6 +79,47 @@ def _movement_selection_signature(
     if detected_kind == "volume" and volume_movement_override:
         return f"volume_override:{volume_movement_override}"
     return None
+
+
+def _mc_rows_from_db(db: Session, *, trans_id: str | None) -> list[dict[str, Any]]:
+    trans_id_text = str(trans_id or "").strip()
+    if not trans_id_text:
+        return []
+    rows = db.execute(
+        text(
+            """
+            SELECT
+              t.interval_start,
+              t.movement,
+              t.entry_name,
+              t.exit_name,
+              t.types,
+              t.lane,
+              t.count_value,
+              t.payload
+            FROM tbl_job_trans t
+            WHERE t.trans_id = CAST(:trans_id AS uuid)
+            ORDER BY t.interval_start NULLS LAST, t.sequence_index NULLS LAST, t.id
+            """
+        ),
+        {"trans_id": trans_id_text},
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        interval_start = row[0]
+        out.append(
+            {
+                "interval_start": interval_start.isoformat() if isinstance(interval_start, datetime) else interval_start,
+                "movement": row[1],
+                "entry_name": row[2],
+                "exit_name": row[3],
+                "types": row[4] if isinstance(row[4], list) else [],
+                "lane": row[5],
+                "count_value": row[6],
+                "payload": row[7] if isinstance(row[7], dict) else {},
+            }
+        )
+    return out
 
 
 class MetroCountProcessResponse(BaseModel):
@@ -394,9 +436,11 @@ def _prepare_metrocount_file_for_bulk_insert(
             exclude_trans_id=None,
         )
         if unchanged_upload is not None:
+            existing_rows = _mc_rows_from_db(db, trans_id=str(unchanged_upload.trans_id))
             return (
                 MetroCountProcessResponse(
                     **result,
+                    rows=existing_rows,
                     db_saved=False,
                     duplicate_skipped=True,
                     inserted_count=0,
@@ -498,8 +542,10 @@ async def process_txt_file(
         if row_group is not None:
             inserted = job_trans_store.insert_mc_txt_transactions_bulk(db, row_groups=[row_group])
             response.inserted_count = inserted
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
         else:
             response.inserted_count = 0
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
         db.commit()
         return response
     except HTTPException:
@@ -559,6 +605,8 @@ async def process_txt_files_bulk(
         total_inserted = 0
         if row_groups:
             total_inserted = job_trans_store.insert_mc_txt_transactions_bulk(db, row_groups=row_groups)
+        for response in responses:
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
 
         db.commit()
         return MetroCountBulkProcessResponse(

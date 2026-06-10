@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -195,8 +196,10 @@ def _duplicate_response(
     if dim is not None and dim.trans_id != existing.trans_id and not _is_async_job_dim(dim):
         db.delete(dim)
         dim = None
+    existing_rows = _mc_analytics_rows_for_trans(db, trans_id=str(existing.trans_id))
     return {
         **result,
+        "rows": existing_rows,
         "db_saved": False,
         "duplicate_skipped": True,
         "inserted_count": 0,
@@ -213,6 +216,47 @@ def _duplicate_response(
         ),
         "loc_id": (existing.payload or {}).get("loc_id"),
     }
+
+
+def _mc_analytics_rows_for_trans(db: Session, *, trans_id: str | None) -> list[dict[str, Any]]:
+    trans_id_text = str(trans_id or "").strip()
+    if not trans_id_text or not hasattr(db, "execute"):
+        return []
+    rows = db.execute(
+        text(
+            """
+            SELECT
+              t.interval_start,
+              t.movement,
+              t.entry_name,
+              t.exit_name,
+              t.types,
+              t.lane,
+              t.count_value,
+              t.payload
+            FROM tbl_job_trans t
+            WHERE t.trans_id = CAST(:trans_id AS uuid)
+            ORDER BY t.interval_start NULLS LAST, t.sequence_index NULLS LAST, t.id
+            """
+        ),
+        {"trans_id": trans_id_text},
+    ).fetchall()
+    formatted: list[dict[str, Any]] = []
+    for row in rows:
+        interval_start = row[0]
+        formatted.append(
+            {
+                "interval_start": interval_start.isoformat() if isinstance(interval_start, datetime) else interval_start,
+                "movement": row[1],
+                "entry_name": row[2],
+                "exit_name": row[3],
+                "types": row[4] if isinstance(row[4], list) else [],
+                "lane": row[5],
+                "count_value": row[6],
+                "payload": row[7] if isinstance(row[7], dict) else {},
+            }
+        )
+    return formatted
 
 
 def process_metrocount_payload(
@@ -453,8 +497,10 @@ def process_metrocount_payload(
         db.commit()
 
         trans_id = str(source_dim.trans_id)
+        result_rows = _mc_analytics_rows_for_trans(db, trans_id=trans_id)
         return {
             **result,
+            "rows": result_rows,
             "db_saved": True,
             "duplicate_skipped": False,
             "inserted_count": inserted,
