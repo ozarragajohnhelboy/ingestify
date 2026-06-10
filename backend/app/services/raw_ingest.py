@@ -153,6 +153,14 @@ def validate_trj_payload_schema(payload: object) -> dict:
     return payload
 
 
+def _text_storage_value(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
 def build_trj_rows_from_payload(
     object_name: str | None,
     payload: dict,
@@ -182,13 +190,13 @@ def build_trj_rows_from_payload(
                     "end_frame": end_frame,
                     "entry_name": trajectory.get("entry_name"),
                     "exit_name": trajectory.get("exit_name"),
-                    "types": trajectory.get("types"),
+                    "types": _text_storage_value(trajectory.get("types")),
                     "speed": _as_float(trajectory.get("speed")),
                     "lane": _as_int(trajectory.get("lane_idx")),
                     "track_points_count": _count_packed_track_points(trajectory.get("tracklets")),
                     "wheel_records_count": _count_wheel_records(trajectory.get("wheels")),
-                    "confidence_values": trajectory.get("confs"),
-                    "payload": trajectory,
+                    "confidence_values": _text_storage_value(trajectory.get("confs")),
+                    "payload": _text_storage_value(trajectory),
                     "interval_start": _interval_start(file_start, start_frame, end_frame),
                     "movement": _movement(trajectory.get("entry_name"), trajectory.get("exit_name")),
                 }
