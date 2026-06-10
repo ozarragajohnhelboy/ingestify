@@ -3,7 +3,7 @@
  * BT upload UAT: upload-only — DB Check and Data Visual off.
  */
 export const BT_DB_CHECK_ENABLED = true;
-export const BT_DATA_VISUAL_ENABLED = true;
+export const BT_DATA_VISUAL_ENABLED = false;
 
 /**
  * When true, re-uploads keep the first file in GCS (no blob replace) but still plot to DB
@@ -18,6 +18,9 @@ export const BT_BULK_PLOT_ENABLED = true;
 
 /** TRJ Analytics */
 export const TRJ_ANALYTICS_ENABLED = false;
+
+/** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
+export const TRJ_INGEST_TIMINGS_ENABLED = false;
 
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED = false;

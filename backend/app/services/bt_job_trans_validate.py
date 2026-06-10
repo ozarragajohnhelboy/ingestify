@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from datetime import datetime, timedelta
@@ -224,7 +225,10 @@ def _csv_missing_intervals_from_db_payload(conn: Any, trans_id: str) -> list[dic
             try:
                 payload = json.loads(payload_raw)
             except json.JSONDecodeError:
-                payload = {}
+                try:
+                    payload = ast.literal_eval(payload_raw)
+                except (SyntaxError, ValueError):
+                    payload = {}
         if not isinstance(payload, dict):
             payload = {}
         ts = _interval_time_from_payload(payload, interval_start)
@@ -551,7 +555,10 @@ def _db_payload_cell_issues(
             try:
                 payload = json.loads(payload_raw)
             except json.JSONDecodeError:
-                payload = {}
+                try:
+                    payload = ast.literal_eval(payload_raw)
+                except (SyntaxError, ValueError):
+                    payload = {}
         if not isinstance(payload, dict):
             continue
 

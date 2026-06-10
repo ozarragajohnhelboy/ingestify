@@ -88,6 +88,7 @@ class TrjIngestResponse(BaseModel):
     total_detected_trj_file_count: int = 0
     run_id: str
     run_trans_id: str
+    timings: dict[str, int] | None = None
     message: str
 
 

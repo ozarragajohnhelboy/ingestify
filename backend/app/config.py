@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     worker_max_retries: int = 2
     trj_worker_max_retries: int = 360
     trj_commit_every_files: int = 25
-    trj_max_concurrent_files: int = 100
+    trj_max_concurrent_files: int = 8
     trj_optimized_pipeline_enabled: bool = True
     trj_parse_processes: int = 0
     trj_copy_batch_files: int = 25

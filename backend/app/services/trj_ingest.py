@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 import tempfile
 from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -18,9 +19,8 @@ from app.services import job_trans_store
 from app.services.gcs_client import get_gcs_client
 from app.services.raw_ingest import (
     _parse_start_datetime_from_object_name,
+    build_trj_rows,
     build_trj_rows_from_payload,
-    ingest_trj_bytes,
-    ingest_trj_file,
     load_trj_payload_bytes,
 )
 
@@ -35,6 +35,9 @@ class _TrjFileIngestResult:
     success: bool
     trajectory_count: int = 0
     skipped_reason: str | None = None
+    read_duration_ms: int = 0
+    parse_duration_ms: int = 0
+    write_duration_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,7 @@ class _TrjDownloadedFile:
     file_name: str
     source: dict[str, Any]
     content: bytes
+    read_duration_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,8 @@ class _TrjParsedFileResult:
     source: dict[str, Any]
     rows: list[dict[str, Any]] = field(default_factory=list)
     skipped_reason: str | None = None
+    read_duration_ms: int = 0
+    parse_duration_ms: int = 0
 
     @property
     def success(self) -> bool:
@@ -66,11 +72,15 @@ class _TrjParsedFileResult:
 
 @dataclass
 class _TrjBatchIngestSummary:
+    started_at: float = field(default_factory=time.perf_counter)
     total_rows: int = 0
     ingested_files: int = 0
     processed_files: int = 0
     ingested_objects: list[tuple[int, str]] = field(default_factory=list)
     skipped_objects: list[tuple[int, str]] = field(default_factory=list)
+    read_duration_ms: int = 0
+    parse_duration_ms: int = 0
+    write_duration_ms: int = 0
 
     @property
     def skipped_file_count(self) -> int:
@@ -78,6 +88,9 @@ class _TrjBatchIngestSummary:
 
     def record(self, result: _TrjFileIngestResult) -> None:
         self.processed_files += 1
+        self.read_duration_ms += max(0, int(result.read_duration_ms or 0))
+        self.parse_duration_ms += max(0, int(result.parse_duration_ms or 0))
+        self.write_duration_ms += max(0, int(result.write_duration_ms or 0))
         if result.success:
             self.total_rows += result.trajectory_count
             self.ingested_files += 1
@@ -91,6 +104,35 @@ class _TrjBatchIngestSummary:
 
     def skipped_messages(self) -> list[str]:
         return [message for _, message in sorted(self.skipped_objects, key=lambda item: item[0])]
+
+    def timing_summary(self) -> dict[str, int]:
+        wall_ms = int((time.perf_counter() - self.started_at) * 1000)
+        work_ms = {
+            "read_ms": self.read_duration_ms,
+            "parse_ms": self.parse_duration_ms,
+            "write_db_ms": self.write_duration_ms,
+        }
+        total_work_ms = sum(max(0, int(value or 0)) for value in work_ms.values())
+        if wall_ms > 0 and total_work_ms > 0:
+            scaled_ms = {
+                key: int((max(0, int(value or 0)) / total_work_ms) * wall_ms)
+                for key, value in work_ms.items()
+            }
+            remainder_ms = max(0, wall_ms - sum(scaled_ms.values()))
+            if remainder_ms:
+                largest_key = max(scaled_ms, key=scaled_ms.get)
+                scaled_ms[largest_key] += remainder_ms
+        else:
+            scaled_ms = {"read_ms": 0, "parse_ms": 0, "write_db_ms": 0}
+
+        return {
+            "wall_ms": wall_ms,
+            **scaled_ms,
+            "raw_read_work_ms": self.read_duration_ms,
+            "raw_parse_work_ms": self.parse_duration_ms,
+            "raw_write_db_work_ms": self.write_duration_ms,
+            "processed_files": self.processed_files,
+        }
 
 
 """
@@ -179,17 +221,21 @@ def _blob_source(blob: Any) -> tuple[str, str, dict[str, Any]]:
 def _download_trj_blob(index: int, blob: Any) -> _TrjDownloadedFile:
     object_name, file_name, source = _blob_source(blob)
     logger.info("Downloading TRJ from GCS: %s", object_name)
+    t0 = time.perf_counter()
     content = blob.download_as_bytes()
+    read_duration_ms = int((time.perf_counter() - t0) * 1000)
     return _TrjDownloadedFile(
         index=index,
         object_name=object_name,
         file_name=file_name,
         source=source,
         content=content,
+        read_duration_ms=read_duration_ms,
     )
 
 
 def _parse_trj_content_for_database(downloaded: _TrjDownloadedFile) -> _TrjParsedFileResult:
+    t0 = time.perf_counter()
     try:
         object_name = downloaded.object_name
         payload = load_trj_payload_bytes(
@@ -201,20 +247,26 @@ def _parse_trj_content_for_database(downloaded: _TrjDownloadedFile) -> _TrjParse
             payload,
             file_start=None,
         )
+        parse_duration_ms = int((time.perf_counter() - t0) * 1000)
         return _TrjParsedFileResult(
             index=downloaded.index,
             object_name=downloaded.object_name,
             file_name=downloaded.file_name,
             source=downloaded.source,
             rows=rows,
+            read_duration_ms=downloaded.read_duration_ms,
+            parse_duration_ms=parse_duration_ms,
         )
     except Exception as exc:
+        parse_duration_ms = int((time.perf_counter() - t0) * 1000)
         return _TrjParsedFileResult(
             index=downloaded.index,
             object_name=downloaded.object_name,
             file_name=downloaded.file_name,
             source=downloaded.source,
             skipped_reason=str(exc),
+            read_duration_ms=downloaded.read_duration_ms,
+            parse_duration_ms=parse_duration_ms,
         )
 
 
@@ -235,29 +287,65 @@ def _ingest_trj_blob_to_database(
         if run is None:
             raise ValueError(f"TRJ ingest run {run_trans_id} was not found.")
 
+        read_duration_ms = 0
+        parse_duration_ms = 0
+        write_duration_ms = 0
         logger.info("Downloading TRJ from GCS: %s", object_name)
         try:
+            t0 = time.perf_counter()
             content = blob.download_as_bytes()
+            read_duration_ms = int((time.perf_counter() - t0) * 1000)
             if cancel_check and cancel_check():
                 raise InterruptedError("TRJ ingest canceled by user.")
-            dim_file = ingest_trj_bytes(
+            capture_date = _parse_start_datetime_from_object_name(object_name)
+            t0 = time.perf_counter()
+            payload = load_trj_payload_bytes(content, suffix=Path(str(object_name or "")).suffix)
+            rows = build_trj_rows_from_payload(object_name, payload, file_start=capture_date)
+            parse_duration_ms = int((time.perf_counter() - t0) * 1000)
+            t0 = time.perf_counter()
+            dim_file = job_trans_store.create_dim_job_trans(
                 session,
                 run=run,
-                source=source,
-                content=content,
+                source="trj",
+                object_name=object_name,
+                object_etag=source.get("object_etag"),
+                file_size_bytes=source.get("file_size_bytes"),
+                capture_date=capture_date,
+                parsing_method="trj_cbor_json_parser",
+                status="downloaded",
+                payload={"trajectory_count": len(rows)},
+                sync_project_from_source=False,
             )
+            job_trans_store.insert_trj_transactions(session, dim=dim_file, rows=rows)
+            write_duration_ms = int((time.perf_counter() - t0) * 1000)
         except AttributeError:
             with tempfile.TemporaryDirectory() as tmpdir:
                 local_path = Path(tmpdir) / file_name
+                t0 = time.perf_counter()
                 blob.download_to_filename(str(local_path))
+                read_duration_ms = int((time.perf_counter() - t0) * 1000)
                 if cancel_check and cancel_check():
                     raise InterruptedError("TRJ ingest canceled by user.")
-                dim_file = ingest_trj_file(
+                capture_date = _parse_start_datetime_from_object_name(object_name)
+                t0 = time.perf_counter()
+                rows = build_trj_rows(object_name, local_path, file_start=capture_date)
+                parse_duration_ms = int((time.perf_counter() - t0) * 1000)
+                t0 = time.perf_counter()
+                dim_file = job_trans_store.create_dim_job_trans(
                     session,
                     run=run,
-                    source=source,
-                    local_path=local_path,
+                    source="trj",
+                    object_name=object_name,
+                    object_etag=source.get("object_etag"),
+                    file_size_bytes=source.get("file_size_bytes"),
+                    capture_date=capture_date,
+                    parsing_method="trj_cbor_json_parser",
+                    status="downloaded",
+                    payload={"trajectory_count": len(rows)},
+                    sync_project_from_source=False,
                 )
+                job_trans_store.insert_trj_transactions(session, dim=dim_file, rows=rows)
+                write_duration_ms = int((time.perf_counter() - t0) * 1000)
 
         trajectory_count = 0
         if getattr(dim_file, "payload", None):
@@ -270,6 +358,9 @@ def _ingest_trj_blob_to_database(
             file_name=file_name,
             success=True,
             trajectory_count=trajectory_count,
+            read_duration_ms=read_duration_ms,
+            parse_duration_ms=parse_duration_ms,
+            write_duration_ms=write_duration_ms,
         )
     except InterruptedError:
         session.rollback()
@@ -432,7 +523,10 @@ def _ingest_trj_blobs_optimized(
         raise InterruptedError("TRJ ingest canceled by user.")
 
     download_workers = min(total_files, max(1, int(max_concurrent_files)))
-    process_workers = max(1, int(parse_processes or (os.cpu_count() or 1)))
+    if parse_processes:
+        process_workers = max(1, int(parse_processes))
+    else:
+        process_workers = max(1, min(4, os.cpu_count() or 1))
     process_workers = min(total_files, process_workers)
     copy_batch_files = max(1, int(copy_batch_files))
     max_parse_backlog = max(process_workers * 2, process_workers)
@@ -475,7 +569,9 @@ def _ingest_trj_blobs_optimized(
     def _flush_parsed_batch() -> None:
         if not parsed_batch:
             return
+        t0 = time.perf_counter()
         _write_parsed_trj_batch(db, run=run, parsed_files=parsed_batch)
+        summary.write_duration_ms += int((time.perf_counter() - t0) * 1000)
         parsed_batch.clear()
 
     def _record_parsed_result(result: _TrjParsedFileResult) -> None:
@@ -486,6 +582,8 @@ def _ingest_trj_blobs_optimized(
             success=result.success,
             trajectory_count=result.trajectory_count,
             skipped_reason=result.skipped_reason,
+            read_duration_ms=result.read_duration_ms,
+            parse_duration_ms=result.parse_duration_ms,
         )
         if result.success:
             parsed_batch.append(result)
@@ -854,6 +952,7 @@ def ingest_trj_files_to_database(
             "total_detected_trj_file_count": len(blobs),
             "run_id": str(trj_ingest_job.id),
             "run_trans_id": str(trj_ingest_job.trans_id),
+            "timings": summary.timing_summary(),
             "message": message,
         }
 
