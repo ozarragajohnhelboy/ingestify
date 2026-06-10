@@ -86,6 +86,7 @@ export function useTrjUpload({
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
   const [trjProgress, setTrjProgress] = useState(0);
+  const [trjStatusLabel, setTrjStatusLabel] = useState("");
   const [trjDetection, setTrjDetection] = useState(EMPTY_TRJ_DETECTION);
   const [trjBrowsePrefix, setTrjBrowsePrefix] = useState(ROOT_PREFIX);
   const [trjBrowse, setTrjBrowse] = useState(EMPTY_TRJ_BROWSE);
@@ -229,6 +230,7 @@ export function useTrjUpload({
     setBannerAlert(null);
     setResult(null);
     setTrjProgress(0);
+    setTrjStatusLabel("");
     setCanceling(false);
     setTrjJobId("");
     trjJobIdRef.current = "";
@@ -593,6 +595,7 @@ export function useTrjUpload({
     setBannerAlert(null);
     setResult(null);
     setTrjProgress(0);
+    setTrjStatusLabel("Starting…");
 
     try {
       const data = await ingestTrjToDatabase(
@@ -609,7 +612,22 @@ export function useTrjUpload({
         },
         requestId,
         (status) => {
-          const percent = Number(status?.progress?.percent);
+          const p = status?.progress || {};
+          const stage = String(p.stage || "");
+          if (stage === "preparing") {
+            setTrjStatusLabel(p.message || "Preparing…");
+          } else if (stage === "processing") {
+            const total = Number(p.total_files || 0);
+            const processed = Number(p.processed_files || 0);
+            setTrjStatusLabel(
+              total > 0
+                ? `Processing ${processed.toLocaleString()} / ${total.toLocaleString()} files…`
+                : "Finding TRJ files…"
+            );
+          } else if (stage === "completed") {
+            setTrjStatusLabel("Finishing up…");
+          }
+          const percent = Number(p.percent);
           if (Number.isFinite(percent)) {
             setTrjProgress((prev) => Math.max(prev, Math.min(99, percent)));
           }
@@ -704,6 +722,7 @@ export function useTrjUpload({
     isTrjUpload,
     isBtUpload: false,
     trjProgress,
+    trjStatusLabel,
     trjJobId,
     trjDetection,
     trjFilesReady,
