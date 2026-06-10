@@ -139,6 +139,47 @@ body {
   border: 1px solid var(--mc-track-border);
 }
 
+.mc-upload-progress__segments {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mc-upload-progress__segment {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mc-upload-progress__segment.is-active .mc-upload-progress__segment-label {
+  color: var(--mc-value-color);
+}
+
+.mc-upload-progress__segment-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(148, 163, 184, 0.95);
+}
+
+.mc-upload-progress__segment-track {
+  position: relative;
+  height: 11px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--mc-track-bg);
+  border: 1px solid var(--mc-track-border);
+}
+
+.mc-upload-progress__segment-fill {
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  background: var(--mc-fill-gradient);
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .mc-upload-progress__fill {
   position: relative;
   height: 100%;

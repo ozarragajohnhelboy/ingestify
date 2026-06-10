@@ -1,3 +1,46 @@
+/** DB interval_start wall-clock is GMT+8; analytics charts/reports use UTC. */
+const DB_INTERVAL_GMT8_OFFSET_MS = 8 * 60 * 60 * 1000;
+const INTERVAL_START_WALL_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?/;
+
+/**
+ * Parse DB interval_start as GMT+8 wall time (ignoring any timezone suffix)
+ * and return the equivalent UTC instant.
+ */
+export function intervalStartDbGmt8ToUtc(iso) {
+  if (!iso) return null;
+  const match = String(iso).trim().match(INTERVAL_START_WALL_CLOCK_RE);
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second] = match;
+  const gmt8WallMs = Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second || 0),
+  );
+  return new Date(gmt8WallMs - DB_INTERVAL_GMT8_OFFSET_MS);
+}
+
+/** DB GMT+8 interval_start → UTC ISO string for analytics. */
+export function intervalStartDbGmt8ToUtcIso(iso) {
+  const dt = intervalStartDbGmt8ToUtc(iso);
+  if (!dt || Number.isNaN(dt.getTime())) return iso || "";
+  return dt.toISOString();
+}
+
+/** Normalize MetroCount analytics rows: interval_start from DB (GMT+8) → UTC. */
+export function normalizeMcAnalyticsRows(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => {
+    if (!row?.interval_start) return row;
+    return {
+      ...row,
+      interval_start: intervalStartDbGmt8ToUtcIso(row.interval_start),
+    };
+  });
+}
+
 export function fmtTs(ts) {
   if (!ts) return "—";
   return String(ts)
@@ -6,7 +49,6 @@ export function fmtTs(ts) {
     .replace(/Z$/, "")
     .trim();
 }
-
 export function fmtHour(h) {
   if (h === 0) return "12am";
   if (h === 12) return "12pm";
@@ -32,32 +74,128 @@ export function fmtIntervalLabel(iso, { includeDate = false, intervalMinutes = 6
   return `${datePart} ${timePart}`;
 }
 
+/** UTC midnight = 08:00 GMT+8 survey anchor — all interval grids align here. */
+export function utcSurveyDayAnchorMs(iso) {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
+}
+
 export function bucketIntervalStart(iso, intervalMinutes) {
   if (!iso || intervalMinutes <= 0) return iso || "";
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
   if (intervalMinutes >= 24 * 60) {
-    return new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate())).toISOString();
+    return new Date(utcSurveyDayAnchorMs(iso)).toISOString();
   }
   const bucketMs = intervalMinutes * 60 * 1000;
-  const dayStart = Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
+  const dayStart = utcSurveyDayAnchorMs(iso);
   const offsetMs = dt.getTime() - dayStart;
   const floored = dayStart + Math.floor(offsetMs / bucketMs) * bucketMs;
   return new Date(floored).toISOString();
 }
 
+/** Chart/report bucket key — always align to the selected interval grid. */
+export function chartIntervalBucketKey(iso, intervalMinutes) {
+  if (!iso) return "";
+  if (intervalMinutes <= 0) return iso;
+  return bucketIntervalStart(iso, intervalMinutes);
+}
+
 /** Numeric bucket key for reliable anomaly interval matching across ISO formats. */
 export function bucketTimeKey(iso, intervalMinutes) {
   if (!iso) return null;
-  const bucketed = intervalMinutes > 0 ? bucketIntervalStart(iso, intervalMinutes) : iso;
+  const bucketed = intervalMinutes > 0 ? chartIntervalBucketKey(iso, intervalMinutes) : iso;
   const ms = +new Date(bucketed);
   return Number.isFinite(ms) ? ms : null;
 }
 
+/**
+ * Expand sparse buckets across the full data span so charts keep the same
+ * time coverage regardless of the selected interval granularity.
+ */
+export function expandTimeSeriesToIntervalGrid(
+  points,
+  intervalMinutes,
+  spanBounds,
+  { includeDate = false, createEmptyPoint } = {},
+) {
+  if (!intervalMinutes || intervalMinutes <= 0) {
+    return Array.isArray(points) ? points : [];
+  }
+
+  const valueByTs = new Map();
+  for (const point of points || []) {
+    if (!point?.ts) continue;
+    const key = bucketIntervalStart(point.ts, intervalMinutes);
+    valueByTs.set(key, { ...point, ts: key });
+  }
+
+  const startIso = spanBounds?.start || points?.[0]?.ts;
+  const endIso = spanBounds?.end || points?.at(-1)?.ts;
+  if (!startIso || !endIso) return Array.isArray(points) ? points : [];
+
+  const alignedStart = bucketIntervalStart(startIso, intervalMinutes);
+  const alignedEnd = bucketIntervalStart(endIso, intervalMinutes);
+  const stepMs = intervalMinutes * 60_000;
+  const out = [];
+
+  for (let ms = +new Date(alignedStart); ms <= +new Date(alignedEnd) + 1; ms += stepMs) {
+    const bucketed = bucketIntervalStart(new Date(ms).toISOString(), intervalMinutes);
+    const existing = valueByTs.get(bucketed);
+    if (existing) {
+      out.push({
+        ...existing,
+        ts: bucketed,
+        label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
+      });
+      continue;
+    }
+    out.push(
+      createEmptyPoint?.(bucketed, { includeDate, intervalMinutes })
+      ?? {
+        ts: bucketed,
+        label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
+        count: null,
+      },
+    );
+  }
+
+  return out;
+}
+
+/** Prepend null slots from UTC midnight (08:00 GMT+8) through the first data point. */
+export function prependSurveyAnchorGaps(points, intervalMinutes, { includeDate = false } = {}) {
+  if (!Array.isArray(points) || !points.length || intervalMinutes <= 0) {
+    return Array.isArray(points) ? points : [];
+  }
+  const first = points.find((point) => point?.ts);
+  if (!first?.ts) return points;
+  const anchorMs = utcSurveyDayAnchorMs(first.ts);
+  if (anchorMs == null) return points;
+  const firstMs = +new Date(first.ts);
+  if (!Number.isFinite(firstMs) || firstMs <= anchorMs) return points;
+
+  const stepMs = intervalMinutes * 60_000;
+  const prepended = [];
+  for (let probeMs = anchorMs; probeMs < firstMs - 1; probeMs += stepMs) {
+    const bucketed = new Date(probeMs).toISOString();
+    prepended.push({
+      ts: bucketed,
+      count: null,
+      label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
+    });
+  }
+  return [...prepended, ...points];
+}
+
 /** Insert null-count slots for missing intervals so charts do not connect across gaps. */
 export function fillTimeSeriesGaps(points, intervalMinutes, { includeDate = false } = {}) {
-  if (!Array.isArray(points) || points.length < 2 || intervalMinutes <= 0) {
+  if (!Array.isArray(points) || intervalMinutes <= 0) {
     return Array.isArray(points) ? points : [];
+  }
+  if (points.length < 2) {
+    return prependSurveyAnchorGaps(points, intervalMinutes, { includeDate });
   }
   const stepMs = intervalMinutes * 60_000;
   const filled = [];

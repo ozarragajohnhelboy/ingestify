@@ -295,13 +295,18 @@ export default function App() {
     u.uploadProgress && u.uploadProgress.total > 0
       ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
       : 0;
+  const metrocountPhaseProgress = u.uploadProgress?.phases || {
+    reading: 0,
+    parsing: 0,
+    writing: 0,
+  };
   const footerVersion = `${APP_VERSION}.${appInfo?.database_ip_suffix || "0"}`;
-  const metrocountProgressLabel =
-    uploadPct < 8
-      ? "Queuing files..."
+  const metrocountProgressLabel = u.uploadProgress?.activeLabel
+    || (uploadPct < 8
+      ? "Reading data..."
       : uploadPct < 97
-        ? "Uploading and processing..."
-        : "Finalizing results...";
+        ? "Processing..."
+        : "Finalizing results...");
 
   const normalizeMetrocountKind = (kind) => {
     const value = String(kind || "").toLowerCase();
@@ -1942,28 +1947,48 @@ export default function App() {
                         {uploadPct.toFixed(1)}%
                       </span>
                     </div>
-                    <div
-                      className={
-                        u.isMetrocountUpload
-                          ? "mc-upload-progress__track"
-                          : `h-2.5 rounded-full overflow-hidden ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`
-                      }
-                      role="progressbar"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round(uploadPct)}
-                    >
+                    {u.isMetrocountUpload ? (
                       <div
-                        className={
-                          u.isMetrocountUpload
-                            ? "mc-upload-progress__fill"
-                            : "h-full bg-blue-500 transition-[width] duration-300 ease-out"
-                        }
-                        style={{
-                          width: `${uploadPct}%`,
-                        }}
-                      />
-                    </div>
+                        className="mc-upload-progress__segments"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(uploadPct)}
+                        aria-label={metrocountProgressLabel}
+                      >
+                        {[
+                          { key: "reading", label: "Read", pct: metrocountPhaseProgress.reading },
+                          { key: "parsing", label: "Parse", pct: metrocountPhaseProgress.parsing },
+                          { key: "writing", label: "DB", pct: metrocountPhaseProgress.writing },
+                        ].map((segment) => (
+                          <div
+                            key={segment.key}
+                            className={`mc-upload-progress__segment ${u.uploadProgress?.activePhase === segment.key ? "is-active" : ""}`}
+                          >
+                            <span className="mc-upload-progress__segment-label">{segment.label}</span>
+                            <div className="mc-upload-progress__segment-track">
+                              <div
+                                className="mc-upload-progress__segment-fill"
+                                style={{ width: `${Math.max(0, Math.min(100, segment.pct))}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div
+                        className={`h-2.5 rounded-full overflow-hidden ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`}
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(uploadPct)}
+                      >
+                        <div
+                          className="h-full bg-blue-500 transition-[width] duration-300 ease-out"
+                          style={{ width: `${uploadPct}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

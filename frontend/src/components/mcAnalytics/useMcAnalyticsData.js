@@ -7,13 +7,14 @@ import {
   FHWA_NAMES,
 } from "./constants.js";
 import {
-  bucketIntervalStart,
+  chartIntervalBucketKey,
   detectSuddenShifts,
-  fillTimeSeriesGaps,
+  expandTimeSeriesToIntervalGrid,
   fmtHour,
   fmtIntervalLabel,
   bucketTimeKey,
   hasDirectionTokenInFileName,
+  normalizeMcAnalyticsRows,
 } from "./utils.js";
 
 const QUALITY_CATEGORIES = [
@@ -308,6 +309,13 @@ function parseIntervalMinutes(value) {
   return 60;
 }
 
+function intervalMinutesToPreset(minutes) {
+  const preset = Object.entries(INTERVAL_PRESET_MINUTES)
+    .filter(([key]) => key !== "raw")
+    .find(([, value]) => value === minutes);
+  return preset?.[0] ?? `custom:${minutes}`;
+}
+
 function detectNativeIntervalMinutes(rawRows) {
   const timestamps = rawRows
     .map((row) => row.interval_start)
@@ -370,7 +378,10 @@ export function useMcAnalyticsData(analyticsRows) {
     [analyticsRows, fileId],
   );
   const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
-  const rawRows = useMemo(() => activeFile?.rows ?? [], [activeFile]);
+  const rawRows = useMemo(
+    () => normalizeMcAnalyticsRows(activeFile?.rows ?? []),
+    [activeFile],
+  );
   const fileHasDirectionToken = useMemo(
     () => hasDirectionTokenInFileName(activeFile?.fileName),
     [activeFile?.fileName],
@@ -404,6 +415,11 @@ export function useMcAnalyticsData(analyticsRows) {
   );
 
   useEffect(() => {
+    if (!minIntervalMinutes) return;
+    setTimeInterval(intervalMinutesToPreset(minIntervalMinutes));
+  }, [fileId, minIntervalMinutes]);
+
+  useEffect(() => {
     const allowed = nearestAllowedIntervalMinutes(timeInterval, minIntervalMinutes);
     if (allowed !== timeInterval) setTimeInterval(allowed);
   }, [timeInterval, minIntervalMinutes]);
@@ -435,24 +451,38 @@ export function useMcAnalyticsData(analyticsRows) {
     [rawRows, movement, lane, classType, direction, dateFilter, hourRange, selectedDays, dateRangeStart, dateRangeEnd, volumeRange],
   );
 
+  const timeSpanBounds = useMemo(() => {
+    const timestamps = baseRows
+      .map((row) => row.interval_start)
+      .filter(Boolean)
+      .sort();
+    if (!timestamps.length) return null;
+    return { start: timestamps[0], end: timestamps[timestamps.length - 1] };
+  }, [baseRows]);
+
   const preAnomalyTimeData = useMemo(() => {
     const byTs = new Map();
     for (const r of baseRows) {
       if (!r.interval_start) continue;
-      const key = bucketIntervalStart(r.interval_start, intervalMinutes);
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       byTs.set(key, (byTs.get(key) ?? 0) + (r.count_value ?? 0));
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
-    const includeDate = sorted.length > 1
-      && sorted[0][0].slice(0, 10) !== sorted.at(-1)[0].slice(0, 10);
+    const includeDate = timeSpanBounds
+      && timeSpanBounds.start.slice(0, 10) !== timeSpanBounds.end.slice(0, 10);
     const aggregated = sorted.map(([ts, count]) => ({
       ts,
       label: fmtIntervalLabel(ts, { includeDate, intervalMinutes }),
       count,
     }));
-    return fillTimeSeriesGaps(aggregated, intervalMinutes, { includeDate });
-  }, [baseRows, intervalMinutes]);
+    return expandTimeSeriesToIntervalGrid(
+      aggregated,
+      intervalMinutes,
+      timeSpanBounds,
+      { includeDate },
+    );
+  }, [baseRows, intervalMinutes, timeSpanBounds]);
 
   const suddenShiftMetrics = useMemo(() => detectSuddenShifts(preAnomalyTimeData), [preAnomalyTimeData]);
 
@@ -491,7 +521,7 @@ export function useMcAnalyticsData(analyticsRows) {
       const ms = bucketTimeKey(row.interval_start, intervalMinutes);
       if (ms != null && anomalyTimeKeys.has(ms)) return true;
       const label = fmtIntervalLabel(
-        bucketIntervalStart(row.interval_start, intervalMinutes),
+        chartIntervalBucketKey(row.interval_start, intervalMinutes),
         { includeDate: timeSeriesIncludeDate, intervalMinutes },
       );
       return anomalyLabels.has(label);
@@ -503,7 +533,7 @@ export function useMcAnalyticsData(analyticsRows) {
     const perTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const key = bucketIntervalStart(r.interval_start, intervalMinutes);
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       perTs.set(key, (perTs.get(key) ?? 0) + (r.count_value ?? 0));
     }
     const entries = [...perTs.entries()].sort(([a], [b]) => a.localeCompare(b));
@@ -533,7 +563,7 @@ export function useMcAnalyticsData(analyticsRows) {
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const key = bucketIntervalStart(r.interval_start, intervalMinutes);
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       const ex = byTs.get(key) ?? { sum: 0, hasData: false, hasNull: false };
       if (r.count_value == null) { ex.hasNull = true; }
       else { ex.sum += r.count_value; ex.hasData = true; }
@@ -558,20 +588,33 @@ export function useMcAnalyticsData(analyticsRows) {
           count: v.hasData ? v.sum : (v.hasNull ? null : 0),
         }));
     }
-    const includeDate = sorted.length > 1
-      && sorted[0][0].slice(0, 10) !== sorted.at(-1)[0].slice(0, 10);
+    const includeDate = timeSpanBounds
+      && timeSpanBounds.start.slice(0, 10) !== timeSpanBounds.end.slice(0, 10);
     const aggregated = sorted.map(([ts, v]) => ({
       ts,
       label: fmtIntervalLabel(ts, { includeDate, intervalMinutes }),
       hourNum: new Date(ts).getUTCHours(),
       count: v.hasData ? v.sum : (v.hasNull ? null : 0),
     }));
-    return fillTimeSeriesGaps(aggregated, intervalMinutes, { includeDate }).map((point) => ({
+    return expandTimeSeriesToIntervalGrid(
+      aggregated,
+      intervalMinutes,
+      timeSpanBounds,
+      {
+        includeDate,
+        createEmptyPoint: (bucketed) => ({
+          ts: bucketed,
+          label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
+          hourNum: new Date(bucketed).getUTCHours(),
+          count: null,
+        }),
+      },
+    ).map((point) => ({
       label: point.label,
       hourNum: point.ts ? new Date(point.ts).getUTCHours() : point.hourNum,
       count: point.count,
     }));
-  }, [rows, intervalMinutes]);
+  }, [rows, intervalMinutes, timeSpanBounds]);
 
   const classData = useMemo(() => {
     if (kind !== "class") return [];
@@ -632,7 +675,7 @@ export function useMcAnalyticsData(analyticsRows) {
       if (!r.interval_start) continue;
       const dir = r.payload?.direction;
       if (!dir) continue;
-      const key = bucketIntervalStart(r.interval_start, intervalMinutes);
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       if (!byTs.has(key)) byTs.set(key, { ts: key, dir1: 0, dir2: 0 });
       const entry = byTs.get(key);
       if (dir === 1) entry.dir1 += r.count_value ?? 0;

@@ -811,8 +811,7 @@ function buildProjectMetadata(report) {
   const projectId = String(report?.projectId || "").trim() || "—";
   const locId = String(report?.locId ?? "").trim() || "—";
   return [
-    ["Project ID & Loc"],
-    [`${projectId}-${locId}`],
+    ["Project ID & Loc", `${projectId}-${locId}`],
   ];
 }
 
