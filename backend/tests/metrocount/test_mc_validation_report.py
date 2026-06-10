@@ -51,16 +51,16 @@ def test_validation_report_gap_and_missing_hours(tmp_path) -> None:
     assert not any("unexpected timestamp gap(s) detected" in msg.lower() for msg in messages)
     assert not any("Validation found" in msg for msg in messages)
     gap_messages = [msg for msg in messages if msg.startswith("Gap ")]
-    assert sum(1 for msg in gap_messages) == 2
+    assert sum(1 for msg in gap_messages) == 3
     assert any("00:00-01:00" in msg for msg in gap_messages)
     assert any("05:00-08:00" in msg for msg in gap_messages)
+    assert any("09:00-24:00" in msg for msg in gap_messages)
     assert any(
-        "Missing 4 hourly start interval(s) within observed date range:"
+        "Missing 19 hourly start interval(s) within observed date range:"
         in msg
         for msg in messages
     )
-    assert not any("10:00-24:00" in msg for msg in gap_messages)
-    missing_msg = next(msg for msg in messages if "Missing 4 hourly" in msg)
+    missing_msg = next(msg for msg in messages if "Missing 19 hourly" in msg)
     assert "00:00" in missing_msg
     assert "05:00" in missing_msg
     assert "06:00" in missing_msg
@@ -69,15 +69,16 @@ def test_validation_report_gap_and_missing_hours(tmp_path) -> None:
     assert mc_validation_report_allows_db_save(report) is True
 
     details = report.get("details") or {}
-    assert details.get("time_gap_count") == 2
-    assert details.get("missing_interval_count") == 4
+    assert details.get("time_gap_count") == 3
+    assert details.get("missing_interval_count") == 19
     assert "00:00" in (details.get("missing_interval_timestamps") or [])
     gap_ranges = details.get("gap_ranges") or []
     assert any(item.get("start") == "00:00" and item.get("end") == "01:00" for item in gap_ranges)
 
     breakdown = {item["key"]: item["count"] for item in (report.get("issue_breakdown") or [])}
-    assert breakdown.get("time_gaps") == 2
-    assert breakdown.get("missing_intervals") == 4
+    assert breakdown.get("missing_data") == 22
+    assert "time_gaps" not in breakdown
+    assert "missing_intervals" not in breakdown
 
 
 def test_validation_report_pass_allows_db_save() -> None:

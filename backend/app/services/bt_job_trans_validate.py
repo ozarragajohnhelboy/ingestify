@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from datetime import datetime, timedelta
@@ -224,7 +225,10 @@ def _csv_missing_intervals_from_db_payload(conn: Any, trans_id: str) -> list[dic
             try:
                 payload = json.loads(payload_raw)
             except json.JSONDecodeError:
-                payload = {}
+                try:
+                    payload = ast.literal_eval(payload_raw)
+                except (SyntaxError, ValueError):
+                    payload = {}
         if not isinstance(payload, dict):
             payload = {}
         ts = _interval_time_from_payload(payload, interval_start)
@@ -234,23 +238,42 @@ def _csv_missing_intervals_from_db_payload(conn: Any, trans_id: str) -> list[dic
     return [{"interval": gap} for gap in _find_missing_intervals(times)[:_MAX_ISSUES_PER_FILE]]
 
 
+def _parse_tbl_payload(raw: Any) -> dict:
+    """Parse tbl_job_trans.payload — column may be text (JSON string) or jsonb."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return {}
+        try:
+            parsed = json.loads(stripped)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
 def _db_plot_has_source_cells(conn: Any, trans_id: str) -> bool:
-    row = conn.execute(
+    """True when plotted rows carry CSV source_row / source_cell in payload (text or jsonb)."""
+    rows = conn.execute(
         text(
             """
-            SELECT 1
+            SELECT payload
             FROM tbl_job_trans
             WHERE trans_id = CAST(:tid AS uuid)
-              AND (
-                payload ? 'source_row'
-                OR payload ? 'source_cell'
-              )
-            LIMIT 1
+              AND payload IS NOT NULL
+              AND btrim(payload::text) <> ''
+            LIMIT 200
             """
         ),
         {"tid": trans_id},
-    ).fetchone()
-    return row is not None
+    ).fetchall()
+    for (payload_raw,) in rows:
+        payload = _parse_tbl_payload(payload_raw)
+        if "source_cell" in payload or payload.get("source_row"):
+            return True
+    return False
 
 
 def _source_line_from_payload(payload: dict) -> int | None:
@@ -551,7 +574,10 @@ def _db_payload_cell_issues(
             try:
                 payload = json.loads(payload_raw)
             except json.JSONDecodeError:
-                payload = {}
+                try:
+                    payload = ast.literal_eval(payload_raw)
+                except (SyntaxError, ValueError):
+                    payload = {}
         if not isinstance(payload, dict):
             continue
 

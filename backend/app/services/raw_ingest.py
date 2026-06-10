@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 import cbor2
 from sqlalchemy.orm import Session
@@ -108,15 +110,76 @@ Input: path: Local file path of the TRJ or JSON file.
 Output: A dictionary containing the decoded TRJ payload.
 """
 def load_trj_payload(path: Path) -> dict:
-    raw = path.read_bytes()
-    return load_trj_payload_bytes(raw, suffix=path.suffix)
+    with path.open("rb") as stream:
+        return load_trj_payload_stream(stream, suffix=path.suffix)
 
 
 def load_trj_payload_bytes(raw: bytes, *, suffix: str = "") -> dict:
-    stripped = raw.lstrip()
-    if suffix.lower() == ".json" or stripped.startswith((b"{", b"[")):
-        return json.loads(raw.decode("utf-8"))
-    return _decode_cbor_value(cbor2.loads(raw))
+    return load_trj_payload_stream(_BytesReader(raw), suffix=suffix)
+
+
+class _BytesReader:
+    def __init__(self, raw: bytes) -> None:
+        self._raw = raw
+        self._position = 0
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = len(self._raw) - self._position
+        start = self._position
+        end = min(len(self._raw), start + size)
+        self._position = end
+        return self._raw[start:end]
+
+    def tell(self) -> int:
+        return self._position
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if whence == 0:
+            position = offset
+        elif whence == 1:
+            position = self._position + offset
+        elif whence == 2:
+            position = len(self._raw) + offset
+        else:
+            raise ValueError(f"Unsupported seek mode: {whence}")
+        self._position = max(0, min(len(self._raw), position))
+        return self._position
+
+
+def load_trj_payload_stream(stream: BinaryIO, *, suffix: str = "") -> dict:
+    suffix_lower = suffix.lower()
+    if suffix_lower == ".json":
+        return json.load(codecs.getreader("utf-8")(stream))
+
+    prefix = stream.read(4096)
+    stripped = prefix.lstrip()
+    replay_stream = _PrefixedReader(prefix, stream)
+
+    if stripped.startswith((b"{", b"[")):
+        return json.load(codecs.getreader("utf-8")(replay_stream))
+    return _decode_cbor_value(cbor2.load(replay_stream))
+
+
+class _PrefixedReader:
+    def __init__(self, prefix: bytes, stream: BinaryIO) -> None:
+        self._prefix = prefix
+        self._position = 0
+        self._stream = stream
+
+    def read(self, size: int = -1) -> bytes:
+        prefix_remaining = self._prefix[self._position :]
+        if size is None or size < 0:
+            self._position = len(self._prefix)
+            return prefix_remaining + self._stream.read()
+
+        if len(prefix_remaining) >= size:
+            start = self._position
+            self._position += size
+            return self._prefix[start : self._position]
+
+        self._position = len(self._prefix)
+        return prefix_remaining + self._stream.read(size - len(prefix_remaining))
 
 
 def validate_trj_payload_schema(payload: object) -> dict:
@@ -153,6 +216,14 @@ def validate_trj_payload_schema(payload: object) -> dict:
     return payload
 
 
+def _text_storage_value(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
 def build_trj_rows_from_payload(
     object_name: str | None,
     payload: dict,
@@ -182,13 +253,13 @@ def build_trj_rows_from_payload(
                     "end_frame": end_frame,
                     "entry_name": trajectory.get("entry_name"),
                     "exit_name": trajectory.get("exit_name"),
-                    "types": trajectory.get("types"),
+                    "types": _text_storage_value(trajectory.get("types")),
                     "speed": _as_float(trajectory.get("speed")),
                     "lane": _as_int(trajectory.get("lane_idx")),
                     "track_points_count": _count_packed_track_points(trajectory.get("tracklets")),
                     "wheel_records_count": _count_wheel_records(trajectory.get("wheels")),
-                    "confidence_values": trajectory.get("confs"),
-                    "payload": trajectory,
+                    "confidence_values": _text_storage_value(trajectory.get("confs")),
+                    "payload": _text_storage_value(trajectory),
                     "interval_start": _interval_start(file_start, start_frame, end_frame),
                     "movement": _movement(trajectory.get("entry_name"), trajectory.get("exit_name")),
                 }

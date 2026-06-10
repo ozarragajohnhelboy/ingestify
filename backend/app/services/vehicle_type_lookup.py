@@ -4,7 +4,10 @@ Uses an in-memory cache per plot batch to avoid thousands of DB round-trips.
 """
 from __future__ import annotations
 
+import json
+import logging
 import re
+import uuid
 from typing import Any
 
 from sqlalchemy import text
@@ -14,6 +17,11 @@ from app.services.alg_parity import (
     manual_count_folder_from_object_name,
 )
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
+
+logger = logging.getLogger(__name__)
+
+_BT_TYPE_CODE_MAX_LEN = 32
+_AUTO_DISCOVERED_SORT_ORDER = 999
 
 _FOLDER_TITLE = {
     "CARS": "Cars",
@@ -54,6 +62,108 @@ def _is_bike_token(token: str) -> bool:
 
 def _is_fhwa_token(token: str) -> bool:
     return bool(re.fullmatch(r"FHWA(?:[1-9]|1[0-3])", str(token or "").strip().upper()))
+
+
+def normalize_bt_type_code(raw: str | None) -> str | None:
+    """Normalize a folder or token name to dim_vehicle_type.type_code (BT-NEW-NAME)."""
+    text_value = str(raw or "").strip()
+    if not text_value:
+        return None
+    upper = text_value.upper()
+    body = upper[3:] if upper.startswith("BT-") else upper
+    body = re.sub(r"[^A-Z0-9]+", "-", body).strip("-")
+    if not body:
+        return None
+    code = f"BT-{body}"
+    return code[:_BT_TYPE_CODE_MAX_LEN]
+
+
+def bt_type_display_name(type_code: str) -> str:
+    body = type_code[3:] if type_code.startswith("BT-") else type_code
+    return f"BT {body.replace('-', ' ').strip()}"
+
+
+def derive_bt_register_type_code(*, token: str | None, folder: str | None) -> str | None:
+    """Pick the BT-* code to register for an unresolved CSV row."""
+    if token and not _is_fhwa_token(token):
+        normalized = normalize_bt_type_code(token)
+        if normalized:
+            return normalized
+    if folder:
+        return normalize_bt_type_code(folder)
+    if token:
+        return normalize_bt_type_code(token)
+    return None
+
+
+def register_bt_csv_vehicle_type(
+    conn: Any,
+    *,
+    type_code: str,
+    manual_count_folder: str | None = None,
+    legacy_tokens: list[str] | None = None,
+) -> tuple[str, str]:
+    """
+    Insert a BT CSV vehicle type when missing. Returns (type_code, vehicle_type_id).
+    Safe to call concurrently — uses ON CONFLICT on type_code.
+    """
+    ensure_vehicle_types_ready(conn)
+    code = normalize_bt_type_code(type_code) or type_code
+    legacy: list[str] = []
+    for value in legacy_tokens or []:
+        token = str(value or "").strip().upper()
+        if token and token not in legacy and token != code:
+            legacy.append(token)
+    if manual_count_folder:
+        folder_token = str(manual_count_folder).strip().upper()
+        if folder_token and folder_token not in legacy:
+            legacy.append(folder_token)
+
+    new_id = str(uuid.uuid4())
+    inserted = conn.execute(
+        text("""
+            INSERT INTO dim_vehicle_type (
+                vehicle_type_id, type_code, display_name, source_system,
+                category, manual_count_folder, legacy_codes, sort_order, is_active
+            ) VALUES (
+                CAST(:id AS uuid), :type_code, :display_name, 'csv',
+                'auto_discovered', :manual_count_folder,
+                CAST(:legacy_codes AS jsonb), :sort_order, true
+            )
+            ON CONFLICT (type_code) DO NOTHING
+            RETURNING vehicle_type_id::text, type_code
+        """),
+        {
+            "id": new_id,
+            "type_code": code,
+            "display_name": bt_type_display_name(code),
+            "manual_count_folder": manual_count_folder,
+            "legacy_codes": json.dumps(legacy or None),
+            "sort_order": _AUTO_DISCOVERED_SORT_ORDER,
+        },
+    ).fetchone()
+
+    if inserted:
+        vehicle_type_id, stored_code = str(inserted[0]), str(inserted[1])
+        logger.info(
+            "Auto-registered BT vehicle type %s (folder=%s)",
+            stored_code,
+            manual_count_folder,
+        )
+        return stored_code, vehicle_type_id
+
+    existing = conn.execute(
+        text("""
+            SELECT vehicle_type_id::text, type_code
+            FROM dim_vehicle_type
+            WHERE type_code = :type_code
+            LIMIT 1
+        """),
+        {"type_code": code},
+    ).fetchone()
+    if not existing:
+        raise RuntimeError(f"Could not register or load vehicle type {code}")
+    return str(existing[1]), str(existing[0])
 
 
 def canonicalize_types_for_storage(
@@ -97,7 +207,9 @@ def canonicalize_types_for_storage(
 class VehicleTypeResolver:
     """Load dim_vehicle_type once per CSV plot; O(1) resolve per row."""
 
-    def __init__(self, conn: Any) -> None:
+    def __init__(self, conn: Any, *, auto_register_bt_csv: bool = False) -> None:
+        self._conn = conn
+        self._auto_register_bt_csv = auto_register_bt_csv
         ensure_vehicle_types_ready(conn)
         self._by_token: dict[str, tuple[list[str], str]] = {}
         rows = conn.execute(
@@ -156,7 +268,57 @@ class VehicleTypeResolver:
         if self._default_folder_entry:
             return self._default_folder_entry
 
+        if self._auto_register_bt_csv:
+            registered = self._auto_register_bt_csv_type(
+                token=token,
+                folder=folder,
+                legacy_tokens=[str(value) for value in (types or []) if str(value or "").strip()],
+            )
+            if registered:
+                return registered
+
         return types, None
+
+    def _cache_type_entry(
+        self,
+        *,
+        type_code: str,
+        vehicle_type_id: str,
+        folder: str | None = None,
+        legacy_tokens: list[str] | None = None,
+    ) -> tuple[list[str], str]:
+        entry = ([type_code], vehicle_type_id)
+        self._by_token[type_code.upper()] = entry
+        if folder:
+            self._by_token[str(folder).upper()] = entry
+            folder_key = _FOLDER_TITLE.get(_normalize_token(folder), folder)
+            self._by_token[str(folder_key).upper()] = entry
+        for legacy in legacy_tokens or []:
+            self._by_token[str(legacy).upper()] = entry
+        return entry
+
+    def _auto_register_bt_csv_type(
+        self,
+        *,
+        token: str | None,
+        folder: str | None,
+        legacy_tokens: list[str] | None,
+    ) -> tuple[list[str], str] | None:
+        type_code = derive_bt_register_type_code(token=token, folder=folder)
+        if not type_code or _is_fhwa_token(type_code):
+            return None
+        stored_code, vehicle_type_id = register_bt_csv_vehicle_type(
+            self._conn,
+            type_code=type_code,
+            manual_count_folder=folder,
+            legacy_tokens=legacy_tokens,
+        )
+        return self._cache_type_entry(
+            type_code=stored_code,
+            vehicle_type_id=vehicle_type_id,
+            folder=folder,
+            legacy_tokens=legacy_tokens,
+        )
 
 
 def attach_vehicle_type(

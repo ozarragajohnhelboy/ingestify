@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -18,7 +19,6 @@ from app.processors.metrocount import (
     build_mc_validation_report,
     mc_volume_direction_resolved,
     mc_volume_requires_direction_choice,
-    extract_mc_loc_index_from_filename,
     extract_mc_movement_from_filename,
     MC_DIM_JOB_TRANS_SOURCES,
     normalize_mc_txt_rows,
@@ -79,6 +79,47 @@ def _movement_selection_signature(
     if detected_kind == "volume" and volume_movement_override:
         return f"volume_override:{volume_movement_override}"
     return None
+
+
+def _mc_rows_from_db(db: Session, *, trans_id: str | None) -> list[dict[str, Any]]:
+    trans_id_text = str(trans_id or "").strip()
+    if not trans_id_text:
+        return []
+    rows = db.execute(
+        text(
+            """
+            SELECT
+              t.interval_start,
+              t.movement,
+              t.entry_name,
+              t.exit_name,
+              t.types,
+              t.lane,
+              t.count_value,
+              t.payload
+            FROM tbl_job_trans t
+            WHERE t.trans_id = CAST(:trans_id AS uuid)
+            ORDER BY t.interval_start NULLS LAST, t.sequence_index NULLS LAST, t.id
+            """
+        ),
+        {"trans_id": trans_id_text},
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        interval_start = row[0]
+        out.append(
+            {
+                "interval_start": interval_start.isoformat() if isinstance(interval_start, datetime) else interval_start,
+                "movement": row[1],
+                "entry_name": row[2],
+                "exit_name": row[3],
+                "types": row[4] if isinstance(row[4], list) else [],
+                "lane": row[5],
+                "count_value": row[6],
+                "payload": row[7] if isinstance(row[7], dict) else {},
+            }
+        )
+    return out
 
 
 class MetroCountProcessResponse(BaseModel):
@@ -359,14 +400,6 @@ def _prepare_metrocount_file_for_bulk_insert(
             )
             parser_name = "metrocount_txt_class"
             capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
-            dim_payload = {
-                "kind": "class",
-                "site_name": site_name,
-                "header_lines_raw": parsed.get("header_lines_raw"),
-                "footer_lines_raw": parsed.get("footer_lines_raw"),
-                "raw_text": parsed.get("raw_text"),
-                "interval_count": len(parsed.get("rows", [])),
-            }
         else:
             normalized_rows = normalize_mc_txt_rows(
                 {**parsed, "kind": "volume", "source_file": file_name},
@@ -374,22 +407,6 @@ def _prepare_metrocount_file_for_bulk_insert(
             )
             parser_name = "metrocount_txt_volume"
             capture_date = parsed.get("filter_start")
-            dim_payload = {
-                "kind": "volume",
-                "format": parsed.get("format") or "standard",
-                "volume_movement_override": volume_movement_override,
-                "site_id": parsed.get("site_id"),
-                "site_name": parsed.get("site_name"),
-                "channel_a_desc": parsed.get("channel_a_desc"),
-                "channel_b_desc": parsed.get("channel_b_desc"),
-                "direction_token": parsed.get("direction_token"),
-                "filter_start": parsed.get("filter_start").isoformat() if parsed.get("filter_start") else None,
-                "filter_end": parsed.get("filter_end").isoformat() if parsed.get("filter_end") else None,
-                "header_lines_raw": parsed.get("header_lines_raw"),
-                "footer_lines_raw": parsed.get("footer_lines_raw"),
-                "raw_text": parsed.get("raw_text"),
-                "interval_count": len(parsed.get("rows", [])),
-            }
 
         result["validation_report"] = build_mc_validation_report(
             parsed={**parsed, "kind": parsed.get("kind") or result.get("kind")},
@@ -401,13 +418,14 @@ def _prepare_metrocount_file_for_bulk_insert(
         )
 
         effective_project_ref = _effective_metrocount_project_ref(project_ref)
-        loc_index = extract_mc_loc_index_from_filename(file_name)
         project = job_trans_store.ensure_project(db, effective_project_ref)
 
         from app.services.metrocount_jobs import (
             _find_latest_prior_upload,
             _find_unchanged_upload,
             _should_append_prior_upload,
+            apply_mc_dim_extra_payload,
+            mc_dim_extra_payload,
         )
 
         unchanged_upload = _find_unchanged_upload(
@@ -418,9 +436,11 @@ def _prepare_metrocount_file_for_bulk_insert(
             exclude_trans_id=None,
         )
         if unchanged_upload is not None:
+            existing_rows = _mc_rows_from_db(db, trans_id=str(unchanged_upload.trans_id))
             return (
                 MetroCountProcessResponse(
                     **result,
+                    rows=existing_rows,
                     db_saved=False,
                     duplicate_skipped=True,
                     inserted_count=0,
@@ -454,39 +474,23 @@ def _prepare_metrocount_file_for_bulk_insert(
             capture_date=capture_date,
             parsing_method=parser_name,
             status="downloaded",
-            payload={
-                **dim_payload,
-                "request_id": getattr(request.state, "correlation_id", "unknown"),
-                "content_hash": content_hash,
-                "class_movement_pair": class_movement_pair,
-                "class_movement_override": class_movement_override,
-                "class_movement_selection": selection_signature,
-                "location_id": loc_index,
-                "loc_index": loc_index,
-                "prior_trans_id": prior_trans_id if appended else None,
-                "appended": appended,
-            },
+            payload=mc_dim_extra_payload(
+                request_id=getattr(request.state, "correlation_id", "unknown"),
+                class_movement_selection=selection_signature,
+                prior_trans_id=prior_trans_id,
+                appended=appended,
+            ),
             created_by=getattr(request.state, "created_by", None),
         )
 
         inserted_count = len(normalized_rows)
-        dim.payload = {
-            **(dim.payload or {}),
-            **dim_payload,
-            "content_hash": content_hash,
-            "class_movement_pair": class_movement_pair,
-            "class_movement_override": class_movement_override,
-            "class_movement_selection": selection_signature,
-            "kind": result["kind"],
-            "row_count": result["row_count"],
-            "inserted_count": inserted_count,
-            "overwritten": False,
-            "appended": appended,
-            "prior_trans_id": prior_trans_id if appended else None,
-            "overwritten_trans_id": None,
-        }
+        apply_mc_dim_extra_payload(
+            dim,
+            class_movement_selection=selection_signature,
+            prior_trans_id=prior_trans_id,
+            appended=appended,
+        )
         dim.status = "downloaded"
-        dim._payload_set("ingest_status", "downloaded")
         dim.file_name = file_name
         dim.object_name = file_name
         dim.object_etag = content_hash
@@ -538,8 +542,10 @@ async def process_txt_file(
         if row_group is not None:
             inserted = job_trans_store.insert_mc_txt_transactions_bulk(db, row_groups=[row_group])
             response.inserted_count = inserted
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
         else:
             response.inserted_count = 0
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
         db.commit()
         return response
     except HTTPException:
@@ -599,6 +605,8 @@ async def process_txt_files_bulk(
         total_inserted = 0
         if row_groups:
             total_inserted = job_trans_store.insert_mc_txt_transactions_bulk(db, row_groups=row_groups)
+        for response in responses:
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
 
         db.commit()
         return MetroCountBulkProcessResponse(

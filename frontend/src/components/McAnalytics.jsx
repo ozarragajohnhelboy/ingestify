@@ -20,7 +20,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     dateFilter, setDateFilter,
     chartTab, setChartTab,
     hourRange, setHourRange,
-    showFilters, setShowFilters,
+    advPanel, setAdvPanel,
     timeInterval, setTimeInterval,
     minIntervalMinutes,
     selectedDays, setSelectedDays,
@@ -97,8 +97,8 @@ export default function McAnalytics({ analyticsRows, d }) {
         setDateFilter={setDateFilter}
         setFileId={setFileId}
         setDirection={setDirection}
-        showFilters={showFilters}
-        setShowFilters={setShowFilters}
+        advPanel={advPanel}
+        setAdvPanel={setAdvPanel}
         hourRange={hourRange}
         setHourRange={setHourRange}
         timeInterval={timeInterval}
@@ -112,8 +112,6 @@ export default function McAnalytics({ analyticsRows, d }) {
         setDateRangeEnd={setDateRangeEnd}
         volumeRange={volumeRange}
         setVolumeRange={setVolumeRange}
-        showAnomaliesOnly={showAnomaliesOnly}
-        setShowAnomaliesOnly={setShowAnomaliesOnly}
         rows={rows}
         stats={stats}
         dataQuality={dataQuality}
@@ -122,7 +120,9 @@ export default function McAnalytics({ analyticsRows, d }) {
 
       {noData ? (
         <div className={`${card} px-4 py-10 text-center`}>
-          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>No data matches the current filters.</p>
+          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>
+            No data matches the current filters.
+          </p>
         </div>
       ) : (
         <>

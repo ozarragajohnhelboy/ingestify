@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,28 @@ _MAX_ISSUES_PER_SECTION = 80
 
 def _normalize_type_token(value: Any) -> str:
     return str(value or "").strip().upper()
+
+
+def _type_tokens_from_value(value: Any) -> list[str]:
+    if isinstance(value, list):
+        values = value
+    elif isinstance(value, str):
+        text_value = value.strip()
+        if not text_value:
+            return []
+        try:
+            parsed = json.loads(text_value)
+        except json.JSONDecodeError:
+            try:
+                parsed = ast.literal_eval(text_value)
+            except (SyntaxError, ValueError):
+                parsed = [text_value]
+        values = parsed if isinstance(parsed, list) else [parsed]
+    elif value is None:
+        return []
+    else:
+        values = [value]
+    return [token for item in values if (token := _normalize_type_token(item))]
 
 
 def _vehicle_type_tokens_from_seed() -> set[str]:
@@ -71,9 +95,7 @@ def _invalid_type_code_summary(rows: list[dict[str, Any]], valid_tokens: set[str
 
     for row in rows:
         row_count = int(row.get("count_value") or 0)
-        types = row.get("types")
-        tokens = [_normalize_type_token(value) for value in types] if isinstance(types, list) else []
-        tokens = [token for token in tokens if token]
+        tokens = _type_tokens_from_value(row.get("types"))
         if not tokens:
             invalid_count += row_count
             missing_count += row_count
@@ -384,7 +406,7 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
                 "movement": row[2],
                 "entry_name": row[3],
                 "exit_name": row[4],
-                "types": row[5] or [],
+                "types": _type_tokens_from_value(row[5]),
                 "count_value": int(row[6] or 0),
                 "speed_value": float(row[7]) if row[7] is not None else None,
             }

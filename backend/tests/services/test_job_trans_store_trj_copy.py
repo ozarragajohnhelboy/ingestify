@@ -90,10 +90,10 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert cursor.sql.startswith("COPY tbl_job_trans")
     assert row[1] == str(trans_id)
     assert row[3] == "tester"
-    assert row[11] == '["FHWA1"]'
+    assert row[11] == "['FHWA1']"
     assert row[16] == "[0.9]"
     assert row[17] == "2026-01-02T03:04:05"
-    assert row[20] == '{"keep": "value"}'
+    assert row[20] == "{'keep': 'value'}"
 
 
 def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() -> None:
@@ -120,7 +120,8 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     assert model is JobTrans
     assert mappings[0]["trans_id"] == dim.trans_id
     assert mappings[0]["count_value"] == 1
-    assert mappings[0]["payload"] == {"custom": "kept"}
+    assert mappings[0]["types"] == "['FHWA1']"
+    assert mappings[0]["payload"] == "{'custom': 'kept'}"
 
 
 def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> None:

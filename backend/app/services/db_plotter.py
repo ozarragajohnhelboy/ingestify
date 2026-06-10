@@ -228,6 +228,23 @@ def _find_loc_id_by_streets(conn: Any, proj_id: str, ns: str, ew: str) -> str | 
     return row[0] if row else None
 
 
+def _find_loc_id_by_source_file(conn: Any, proj_id: str, source_file: str | None) -> str | None:
+    if not source_file or not _dim_loc_has("payload"):
+        return None
+    row = conn.execute(
+        text(
+            """
+            SELECT loc_id::text FROM dim_loc
+            WHERE proj_id = CAST(:pid AS uuid)
+              AND payload->>'source_file' = :source_file
+            LIMIT 1
+            """
+        ),
+        {"pid": proj_id, "source_file": source_file},
+    ).fetchone()
+    return row[0] if row else None
+
+
 def _ensure_dim_loc_location_index(
     conn: Any,
     *,
@@ -241,6 +258,7 @@ def _ensure_dim_loc_location_index(
     dim_payload: dict[str, Any] | None = None,
 ) -> str | None:
     """Return dim_loc.loc_id; insert or backfill location index when the column exists."""
+    has_street_values = bool((ns or "").strip() or (ew or "").strip())
     loc_id = _find_loc_id_by_index(conn, proj_id, location_index)
 
     if loc_id:
@@ -260,7 +278,27 @@ def _ensure_dim_loc_location_index(
         )
         return loc_id
 
-    loc_id = _find_loc_id_by_streets(conn, proj_id, ns, ew)
+    # MetroCount rows often do not include NS/EW streets. Avoid collapsing all
+    # blank-street rows to one dim_loc record when location_index columns are absent.
+    loc_id = _find_loc_id_by_source_file(conn, proj_id, source_file)
+    if loc_id:
+        sets, params = _dim_loc_update_sets(
+            location_index=location_index,
+            ns=ns,
+            ew=ew,
+            city=city,
+            source_file=source_file,
+            county=county,
+            dim_payload=dim_payload,
+        )
+        params["loc_id"] = loc_id
+        conn.execute(
+            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),
+            params,
+        )
+        return loc_id
+
+    loc_id = _find_loc_id_by_streets(conn, proj_id, ns, ew) if has_street_values else None
     if loc_id:
         sets, params = _dim_loc_update_sets(
             location_index=location_index,
@@ -809,7 +847,7 @@ def _build_csv_tbl_batch(
     created_by: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build tbl_job_trans insert rows for a parsed manual-count CSV."""
-    type_resolver = VehicleTypeResolver(conn)
+    type_resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
     type_resolver.set_default_from_object_name(object_name)
     batch: list[dict[str, Any]] = []
     for idx, raw_row in enumerate(data_rows):

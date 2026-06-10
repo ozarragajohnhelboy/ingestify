@@ -3,7 +3,6 @@ import {
   fetchDataVisual,
   fetchUploadDiff,
   fetchUploadLimits,
-  removeUploadOrphans,
   settleBulkPlotItems,
   validateJobTransData,
 } from "../api/upload.js";
@@ -20,6 +19,7 @@ import {
   createMetrocountBucket,
   findMetrocountCrossGroupDuplicateFiles,
 } from "./metrocountUpload.js";
+import { ensureValidAuth, waitForAuthToken } from "../api/ad.js";
 import {
   collectFilesFromDirectoryHandle,
   collectFilesFromDropDirectory,
@@ -49,7 +49,8 @@ import {
   groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
-import { BT_BULK_PLOT_ENABLED, BT_SKIP_GCS_OVERWRITE } from "../lib/featureFlags.js";
+import { BT_BULK_PLOT_ENABLED, BT_GCS_APPEND_ON_REUPLOAD } from "../lib/featureFlags.js";
+import { applyGcsAppendPaths } from "../lib/gcsAppendPaths.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   UPLOAD_TABS,
@@ -150,7 +151,7 @@ export function useBtUpload(shell = {}) {
   /** Pre-upload completeness check modal (BT only). */
   /** Whether the BT upload review modal is open. */
   const [showConfirmModal, setShowConfirmModal] = useState(false);
-  /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / removed files */
+  /** 'ready' = first upload confirm; 'review' = re-upload with overwrite / append */
   const [confirmModalKind, setConfirmModalKind] = useState(null);
   const [uploadReviewDiff, setUploadReviewDiff] = useState(null);
   /** MetroCount overwrite/version warning modal state. */
@@ -1230,7 +1231,6 @@ export function useBtUpload(shell = {}) {
         await _runUpload({
           diff,
           overwriteSelected: new Set(),
-          removeSelected: new Set(),
         });
         setUploadReviewDiff(null);
       } else {
@@ -1279,7 +1279,6 @@ export function useBtUpload(shell = {}) {
     await _runUpload({
       diff: uploadReviewDiff,
       overwriteSelected: choices?.overwriteSelected ?? new Set(),
-      removeSelected: choices?.removeSelected ?? new Set(),
     });
     setUploadReviewDiff(null);
   };
@@ -1564,26 +1563,18 @@ export function useBtUpload(shell = {}) {
         const filtered = filterUploadItemsForReview(
           candidateRows,
           reviewChoices.diff,
-          reviewChoices.overwriteSelected ?? new Set()
+          reviewChoices.overwriteSelected ?? new Set(),
+          { appendMode: BT_GCS_APPEND_ON_REUPLOAD }
         );
         candidateRows = filtered.tasks;
         skipped.push(...filtered.skipped);
       }
 
-      /** @type {{ deleted_gcs?: string[]; deleted_db?: string[]; errors?: string[] } | null} */
-      let removeResult = null;
-      if (reviewChoices?.removeSelected?.size) {
-        removeResult = await removeUploadOrphans(
-          {
-            destination_prefix: destinationPrefix,
-            object_names: [...reviewChoices.removeSelected],
-            project_code: resolveProjectCodeForDb(manualCountProject, projectPathSegments),
-          },
-          requestId
-        );
-        if (removeResult.errors?.length) {
-          skipped.push(...removeResult.errors.map((e) => `remove: ${e}`));
-        }
+      if (BT_GCS_APPEND_ON_REUPLOAD && candidateRows.length) {
+        const existingPaths =
+          reviewChoices?.diff?.existing_paths ??
+          Object.keys(reviewChoices?.diff?.upload_path_map ?? {});
+        candidateRows = applyGcsAppendPaths(candidateRows, existingPaths);
       }
 
       const tasks = [];
@@ -1596,24 +1587,6 @@ export function useBtUpload(shell = {}) {
       }
 
       if (tasks.length === 0) {
-        const removedAny =
-          removeResult &&
-          ((removeResult.deleted_gcs?.length ?? 0) > 0 || (removeResult.deleted_db?.length ?? 0) > 0);
-        if (removedAny || skipped.length) {
-          setResult({
-            uploaded: [],
-            skipped,
-            errorItems: [],
-            total_files: generatedPlan.uploadItems.length,
-            bucket: limits.bucket,
-            removed_gcs: removeResult?.deleted_gcs ?? [],
-            removed_db: removeResult?.deleted_db ?? [],
-          });
-          setLoading(false);
-          setUploadProgress(null);
-          if (removedAny && BT_POST_UPLOAD_MINIMAL_UI_ENABLED) setPostUploadMinimalUi(true);
-          return;
-        }
         setBannerAlert({
           summary: skipped.length
             ? `No files meet the size limit (${limits.max_file_mb} MB per file).`
@@ -1643,10 +1616,6 @@ export function useBtUpload(shell = {}) {
         ? {
             plotTypeFn: btPlotTypeFn ?? dbPlotType,
             isLocationsListFn: isBtLocationsListPath,
-            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
-            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
-              ? new Set((reviewChoices?.diff?.overwrites || []).map((e) => e.object_name))
-              : new Set(),
             bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
           }
         : {};
@@ -1667,8 +1636,6 @@ export function useBtUpload(shell = {}) {
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
         plot_pending: (plotItems?.length || plotPromises?.length) ?? 0,
-        removed_gcs: removeResult?.deleted_gcs ?? [],
-        removed_db: removeResult?.deleted_db ?? [],
       });
 
       setRetryQueue(failedRows);
@@ -1748,20 +1715,28 @@ export function useBtUpload(shell = {}) {
         setUploadLimits(limits);
       }
 
+      let retryRows = retried;
+      if (BT_GCS_APPEND_ON_REUPLOAD) {
+        const retryDiff = await fetchUploadDiff(
+          {
+            destination_prefix: destinationPrefix,
+            planned_paths: retried.map((r) => r.generatedPath),
+          },
+          requestId
+        );
+        retryRows = applyGcsAppendPaths(retried, retryDiff.existing_paths || []);
+      }
+
       const btRetryConfig = isBtUpload
         ? {
             plotTypeFn: btPlotTypeFn ?? dbPlotType,
             isLocationsListFn: isBtLocationsListPath,
-            skipGcsOverwrite: BT_SKIP_GCS_OVERWRITE,
-            gcsExistingPaths: BT_SKIP_GCS_OVERWRITE
-              ? new Set((uploadReviewDiff?.overwrites || []).map((e) => e.object_name))
-              : new Set(),
             bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
           }
         : {};
       const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises, plotItems } =
         await executeResumableUpload(
-          retried,
+          retryRows,
           limits,
           requestId,
           destinationPrefix,

@@ -2,17 +2,24 @@
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
+import { BT_GCS_APPEND_ON_REUPLOAD } from "./lib/featureFlags.js";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
+import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
-import { METROCOUNT_ANALYTICS_ENABLED, TRJ_ANALYTICS_ENABLED } from "./lib/featureFlags.js";
+import {
+  DATA_ANALYTICS_EXPLORER_ENABLED,
+  METROCOUNT_ANALYTICS_ENABLED,
+  TRJ_ANALYTICS_ENABLED,
+  TRJ_INGEST_TIMINGS_ENABLED,
+} from "./lib/featureFlags.js";
 import {
   UPLOAD_TABS,
   isMetrocountLocationOnlyGroup,
@@ -31,6 +38,16 @@ const APP_SHELL = "w-[75%] max-w-[1500px] min-w-[min(100%,320px)] mx-auto px-4 s
 const PICK_AREA_CLASS =
   "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
 const APP_VERSION = appPackage.version || "unknown";
+
+function formatDurationMs(value) {
+  const ms = Number(value) || 0;
+  if (ms < 1000) return `${ms} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 2 : 1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  const remaining = seconds - minutes * 60;
+  return `${minutes}m ${remaining.toFixed(1)}s`;
+}
 
 function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
   const preview = existingFiles.slice(0, 10);
@@ -213,6 +230,11 @@ export default function App() {
     selectedUploadType: btUpload.selectedUploadType,
   });
   const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
+  const isUnifiedAnalyticsTab =
+    DATA_ANALYTICS_EXPLORER_ENABLED && u.activeUploadTab === "analytics";
+  const visibleUploadTabs = DATA_ANALYTICS_EXPLORER_ENABLED
+    ? UPLOAD_TABS
+    : UPLOAD_TABS.filter((tab) => tab.id !== "analytics");
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
@@ -604,6 +626,7 @@ export default function App() {
           onCancel={u.onCancelConfirm}
           d={u.d}
           theme={u.theme}
+          appendMode={BT_GCS_APPEND_ON_REUPLOAD}
         />
       )}
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "ready" && (
@@ -697,15 +720,15 @@ export default function App() {
 
       <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
         <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {UPLOAD_TABS.map((tab) => {
+          <div className="flex items-stretch gap-2">
+            {visibleUploadTabs.map((tab) => {
               const active = tab.id === u.activeUploadTab;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => u.onSwitchUploadTab(tab.id)}
-                  className={`rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
+                  className={`flex-1 min-w-0 rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
                     active
                       ? u.d
                         ? "border-blue-500 bg-blue-950/40"
@@ -725,6 +748,10 @@ export default function App() {
         </section>
 
         <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
+          {isUnifiedAnalyticsTab ? (
+            <UnifiedAnalyticsDashboard d={u.d} theme={u.theme} />
+          ) : (
+            <>
           {u.showDbValidationTab ? (
             <div className="absolute left-0 top-8 z-20 flex flex-col gap-2 -translate-x-[calc(100%-6px)]">
               <BtDbValidationTab
@@ -1884,7 +1911,7 @@ export default function App() {
                 {u.isTrjUpload && u.loading && (
                   <div className="mt-4 space-y-1.5">
                     <div className={`flex justify-between text-xs font-medium ${u.theme.textSub}`}>
-                      <span>Uploading TRJ to Database</span>
+                      <span>{u.trjStatusLabel || "Uploading TRJ to Database"}</span>
                       <span className="tabular-nums text-blue-400">{Math.min(100, Math.round(u.trjProgress))}%</span>
                     </div>
                     <div
@@ -1957,9 +1984,11 @@ export default function App() {
           </div> : null}
             </>
           )}
+            </>
+          )}
         </section>
 
-        {u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
+        {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <div className="flex items-center justify-between gap-3">
               <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
@@ -2008,6 +2037,26 @@ export default function App() {
                     ? ` ${u.result.ingest_summary.skipped_file_count} file(s) skipped.`
                     : null}
                 </p>
+                {TRJ_INGEST_TIMINGS_ENABLED && u.result.ingest_summary.timings ? (
+                  <div className={`mt-3 grid gap-2 text-xs sm:grid-cols-4 ${u.theme.textSub}`}>
+                    <div>
+                      <span className="font-semibold uppercase tracking-wider">Elapsed</span>{" "}
+                      {formatDurationMs(u.result.ingest_summary.timings.wall_ms)}
+                    </div>
+                    <div>
+                      <span className="font-semibold uppercase tracking-wider">Read Work</span>{" "}
+                      {formatDurationMs(u.result.ingest_summary.timings.read_ms)}
+                    </div>
+                    <div>
+                      <span className="font-semibold uppercase tracking-wider">Parse Work</span>{" "}
+                      {formatDurationMs(u.result.ingest_summary.timings.parse_ms)}
+                    </div>
+                    <div>
+                      <span className="font-semibold uppercase tracking-wider">DB Work</span>{" "}
+                      {formatDurationMs(u.result.ingest_summary.timings.write_db_ms)}
+                    </div>
+                  </div>
+                ) : null}
                 {(u.result.ingest_summary.skipped_objects || []).length > 0 ? (
                   <details className={`mt-3 text-xs ${u.theme.textSub}`}>
                     <summary className="cursor-pointer font-semibold hover:underline">
@@ -2510,27 +2559,6 @@ export default function App() {
                     <li key={i}>{s}</li>
                   ))}
                 </ul>
-              </div>
-            )}
-
-            {!u.isTrjUpload &&
-              !u.isMetrocountUpload &&
-              ((u.result.removed_gcs?.length ?? 0) > 0 || (u.result.removed_db?.length ?? 0) > 0) && (
-              <div className={`rounded-xl border p-4 ${u.theme.cardInner}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-2">Removed from storage</p>
-                {(u.result.removed_gcs?.length ?? 0) > 0 && (
-                  <ul className="text-xs space-y-1 max-h-32 overflow-y-auto font-mono">
-                    {u.result.removed_gcs.map((p) => (
-                      <li key={p}>{p}</li>
-                    ))}
-                  </ul>
-                )}
-                {(u.result.removed_db?.length ?? 0) > 0 && (
-                  <p className={`text-xs mt-2 ${u.theme.textMuted}`}>
-                    Database plot removed for {u.result.removed_db.length} CSV file
-                    {u.result.removed_db.length === 1 ? "" : "s"}.
-                  </p>
-                )}
               </div>
             )}
 

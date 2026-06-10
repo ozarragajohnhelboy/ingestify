@@ -4,7 +4,6 @@ from collections.abc import Collection
 
 import csv
 import io
-import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -195,6 +194,18 @@ def _clean_dim_payload(payload: dict | None) -> dict | None:
 
 def _clean_job_payload(payload: dict | None) -> dict | None:
     return _clean_payload(payload, _JOB_TRANS_COLUMN_PAYLOAD_KEYS)
+
+
+def _text_storage_value(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def _text_copy_value(value) -> str:
+    return _text_storage_value(value) or ""
 
 
 def ensure_project(db: Session, project_ref: str | UUID | None, project_name: str | None = None) -> DimProj | None:
@@ -694,25 +705,21 @@ def _trj_row_mapping(*, dim: DimJobTrans, row: dict) -> dict:
         "end_frame": row.get("end_frame"),
         "entry_name": row.get("entry_name"),
         "exit_name": row.get("exit_name"),
-        "types": row.get("types"),
+        "types": _text_storage_value(row.get("types")),
         "speed": row.get("speed"),
         "lane": row.get("lane"),
         "track_points_count": row.get("track_points_count"),
         "wheel_records_count": row.get("wheel_records_count"),
-        "confidence_values": row.get("confidence_values"),
+        "confidence_values": _text_storage_value(row.get("confidence_values")),
         "interval_start": row.get("interval_start"),
         "movement": row.get("movement"),
         "count_value": 1,
-        "payload": _clean_job_payload(row.get("payload")),
+        "payload": _text_storage_value(_clean_job_payload(row.get("payload"))),
     }
 
 
 def _trj_bulk_mappings(*, dim: DimJobTrans, rows: list[dict]) -> list[dict]:
     return [_trj_row_mapping(dim=dim, row=row) for row in rows]
-
-
-def _json_copy_value(value) -> str:
-    return json.dumps(value, default=str) if value is not None else ""
 
 
 def _datetime_copy_value(value) -> str:
@@ -757,16 +764,16 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
                     row.get("end_frame") if row.get("end_frame") is not None else "",
                     row.get("entry_name") or "",
                     row.get("exit_name") or "",
-                    _json_copy_value(row.get("types")),
+                    _text_copy_value(row.get("types")),
                     row.get("speed") if row.get("speed") is not None else "",
                     row.get("lane") if row.get("lane") is not None else "",
                     row.get("track_points_count") if row.get("track_points_count") is not None else "",
                     row.get("wheel_records_count") if row.get("wheel_records_count") is not None else "",
-                    _json_copy_value(row.get("confidence_values")),
+                    _text_copy_value(row.get("confidence_values")),
                     _datetime_copy_value(row.get("interval_start")),
                     row.get("movement") or "",
                     row.get("count_value") if row.get("count_value") is not None else "",
-                    _json_copy_value(row.get("payload")),
+                    _text_copy_value(row.get("payload")),
                 ]
             )
         buffer.seek(0)
@@ -845,7 +852,7 @@ def insert_ec_transactions(
             movement=row.get("movement"),
             speed=row.get("speed"),
             count_value=row.get("count_value"),
-            payload=_clean_job_payload(row.get("payload")),
+            payload=_text_storage_value(_clean_job_payload(row.get("payload"))),
         )
         for idx, row in enumerate(rows)
     ]
@@ -877,11 +884,11 @@ def insert_csv_transactions(
                 end_frame=row.get("end_frame"),
                 entry_name=entry_name,
                 exit_name=exit_name,
-                types=row.get("types"),
+                types=_text_storage_value(row.get("types")),
                 interval_start=row.get("interval_start"),
                 movement=movement,
                 count_value=row.get("count_value"),
-                payload=_clean_job_payload(row.get("payload")),
+                payload=_text_storage_value(_clean_job_payload(row.get("payload"))),
             )
         )
 
@@ -910,10 +917,10 @@ def _mc_row_mapping(*, dim: DimJobTrans, row: dict, sequence_index: int, loc_id:
         "movement": row.get("movement"),
         "entry_name": row.get("entry_name"),
         "exit_name": row.get("exit_name"),
-        "types": row.get("types"),
+        "types": _text_storage_value(row.get("types")),
         "lane": row.get("lane"),
         "count_value": row.get("count_value"),
-        "payload": _clean_job_payload(row.get("payload")),
+        "payload": _text_storage_value(_clean_job_payload(row.get("payload"))),
     }
 
 
@@ -960,10 +967,10 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
                     row.get("movement") or "",
                     row.get("entry_name") or "",
                     row.get("exit_name") or "",
-                    json.dumps(row.get("types"), default=str) if row.get("types") is not None else "",
+                    _text_copy_value(row.get("types")),
                     row.get("lane") if row.get("lane") is not None else "",
                     row.get("count_value") if row.get("count_value") is not None else "",
-                    json.dumps(row.get("payload"), default=str) if row.get("payload") is not None else "",
+                    _text_copy_value(row.get("payload")),
                 ]
             )
         buffer.seek(0)

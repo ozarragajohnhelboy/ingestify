@@ -5,6 +5,7 @@ import {
   CartesianGrid, Tooltip,
   XAxis, YAxis, ZAxis,
 } from "recharts";
+import { heatCellColor, HEAT_GRADIENT_LEGEND } from "./utils.js";
 // €€ Matrix/Table chart €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
   const maxVal = Math.max(...data.map((r) => Number(r[valueKey]) || 0), 1);
@@ -105,18 +106,11 @@ export function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }
 export function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220 }) {
   const vals = data.map((r) => (r[valueKey] == null ? 0 : Number(r[valueKey]) || 0));
   const maxVal = Math.max(...vals, 1);
-  const accent = color
-    ? color.startsWith("#")
-      ? [parseInt(color.slice(1, 3), 16), parseInt(color.slice(3, 5), 16), parseInt(color.slice(5, 7), 16)]
-      : [56, 189, 248]
-    : [56, 189, 248];
-  const cellBg = (val) => {
-    const alpha = Math.min(1, 0.08 + (val / maxVal) * 0.92);
-    return `rgba(${accent[0]},${accent[1]},${accent[2]},${alpha.toFixed(2)})`;
-  };
-  const textColor = (val) => {
-    const alpha = val / maxVal;
-    return alpha > 0.55 ? "#fff" : (d ? "#cbd5e1" : "#334155");
+  const cellBg = (val) => heatCellColor(val, maxVal) ?? (d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)");
+  const heatTextColor = (val, isNull) => {
+    if (isNull) return d ? "#f87171" : "#dc2626";
+    if (val === 0) return d ? "#ffffff" : "#1e293b";
+    return "#1e293b";
   };
   const perRow = Math.ceil(Math.sqrt(data.length * 1.5));
   const nullCount = data.filter(row => row[valueKey] == null).length;
@@ -138,22 +132,22 @@ export function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220
                 background: isNull
                   ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 0px, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 9px)`
                   : cellBg(val),
-                color: isNull ? (d ? "#f87171" : "#dc2626") : textColor(val),
+                color: heatTextColor(val, isNull),
                 border: isNull ? `2px dashed ${d ? "rgba(239,68,68,0.5)" : "rgba(220,38,38,0.4)"}` : "none",
                 outlineColor: isNull ? (d ? "#ef4444" : "#dc2626") : (d ? "#3b82f6" : "#2563eb"),
               }}
             >
               <span className="text-[10px] font-bold leading-tight truncate w-full text-center">{row[labelKey]}</span>
-              <span className="text-[9px] mt-0.5 opacity-80">{isNull ? "â€”" : val.toLocaleString()}</span>
+              <span className="text-[9px] mt-0.5">{isNull ? "—" : val.toLocaleString()}</span>
               {isNull && <span className="text-[8px] mt-0.5 font-bold">GAP</span>}
             </div>
           );
         })}
       </div>
       <div className="flex items-center gap-2 mt-2 px-2 pb-1">
-        <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
-        <div className="flex-1 h-2 rounded-full" style={{ background: `linear-gradient(to right, rgba(${accent.join(",")},0.08), rgba(${accent.join(",")},1))` }} />
-        <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({maxVal.toLocaleString()})</span>
+        <span className={`text-[9px] font-semibold ${d ? "text-green-400" : "text-green-600"}`}>Low (Green)</span>
+        <div className="flex-1 h-2 rounded-full" style={{ background: HEAT_GRADIENT_LEGEND }} />
+        <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {maxVal.toLocaleString()}</span>
         <span className="ml-3 flex items-center gap-1.5">
           <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 0px, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 3px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 3px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 7px)`, borderColor: `${d ? "rgba(239,68,68,0.5)" : "rgba(220,38,38,0.4)"}` }} />
           <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing ({nullCount})</span>
@@ -217,24 +211,12 @@ export function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, 
   const maxVal = Math.max(...allVals, 1);
   const cellBg = (val) => {
     if (val === 0) return d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)";
-    const ratio = Math.min(1, val / maxVal);
-    if (ratio < 0.5) {
-      const t = ratio * 2;
-      const r = Math.round(34 + (255 - 34) * t);
-      const g = Math.round(197 + (193 - 197) * t);
-      const b = Math.round(94 + (61 - 94) * t);
-      return `rgba(${r},${g},${b},0.8)`;
-    } else {
-      const t = (ratio - 0.5) * 2;
-      const r = 255;
-      const g = Math.round(193 - (193 - 59) * t);
-      const b = Math.round(61 - (61 - 13) * t);
-      return `rgba(${r},${g},${b},0.9)`;
-    }
+    return heatCellColor(val, maxVal) ?? (d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)");
   };
-  const textColor = (val) => {
-    const alpha = val / maxVal;
-    return alpha > 0.5 ? "#fff" : (d ? "#cbd5e1" : "#475569");
+  const textColor = (val, isNull) => {
+    if (isNull) return d ? "#f87171" : "#dc2626";
+    if (val === 0) return d ? "#ffffff" : "#1e293b";
+    return "#1e293b";
   };
   return (
     <div className="overflow-auto" style={{ maxHeight: height }}>
@@ -263,12 +245,12 @@ export function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, 
                       className="rounded text-center text-[10px] font-semibold py-1 border"
                       style={{
                         background: isNull ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 8px)` : cellBg(val),
-                        color: isNull ? (d ? "#f87171" : "#dc2626") : textColor(val),
+                        color: textColor(val, isNull),
                         borderColor: isNull ? (d ? "#ef4444" : "#dc2626") : "transparent",
                         borderWidth: isNull ? "2px" : "1px",
                       }}
                     >
-                      {isNull ? "GAP" : (val > 0 ? val.toLocaleString() : "â€”")}
+                      {isNull ? "GAP" : val.toLocaleString()}
                     </div>
                   </td>
                 );
@@ -279,7 +261,7 @@ export function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, 
       </table>
       <div className="flex items-center gap-2 mt-2 px-2 pb-1">
         <span className={`text-[9px] font-semibold ${d ? "text-green-400" : "text-green-600"}`}>Low (Green)</span>
-        <div className="flex-1 h-2.5 rounded-full" style={{ background: "linear-gradient(to right, rgba(34,197,94,0.8), rgba(255,193,61,0.8), rgba(239,68,68,0.9))" }} />
+        <div className="flex-1 h-2.5 rounded-full" style={{ background: HEAT_GRADIENT_LEGEND }} />
         <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {maxVal.toLocaleString()}</span>
         <span className="ml-2 inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, transparent 3px, transparent 6px)`, borderColor: d ? "#ef4444" : "#dc2626" }} />
         <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing</span>
