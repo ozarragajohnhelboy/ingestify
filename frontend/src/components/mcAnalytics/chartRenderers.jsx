@@ -10,9 +10,10 @@
   ResponsiveContainer,
   PieChart, Pie, Cell, Legend,
   ZAxis,
+  LabelList,
 } from "recharts";
 import { buildGapSpans, buildWaterfallData } from "./utils.js";
-import { ChartTip, GapGradientDef, GapLegendBar, McScrollableChart, xAxisInterval } from "./McChartPrimitives.jsx";
+import { ChartTip, GapGradientDef, GapLegendBar, McScrollableChart, xAxisInterval, createTopValueLabel, createRightValueLabel, chartMarginWithLabels, formatChartValue } from "./McChartPrimitives.jsx";
 import { MatrixChart, BubbleChart, InlineHeatmap, MatrixMultiChart, MultiHeatmap, TreemapContent } from "./McAltCharts.jsx";
 
 export function createChartRenderers(theme) {
@@ -20,8 +21,10 @@ export function createChartRenderers(theme) {
   // €€ Generic single-series renderer €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
   function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null) {
     const TipComp = tip ?? ((props) => <ChartTip {...props} d={d} />);
-    const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
+    const labeledMargin = chartMarginWithLabels();
     const nullCount = data.filter((r) => r[dataKey] == null).length;
+    const TopLabel = createTopValueLabel(d, data.length);
+    const RightLabel = createRightValueLabel(d, data.length);
 
     if (chartType === "pie" || chartType === "donut") {
       const RADIAN = Math.PI / 180;
@@ -29,12 +32,17 @@ export function createChartRenderers(theme) {
         ...data.filter((r) => r[dataKey] != null),
         ...(nullCount > 0 ? [{ [labelKey]: `ðŸ”´ DATABASE GAPS`, [dataKey]: nullCount, _isMissing: true }] : []),
       ];
-      const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent }) => {
+      const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent, value }) => {
+        if (percent < 0.04) return null;
         const r = innerRadius + (outerRadius - innerRadius) * 0.5;
         const x = cx + r * Math.cos(-midAngle * RADIAN);
         const y = cy + r * Math.sin(-midAngle * RADIAN);
-        if (percent < 0.04) return null;
-        return <text x={x} y={y} fill="#fff" textAnchor="middle" dominantBaseline="central" fontSize={9} fontWeight="bold">{`${(percent * 100).toFixed(0)}%`}</text>;
+        const countText = formatChartValue(value);
+        return (
+          <text x={x} y={y} fill="#fff" textAnchor="middle" dominantBaseline="central" fontSize={9} fontWeight="bold">
+            {countText ? `${countText}` : `${(percent * 100).toFixed(0)}%`}
+          </text>
+        );
       };
       return (
         <>
@@ -76,7 +84,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           <ResponsiveContainer width="100%" height={height}>
-            <RadarChart data={radarData} margin={commonMargin}>
+            <RadarChart data={radarData} margin={labeledMargin}>
               <PolarGrid stroke={gridColor} />
               <PolarAngleAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} />
               <PolarRadiusAxis tick={{ fill: axisColor, fontSize: 8 }} />
@@ -114,7 +122,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           <ResponsiveContainer width="100%" height={height}>
-            <BarChart data={hbarData} layout="vertical" margin={{ top: 4, right: 30, bottom: 4, left: 30 }}>
+            <BarChart data={hbarData} layout="vertical" margin={{ top: 4, right: 48, bottom: 4, left: 30 }}>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} horizontal={false} />
               <XAxis type="number" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
               <YAxis type="category" dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={36} />
@@ -133,6 +141,7 @@ export function createChartRenderers(theme) {
                 );
               }} />
               <Bar dataKey={dataKey} name={name} radius={[0, 3, 3, 0]}>
+                <LabelList dataKey={dataKey} content={RightLabel} />
                 {hbarData.map((entry, i) => {
                   const isNull = data[i]?.[dataKey] == null;
                   return (
@@ -177,7 +186,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           <ResponsiveContainer width="100%" height={height}>
-            <ScatterChart margin={commonMargin}>
+            <ScatterChart margin={labeledMargin}>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v}
                 tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false}
@@ -255,7 +264,10 @@ export function createChartRenderers(theme) {
 
     const gapSpans = buildGapSpans(data, labelKey, dataKey);
     const xInterval = xAxisInterval(data.length);
-    const angleOpts = data.length > 12 ? { angle: -45, textAnchor: "end", height: 72 } : { height: 36 };
+    const xAxisHeight = data.length > 12 ? 52 : 28;
+    const angleOpts = data.length > 12
+      ? { angle: -45, textAnchor: "end", height: xAxisHeight }
+      : { height: xAxisHeight };
     const scrollChart = (chartBody) => (
       <McScrollableChart dataLength={data.length} height={height}>
         {(chartW) => (
@@ -272,7 +284,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           {scrollChart(() => (
-            <AreaChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
+            <AreaChart data={data} margin={labeledMargin}>
               <defs>
                 <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor={color} stopOpacity={0.3} />
@@ -291,7 +303,9 @@ export function createChartRenderers(theme) {
                   strokeWidth={1.5} strokeDasharray="4 3" />
               ))}
               <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
-                fill={`url(#${gradId})`} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
+                fill={`url(#${gradId})`} dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false}>
+                <LabelList dataKey={dataKey} content={TopLabel} />
+              </Area>
             </AreaChart>
           ))}
           <GapLegendBar count={nullCount} d={d} />
@@ -305,7 +319,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           {scrollChart(() => (
-            <LineChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
+            <LineChart data={data} margin={labeledMargin}>
               <defs>
                 <GapGradientDef id={lineGapGradId} d={d} />
               </defs>
@@ -320,7 +334,9 @@ export function createChartRenderers(theme) {
                   strokeWidth={1.5} strokeDasharray="4 3" />
               ))}
               <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
-                dot={false} activeDot={{ r: 4 }} connectNulls={false} />
+                dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false}>
+                <LabelList dataKey={dataKey} content={TopLabel} />
+              </Line>
             </LineChart>
           ))}
           <GapLegendBar count={nullCount} d={d} />
@@ -334,7 +350,7 @@ export function createChartRenderers(theme) {
     return (
       <>
         {scrollChart(() => (
-          <BarChart data={barData} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
+          <BarChart data={barData} margin={labeledMargin}>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
             <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
             <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
@@ -353,6 +369,7 @@ export function createChartRenderers(theme) {
               );
             }} />
             <Bar dataKey={dataKey} name={name} radius={[3, 3, 0, 0]}>
+              <LabelList dataKey={dataKey} content={TopLabel} />
               {barData.map((entry, i) => {
                 const isNull = data[i]?.[dataKey] == null;
                 return (
@@ -380,9 +397,14 @@ export function createChartRenderers(theme) {
 
   // €€ FIX 3: Multi-series renderer with gap overlays on area/line €€€€
   function renderMultiSeries(chartType, data, seriesKeys, seriesNames, colors, height = 260, labelKey = "label") {
+    const labeledMargin = chartMarginWithLabels();
     const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
+    const TopLabel = createTopValueLabel(d, data.length);
     const xInterval = xAxisInterval(data.length);
-    const angleOpts = data.length > 12 ? { angle: -45, textAnchor: "end", height: 72 } : { height: 36 };
+    const xAxisHeight = data.length > 12 ? 52 : 28;
+    const angleOpts = data.length > 12
+      ? { angle: -45, textAnchor: "end", height: xAxisHeight }
+      : { height: xAxisHeight };
     const scrollChart = (chartBody) => (
       <McScrollableChart dataLength={data.length} height={height}>
         {(chartW) => (
@@ -444,14 +466,18 @@ export function createChartRenderers(theme) {
     if (chartType === "stackedBar" || chartType === "bar") {
       const stackId = chartType === "stackedBar" ? "s" : undefined;
       return scrollChart(() => (
-        <BarChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
+        <BarChart data={data} margin={chartType === "bar" ? labeledMargin : { ...commonMargin, bottom: 0 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
           <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
           <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
           <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
           <Legend wrapperStyle={{ fontSize: 10 }} />
           {seriesKeys.map((key, i) => (
-            <Bar key={key} dataKey={key} stackId={stackId} name={seriesNames[i] ?? key} fill={colors[i % colors.length]} />
+            <Bar key={key} dataKey={key} stackId={stackId} name={seriesNames[i] ?? key} fill={colors[i % colors.length]}>
+              {chartType === "bar" && seriesKeys.length === 1 ? (
+                <LabelList dataKey={key} content={TopLabel} />
+              ) : null}
+            </Bar>
           ))}
         </BarChart>
       ));
@@ -470,7 +496,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           {scrollChart(() => (
-            <AreaChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
+            <AreaChart data={data} margin={{ ...commonMargin, bottom: 0 }}>
               <defs>
                 {seriesKeys.map((key, i) => (
                   <linearGradient key={key} id={`multiAreaGrad_${key}`} x1="0" y1="0" x2="0" y2="1">
@@ -523,7 +549,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           {scrollChart(() => (
-            <LineChart data={data} margin={{ ...commonMargin, bottom: angleOpts.height ? angleOpts.height - 8 : 8 }}>
+            <LineChart data={data} margin={{ ...commonMargin, bottom: 0 }}>
               <defs>
                 <GapGradientDef id={lineMultiGapId} d={d} />
               </defs>
@@ -540,7 +566,9 @@ export function createChartRenderers(theme) {
               ))}
               {seriesKeys.map((key, i) => (
                 <Line key={key} type="monotone" dataKey={key} name={seriesNames[i] ?? key}
-                  stroke={colors[i % colors.length]} strokeWidth={1.5} dot={false} connectNulls={false} />
+                  stroke={colors[i % colors.length]} strokeWidth={1.5} dot={{ r: 2 }} connectNulls={false}>
+                  {i === 0 ? <LabelList dataKey={key} content={TopLabel} /> : null}
+                </Line>
               ))}
             </LineChart>
           ))}

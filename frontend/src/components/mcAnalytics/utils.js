@@ -46,6 +46,14 @@ export function bucketIntervalStart(iso, intervalMinutes) {
   return new Date(floored).toISOString();
 }
 
+/** Numeric bucket key for reliable anomaly interval matching across ISO formats. */
+export function bucketTimeKey(iso, intervalMinutes) {
+  if (!iso) return null;
+  const bucketed = intervalMinutes > 0 ? bucketIntervalStart(iso, intervalMinutes) : iso;
+  const ms = +new Date(bucketed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /** Insert null-count slots for missing intervals so charts do not connect across gaps. */
 export function fillTimeSeriesGaps(points, intervalMinutes, { includeDate = false } = {}) {
   if (!Array.isArray(points) || points.length < 2 || intervalMinutes <= 0) {
@@ -76,6 +84,17 @@ export function fillTimeSeriesGaps(points, intervalMinutes, { includeDate = fals
 
   return filled;
 }
+
+/** Green (low) → red (high) heatmap cell color — matches Traffic Pattern chart. */
+export function heatCellColor(val, maxVal) {
+  if (!val || val <= 0 || !maxVal) return null;
+  const ratio = Math.pow(Math.min(1, val / maxVal), 0.75);
+  const hue = 120 - ratio * 120;
+  return `hsl(${hue}, 85%, ${65 - ratio * 20}%)`;
+}
+
+export const HEAT_GRADIENT_LEGEND =
+  "linear-gradient(to right, rgba(34,197,94,0.8), rgba(255,193,61,0.8), rgba(239,68,68,0.9))";
 
 export function chartSlotWidth(dataLength, intervalMinutes = 60) {
   if (dataLength <= 8) return 56;

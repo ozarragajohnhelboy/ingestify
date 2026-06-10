@@ -1,8 +1,8 @@
 import { CLASS_PALETTE_DARK, CLASS_PALETTE_LIGHT } from "./constants.js";
+import { heatCellColor } from "./utils.js";
 
 export function getMcTheme(d, heatmap) {
   const heatLow = d ? "rgba(30,41,59,0.4)" : "rgba(241,245,249,0.8)";
-  const heatHigh = d ? [56, 189, 248] : [37, 99, 235];
 
   return {
     d,
@@ -19,8 +19,7 @@ export function getMcTheme(d, heatmap) {
     palette: d ? CLASS_PALETTE_DARK : CLASS_PALETTE_LIGHT,
     heatBg(val) {
       if (!val) return heatLow;
-      const alpha = Math.min(1, 0.1 + (val / heatmap.max) * 0.9);
-      return `rgba(${heatHigh[0]},${heatHigh[1]},${heatHigh[2]},${alpha.toFixed(2)})`;
+      return heatCellColor(val, heatmap.max) ?? heatLow;
     },
   };
 }

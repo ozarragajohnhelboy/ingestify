@@ -30,11 +30,9 @@ const DAYS_OF_WEEK = [
 ];
 
 const PEAK_PRESETS = [
-  { label: "AM Peak",  value: "am",    start: 6,  end: 9,  hint: "6:00 – 9:00" },
-  { label: "PM Peak",  value: "pm",    start: 15, end: 18, hint: "15:00 – 18:00" },
-  { label: "Midday",   value: "mid",   start: 9,  end: 15, hint: "9:00 – 15:00" },
-  { label: "Evening",  value: "eve",   start: 18, end: 20, hint: "18:00 – 20:00" },
-  { label: "Night",    value: "night", start: 20, end: 23, hint: "20:00 – 23:00" },
+  { label: "AM Peak",  value: "am",    start: 0,  end: 11, hint: "12:00 AM – 11:00 AM" },
+  { label: "PM Peak",  value: "pm",    start: 12, end: 23, hint: "12:00 PM – 11:00 PM" },
+  { label: "Midday",   value: "mid",   start: 10, end: 14, hint: "10:00 AM – 2:00 PM" },
   { label: "Full Day", value: "full",  start: 0,  end: 23, hint: "All hours" },
 ];
 
@@ -100,8 +98,8 @@ export default function McFilterBar({
   setDateFilter,
   setFileId,
   setDirection,
-  showFilters,
-  setShowFilters,
+  advPanel,
+  setAdvPanel,
   hourRange,
   setHourRange,
   rows = [],
@@ -141,10 +139,10 @@ export default function McFilterBar({
   const setDateRangeEnd    = extSetDateEnd         ?? setIntDateEnd;
 
   // ── Local UI state ──────────────────────────────────────────────────────────
-  const [activeAdvTab,      setActiveAdvTab]      = useState("filters");
   const [isCustomInterval,  setIsCustomInterval]  = useState(false);
   const [customIntervalVal, setCustomIntervalVal] = useState(10);
   const [customIntervalUnit,setCustomIntervalUnit]= useState("min");
+  const [showCustomHourRange, setShowCustomHourRange] = useState(false);
 
   // ── Export state ────────────────────────────────────────────────────────────
   const [exportFormat,    setExportFormat]    = useState("csv");
@@ -163,9 +161,7 @@ export default function McFilterBar({
     dateFilter !== "all",
     selectedDays.length < 7,
     hourRange.start !== 0 || hourRange.end !== 23,
-    showAnomaliesOnly,
     !!(dateRangeStart || dateRangeEnd),
-    !!(volumeRange.min || volumeRange.max),
   ].filter(Boolean).length;
 
   // ── Handlers ───────────────────────────────────────────────────────────────
@@ -178,7 +174,14 @@ export default function McFilterBar({
     );
   };
 
-  const applyPeak = (preset) => setHourRange({ start: preset.start, end: preset.end });
+  const applyPeak = (preset) => {
+    setHourRange({ start: preset.start, end: preset.end });
+    setShowCustomHourRange(false);
+  };
+
+  const isPresetHourRange = PEAK_PRESETS.some(
+    (p) => p.start === hourRange.start && p.end === hourRange.end,
+  );
 
   const handleSelectInterval = (val) => {
     setIsCustomInterval(false);
@@ -464,11 +467,11 @@ export default function McFilterBar({
             </span>
           )}
 
-          {/* Advanced toggle */}
+          {/* Filters */}
           <button
-            onClick={() => setShowFilters(!showFilters)}
+            onClick={() => setAdvPanel(advPanel === "filters" ? null : "filters")}
             className={`text-[11px] px-3 py-1.5 rounded-lg border font-semibold transition-all flex items-center gap-1.5 ${
-              showFilters
+              advPanel === "filters"
                 ? "bg-blue-600 border-blue-500 text-white"
                 : d ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                     : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
@@ -478,12 +481,24 @@ export default function McFilterBar({
               <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
             </svg>
             <span>Filters</span>
-            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              {showFilters
-                ? <polyline points="18 15 12 9 6 15"/>
-                : <polyline points="6 9 12 15 18 9"/>
-              }
+          </button>
+
+          {/* Export */}
+          <button
+            onClick={() => setAdvPanel(advPanel === "export" ? null : "export")}
+            className={`text-[11px] px-3 py-1.5 rounded-lg border font-semibold transition-all flex items-center gap-1.5 ${
+              advPanel === "export"
+                ? "bg-emerald-600 border-emerald-500 text-white"
+                : d ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
+                    : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
+            <span>Export</span>
           </button>
         </div>
       </div>
@@ -491,103 +506,108 @@ export default function McFilterBar({
       {/* ════════════════════════════════════════════════════════════════
           ADVANCED PANEL
       ════════════════════════════════════════════════════════════════ */}
-      {showFilters && (
+      {advPanel && (
         <div className={`${card} border shadow-lg overflow-hidden ${
           d ? "border-slate-700/80 bg-slate-900/95" : "border-slate-200 bg-white"
         }`}>
 
-          {/* Tab bar */}
-          <div className={`flex items-center border-b ${
+          {/* Panel header */}
+          <div className={`flex items-center border-b px-5 py-3 ${
             d ? "border-slate-800 bg-slate-900/80" : "border-slate-200 bg-slate-50"
           }`}>
-            {[
-              { id: "filters", label: "Analysis Filters" },
-              { id: "export",  label: "Export & Output"  },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveAdvTab(tab.id)}
-                className={`text-[11px] font-bold uppercase tracking-wider px-5 py-3 border-b-2 transition-all ${
-                  activeAdvTab === tab.id
-                    ? "border-blue-500 text-blue-500 bg-blue-600/5"
-                    : `border-transparent ${d
-                        ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800/40"
-                        : "text-slate-500 hover:text-slate-700 hover:bg-slate-100/60"}`
-                }`}
-              >
-                {tab.label}
-                {tab.id === "filters" && activeFilterCount > 0 && (
-                  <span className="ml-2 text-[8px] px-1.5 py-0.5 rounded-full bg-blue-600 text-white">
-                    {activeFilterCount}
-                  </span>
-                )}
-              </button>
-            ))}
+            <span className={`text-[11px] font-bold uppercase tracking-wider ${
+              advPanel === "export"
+                ? d ? "text-emerald-400" : "text-emerald-600"
+                : d ? "text-blue-400" : "text-blue-600"
+            }`}>
+              {advPanel === "export" ? "Export & Output" : "Analysis Filters"}
+            </span>
             <div className="flex-1" />
-            <div className="flex items-center gap-3 pr-4">
+            <div className="flex items-center gap-3">
               <span className={`text-[10px] font-mono ${d ? "text-slate-500" : "text-slate-400"}`}>
                 {rows.length.toLocaleString()} rows · {(stats.total ?? 0).toLocaleString()} vehicles
               </span>
-              <button
-                onClick={onResetFilters}
-                className={`text-[10px] px-2.5 py-1 rounded border font-semibold transition-colors ${
-                  d ? "border-slate-700 text-slate-400 hover:text-red-400 hover:border-red-800/60"
-                    : "border-slate-300 text-slate-500 hover:text-red-600 hover:border-red-300"
-                }`}
-              >
-                ↺ Reset All
-              </button>
+              {advPanel === "filters" && (
+                <button
+                  onClick={onResetFilters}
+                  className={`text-[10px] px-2.5 py-1 rounded border font-semibold transition-colors ${
+                    d ? "border-slate-700 text-slate-400 hover:text-red-400 hover:border-red-800/60"
+                      : "border-slate-300 text-slate-500 hover:text-red-600 hover:border-red-300"
+                  }`}
+                >
+                  ↺ Reset All
+                </button>
+              )}
             </div>
           </div>
 
-          {/* ── FILTERS TAB ──────────────────────────────────────────── */}
-          {activeAdvTab === "filters" && (
-            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {/* ── FILTERS PANEL ──────────────────────────────────────────── */}
+          {advPanel === "filters" && (
+            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 auto-rows-fr items-stretch">
 
               {/* Hour Range */}
               <FilterPanel d={d} title="Hour Range" badge={`${fmtHour(hourRange.start)} – ${fmtHour(hourRange.end)}`}>
-                {/* Peak presets */}
-                <div className="flex flex-wrap gap-1 mb-3">
+                <div className="flex flex-col gap-1.5">
                   {PEAK_PRESETS.map((p) => {
-                    const active = hourRange.start === p.start && hourRange.end === p.end;
+                    const active = !showCustomHourRange && hourRange.start === p.start && hourRange.end === p.end;
                     return (
                       <button
                         key={p.value}
                         onClick={() => applyPeak(p)}
                         title={p.hint}
-                        className={`text-[9px] px-2 py-0.5 rounded-full border font-bold transition-all ${
+                        className={`text-[10px] px-3 py-2 rounded-lg border font-semibold text-left transition-all ${
                           active
                             ? "bg-blue-600 border-blue-500 text-white"
-                            : d ? "border-slate-700 text-slate-400 hover:text-slate-200"
-                                : "border-slate-300 text-slate-500 hover:text-slate-700"
+                            : d ? "border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-500"
+                                : "border-slate-300 text-slate-500 hover:text-slate-700 hover:border-slate-400"
                         }`}
                       >
-                        {p.label}
+                        <span className="block font-bold">{p.label}</span>
+                        <span className={`block text-[9px] mt-0.5 font-normal ${active ? "text-blue-100" : d ? "text-slate-500" : "text-slate-400"}`}>
+                          {p.hint}
+                        </span>
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomHourRange((v) => !v)}
+                    className={`text-[10px] px-3 py-2 rounded-lg border font-semibold text-left transition-all ${
+                      showCustomHourRange || !isPresetHourRange
+                        ? "bg-blue-600 border-blue-500 text-white"
+                        : d ? "border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-500"
+                            : "border-slate-300 text-slate-500 hover:text-slate-700 hover:border-slate-400"
+                    }`}
+                  >
+                    <span className="block font-bold">Custom Range</span>
+                    <span className={`block text-[9px] mt-0.5 font-normal ${showCustomHourRange || !isPresetHourRange ? "text-blue-100" : d ? "text-slate-500" : "text-slate-400"}`}>
+                      Choose your own start and end hour
+                    </span>
+                  </button>
                 </div>
-
-                {/* Dual slider */}
-                {[{ label: "From", key: "start" }, { label: "To", key: "end" }].map(({ label, key }) => (
-                  <div key={key} className="flex items-center gap-2 mb-2">
-                    <span className={`text-[9px] w-8 text-right font-semibold ${d ? "text-slate-500" : "text-slate-400"}`}>
-                      {label}
-                    </span>
-                    <input
-                      type="range" min={0} max={23} value={hourRange[key]}
-                      onChange={(e) => {
-                        const v = parseInt(e.target.value);
-                        if (key === "start" && v <= hourRange.end) setHourRange({ ...hourRange, start: v });
-                        if (key === "end"   && v >= hourRange.start) setHourRange({ ...hourRange, end: v });
-                      }}
-                      className="flex-1 h-1 rounded appearance-none cursor-pointer accent-blue-500"
-                    />
-                    <span className={`text-[9px] w-8 font-mono font-semibold ${d ? "text-slate-300" : "text-slate-600"}`}>
-                      {String(hourRange[key]).padStart(2, "0")}:00
-                    </span>
+                {(showCustomHourRange || !isPresetHourRange) && (
+                  <div className={`mt-3 pt-3 border-t space-y-2 ${d ? "border-slate-700" : "border-slate-200"}`}>
+                    {[{ label: "From", key: "start" }, { label: "To", key: "end" }].map(({ label, key }) => (
+                      <div key={key} className="flex items-center gap-2">
+                        <span className={`text-[9px] w-8 text-right font-semibold shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
+                          {label}
+                        </span>
+                        <input
+                          type="range" min={0} max={23} value={hourRange[key]}
+                          onChange={(e) => {
+                            const v = parseInt(e.target.value, 10);
+                            if (key === "start" && v <= hourRange.end) setHourRange({ ...hourRange, start: v });
+                            if (key === "end" && v >= hourRange.start) setHourRange({ ...hourRange, end: v });
+                          }}
+                          className="flex-1 h-1 rounded appearance-none cursor-pointer accent-blue-500"
+                        />
+                        <span className={`text-[9px] w-10 font-mono font-semibold shrink-0 ${d ? "text-slate-300" : "text-slate-600"}`}>
+                          {fmtHour(hourRange[key])}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </FilterPanel>
 
               {/* Day of Week */}
@@ -672,65 +692,11 @@ export default function McFilterBar({
                   </button>
                 )}
               </FilterPanel>
-
-              {/* Data Qualifiers */}
-              <FilterPanel d={d} title="Data Qualifiers">
-                {/* Anomalies toggle */}
-                <label className={`flex items-center justify-between gap-2 cursor-pointer p-2.5 rounded-xl border mb-3 transition-all ${
-                  showAnomaliesOnly
-                    ? "border-amber-500/50 bg-amber-500/10"
-                    : d ? "border-slate-700 hover:border-slate-600" : "border-slate-200 hover:border-slate-300"
-                }`}>
-                  <div>
-                    <div className={`text-[10px] font-semibold ${showAnomaliesOnly ? "text-amber-400" : d ? "text-slate-300" : "text-slate-700"}`}>
-                      Anomalies Only
-                    </div>
-                    <div className={`text-[9px] leading-relaxed ${d ? "text-slate-500" : "text-slate-400"}`}>
-                      Show flagged outlier intervals
-                    </div>
-                  </div>
-                  <div
-                    onClick={() => setShowAnomaliesOnly(!showAnomaliesOnly)}
-                    className={`w-9 h-5 rounded-full border-2 relative transition-all shrink-0 cursor-pointer ${
-                      showAnomaliesOnly ? "bg-amber-500 border-amber-400"
-                                       : d ? "bg-slate-700 border-slate-600" : "bg-slate-200 border-slate-300"
-                    }`}
-                  >
-                    <div className={`w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all ${showAnomaliesOnly ? "left-4" : "left-0.5"}`} />
-                  </div>
-                </label>
-
-                {/* Volume threshold */}
-                <div className="space-y-2">
-                  <span className={`text-[9px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
-                    Volume Threshold
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {[
-                      { label: "Min", field: "min", placeholder: "0" },
-                      { label: "Max", field: "max", placeholder: "∞" },
-                    ].map(({ label, field, placeholder }) => (
-                      <div key={field}>
-                        <label className={`text-[8px] ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</label>
-                        <input
-                          type="number" min={0} placeholder={placeholder}
-                          value={volumeRange[field] || ""}
-                          onChange={(e) => setVolumeRange({ ...volumeRange, [field]: Number(e.target.value) || 0 })}
-                          className={`w-full text-[11px] rounded-md border px-2 py-1 font-mono outline-none ${
-                            d ? "bg-slate-800 border-slate-700 text-slate-200 focus:border-blue-500"
-                              : "bg-white border-slate-300 text-slate-700"
-                          }`}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </FilterPanel>
             </div>
           )}
 
-          {/* ── EXPORT TAB ───────────────────────────────────────────── */}
-          {activeAdvTab === "export" && (
+          {/* ── EXPORT PANEL ───────────────────────────────────────────── */}
+          {advPanel === "export" && (
             <div className="p-5 grid grid-cols-1 md:grid-cols-3 gap-5">
 
               {/* Format picker */}
@@ -908,7 +874,7 @@ export default function McFilterBar({
 
 function FilterPanel({ d, title, badge, children }) {
   return (
-    <div className={`p-4 rounded-xl border space-y-3 ${
+    <div className={`p-4 rounded-xl border space-y-3 h-full ${
       d ? "bg-slate-800/40 border-slate-700/60" : "bg-slate-50 border-slate-200"
     }`}>
       <div className={`flex items-center justify-between pb-1.5 border-b ${

@@ -76,8 +76,9 @@ def test_validation_report_gap_and_missing_hours(tmp_path) -> None:
     assert any(item.get("start") == "00:00" and item.get("end") == "01:00" for item in gap_ranges)
 
     breakdown = {item["key"]: item["count"] for item in (report.get("issue_breakdown") or [])}
-    assert breakdown.get("time_gaps") == 2
-    assert breakdown.get("missing_intervals") == 4
+    assert breakdown.get("missing_data") == 6
+    assert "time_gaps" not in breakdown
+    assert "missing_intervals" not in breakdown
 
 
 def test_validation_report_pass_allows_db_save() -> None:

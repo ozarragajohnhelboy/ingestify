@@ -48,10 +48,9 @@ def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
     assert rows[0]["entry_name"] == "S"
     assert rows[0]["exit_name"] == "N"
     assert rows[0]["lane"] == 1
-    assert "source_headers" in rows[0]["payload"]
-    assert rows[0]["payload"]["source_headers"].get("kind") == "volume"
-    assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
-    assert "raw_text" not in rows[0]["payload"]["source_headers"]
+    assert "source_headers" not in rows[0]["payload"]
+    assert rows[0]["payload"]["time_str"] == "00:00"
+    assert rows[0]["payload"]["channel_b"] == 2
     assert parsed.get("header_lines_raw")
     assert any("MetroCount Traffic Executive" in line for line in parsed["header_lines_raw"])
     assert parsed.get("footer_lines_raw")
@@ -89,10 +88,9 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert rows[-1]["types"] == ["FHWA13"]
     assert rows[-1]["count_value"] == 3
     assert rows[-1]["lane"] is None
-    assert "source_headers" in rows[0]["payload"]
-    assert rows[0]["payload"]["source_headers"].get("kind") == "class"
-    assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
-    assert "raw_text" not in rows[0]["payload"]["source_headers"]
+    assert "source_headers" not in rows[0]["payload"]
+    assert rows[0]["payload"]["direction"] == 1
+    assert rows[0]["payload"]["class_number"] == 1
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("*BEGIN")
     assert parsed.get("footer_lines_raw") == []
@@ -335,10 +333,8 @@ def test_two_tube_prn_volume_parses_lane_rows_and_direction_token(tmp_path) -> N
     assert rows[1]["movement"] == "WT"
     assert rows[0]["entry_name"] == "W"
     assert rows[0]["exit_name"] == "E"
-    assert "source_headers" in rows[0]["payload"]
-    assert rows[0]["payload"]["source_headers"].get("format") == "two_tube"
-    assert rows[0]["payload"]["source_headers"].get("header_lines_raw")
-    assert "raw_text" not in rows[0]["payload"]["source_headers"]
+    assert "source_headers" not in rows[0]["payload"]
+    assert rows[0]["payload"]["time_str"] == "0100"
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("040.ew.sa.pd")
     assert parsed.get("footer_lines_raw") == []
