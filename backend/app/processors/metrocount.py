@@ -87,6 +87,9 @@ _CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d+\s+){12}\
 _CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d{4}\s+){12}\d{4})\s*$")
 _TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(\d+)\s+(\d+)\s*$")
 _TWO_TUBE_ROW_ZERO_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+0\s+(\d{4})\s+(\d+)\s*$")
+_TWO_TUBE_DATA_ROW_RE = re.compile(
+    r"^(\d{2})\s+(\d{2})\s+([02])\s+(\d{4})\s+(\d+)(?:\s+(\d+))?\s*$"
+)
 _TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b")
 _TWO_TUBE_HEADER_LINE1_ALT_RE = re.compile(r"\b\d{2}\s+0000\s+\d{6}\b")
 _TWO_TUBE_HEADER_RANGE_RE = re.compile(
@@ -119,7 +122,15 @@ def _looks_like_two_tube_header(window: list[str]) -> bool:
 
 
 def _is_two_tube_data_row(line: str) -> bool:
-    return _TWO_TUBE_ROW_RE.match(line) is not None or _TWO_TUBE_ROW_ZERO_RE.match(line) is not None
+    return _parse_two_tube_row_line(line) is not None
+
+
+def _first_two_tube_data_line_index(lines: list[str]) -> int | None:
+    """Index of the first PRN volume data row (five+ space-separated numeric fields)."""
+    for idx, line in enumerate(lines):
+        if _parse_two_tube_row_line(line.strip()):
+            return idx
+    return None
 
 
 def _is_two_tube_volume_file(path: str | Path, *, parsed: dict[str, Any] | None = None) -> bool:
@@ -136,10 +147,19 @@ def _is_two_tube_volume_file(path: str | Path, *, parsed: dict[str, Any] | None 
 
 
 def _parse_two_tube_row_line(line: str) -> tuple[str, str, str] | None:
-    match = _TWO_TUBE_ROW_RE.match(line)
+    match = _TWO_TUBE_DATA_ROW_RE.match(line.strip())
+    if match:
+        lane_mode = match.group(3)
+        hhmm = match.group(4)
+        lane_1 = match.group(5)
+        lane_2 = match.group(6) if lane_mode == "2" else "0"
+        if lane_mode == "2" and lane_2 is None:
+            return None
+        return hhmm, lane_1, lane_2
+    match = _TWO_TUBE_ROW_RE.match(line.strip())
     if match:
         return match.group(3), match.group(4), match.group(5)
-    match = _TWO_TUBE_ROW_ZERO_RE.match(line)
+    match = _TWO_TUBE_ROW_ZERO_RE.match(line.strip())
     if match:
         return match.group(3), match.group(4), "0"
     return None
@@ -257,21 +277,10 @@ def _detect_prn_time_semantics(
     header_range: dict[str, Any] | None,
     first_row_hhmm: str | None,
 ) -> str:
-    """Return 'start_time' or 'end_time' based on header vs first data row."""
-    if header_range is None or not first_row_hhmm:
-        return "end_time"
-    start_hhmm = str(header_range.get("start_hhmm") or "")
-    interval = int(header_range.get("interval_minutes") or 60)
-
+    """Return 'start_time' when the survey opens on 2400, else PRN end-time rows."""
+    _ = header_range
     if first_row_hhmm == "2400":
         return "start_time"
-
-    if start_hhmm == "0000" and first_row_hhmm == "0100" and interval >= 60:
-        return "end_time"
-
-    if interval < 60:
-        return "start_time"
-
     return "end_time"
 
 
@@ -517,10 +526,9 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
     if len(non_empty) < 2:
         return None
 
-    first_data_idx = next(
-        (idx for idx, line in enumerate(lines) if _is_two_tube_data_row(line.strip())),
-        len(lines),
-    )
+    first_data_idx = _first_two_tube_data_line_index(lines)
+    if first_data_idx is None:
+        return None
     header_lines_raw = lines[:first_data_idx]
 
     header_line = non_empty[0]
@@ -550,8 +558,11 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
     )
 
     parsed_data_rows: list[tuple[str, str, str]] = []
-    for line in non_empty:
-        parsed_row = _parse_two_tube_row_line(line)
+    for line in lines[first_data_idx:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parsed_row = _parse_two_tube_row_line(stripped)
         if not parsed_row:
             continue
         parsed_data_rows.append(parsed_row)
@@ -564,8 +575,8 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
         header_range,
         parsed_data_rows[0][0],
     )
-    # PRN volume rows always encode interval END times; map to interval_start by offset.
-    time_semantics = "end_time"
+    # Most PRN rows are end times; surveys that open on 2400 use start-time semantics.
+    time_semantics = detected_time_semantics
     current_date = date_token
     prev_hhmm: str | None = None
     rows: list[dict[str, Any]] = []

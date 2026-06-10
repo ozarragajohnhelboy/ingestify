@@ -60,16 +60,20 @@ def _release_trj_job_lock(session, keys: tuple[int, int] | None) -> None:
         logger.exception("Failed to release TRJ advisory lock")
 
 
-def _record_trj_progress(job_id: str, progress: dict) -> None:
+def _record_job_progress(job_id: str, progress: dict, *, label: str) -> None:
     session = get_session_factory()()
     try:
         set_async_job_progress(session, job_id=job_id, progress=progress)
         session.commit()
     except Exception:
         session.rollback()
-        logger.exception("TRJ progress update failed for job %s", job_id)
+        logger.exception("%s progress update failed for job %s", label, job_id)
     finally:
         session.close()
+
+
+def _record_trj_progress(job_id: str, progress: dict) -> None:
+    _record_job_progress(job_id, progress, label="TRJ")
 
 
 def _trj_cancel_requested(job_id: str) -> bool:
@@ -164,6 +168,11 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 request_id=envelope.correlation_id,
                 created_by=created_by,
                 job_trans_id=envelope.job_id,
+                progress_callback=lambda progress: _record_job_progress(
+                    envelope.job_id,
+                    progress,
+                    label="MetroCount",
+                ),
             )
             session.commit()
             return result

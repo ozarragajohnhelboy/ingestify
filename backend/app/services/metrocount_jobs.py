@@ -4,6 +4,7 @@ import hashlib
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 
 from sqlalchemy import text
@@ -271,7 +272,17 @@ def process_metrocount_payload(
     request_id: str,
     created_by: str | None = None,
     job_trans_id: str | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
+    def _report_progress(phase: str, percent: int) -> None:
+        if progress_callback is None:
+            return
+        progress_callback(
+            {
+                "phase": phase,
+                "percent": max(0, min(100, int(percent))),
+            }
+        )
     if not filename:
         raise ValueError("Missing filename")
     if Path(filename).suffix.lower() not in {".txt", ".prn"}:
@@ -302,6 +313,7 @@ def process_metrocount_payload(
         tmp_path = Path(tmp.name)
 
     try:
+        _report_progress("parsing", 10)
         validation_errors, validation_warnings, detected_kind = validate_mc_upload_file(
             tmp_path,
             original_filename=filename,
@@ -350,6 +362,7 @@ def process_metrocount_payload(
             volume_movement_override=volume_movement_override,
         )
 
+        _report_progress("parsing", 35)
         result = process_mc_txt_file(
             tmp_path,
             class_movement_pair=class_movement_pair,
@@ -358,6 +371,7 @@ def process_metrocount_payload(
         if not result:
             raise ValueError("Unable to classify or parse MetroCount TXT")
 
+        _report_progress("parsing", 55)
         result["kind"] = detected_kind or result.get("kind")
         result["meta"] = {
             **(result.get("meta") or {}),
@@ -368,6 +382,7 @@ def process_metrocount_payload(
         parsed = parse_mc_txt_file(tmp_path)
         if not parsed or not parsed.get("rows"):
             raise ValueError("File parsed but has no data rows")
+        _report_progress("parsing", 75)
 
         if parsed.get("kind") == "class":
             normalized_rows = normalize_mc_txt_rows(
@@ -394,6 +409,7 @@ def process_metrocount_payload(
                 *[f"[warning] {message}" for message in validation_warnings],
             ],
         )
+        _report_progress("parsing", 100)
 
         effective_project_ref = _effective_metrocount_project_ref(project_ref)
         loc_index = extract_mc_loc_index_from_filename(filename)
@@ -456,6 +472,7 @@ def process_metrocount_payload(
                     created_by=created_by,
                 )
 
+        _report_progress("writing", 15)
         if parsed.get("kind") == "class":
             inserted = ingest_mc_class_txt_rows(
                 db,
@@ -494,7 +511,9 @@ def process_metrocount_payload(
         source_dim.parsing_method = parser_name
         source_dim.parse_date = datetime.now(timezone.utc)
 
+        _report_progress("writing", 85)
         db.commit()
+        _report_progress("writing", 100)
 
         trans_id = str(source_dim.trans_id)
         result_rows = _mc_analytics_rows_for_trans(db, trans_id=trans_id)
