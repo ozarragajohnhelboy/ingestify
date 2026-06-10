@@ -2,6 +2,7 @@
 import { ALL_FHWA_CLASSES } from "./constants.js";
 import { fmtHour } from "./utils.js";
 import { exportMcData } from "./exportUtils.js";
+import { MC_ANALYTICS_EXPORT_FORMATS } from "../../lib/featureFlags.js";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -40,26 +41,18 @@ const EXPORT_FORMATS = [
   {
     value: "csv",
     label: "CSV",
-    ext: "CSV",
-    desc: "Comma-separated values for Excel, Tableau, Power BI, and other data tools.",
   },
   {
     value: "json",
     label: "JSON",
-    ext: "JSON",
-    desc: "Structured JSON for APIs, dashboards, or programmatic consumption.",
   },
   {
     value: "pdf",
     label: "PDF",
-    ext: "PDF",
-    desc: "Full analytics report with summary stats, chart snapshots, and data sample.",
   },
   {
     value: "docx",
     label: "DOCX",
-    ext: "DOCX",
-    desc: "Editable Word document with charts, summary metrics, and data table.",
   },
 ];
 
@@ -76,6 +69,53 @@ const EXPORT_COLUMNS = [
 ];
 
 const DEFAULT_COLS = EXPORT_COLUMNS.filter((c) => c.required || c.derived).map((c) => c.key);
+
+function parseDirectionFileMeta(fileName) {
+  const stem = String(fileName || "")
+    .trim()
+    .replace(/\.[^/.]+$/, "");
+  if (!stem) return null;
+  const parts = stem.split(/[\s_-]+/).filter(Boolean);
+  const directionToken = parts.find((p) => /^[NSEW]B\d*$/i.test(p));
+  if (!directionToken || !parts[0]) return null;
+  return {
+    baseKey: parts[0],
+    direction: directionToken.toUpperCase(),
+  };
+}
+
+function compareVersionKey(a, b) {
+  return String(a || "").localeCompare(String(b || ""));
+}
+
+function latestDirectionalFiles(analyticsRows, activeFile, kind) {
+  if (kind !== "volume" && kind !== "class") return [];
+  const activeMeta = parseDirectionFileMeta(activeFile?.fileName);
+  if (!activeMeta) return [];
+  const siblings = (Array.isArray(analyticsRows) ? analyticsRows : []).filter((file) => {
+    if (String(file?.kind || "").toLowerCase() !== String(kind || "").toLowerCase()) return false;
+    const meta = parseDirectionFileMeta(file?.fileName);
+    return !!meta && meta.baseKey === activeMeta.baseKey;
+  });
+  const byDirection = new Map();
+  for (const file of siblings) {
+    const meta = parseDirectionFileMeta(file?.fileName);
+    if (!meta) continue;
+    const current = byDirection.get(meta.direction);
+    if (!current) {
+      byDirection.set(meta.direction, file);
+      continue;
+    }
+    const currentKey = `${current?.run_trans_id || ""}|${current?.id || ""}`;
+    const nextKey = `${file?.run_trans_id || ""}|${file?.id || ""}`;
+    if (compareVersionKey(nextKey, currentKey) > 0) {
+      byDirection.set(meta.direction, file);
+    }
+  }
+  return [...byDirection.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, file]) => file);
+}
 
 // ─── Component ─────────────────────────────────────────────────────────────────
 
@@ -143,15 +183,27 @@ export default function McFilterBar({
   const [customIntervalVal, setCustomIntervalVal] = useState(10);
   const [customIntervalUnit,setCustomIntervalUnit]= useState("min");
   const [showCustomHourRange, setShowCustomHourRange] = useState(false);
+  const exportFormats = MC_ANALYTICS_EXPORT_FORMATS === "csvonly"
+    ? EXPORT_FORMATS.filter((fmt) => fmt.value === "csv")
+    : EXPORT_FORMATS;
+  const isCsvOnlyMode = exportFormats.length === 1 && exportFormats[0].value === "csv";
 
   // ── Export state ────────────────────────────────────────────────────────────
-  const [exportFormat,    setExportFormat]    = useState("csv");
+  const [exportFormat,    setExportFormat]    = useState(exportFormats[0]?.value || "csv");
   const [includeMetadata, setIncludeMetadata] = useState(false);
   const [includeStats,    setIncludeStats]    = useState(true);
-  const [appendTimestamp, setAppendTimestamp] = useState(true);
+  const [appendTimestamp, setAppendTimestamp] = useState(false);
   const [customFileName,  setCustomFileName]  = useState("");
   const [selectedCols,    setSelectedCols]    = useState(DEFAULT_COLS);
+  const [exportAllDirections, setExportAllDirections] = useState(false);
   const [exportLoading,   setExportLoading]   = useState(false);
+  const activeFileDirection = parseDirectionFileMeta(activeFile?.fileName);
+  const allDirectionalFiles = latestDirectionalFiles(analyticsRows, activeFile, kind);
+  const canExportAllDirections = allDirectionalFiles.length > 1;
+  const useMultiSheetExport = exportAllDirections && canExportAllDirections;
+  const exportFileExtension = useMultiSheetExport ? ".xlsx" : ".csv";
+  const defaultFileBaseName = String(activeFile?.fileName || "metrocount-export")
+    .replace(/\.[^/.]+$/, "");
 
   // ── Active filter count badge ───────────────────────────────────────────────
   const activeFilterCount = [
@@ -205,17 +257,32 @@ export default function McFilterBar({
   const handleExport = async () => {
     setExportLoading(true);
     await new Promise((r) => setTimeout(r, 100));
-    await exportMcData(rows, {
-      format: exportFormat,
+    const selectedFormat = isCsvOnlyMode ? "csv" : exportFormat;
+    const filenameInput = customFileName.trim();
+    const exportRows = exportAllDirections && canExportAllDirections
+      ? allDirectionalFiles.flatMap((file) => {
+          const fileRows = Array.isArray(file?.rows) ? file.rows : [];
+          const fileDirection = parseDirectionFileMeta(file?.fileName)?.direction || "";
+          return fileRows.map((row) => ({
+            ...row,
+            __exportDirection: fileDirection || activeFileDirection?.direction || "",
+          }));
+        })
+      : rows;
+    await exportMcData(exportRows.length ? exportRows : rows, {
+      format: selectedFormat,
       includeMetadata,
       includeStats,
-      fileName: customFileName || activeFile?.fileName || "metrocount-export",
+      fileName: filenameInput || defaultFileBaseName || "metrocount-export",
       appendTimestamp,
       stats,
       selectedCols,
       report: {
-        fileName: activeFile?.fileName || customFileName || "metrocount-export",
+        fileName: filenameInput || defaultFileBaseName || "metrocount-export",
+        projectId: activeFile?.projectId || "",
+        locId: activeFile?.locIndex ?? "",
         kind,
+        exportAllDirections: exportAllDirections && canExportAllDirections,
         dataQuality,
         rootSelector: "#mc-analytics-report",
       },
@@ -697,47 +764,41 @@ export default function McFilterBar({
 
           {/* ── EXPORT PANEL ───────────────────────────────────────────── */}
           {advPanel === "export" && (
-            <div className="p-5 grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div className={`p-5 grid grid-cols-1 gap-5 ${isCsvOnlyMode ? "md:grid-cols-2" : "md:grid-cols-3"}`}>
 
               {/* Format picker */}
-              <div className="space-y-2">
-                <span className={`text-[10px] font-bold uppercase tracking-widest block ${d ? "text-slate-400" : "text-slate-500"}`}>
-                  Output Format
-                </span>
-                <div className="space-y-1.5">
-                  {EXPORT_FORMATS.map((fmt) => (
-                    <label
-                      key={fmt.value}
-                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
-                        exportFormat === fmt.value
-                          ? d ? "border-blue-500 bg-blue-600/10" : "border-blue-500 bg-blue-50"
-                          : d ? "border-slate-700 hover:border-slate-600 bg-slate-800/20"
-                              : "border-slate-200 hover:border-slate-300"
-                      }`}
-                    >
-                      <input
-                        type="radio" name="exportFmt" value={fmt.value}
-                        checked={exportFormat === fmt.value}
-                        onChange={() => setExportFormat(fmt.value)}
-                        className="mt-0.5 accent-blue-500 shrink-0"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
+              {!isCsvOnlyMode && (
+                <div className="space-y-2">
+                  <span className={`text-[10px] font-bold uppercase tracking-widest block ${d ? "text-slate-400" : "text-slate-500"}`}>
+                    Output Format
+                  </span>
+                  <div className="space-y-1.5">
+                    {exportFormats.map((fmt) => (
+                      <label
+                        key={fmt.value}
+                        className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
+                          exportFormat === fmt.value
+                            ? d ? "border-blue-500 bg-blue-600/10" : "border-blue-500 bg-blue-50"
+                            : d ? "border-slate-700 hover:border-slate-600 bg-slate-800/20"
+                                : "border-slate-200 hover:border-slate-300"
+                        }`}
+                      >
+                        <input
+                          type="radio" name="exportFmt" value={fmt.value}
+                          checked={exportFormat === fmt.value}
+                          onChange={() => setExportFormat(fmt.value)}
+                          className="mt-0.5 accent-blue-500 shrink-0"
+                        />
+                        <div className="flex-1 min-w-0">
                           <span className={`text-[11px] font-bold ${exportFormat === fmt.value ? "text-blue-400" : d ? "text-slate-200" : "text-slate-700"}`}>
                             {fmt.label}
                           </span>
-                          <span className={`text-[8px] px-1.5 py-0.5 rounded font-bold ${d ? "bg-slate-700 text-slate-400" : "bg-slate-100 text-slate-500"}`}>
-                            {fmt.ext}
-                          </span>
                         </div>
-                        <p className={`text-[10px] mt-0.5 leading-relaxed ${d ? "text-slate-500" : "text-slate-400"}`}>
-                          {fmt.desc}
-                        </p>
-                      </div>
-                    </label>
-                  ))}
+                      </label>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Column selection */}
               <div className="space-y-2">
@@ -788,20 +849,65 @@ export default function McFilterBar({
                   <label className={`text-[9px] font-semibold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                     Custom Filename
                   </label>
-                  <input
-                    type="text"
-                    placeholder={activeFile?.fileName || "metrocount-export"}
-                    value={customFileName}
-                    onChange={(e) => setCustomFileName(e.target.value)}
-                    className={`mt-1 w-full text-[11px] rounded-md border px-2.5 py-1.5 outline-none font-mono ${
-                      d ? "bg-slate-800 border-slate-700 text-slate-200 focus:border-blue-500"
-                        : "bg-white border-slate-300 text-slate-700"
-                    }`}
-                  />
+                  {isCsvOnlyMode ? (
+                    <div className={`mt-1 flex items-center rounded-md border overflow-hidden ${
+                      d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-300"
+                    }`}>
+                      <input
+                        type="text"
+                        placeholder={defaultFileBaseName || "metrocount-export"}
+                        value={customFileName}
+                        onChange={(e) => setCustomFileName(e.target.value)}
+                        className={`w-full text-[11px] px-2.5 py-1.5 outline-none font-mono border-0 ${
+                          d ? "bg-slate-800 text-slate-200 focus:border-blue-500"
+                            : "bg-white text-slate-700"
+                        }`}
+                      />
+                      <span className={`text-[10px] px-2.5 py-1.5 font-mono border-l ${d ? "border-slate-700 text-slate-400" : "border-slate-300 text-slate-500"}`}>
+                        {exportFileExtension}
+                      </span>
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      placeholder={defaultFileBaseName || "metrocount-export"}
+                      value={customFileName}
+                      onChange={(e) => setCustomFileName(e.target.value)}
+                      className={`mt-1 w-full text-[11px] rounded-md border px-2.5 py-1.5 outline-none font-mono ${
+                        d ? "bg-slate-800 border-slate-700 text-slate-200 focus:border-blue-500"
+                          : "bg-white border-slate-300 text-slate-700"
+                      }`}
+                    />
+                  )}
                 </div>
 
                 {/* Toggle switches */}
                 <div className={`rounded-xl border overflow-hidden ${d ? "border-slate-700" : "border-slate-200"}`}>
+                  {canExportAllDirections && (
+                    <label
+                      className={`flex items-center justify-between gap-3 px-3 py-2.5 cursor-pointer border-b ${
+                        d ? "border-slate-700/60 hover:bg-slate-800/40" : "border-slate-100 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div>
+                        <div className={`text-[11px] font-medium ${d ? "text-slate-200" : "text-slate-700"}`}>
+                          Export all bounds/directions
+                        </div>
+                        <div className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>
+                          Exports one worksheet per bound for {activeFileDirection?.baseKey || "this site"} plus a Totals worksheet (.xlsx)
+                        </div>
+                      </div>
+                      <div
+                        onClick={(e) => { e.preventDefault(); setExportAllDirections(!exportAllDirections); }}
+                        className={`w-9 h-5 rounded-full border-2 relative transition-all shrink-0 cursor-pointer ${
+                          exportAllDirections ? "bg-blue-600 border-blue-500"
+                            : d ? "bg-slate-700 border-slate-600" : "bg-slate-200 border-slate-300"
+                        }`}
+                      >
+                        <div className={`w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all ${exportAllDirections ? "left-4" : "left-0.5"}`} />
+                      </div>
+                    </label>
+                  )}
                   {[
                     { label: "Append timestamp",         desc: "Adds epoch suffix to filename",          val: appendTimestamp, set: setAppendTimestamp },
                     { label: "Inject audit header",      desc: "Prepend metadata comment block",         val: includeMetadata, set: setIncludeMetadata },
@@ -835,15 +941,16 @@ export default function McFilterBar({
                   <div className="flex items-center justify-between mb-3">
                     <div>
                       <div className={`text-[10px] font-bold ${d ? "text-slate-300" : "text-slate-600"}`}>
-                        {EXPORT_FORMATS.find((f) => f.value === exportFormat)?.label}
+                        {useMultiSheetExport
+                          ? `XLSX · ${allDirectionalFiles.length} directions + Totals`
+                          : (exportFormats.find((f) => f.value === exportFormat)?.label || "CSV")}
                       </div>
                       <div className={`text-[9px] font-mono mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
-                        {rows.length.toLocaleString()} rows · {selectedCols.length} columns
+                        {useMultiSheetExport
+                          ? `${allDirectionalFiles.length + 1} worksheets`
+                          : `${rows.length.toLocaleString()} rows · ${selectedCols.length} columns`}
                       </div>
                     </div>
-                    <span className={`text-[9px] px-2 py-1 rounded font-bold ${d ? "bg-slate-700 text-slate-400" : "bg-slate-200 text-slate-500"}`}>
-                      {EXPORT_FORMATS.find((f) => f.value === exportFormat)?.ext}
-                    </span>
                   </div>
                   <button
                     onClick={handleExport}

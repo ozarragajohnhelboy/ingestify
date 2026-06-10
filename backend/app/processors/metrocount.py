@@ -1405,6 +1405,16 @@ def _class_direction_movements(
     return {1: "NT", 2: "ST"}
 
 
+def _mc_class_row_payload(*, direction: int) -> dict[str, int]:
+    return {"direction": direction}
+
+
+def _mc_volume_row_payload(*, channel_b: int | None = None) -> dict[str, int] | None:
+    if channel_b is None:
+        return None
+    return {"channel_b": max(0, int(channel_b))}
+
+
 def normalize_mc_txt_rows(
     parsed: dict[str, Any],
     *,
@@ -1445,10 +1455,7 @@ def normalize_mc_txt_rows(
                         "count_value": count,
                         "entry_name": entry_name,
                         "exit_name": exit_name,
-                        "payload": {
-                            "direction": direction,
-                            "class_number": class_idx,
-                        },
+                        "payload": _mc_class_row_payload(direction=direction),
                     }
                 )
         return rows
@@ -1484,9 +1491,6 @@ def normalize_mc_txt_rows(
                         "count_value": max(0, int(row.get(count_key) or 0)),
                         "entry_name": entry_name,
                         "exit_name": exit_name,
-                        "payload": {
-                            "time_str": row.get("time_str"),
-                        },
                     }
                 )
         return rows
@@ -1508,11 +1512,7 @@ def normalize_mc_txt_rows(
                 "count_value": max(0, int(row.get("channel_a") or 0)),
                 "entry_name": entry_name,
                 "exit_name": exit_name,
-                "payload": {
-                    "date_str": row.get("date_str"),
-                    "time_str": row.get("time_str"),
-                    "channel_b": max(0, int(row.get("channel_b") or 0)),
-                },
+                "payload": _mc_volume_row_payload(channel_b=row.get("channel_b")),
             }
         )
     return rows
@@ -1582,9 +1582,6 @@ def fill_missing_hourly_timestamps(
             "count_value": None,  # NULL to indicate missing data
             "entry_name": template_row.get("entry_name"),
             "exit_name": template_row.get("exit_name"),
-            "payload": {
-                "missing_timestamp": True,  # Flag to indicate this is synthesized
-            },
         }
         filled_rows.append(placeholder)
 
@@ -2257,10 +2254,6 @@ def ingest_mc_txt_rows(
     from app.services import job_trans_store
 
     object_name = source.get("object_name") or parsed.get("source_file")
-    dim_payload = {
-        "interval_count": len(parsed.get("rows", [])),
-        "content_hash": source.get("object_etag"),
-    }
     dim.file_name = Path(object_name).name if object_name else dim.file_name
     dim.object_name = object_name
     dim.object_etag = source.get("object_etag")
@@ -2268,15 +2261,9 @@ def ingest_mc_txt_rows(
     dim.capture_date = parsed.get("filter_start")
     dim.parsing_method = "metrocount_txt_volume"
     dim.status = "downloaded"
-    dim._payload_set("ingest_status", "downloaded")
     dim.parse_date = datetime.now(timezone.utc)
-    dim.payload = {**(dim.payload or {}), **dim_payload}
 
-    resolved_override = (
-        movement_override
-        or (dim.payload or {}).get("volume_movement_override")
-        or (dim.payload or {}).get("class_movement_override")
-    )
+    resolved_override = movement_override
     normalized = normalize_mc_txt_rows(
         {**parsed, "kind": _KIND_VOLUME, "source_file": object_name},
         class_movement_override=resolved_override,
@@ -2284,12 +2271,9 @@ def ingest_mc_txt_rows(
     filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_VOLUME)
 
     site_name = parsed.get("site_name") or Path(object_name or "").stem
-    loc_id, loc_index = job_trans_store.ensure_mc_loc_id_for_file(
+    loc_id, _ = job_trans_store.ensure_mc_loc_id_for_file(
         db, dim=dim, filename=object_name or "", site_name=site_name
     )
-    if loc_index:
-        dim._payload_set("location_id", loc_index)
-        dim._payload_set("loc_index", loc_index)
     if loc_id:
         dim._payload_set("loc_id", str(loc_id))
     return job_trans_store.insert_mc_txt_transactions(
@@ -2313,10 +2297,6 @@ def ingest_mc_class_txt_rows(
 
     object_name = source.get("object_name") or parsed.get("source_file")
     site_name = parsed.get("site_name") or Path(object_name).stem
-    dim_payload = {
-        "interval_count": len(parsed.get("rows", [])),
-        "content_hash": source.get("object_etag"),
-    }
     capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
     dim.file_name = Path(object_name).name if object_name else dim.file_name
     dim.object_name = object_name
@@ -2325,9 +2305,7 @@ def ingest_mc_class_txt_rows(
     dim.capture_date = capture_date
     dim.parsing_method = "metrocount_txt_class"
     dim.status = "downloaded"
-    dim._payload_set("ingest_status", "downloaded")
     dim.parse_date = datetime.now(timezone.utc)
-    dim.payload = {**(dim.payload or {}), **dim_payload}
 
     normalized = normalize_mc_txt_rows(
         {**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name},
@@ -2336,12 +2314,9 @@ def ingest_mc_class_txt_rows(
     )
     filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_CLASS)
 
-    loc_id, loc_index = job_trans_store.ensure_mc_loc_id_for_file(
+    loc_id, _ = job_trans_store.ensure_mc_loc_id_for_file(
         db, dim=dim, filename=object_name or "", site_name=site_name
     )
-    if loc_index:
-        dim._payload_set("location_id", loc_index)
-        dim._payload_set("loc_index", loc_index)
     if loc_id:
         dim._payload_set("loc_id", str(loc_id))
     return job_trans_store.insert_mc_txt_transactions(
