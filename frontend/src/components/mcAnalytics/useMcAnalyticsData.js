@@ -20,14 +20,28 @@ import {
 const QUALITY_CATEGORIES = [
   { key: "missing_timestamps", label: "Missing Timestamps" },
   { key: "missing_data", label: "Missing Data" },
+  { key: "negative_values", label: "Negative Values" },
   { key: "sudden_rise", label: "Sudden Rise" },
   { key: "sudden_drop", label: "Sudden Drop" },
   { key: "duplicate_timestamps", label: "Duplicate Timestamps" },
 ];
 
-function formatValidationStatus(report) {
-  const status = String(report?.status || "pass").toLowerCase();
-  return status === "error" ? "FAILED" : "PASSED";
+function computeQualityScore(totalIssues, totalRows) {
+  if (totalIssues === 0) return 100;
+  if (totalRows <= 0) return 0;
+  return Math.max(0, Math.round(((totalRows - totalIssues) / totalRows) * 100));
+}
+
+function deriveValidationStatus(report, totalIssues) {
+  const errorCount = Number(report?.error_count) || 0;
+  const backendStatus = String(report?.status || "pass").toLowerCase();
+  if (totalIssues === 0 && backendStatus !== "error" && errorCount === 0) {
+    return "PASSED";
+  }
+  if (backendStatus === "error" || errorCount > 0) {
+    return "FAILED";
+  }
+  return "WARNING";
 }
 
 function extractRowQualityDetails(rawRows) {
@@ -118,12 +132,6 @@ function buildMissingDataRows(details, rowDetails) {
       lane: row.lane,
       badge: { label: `"${row.value}"` },
     })),
-    ...rowDetails.negativeValueRows.map((row) => ({
-      timestamp: row.timestamp,
-      movement: row.movement,
-      lane: row.lane,
-      badge: { label: row.value.toLocaleString() },
-    })),
   ];
 }
 
@@ -146,6 +154,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     missingTimestamps: 0,
     missingTimestampRows: rowDetails.missingTimestampRows,
     missingDataRows: [],
+    negativeValueRows: rowDetails.negativeValueRows,
     gapRanges: [],
     duplicateTimestamps: rowDetails.duplicateTimestamps,
     suddenRiseCount,
@@ -155,7 +164,8 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     issueBreakdown: emptyBreakdown,
     totalIssues: suddenRiseCount + suddenDropCount,
     totalRows: rawRows.length,
-    validationStatus: formatValidationStatus(report),
+    qualityScore: computeQualityScore(suddenRiseCount + suddenDropCount, rawRows.length),
+    validationStatus: deriveValidationStatus(report, suddenRiseCount + suddenDropCount),
   };
 
   if (!report || typeof report !== "object") {
@@ -166,7 +176,8 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
         : item.key === "missing_data"
           ? rowDetails.nullValueRows.length
             + rowDetails.nonNumericalValueRows.length
-            + rowDetails.negativeValueRows.length
+          : item.key === "negative_values"
+            ? rowDetails.negativeValueRows.length
           : item.key === "duplicate_timestamps"
             ? rowDetails.duplicateTimestamps.length
             : item.count,
@@ -174,6 +185,8 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     fallback.missingTimestamps = fallback.issueBreakdown.find((item) => item.key === "missing_timestamps")?.count || 0;
     fallback.missingDataRows = buildMissingDataRows({}, rowDetails);
     fallback.totalIssues = fallback.issueBreakdown.reduce((sum, item) => sum + item.count, 0);
+    fallback.qualityScore = computeQualityScore(fallback.totalIssues, fallback.totalRows);
+    fallback.validationStatus = deriveValidationStatus(report, fallback.totalIssues);
     return fallback;
   }
 
@@ -192,12 +205,13 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     + (Number(details.time_gap_count) || gapRanges.length || parseGapCountFromMessages(messages))
     + (Number(details.null_count_values) || rowDetails.nullValueRows.length)
     + (Number(details.non_numeric_count_values) || rowDetails.nonNumericalValueRows.length)
-    + (Number(details.negative_count_values) || rowDetails.negativeValueRows.length)
   );
+  const negativeValueCount = Number(details.negative_count_values) || rowDetails.negativeValueRows.length;
 
   const countByKey = {
     missing_timestamps: missingTimestampCount,
     missing_data: missingDataCount,
+    negative_values: negativeValueCount,
     sudden_rise: suddenRiseCount,
     sudden_drop: suddenDropCount,
     duplicate_timestamps: duplicateCount,
@@ -231,11 +245,13 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     missingTimestamps: missingTimestampCount,
     missingTimestampRows: rowDetails.missingTimestampRows,
     missingDataRows,
+    negativeValueRows: rowDetails.negativeValueRows,
     gapRanges,
     duplicateTimestamps: rowDetails.duplicateTimestamps,
     issueBreakdown,
     totalIssues,
-    validationStatus: formatValidationStatus(report),
+    qualityScore: computeQualityScore(totalIssues, fallback.totalRows),
+    validationStatus: deriveValidationStatus(report, totalIssues),
   };
 }
 
@@ -624,7 +640,7 @@ export function useMcAnalyticsData(analyticsRows) {
       if (n >= 1 && n <= 13) totals[n - 1] += r.count_value ?? 0;
     }
     const mapped = totals.map((count, i) => ({ label: `C${i + 1}`, name: FHWA_NAMES[i], count }));
-    return showAnomaliesOnly ? mapped.filter((item) => item.count > 0) : mapped;
+    return showAnomaliesOnly ? mapped.filter((item) => item.count != null && item.count !== 0) : mapped;
   }, [rows, kind, showAnomaliesOnly]);
 
   const classTotalCount = useMemo(
@@ -661,11 +677,13 @@ export function useMcAnalyticsData(analyticsRows) {
       const dt = new Date(r.interval_start);
       grid[dt.getUTCHours()][dt.getUTCDay()] += r.count_value ?? 0;
     }
-    const max = Math.max(...grid.flat(), 1);
+    const flat = grid.flat();
+    const max = Math.max(...flat.map((v) => (v > 0 ? v : 0)), 1);
+    const min = Math.min(...flat.map((v) => (v < 0 ? v : 0)), 0);
     const activeDays = Array.from({ length: 7 }, (_, dow) =>
-      grid.some((hourRow) => hourRow[dow] > 0)
+      grid.some((hourRow) => hourRow[dow] !== 0)
     );
-    return { grid, max, activeDays };
+    return { grid, max, min, activeDays };
   }, [rows]);
 
   const directionComparisonData = useMemo(() => {
@@ -712,7 +730,7 @@ export function useMcAnalyticsData(analyticsRows) {
       byDay[new Date(r.interval_start).getUTCDay()] += r.count_value ?? 0;
     }
     const mapped = byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], label: DAYS[i], count }));
-    return showAnomaliesOnly ? mapped.filter((item) => item.count > 0) : mapped;
+    return showAnomaliesOnly ? mapped.filter((item) => item.count != null && item.count !== 0) : mapped;
   }, [rows, showAnomaliesOnly]);
 
   const peakHoursData = useMemo(() => {
@@ -745,7 +763,7 @@ export function useMcAnalyticsData(analyticsRows) {
       count: v.hasData ? v.sum : (v.hasNull ? null : 0),
     }));
     if (showAnomaliesOnly) {
-      return mapped.filter((item) => item.count != null && item.count > 0);
+      return mapped.filter((item) => item.count != null && item.count !== 0);
     }
     return mapped;
   }, [rows, showAnomaliesOnly]);

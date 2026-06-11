@@ -82,14 +82,18 @@ _INPUT_RE = re.compile(r"Input\s+([AB]):\s*\d+\s*-\s*(.*?)\s*-\s*Lane=\s*(\d+)",
 _FILTER_RE = re.compile(r"Filter time:\s*(.+?)\s*=>\s*(.+?)\s*(?:\(\d+\))?\s*$", re.IGNORECASE)
 _SURVEY_RE = re.compile(r"Survey Duration:\s*(.+?)\s+to\s+(.+?)\s*$", re.IGNORECASE)
 _PROFILE_EVENTS_RE = re.compile(r"In profile:\s*Events\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
-_DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(\d+),\s*(\d+)\s*$")
-_CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d+\s+){12}\d+)\s*$")
-_CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d{4}\s+){12}\d{4})\s*$")
-_TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(\d+)\s+(\d+)\s*$")
-_TWO_TUBE_ROW_ZERO_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+0\s+(\d{4})\s+(\d+)\s*$")
+_DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(-?\d+),\s*(-?\d+)\s*$")
+_CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:-?\d+\s+){12}-?\d+)\s*$")
+_CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:-?\d{4}\s+){12}-?\d{4})\s*$")
+_TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(-?\d+)\s+(-?\d+)\s*$")
+_TWO_TUBE_ROW_ZERO_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+0\s+(\d{4})\s+(-?\d+)\s*$")
 _TWO_TUBE_DATA_ROW_RE = re.compile(
-    r"^(\d{2})\s+(\d{2})\s+([02])\s+(\d{4})\s+(\d+)(?:\s+(\d+))?\s*$"
+    r"^(\d{2})\s+(\d{2})\s+([02])\s+(\d{4})\s+(-?\d+)(?:\s+(-?\d+))?\s*$"
 )
+
+
+def _is_integer_count_token(token: str | None) -> bool:
+    return bool(re.fullmatch(r"-?\d+", str(token or "").strip()))
 _TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b")
 _TWO_TUBE_HEADER_LINE1_ALT_RE = re.compile(r"\b\d{2}\s+0000\s+\d{6}\b")
 _TWO_TUBE_HEADER_RANGE_RE = re.compile(
@@ -592,8 +596,8 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
         prev_hhmm = hhmm
         if interval_start is None:
             continue
-        lane_1 = max(0, int(lane_1_token))
-        lane_2 = max(0, int(lane_2_token))
+        lane_1 = int(lane_1_token)
+        lane_2 = int(lane_2_token)
         rows.append(
             {
                 "interval_start": interval_start,
@@ -719,8 +723,8 @@ def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
                 "interval_start": interval_start,
                 "date_str": match.group(1),
                 "time_str": match.group(2),
-                "channel_a": max(0, int(float(match.group(3)))),
-                "channel_b": max(0, int(float(match.group(4)))),
+                "channel_a": int(float(match.group(3))),
+                "channel_b": int(float(match.group(4))),
             }
         )
 
@@ -940,10 +944,9 @@ def validate_mc_preupload_file(
 
 
 def _collect_two_tube_raw_lane_errors(path: str | Path) -> list[str]:
-    """Schema-blocking lane count issues on raw two-tube tokens (before max(0, ...) clamping)."""
+    """Schema-blocking lane count issues on raw two-tube tokens."""
     errors: list[str] = []
     non_numeric = 0
-    negative = 0
     candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+(?:0|2)\s+(\d{4})\s+(\S+)(?:\s+(\S+))?\s*$")
     lines = _read_lines(path)
     for line in lines:
@@ -955,19 +958,11 @@ def _collect_two_tube_raw_lane_errors(path: str | Path) -> list[str]:
             continue
         for token in (candidate.group(4), (candidate.group(5) or "0")):
             cleaned = str(token or "").strip()
-            if not cleaned:
-                non_numeric += 1
-                continue
-            if re.fullmatch(r"-?\d+", cleaned):
-                if int(cleaned) < 0:
-                    negative += 1
-            else:
+            if not cleaned or not _is_integer_count_token(cleaned):
                 non_numeric += 1
 
     if non_numeric:
         errors.append(f"{non_numeric} row(s) have non-numeric count values.")
-    if negative:
-        errors.append(f"{negative} row(s) have negative counts.")
     return errors
 
 
@@ -1012,7 +1007,6 @@ def _collect_mc_normalized_schema_errors(
             errors.append("Volume rows have invalid lane mapping.")
 
     null_count_values = 0
-    negative_count_values = 0
     non_numeric_count_values = 0
     for row in normalized_rows:
         value = row.get("count_value")
@@ -1021,16 +1015,11 @@ def _collect_mc_normalized_schema_errors(
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             non_numeric_count_values += 1
-            continue
-        if float(value) < 0:
-            negative_count_values += 1
 
     if null_count_values:
         errors.append(f"{null_count_values} row(s) have null count values.")
     if non_numeric_count_values:
         errors.append(f"{non_numeric_count_values} row(s) have non-numeric count values.")
-    if negative_count_values:
-        errors.append(f"{negative_count_values} row(s) have negative counts.")
 
     return errors
 
@@ -1117,7 +1106,7 @@ def _validate_class_file(
 
         if candidate and loose_match and not strict_match:
             counts_tokens = candidate.group(4).split()
-            if len(counts_tokens) == 13 and any(not re.fullmatch(r"\d{4}", token) for token in counts_tokens):
+            if len(counts_tokens) == 13 and any(not re.fullmatch(r"-?\d{4}", token) for token in counts_tokens):
                 if len(malformed_samples) < 3:
                     malformed_samples.append(line)
 
@@ -1130,8 +1119,6 @@ def _validate_class_file(
         time_token = strict_match.group(2)
         direction_token = strict_match.group(3)
         counts = [int(value) for value in strict_match.group(4).split()]
-        if any(val < 0 for val in counts):
-            errors.append(f"Negative class counts at {date_token} {time_token} direction {direction_token}")
         ts = _parse_class_dt(date_token, time_token)
         if ts is None:
             errors.append(f"Invalid date/time in class row: {date_token} {time_token}")
@@ -1196,7 +1183,7 @@ def _validate_volume_file(
             if candidate and not strict:
                 lane1_token = candidate.group(4).strip()
                 lane2_token = (candidate.group(5) or "0").strip()
-                if not lane1_token.isdigit() or not lane2_token.isdigit():
+                if not _is_integer_count_token(lane1_token) or not _is_integer_count_token(lane2_token):
                     if len(malformed_samples) < 3:
                         malformed_samples.append(line)
         if malformed_samples:
@@ -1238,7 +1225,7 @@ def _validate_volume_file(
             continue
         a_token = candidate.group(3).strip()
         b_token = candidate.group(4).strip()
-        if (not a_token.isdigit()) or (not b_token.isdigit()):
+        if not _is_integer_count_token(a_token) or not _is_integer_count_token(b_token):
             if len(malformed_samples) < 3:
                 malformed_samples.append(line)
 
@@ -1298,8 +1285,6 @@ def _validate_volume_file(
         prev_ts = ts
         a_val = int(row.get("channel_a") or 0)
         b_val = int(row.get("channel_b") or 0)
-        if a_val < 0 or b_val < 0:
-            errors.append(f"Negative count at {ts.isoformat()}: A={a_val}, B={b_val}")
         if a_val > 5000 or b_val > 5000:
             warnings.append(
                 f"High count at {ts.isoformat()}: A={a_val}, B={b_val}"
@@ -1423,7 +1408,7 @@ def _mc_class_row_payload(*, direction: int) -> dict[str, int]:
 def _mc_volume_row_payload(*, channel_b: int | None = None) -> dict[str, int] | None:
     if channel_b is None:
         return None
-    return {"channel_b": max(0, int(channel_b))}
+    return {"channel_b": int(channel_b)}
 
 
 def normalize_mc_txt_rows(
@@ -1449,8 +1434,8 @@ def normalize_mc_txt_rows(
             movement = direction_movements.get(direction, direction_movements.get(1))
             direction_str = str(direction)
             for class_idx, count_val in enumerate(row.get("class_counts") or [], start=1):
-                count = max(0, int(count_val or 0))
-                if not count:
+                count = int(count_val or 0)
+                if count == 0:
                     continue
                 entry_name, exit_name = _entry_exit_from_movement(
                     movement, fallback_entry=direction_str, fallback_exit=direction_str
@@ -1499,7 +1484,7 @@ def normalize_mc_txt_rows(
                         "movement": movement,
                         "types": [],
                         "lane": lane,
-                        "count_value": max(0, int(row.get(count_key) or 0)),
+                        "count_value": int(row.get(count_key) or 0),
                         "entry_name": entry_name,
                         "exit_name": exit_name,
                     }
@@ -1520,7 +1505,7 @@ def normalize_mc_txt_rows(
                 "movement": movement,
                 "types": [],
                 "lane": int(parsed.get("channel_a_lane") or 1),
-                "count_value": max(0, int(row.get("channel_a") or 0)),
+                "count_value": int(row.get("channel_a") or 0),
                 "entry_name": entry_name,
                 "exit_name": exit_name,
                 "payload": _mc_volume_row_payload(channel_b=row.get("channel_b")),
@@ -2006,7 +1991,7 @@ def build_mc_validation_report(
     if non_numeric_count_values:
         add_issue("error", "values", f"{non_numeric_count_values} row(s) have non-numeric count values.")
     if negative_count_values:
-        add_issue("error", "values", f"{negative_count_values} row(s) have negative counts.")
+        add_issue("warning", "values", f"{negative_count_values} row(s) have negative counts.")
     if high_count_values:
         add_issue("warning", "values", f"{high_count_values} row(s) exceed threshold (>5000).")
     if all_zero:
@@ -2105,7 +2090,6 @@ def build_mc_validation_report(
         + len(coverage_gap_ranges)
         + null_count_values
         + non_numeric_count_values
-        + negative_count_values
     )
     issue_breakdown = [
         {
@@ -2117,6 +2101,11 @@ def build_mc_validation_report(
             "key": "missing_data",
             "label": "Missing Data",
             "count": missing_data_count,
+        },
+        {
+            "key": "negative_values",
+            "label": "Negative Values",
+            "count": negative_count_values,
         },
         {
             "key": "duplicate_timestamps",

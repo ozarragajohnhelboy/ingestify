@@ -239,6 +239,7 @@ function buildSummaryRows(stats, report) {
   ];
   if (report.dataQuality) {
     rows.push(["Validation Status", report.dataQuality.validationStatus ?? "PASSED"]);
+    rows.push(["Quality Score", report.dataQuality.qualityScore ?? 100]);
     rows.push(["Quality Issues",    String(report.dataQuality.totalIssues ?? 0)]);
   }
   return rows;

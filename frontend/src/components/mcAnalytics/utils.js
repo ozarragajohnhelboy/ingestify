@@ -223,10 +223,73 @@ export function fillTimeSeriesGaps(points, intervalMinutes, { includeDate = fals
   return filled;
 }
 
-/** Green (low) → red (high) heatmap cell color — matches Traffic Pattern chart. */
-export function heatCellColor(val, maxVal) {
-  if (!val || val <= 0 || !maxVal) return null;
-  const ratio = Math.pow(Math.min(1, val / maxVal), 0.75);
+export const CHART_NEGATIVE_FILL = { light: "rgba(219,39,119,0.75)", dark: "rgba(236,72,153,0.85)" };
+export const CHART_NULL_FILL = { light: "rgba(220,38,38,0.55)", dark: "rgba(239,68,68,0.65)" };
+
+export function isNullChartValue(value) {
+  return value == null;
+}
+
+export function isNegativeChartValue(value) {
+  return value != null && Number.isFinite(Number(value)) && Number(value) < 0;
+}
+
+export function finiteChartValue(value, fallback = null) {
+  if (isNullChartValue(value)) return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function chartValueExtents(data, dataKey) {
+  const values = (data || [])
+    .map((row) => finiteChartValue(row?.[dataKey]))
+    .filter((n) => n != null);
+  if (!values.length) return { min: 0, max: 1, absMax: 1 };
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const absMax = Math.max(...values.map((v) => Math.abs(v)), 1);
+  return { min, max, absMax };
+}
+
+export function nullBarDisplayValue(absMax) {
+  return Math.max(absMax * 0.06, 1);
+}
+
+export function chartYAxisDomain(data, dataKey) {
+  const { min, max } = chartValueExtents(data, dataKey);
+  if (min >= 0) return undefined;
+  const span = Math.max(max - min, 1);
+  const pad = Math.max(span * 0.08, 1);
+  return [Math.floor(min - pad), Math.ceil(max + pad)];
+}
+
+export function chartBarFill({ isNull, isNegative, color, d }) {
+  if (isNull) return d ? CHART_NULL_FILL.dark : CHART_NULL_FILL.light;
+  if (isNegative) return d ? CHART_NEGATIVE_FILL.dark : CHART_NEGATIVE_FILL.light;
+  return color;
+}
+
+export function chartBarStroke(isNull, d) {
+  if (!isNull) return {};
+  return {
+    stroke: d ? "#ef4444" : "#dc2626",
+    strokeWidth: 2,
+    strokeDasharray: "4 3",
+  };
+}
+
+/** Green (low) → red (high); pink/magenta for negative values. */
+export function heatCellColor(val, maxVal, minVal = 0) {
+  if (val == null || !Number.isFinite(Number(val))) return null;
+  const n = Number(val);
+  if (n < 0) {
+    const floor = Math.min(minVal, 0);
+    const ratio = floor < 0 ? Math.min(1, Math.abs(n / floor)) : 0.65;
+    return `hsl(330, ${70 + ratio * 15}%, ${48 + ratio * 10}%)`;
+  }
+  if (n === 0) return null;
+  const ceiling = Math.max(maxVal, 1);
+  const ratio = Math.pow(Math.min(1, n / ceiling), 0.75);
   const hue = 120 - ratio * 120;
   return `hsl(${hue}, 85%, ${65 - ratio * 20}%)`;
 }

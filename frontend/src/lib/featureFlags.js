@@ -19,13 +19,13 @@ export const BT_BULK_PLOT_ENABLED = true;
 export const TRJ_ANALYTICS_ENABLED = false;
 
 /** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
-export const TRJ_INGEST_TIMINGS_ENABLED = true;
+export const TRJ_INGEST_TIMINGS_ENABLED = false;
 
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED =  false;
 
 /** Top-level unified DB analytics explorer tab. */
-export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
+export const DATA_ANALYTICS_EXPLORER_ENABLED = false;
 
 /**
  * MetroCount analytics export formats.
