@@ -58,8 +58,9 @@ const NTLM_OPTS = {
   forbidden(req, res) {
     const who = req.ntlm ? `${req.ntlm.DomainName || AD_DOMAIN}\\${req.ntlm.UserName}` : "unknown";
     console.warn("[NTLM] invalid credentials for", who);
-    // No WWW-Authenticate: NTLM — browser must not re-open the Windows login prompt.
-    res.status(403).json({ error: "Invalid credentials." });
+    // Explicitly remove WWW-Authenticate so the browser does not re-open the login popup.
+    res.removeHeader("WWW-Authenticate");
+    res.status(401).json({ error: "Invalid credentials." });
   },
 };
 
@@ -183,18 +184,28 @@ function signToken(payload) {
 
 // ── Route 1: NTLM auto-negotiate (validated against AD) ───────────────────────
 // Domain-joined PCs: seamless SSO via cached Windows session.
-// Raw IP / non-intranet: Windows security prompt — password required; AD validates via LDAP SASL.
-// express-ntlm returns 401 on the first request (Type 1 challenge); Type 3 must pass AD validation.
+// Raw IP / non-intranet: browser would show a credential popup — we block that by
+// returning 401 JSON immediately when no Authorization header is present yet.
+// The browser (with withCredentials:true) will send the NTLM token automatically
+// on domain-joined machines without a popup; non-domain machines get a clean 401.
 app.get(
   "/api/auth/ntlm",
-  (req, _res, next) => {
+  (req, res, next) => {
     const hasAuth = Boolean(req.headers.authorization);
     console.log(
       "[NTLM] request received —",
       "method:", req.method,
-      "auth header:", hasAuth ? "yes (NTLM round 2+)" : "no (NTLM round 1 challenge)",
+      "auth header:", hasAuth ? "yes (NTLM round 2+)" : "no (initial request — no popup)",
       "ip:", req.headers["x-real-ip"] || req.socket.remoteAddress,
     );
+
+    // Block the WWW-Authenticate challenge that triggers the browser login popup.
+    // Only proceed to express-ntlm when the browser has already sent an NTLM token.
+    if (!hasAuth) {
+      res.removeHeader("WWW-Authenticate");
+      return res.status(401).json({ error: "Authentication required.", ntlm: false });
+    }
+
     next();
   },
   ntlm(NTLM_OPTS),
@@ -204,7 +215,8 @@ app.get(
 
     if (!req.ntlm?.Authenticated) {
       console.warn("[NTLM] credentials not validated against AD");
-      // Plain 401 JSON only — no WWW-Authenticate: NTLM (avoids re-prompt).
+      // Remove WWW-Authenticate to prevent the browser from re-opening the login popup.
+      res.removeHeader("WWW-Authenticate");
       return res.status(401).json({ error: "NTLM authentication failed — invalid or missing credentials." });
     }
 
