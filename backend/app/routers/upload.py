@@ -95,7 +95,7 @@ class ResumableInitBody(BaseModel):
     destination_prefix: str = Field("", description="GCS prefix without leading/trailing slashes")
     object_name: str = Field(..., description="Path relative to prefix (same as multipart filename)")
     content_type: str = "application/octet-stream"
-    size_bytes: int = Field(..., ge=1)
+    size_bytes: int = Field(..., ge=0)
     upload_origin: str | None = Field(None, description="Browser origin for GCS CORS, e.g. https://app.example.com")
 
 
@@ -405,7 +405,7 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                     ok=False,
                     errors=[
                         "Not in scope for validation "
-                        "(use Export/ CSV when present, otherwise all CSVs in the folder)."
+                        "(use Flowed/csv/ CSV when present, otherwise all CSVs in the folder)."
                     ],
                 )
             )

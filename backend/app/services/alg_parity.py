@@ -199,7 +199,50 @@ def find_unparseable_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
     return issues
 
 
+_DECIMAL_COUNT_RE = re.compile(r"^-?\d+\.\d+$")
+
+
+def count_cell_text(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, bool):
+        return str(raw)
+    if isinstance(raw, int):
+        return str(raw)
+    if isinstance(raw, float):
+        return str(raw)
+    return str(raw).strip()
+
+
+def classify_count_cell(raw: Any) -> str:
+    """Classify a CSV count cell: empty | integer | decimal | negative | invalid."""
+    text = count_cell_text(raw)
+    if not text:
+        return "empty"
+
+    try:
+        val = float(text)
+    except ValueError:
+        return "invalid"
+
+    if val < 0:
+        return "negative"
+    if val != int(val):
+        return "decimal"
+    if _DECIMAL_COUNT_RE.fullmatch(text):
+        return "decimal"
+    return "integer"
+
+
+def parse_plottable_int(value: str) -> int | None:
+    """Return a non-negative whole-number count for DB insert, or None if not plottable."""
+    if classify_count_cell(value) != "integer":
+        return None
+    return int(float(count_cell_text(value)))
+
+
 def parse_int(value: str) -> int:
+    """Legacy coerce-to-int; prefer parse_plottable_int for new plot paths."""
     try:
         return int(float((value or "0").strip() or "0"))
     except ValueError:
@@ -425,15 +468,11 @@ def json_safe_header(parsed: dict) -> dict:
     return out
 
 
-def iter_csv_count_rows_from_bytes(
+def iter_manual_count_csv_cells(
     file_bytes: bytes,
-    header_meta: dict,
-    vehicle_types: list[str],
-    *,
-    object_name: str = "",
-) -> list[dict]:
-    """One output row per TIME interval × movement column (NL, NT, ST, …)."""
-    rows: list[dict] = []
+) -> list[tuple[int, str, datetime, str, str, dict[str, str], list[str]]]:
+    """Yield (line_no, time_str, interval_start, movement, source_cell, source_row, headers)."""
+    cells: list[tuple[int, str, datetime, str, str, dict[str, str], list[str]]] = []
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
     headers: list[str] | None = None
@@ -454,45 +493,68 @@ def iter_csv_count_rows_from_bytes(
             continue
 
         source_row = {header: row.get(header, "") for header in headers or []}
+        time_str = row.get("TIME", "")
 
         for movement in (headers or [])[1:]:
-            movement = (movement or "").strip().upper()
-            if not movement:
+            movement_key = (movement or "").strip().upper()
+            if not movement_key:
                 continue
-
-            entry_name, exit_name = movement_entry_exit(movement)
-            source_cell = row.get(movement, "")
-            count_value = parse_int(source_cell if source_cell != "" else "0")
-            count_type = csv_count_type(movement, vehicle_types)
-            parsed_movement = parse_manual_count_movement(movement)
-
-            rows.append(
-                {
-                    "interval_start": interval_start,
-                    "movement": movement,
-                    "entry_name": entry_name,
-                    "exit_name": exit_name,
-                    "types": count_type,
-                    "count_value": count_value,
-                    "start_frame": None,
-                    "end_frame": None,
-                    "payload": {
-                        "time": row.get("TIME"),
-                        "movement": movement,
-                        "movement_base": (parsed_movement or {}).get("base_tmc"),
-                        "approach_leg": (parsed_movement or {}).get("approach_leg"),
-                        "turn_leg": (parsed_movement or {}).get("turn_leg"),
-                        "count_value": count_value,
-                        "count_type": count_type[0] if count_type else None,
-                        "source_cell": source_cell,
-                        "source_headers": headers,
-                        "source_row": source_row,
-                        "source_line": line_no,
-                        "time_source": "csv_time_column",
-                        "header": header_meta,
-                    },
-                }
+            source_cell = row.get(movement_key, "")
+            cells.append(
+                (line_no, time_str, interval_start, movement_key, source_cell, source_row, headers or [])
             )
+
+    return cells
+
+
+def iter_csv_count_rows_from_bytes(
+    file_bytes: bytes,
+    header_meta: dict,
+    vehicle_types: list[str],
+    *,
+    object_name: str = "",
+) -> list[dict]:
+    """One output row per TIME interval × movement column (NL, NT, ST, …); integers only."""
+    rows: list[dict] = []
+
+    for line_no, time_str, interval_start, movement, source_cell, source_row, headers in iter_manual_count_csv_cells(
+        file_bytes
+    ):
+        count_value = parse_plottable_int(source_cell)
+        if count_value is None:
+            continue
+
+        entry_name, exit_name = movement_entry_exit(movement)
+        count_type = csv_count_type(movement, vehicle_types)
+        parsed_movement = parse_manual_count_movement(movement)
+
+        rows.append(
+            {
+                "interval_start": interval_start,
+                "movement": movement,
+                "entry_name": entry_name,
+                "exit_name": exit_name,
+                "types": count_type,
+                "count_value": count_value,
+                "start_frame": None,
+                "end_frame": None,
+                "payload": {
+                    "time": time_str,
+                    "movement": movement,
+                    "movement_base": (parsed_movement or {}).get("base_tmc"),
+                    "approach_leg": (parsed_movement or {}).get("approach_leg"),
+                    "turn_leg": (parsed_movement or {}).get("turn_leg"),
+                    "count_value": count_value,
+                    "count_type": count_type[0] if count_type else None,
+                    "source_cell": source_cell,
+                    "source_headers": headers,
+                    "source_row": source_row,
+                    "source_line": line_no,
+                    "time_source": "csv_time_column",
+                    "header": header_meta,
+                },
+            }
+        )
 
     return rows
 

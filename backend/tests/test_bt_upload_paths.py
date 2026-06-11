@@ -10,12 +10,22 @@ from app.services.bt_upload_paths import (
 )
 
 
-def test_bt_export_csv_path() -> None:
-    path = "Data Archive BT/Export/26-120066 Bikes-001.csv"
-    assert is_bt_export_csv_path(path) is True
+def test_bt_flowed_csv_path_requires_csv_subfolder() -> None:
+    path = "Data Archive BT/Flowed/csv/Bikes/26-120066 Bikes-001.csv"
     assert is_bt_flowed_csv_path(path) is True
     assert is_valid_bt_csv_validation_path(path) is True
     assert classify_bt_plot_path(path) == "csv"
+
+
+def test_flowed_non_csv_subfolder_not_plottable() -> None:
+    txt = "Data Archive BT/flowed/Flow Notes/CS Note/no additional note.txt"
+    assert is_bt_flowed_csv_path(txt) is False
+    assert classify_bt_plot_path(txt) is None
+
+
+def test_flowed_csv_directly_under_flowed_not_plottable_in_flowed_scope() -> None:
+    path = "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv"
+    assert is_bt_flowed_csv_path(path) is False
 
 
 def test_bt_locations_list_anywhere() -> None:
@@ -26,38 +36,40 @@ def test_bt_locations_list_anywhere() -> None:
 
 def test_non_manual_count_csv_not_plottable() -> None:
     path = "Data Archive BT/Notes/26-120066 field notes.txt"
-    assert is_bt_export_csv_path(path) is False
+    assert is_bt_flowed_csv_path(path) is False
     assert classify_bt_plot_path(path) is None
 
 
-def test_export_scope_excludes_flowed_csv_with_valid_name() -> None:
+def test_flowed_csv_scope_excludes_export_and_flow_notes() -> None:
     export_path = "Data Archive BT/Export/26-120066 Bikes-001.csv"
-    flowed_path = "Data Archive BT/Flowed/Bikes/26-120066 Bikes-002.csv"
-    selection = [export_path, flowed_path]
-    assert resolve_bt_manual_count_csv_scope(selection) == "export"
-    assert classify_bt_plot_path(export_path, selection_object_names=selection) == "csv"
-    assert classify_bt_plot_path(flowed_path, selection_object_names=selection) is None
-    assert filter_bt_scoped_csv_paths(selection) == [export_path]
+    flowed_csv = "Data Archive BT/Flowed/csv/Bikes/26-120066 Bikes-002.csv"
+    flowed_txt = "Data Archive BT/flowed/Flow Notes/note.txt"
+    selection = [export_path, flowed_csv, flowed_txt]
+    assert resolve_bt_manual_count_csv_scope(selection) == "flowed"
+    assert classify_bt_plot_path(flowed_csv, selection_object_names=selection) == "csv"
+    assert classify_bt_plot_path(export_path, selection_object_names=selection) is None
+    assert classify_bt_plot_path(flowed_txt, selection_object_names=selection) is None
+    assert filter_bt_scoped_csv_paths(selection) == [flowed_csv]
 
 
-def test_all_csv_scope_when_no_export() -> None:
-    flowed = "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv"
-    other = "Data Archive BT/Flowed/random-export.csv"
-    selection = [flowed, other]
+def test_all_csv_scope_when_no_flowed_csv() -> None:
+    export_path = "Data Archive BT/Export/26-120066 Bikes-001.csv"
+    other = "Data Archive BT/Export/random.csv"
+    selection = [export_path, other]
     assert resolve_bt_manual_count_csv_scope(selection) == "all_csv"
-    assert classify_bt_plot_path(flowed, selection_object_names=selection) == "csv"
+    assert classify_bt_plot_path(export_path, selection_object_names=selection) == "csv"
     assert classify_bt_plot_path(other, selection_object_names=selection) == "csv"
     assert set(filter_bt_scoped_csv_paths(selection)) == set(selection)
 
 
-def test_flowed_bikes_path_plottable_without_export_in_batch() -> None:
-    path = "Data Archive BT/Flowed/Bikes/26-120066 Bikes-001.csv"
+def test_flowed_csv_path_plottable_in_batch() -> None:
+    path = "Data Archive BT/Flowed/csv/Bikes/26-120066 Bikes-001.csv"
     assert is_bt_export_csv_path(path) is False
     assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
     assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
 
 
-def test_legacy_manual_count_still_supported_without_export() -> None:
+def test_legacy_manual_count_still_supported_without_flowed_csv() -> None:
     path = "Manual-counts/Cars/26-430064 Cars-001.csv"
     assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
     assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
@@ -78,4 +90,4 @@ def test_normalize_plot_object_name() -> None:
     from app.services.bt_upload_paths import normalize_plot_object_name
 
     assert normalize_plot_object_name("\\FolderA\\file.csv") == "FolderA/file.csv"
-    assert normalize_plot_object_name("/Export/Bikes/file.csv") == "Export/Bikes/file.csv"
+    assert normalize_plot_object_name("/Flowed/csv/Bikes/file.csv") == "Flowed/csv/Bikes/file.csv"

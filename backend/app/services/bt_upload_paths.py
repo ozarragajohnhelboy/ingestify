@@ -7,7 +7,7 @@ from pathlib import Path
 
 _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
-_EXPORT_FOLDER_RE = re.compile(r"/export/", re.IGNORECASE)
+_FLOWED_CSV_FOLDER_RE = re.compile(r"/flowed/csv/", re.IGNORECASE)
 _PROJECT_CODE_RE = re.compile(r"\d{2}-\d{6}")
 _MANUAL_COUNT_FILENAME_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bttst\b", re.IGNORECASE), "TTST"),
@@ -56,10 +56,10 @@ def manual_count_folder_from_filename(file_name: str) -> str | None:
     return None
 
 
-def is_bt_export_csv_path(path: str) -> bool:
-    """CSV under any …/Export/… segment."""
+def is_bt_flowed_csv_path(path: str) -> bool:
+    """CSV under any …/Flowed/csv/… segment (not other Flowed subfolders)."""
     norm = normalize_object_path(path)
-    return bool(_EXPORT_FOLDER_RE.search(norm)) and norm.lower().endswith(".csv")
+    return bool(_FLOWED_CSV_FOLDER_RE.search(norm)) and norm.lower().endswith(".csv")
 
 
 def is_bt_any_csv_path(path: str) -> bool:
@@ -69,19 +69,19 @@ def is_bt_any_csv_path(path: str) -> bool:
 
 def resolve_bt_manual_count_csv_scope(object_names: list[str]) -> str:
     """
-    Export-first scope for a batch of uploaded paths.
-    - export: at least one CSV under Export/ → only those CSVs
-    - all_csv: no Export/ CSV → every .csv in the batch
+    Flowed/csv-first scope for a batch of uploaded paths.
+    - flowed: at least one CSV under Flowed/csv/ → only those CSVs
+    - all_csv: no Flowed/csv/ CSV → every .csv in the batch
     """
     norms = [normalize_object_path(p) for p in object_names if p]
-    if any(is_bt_export_csv_path(n) for n in norms):
-        return "export"
+    if any(is_bt_flowed_csv_path(n) for n in norms):
+        return "flowed"
     return "all_csv"
 
 
 def is_bt_scoped_csv_path(path: str, scope: str) -> bool:
-    if scope == "export":
-        return is_bt_export_csv_path(path)
+    if scope == "flowed":
+        return is_bt_flowed_csv_path(path)
     return is_bt_any_csv_path(path)
 
 
@@ -100,14 +100,14 @@ def is_bt_manual_count_csv_path(path: str) -> bool:
     Legacy single-path check (no batch context).
 
     Accepts:
-    - …/Export/…/*.csv
+    - …/Flowed/csv/…/*.csv
     - Manual-counts/<Type>/<file>.csv (legacy layout)
     - Any path whose basename matches NN-NNNNNN + Cars/Bikes/… (folder upload keeps tree)
     """
     norm = normalize_object_path(path)
     if not norm.lower().endswith(".csv"):
         return False
-    if _EXPORT_FOLDER_RE.search(norm):
+    if _FLOWED_CSV_FOLDER_RE.search(norm):
         return True
     parts = norm.split("/")
     if (
@@ -139,9 +139,10 @@ def normalize_plot_object_name(object_name: str) -> str:
     return normalize_object_path(object_name).lstrip("/")
 
 
-def is_bt_flowed_csv_path(path: str) -> bool:
-    """Deprecated alias — use is_bt_export_csv_path."""
-    return is_bt_export_csv_path(path)
+def is_bt_export_csv_path(path: str) -> bool:
+    """Legacy helper — Export/ CSVs are not used for plot scope (see is_bt_flowed_csv_path)."""
+    norm = normalize_object_path(path)
+    return bool(re.search(r"/export/", norm, re.IGNORECASE)) and norm.lower().endswith(".csv")
 
 
 def is_bt_locations_list_path(path: str) -> bool:
@@ -175,7 +176,7 @@ def is_valid_bt_csv_validation_path(
     *,
     selection_object_names: list[str] | None = None,
 ) -> bool:
-    """Paths eligible for pre-upload CSV content validation (Export-first when batch given)."""
+    """Paths eligible for pre-upload CSV content validation (Flowed-first when batch given)."""
     return (
         classify_bt_plot_path(
             object_name,
