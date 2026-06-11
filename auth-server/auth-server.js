@@ -58,6 +58,7 @@ const NTLM_OPTS = {
   forbidden(req, res) {
     const who = req.ntlm ? `${req.ntlm.DomainName || AD_DOMAIN}\\${req.ntlm.UserName}` : "unknown";
     console.warn("[NTLM] invalid credentials for", who);
+    // No WWW-Authenticate: NTLM — browser must not re-open the Windows login prompt.
     res.status(403).json({ error: "Invalid credentials." });
   },
 };
@@ -203,6 +204,7 @@ app.get(
 
     if (!req.ntlm?.Authenticated) {
       console.warn("[NTLM] credentials not validated against AD");
+      // Plain 401 JSON only — no WWW-Authenticate: NTLM (avoids re-prompt).
       return res.status(401).json({ error: "NTLM authentication failed — invalid or missing credentials." });
     }
 
