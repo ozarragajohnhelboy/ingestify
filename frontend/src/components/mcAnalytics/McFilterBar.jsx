@@ -56,20 +56,6 @@ const EXPORT_FORMATS = [
   },
 ];
 
-const EXPORT_COLUMNS = [
-  { key: "interval_start", label: "Timestamp",                required: true  },
-  { key: "count_value",    label: "Volume Count",             required: true  },
-  { key: "movement",       label: "Movement / Direction",     required: false },
-  { key: "lane",           label: "Lane Number",              required: false },
-  { key: "date_key",       label: "Date Key (YYYY-MM-DD)",    required: false, derived: true },
-  { key: "hour_interval",  label: "Hour Interval (HH:mm)",    required: false, derived: true },
-  { key: "day_of_week",    label: "Day of Week",              required: false, derived: true },
-  { key: "peak_period",    label: "Peak Period Label",         required: false, derived: true },
-  { key: "class_type",     label: "Vehicle Class (FHWA)",     required: false },
-];
-
-const DEFAULT_COLS = EXPORT_COLUMNS.filter((c) => c.required || c.derived).map((c) => c.key);
-
 function parseDirectionFileMeta(fileName) {
   const stem = String(fileName || "")
     .trim()
@@ -194,7 +180,6 @@ export default function McFilterBar({
   const [includeStats,    setIncludeStats]    = useState(true);
   const [appendTimestamp, setAppendTimestamp] = useState(false);
   const [customFileName,  setCustomFileName]  = useState("");
-  const [selectedCols,    setSelectedCols]    = useState(DEFAULT_COLS);
   const [exportAllDirections, setExportAllDirections] = useState(false);
   const [exportLoading,   setExportLoading]   = useState(false);
   const activeFileDirection = parseDirectionFileMeta(activeFile?.fileName);
@@ -246,14 +231,6 @@ export default function McFilterBar({
     setTimeInterval?.(`custom:${mins}`);
   };
 
-  const toggleCol = (key) => {
-    const col = EXPORT_COLUMNS.find((c) => c.key === key);
-    if (col?.required) return;
-    setSelectedCols((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-    );
-  };
-
   const handleExport = async () => {
     setExportLoading(true);
     await new Promise((r) => setTimeout(r, 100));
@@ -276,7 +253,6 @@ export default function McFilterBar({
       fileName: filenameInput || defaultFileBaseName || "metrocount-export",
       appendTimestamp,
       stats,
-      selectedCols,
       report: {
         fileName: filenameInput || defaultFileBaseName || "metrocount-export",
         projectId: activeFile?.projectId || "",
@@ -764,210 +740,48 @@ export default function McFilterBar({
 
           {/* ── EXPORT PANEL ───────────────────────────────────────────── */}
           {advPanel === "export" && (
-            <div className={`p-5 grid grid-cols-1 gap-5 ${isCsvOnlyMode ? "md:grid-cols-2" : "md:grid-cols-3"}`}>
-
-              {/* Format picker */}
-              {!isCsvOnlyMode && (
-                <div className="space-y-2">
-                  <span className={`text-[10px] font-bold uppercase tracking-widest block ${d ? "text-slate-400" : "text-slate-500"}`}>
-                    Output Format
-                  </span>
-                  <div className="space-y-1.5">
-                    {exportFormats.map((fmt) => (
-                      <label
-                        key={fmt.value}
-                        className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
-                          exportFormat === fmt.value
-                            ? d ? "border-blue-500 bg-blue-600/10" : "border-blue-500 bg-blue-50"
-                            : d ? "border-slate-700 hover:border-slate-600 bg-slate-800/20"
-                                : "border-slate-200 hover:border-slate-300"
-                        }`}
-                      >
-                        <input
-                          type="radio" name="exportFmt" value={fmt.value}
-                          checked={exportFormat === fmt.value}
-                          onChange={() => setExportFormat(fmt.value)}
-                          className="mt-0.5 accent-blue-500 shrink-0"
-                        />
-                        <div className="flex-1 min-w-0">
-                          <span className={`text-[11px] font-bold ${exportFormat === fmt.value ? "text-blue-400" : d ? "text-slate-200" : "text-slate-700"}`}>
-                            {fmt.label}
-                          </span>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Column selection */}
-              <div className="space-y-2">
-                <span className={`text-[10px] font-bold uppercase tracking-widest block ${d ? "text-slate-400" : "text-slate-500"}`}>
-                  Column Selection
-                </span>
-                <div className={`rounded-xl border overflow-hidden ${d ? "border-slate-700" : "border-slate-200"}`}>
-                  {EXPORT_COLUMNS.map((col) => (
-                    <label
-                      key={col.key}
-                      className={`flex items-center gap-2.5 px-3 py-2.5 border-b last:border-b-0 transition-all ${
-                        d ? "border-slate-700/60 hover:bg-slate-800/50" : "border-slate-100 hover:bg-slate-50"
-                      } ${col.required ? "cursor-default" : "cursor-pointer"}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selectedCols.includes(col.key)}
-                        onChange={() => toggleCol(col.key)}
-                        disabled={col.required}
-                        className="accent-blue-500 disabled:opacity-40 shrink-0"
-                      />
-                      <span className={`text-[11px] font-medium flex-1 ${d ? "text-slate-200" : "text-slate-700"}`}>
-                        {col.label}
-                      </span>
-                      {col.required && (
-                        <span className={`text-[8px] font-bold px-1 rounded ${d ? "bg-slate-700 text-slate-500" : "bg-slate-100 text-slate-400"}`}>
-                          req
-                        </span>
-                      )}
-                      {col.derived && !col.required && (
-                        <span className={`text-[8px] font-bold px-1 rounded ${d ? "bg-blue-900/50 text-blue-400" : "bg-blue-50 text-blue-500"}`}>
-                          derived
-                        </span>
-                      )}
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              {/* Options + run */}
-              <div className="space-y-3">
-                <span className={`text-[10px] font-bold uppercase tracking-widest block ${d ? "text-slate-400" : "text-slate-500"}`}>
-                  Export Options
-                </span>
-
-                {/* Filename */}
+            <div className="p-5 max-w-md">
+              <div className="space-y-4">
                 <div>
                   <label className={`text-[9px] font-semibold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                     Custom Filename
                   </label>
-                  {isCsvOnlyMode ? (
-                    <div className={`mt-1 flex items-center rounded-md border overflow-hidden ${
-                      d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-300"
-                    }`}>
-                      <input
-                        type="text"
-                        placeholder={defaultFileBaseName || "metrocount-export"}
-                        value={customFileName}
-                        onChange={(e) => setCustomFileName(e.target.value)}
-                        className={`w-full text-[11px] px-2.5 py-1.5 outline-none font-mono border-0 ${
-                          d ? "bg-slate-800 text-slate-200 focus:border-blue-500"
-                            : "bg-white text-slate-700"
-                        }`}
-                      />
-                      <span className={`text-[10px] px-2.5 py-1.5 font-mono border-l ${d ? "border-slate-700 text-slate-400" : "border-slate-300 text-slate-500"}`}>
-                        {exportFileExtension}
-                      </span>
-                    </div>
-                  ) : (
+                  <div className={`mt-1 flex items-center rounded-md border overflow-hidden ${
+                    d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-300"
+                  }`}>
                     <input
                       type="text"
                       placeholder={defaultFileBaseName || "metrocount-export"}
                       value={customFileName}
                       onChange={(e) => setCustomFileName(e.target.value)}
-                      className={`mt-1 w-full text-[11px] rounded-md border px-2.5 py-1.5 outline-none font-mono ${
-                        d ? "bg-slate-800 border-slate-700 text-slate-200 focus:border-blue-500"
-                          : "bg-white border-slate-300 text-slate-700"
+                      className={`w-full text-[11px] px-2.5 py-1.5 outline-none font-mono border-0 ${
+                        d ? "bg-slate-800 text-slate-200" : "bg-white text-slate-700"
                       }`}
                     />
-                  )}
-                </div>
-
-                {/* Toggle switches */}
-                <div className={`rounded-xl border overflow-hidden ${d ? "border-slate-700" : "border-slate-200"}`}>
-                  {canExportAllDirections && (
-                    <label
-                      className={`flex items-center justify-between gap-3 px-3 py-2.5 cursor-pointer border-b ${
-                        d ? "border-slate-700/60 hover:bg-slate-800/40" : "border-slate-100 hover:bg-slate-50"
-                      }`}
-                    >
-                      <div>
-                        <div className={`text-[11px] font-medium ${d ? "text-slate-200" : "text-slate-700"}`}>
-                          Export all bounds/directions
-                        </div>
-                        <div className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-                          Exports one worksheet per bound for {activeFileDirection?.baseKey || "this site"} plus a Totals worksheet (.xlsx)
-                        </div>
-                      </div>
-                      <div
-                        onClick={(e) => { e.preventDefault(); setExportAllDirections(!exportAllDirections); }}
-                        className={`w-9 h-5 rounded-full border-2 relative transition-all shrink-0 cursor-pointer ${
-                          exportAllDirections ? "bg-blue-600 border-blue-500"
-                            : d ? "bg-slate-700 border-slate-600" : "bg-slate-200 border-slate-300"
-                        }`}
-                      >
-                        <div className={`w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all ${exportAllDirections ? "left-4" : "left-0.5"}`} />
-                      </div>
-                    </label>
-                  )}
-                  {[
-                    { label: "Append timestamp",         desc: "Adds epoch suffix to filename",          val: appendTimestamp, set: setAppendTimestamp },
-                    { label: "Inject audit header",      desc: "Prepend metadata comment block",         val: includeMetadata, set: setIncludeMetadata },
-                    { label: "Include summary stats",    desc: "Append totals and averages section",     val: includeStats,    set: setIncludeStats    },
-                  ].map((opt, i) => (
-                    <label
-                      key={i}
-                      className={`flex items-center justify-between gap-3 px-3 py-2.5 cursor-pointer border-b last:border-b-0 ${
-                        d ? "border-slate-700/60 hover:bg-slate-800/40" : "border-slate-100 hover:bg-slate-50"
-                      }`}
-                    >
-                      <div>
-                        <div className={`text-[11px] font-medium ${d ? "text-slate-200" : "text-slate-700"}`}>{opt.label}</div>
-                        <div className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>{opt.desc}</div>
-                      </div>
-                      <div
-                        onClick={(e) => { e.preventDefault(); opt.set(!opt.val); }}
-                        className={`w-9 h-5 rounded-full border-2 relative transition-all shrink-0 cursor-pointer ${
-                          opt.val ? "bg-blue-600 border-blue-500"
-                                  : d ? "bg-slate-700 border-slate-600" : "bg-slate-200 border-slate-300"
-                        }`}
-                      >
-                        <div className={`w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all ${opt.val ? "left-4" : "left-0.5"}`} />
-                      </div>
-                    </label>
-                  ))}
-                </div>
-
-                {/* Run export block */}
-                <div className={`p-3.5 rounded-xl border ${d ? "bg-slate-800/30 border-slate-700" : "bg-slate-50 border-slate-200"}`}>
-                  <div className="flex items-center justify-between mb-3">
-                    <div>
-                      <div className={`text-[10px] font-bold ${d ? "text-slate-300" : "text-slate-600"}`}>
-                        {useMultiSheetExport
-                          ? `XLSX · ${allDirectionalFiles.length} directions + Totals`
-                          : (exportFormats.find((f) => f.value === exportFormat)?.label || "CSV")}
-                      </div>
-                      <div className={`text-[9px] font-mono mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
-                        {useMultiSheetExport
-                          ? `${allDirectionalFiles.length + 1} worksheets`
-                          : `${rows.length.toLocaleString()} rows · ${selectedCols.length} columns`}
-                      </div>
-                    </div>
+                    <span className={`text-[10px] px-2.5 py-1.5 font-mono border-l ${d ? "border-slate-700 text-slate-400" : "border-slate-300 text-slate-500"}`}>
+                      {exportFileExtension}
+                    </span>
                   </div>
-                  <button
-                    onClick={handleExport}
-                    disabled={exportLoading}
-                    className={`w-full py-2 rounded-lg font-bold text-[12px] flex items-center justify-center gap-2 transition-all ${
-                      exportLoading
-                        ? d ? "bg-slate-700 text-slate-500 cursor-not-allowed"
-                            : "bg-slate-200 text-slate-400 cursor-not-allowed"
-                        : "bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm"
-                    }`}
-                  >
-                    {exportLoading
-                      ? <><span className="animate-spin inline-block">⟳</span> Generating...</>
-                      : <><span>⚡</span> Run Export</>
-                    }
-                  </button>
+                  <p className={`text-[10px] mt-1.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
+                    {kind === "class" ? "Class" : "Volume"} export uses the standard fixed column layout.
+                  </p>
                 </div>
+
+                <button
+                  onClick={handleExport}
+                  disabled={exportLoading}
+                  className={`w-full py-2.5 rounded-lg font-bold text-[12px] flex items-center justify-center gap-2 transition-all ${
+                    exportLoading
+                      ? d ? "bg-slate-700 text-slate-500 cursor-not-allowed"
+                          : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                      : "bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm"
+                  }`}
+                >
+                  {exportLoading
+                    ? <><span className="animate-spin inline-block">⟳</span> Generating...</>
+                    : <><span>⚡</span> Run Export</>
+                  }
+                </button>
               </div>
             </div>
           )}

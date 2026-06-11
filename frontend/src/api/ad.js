@@ -5,28 +5,9 @@ import axios from "axios";
 import { api } from "./client.js";
 
 const AUTH_BASE = "/auth";   // proxied to auth-server via Apache/nginx
-const AUTH_DENIED_KEY = "bt_auth_denied";
 
 /** Refresh when less than this many ms remain before JWT expiry. */
 const REFRESH_LEAD_MS = 60 * 60 * 1000;
-
-/** True after NTLM login failed or was denied — blocks re-prompt for this tab session. */
-export function isAuthDenied() {
-  return sessionStorage.getItem(AUTH_DENIED_KEY) === "1";
-}
-
-function markAuthDenied() {
-  sessionStorage.setItem(AUTH_DENIED_KEY, "1");
-  sessionStorage.removeItem("bt_jwt");
-}
-
-function clearAuthDenied() {
-  sessionStorage.removeItem(AUTH_DENIED_KEY);
-}
-
-function isAuthFailureStatus(status) {
-  return status === 401 || status === 403;
-}
 
 function decodeJwtPayload(token) {
   try {
@@ -77,19 +58,13 @@ export async function refreshAuthToken() {
  * NTLM via express-ntlm — browser handles auth (native prompt on IP, seamless on hostname).
  */
 export async function bootstrapAuth() {
-  if (isAuthDenied()) return null;
-
   try {
     const { data } = await axios.get(`${AUTH_BASE}/api/auth/ntlm`, { withCredentials: true });
     if (data?.token) {
       sessionStorage.setItem("bt_jwt", data.token);
-      clearAuthDenied();
       return data.user;
     }
-  } catch (error) {
-    if (isAuthFailureStatus(error.response?.status)) {
-      markAuthDenied();
-    }
+  } catch {
     return null;
   }
 
@@ -105,8 +80,6 @@ export async function ensureAuth() {
 
 /** Use existing JWT if /api/ad/me succeeds; otherwise re-run NTLM. */
 export async function ensureValidAuth() {
-  if (isAuthDenied()) return null;
-
   const token = sessionStorage.getItem("bt_jwt");
   if (token) {
     try {

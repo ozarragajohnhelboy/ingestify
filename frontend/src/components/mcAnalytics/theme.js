@@ -18,8 +18,8 @@ export function getMcTheme(d, heatmap) {
     chipOff: d ? "border-slate-600/50 text-slate-400 hover:border-slate-500 hover:text-slate-300" : "border-slate-200 text-slate-500 hover:border-slate-300",
     palette: d ? CLASS_PALETTE_DARK : CLASS_PALETTE_LIGHT,
     heatBg(val) {
-      if (!val) return heatLow;
-      return heatCellColor(val, heatmap.max) ?? heatLow;
+      if (val == null || val === 0) return heatLow;
+      return heatCellColor(val, heatmap.max, heatmap.min ?? 0) ?? heatLow;
     },
   };
 }

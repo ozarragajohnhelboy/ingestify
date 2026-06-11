@@ -383,7 +383,7 @@ def test_two_tube_prn_preupload_only_checks_file_type(tmp_path) -> None:
     assert errors == []
 
 
-def test_two_tube_prn_preupload_rejects_negative_counts(tmp_path) -> None:
+def test_two_tube_prn_preupload_accepts_negative_counts(tmp_path) -> None:
     lines = _numeric_site_two_tube_prn_lines()
     lines[-1] = "01 01 0 0015 -0020"
     path = tmp_path / "311000099.prn"
@@ -391,7 +391,23 @@ def test_two_tube_prn_preupload_rejects_negative_counts(tmp_path) -> None:
 
     errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
     assert kind == "volume"
-    assert any("negative" in err.lower() for err in errors)
+    assert errors == []
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["rows"][-1]["lane_1"] == -20
+
+    normalized = normalize_mc_txt_rows(
+        {
+            **parsed,
+            "kind": "volume",
+            "source_file": "311000099.prn",
+            "movement": "NT",
+        },
+    )
+    negative_rows = [row for row in normalized if (row.get("count_value") or 0) < 0]
+    assert len(negative_rows) == 1
+    assert negative_rows[0]["count_value"] == -20
 
 
 def test_two_tube_prn_preupload_rejects_non_numeric_counts(tmp_path) -> None:

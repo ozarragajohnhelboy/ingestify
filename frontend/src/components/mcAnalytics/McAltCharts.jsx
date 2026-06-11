@@ -5,14 +5,25 @@ import {
   CartesianGrid, Tooltip,
   XAxis, YAxis, ZAxis,
 } from "recharts";
-import { heatCellColor, HEAT_GRADIENT_LEGEND } from "./utils.js";
+import { chartScrollClass } from "./McChartPrimitives.jsx";
+import {
+  chartValueExtents,
+  chartYAxisDomain,
+  finiteChartValue,
+  heatCellColor,
+  HEAT_GRADIENT_LEGEND,
+  isNegativeChartValue,
+  isNullChartValue,
+} from "./utils.js";
 // €€ Matrix/Table chart €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
-  const maxVal = Math.max(...data.map((r) => Number(r[valueKey]) || 0), 1);
+  const { min, max, absMax } = chartValueExtents(data, valueKey);
+  const maxVal = Math.max(max, 1);
   const accent = d ? [56, 189, 248] : [37, 99, 235];
-  const totalSum = data.reduce((s, r) => s + (Number(r[valueKey]) || 0), 0);
+  const negativeAccent = d ? [236, 72, 153] : [219, 39, 119];
+  const totalSum = data.reduce((s, r) => s + finiteChartValue(r[valueKey], 0), 0);
   return (
-    <div className="overflow-auto" style={{ maxHeight: height }}>
+    <div className={`overflow-auto ${chartScrollClass(d)}`} style={{ maxHeight: height }}>
       <table className="w-full text-xs border-collapse">
         <thead>
           <tr className={d ? "bg-slate-700/60" : "bg-slate-100"}>
@@ -24,22 +35,27 @@ export function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
         </thead>
         <tbody>
           {data.map((row, i) => {
-            const isNull = row[valueKey] == null;
-            const val = isNull ? 0 : Number(row[valueKey]) || 0;
-            const pct = (val / maxVal) * 100;
-            const share = totalSum > 0 ? ((val / totalSum) * 100).toFixed(1) : "0.0";
+            const isNull = isNullChartValue(row[valueKey]);
+            const isNegative = isNegativeChartValue(row[valueKey]);
+            const val = isNull ? 0 : finiteChartValue(row[valueKey], 0);
+            const pct = (Math.abs(val) / Math.max(absMax, 1)) * 100;
+            const share = totalSum !== 0 ? ((val / totalSum) * 100).toFixed(1) : "0.0";
+            const barAccent = isNegative ? negativeAccent : accent;
             return (
               <tr key={i} className={`border-t ${
                 isNull
                   ? d ? "border-red-900/40 bg-red-950/20" : "border-red-100 bg-red-50/60"
+                  : isNegative
+                    ? d ? "border-pink-900/30 bg-pink-950/10" : "border-pink-100 bg-pink-50/40"
                   : d ? "border-slate-700/40 hover:bg-slate-700/30" : "border-slate-100 hover:bg-slate-50"
               } transition-colors`}>
-                <td className={`px-3 py-1.5 font-medium ${isNull ? (d ? "text-red-400" : "text-red-600") : (d ? "text-slate-300" : "text-slate-700")}`}>
+                <td className={`px-3 py-1.5 font-medium ${isNull ? (d ? "text-red-400" : "text-red-600") : isNegative ? (d ? "text-pink-300" : "text-pink-700") : (d ? "text-slate-300" : "text-slate-700")}`}>
                   {row[labelKey]}
                   {isNull && <span className={`ml-1.5 text-[9px] px-1 py-0.5 rounded font-bold ${d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-600"}`}>MISSING</span>}
+                  {isNegative && <span className={`ml-1.5 text-[9px] px-1 py-0.5 rounded font-bold ${d ? "bg-pink-500/20 text-pink-300" : "bg-pink-100 text-pink-700"}`}>NEG</span>}
                 </td>
-                <td className={`px-3 py-1.5 text-right font-mono font-semibold ${isNull ? (d ? "text-red-400" : "text-red-500") : (d ? "text-slate-100" : "text-slate-900")}`}>
-                  {isNull ? "â€”" : val.toLocaleString()}
+                <td className={`px-3 py-1.5 text-right font-mono font-semibold ${isNull ? (d ? "text-red-400" : "text-red-500") : isNegative ? (d ? "text-pink-300" : "text-pink-700") : (d ? "text-slate-100" : "text-slate-900")}`}>
+                  {isNull ? "—" : val.toLocaleString()}
                 </td>
                 <td className="px-3 py-1.5 w-32">
                   {isNull ? (
@@ -47,12 +63,12 @@ export function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
                       style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.15)"} 0px, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.15)"} 3px, transparent 3px, transparent 8px)` }} />
                   ) : (
                     <div className={`h-4 rounded-sm overflow-hidden ${d ? "bg-slate-700" : "bg-slate-200"}`}>
-                      <div className="h-full rounded-sm transition-all" style={{ width: `${pct}%`, backgroundColor: `rgba(${accent[0]},${accent[1]},${accent[2]},0.8)` }} />
+                      <div className="h-full rounded-sm transition-all" style={{ width: `${pct}%`, backgroundColor: `rgba(${barAccent[0]},${barAccent[1]},${barAccent[2]},0.8)` }} />
                     </div>
                   )}
                 </td>
-                <td className={`px-3 py-1.5 text-right font-mono text-[11px] ${isNull ? (d ? "text-red-400" : "text-red-500") : (d ? "text-slate-400" : "text-slate-500")}`}>
-                  {isNull ? "â€”" : `${share}%`}
+                <td className={`px-3 py-1.5 text-right font-mono text-[11px] ${isNull ? (d ? "text-red-400" : "text-red-500") : isNegative ? (d ? "text-pink-300" : "text-pink-600") : (d ? "text-slate-400" : "text-slate-500")}`}>
+                  {isNull ? "—" : `${share}%`}
                 </td>
               </tr>
             );
@@ -65,15 +81,21 @@ export function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
 
 // €€ Bubble chart (single series) €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }) {
-  const maxVal = Math.max(...data.map((r) => Number(r[valueKey]) || 0), 1);
+  const { absMax } = chartValueExtents(data, valueKey);
+  const maxVal = Math.max(absMax, 1);
+  const yDomain = chartYAxisDomain(data, valueKey);
   const scatterData = data
-    .map((row, i) => ({
-      x: i,
-      y: Number(row[valueKey]) || 0,
-      z: Math.max(8, Math.sqrt((Number(row[valueKey]) || 0) / maxVal) * 40),
-      label: row[labelKey],
-      isNull: row[valueKey] == null,
-    }))
+    .map((row, i) => {
+      const raw = finiteChartValue(row[valueKey], 0);
+      return {
+        x: i,
+        y: raw,
+        z: Math.max(8, Math.sqrt(Math.abs(raw) / maxVal) * 40),
+        label: row[labelKey],
+        isNull: isNullChartValue(row[valueKey]),
+        isNegative: isNegativeChartValue(row[valueKey]),
+      };
+    })
     .filter((pt) => !pt.isNull);
   const axisColor = d ? "#64748b" : "#94a3b8";
   const gridColor = d ? "rgba(71,85,105,0.2)" : "rgba(148,163,184,0.15)";
@@ -84,7 +106,7 @@ export function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }
         <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v}
           tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false}
           interval={Math.max(0, Math.floor(data.length / 10))} />
-        <YAxis type="number" dataKey="y" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+        <YAxis type="number" dataKey="y" domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
         <ZAxis type="number" dataKey="z" range={[20, 900]} />
         <Tooltip cursor={{ strokeDasharray: "3 3" }} content={(props) => {
           if (!props.active || !props.payload?.length) return null;
@@ -92,7 +114,7 @@ export function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }
           return (
             <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
               <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{pt.label}</p>
-              <p style={{ color }}><strong>{Number(pt.y).toLocaleString()}</strong> vehicles</p>
+              <p style={{ color: pt.isNegative ? (d ? "#ec4899" : "#db2777") : color }}><strong>{Number(pt.y).toLocaleString()}</strong> vehicles</p>
             </div>
           );
         }} />
@@ -104,26 +126,31 @@ export function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }
 
 // €€ Inline heatmap (single series) €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220 }) {
-  const vals = data.map((r) => (r[valueKey] == null ? 0 : Number(r[valueKey]) || 0));
-  const maxVal = Math.max(...vals, 1);
-  const cellBg = (val) => heatCellColor(val, maxVal) ?? (d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)");
-  const heatTextColor = (val, isNull) => {
+  const { min, max } = chartValueExtents(data, valueKey);
+  const maxVal = Math.max(max, 1);
+  const minVal = Math.min(min, 0);
+  const cellBg = (val) => heatCellColor(val, maxVal, minVal) ?? (d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)");
+  const heatTextColor = (val, isNull, isNegative) => {
     if (isNull) return d ? "#f87171" : "#dc2626";
+    if (isNegative) return "#1e293b";
     if (val === 0) return d ? "#ffffff" : "#1e293b";
     return "#1e293b";
   };
   const perRow = Math.ceil(Math.sqrt(data.length * 1.5));
   const nullCount = data.filter(row => row[valueKey] == null).length;
   return (
-    <div style={{ maxHeight: height, overflowY: "auto" }}>
+    <div className={chartScrollClass(d)} style={{ maxHeight: height, overflowY: "auto" }}>
       <div className="flex flex-wrap gap-1 p-1">
         {data.map((row, i) => {
-          const isNull = row[valueKey] == null;
-          const val = isNull ? 0 : Number(row[valueKey]) || 0;
+          const isNull = isNullChartValue(row[valueKey]);
+          const isNegative = isNegativeChartValue(row[valueKey]);
+          const val = isNull ? 0 : finiteChartValue(row[valueKey], 0);
           return (
             <div
               key={i}
-              title={isNull ? `${row[labelKey]}: Missing / No data (gap in database)` : `${row[labelKey]}: ${val.toLocaleString()} vehicles`}
+              title={isNull
+                ? `${row[labelKey]}: Missing / No data (gap in database)`
+                : `${row[labelKey]}: ${val.toLocaleString()} vehicles${isNegative ? " (negative)" : ""}`}
               className="flex flex-col items-center justify-center rounded text-center transition-all cursor-default hover:ring-2"
               style={{
                 width: `calc(${100 / perRow}% - 4px)`,
@@ -132,14 +159,19 @@ export function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220
                 background: isNull
                   ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 0px, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 9px)`
                   : cellBg(val),
-                color: heatTextColor(val, isNull),
-                border: isNull ? `2px dashed ${d ? "rgba(239,68,68,0.5)" : "rgba(220,38,38,0.4)"}` : "none",
-                outlineColor: isNull ? (d ? "#ef4444" : "#dc2626") : (d ? "#3b82f6" : "#2563eb"),
+                color: heatTextColor(val, isNull, isNegative),
+                border: isNull
+                  ? `2px dashed ${d ? "rgba(239,68,68,0.5)" : "rgba(220,38,38,0.4)"}`
+                  : isNegative
+                    ? `2px solid ${d ? "#ec4899" : "#db2777"}`
+                    : "none",
+                outlineColor: isNull ? (d ? "#ef4444" : "#dc2626") : isNegative ? (d ? "#ec4899" : "#db2777") : (d ? "#3b82f6" : "#2563eb"),
               }}
             >
               <span className="text-[10px] font-bold leading-tight truncate w-full text-center">{row[labelKey]}</span>
               <span className="text-[9px] mt-0.5">{isNull ? "—" : val.toLocaleString()}</span>
               {isNull && <span className="text-[8px] mt-0.5 font-bold">GAP</span>}
+              {isNegative && <span className="text-[8px] mt-0.5 font-bold">NEG</span>}
             </div>
           );
         })}
@@ -152,6 +184,10 @@ export function InlineHeatmap({ data, labelKey, valueKey, color, d, height = 220
           <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 0px, ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.18)"} 3px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 3px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 7px)`, borderColor: `${d ? "rgba(239,68,68,0.5)" : "rgba(220,38,38,0.4)"}` }} />
           <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing ({nullCount})</span>
         </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block w-4 h-4 rounded-sm" style={{ backgroundColor: d ? "#ec4899" : "#db2777" }} />
+          <span className={`text-[9px] font-semibold ${d ? "text-pink-400" : "text-pink-600"}`}>Negative</span>
+        </span>
       </div>
     </div>
   );
@@ -162,7 +198,7 @@ export function MatrixMultiChart({ data, labelKey, seriesKeys, seriesNames, colo
   const totals = seriesKeys.map((key) => data.reduce((s, row) => s + (Number(row[key]) || 0), 0));
   const grandTotal = totals.reduce((s, v) => s + v, 0);
   return (
-    <div className="overflow-auto" style={{ maxHeight: height }}>
+    <div className={`overflow-auto ${chartScrollClass(d)}`} style={{ maxHeight: height }}>
       <table className="w-full text-xs border-collapse">
         <thead>
           <tr className={d ? "bg-slate-700/60" : "bg-slate-100"}>
@@ -207,19 +243,21 @@ export function MatrixMultiChart({ data, labelKey, seriesKeys, seriesNames, colo
 
 // €€ Multi-series heatmap €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, d, height = 300 }) {
-  const allVals = data.flatMap((row) => seriesKeys.map((k) => Number(row[k]) || 0));
-  const maxVal = Math.max(...allVals, 1);
+  const allVals = data.flatMap((row) => seriesKeys.map((k) => finiteChartValue(row[k], 0)));
+  const maxVal = Math.max(...allVals.map((v) => (v > 0 ? v : 0)), 1);
+  const minVal = Math.min(...allVals.map((v) => (v < 0 ? v : 0)), 0);
   const cellBg = (val) => {
     if (val === 0) return d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)";
-    return heatCellColor(val, maxVal) ?? (d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)");
+    return heatCellColor(val, maxVal, minVal) ?? (d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)");
   };
-  const textColor = (val, isNull) => {
+  const textColor = (val, isNull, isNegative) => {
     if (isNull) return d ? "#f87171" : "#dc2626";
+    if (isNegative) return "#1e293b";
     if (val === 0) return d ? "#ffffff" : "#1e293b";
     return "#1e293b";
   };
   return (
-    <div className="overflow-auto" style={{ maxHeight: height }}>
+    <div className={`overflow-auto ${chartScrollClass(d)}`} style={{ maxHeight: height }}>
       <table className="text-xs border-collapse w-full">
         <thead>
           <tr className={d ? "bg-slate-700/60" : "bg-slate-100"}>
@@ -236,18 +274,21 @@ export function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, 
             <tr key={i} className={`border-t ${d ? "border-slate-700/30" : "border-slate-100"}`}>
               <td className={`px-3 py-1 font-medium ${d ? "text-slate-300" : "text-slate-700"}`}>{row[labelKey]}</td>
               {seriesKeys.map((key) => {
-                const val = Number(row[key]) || 0;
-                const isNull = row[key] == null;
+                const isNull = isNullChartValue(row[key]);
+                const isNegative = isNegativeChartValue(row[key]);
+                const val = isNull ? 0 : finiteChartValue(row[key], 0);
                 return (
                   <td key={key} className="px-1 py-0.5">
                     <div
-                      title={isNull ? `${row[labelKey]} / ${key}: Missing / Gap` : `${row[labelKey]} / ${key}: ${val.toLocaleString()}`}
+                      title={isNull
+                        ? `${row[labelKey]} / ${key}: Missing / Gap`
+                        : `${row[labelKey]} / ${key}: ${val.toLocaleString()}${isNegative ? " (negative)" : ""}`}
                       className="rounded text-center text-[10px] font-semibold py-1 border"
                       style={{
                         background: isNull ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 4px, ${d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.05)"} 8px)` : cellBg(val),
-                        color: textColor(val, isNull),
-                        borderColor: isNull ? (d ? "#ef4444" : "#dc2626") : "transparent",
-                        borderWidth: isNull ? "2px" : "1px",
+                        color: textColor(val, isNull, isNegative),
+                        borderColor: isNull ? (d ? "#ef4444" : "#dc2626") : isNegative ? (d ? "#ec4899" : "#db2777") : "transparent",
+                        borderWidth: isNull || isNegative ? "2px" : "1px",
                       }}
                     >
                       {isNull ? "GAP" : val.toLocaleString()}
@@ -265,6 +306,8 @@ export function MultiHeatmap({ data, labelKey, seriesKeys, seriesNames, colors, 
         <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {maxVal.toLocaleString()}</span>
         <span className="ml-2 inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, transparent 3px, transparent 6px)`, borderColor: d ? "#ef4444" : "#dc2626" }} />
         <span className={`text-[9px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing</span>
+        <span className="inline-block w-4 h-4 rounded-sm" style={{ backgroundColor: d ? "#ec4899" : "#db2777" }} />
+        <span className={`text-[9px] font-semibold ${d ? "text-pink-400" : "text-pink-600"}`}>Negative</span>
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import { fmtTs } from "./utils.js";
 const CATEGORY_COLORS = {
   missing_timestamps: { light: "#dc2626", dark: "#ef4444" },
   missing_data: { light: "#d97706", dark: "#f59e0b" },
+  negative_values: { light: "#db2777", dark: "#ec4899" },
   sudden_rise: { light: "#059669", dark: "#34d399" },
   sudden_drop: { light: "#7c3aed", dark: "#a78bfa" },
   duplicate_timestamps: { light: "#0891b2", dark: "#22d3ee" },
@@ -23,34 +24,60 @@ function issueChipCls(count, d, tone = "default") {
   return d ? "bg-green-500/15 text-green-300 border-green-700/40" : "bg-green-50 text-green-700 border-green-200";
 }
 
-function ValidationBanner({ d, validationPassed, status, totalIssues, categoriesAffected }) {
-  const passCls = d
-    ? "border-emerald-500/30 bg-gradient-to-br from-emerald-950/40 to-slate-800/60"
-    : "border-emerald-200 bg-gradient-to-br from-emerald-50 to-white";
-  const failCls = d
-    ? "border-red-500/30 bg-gradient-to-br from-red-950/40 to-slate-800/60"
-    : "border-red-200 bg-gradient-to-br from-red-50 to-white";
+const VALIDATION_TIERS = {
+  PASSED: {
+    card: (d) => d
+      ? "border-emerald-500/30 bg-gradient-to-br from-emerald-950/40 to-slate-800/60"
+      : "border-emerald-200 bg-gradient-to-br from-emerald-50 to-white",
+    icon: (d) => d ? "bg-emerald-500/20 ring-1 ring-emerald-500/30" : "bg-emerald-100 ring-1 ring-emerald-200",
+    iconColor: (d) => d ? "text-emerald-400" : "text-emerald-600",
+    badge: (d) => d ? "bg-emerald-500/15 text-emerald-300 border-emerald-600/40" : "bg-emerald-100 text-emerald-800 border-emerald-200",
+    dot: (d) => d ? "bg-emerald-400" : "bg-emerald-500",
+    score: (d) => d ? "text-emerald-300" : "text-emerald-700",
+    message: () => "Quality score 100 — no data quality issues detected.",
+  },
+  WARNING: {
+    card: (d) => d
+      ? "border-amber-500/30 bg-gradient-to-br from-amber-950/35 to-slate-800/60"
+      : "border-amber-200 bg-gradient-to-br from-amber-50 to-white",
+    icon: (d) => d ? "bg-amber-500/20 ring-1 ring-amber-500/30" : "bg-amber-100 ring-1 ring-amber-200",
+    iconColor: (d) => d ? "text-amber-400" : "text-amber-600",
+    badge: (d) => d ? "bg-amber-500/15 text-amber-300 border-amber-600/40" : "bg-amber-100 text-amber-800 border-amber-200",
+    dot: (d) => d ? "bg-amber-400" : "bg-amber-500",
+    score: (d) => d ? "text-amber-300" : "text-amber-700",
+    message: (totalIssues, categoriesAffected) =>
+      `Quality score reduced by ${totalIssues.toLocaleString()} issue${totalIssues === 1 ? "" : "s"} across ${categoriesAffected} categor${categoriesAffected === 1 ? "y" : "ies"}. Review before reporting.`,
+  },
+  FAILED: {
+    card: (d) => d
+      ? "border-red-500/30 bg-gradient-to-br from-red-950/40 to-slate-800/60"
+      : "border-red-200 bg-gradient-to-br from-red-50 to-white",
+    icon: (d) => d ? "bg-red-500/20 ring-1 ring-red-500/30" : "bg-red-100 ring-1 ring-red-200",
+    iconColor: (d) => d ? "text-red-400" : "text-red-600",
+    badge: (d) => d ? "bg-red-500/15 text-red-300 border-red-600/40" : "bg-red-100 text-red-800 border-red-200",
+    dot: (d) => d ? "bg-red-400" : "bg-red-500",
+    score: (d) => d ? "text-red-300" : "text-red-700",
+    message: (totalIssues, categoriesAffected) =>
+      `Critical validation failures detected — ${totalIssues.toLocaleString()} issue${totalIssues === 1 ? "" : "s"} across ${categoriesAffected} categor${categoriesAffected === 1 ? "y" : "ies"}.`,
+  },
+};
+
+function ValidationBanner({ d, status, qualityScore, totalIssues, categoriesAffected }) {
+  const tier = VALIDATION_TIERS[status] || VALIDATION_TIERS.WARNING;
 
   return (
     <div
-      className={`rounded-xl border p-4 sm:p-5 ${validationPassed ? passCls : failCls}`}
+      className={`rounded-xl border p-4 sm:p-5 ${tier.card(d)}`}
       data-mc-chart-export="Validation Status"
     >
       <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-        <div className={`shrink-0 inline-flex items-center justify-center w-14 h-14 rounded-2xl ${
-          validationPassed
-            ? (d ? "bg-emerald-500/20 ring-1 ring-emerald-500/30" : "bg-emerald-100 ring-1 ring-emerald-200")
-            : (d ? "bg-red-500/20 ring-1 ring-red-500/30" : "bg-red-100 ring-1 ring-red-200")
-        }`}>
-          {validationPassed ? (
-            <svg className={`w-7 h-7 ${d ? "text-emerald-400" : "text-emerald-600"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-          ) : (
-            <svg className={`w-7 h-7 ${d ? "text-red-400" : "text-red-600"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-            </svg>
-          )}
+        <div className={`shrink-0 inline-flex flex-col items-center justify-center w-16 h-16 rounded-2xl ${tier.icon(d)}`}>
+          <span className={`text-2xl font-bold tabular-nums leading-none ${tier.score(d)}`}>
+            {qualityScore}
+          </span>
+          <span className={`text-[9px] font-semibold uppercase tracking-wider mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
+            / 100
+          </span>
         </div>
 
         <div className="flex-1 min-w-0">
@@ -58,19 +85,15 @@ function ValidationBanner({ d, validationPassed, status, totalIssues, categories
             <h3 className={`text-base font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
               Data Validation
             </h3>
-            <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
-              validationPassed
-                ? (d ? "bg-emerald-500/15 text-emerald-300 border-emerald-600/40" : "bg-emerald-100 text-emerald-800 border-emerald-200")
-                : (d ? "bg-red-500/15 text-red-300 border-red-600/40" : "bg-red-100 text-red-800 border-red-200")
-            }`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${validationPassed ? (d ? "bg-emerald-400" : "bg-emerald-500") : (d ? "bg-red-400" : "bg-red-500")}`} />
+            <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${tier.badge(d)}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${tier.dot(d)}`} />
               {status}
             </span>
           </div>
           <p className={`text-sm leading-relaxed ${d ? "text-slate-400" : "text-slate-600"}`}>
-            {validationPassed
-              ? "All validation checks passed. No blocking data quality issues were detected."
-              : `${totalIssues.toLocaleString()} issue${totalIssues === 1 ? "" : "s"} across ${categoriesAffected} categor${categoriesAffected === 1 ? "y" : "ies"} require review before reporting.`}
+            {status === "PASSED"
+              ? tier.message()
+              : tier.message(totalIssues, categoriesAffected)}
           </p>
         </div>
       </div>
@@ -112,7 +135,7 @@ function IssueDetailTable({ d, card, title, count, rows, columns, categoryKey })
           <span key={header.key} className={header.className}>{header.label}</span>
         ))}
       </div>
-      <div className="overflow-y-auto" style={{ maxHeight: "calc(6 * 2.25rem)" }}>
+      <div className={`overflow-y-auto ${d ? "mc-chart-scroll mc-chart-scroll--dark" : "mc-chart-scroll mc-chart-scroll--light"}`} style={{ maxHeight: "calc(6 * 2.25rem)" }}>
         {rows.length === 0 ? (
           <div className={`px-4 py-6 text-center text-xs ${d ? "text-slate-500" : "text-slate-400"}`}>
             Count reported by validation — no row-level detail available.
@@ -143,8 +166,8 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
   const breakdown = dataQuality.issueBreakdown || [];
   const totalRows = dataQuality.totalRows || 0;
   const totalIssues = dataQuality.totalIssues || 0;
-  const validationPassed = dataQuality.validationStatus === "PASSED";
   const validationStatus = dataQuality.validationStatus || "PASSED";
+  const qualityScore = dataQuality.qualityScore ?? (totalIssues === 0 ? 100 : 0);
 
   const categoriesWithIssues = breakdown.filter((item) => item.count > 0).length;
   const issueRate = totalRows > 0 ? ((totalIssues / totalRows) * 100).toFixed(1) : "0.0";
@@ -222,6 +245,15 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
       columns: standardColumns,
     },
     {
+      key: "negative_values",
+      title: "Negative Values",
+      rows: (dataQuality.negativeValueRows || []).map((row) => ({
+        ...row,
+        badge: { label: row.value.toLocaleString() },
+      })),
+      columns: standardColumns,
+    },
+    {
       key: "sudden_rise",
       title: "Sudden Rise",
       rows: dataQuality.suddenRiseRows || suddenShiftMetrics.rises,
@@ -250,8 +282,8 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
     <div className="space-y-4">
       <ValidationBanner
         d={d}
-        validationPassed={validationPassed}
         status={validationStatus}
+        qualityScore={qualityScore}
         totalIssues={totalIssues}
         categoriesAffected={categoriesWithIssues}
       />
@@ -383,9 +415,9 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
           </div>
-          <p className={`text-base font-semibold mb-1 ${d ? "text-slate-100" : "text-slate-900"}`}>Excellent Data Quality</p>
+          <p className={`text-base font-semibold mb-1 ${d ? "text-slate-100" : "text-slate-900"}`}>Quality Score: 100</p>
           <p className={`text-sm max-w-md mx-auto ${d ? "text-slate-400" : "text-slate-500"}`}>
-            Validation passed with no issues detected. This dataset is ready for reporting and export.
+            No data quality issues detected. This dataset is ready for reporting and export.
           </p>
         </div>
       )}
