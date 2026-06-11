@@ -12,7 +12,18 @@
   ZAxis,
   LabelList,
 } from "recharts";
-import { buildGapSpans, buildWaterfallData } from "./utils.js";
+import {
+  buildGapSpans,
+  buildWaterfallData,
+  chartBarFill,
+  chartBarStroke,
+  chartValueExtents,
+  chartYAxisDomain,
+  finiteChartValue,
+  isNegativeChartValue,
+  isNullChartValue,
+  nullBarDisplayValue,
+} from "./utils.js";
 import { ChartTip, GapGradientDef, GapLegendBar, McScrollableChart, xAxisInterval, createTopValueLabel, createRightValueLabel, chartMarginWithLabels, formatChartValue } from "./McChartPrimitives.jsx";
 import { MatrixChart, BubbleChart, InlineHeatmap, MatrixMultiChart, MultiHeatmap, TreemapContent } from "./McAltCharts.jsx";
 
@@ -22,22 +33,54 @@ export function createChartRenderers(theme) {
   function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null) {
     const TipComp = tip ?? ((props) => <ChartTip {...props} d={d} />);
     const labeledMargin = chartMarginWithLabels();
-    const nullCount = data.filter((r) => r[dataKey] == null).length;
+    const nullCount = data.filter((r) => isNullChartValue(r[dataKey])).length;
+    const negativeCount = data.filter((r) => isNegativeChartValue(r[dataKey])).length;
+    const valueExtents = chartValueExtents(data, dataKey);
+    const yDomain = chartYAxisDomain(data, dataKey);
+    const nullDisplayValue = nullBarDisplayValue(valueExtents.absMax);
     const TopLabel = createTopValueLabel(d, data.length);
     const RightLabel = createRightValueLabel(d, data.length);
+    const TopLabelSkipNull = (props) => (
+      isNullChartValue(data[props.index]?.[dataKey]) ? null : TopLabel(props)
+    );
+    const RightLabelSkipNull = (props) => (
+      isNullChartValue(data[props.index]?.[dataKey]) ? null : RightLabel(props)
+    );
+    const renderBarCells = (displayData) => displayData.map((entry, i) => {
+      const rawValue = data[i]?.[dataKey];
+      const isNull = isNullChartValue(rawValue);
+      const isNegative = isNegativeChartValue(rawValue);
+      return (
+        <Cell
+          key={i}
+          fill={chartBarFill({ isNull, isNegative, color, d })}
+          {...chartBarStroke(isNull, d)}
+        />
+      );
+    });
 
     if (chartType === "pie" || chartType === "donut") {
       const RADIAN = Math.PI / 180;
       const pieData = [
-        ...data.filter((r) => r[dataKey] != null),
+        ...data
+          .filter((r) => !isNullChartValue(r[dataKey]))
+          .map((r) => {
+            const raw = finiteChartValue(r[dataKey], 0);
+            return {
+              ...r,
+              _rawValue: raw,
+              _isNegative: isNegativeChartValue(raw),
+              [dataKey]: Math.max(Math.abs(raw), 0.001),
+            };
+          }),
         ...(nullCount > 0 ? [{ [labelKey]: `ðŸ”´ DATABASE GAPS`, [dataKey]: nullCount, _isMissing: true }] : []),
       ];
-      const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent, value }) => {
+      const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent, value, payload }) => {
         if (percent < 0.04) return null;
         const r = innerRadius + (outerRadius - innerRadius) * 0.5;
         const x = cx + r * Math.cos(-midAngle * RADIAN);
         const y = cy + r * Math.sin(-midAngle * RADIAN);
-        const countText = formatChartValue(value);
+        const countText = formatChartValue(payload?._rawValue ?? value);
         return (
           <text x={x} y={y} fill="#fff" textAnchor="middle" dominantBaseline="central" fontSize={9} fontWeight="bold">
             {countText ? `${countText}` : `${(percent * 100).toFixed(0)}%`}
@@ -52,15 +95,21 @@ export function createChartRenderers(theme) {
                 innerRadius={chartType === "donut" ? "45%" : 0} outerRadius="72%"
                 labelLine={false} label={renderLabel}>
                 {pieData.map((entry, i) => (
-                  <Cell key={i} fill={entry._isMissing ? (d ? "#ef4444" : "#dc2626") : palette[i % palette.length]}
+                  <Cell key={i}
+                    fill={entry._isMissing
+                      ? (d ? "#ef4444" : "#dc2626")
+                      : entry._isNegative
+                        ? (d ? "#ec4899" : "#db2777")
+                        : palette[i % palette.length]}
                     fillOpacity={entry._isMissing ? 0.75 : 1}
-                    stroke={entry._isMissing ? (d ? "#7f1d1d" : "#991b1b") : "none"}
-                    strokeWidth={entry._isMissing ? 2 : 0} />
+                    stroke={entry._isMissing ? (d ? "#7f1d1d" : "#991b1b") : entry._isNegative ? (d ? "#9d174d" : "#9d174d") : "none"}
+                    strokeWidth={entry._isMissing || entry._isNegative ? 2 : 0} />
                 ))}
               </Pie>
               <Tooltip formatter={(v, n, props) => {
                 if (props.payload?._isMissing) return [`${v} gap(s) / missing data points`, "Database Gaps"];
-                return [Number(v).toLocaleString(), name];
+                const raw = props.payload?._rawValue ?? v;
+                return [Number(raw).toLocaleString(), name];
               }} contentStyle={{ background: d ? "#0f172a" : "#fff", border: `1px solid ${d ? "#334155" : "#e2e8f0"}`, borderRadius: 8, fontSize: 11 }} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
             </PieChart>
@@ -117,8 +166,12 @@ export function createChartRenderers(theme) {
     }
 
     if (chartType === "hbar") {
-      const hbarData = data.map((row) => ({ ...row, [dataKey]: row[dataKey] ?? 0 }));
+      const hbarData = data.map((row) => ({
+        ...row,
+        [dataKey]: isNullChartValue(row[dataKey]) ? nullDisplayValue : finiteChartValue(row[dataKey], 0),
+      }));
       const hasNullBars = nullCount > 0;
+      const hasNegativeBars = negativeCount > 0;
       return (
         <>
           <ResponsiveContainer width="100%" height={height}>
@@ -129,37 +182,40 @@ export function createChartRenderers(theme) {
               <Tooltip content={(props) => {
                 if (!props.active || !props.payload?.length) return null;
                 const origRow = data.find((r) => r[labelKey] === props.label);
-                const isNull = origRow?.[dataKey] == null;
+                const rawValue = origRow?.[dataKey];
+                const isNull = isNullChartValue(rawValue);
+                const isNegative = isNegativeChartValue(rawValue);
                 return (
                   <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                     <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{props.label}</p>
                     {isNull
                       ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
-                      : <p style={{ color: props.payload[0].fill }}><strong>{Number(props.payload[0].value).toLocaleString()}</strong> {name}</p>
+                      : <p style={{ color: isNegative ? (d ? "#ec4899" : "#db2777") : props.payload[0].fill }}><strong>{Number(rawValue).toLocaleString()}</strong> {name}</p>
                     }
                   </div>
                 );
               }} />
               <Bar dataKey={dataKey} name={name} radius={[0, 3, 3, 0]}>
-                <LabelList dataKey={dataKey} content={RightLabel} />
-                {hbarData.map((entry, i) => {
-                  const isNull = data[i]?.[dataKey] == null;
-                  return (
-                    <Cell key={i}
-                      fill={isNull ? (d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)") : color}
-                      stroke={isNull ? (d ? "#ef4444" : "#dc2626") : "none"}
-                      strokeWidth={isNull ? 2 : 0}
-                      strokeDasharray={isNull ? "4 3" : undefined} />
-                  );
-                })}
+                <LabelList dataKey={dataKey} content={RightLabelSkipNull} />
+                {renderBarCells(hbarData)}
               </Bar>
             </BarChart>
           </ResponsiveContainer>
-          {hasNullBars && (
-            <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
+          {(hasNullBars || hasNegativeBars) && (
+            <div className="flex flex-wrap items-center justify-center gap-3 mt-2 p-2 rounded-lg"
               style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
-              <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
-              <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Red bars indicate missing / null data (gap in database)</span>
+              {hasNullBars && (
+                <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+                  <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
+                  Red bars = missing / null data
+                </span>
+              )}
+              {hasNegativeBars && (
+                <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-pink-400" : "text-pink-600"}`}>
+                  <span className="inline-block w-4 h-4 rounded-sm" style={{ backgroundColor: d ? "#ec4899" : "#db2777" }} />
+                  Pink bars = negative counts
+                </span>
+              )}
             </div>
           )}
         </>
@@ -167,12 +223,28 @@ export function createChartRenderers(theme) {
     }
 
     if (chartType === "treemap") {
-      const treemapData = data.map((item, i) => ({ ...item, name: item[labelKey] ?? item.label ?? item.name, size: Number(item[dataKey]) || 0, fill: palette[i % palette.length] }));
+      const treemapData = data
+        .filter((item) => !isNullChartValue(item[dataKey]))
+        .map((item, i) => {
+          const raw = finiteChartValue(item[dataKey], 0);
+          return {
+            ...item,
+            name: item[labelKey] ?? item.label ?? item.name,
+            size: Math.max(Math.abs(raw), 1),
+            rawValue: raw,
+            fill: isNegativeChartValue(raw)
+              ? (d ? "#ec4899" : "#db2777")
+              : palette[i % palette.length],
+          };
+        });
       return (
         <ResponsiveContainer width="100%" height={height}>
           <Treemap data={treemapData} dataKey="size" nameKey="name" aspectRatio={4 / 3}
             content={<TreemapContent d={d} palette={palette} />}>
-            <Tooltip formatter={(v) => [Number(v).toLocaleString(), name]} contentStyle={{ background: d ? "#0f172a" : "#fff", border: `1px solid ${d ? "#334155" : "#e2e8f0"}`, borderRadius: 8, fontSize: 11 }} />
+            <Tooltip formatter={(v, _n, props) => {
+              const raw = props?.payload?.rawValue ?? v;
+              return [Number(raw).toLocaleString(), name];
+            }} contentStyle={{ background: d ? "#0f172a" : "#fff", border: `1px solid ${d ? "#334155" : "#e2e8f0"}`, borderRadius: 8, fontSize: 11 }} />
           </Treemap>
         </ResponsiveContainer>
       );
@@ -180,7 +252,13 @@ export function createChartRenderers(theme) {
 
     if (chartType === "scatter") {
       const scatterData = data
-        .map((item, i) => ({ x: i, y: Number(item[dataKey]) || 0, label: item[labelKey], isNull: item[dataKey] == null }))
+        .map((item, i) => ({
+          x: i,
+          y: finiteChartValue(item[dataKey], 0),
+          label: item[labelKey],
+          isNull: isNullChartValue(item[dataKey]),
+          isNegative: isNegativeChartValue(item[dataKey]),
+        }))
         .filter((pt) => !pt.isNull);
       const nullLabels = data.filter((r) => r[dataKey] == null).map((r) => r[labelKey]);
       return (
@@ -191,7 +269,7 @@ export function createChartRenderers(theme) {
               <XAxis type="number" dataKey="x" tickFormatter={(v) => data[v]?.[labelKey] ?? v}
                 tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false}
                 interval={Math.floor(data.length / 8)} />
-              <YAxis type="number" dataKey="y" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+              <YAxis type="number" dataKey="y" domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
               <ZAxis range={[30, 30]} />
               <Tooltip cursor={{ strokeDasharray: "3 3" }} content={(props) => {
                 if (!props.active || !props.payload?.length) return null;
@@ -199,7 +277,7 @@ export function createChartRenderers(theme) {
                 return (
                   <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                     <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{pt.label}</p>
-                    <p style={{ color }}><strong>{Number(pt.y).toLocaleString()}</strong> {name}</p>
+                    <p style={{ color: pt.isNegative ? (d ? "#ec4899" : "#db2777") : color }}><strong>{Number(pt.y).toLocaleString()}</strong> {name}</p>
                   </div>
                 );
               }} />
@@ -269,7 +347,7 @@ export function createChartRenderers(theme) {
       ? { angle: -45, textAnchor: "end", height: xAxisHeight }
       : { height: xAxisHeight };
     const scrollChart = (chartBody) => (
-      <McScrollableChart dataLength={data.length} height={height}>
+      <McScrollableChart dataLength={data.length} height={height} d={d}>
         {(chartW) => (
           <ResponsiveContainer width={chartW} height={height}>
             {chartBody(chartW)}
@@ -294,7 +372,7 @@ export function createChartRenderers(theme) {
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+              <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip content={TipComp} />
               {gapSpans.map((span, i) => (
                 <ReferenceArea key={i} x1={span.x1} x2={span.x2}
@@ -304,7 +382,7 @@ export function createChartRenderers(theme) {
               ))}
               <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
                 fill={`url(#${gradId})`} dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false}>
-                <LabelList dataKey={dataKey} content={TopLabel} />
+                <LabelList dataKey={dataKey} content={TopLabelSkipNull} />
               </Area>
             </AreaChart>
           ))}
@@ -325,7 +403,7 @@ export function createChartRenderers(theme) {
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+              <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip content={TipComp} />
               {gapSpans.map((span, i) => (
                 <ReferenceArea key={i} x1={span.x1} x2={span.x2}
@@ -335,7 +413,7 @@ export function createChartRenderers(theme) {
               ))}
               <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
                 dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false}>
-                <LabelList dataKey={dataKey} content={TopLabel} />
+                <LabelList dataKey={dataKey} content={TopLabelSkipNull} />
               </Line>
             </LineChart>
           ))}
@@ -345,50 +423,60 @@ export function createChartRenderers(theme) {
     }
 
     // €€ Bar (default) €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
-    const barData = data.map((row) => ({ ...row, [dataKey]: row[dataKey] == null ? 0 : row[dataKey] }));
+    const barData = data.map((row) => ({
+      ...row,
+      [dataKey]: isNullChartValue(row[dataKey]) ? nullDisplayValue : finiteChartValue(row[dataKey], 0),
+    }));
     const hasNullBars = nullCount > 0;
+    const hasNegativeBars = negativeCount > 0;
+    const barYDomain = valueExtents.min < 0
+      ? yDomain
+      : [0, Math.max(valueExtents.absMax, nullDisplayValue) * 1.12];
     return (
       <>
         {scrollChart(() => (
           <BarChart data={barData} margin={labeledMargin}>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
             <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+            <YAxis domain={barYDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
             <Tooltip content={(props) => {
               if (!props.active || !props.payload?.length) return null;
               const origRow = data.find((r) => r[labelKey] === props.label);
-              const isNull = origRow?.[dataKey] == null;
+              const rawValue = origRow?.[dataKey];
+              const isNull = isNullChartValue(rawValue);
+              const isNegative = isNegativeChartValue(rawValue);
               return (
                 <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                   <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{props.label}</p>
                   {isNull
                     ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
-                    : <p style={{ color: props.payload[0].fill }}><strong>{Number(props.payload[0].value).toLocaleString()}</strong> {name}</p>
+                    : <p style={{ color: isNegative ? (d ? "#ec4899" : "#db2777") : props.payload[0].fill }}><strong>{Number(rawValue).toLocaleString()}</strong> {name}</p>
                   }
                 </div>
               );
             }} />
             <Bar dataKey={dataKey} name={name} radius={[3, 3, 0, 0]}>
-              <LabelList dataKey={dataKey} content={TopLabel} />
-              {barData.map((entry, i) => {
-                const isNull = data[i]?.[dataKey] == null;
-                return (
-                  <Cell key={i}
-                    fill={isNull ? (d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)") : color}
-                    stroke={isNull ? (d ? "#ef4444" : "#dc2626") : "none"}
-                    strokeWidth={isNull ? 2 : 0}
-                    strokeDasharray={isNull ? "4 3" : undefined} />
-                );
-              })}
+              <LabelList dataKey={dataKey} content={TopLabelSkipNull} />
+              {renderBarCells(barData)}
             </Bar>
           </BarChart>
         ))}
-        {hasNullBars && (
-          <div className="flex items-center justify-center gap-1.5 mt-2 p-2 rounded-lg"
+        {(hasNullBars || hasNegativeBars) && (
+          <div className="flex flex-wrap items-center justify-center gap-3 mt-2 p-2 rounded-lg"
             style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,68,0.2)"}` }}>
-            <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed"
-              style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
-            <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Red bars indicate missing / null data (gap in database)</span>
+            {hasNullBars && (
+              <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+                <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed"
+                  style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
+                Red bars = missing / null data
+              </span>
+            )}
+            {hasNegativeBars && (
+              <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-pink-400" : "text-pink-600"}`}>
+                <span className="inline-block w-4 h-4 rounded-sm" style={{ backgroundColor: d ? "#ec4899" : "#db2777" }} />
+                Pink bars = negative counts
+              </span>
+            )}
           </div>
         )}
       </>
@@ -396,17 +484,23 @@ export function createChartRenderers(theme) {
   }
 
   // €€ FIX 3: Multi-series renderer with gap overlays on area/line €€€€
+  function multiSeriesYDomain(data, seriesKeys) {
+    const flat = data.flatMap((row) => seriesKeys.map((key) => ({ value: row[key] })));
+    return chartYAxisDomain(flat, "value");
+  }
+
   function renderMultiSeries(chartType, data, seriesKeys, seriesNames, colors, height = 260, labelKey = "label") {
     const labeledMargin = chartMarginWithLabels();
     const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
     const TopLabel = createTopValueLabel(d, data.length);
+    const yDomain = multiSeriesYDomain(data, seriesKeys);
     const xInterval = xAxisInterval(data.length);
     const xAxisHeight = data.length > 12 ? 52 : 28;
     const angleOpts = data.length > 12
       ? { angle: -45, textAnchor: "end", height: xAxisHeight }
       : { height: xAxisHeight };
     const scrollChart = (chartBody) => (
-      <McScrollableChart dataLength={data.length} height={height}>
+      <McScrollableChart dataLength={data.length} height={height} d={d}>
         {(chartW) => (
           <ResponsiveContainer width={chartW} height={height}>
             {chartBody()}
@@ -469,7 +563,7 @@ export function createChartRenderers(theme) {
         <BarChart data={data} margin={chartType === "bar" ? labeledMargin : { ...commonMargin, bottom: 0 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
           <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-          <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+          <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
           <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
           <Legend wrapperStyle={{ fontSize: 10 }} />
           {seriesKeys.map((key, i) => (
@@ -508,7 +602,7 @@ export function createChartRenderers(theme) {
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+              <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {gapSpans.map((span, i) => (
@@ -555,7 +649,7 @@ export function createChartRenderers(theme) {
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-              <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+              <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {gapSpans.map((span, i) => (

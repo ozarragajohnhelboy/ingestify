@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 
 import pytest
@@ -30,13 +31,18 @@ def test_trj_rows_store_hot_payload_fields_as_text() -> None:
     )
 
     assert len(rows) == 1
-    assert rows[0]["types"] == "['BIKE', 'FHWA1']"
+    assert rows[0]["types"] == '["BIKE", "FHWA1"]'
     assert rows[0]["confidence_values"] == "[96.25]"
-    assert rows[0]["payload"] == (
-        "{'start_frame': 'bad-frame', 'end_frame': 25, 'entry_name': 'N', "
-        "'exit_name': 'S', 'types': ['BIKE', 'FHWA1'], 'confs': [96.25], "
-        "'speed': 'not-a-number', 'lane_idx': '2'}"
-    )
+    assert json.loads(rows[0]["payload"]) == {
+        "start_frame": "bad-frame",
+        "end_frame": 25,
+        "entry_name": "N",
+        "exit_name": "S",
+        "types": ["BIKE", "FHWA1"],
+        "confs": [96.25],
+        "speed": "not-a-number",
+        "lane_idx": "2",
+    }
     assert rows[0]["start_frame"] is None
     assert rows[0]["speed"] is None
     assert rows[0]["lane"] == 2

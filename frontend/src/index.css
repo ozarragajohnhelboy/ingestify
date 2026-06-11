@@ -79,6 +79,43 @@ body {
   background: #94a3b8;
 }
 
+/* MetroCount analytics chart scroll areas */
+.mc-chart-scroll {
+  scrollbar-width: thin;
+}
+.mc-chart-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.mc-chart-scroll--dark {
+  scrollbar-color: #1e3a5f #0f172a;
+}
+.mc-chart-scroll--dark::-webkit-scrollbar-track {
+  background: #0f172a;
+  border-radius: 4px;
+}
+.mc-chart-scroll--dark::-webkit-scrollbar-thumb {
+  background: #1e3a5f;
+  border-radius: 4px;
+}
+.mc-chart-scroll--dark::-webkit-scrollbar-thumb:hover {
+  background: #2e5080;
+}
+.mc-chart-scroll--light {
+  scrollbar-color: #cbd5e1 #f1f5f9;
+}
+.mc-chart-scroll--light::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 4px;
+}
+.mc-chart-scroll--light::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+.mc-chart-scroll--light::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
 @keyframes mcProgressSweep {
   0% {
     transform: translateX(-140%);
