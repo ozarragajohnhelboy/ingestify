@@ -69,6 +69,13 @@ function fmtHour(h) {
   return h < 12 ? `${h}a` : `${h - 12}p`;
 }
 
+function fmtHeatVal(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n === 0) return "";
+  if (n >= 10000) return `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k`;
+  return n.toLocaleString();
+}
+
 function fmtClock(minutes) {
   const normalized = ((minutes % 1440) + 1440) % 1440;
   const hour = Math.floor(normalized / 60);
@@ -1412,9 +1419,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             <div
                               key={col.slot}
                               title={`${day} ${fmtHour(h)} → ${val.toLocaleString()}`}
-                              className="w-7 h-6 rounded-[3px] transition-opacity"
+                              className="w-7 h-6 rounded-[3px] transition-opacity flex items-center justify-center"
                               style={{ backgroundColor: heatBg(val) }}
-                            />
+                            >
+                              <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: val ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}>
+                                {fmtHeatVal(val)}
+                              </span>
+                            </div>
                           );
                         })}
                       </div>
@@ -1553,9 +1564,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 <div
                                   key={col.ts}
                                   title={`${row.type} ${col.label} -> ${val.toLocaleString()}`}
-                                  className="w-6 h-6 rounded-[3px] transition-opacity"
+                                  className="w-6 h-6 rounded-[3px] transition-opacity flex items-center justify-center"
                                   style={{ backgroundColor: heatBg(val, classHeatmap.max) }}
-                                />
+                                >
+                                  <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: val ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}>
+                                    {fmtHeatVal(val)}
+                                  </span>
+                                </div>
                               );
                             })}
                           </div>
@@ -1641,9 +1656,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                     <div
                                       key={col.ts}
                                       title={`${row.type} ${col.label} -> ${val.toLocaleString()} speed`}
-                                      className="w-6 h-6 rounded-[3px] transition-opacity"
+                                      className="w-6 h-6 rounded-[3px] transition-opacity flex items-center justify-center"
                                       style={{ backgroundColor: heatBg(val, speedHeatmap.max) }}
-                                    />
+                                    >
+                                      <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: val ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}>
+                                        {fmtHeatVal(val)}
+                                      </span>
+                                    </div>
                                   );
                                 })}
                               </div>
