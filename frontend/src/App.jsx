@@ -27,7 +27,7 @@ import {
 } from "./lib/uploadConstants.js";
 import { parseProjectInput, sanitizeProjectIdInput } from "./lib/uploadClassification.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
-import { ensureValidAuth, fetchAdUser } from "./api/ad.js";
+import { ensureValidAuth, fetchAdUser, isAuthDenied } from "./api/ad.js";
 import { useAuthRefresh } from "./hooks/useAuthRefresh.js";
 import { fetchAppInfo } from "./api/ops.js";
 import appPackage from "../package.json";
@@ -238,6 +238,7 @@ export default function App() {
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
+  const [authDenied, setAuthDenied] = useState(() => isAuthDenied());
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
@@ -277,6 +278,10 @@ export default function App() {
   useEffect(() => {
     const alive = { current: true };
     (async () => {
+      if (isAuthDenied()) {
+        if (alive.current) setAuthDenied(true);
+        return;
+      }
       try {
         const user = await ensureValidAuth();
         if (user) window.dispatchEvent(new Event("bt-auth-ready"));
@@ -284,6 +289,10 @@ export default function App() {
         // NTLM failed or browser blocked credentials
       }
       if (!alive.current) return;
+      if (isAuthDenied()) {
+        setAuthDenied(true);
+        return;
+      }
       await loadAppData(alive);
       if (!alive.current) return;
       // limits hook may have skipped before JWT existed — fire again after auth
@@ -616,6 +625,22 @@ export default function App() {
         })()
       : [];
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
+
+  if (authDenied) {
+    return (
+      <div className={`min-h-screen flex flex-col items-center justify-center px-6 ${u.theme.bg}`}>
+        <div className={`max-w-md rounded-2xl border p-8 text-center ${u.theme.card}`}>
+          <h1 className={`text-lg font-bold ${u.theme.text}`}>Access denied</h1>
+          <p className={`mt-3 text-sm ${u.theme.textSub}`}>
+            Domain sign-in failed or was cancelled. A valid AD account is required to use this app.
+          </p>
+          <p className={`mt-4 text-xs ${u.theme.textMuted}`}>
+            Close this tab and open the app again to sign in with correct credentials.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`min-h-screen transition-colors duration-300 flex flex-col ${u.theme.bg}`}>
