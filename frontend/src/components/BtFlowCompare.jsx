@@ -4,10 +4,12 @@ import { MANUAL_COUNT_FOLDERS } from "../lib/uploadConstants.js";
 /**
  * Flow Comparison — drag-and-drop intersection grid (Excel All Flow layout).
  * 8 slots per location: IN / OUT flow per cardinal direction (macro layout).
- *   North: OUT (NL pos) · IN (NT)  ·  South: IN (SL) · OUT (ST)
- *   West: IN (WL) · OUT (WT)  ·  East: OUT (EL) · IN (ET)
- * Slot labels keep Excel positions (NL, NT, …); values = get_in_flow / get_out_flow sums.
- * Slots with no contributing movements in the CSV are hidden (1-way → ~2 boxes).
+ *   Top:    North OUT (NL) · North IN (NT)
+ *   Bottom: South IN (SL)  · South OUT (ST)
+ *   Left:   West IN (WL)    · West OUT (WT)
+ *   Right:  East OUT (EL)   · East IN (ET)
+ * Slot labels = Excel grid positions; values = get_in_flow / get_out_flow (not raw columns).
+ * SLOT_FLOW maps each grid cell to the correct macro direction + in/out sense.
  */
 
 const FLOW_SLOT_ORDER = ["NL", "NT", "WL", "WT", "EL", "ET", "SL", "ST"];
@@ -233,16 +235,19 @@ const OUT_FLOW_MOVEMENTS = {
   west:  ["SL", "ET", "NR", "WU", "S2L2", "E2T2", "N2R2", "W2U2"],
 };
 
-/** UI slot key → macro in/out flow for that grid position. */
+/**
+ * UI slot key → macro in/out flow for that grid position.
+ * Compass is flipped vs raw TMC column compass to match Excel All Flow grid orientation.
+ */
 const SLOT_FLOW = {
-  SL: { dir: "south", kind: "in" },
-  ST: { dir: "south", kind: "out" },
-  NL: { dir: "north", kind: "out" },
-  NT: { dir: "north", kind: "in" },
-  WL: { dir: "west",  kind: "in" },
-  WT: { dir: "west",  kind: "out" },
-  EL: { dir: "east",  kind: "out" },
-  ET: { dir: "east",  kind: "in" },
+  NL: { dir: "south", kind: "in" },
+  NT: { dir: "south", kind: "out" },
+  SL: { dir: "north", kind: "out" },
+  ST: { dir: "north", kind: "in" },
+  WL: { dir: "east",  kind: "out" },
+  WT: { dir: "east",  kind: "in" },
+  EL: { dir: "west",  kind: "in" },
+  ET: { dir: "west",  kind: "out" },
 };
 
 function sumMovements(totals, movements) {
@@ -299,6 +304,97 @@ function emptyCells(slots) {
   return c;
 }
 
+/* ─── Iterate helpers ───────────────────────────────────────────────── */
+/**
+ * For horizontal pair (A left, B right):
+ *   EB = eastbound boundary → EL(A) vs WL(B)
+ *   WB = westbound boundary → ET(A) vs WT(B)
+ * For vertical pair (A top, B bottom):
+ *   NB = northbound boundary → SL(A) vs NL(B)
+ *   SB = southbound boundary → ST(A) vs NT(B)
+ */
+const H_ITER_SECTIONS = [
+  { title: "EB", slotA: "EL", slotB: "WL" },
+  { title: "WB", slotA: "ET", slotB: "WT" },
+];
+const V_ITER_SECTIONS = [
+  { title: "NB", slotA: "SL", slotB: "NL" },
+  { title: "SB", slotA: "ST", slotB: "NT" },
+];
+
+function buildIntervalMap(file) {
+  const map = {};
+  (file?.intervals || []).forEach((iv, i) => {
+    const m = intervalMinutes(iv);
+    if (m != null) map[m] = { idx: i, label: iv };
+  });
+  return map;
+}
+
+function intervalSlotValues(file, idx) {
+  const counts = {};
+  for (const mv of file?.movements || []) {
+    const key = String(mv).trim().toUpperCase();
+    counts[key] = Number(file?.series?.[mv]?.values?.[idx]) || 0;
+  }
+  const vals = {};
+  for (const sk of FLOW_SLOT_ORDER) {
+    vals[sk] = flowValueForSlot(counts, sk);
+  }
+  return vals;
+}
+
+function computePairIterateRows(fileA, fileB, fromMin, toMin, slotA, slotB, editedA, editedB) {
+  const mapA = buildIntervalMap(fileA);
+  const mapB = buildIntervalMap(fileB);
+  let rows = Object.keys(mapA)
+    .map(Number)
+    .filter((m) => m >= fromMin && m <= toMin && m in mapB)
+    .sort((a, b) => a - b)
+    .map((m) => ({
+      label: mapA[m].label,
+      aVals: intervalSlotValues(fileA, mapA[m].idx),
+      bVals: intervalSlotValues(fileB, mapB[m].idx),
+    }));
+
+  if (editedA != null) rows = scaleSlotInRows(rows, slotA, "a", editedA);
+  if (editedB != null) rows = scaleSlotInRows(rows, slotB, "b", editedB);
+  return rows;
+}
+
+/** Scale per-interval values so they sum to the edited grid box total. */
+function scaleSlotInRows(rows, slot, side, target) {
+  if (!rows.length) return rows;
+  const valsKey = side === "a" ? "aVals" : "bVals";
+  const next = rows.map((r) => ({
+    label: r.label,
+    aVals: { ...r.aVals },
+    bVals: { ...r.bVals },
+  }));
+  const sum = next.reduce((s, r) => s + (r[valsKey][slot] ?? 0), 0);
+  if (sum === 0) {
+    next[next.length - 1][valsKey][slot] = target;
+    return next;
+  }
+  let running = 0;
+  next.forEach((r, i) => {
+    if (i === next.length - 1) {
+      r[valsKey][slot] = target - running;
+    } else {
+      const v = Math.round((r[valsKey][slot] ?? 0) * target / sum);
+      r[valsKey][slot] = v;
+      running += v;
+    }
+  });
+  return next;
+}
+
+function parseCountOrNull(raw) {
+  if (raw === "" || raw == null) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 function onlyDigits(v) {
   return String(v ?? "").replace(/[^\d]/g, "");
 }
@@ -316,6 +412,192 @@ function badgeCls(tone, d) {
 
 function slotVisible(slots, key) {
   return slots.includes(key);
+}
+
+/* ─── Iterate table components ──────────────────────────────────────── */
+function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d }) {
+  if (!rows.length) return null;
+
+  const thCls = `border px-4 py-2.5 text-right text-xs font-semibold uppercase tracking-wide ${
+    d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-300" : "border-slate-200 bg-slate-50 text-slate-600"
+  }`;
+  const thLeft = `${thCls} text-left whitespace-nowrap`;
+  const thLoc = `${thCls} min-w-[7rem] max-w-[10rem] break-words normal-case leading-snug`;
+  const tdCls = `border px-4 py-2 text-right font-mono text-sm tabular-nums ${
+    d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-800"
+  }`;
+  const tdTime = `border px-4 py-2 font-mono text-sm whitespace-nowrap ${
+    d ? "border-[#1e3052] text-slate-400" : "border-slate-200 text-slate-600"
+  }`;
+  const tdTotal = `border px-4 py-2.5 text-right font-mono text-sm font-bold tabular-nums ${
+    d ? "border-[#1e3052] bg-[#0d1a2e] text-blue-300" : "border-slate-200 bg-blue-50 text-blue-800"
+  }`;
+
+  let totalDif = 0;
+  let totalA = 0;
+  let totalB = 0;
+
+  return (
+    <div className="overflow-x-auto rounded-lg">
+      <table className={`w-full min-w-[32rem] border-collapse text-sm ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
+        <thead>
+          <tr>
+            <th className={thLeft}>Time</th>
+            <th className={`${thCls} whitespace-nowrap`}>{title} Dif</th>
+            <th className={`${thCls} whitespace-nowrap`}>Adj Dif</th>
+            <th className={thLoc}>{labelA}</th>
+            <th className={thLoc}>{labelB}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const a = r.aVals[slotA] ?? 0;
+            const b = r.bVals[slotB] ?? 0;
+            const dif = b - a;
+            totalDif += dif; totalA += a; totalB += b;
+            const difCls = dif === 0
+              ? (d ? "text-slate-500" : "text-slate-400")
+              : dif > 0 ? "text-emerald-500" : "text-red-400";
+            return (
+              <tr key={r.label} className={d ? "hover:bg-[#0d1a2e]/60" : "hover:bg-slate-50"}>
+                <td className={tdTime}>{minutesToHHMM(intervalMinutes(r.label))}</td>
+                <td className={`${tdCls} ${difCls}`}>{dif}</td>
+                <td className={`${tdCls} ${difCls}`}>{dif}</td>
+                <td className={tdCls}>{a}</td>
+                <td className={tdCls}>{b}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td className={`${tdTotal} text-left`}></td>
+            <td className={`${tdTotal} ${totalDif === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalDif > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalDif}</td>
+            <td className={`${tdTotal} ${totalDif === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalDif > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalDif}</td>
+            <td className={tdTotal}>{totalA}</td>
+            <td className={tdTotal}>{totalB}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  );
+}
+
+function IterateView({ iteratePairs, hasSelection, theme, d }) {
+  if (!hasSelection) {
+    return (
+      <p className={`text-sm ${theme.textSub}`}>
+        Check one or more locations on the grid, then click Iterate.
+      </p>
+    );
+  }
+  if (!iteratePairs.length) {
+    return (
+      <p className={`text-sm ${theme.textSub}`}>
+        No adjacent pairs among selected locations. Drag selected nodes next to each other on the Start view.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-8">
+      {iteratePairs.map((pair, i) => (
+        <div
+          key={i}
+          className={`rounded-xl border ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"}`}
+        >
+          <div className={`flex flex-wrap items-center gap-2 border-b px-5 py-3.5 ${d ? "border-[#1e3052]" : "border-slate-100"}`}>
+            <span className={`text-sm font-bold ${theme.text}`}>{pair.labelA}</span>
+            <span className={`text-sm ${d ? "text-slate-500" : "text-slate-400"}`}>↔</span>
+            <span className={`text-sm font-bold ${theme.text}`}>{pair.labelB}</span>
+            <span className={`ml-2 rounded-full px-3 py-1 text-xs font-semibold ${
+              d ? "bg-[#1e3052] text-slate-300" : "bg-slate-100 text-slate-600"
+            }`}>
+              {pair.sections.map((s) => s.title).join(" · ")}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-6 p-5 xl:grid-cols-2">
+            {pair.sections.map((sec) => (
+              <div key={sec.title}>
+                <p className={`mb-2.5 text-xs font-bold uppercase tracking-wider ${theme.textSub}`}>
+                  {sec.title} — {pair.labelA} vs {pair.labelB}
+                </p>
+                <IterateSection
+                  title={sec.title}
+                  slotA={sec.slotA}
+                  slotB={sec.slotB}
+                  rows={sec.rows}
+                  labelA={pair.labelA}
+                  labelB={pair.labelB}
+                  theme={theme}
+                  d={d}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
+      onClick={onCancel}
+      role="presentation"
+    >
+      <div
+        className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="flow-clear-confirm-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start gap-3">
+          <span
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg ${
+              d ? "bg-amber-500/15 text-amber-300" : "bg-amber-100 text-amber-700"
+            }`}
+            aria-hidden
+          >
+            !
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 id="flow-clear-confirm-title" className={`text-base font-bold ${theme.text}`}>
+              Clear all flow data?
+            </h2>
+            <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
+              This will empty all values in the grid and reset your Iterate selections. This cannot be undone.
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-3 pt-1">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors ${
+              d
+                ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/60"
+                : "border-slate-300 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
+              d ? "bg-red-600 hover:bg-red-500 text-white" : "bg-red-600 hover:bg-red-700 text-white"
+            }`}
+          >
+            Clear
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /* ─── Zoom control (Excel-style − slider +) ─────────────────────────── */
@@ -371,10 +653,23 @@ function FlowZoomControl({ zoom, onZoomChange, d }) {
 
 /* ─── FlowNode ──────────────────────────────────────────────────────── */
 function FlowNode({
-  label, values, visibleSlots, onLabelChange, onChange, theme, d, isDragging, onMouseDown,
+  label, values, visibleSlots, onLabelChange, onChange, theme, d, isDragging,
+  checked, onCheckedChange, onMouseDown,
 }) {
   const inputCls = `w-14 rounded border text-center text-[13px] font-mono tabular-nums py-1 focus:outline-none focus:ring-1 ${theme.input} ${theme.inputFocus}`;
   const slotSet = new Set(visibleSlots);
+  const labelRef = useRef(null);
+
+  useEffect(() => {
+    const el = labelRef.current;
+    if (el && document.activeElement !== el) el.textContent = label;
+  }, [label]);
+
+  const labelCls = `absolute flex items-center justify-center overflow-hidden rounded-lg border-2 px-1 text-center text-[12px] font-bold leading-tight break-words outline-none focus:ring-2 ${theme.inputFocus} ${
+    d
+      ? "bg-[#1d1733] border-violet-800/60 text-violet-200"
+      : "bg-violet-100 border-violet-300 text-violet-800"
+  }`;
 
   return (
     <div
@@ -387,28 +682,39 @@ function FlowNode({
         userSelect: "none",
         opacity: isDragging ? 0.35 : 1,
       }}
-      className={`relative overflow-hidden rounded-xl border shadow-sm ${
-        d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"
-      }`}
+      className={`relative overflow-hidden rounded-xl border shadow-sm transition-shadow ${
+        checked
+          ? "ring-2 ring-yellow-400/90 shadow-[0_0_0_3px_rgba(250,204,21,0.4),0_4px_16px_rgba(250,204,21,0.3)]"
+          : ""
+      } ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"}`}
     >
-      {/* Center — intersection ID */}
-      <div
-        className="absolute flex items-center justify-center"
-        style={{ left: "30%", top: "30%", width: "40%", height: "40%" }}
+      <label
+        className="absolute right-2 top-2 z-20 flex cursor-pointer items-center justify-center"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        title="Include in Iterate"
       >
         <input
-          type="text"
-          value={label}
-          onChange={(e) => onLabelChange(e.target.value)}
-          onMouseDown={(e) => e.stopPropagation()}
-          title="Click to edit location name"
-            className={`h-full w-full rounded-lg border-2 px-1 text-center text-[12px] font-bold leading-tight break-all focus:outline-none focus:ring-2 ${theme.inputFocus} ${
-            d
-              ? "bg-[#1d1733] border-violet-800/60 text-violet-200"
-              : "bg-violet-100 border-violet-300 text-violet-800"
-          }`}
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onCheckedChange(e.target.checked)}
+          className="h-4 w-4 cursor-pointer rounded border-slate-400 accent-yellow-500"
+          aria-label={`Include ${label} in Iterate`}
         />
-      </div>
+      </label>
+
+      {/* Center — intersection ID (full-size box, wrapped + centered text) */}
+      <div
+        ref={labelRef}
+        role="textbox"
+        contentEditable
+        suppressContentEditableWarning
+        onInput={(e) => onLabelChange(e.currentTarget.innerText)}
+        onMouseDown={(e) => e.stopPropagation()}
+        title="Click to edit location name"
+        className={labelCls}
+        style={{ left: "30%", top: "30%", width: "40%", height: "40%" }}
+      />
 
       {/* 8 fixed slots — absolute positions match Excel 5×5 block */}
       {FLOW_SLOT_ORDER.map((mvKey) => {
@@ -480,12 +786,23 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
   const [dragState, setDragState] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [isPanning, setIsPanning] = useState(false);
+  const [iterateView, setIterateView] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState([]);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+
+  const toggleNodeSelection = useCallback((key, on) => {
+    setSelectedKeys((prev) => {
+      if (on) return prev.includes(key) ? prev : [...prev, key];
+      return prev.filter((k) => k !== key);
+    });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     setSelectedType((p) => (p && types.includes(p) ? p : types[0] ?? null));
     setCells({}); setLabels({}); setPositions({}); setNodeSlots({});
-    setNodeKeys([]); setPopulated(false);
+    setNodeKeys([]); setPopulated(false); setIterateView(false); setSelectedKeys([]);
+    setShowClearConfirm(false);
     dragRef.current = null; setDragState(null);
     panRef.current = null; setIsPanning(false);
     zoomRef.current = 1;
@@ -508,7 +825,24 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
       .map((f) => ({ key: f.file_name, label: locationLabel(f.file_name), ref: f }));
   }, [files, selectedType]);
 
-  const fillFromCsv = () => {
+  const reloadCellValues = useCallback((from, to) => {
+    if (from == null || to == null) return;
+    setCells((prev) => {
+      const nc = { ...prev };
+      nodeKeys.forEach((key) => {
+        const file = files.find((f) => f.file_name === key);
+        const slots = nodeSlots[key] || [];
+        if (!file) return;
+        const computed = startSlotValues(file, from, to);
+        const cellData = emptyCells(slots);
+        slots.forEach((k) => { cellData[k] = computed[k] ?? "0"; });
+        nc[key] = cellData;
+      });
+      return nc;
+    });
+  }, [nodeKeys, nodeSlots, files]);
+
+  const loadFromCsv = () => {
     if (fromMin == null || toMin == null) return;
     const cols = START_GRID_COLS;
     const nc = {}, nl = {}, np = {}, ns = {};
@@ -527,13 +861,97 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     setPopulated(true);
   };
 
+  useEffect(() => {
+    if (!populated || fromMin == null || toMin == null || !nodeKeys.length) return;
+    reloadCellValues(fromMin, toMin);
+  }, [fromMin, toMin, populated, nodeKeys.length, reloadCellValues]);
+
+  const handleStart = () => {
+    if (!populated) loadFromCsv();
+    setIterateView(false);
+  };
+
+  const handleIterate = () => {
+    if (!populated) loadFromCsv();
+    setIterateView(true);
+  };
+
+  const buildSectionRows = useCallback((fileA, fileB, keyA, keyB, sectionDefs) => {
+    return sectionDefs.map((sec) => ({
+      ...sec,
+      rows: computePairIterateRows(
+        fileA,
+        fileB,
+        fromMin,
+        toMin,
+        sec.slotA,
+        sec.slotB,
+        parseCountOrNull(cells[keyA]?.[sec.slotA]),
+        parseCountOrNull(cells[keyB]?.[sec.slotB]),
+      ),
+    }));
+  }, [fromMin, toMin, cells]);
+
   const clearAll = () => {
     setCells((prev) => {
       const next = {};
       nodeKeys.forEach((k) => { next[k] = emptyCells(nodeSlots[k] || []); });
       return next;
     });
+    setIterateView(false);
+    setSelectedKeys([]);
   };
+
+  const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+
+  const nodeFileMap = useMemo(() => {
+    const m = {};
+    nodes.forEach((n) => { m[n.key] = n; });
+    return m;
+  }, [nodes]);
+
+  const iteratePairs = useMemo(() => {
+    if (!populated || fromMin == null || toMin == null || selectedSet.size === 0) return [];
+    const posMap = {};
+    nodeKeys.forEach((k) => {
+      const p = positions[k];
+      if (p) posMap[`${p.col}_${p.row}`] = k;
+    });
+    const pairs = [];
+    const seen = new Set();
+    nodeKeys.forEach((k) => {
+      if (!selectedSet.has(k)) return;
+      const p = positions[k];
+      if (!p) return;
+      const rightKey = posMap[`${p.col + 1}_${p.row}`];
+      if (rightKey && selectedSet.has(rightKey) && !seen.has(`h_${k}_${rightKey}`)) {
+        seen.add(`h_${k}_${rightKey}`);
+        const fileA = nodeFileMap[k]?.ref;
+        const fileB = nodeFileMap[rightKey]?.ref;
+        if (fileA && fileB) {
+          pairs.push({
+            labelA: labels[k] ?? k,
+            labelB: labels[rightKey] ?? rightKey,
+            sections: buildSectionRows(fileA, fileB, k, rightKey, H_ITER_SECTIONS),
+          });
+        }
+      }
+      const belowKey = posMap[`${p.col}_${p.row + 1}`];
+      if (belowKey && selectedSet.has(belowKey) && !seen.has(`v_${k}_${belowKey}`)) {
+        seen.add(`v_${k}_${belowKey}`);
+        const fileA = nodeFileMap[k]?.ref;
+        const fileB = nodeFileMap[belowKey]?.ref;
+        if (fileA && fileB) {
+          pairs.push({
+            labelA: labels[k] ?? k,
+            labelB: labels[belowKey] ?? belowKey,
+            sections: buildSectionRows(fileA, fileB, k, belowKey, V_ITER_SECTIONS),
+          });
+        }
+      }
+    });
+    return pairs;
+  }, [populated, nodeKeys, positions, nodeFileMap, labels, fromMin, toMin, buildSectionRows, selectedSet]);
 
   const updateCell = (k, mv, val) =>
     setCells((p) => ({ ...p, [k]: { ...(p[k] || {}), [mv]: val } }));
@@ -827,7 +1245,6 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
             <h2 className={`text-base font-bold ${theme.text}`}>Flow Comparison</h2>
             <p className={`mt-0.5 text-xs ${theme.textSub}`}>
               Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
-              {" · "}8 slots (L+T per direction) · drag adjacent to compare
             </p>
           </div>
           <button type="button" onClick={onClose}
@@ -875,15 +1292,28 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
           </label>
 
           <div className="ml-auto flex items-end gap-2">
-            <button type="button" onClick={fillFromCsv} disabled={!nodes.length || fromMin == null}
-              className={`rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${theme.btn}`}>
+            <button
+              type="button"
+              onClick={handleStart}
+              disabled={!nodes.length || fromMin == null}
+              className={`rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                populated && !iterateView ? theme.btn : btnGhost
+              }`}
+            >
               Start
             </button>
-            <button type="button" onClick={fillFromCsv} disabled={!nodes.length || fromMin == null}
-              className={`rounded-lg border px-4 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${btnGhost}`}>
+            <button
+              type="button"
+              onClick={handleIterate}
+              disabled={!populated || fromMin == null || selectedKeys.length === 0}
+              title={selectedKeys.length === 0 ? "Check at least one location to Iterate" : undefined}
+              className={`rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                populated && iterateView ? theme.btn : btnGhost
+              }`}
+            >
               Iterate
             </button>
-            <button type="button" onClick={clearAll} disabled={!nodeKeys.length}
+            <button type="button" onClick={() => setShowClearConfirm(true)} disabled={!nodeKeys.length}
               className={`rounded-lg border px-4 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${btnGhost}`}>
               Clear
             </button>
@@ -891,30 +1321,42 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
         </div>
 
         <div className={`flex flex-wrap items-center gap-4 px-5 py-2 text-[11px] ${theme.textSub}`}>
-          <span className={theme.textMuted}>
-            2 per direction: NL/NT · SL/ST · EL/ET · WL/WT · hidden if not in CSV
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-emerald-700" : "bg-emerald-300"}`} /> match
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-amber-700" : "bg-amber-300"}`} /> ≤5% off
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-red-700" : "bg-red-300"}`} /> mismatch
-          </span>
-          <span className={`ml-auto ${theme.textMuted}`}>
-            Left-drag empty area to pan · Ctrl + scroll to zoom
-          </span>
+          {iterateView ? (
+            <>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> positive
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 rounded-sm bg-red-400" /> negative
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="flex items-center gap-1.5">
+                <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-emerald-700" : "bg-emerald-300"}`} /> match
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-amber-700" : "bg-amber-300"}`} /> ≤5% off
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-red-700" : "bg-red-300"}`} /> mismatch
+              </span>
+            </>
+          )}
+          {!iterateView && (
+            <span className={`ml-auto ${theme.textMuted}`}>
+              Left-drag empty area to pan · Ctrl + scroll to zoom
+            </span>
+          )}
         </div>
 
         <div className="relative isolate flex min-h-0 flex-1 flex-col overflow-hidden">
           <div
             ref={scrollRef}
-            onMouseDownCapture={handlePanMouseDownCapture}
-            className={`min-h-0 flex-1 overflow-auto overscroll-contain px-5 py-5 ${populated ? panCursor : ""} ${
-              isPanning ? "select-none" : ""
-            }`}
+            onMouseDownCapture={!iterateView ? handlePanMouseDownCapture : undefined}
+            className={`min-h-0 flex-1 overflow-auto overscroll-contain px-5 py-5 ${
+              !iterateView && populated ? panCursor : ""
+            } ${isPanning ? "select-none" : ""}`}
           >
             {!nodes.length ? (
               <p className={`text-sm ${theme.textSub}`}>
@@ -922,12 +1364,20 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
               </p>
             ) : !populated ? (
               <p className={`text-sm ${theme.textSub}`}>
-                Press <span className={`font-semibold ${theme.text}`}>Start</span> to load{" "}
+                Press <span className={`font-semibold ${theme.text}`}>Start</span> or{" "}
+                <span className={`font-semibold ${theme.text}`}>Iterate</span> to load{" "}
                 {nodes.length} location{nodes.length !== 1 ? "s" : ""} for{" "}
                 <span className={`font-semibold ${theme.text}`}>{selectedType}</span>{" "}
                 between {fromMin != null ? minutesToHHMM(fromMin) : "—"} and{" "}
                 {toMin != null ? minutesToHHMM(toMin) : "—"}.
               </p>
+            ) : iterateView ? (
+              <IterateView
+                iteratePairs={iteratePairs}
+                hasSelection={selectedKeys.length > 0}
+                theme={theme}
+                d={d}
+              />
             ) : (
               <div
                 style={{
@@ -988,6 +1438,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
                           theme={theme}
                           d={d}
                           isDragging={isDragging}
+                          checked={selectedSet.has(key)}
+                          onCheckedChange={(on) => toggleNodeSelection(key, on)}
                           onMouseDown={(e) => handleMouseDown(key, e)}
                         />
                       </div>
@@ -1016,13 +1468,25 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
             )}
           </div>
 
-          {populated && nodes.length > 0 && (
+          {populated && nodes.length > 0 && !iterateView && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-end p-4">
               <FlowZoomControl zoom={zoom} onZoomChange={applyZoom} d={d} />
             </div>
           )}
         </div>
       </div>
+
+      {showClearConfirm && (
+        <ClearConfirmModal
+          d={d}
+          theme={theme}
+          onCancel={() => setShowClearConfirm(false)}
+          onConfirm={() => {
+            setShowClearConfirm(false);
+            clearAll();
+          }}
+        />
+      )}
     </div>
   );
 }

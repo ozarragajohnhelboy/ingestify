@@ -25,7 +25,7 @@ export const TRJ_INGEST_TIMINGS_ENABLED = false;
 export const METROCOUNT_ANALYTICS_ENABLED =  false;
 
 /** Top-level unified DB analytics explorer tab. */
-export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
+export const DATA_ANALYTICS_EXPLORER_ENABLED = false;
 
 /**
  * MetroCount analytics export formats.

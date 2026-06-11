@@ -151,6 +151,7 @@ services:
     environment:
       AUTH_PORT: "3001"
       AD_DC: ${AD_DC:-samba-ad.ad.one-nds.net}
+      AD_DOMAIN: ${AD_DOMAIN:-}
       AD_BASE_DN: ${AD_BASE_DN:-DC=ad,DC=one-nds,DC=net}
       AD_BIND_USER: ${AD_BIND_USER}
       AD_BIND_PASSWORD: ${AD_BIND_PASSWORD}
