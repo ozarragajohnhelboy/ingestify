@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,11 +13,13 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.db import get_engine
 from app.services.alg_parity import (
+    classify_count_cell,
+    count_cell_text,
     find_unparseable_time_rows,
     floor_to_15_min,
     get_manual_count_project_base,
     get_project_base,
-    parse_csv_for_plot,
+    iter_manual_count_csv_cells,
     parse_interval_start,
     resolve_manual_count_project_code,
 )
@@ -27,40 +28,7 @@ from app.services.db_plotter import find_csv_trans_id_by_object_for_project
 from app.services.upload_paths import blob_name_for_upload
 
 _INTERVAL_STEP = timedelta(minutes=15)
-_DECIMAL_COUNT_RE = re.compile(r"^-?\d+\.\d+$")
 _MAX_ISSUES_PER_FILE = 40
-
-
-def _count_cell_text(raw: Any) -> str:
-    if raw is None:
-        return ""
-    if isinstance(raw, bool):
-        return str(raw)
-    if isinstance(raw, int):
-        return str(raw)
-    if isinstance(raw, float):
-        return str(raw)
-    return str(raw).strip()
-
-
-def classify_count_cell(raw: Any) -> str:
-    """Classify a CSV count cell: empty | integer | decimal | negative | invalid."""
-    text = _count_cell_text(raw)
-    if not text:
-        return "empty"
-
-    try:
-        val = float(text)
-    except ValueError:
-        return "invalid"
-
-    if val < 0:
-        return "negative"
-    if val != int(val):
-        return "decimal"
-    if _DECIMAL_COUNT_RE.fullmatch(text):
-        return "decimal"
-    return "integer"
 
 
 def _norm_interval(dt: datetime) -> datetime:
@@ -358,10 +326,23 @@ def _cell_issues_from_csv_bytes(
     list[dict[str, str]],
     list[dict[str, str]],
 ]:
-    """Parse uploaded CSV bytes and return empty/decimal/negative/invalid cell issues."""
-    _header, data_rows = parse_csv_for_plot(
-        file_bytes, object_name=object_name, filename=Path(object_name).name
-    )
+    """Scan raw CSV cells (including non-plottable values skipped at DB insert)."""
+    del object_name  # kept for call-site parity with GCS helpers
+    data_rows = [
+        {
+            "interval_start": interval_start,
+            "movement": movement_key,
+            "payload": {
+                "time": time_str,
+                "source_cell": source_cell,
+                "source_line": line_no,
+                "source_row": source_row,
+            },
+        }
+        for line_no, time_str, interval_start, movement_key, source_cell, source_row, _headers in iter_manual_count_csv_cells(
+            file_bytes
+        )
+    ]
     empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells, _missing = (
         _cell_issues_from_plot_rows(data_rows)
     )
@@ -393,7 +374,7 @@ def _cell_issues_from_plot_rows(data_rows: list[dict[str, Any]]) -> tuple[
             continue
 
         raw_cell = _raw_cell_from_payload(payload, movement_key)
-        cell = _count_cell_text(raw_cell)
+        cell = count_cell_text(raw_cell)
         interval_start = row.get("interval_start")
         time_label = (
             str(payload.get("time") or "").strip()
@@ -585,7 +566,7 @@ def _db_payload_cell_issues(
         if raw_cell == "" and not payload.get("source_row") and "source_cell" not in payload:
             continue
 
-        cell = _count_cell_text(raw_cell)
+        cell = count_cell_text(raw_cell)
         ts = interval_start
         if isinstance(ts, datetime) and ts.tzinfo is not None:
             ts = ts.replace(tzinfo=None)

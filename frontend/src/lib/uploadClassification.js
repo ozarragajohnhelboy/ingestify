@@ -112,7 +112,7 @@ export function isBtLocationsListPath(generatedPath) {
 
 /**
  * Manual-count CSV recognizable from filename (NN-NNNNNN + Cars/Bikes/… token).
- * Used for File(s) pick mode where there is no Export/ folder in the path.
+ * Used for File(s) pick mode where there is no Flowed/ folder in the path.
  *
  * @param {string} fileName
  */
@@ -138,43 +138,43 @@ export function isBtPlottableManualCountCsvPath(generatedPath) {
   return isBtManualCountCsvFileName(getBaseName(norm));
 }
 
-/** CSV under any …/Export/… segment in the upload tree. */
-export function isBtExportCsvPath(generatedPath) {
+/** CSV under …/Flowed/csv/… only (other Flowed subfolders are GCS-only). */
+export function isBtFlowedCsvPath(generatedPath) {
   const norm = String(generatedPath || "").replace(/\\/g, "/");
-  return /\/export\//i.test(norm) && getExtension(getBaseName(norm)) === ".csv";
+  return /\/flowed\/csv\//i.test(norm) && getExtension(getBaseName(norm)) === ".csv";
 }
 
-/** Any .csv in the upload (fallback when no Export/ CSV is present). */
+/** Any .csv in the upload (fallback when no Flowed/ CSV is present). */
 export function isBtAnyCsvPath(generatedPath) {
   const norm = String(generatedPath || "").replace(/\\/g, "/");
   return getExtension(getBaseName(norm)) === ".csv";
 }
 
 /**
- * Export-first manual-count CSV scope for a folder/file selection.
- * - "export"  →  at least one CSV under Export/; only those CSVs are used
- * - "all-csv" →  no Export/ CSV; every .csv in the selection is used
+ * Flowed/csv-first manual-count CSV scope for a folder/file selection.
+ * - "flowed"  →  at least one CSV under Flowed/csv/; only those CSVs are plotted
+ * - "all-csv" →  no Flowed/csv/ CSV; every .csv in the selection is plotted
  *
  * @param {string[]} generatedPaths
- * @returns {"export" | "all-csv"}
+ * @returns {"flowed" | "all-csv"}
  */
 export function resolveBtManualCountCsvScope(generatedPaths) {
   const paths = generatedPaths || [];
-  if (paths.some((p) => isBtExportCsvPath(p))) return "export";
+  if (paths.some((p) => isBtFlowedCsvPath(p))) return "flowed";
   return "all-csv";
 }
 
 /**
  * @param {string} generatedPath
- * @param {"export" | "all-csv"} scope
+ * @param {"flowed" | "all-csv"} scope
  */
 export function isBtManualCountCsvInScope(generatedPath, scope) {
-  if (scope === "export") return isBtExportCsvPath(generatedPath);
+  if (scope === "flowed") return isBtFlowedCsvPath(generatedPath);
   return isBtAnyCsvPath(generatedPath);
 }
 
 /**
- * Plot-type resolver for one BT upload selection (Export-first, else all CSV).
+ * Plot-type resolver for one BT upload selection (Flowed-first, else all CSV).
  *
  * @param {{ generatedPath: string }[]} uploadItems
  * @returns {(generatedPath: string) => "excel" | "csv" | null}

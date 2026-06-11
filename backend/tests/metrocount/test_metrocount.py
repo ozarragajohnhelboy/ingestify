@@ -505,12 +505,39 @@ def test_two_tube_prn_always_maps_end_time_rows_to_interval_start(tmp_path) -> N
 
     parsed = parse_mc_txt_file(path)
     assert parsed is not None
-    assert parsed.get("time_semantics") == "end_time"
+    assert parsed.get("time_semantics") == "start_time"
     assert parsed.get("detected_time_semantics") == "start_time"
     rows = parsed.get("rows", [])
-    assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "081225 23:45"
-    assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:00"
-    assert rows[2]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:15"
+    assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:00"
+    assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:15"
+    assert rows[2]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:30"
+
+
+def test_two_tube_prn_starting_on_0015_uses_end_time_semantics(tmp_path) -> None:
+    path = tmp_path / "0015_start.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "311000099    311000099    01 0000 081225 2345 081325 0015 00 1 100    192  000",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000",
+                "'Lincoln Parish      '                    '",
+                "01 01        0001",
+                "00 00",
+                "00 00",
+                "01 01 0 0015 0000",
+                "01 01 0 0030 0003",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed.get("time_semantics") == "end_time"
+    assert parsed.get("detected_time_semantics") == "end_time"
+    rows = parsed.get("rows", [])
+    assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:00"
+    assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:15"
 
 
 def test_two_tube_prn_multi_day_header_avoids_false_duplicate_timestamps(tmp_path) -> None:

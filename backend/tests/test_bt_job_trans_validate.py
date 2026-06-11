@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from app.services.alg_parity import find_unparseable_time_rows
+from app.services.alg_parity import classify_count_cell, find_unparseable_time_rows, parse_csv_for_plot
 from app.services.bt_job_trans_validate import (
     _cell_issues_from_csv_bytes,
     _cell_issues_from_plot_rows,
@@ -9,7 +9,6 @@ from app.services.bt_job_trans_validate import (
     _merge_cell_issue_lists,
     _parse_tbl_payload,
     _raw_cell_from_payload,
-    classify_count_cell,
 )
 
 
@@ -167,3 +166,26 @@ def test_parse_tbl_payload_accepts_text_json_and_dict() -> None:
     assert _parse_tbl_payload({"source_row": {"NL": "2"}}) == {"source_row": {"NL": "2"}}
     assert _parse_tbl_payload("") == {}
     assert _parse_tbl_payload("not-json") == {}
+
+
+def test_parse_csv_for_plot_skips_non_integer_count_cells() -> None:
+    csv_bytes = (
+        b"Unit Type:,Cars\r\n"
+        b"Start Date:,01/01/2024\r\n"
+        b"Start Time:,08:00\r\n"
+        b"TIME,NL,NT,ST\r\n"
+        b"01/01/2024 08:00,3.5,-2,abc\r\n"
+        b"01/01/2024 08:15,1,2,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    _header, rows = parse_csv_for_plot(
+        csv_bytes,
+        object_name="26-450017/Manual-counts/Cars/26-450017 Cars-001.csv",
+        filename="26-450017 Cars-001.csv",
+    )
+    assert len(rows) == 3
+    assert {(r["movement"], r["count_value"]) for r in rows} == {
+        ("NL", 1),
+        ("NT", 2),
+        ("ST", 0),
+    }
+    assert all(r["payload"]["source_cell"] in {"1", "2", "0"} for r in rows)

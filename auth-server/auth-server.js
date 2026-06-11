@@ -16,6 +16,8 @@ const AD_BASE_DN  = process.env.AD_BASE_DN  || "DC=ad,DC=one-nds,DC=net";
 const AD_BIND_USER= process.env.AD_BIND_USER;    // e.g. sa_app_ldap@ad.one-nds.net
 const AD_BIND_PW  = process.env.AD_BIND_PASSWORD;
 const AD_LDAP_URL = process.env.AD_LDAP_URL || `ldap://${AD_DC}:389`;
+/** NetBIOS domain for NTLM (Windows prompt shows DOMAIN\user). Override via AD_DOMAIN if needed. */
+const AD_DOMAIN   = process.env.AD_DOMAIN || deriveAdDomain(AD_BASE_DN);
 const LDAP_CONNECT_MS = parseInt(process.env.LDAP_CONNECT_TIMEOUT_MS || "10000", 10);
 const LDAP_OP_MS      = parseInt(process.env.LDAP_TIMEOUT_MS || "10000", 10);
 
@@ -31,6 +33,35 @@ if (missing.length) {
 
 const CORS_ORIGINS = (process.env.CORS_ORIGINS || "http://localhost,http://localhost:5173")
   .split(",").map((s) => s.trim()).filter(Boolean);
+
+/** NetBIOS domain from AD_BASE_DN — e.g. DC=ad,DC=one-nds,DC=net → ONE-NDS */
+function deriveAdDomain(baseDn) {
+  const parts = String(baseDn).match(/DC=([^,]+)/gi);
+  if (!parts || parts.length < 2) return "ONE-NDS";
+  return parts[1].replace(/^DC=/i, "").toUpperCase();
+}
+
+/** express-ntlm expects ldap://host:port/BaseDN — validates password via AD SASL bind. */
+function ntlmDomainControllerUrl() {
+  const base = AD_LDAP_URL.replace(/\/$/, "");
+  const pathStart = base.indexOf("/", base.indexOf("://") + 3);
+  if (pathStart !== -1 && base.length > pathStart + 1) return base;
+  return `${base}/${AD_BASE_DN}`;
+}
+
+const NTLM_OPTS = {
+  domain: AD_DOMAIN,
+  domaincontroller: ntlmDomainControllerUrl(),
+  debug(...args) {
+    console.log("[express-ntlm]", ...args);
+  },
+  forbidden(req, res) {
+    const who = req.ntlm ? `${req.ntlm.DomainName || AD_DOMAIN}\\${req.ntlm.UserName}` : "unknown";
+    console.warn("[NTLM] invalid credentials for", who);
+    // No WWW-Authenticate: NTLM — browser must not re-open the Windows login prompt.
+    res.status(403).json({ error: "Invalid credentials." });
+  },
+};
 
 /** ldapjs v3 removed ldap.escape — inline RFC 4515 escape for filter values. */
 function ldapEscape(value) {
@@ -150,10 +181,10 @@ function signToken(payload) {
   return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES });
 }
 
-// ── Route 1: Seamless SSO — NTLM auto-negotiate ───────────────────────────────
-// Browser (domain-joined PC on intranet) hits this once; no credentials needed.
-// Note: express-ntlm responds 401 on the *first* request (Type 1 challenge) before
-// this handler runs — only the follow-up request with NTLM credentials reaches here.
+// ── Route 1: NTLM auto-negotiate (validated against AD) ───────────────────────
+// Domain-joined PCs: seamless SSO via cached Windows session.
+// Raw IP / non-intranet: Windows security prompt — password required; AD validates via LDAP SASL.
+// express-ntlm returns 401 on the first request (Type 1 challenge); Type 3 must pass AD validation.
 app.get(
   "/api/auth/ntlm",
   (req, _res, next) => {
@@ -166,10 +197,16 @@ app.get(
     );
     next();
   },
-  ntlm(),
+  ntlm(NTLM_OPTS),
   async (req, res) => {
     console.log("[NTLM] handler reached (NTLM handshake complete)");
     console.log("[NTLM] req.ntlm:", JSON.stringify(req.ntlm ?? null));
+
+    if (!req.ntlm?.Authenticated) {
+      console.warn("[NTLM] credentials not validated against AD");
+      // Plain 401 JSON only — no WWW-Authenticate: NTLM (avoids re-prompt).
+      return res.status(401).json({ error: "NTLM authentication failed — invalid or missing credentials." });
+    }
 
     const sAMAccountName = req.ntlm?.UserName;
     if (!sAMAccountName) {
@@ -292,6 +329,7 @@ app.get("/health", (_req, res) => res.json({ status: "ok", service: "bt-upload-a
 app.listen(PORT, () => {
   console.log(`[auth-server] Listening on port ${PORT}`);
   console.log(`[auth-server] LDAP url: ${AD_LDAP_URL}  Base: ${AD_BASE_DN}`);
+  console.log(`[auth-server] NTLM domain: ${AD_DOMAIN}  DC: ${ntlmDomainControllerUrl()}`);
   console.log(`[auth-server] CORS origins: ${CORS_ORIGINS.join(", ")}`);
   probeLdap().then(({ ok, detail }) => {
     if (ok) console.log("[auth-server] LDAP startup probe: OK");

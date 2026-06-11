@@ -35,6 +35,7 @@ KRB5_REALM=AD.ONE-NDS.NET
 WINDOWS_USER=
 
 AD_DC=samba-ad.ad.one-nds.net
+AD_DOMAIN=ONE-NDS
 AD_BASE_DN=DC=ad,DC=one-nds,DC=net
 AD_BIND_USER=sa_app_ldap@ad.one-nds.net
 AD_BIND_PASSWORD=secret

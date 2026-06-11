@@ -14,7 +14,16 @@ function extractApiErrorDetail(err) {
   }
 
   if (Array.isArray(detail)) {
-    const lines = detail.map((item) => String(item)).filter(Boolean);
+    const lines = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const field = Array.isArray(item.loc) ? item.loc.slice(-1)[0] : "field";
+          return item.msg ? `${field}: ${item.msg}` : JSON.stringify(item);
+        }
+        return String(item);
+      })
+      .filter(Boolean);
     return {
       message: lines[0] || null,
       technical: lines.join("\n"),
@@ -102,8 +111,19 @@ export function friendlyUploadFailure(rawMessage, err) {
     };
   }
 
+  if (status === 422) {
+    return {
+      summary: apiDetail?.message || "The server could not process this upload request.",
+      technical: apiDetail?.technical || raw,
+    };
+  }
+
+  const summary =
+    typeof apiDetail?.message === "string"
+      ? apiDetail.message
+      : "This file could not be uploaded.";
   return {
-    summary: apiDetail?.message || "This file could not be uploaded.",
+    summary,
     technical: apiDetail?.technical || raw,
   };
 }
