@@ -11,6 +11,7 @@ backend/venv/
 node_modules/
 frontend/dist/
 frontend/coverage/
+auth-server/coverage/
 .DS_Store
 deploy/apache/keytab/*.keytab
 deploy/apache/krb5.conf

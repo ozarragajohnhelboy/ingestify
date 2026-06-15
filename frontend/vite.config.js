@@ -31,7 +31,7 @@ export default defineConfig({
       include: COVERAGE_INCLUDE,
       exclude: ["src/**/*.test.js"],
       reportsDirectory: "./coverage",
-      reporter: ["text", "json-summary", "json"],
+      reporter: ["text", "json-summary", "json", "cobertura"],
       thresholds: {
         lines: 70,
         functions: 70,
