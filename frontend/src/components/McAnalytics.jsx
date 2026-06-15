@@ -8,9 +8,12 @@ import McDistributionTab from "./mcAnalytics/McDistributionTab.jsx";
 import McComparisonTab from "./mcAnalytics/McComparisonTab.jsx";
 import McDetailsTab from "./mcAnalytics/McDetailsTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
+import { MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED } from "../lib/featureFlags.js";
 
 export default function McAnalytics({ analyticsRows, d }) {
-  const data = useMcAnalyticsData(analyticsRows);
+  const data = useMcAnalyticsData(analyticsRows, {
+    chartTypeOptionsEnabled: MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED,
+  });
   const {
     fileId, setFileId,
     movement, setMovement,
@@ -156,6 +159,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               kind={kind}
               chartTypes={chartTypes}
               setChartType={setChartType}
+              showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               volumeAnomalies={volumeAnomalies}
               heatmap={heatmap}
               classIntervalSeries={classIntervalSeries}
@@ -171,6 +175,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               kind={kind}
               chartTypes={chartTypes}
               setChartType={setChartType}
+              showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               classData={classData}
               classTotalCount={classTotalCount}
               hourlyVolumeData={hourlyVolumeData}
@@ -185,6 +190,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               theme={theme}
               chartTypes={chartTypes}
               setChartType={setChartType}
+              showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               directionComparisonData={directionComparisonData}
               renderMultiSeries={renderMultiSeries}
             />

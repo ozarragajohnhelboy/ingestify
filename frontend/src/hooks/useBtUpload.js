@@ -78,6 +78,20 @@ function resolveProjectCodeForDb(manualCountProject, projectPathSegments) {
   return null;
 }
 
+function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
+  const incoming = String(uploadHash || "").trim().toLowerCase();
+  const stored = String(row?.stored_file_hash || "").trim().toLowerCase();
+  const changesFound =
+    Boolean(row?.changes_found) ||
+    Boolean(incoming && stored && incoming !== stored);
+  return {
+    ...row,
+    filename_conflict: Boolean(row?.filename_conflict) || Boolean(row?.trans_id),
+    changes_found: changesFound,
+    project_ref: projectRef,
+  };
+}
+
 async function runBtPlotSettlement({
   plotPromises,
   plotItems,
@@ -1383,28 +1397,56 @@ export function useBtUpload(shell = {}) {
             .filter(Boolean)
         );
 
-        const data = await checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes);
-        const fromBackend = Array.isArray(data?.existing) ? data.existing : [];
+        const readExistingFromDb = async () => {
+          const first = await checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes);
+          const firstRows = Array.isArray(first?.existing) ? first.existing : [];
+          if (firstRows.length > 0) return firstRows;
+          // Allow a short grace window so async DB writes become visible before
+          // deciding there are no existing rows.
+          await new Promise((resolve) => window.setTimeout(resolve, 250));
+          const second = await checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes);
+          return Array.isArray(second?.existing) ? second.existing : [];
+        };
+        const fromBackend = await readExistingFromDb();
+        const uploadHashByName = new Map(
+          namedTasks.map((task, index) => [
+            String(task.name || "").trim().toLowerCase(),
+            String(fileHashes[index] || "").trim().toLowerCase(),
+          ])
+        );
 
         for (const row of fromBackend) {
           const scopeKey = metrocountUploadScopeKey(projectRef, row.file_name);
-          if (scopeKey) existingByScope.set(scopeKey, { ...row, project_ref: projectRef });
+          if (!scopeKey) continue;
+          const uploadHash = uploadHashByName.get(String(row.file_name || "").trim().toLowerCase()) || "";
+          existingByScope.set(scopeKey, metrocountExistingRowFromCheck(row, uploadHash, projectRef));
         }
         for (const scopeKey of localConflictScopes) {
+          const fileNameLower = scopeKey.split(":").slice(1).join(":");
+          const displayName =
+            namedTasks.find(
+              (t) => String(t.name).trim().toLowerCase() === fileNameLower
+            )?.name ?? fileNameLower;
+          const uploadHash = uploadHashByName.get(fileNameLower) || "";
           if (!existingByScope.has(scopeKey)) {
-            const fileNameLower = scopeKey.split(":").slice(1).join(":");
-            const displayName =
-              namedTasks.find(
-                (t) => String(t.name).trim().toLowerCase() === fileNameLower
-              )?.name ?? fileNameLower;
             existingByScope.set(scopeKey, {
               file_name: displayName,
               trans_id: "",
               created_at: null,
-              changes_found: true,
+              stored_file_hash: null,
+              filename_conflict: true,
+              changes_found: false,
               project_ref: projectRef,
             });
+            continue;
           }
+          const merged = metrocountExistingRowFromCheck(
+            existingByScope.get(scopeKey),
+            uploadHash,
+            projectRef
+          );
+          merged.filename_conflict = true;
+          existingByScope.set(scopeKey, merged);
         }
       }
 
