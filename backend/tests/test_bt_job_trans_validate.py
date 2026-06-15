@@ -148,7 +148,7 @@ def test_invalid_time_rows_from_bytes_includes_line_numbers() -> None:
     issues = _invalid_time_rows_from_bytes(csv_bytes)
     assert len(issues) == 1
     assert issues[0]["time"] == "bad-time"
-    assert issues[0]["line"] == "3"
+    assert issues[0]["line"] == 3
 
 
 def test_merge_cell_issue_lists_dedupes() -> None:
@@ -164,6 +164,10 @@ def test_parse_tbl_payload_accepts_text_json_and_dict() -> None:
         "time": "08:00",
     }
     assert _parse_tbl_payload({"source_row": {"NL": "2"}}) == {"source_row": {"NL": "2"}}
+    assert _parse_tbl_payload("{'source_cell': '1', 'time': '08:00'}") == {
+        "source_cell": "1",
+        "time": "08:00",
+    }
     assert _parse_tbl_payload("") == {}
     assert _parse_tbl_payload("not-json") == {}
 
