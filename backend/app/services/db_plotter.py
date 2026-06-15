@@ -666,8 +666,7 @@ def _insert_tbl_job_trans_batch(
             INSERT INTO tbl_job_trans (
                 id, trans_id, loc_id, vehicle_type_id, sequence_index,
                 start_frame, end_frame,
-                entry_name, exit_name, types,
-                interval_start, movement, count_value, payload, created_by,
+                interval_start, payload, created_by,
                 trans_object_id
             ) VALUES (
                 gen_random_uuid(),
@@ -677,12 +676,7 @@ def _insert_tbl_job_trans_batch(
                 :seq_idx,
                 :start_frame,
                 :end_frame,
-                :entry_name,
-                :exit_name,
-                CAST(:types AS jsonb),
                 :interval_start,
-                :movement,
-                :count_value,
                 CAST(:payload AS jsonb),
                 :created_by,
                 CAST(:trans_object_id AS uuid)
@@ -705,8 +699,7 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
     copy_sql = (
         "COPY tbl_job_trans "
         "(id, trans_id, loc_id, vehicle_type_id, created_by, sequence_index, "
-        "start_frame, end_frame, entry_name, exit_name, types, "
-        "interval_start, movement, count_value, payload, trans_object_id) "
+        "start_frame, end_frame, interval_start, payload, trans_object_id) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
     inserted = 0
@@ -726,12 +719,7 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
                     row.get("seq_idx"),
                     row.get("start_frame") if row.get("start_frame") is not None else "",
                     row.get("end_frame") if row.get("end_frame") is not None else "",
-                    row.get("entry_name") or "",
-                    row.get("exit_name") or "",
-                    row.get("types") or "",
                     interval_start.isoformat() if interval_start else "",
-                    row.get("movement") or "",
-                    row.get("count_value") if row.get("count_value") is not None else "",
                     row.get("payload") or "",
                     str(row["trans_object_id"]),
                 ]

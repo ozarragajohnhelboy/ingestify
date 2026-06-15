@@ -15,7 +15,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     chartTypeOptionsEnabled: MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED,
   });
   const {
-    fileId, setFileId,
+    setFileId,
     movement, setMovement,
     lane, setLane,
     classType, setClassType,
@@ -29,8 +29,8 @@ export default function McAnalytics({ analyticsRows, d }) {
     selectedDays, setSelectedDays,
     dateRangeStart, setDateRangeStart,
     dateRangeEnd, setDateRangeEnd,
-    volumeRange, setVolumeRange,
-    showAnomaliesOnly, setShowAnomaliesOnly,
+    setVolumeRange,
+    setShowAnomaliesOnly,
     chartTypes, setChartType,
     activeFile, kind,
     movementFilterOptions, lanes, availableDates,
@@ -113,8 +113,6 @@ export default function McAnalytics({ analyticsRows, d }) {
         setDateRangeStart={setDateRangeStart}
         dateRangeEnd={dateRangeEnd}
         setDateRangeEnd={setDateRangeEnd}
-        volumeRange={volumeRange}
-        setVolumeRange={setVolumeRange}
         rows={rows}
         stats={stats}
         dataQuality={dataQuality}

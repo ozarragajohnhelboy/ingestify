@@ -14,7 +14,6 @@ import { MANUAL_COUNT_FOLDERS } from "../lib/uploadConstants.js";
 
 const FLOW_SLOT_ORDER = ["NL", "NT", "WL", "WT", "EL", "ET", "SL", "ST"];
 const GRID_ROWS = 5;
-const GRID_COLS = 5;
 const GRID_MAX = GRID_ROWS - 1;
 
 /**

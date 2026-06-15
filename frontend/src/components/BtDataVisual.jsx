@@ -915,7 +915,6 @@ function HeatMapGrid({ intervals, movements, series, theme, d }) {
 }
 
 function HeatMapLegend({ maxVal, theme, d }) {
-  const stops = [0, 0.25, 0.5, 0.75, 1];
   const sampleMax = maxVal > 0 ? maxVal : 1;
 
   return (

@@ -41,12 +41,6 @@ function issueTotal(issues) {
   return Object.values(issues || {}).reduce((sum, items) => sum + issueCount(items), 0);
 }
 
-function parentFolder(path) {
-  const parts = String(path || "").replace(/\\/g, "/").split("/").filter(Boolean);
-  if (parts.length < 2) return "";
-  return parts.slice(-2, -1)[0] || "";
-}
-
 function displayPath(path) {
   const parts = String(path || "").replace(/\\/g, "/").split("/").filter(Boolean);
   if (parts.length < 3) return String(path || "");

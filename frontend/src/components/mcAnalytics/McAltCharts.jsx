@@ -1,7 +1,6 @@
 import {
   ResponsiveContainer,
   ScatterChart, Scatter,
-  Treemap,
   CartesianGrid, Tooltip,
   XAxis, YAxis, ZAxis,
 } from "recharts";
@@ -17,8 +16,7 @@ import {
 } from "./utils.js";
 // €€ Matrix/Table chart €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
 export function MatrixChart({ data, labelKey, valueKey, d, height = 220 }) {
-  const { min, max, absMax } = chartValueExtents(data, valueKey);
-  const maxVal = Math.max(max, 1);
+  const { absMax } = chartValueExtents(data, valueKey);
   const accent = d ? [56, 189, 248] : [37, 99, 235];
   const negativeAccent = d ? [236, 72, 153] : [219, 39, 119];
   const totalSum = data.reduce((s, r) => s + finiteChartValue(r[valueKey], 0), 0);

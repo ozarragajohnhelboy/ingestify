@@ -1,6 +1,5 @@
 ﻿import { useEffect, useMemo, useState } from "react";
 import {
-  ALL_FHWA_CLASSES,
   DAYS,
   DAYS_FULL,
   DEFAULT_CHART_TYPES,
@@ -113,7 +112,6 @@ function buildMissingDataRows(details, rowDetails) {
   const missingIntervalTimestamps = Array.isArray(details.missing_interval_timestamps)
     ? details.missing_interval_timestamps.map((label) => String(label || "").trim()).filter(Boolean)
     : [];
-  const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
 
   return [
     ...missingIntervalTimestamps.map((label) => ({
