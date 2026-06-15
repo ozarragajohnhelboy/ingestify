@@ -4,6 +4,7 @@ import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.js
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { BT_GCS_APPEND_ON_REUPLOAD } from "./lib/featureFlags.js";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
+import { AuthCredentialsModal } from "./components/AuthCredentialsModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
@@ -238,6 +239,7 @@ export default function App() {
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
+  const [showAuthCredentialsPrompt, setShowAuthCredentialsPrompt] = useState(false);
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
@@ -278,8 +280,11 @@ export default function App() {
     const alive = { current: true };
     (async () => {
       try {
-        const user = await ensureValidAuth();
-        if (user) window.dispatchEvent(new Event("bt-auth-ready"));
+        const auth = await ensureValidAuth();
+        if (auth?.invalidCredentials && alive.current) {
+          setShowAuthCredentialsPrompt(true);
+        }
+        if (auth?.user) window.dispatchEvent(new Event("bt-auth-ready"));
       } catch {
         // NTLM failed or browser blocked credentials — app still loads below.
       }
@@ -680,6 +685,14 @@ export default function App() {
         <ReloadConfirmModal
           onConfirm={confirmReload}
           onCancel={cancelReload}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
+      {showAuthCredentialsPrompt && (
+        <AuthCredentialsModal
+          onRetry={() => window.location.reload()}
+          onDismiss={() => setShowAuthCredentialsPrompt(false)}
           d={u.d}
           theme={u.theme}
         />
