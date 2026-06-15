@@ -504,12 +504,6 @@ export function clearMetrocountQueue(setFileItems, setFolderLabel, setPostUpload
 }
 
 /**
- * Handles async upload of all MetroCount TXT files in the queue.
- * For each file: calls processMetrocountTxt, collects upload and DB results, updates progress.
- * On success: clears queue, shows minimal UI. On error: sets banner alert.
- * Debug: If upload fails for a file, check errorItems in result for details.
- */
-/**
  * @returns {string} Stable id for a MetroCount project upload bucket.
  */
 export function createMetrocountBucketId() {
@@ -528,6 +522,10 @@ export function createMetrocountBucket() {
   };
 }
 
+/**
+ * Handles async bulk upload of all MetroCount TXT files in the queue.
+ * Enqueues /process/bulk/async jobs, waits for worker completion, and aggregates DB results.
+ */
 export async function uploadMetrocountQueue({
   metrocountPlan,
   projectId,

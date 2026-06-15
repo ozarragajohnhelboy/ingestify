@@ -14,6 +14,7 @@ import {
   fmtIntervalLabel,
   bucketTimeKey,
   hasDirectionTokenInFileName,
+  mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
 } from "./utils.js";
 
@@ -422,7 +423,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     [rawRows],
   );
   const directions = useMemo(
-    () => kind === "class" ? [...new Set(rawRows.map((r) => r.payload?.direction).filter((v) => v != null))].sort((a, b) => a - b) : [],
+    () => kind === "class"
+      ? [...new Set(rawRows.map((r) => mcClassDirectionFromRow(r)).filter((v) => v != null))].sort((a, b) => a - b)
+      : [],
     [rawRows, kind],
   );
   const availableDates = useMemo(() => {
@@ -458,7 +461,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
         if (movement !== "all" && r.movement !== movement) return false;
         if (lane !== "all" && String(r.lane) !== lane) return false;
         if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
-        if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
+        if (direction !== "all" && String(mcClassDirectionFromRow(r)) !== direction) return false;
         if (dateFilter !== "all" && r.interval_start?.slice(0, 10) !== dateFilter) return false;
         if (r.interval_start) {
           const hour = new Date(r.interval_start).getUTCHours();
@@ -684,7 +687,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const dir = r.payload?.direction;
+      const dir = mcClassDirectionFromRow(r);
       if (!dir) continue;
       const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       if (!byTs.has(key)) byTs.set(key, { ts: key, dir1: 0, dir2: 0 });

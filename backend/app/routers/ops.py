@@ -13,6 +13,7 @@ from app.db import get_engine
 from app.services.rabbitmq_admin import queue_health
 from app.services.bt_data_visual import get_data_visual_series
 from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
+from app.services.trans_object_store import fetch_mc_analytics_rows
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 settings = get_settings()
@@ -83,41 +84,7 @@ def _ip_suffix(host: str) -> str | None:
 
 
 def _mc_rows_for_trans(conn: Any, *, trans_id: str) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        text(
-            """
-            SELECT
-              t.interval_start,
-              t.movement,
-              t.entry_name,
-              t.exit_name,
-              t.types,
-              t.lane,
-              t.count_value,
-              t.payload
-            FROM tbl_job_trans t
-            WHERE t.trans_id = CAST(:trans_id AS uuid)
-            ORDER BY t.interval_start NULLS LAST, t.sequence_index NULLS LAST, t.id
-            """
-        ),
-        {"trans_id": trans_id},
-    ).fetchall()
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        interval_start = row[0]
-        out.append(
-            {
-                "interval_start": interval_start.isoformat() if hasattr(interval_start, "isoformat") else interval_start,
-                "movement": row[1],
-                "entry_name": row[2],
-                "exit_name": row[3],
-                "types": row[4] if isinstance(row[4], list) else [],
-                "lane": row[5],
-                "count_value": row[6],
-                "payload": row[7] if isinstance(row[7], dict) else {},
-            }
-        )
-    return out
+    return fetch_mc_analytics_rows(conn, trans_id=trans_id)
 
 
 def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: str) -> tuple[Any, str, Any, str]:
