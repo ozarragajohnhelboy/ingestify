@@ -458,7 +458,6 @@ class JobTrans(Base):
         Index("idx_tbl_job_trans_trans_id", "trans_id"),
         Index("idx_tbl_job_trans_loc_id", "loc_id"),
         Index("idx_tbl_job_trans_interval", "interval_start"),
-        Index("idx_tbl_job_trans_movement", "movement"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -477,17 +476,12 @@ class JobTrans(Base):
     sequence_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     start_frame: Mapped[int | None] = mapped_column(Integer, nullable=True)
     end_frame: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    entry_name: Mapped[str | None] = mapped_column(nullable=True)
-    exit_name: Mapped[str | None] = mapped_column(nullable=True)
-    types: Mapped[str | None] = mapped_column(Text, nullable=True)
     speed: Mapped[float | None] = mapped_column(Float, nullable=True)
     lane: Mapped[int | None] = mapped_column(Integer, nullable=True)
     track_points_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     wheel_records_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confidence_values: Mapped[str | None] = mapped_column(Text, nullable=True)
     interval_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    movement: Mapped[str | None] = mapped_column(nullable=True)
-    count_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
     payload: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
