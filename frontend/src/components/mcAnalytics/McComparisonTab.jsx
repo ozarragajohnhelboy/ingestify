@@ -5,6 +5,7 @@ export default function McComparisonTab({
   theme,
   chartTypes,
   setChartType,
+  showChartTypeOptions = true,
   directionComparisonData,
   renderMultiSeries,
 }) {
@@ -15,7 +16,9 @@ export default function McComparisonTab({
       <div className={`${card} p-4`}>
         <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
           <p className={secTitle + " mb-0"}>Direction 1 vs Direction 2</p>
-          <ChartTypeDropdown chartKey="dirComparison" value={chartTypes.dirComparison} onChange={(v) => setChartType("dirComparison", v)} d={d} />
+          {showChartTypeOptions && (
+            <ChartTypeDropdown chartKey="dirComparison" value={chartTypes.dirComparison} onChange={(v) => setChartType("dirComparison", v)} d={d} />
+          )}
         </div>
         {renderMultiSeries(chartTypes.dirComparison, directionComparisonData, ["dir1", "dir2"], ["Direction 1", "Direction 2"], [d ? "#f59e0b" : "#d97706", d ? "#8b5cf6" : "#7c3aed"], 260)}
       </div>

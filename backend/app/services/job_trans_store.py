@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from typing import Any
 
 import csv
 import io
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.models.generator import DimJobTrans, DimProj, DimZone, JobTrans
 from app.services.project_identity import parse_project_code
+from app.services.trans_object_store import insert_trans_object_mappings
 
 
 def _now() -> datetime:
@@ -35,9 +37,12 @@ def _match_dim_source(source: str | Collection[str]):
 
 
 def _ingest_downloaded_filter():
+    # MetroCount async jobs mark payload.status as "completed" after ingest; sync
+    # paths use "downloaded". Treat both (and "reused") as successfully stored sources.
+    successful = ("downloaded", "completed", "reused")
     return or_(
-        DimJobTrans.payload["status"].astext == "downloaded",
-        DimJobTrans.payload["ingest_status"].astext == "downloaded",
+        DimJobTrans.payload["status"].astext.in_(successful),
+        DimJobTrans.payload["ingest_status"].astext.in_(successful),
     )
 
 
@@ -68,6 +73,7 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
 _TRJ_BULK_INSERT_CHUNK_SIZE = 1000
 _TRJ_COPY_INSERT_CHUNK_SIZE = 5000
 _MC_COPY_INSERT_CHUNK_SIZE = 5000
+_TRJ_TRANS_OBJECT_FIELDS = {"entry_name", "exit_name", "types", "movement", "count_value"}
 
 # ── Manual-count CSV: movement → compass entry/exit (db_plotter via apply_csv_entry_exit_for_row) ──
 #
@@ -532,6 +538,33 @@ def create_processing_run(
     return row
 
 
+def stored_metrocount_file_hash(row: Any) -> str:
+    """Read MetroCount source-file hash from dim_job_trans payload (file_hash preferred)."""
+    if hasattr(row, "_payload_get"):
+        return str(
+            row._payload_get("file_hash")
+            or row._payload_get("content_hash")
+            or row._payload_get("object_etag")
+            or ""
+        ).strip().lower()
+
+    payload = getattr(row, "payload", None) or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError:
+            payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    return str(
+        payload.get("file_hash")
+        or payload.get("content_hash")
+        or payload.get("object_etag")
+        or ""
+    ).strip().lower()
+
+
 def get_dim_job_trans_by_trans_id(db: Session, trans_id: UUID | str) -> DimJobTrans | None:
     uid = trans_id if isinstance(trans_id, UUID) else UUID(str(trans_id))
     return db.scalars(
@@ -554,6 +587,7 @@ def find_existing_source_by_hash(
         .where(_ingest_downloaded_filter())
         .where(
             or_(
+                func.lower(DimJobTrans.payload["file_hash"].astext) == content_hash.lower(),
                 func.lower(DimJobTrans.payload["content_hash"].astext) == content_hash.lower(),
                 func.lower(DimJobTrans.payload["object_etag"].astext) == content_hash.lower(),
             )
@@ -599,6 +633,7 @@ def find_existing_sources_by_hashes(
         .where(_ingest_downloaded_filter())
         .where(
             or_(
+                func.lower(DimJobTrans.payload["file_hash"].astext).in_(cleaned),
                 func.lower(DimJobTrans.payload["content_hash"].astext).in_(cleaned),
                 func.lower(DimJobTrans.payload["object_etag"].astext).in_(cleaned),
             )
@@ -736,6 +771,13 @@ def _trj_bulk_mappings(*, dim: DimJobTrans, rows: list[dict]) -> list[dict]:
     return [_trj_row_mapping(dim=dim, row=row) for row in rows]
 
 
+def _trj_tbl_job_trans_mappings(mappings: list[dict]) -> list[dict]:
+    return [
+        {key: value for key, value in row.items() if key not in _TRJ_TRANS_OBJECT_FIELDS}
+        for row in mappings
+    ]
+
+
 def _datetime_copy_value(value) -> str:
     return value.isoformat() if value else ""
 
@@ -755,8 +797,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
     copy_sql = (
         "COPY tbl_job_trans "
         "(id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
-        "entry_name, exit_name, types, speed, lane, track_points_count, wheel_records_count, confidence_values, "
-        "interval_start, movement, count_value, payload) "
+        "speed, lane, track_points_count, wheel_records_count, confidence_values, interval_start, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -776,17 +817,12 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
                     row.get("sequence_index") if row.get("sequence_index") is not None else "",
                     row.get("start_frame") if row.get("start_frame") is not None else "",
                     row.get("end_frame") if row.get("end_frame") is not None else "",
-                    row.get("entry_name") or "",
-                    row.get("exit_name") or "",
-                    _text_copy_value(row.get("types")),
                     row.get("speed") if row.get("speed") is not None else "",
                     row.get("lane") if row.get("lane") is not None else "",
                     row.get("track_points_count") if row.get("track_points_count") is not None else "",
                     row.get("wheel_records_count") if row.get("wheel_records_count") is not None else "",
                     _text_copy_value(row.get("confidence_values")),
                     _datetime_copy_value(row.get("interval_start")),
-                    row.get("movement") or "",
-                    row.get("count_value") if row.get("count_value") is not None else "",
                     _text_copy_value(row.get("payload")),
                 ]
             )
@@ -806,8 +842,9 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
 def _insert_trj_with_bulk_mappings(db: Session, mappings: list[dict]) -> int:
     if not mappings:
         return 0
+    tbl_mappings = _trj_tbl_job_trans_mappings(mappings)
     for start in range(0, len(mappings), _TRJ_BULK_INSERT_CHUNK_SIZE):
-        chunk = mappings[start : start + _TRJ_BULK_INSERT_CHUNK_SIZE]
+        chunk = tbl_mappings[start : start + _TRJ_BULK_INSERT_CHUNK_SIZE]
         db.bulk_insert_mappings(JobTrans, chunk)
     return len(mappings)
 
@@ -823,9 +860,12 @@ def insert_trj_transactions(
     mappings = _trj_bulk_mappings(dim=dim, rows=rows)
     inserted = _insert_trj_with_copy(db, mappings)
     if inserted == len(mappings):
+        insert_trans_object_mappings(db, mappings)
         return inserted
 
-    return _insert_trj_with_bulk_mappings(db, mappings)
+    inserted = _insert_trj_with_bulk_mappings(db, mappings)
+    insert_trans_object_mappings(db, mappings)
+    return inserted
 
 
 def insert_trj_transaction_groups(
@@ -842,9 +882,12 @@ def insert_trj_transaction_groups(
 
     inserted = _insert_trj_with_copy(db, mappings)
     if inserted == len(mappings):
+        insert_trans_object_mappings(db, mappings)
         return inserted
 
-    return _insert_trj_with_bulk_mappings(db, mappings)
+    inserted = _insert_trj_with_bulk_mappings(db, mappings)
+    insert_trans_object_mappings(db, mappings)
+    return inserted
 
 
 

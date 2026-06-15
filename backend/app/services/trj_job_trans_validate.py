@@ -311,16 +311,33 @@ def _trj_files_for_run(conn: Any, run_trans_id: str) -> list[dict[str, Any]]:
               d.created_at,
               d.capture_date,
               d.payload,
-              COUNT(t.id) AS row_count,
-              COUNT(t.id) FILTER (WHERE t.interval_start IS NULL) AS null_interval_count,
-              COUNT(t.id) FILTER (WHERE t.movement IS NULL OR BTRIM(t.movement) = '') AS null_movement_count,
-              COUNT(t.id) FILTER (WHERE t.entry_name IS NULL OR BTRIM(t.entry_name) = '') AS null_entry_count,
-              COUNT(t.id) FILTER (WHERE t.exit_name IS NULL OR BTRIM(t.exit_name) = '') AS null_exit_count,
-              COUNT(t.id) FILTER (WHERE t.count_value IS NULL) AS null_count_count,
-              COUNT(t.id) FILTER (WHERE t.count_value IS NOT NULL AND t.count_value <> 1) AS unexpected_count_count,
+              COUNT(DISTINCT t.id) AS row_count,
+              COUNT(DISTINCT t.id) FILTER (WHERE t.interval_start IS NULL) AS null_interval_count,
+              COUNT(*) FILTER (
+                WHERE t.id IS NOT NULL
+                  AND (o.trans_object_id IS NULL OR o.movement IS NULL OR BTRIM(o.movement) = '')
+              ) AS null_movement_count,
+              COUNT(*) FILTER (
+                WHERE t.id IS NOT NULL
+                  AND (o.trans_object_id IS NULL OR o.entry_name IS NULL OR BTRIM(o.entry_name) = '')
+              ) AS null_entry_count,
+              COUNT(*) FILTER (
+                WHERE t.id IS NOT NULL
+                  AND (o.trans_object_id IS NULL OR o.exit_name IS NULL OR BTRIM(o.exit_name) = '')
+              ) AS null_exit_count,
+              COUNT(*) FILTER (
+                WHERE t.id IS NOT NULL
+                  AND (o.trans_object_id IS NULL OR o.count_value IS NULL)
+              ) AS null_count_count,
+              COUNT(*) FILTER (
+                WHERE t.id IS NOT NULL
+                  AND o.trans_object_id IS NOT NULL
+                  AND o.count_value <> 1
+              ) AS unexpected_count_count,
               COUNT(DISTINCT t.interval_start) FILTER (WHERE t.interval_start IS NOT NULL) AS interval_count
             FROM dim_job_trans d
             LEFT JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+            LEFT JOIN trans_object o ON o.trans_id = t.id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -377,20 +394,21 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
             SELECT
               d.trans_id::text,
               t.interval_start,
-              t.movement,
-              t.entry_name,
-              t.exit_name,
-              t.types,
-              COUNT(t.id) AS count_value,
+              o.movement,
+              o.entry_name,
+              o.exit_name,
+              o.types,
+              SUM(COALESCE(o.count_value, 0)) AS count_value,
               AVG(t.speed) FILTER (WHERE t.speed IS NOT NULL) AS speed_value
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+            JOIN trans_object o ON o.trans_id = t.id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
               AND t.interval_start IS NOT NULL
-            GROUP BY d.trans_id, t.interval_start, t.movement, t.entry_name, t.exit_name, t.types
-            ORDER BY d.trans_id, t.interval_start, t.movement
+            GROUP BY d.trans_id, t.interval_start, o.movement, o.entry_name, o.exit_name, o.types
+            ORDER BY d.trans_id, t.interval_start, o.movement
             """
         ),
         {"run_trans_id": run_trans_id},

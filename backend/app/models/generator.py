@@ -202,7 +202,6 @@ class DimJobTrans(Base):
 
     project: Mapped["DimProj | None"] = relationship(back_populates="job_dimensions")
     transactions: Mapped[list["JobTrans"]] = relationship(back_populates="job_dimension", cascade="all, delete-orphan")
-    trans_objects: Mapped[list["TransObject"]] = relationship(back_populates="job_dimension", cascade="all, delete-orphan")
 
     def _payload_get(self, key: str, default=None):
         import json
@@ -461,18 +460,13 @@ class TransObject(Base):
     )
 
     trans_object_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    trans_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("dim_job_trans.trans_id", ondelete="CASCADE"),
-        nullable=False,
-    )
+    trans_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     entry_name: Mapped[str | None] = mapped_column(nullable=True)
     exit_name: Mapped[str | None] = mapped_column(nullable=True)
     movement: Mapped[str | None] = mapped_column(nullable=True)
     types: Mapped[str | None] = mapped_column(Text, nullable=True)
     count_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
-    job_dimension: Mapped["DimJobTrans"] = relationship(back_populates="trans_objects")
     transactions: Mapped[list["JobTrans"]] = relationship(back_populates="trans_object")
 
 
@@ -482,7 +476,6 @@ class JobTrans(Base):
         Index("idx_tbl_job_trans_trans_id", "trans_id"),
         Index("idx_tbl_job_trans_loc_id", "loc_id"),
         Index("idx_tbl_job_trans_interval", "interval_start"),
-        Index("idx_tbl_job_trans_movement", "movement"),
         Index("idx_tbl_job_trans_trans_object_id", "trans_object_id"),
     )
 
@@ -502,17 +495,12 @@ class JobTrans(Base):
     sequence_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     start_frame: Mapped[int | None] = mapped_column(Integer, nullable=True)
     end_frame: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    entry_name: Mapped[str | None] = mapped_column(nullable=True)
-    exit_name: Mapped[str | None] = mapped_column(nullable=True)
-    types: Mapped[str | None] = mapped_column(Text, nullable=True)
     speed: Mapped[float | None] = mapped_column(Float, nullable=True)
     lane: Mapped[int | None] = mapped_column(Integer, nullable=True)
     track_points_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     wheel_records_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confidence_values: Mapped[str | None] = mapped_column(Text, nullable=True)
     interval_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    movement: Mapped[str | None] = mapped_column(nullable=True)
-    count_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
     trans_object_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("trans_object.trans_object_id", ondelete="SET NULL"),

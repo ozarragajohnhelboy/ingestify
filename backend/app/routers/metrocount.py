@@ -41,11 +41,6 @@ _RL_EXISTING = f"{settings.rate_limit_metrocount_existing_per_min}/minute"
 logger = logging.getLogger(__name__)
 
 
-def _stored_content_hash(row: Any) -> str:
-    payload = row.payload or {}
-    return str(payload.get("content_hash") or payload.get("object_etag") or "").strip().lower()
-
-
 def _validate_metrocount_payload_or_raise(*, file_name: str, payload: bytes) -> None:
     suffix = Path(file_name).suffix.lower() or ".txt"
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -152,6 +147,8 @@ class MetroCountExistingFile(BaseModel):
     file_name: str
     trans_id: str
     created_at: datetime | None = None
+    stored_file_hash: str | None = None
+    filename_conflict: bool = False
     changes_found: bool = False
 
 
@@ -234,6 +231,7 @@ def _check_existing_metrocount_sources(
         key = f"name:{file_name.strip().lower()}"
         existing_file = found.get(key)
 
+        hash_row = None
         if file_hash:
             hash_row = job_trans_store.find_existing_source_by_hash(
                 db,
@@ -241,18 +239,16 @@ def _check_existing_metrocount_sources(
                 source=MC_DIM_JOB_TRANS_SOURCES,
                 content_hash=file_hash,
             )
-            if hash_row is not None:
-                stored_hash = _stored_content_hash(hash_row)
-                changes_found = bool(stored_hash and file_hash != stored_hash.lower())
-                if existing_file is None:
-                    found[key] = MetroCountExistingFile(
-                        file_name=str(hash_row.file_name or file_name),
-                        trans_id=str(hash_row.trans_id),
-                        created_at=hash_row.created_at,
-                        changes_found=changes_found,
-                    )
-                else:
-                    existing_file.changes_found = existing_file.changes_found or changes_found
+            if hash_row is not None and existing_file is None:
+                found[key] = MetroCountExistingFile(
+                    file_name=str(hash_row.file_name or file_name),
+                    trans_id=str(hash_row.trans_id),
+                    created_at=hash_row.created_at,
+                    stored_file_hash=job_trans_store.stored_metrocount_file_hash(hash_row) or None,
+                    filename_conflict=False,
+                    changes_found=False,
+                )
+                existing_file = found[key]
 
         existing_rows = job_trans_store.find_existing_sources_by_filenames(
             db,
@@ -265,17 +261,22 @@ def _check_existing_metrocount_sources(
             continue
 
         latest = existing_rows[0]
-        stored_hash = _stored_content_hash(latest)
+        stored_hash = job_trans_store.stored_metrocount_file_hash(latest)
         changes_found = bool(file_hash and stored_hash and file_hash != stored_hash)
         existing_file = found.get(key)
         if existing_file is None:
             found[key] = MetroCountExistingFile(
-                file_name=str(latest.file_name or file_name),
+                file_name=str(file_name),
                 trans_id=str(latest.trans_id),
                 created_at=latest.created_at,
+                stored_file_hash=stored_hash or None,
+                filename_conflict=True,
                 changes_found=changes_found,
             )
         else:
+            existing_file.filename_conflict = True
+            if stored_hash:
+                existing_file.stored_file_hash = stored_hash
             existing_file.changes_found = existing_file.changes_found or changes_found
 
     existing_sorted = sorted(found.values(), key=lambda row: row.file_name.lower())
@@ -480,6 +481,7 @@ def _prepare_metrocount_file_for_bulk_insert(
             status="downloaded",
             payload=mc_dim_extra_payload(
                 request_id=getattr(request.state, "correlation_id", "unknown"),
+                file_hash=content_hash,
                 class_movement_selection=selection_signature,
                 prior_trans_id=prior_trans_id,
                 appended=appended,
@@ -490,6 +492,7 @@ def _prepare_metrocount_file_for_bulk_insert(
         inserted_count = len(normalized_rows)
         apply_mc_dim_extra_payload(
             dim,
+            file_hash=content_hash,
             class_movement_selection=selection_signature,
             prior_trans_id=prior_trans_id,
             appended=appended,

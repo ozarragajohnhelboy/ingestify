@@ -11,6 +11,7 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
+  ReferenceArea,
   ResponsiveContainer,
   Brush,
   PieChart,
@@ -131,7 +132,27 @@ function intervalIsoFromMs(ms) {
   return new Date(ms).toISOString().slice(0, 19);
 }
 
-function fillMissingQuarterHours(sortedEntries) {
+/**
+ * Parse a backend validation interval label ("MM/DD/YYYY HH:MM") into an ISO
+ * key matching the chart's 15-minute bucket timestamps. Returns null on failure.
+ */
+function validationIntervalIso(label) {
+  const match = String(label || "").match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/);
+  if (!match) return null;
+  const [, month, day, year, hour, minute] = match;
+  const ms = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
+  return Number.isFinite(ms) ? intervalIsoFromMs(ms) : null;
+}
+
+/**
+ * Fill missing 15-minute slots between the first and last interval.
+ *
+ * A slot whose timestamp is in `missingFileKeys` (no source TRJ file uploaded
+ * for that window) is filled with `null` so the chart renders a true gap. Every
+ * other empty slot — a file exists but that interval had no rows — is filled
+ * with `0`, a genuine zero count.
+ */
+function fillMissingQuarterHours(sortedEntries, missingFileKeys) {
   if (sortedEntries.length < 2) return sortedEntries;
   const normalizedEntries = sortedEntries
     .map(([ts, count]) => {
@@ -147,9 +168,56 @@ function fillMissingQuarterHours(sortedEntries) {
   const filled = [];
   for (let ms = startMs; ms <= endMs; ms += 15 * 60 * 1000) {
     const ts = intervalIsoFromMs(ms);
-    filled.push([ts, byTs.get(ts) ?? 0]);
+    const count = byTs.has(ts)
+      ? byTs.get(ts)
+      : (missingFileKeys?.has(ts) ? null : 0);
+    filled.push([ts, count]);
   }
   return filled;
+}
+
+/**
+ * Insert `missingFile` marker rows (no value keys → null series) at missing-file
+ * windows that fall between the first and last present point. Used by the
+ * multi-series class/speed charts so their lines break across deleted-file
+ * windows instead of connecting straight across them.
+ */
+function insertMissingFileMarkers(items, missingFileKeys, includeDate) {
+  if (!missingFileKeys || missingFileKeys.size === 0 || items.length < 2) return items;
+  const startMs = parseIntervalMs(items[0].ts);
+  const endMs = parseIntervalMs(items.at(-1).ts);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return items;
+  const present = new Set();
+  for (const item of items) {
+    const ms = parseIntervalMs(item.ts);
+    if (Number.isFinite(ms)) present.add(intervalIsoFromMs(ms));
+  }
+  const markers = [];
+  for (const key of missingFileKeys) {
+    const ms = parseIntervalMs(key);
+    if (!Number.isFinite(ms) || ms <= startMs || ms >= endMs || present.has(key)) continue;
+    markers.push({ ts: key, label: fmtIntervalLabel(key, includeDate), missingFile: true });
+  }
+  if (!markers.length) return items;
+  return [...items, ...markers].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+}
+
+/** Contiguous missing-file spans → {x1,x2} label pairs for red ReferenceArea bands. */
+function buildMissingFileSpans(data) {
+  const spans = [];
+  let start = null;
+  for (let i = 0; i < data.length; i++) {
+    const miss = Boolean(data[i].missingFile);
+    if (miss && start === null) start = i;
+    if (!miss && start !== null) {
+      spans.push({ x1: data[start > 0 ? start - 1 : start].label, x2: data[i].label });
+      start = null;
+    }
+  }
+  if (start !== null) {
+    spans.push({ x1: data[start > 0 ? start - 1 : start].label, x2: data[data.length - 1].label });
+  }
+  return spans;
 }
 
 function issueItemCount(items) {
@@ -315,6 +383,18 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     [rawRows, movement, lane, classType, direction],
   );
 
+  // ── Missing-file windows (no source TRJ uploaded for that 15-min slot) ──
+  // Sourced from the DB validation, NOT from absent rows — a present file with
+  // an empty interval is a real zero, not a gap.
+  const missingFileKeys = useMemo(() => {
+    const keys = new Set();
+    for (const item of validationResult?.run_issues?.missing_intervals || []) {
+      const iso = validationIntervalIso(item?.interval);
+      if (iso) keys.add(iso);
+    }
+    return keys;
+  }, [validationResult]);
+
   // ── Stats ──────────────────────────────────────────────────────────
   const stats = useMemo(() => {
     const total = rows.reduce((s, r) => s + (r.count_value ?? 0), 0);
@@ -361,7 +441,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
     if (timeMode === "raw") {
-      const filled = fillMissingQuarterHours(sorted);
+      const filled = fillMissingQuarterHours(sorted, missingFileKeys);
       const firstDay = String(filled[0][0] || "").slice(0, 10);
       const lastDay = String(filled.at(-1)[0] || "").slice(0, 10);
       const includeDate = firstDay !== lastDay;
@@ -369,6 +449,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         label: fmtIntervalLabel(ts, includeDate),
         ts,
         count,
+        missingFile: count === null && missingFileKeys.has(ts),
       }));
     }
      
@@ -404,7 +485,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       hourNum: h,
       count,
     }));
-  }, [rows, kind, timeMode]);
+  }, [rows, kind, timeMode, missingFileKeys]);
 
   // ── Class Distribution ─────────────────────────────────────────────
   const classData = useMemo(() => {
@@ -515,8 +596,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
     const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
     const includeDate = firstDay !== lastDay;
-    return sorted.map((item) => ({ ...item, label: fmtIntervalLabel(item.ts, includeDate) }));
-  }, [rows]);
+    const labeled = sorted.map((item) => ({ ...item, label: fmtIntervalLabel(item.ts, includeDate) }));
+    return insertMissingFileMarkers(labeled, missingFileKeys, includeDate);
+  }, [rows, missingFileKeys]);
 
   const classHeatmap = useMemo(() => {
     const byTs = new Map();
@@ -564,7 +646,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
     const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
     const includeDate = firstDay !== lastDay;
-    return sorted.map((item) => {
+    const labeled = sorted.map((item) => {
       const output = { ts: item.ts, label: fmtIntervalLabel(item.ts, includeDate) };
       for (const type of classTypeKeys) {
         const bucket = item[`${type}__speed`];
@@ -572,7 +654,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       }
       return output;
     });
-  }, [rows, classTypeKeys]);
+    return insertMissingFileMarkers(labeled, missingFileKeys, includeDate);
+  }, [rows, classTypeKeys, missingFileKeys]);
 
   const speedHeatmap = useMemo(() => {
     const byTs = new Map();
@@ -936,7 +1019,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const points = timeData.map((point, index) => ({
       index,
       label: point.label,
-      value: Number(point.count),
+      // Missing-file gaps are null → coerce to NaN so detectSuddenEdges skips
+      // them; otherwise Number(null) === 0 would read as a real drop/spike.
+      value: point.count == null ? NaN : Number(point.count),
     }));
     const anomalies = detectSuddenEdges(points).map((anomaly) => ({
       ...anomaly,
@@ -974,6 +1059,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     };
   }, [timeData]);
 
+  // ── Missing-file red bands (contiguous gaps) for the volume chart ──
+  const missingFileSpans = useMemo(
+    () => buildMissingFileSpans(volumeAnomalies.data),
+    [volumeAnomalies.data],
+  );
+  const classMissingFileSpans = useMemo(
+    () => buildMissingFileSpans(classTimeData),
+    [classTimeData],
+  );
+  const speedMissingFileSpans = useMemo(
+    () => buildMissingFileSpans(speedTimeData),
+    [speedTimeData],
+  );
+
   // ── Styles ─────────────────────────────────────────────────────────
   const classAnomalies = useMemo(() => {
     if (classTimeData.length < 3 || !classTypeKeys.length) {
@@ -981,6 +1080,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }
 
     const chartData = classTimeData.map((point) => {
+      // Leave missing-file markers without value keys so each class line breaks
+      // (null) across the gap instead of dropping to a fake zero.
+      if (point.missingFile) return { ...point };
       const output = { ...point };
       for (const type of classTypeKeys) output[type] = Number(point[type] ?? 0);
       return output;
@@ -991,7 +1093,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       const points = chartData.map((point, index) => ({
         index,
         label: point.label,
-        value: Number(point[type] ?? 0),
+        value: point.missingFile ? NaN : Number(point[type] ?? 0),
       }));
       anomalies.push(
         ...detectSuddenEdges(points).map((anomaly) => ({
@@ -1276,13 +1378,22 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <div className={`${card} p-4`}>
                 <div className="flex items-center justify-between mb-3">
                   <p className={secTitle}>Volume Over Time</p>
-                  {volumeAnomalies.anomalies.length > 0 && (
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                      d ? "bg-red-900/30 border-red-600/50 text-red-300" : "bg-red-50 border-red-200 text-red-700"
-                    }`}>
-                      {volumeAnomalies.anomalies.length} sudden change{volumeAnomalies.anomalies.length === 1 ? "" : "s"}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {missingFileKeys.size > 0 && (
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                        d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
+                      }`}>
+                        {missingFileKeys.size} missing file window{missingFileKeys.size === 1 ? "" : "s"}
+                      </span>
+                    )}
+                    {volumeAnomalies.anomalies.length > 0 && (
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                        d ? "bg-red-900/30 border-red-600/50 text-red-300" : "bg-red-50 border-red-200 text-red-700"
+                      }`}>
+                        {volumeAnomalies.anomalies.length} sudden change{volumeAnomalies.anomalies.length === 1 ? "" : "s"}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <ResponsiveContainer width="100%" height={270}>
                   <ComposedChart data={volumeAnomalies.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
@@ -1293,6 +1404,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                    {missingFileSpans.map((span, i) => (
+                      <ReferenceArea
+                        key={`missing-file-${i}`}
+                        x1={span.x1}
+                        x2={span.x2}
+                        ifOverflow="extendDomain"
+                        fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
+                        stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                        strokeDasharray="4 3"
+                      />
+                    ))}
                     <XAxis
                       dataKey="label"
                       tick={{ fill: axisColor, fontSize: 10 }}
@@ -1315,9 +1437,15 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       return (
                         <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                           <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{data.label}</p>
-                          <p style={{ color: props.payload[0].color }}>
-                            <strong>{Number(data.count).toLocaleString()}</strong> vehicles
-                          </p>
+                          {data.missingFile || data.count == null ? (
+                            <p style={{ color: d ? "#fb7185" : "#e11d48" }}>
+                              <strong>Missing file</strong> <span style={{ opacity: 0.75 }}>(no TRJ uploaded)</span>
+                            </p>
+                          ) : (
+                            <p style={{ color: props.payload[0].color }}>
+                              <strong>{Number(data.count).toLocaleString()}</strong> vehicles
+                            </p>
+                          )}
                           {anomaly && (
                             <p className="mt-1 text-[10px] font-semibold text-red-500">
                               Sudden {anomaly.type}: {anomaly.pctChange}% {anomaly.type === "drop" ? "below" : "above"} baseline {anomaly.baseline.toLocaleString()}
@@ -1449,17 +1577,37 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   <div className={`${card} p-4`}>
                     <div className="flex items-center justify-between mb-3">
                       <p className={secTitle}>Class Over Time</p>
-                      {classAnomalies.anomalies.length > 0 && (
-                        <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                          d ? "bg-red-900/30 border-red-600/50 text-red-300" : "bg-red-50 border-red-200 text-red-700"
-                        }`}>
-                          {classAnomalies.anomalies.length} sudden change{classAnomalies.anomalies.length === 1 ? "" : "s"}
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {classMissingFileSpans.length > 0 && (
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                            d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
+                          }`}>
+                            {classMissingFileSpans.length} missing file gap{classMissingFileSpans.length === 1 ? "" : "s"}
+                          </span>
+                        )}
+                        {classAnomalies.anomalies.length > 0 && (
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                            d ? "bg-red-900/30 border-red-600/50 text-red-300" : "bg-red-50 border-red-200 text-red-700"
+                          }`}>
+                            {classAnomalies.anomalies.length} sudden change{classAnomalies.anomalies.length === 1 ? "" : "s"}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <ResponsiveContainer width="100%" height={290}>
                       <ComposedChart data={classAnomalies.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                        {classMissingFileSpans.map((span, i) => (
+                          <ReferenceArea
+                            key={`class-missing-file-${i}`}
+                            x1={span.x1}
+                            x2={span.x2}
+                            ifOverflow="extendDomain"
+                            fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
+                            stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                            strokeDasharray="4 3"
+                          />
+                        ))}
                         <XAxis
                           dataKey="label"
                           tick={{ fill: axisColor, fontSize: 10 }}
@@ -1481,7 +1629,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
                             strokeWidth={2}
                             dot={false}
-                            connectNulls
+                            connectNulls={false}
                           />
                         ))}
                         {classAnomalies.changeSegments.map((segment) => (
@@ -1593,10 +1741,30 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {overviewTab === "speed" && speedTimeData.length > 0 && (
                 <>
                       <div className={`${card} p-4`}>
-                        <p className={secTitle}>Speed Over Time</p>
+                        <div className="flex items-center justify-between mb-3">
+                          <p className={secTitle}>Speed Over Time</p>
+                          {speedMissingFileSpans.length > 0 && (
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                              d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
+                            }`}>
+                              {speedMissingFileSpans.length} missing file gap{speedMissingFileSpans.length === 1 ? "" : "s"}
+                            </span>
+                          )}
+                        </div>
                         <ResponsiveContainer width="100%" height={290}>
                           <LineChart data={speedTimeData} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
                             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                            {speedMissingFileSpans.map((span, i) => (
+                              <ReferenceArea
+                                key={`speed-missing-file-${i}`}
+                                x1={span.x1}
+                                x2={span.x2}
+                                ifOverflow="extendDomain"
+                                fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
+                                stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                                strokeDasharray="4 3"
+                              />
+                            ))}
                             <XAxis
                               dataKey="label"
                               tick={{ fill: axisColor, fontSize: 10 }}
@@ -1618,7 +1786,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
                                 strokeWidth={2}
                                 dot={false}
-                                connectNulls
+                                connectNulls={false}
                               />
                             ))}
                             <Brush

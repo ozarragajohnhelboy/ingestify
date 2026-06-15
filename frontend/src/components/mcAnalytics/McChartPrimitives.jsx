@@ -184,22 +184,26 @@ export function chartMarginWithLabels(base = {}) {
 const CHART_MIN_W = 320;
 
 export function xAxisInterval(dataLength) {
-  if (dataLength <= 1) return 0;
-  const targetTicks = 10;
-  if (dataLength <= targetTicks) return 0;
-  return Math.max(1, Math.ceil(dataLength / targetTicks) - 1);
+  return 0;
 }
 
 export function chartScrollClass(d) {
   return `mc-chart-scroll ${d ? "mc-chart-scroll--dark" : "mc-chart-scroll--light"}`;
 }
 
-export function McScrollableChart({ dataLength, height = 240, intervalMinutes = 60, d = false, children }) {
+export function McScrollableChart({
+  dataLength,
+  height = 240,
+  intervalMinutes = 60,
+  maxVisiblePoints = 48,
+  d = false,
+  children,
+}) {
   const containerRef = useRef(null);
   const [containerW, setContainerW] = useState(CHART_MIN_W);
   const idealSlotW = chartSlotWidth(dataLength, intervalMinutes);
   const idealContentW = Math.max(CHART_MIN_W, 72 + dataLength * idealSlotW);
-  const needsScroll = dataLength > 48 && idealContentW > containerW;
+  const needsScroll = dataLength > maxVisiblePoints && idealContentW > containerW;
   const chartW = needsScroll ? idealContentW : containerW;
 
   useEffect(() => {
