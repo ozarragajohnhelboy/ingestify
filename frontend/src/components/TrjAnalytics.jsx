@@ -346,6 +346,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [direction, setDirection] = useState("all");
   const [chartTab, setChartTab] = useState("overview");
   const [overviewTab, setOverviewTab] = useState("volume");
+  // Classes the user has clicked to hide on the "Class Over Time" chart, so the
+  // remaining lines rescale and become readable instead of all 13 overlapping.
+  const [hiddenClasses, setHiddenClasses] = useState(() => new Set());
 
   const activeFile = useMemo(
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
@@ -1594,6 +1597,60 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         )}
                       </div>
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                      {classTypeKeys.map((type, idx) => {
+                        const color = CLASS_COLORS[idx % CLASS_COLORS.length];
+                        const hidden = hiddenClasses.has(type);
+                        return (
+                          <button
+                            key={type}
+                            type="button"
+                            onClick={() =>
+                              setHiddenClasses((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(type)) next.delete(type);
+                                else next.add(type);
+                                return next;
+                              })
+                            }
+                            title={hidden ? `Show ${type}` : `Hide ${type}`}
+                            className="text-[10px] px-2 py-0.5 rounded-full border font-medium inline-flex items-center gap-1 transition-all duration-150"
+                            style={
+                              hidden
+                                ? { borderColor: d ? "#334155" : "#e2e8f0", color: d ? "#475569" : "#cbd5e1" }
+                                : { borderColor: color, color }
+                            }
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full"
+                              style={{
+                                backgroundColor: hidden ? "transparent" : color,
+                                border: `1px solid ${hidden ? (d ? "#475569" : "#cbd5e1") : color}`,
+                              }}
+                            />
+                            {type}
+                          </button>
+                        );
+                      })}
+                      {classTypeKeys.length > 1 && (
+                        <div className="flex items-center gap-1 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => setHiddenClasses(new Set())}
+                            className={`text-[10px] px-2 py-0.5 rounded-full border ${d ? "border-slate-600/50 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-500 hover:text-slate-700"}`}
+                          >
+                            Show all
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setHiddenClasses(new Set(classTypeKeys))}
+                            className={`text-[10px] px-2 py-0.5 rounded-full border ${d ? "border-slate-600/50 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-500 hover:text-slate-700"}`}
+                          >
+                            Hide all
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <ResponsiveContainer width="100%" height={290}>
                       <ComposedChart data={classAnomalies.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
@@ -1620,19 +1677,23 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         />
                         <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
                         <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-                        {classTypeKeys.map((type, idx) => (
-                          <Line
-                            key={type}
-                            type="monotone"
-                            dataKey={type}
-                            name={type}
-                            stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
-                            strokeWidth={2}
-                            dot={false}
-                            connectNulls={false}
-                          />
-                        ))}
-                        {classAnomalies.changeSegments.map((segment) => (
+                        {classTypeKeys.map((type, idx) =>
+                          hiddenClasses.has(type) ? null : (
+                            <Line
+                              key={type}
+                              type="monotone"
+                              dataKey={type}
+                              name={type}
+                              stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
+                              strokeWidth={2}
+                              dot={false}
+                              connectNulls={false}
+                            />
+                          )
+                        )}
+                        {classAnomalies.changeSegments
+                          .filter((segment) => !hiddenClasses.has(segment.classType))
+                          .map((segment) => (
                           <Line
                             key={segment.key}
                             type="linear"
