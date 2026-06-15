@@ -419,7 +419,11 @@ def _prepare_metrocount_file_for_bulk_insert(
         )
 
         effective_project_ref = _effective_metrocount_project_ref(project_ref)
-        project = job_trans_store.ensure_project(db, effective_project_ref)
+        project = job_trans_store.ensure_project(
+            db,
+            effective_project_ref,
+            created_by=getattr(request.state, "created_by", None),
+        )
 
         from app.services.metrocount_jobs import (
             _find_latest_prior_upload,

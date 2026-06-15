@@ -9,6 +9,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
@@ -215,7 +216,13 @@ def _text_copy_value(value) -> str:
     return _text_storage_value(value) or ""
 
 
-def ensure_project(db: Session, project_ref: str | UUID | None, project_name: str | None = None) -> DimProj | None:
+def ensure_project(
+    db: Session,
+    project_ref: str | UUID | None,
+    project_name: str | None = None,
+    *,
+    created_by: str | None = None,
+) -> DimProj | None:
     if not project_ref:
         return None
     if isinstance(project_ref, UUID):
@@ -226,13 +233,17 @@ def ensure_project(db: Session, project_ref: str | UUID | None, project_name: st
     if existing:
         return existing
 
+    values: dict[str, Any] = {
+        "project_code": project_code,
+        "status": "active",
+        "active_flag": True,
+    }
+    if created_by:
+        values["created_by"] = created_by
+
     db.execute(
         insert(DimProj)
-        .values(
-            project_code=project_code,
-            status="active",
-            active_flag=True,
-        )
+        .values(**values)
         .on_conflict_do_nothing(index_elements=["project_code"])
     )
     db.flush()
@@ -395,7 +406,7 @@ def create_mc_dim_job_trans(
     """One dim_job_trans row per MetroCount file (source=mc, trans_type=source_file)."""
     from app.processors.metrocount import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
 
-    project = ensure_project(db, project_ref)
+    project = ensure_project(db, project_ref, created_by=created_by)
     row = DimJobTrans(
         trans_id=trans_id or uuid.uuid4(),
         parent_trans_id=None,
@@ -506,7 +517,7 @@ def create_processing_run(
     payload: dict | None = None,
     created_by: str | None = None,
 ) -> DimJobTrans:
-    project = ensure_project(db, project_ref)
+    project = ensure_project(db, project_ref, created_by=created_by)
     row = DimJobTrans(
         trans_id=uuid.uuid4(),
         parent_trans_id=None,

@@ -1,7 +1,12 @@
 """Apply migrate_dim_loc.sql using app DB settings (Secret Manager or DATABASE_URL)."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(_BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_ROOT))
 
 from sqlalchemy import text
 

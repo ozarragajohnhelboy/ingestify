@@ -1,0 +1,41 @@
+-- trans_object: normalized movement / count columns split from tbl_job_trans.
+-- Phase 1 only — existing tbl_job_trans columns are kept until backend is updated.
+--
+-- Run: python scripts/run_migrate_trans_object.py  (from backend/, with DATABASE_URL or DB_SECRET_NAME)
+
+CREATE TABLE IF NOT EXISTS trans_object (
+    trans_object_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    trans_id UUID NOT NULL REFERENCES dim_job_trans (trans_id) ON DELETE CASCADE,
+    entry_name VARCHAR,
+    exit_name VARCHAR,
+    movement VARCHAR,
+    types TEXT,
+    count_value INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_trans_object_trans_id
+    ON trans_object (trans_id);
+
+CREATE INDEX IF NOT EXISTS idx_trans_object_movement
+    ON trans_object (movement);
+
+ALTER TABLE tbl_job_trans
+    ADD COLUMN IF NOT EXISTS trans_object_id UUID;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'fk_tbl_job_trans_trans_object_id'
+    ) THEN
+        ALTER TABLE tbl_job_trans
+            ADD CONSTRAINT fk_tbl_job_trans_trans_object_id
+            FOREIGN KEY (trans_object_id)
+            REFERENCES trans_object (trans_object_id)
+            ON DELETE SET NULL;
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_tbl_job_trans_trans_object_id
+    ON tbl_job_trans (trans_object_id);
