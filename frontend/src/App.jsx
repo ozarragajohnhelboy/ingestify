@@ -77,9 +77,14 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
               {projectLabel(row) ? (
                 <span className={`text-[10px] ${theme.textMuted}`}>({projectLabel(row)})</span>
               ) : null}
+              {row.filename_conflict ? (
+                <span className="rounded-full border border-sky-400/60 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                  Existing filename
+                </span>
+              ) : null}
               {row.changes_found ? (
                 <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  Changes found
+                  Content changed
                 </span>
               ) : null}
             </li>
@@ -487,15 +492,6 @@ export default function App() {
     };
   };
 
-  const metrocountCategoryLabel = (category) => {
-    const value = String(category || "general").toLowerCase();
-    if (value === "column_mapping") return "Mapping";
-    if (value === "timestamps") return "Timestamps";
-    if (value === "values") return "Values";
-    if (value === "source") return "Source";
-    return "General";
-  };
-
   const metrocountCheckTone = (status) => {
     const value = String(status || "pass").toLowerCase();
     if (value === "error") {
@@ -511,13 +507,6 @@ export default function App() {
     return u.d
       ? "border-emerald-500/70 bg-emerald-900/35 text-emerald-100"
       : "border-emerald-400 bg-emerald-100 text-emerald-800";
-  };
-
-  const metrocountValidationTextTone = (status) => {
-    const value = String(status || "pass").toLowerCase();
-    if (value === "error") return u.d ? "text-red-100/95" : "text-red-900";
-    if (value === "warning") return u.d ? "text-amber-100/95" : "text-amber-900";
-    return u.d ? "text-emerald-100/95" : "text-emerald-900";
   };
 
   const metrocountResultRows = u.isMetrocountUpload

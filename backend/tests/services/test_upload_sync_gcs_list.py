@@ -21,7 +21,7 @@ def test_list_managed_objects_skips_unsafe_and_non_managed(monkeypatch) -> None:
 
     client = MagicMock()
     client.list_blobs.return_value = [blob_ok, blob_dir, blob_bad, blob_other]
-    monkeypatch.setattr("app.services.gcs_client.get_gcs_client", lambda: client)
+    monkeypatch.setattr("app.services.gcs_client.get_gcs_client", lambda **_kwargs: client)
 
     out = upload_sync.list_managed_objects("bucket", "prefix")
     assert out == {

@@ -24,12 +24,12 @@ jobs:
           - project: 'backend'
             type: 'python'
             dir: './backend'
-          - project: 'auth-server'
-            type: 'node'
-            dir: './auth-server'
           - project: 'frontend'
-            type: 'node'
+            type: 'vitest'
             dir: './frontend'
+          - project: 'auth-server'
+            type: 'vitest'
+            dir: './auth-server'
 
     steps:
     - name: Checkout repository
@@ -59,26 +59,26 @@ jobs:
       run: pytest --cov=./ --cov-report=xml:../${{ matrix.project }}-coverage.xml
 
     # ==========================================
-    # NODE / JAVASCRIPT MODULE (frontend)
+    # NODE MODULES (Vitest + @vitest/coverage-v8)
     # ==========================================
     - name: Set up Node.js
-      if: matrix.type == 'node'
+      if: matrix.type == 'vitest'
       uses: actions/setup-node@v4
       with:
         node-version: '20'
         cache: 'npm'
-        cache-dependency-path: './frontend/package-lock.json'
+        cache-dependency-path: '${{ matrix.dir }}/package-lock.json'
 
-    - name: Install JS dependencies
-      if: matrix.type == 'node'
+    - name: Install Node dependencies
+      if: matrix.type == 'vitest'
       working-directory: ${{ matrix.dir }}
       run: npm ci
 
-    - name: Run Node.js Coverage
-      if: matrix.type == 'node'
+    - name: Run Vitest coverage
+      if: matrix.type == 'vitest'
       working-directory: ${{ matrix.dir }}
-      # Ensures your Node framework exports Cobertura XML format
-      run: npm test -- --coverage --coverageReporters="text" --coverageReporters="cobertura"
+      # 70% thresholds enforced in each project's vitest config
+      run: npm run test:coverage
 
     # ==========================================
     # REPORT INGESTION VIA CODE QUALITY INTERFACES
@@ -91,10 +91,10 @@ jobs:
         language: Python
         label: code-coverage/${{ matrix.project }}
 
-    - name: Upload Node.js Coverage Reports
-      if: matrix.type == 'node'
+    - name: Upload Node coverage reports
+      if: matrix.type == 'vitest'
       uses: actions/upload-code-coverage@v1
       with:
-        file: ./frontend/coverage/cobertura-coverage.xml
+        file: ${{ matrix.dir }}/coverage/cobertura-coverage.xml
         language: JavaScript
-        label: code-coverage/frontend
+        label: code-coverage/${{ matrix.project }}

@@ -1,6 +1,5 @@
 ﻿import { useEffect, useMemo, useState } from "react";
 import {
-  ALL_FHWA_CLASSES,
   DAYS,
   DAYS_FULL,
   DEFAULT_CHART_TYPES,
@@ -113,7 +112,6 @@ function buildMissingDataRows(details, rowDetails) {
   const missingIntervalTimestamps = Array.isArray(details.missing_interval_timestamps)
     ? details.missing_interval_timestamps.map((label) => String(label || "").trim()).filter(Boolean)
     : [];
-  const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
 
   return [
     ...missingIntervalTimestamps.map((label) => ({
@@ -367,7 +365,8 @@ function nearestAllowedIntervalMinutes(value, minIntervalMinutes) {
   return presetEntry?.[0] ?? `custom:${parsed}`;
 }
 
-export function useMcAnalyticsData(analyticsRows) {
+export function useMcAnalyticsData(analyticsRows, options = {}) {
+  const chartTypeOptionsEnabled = options?.chartTypeOptionsEnabled !== false;
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
@@ -388,8 +387,15 @@ export function useMcAnalyticsData(analyticsRows) {
     ...DEFAULT_CHART_TYPES,
   });
   function setChartType(key, val) {
+    if (!chartTypeOptionsEnabled) return;
     setChartTypes((prev) => ({ ...prev, [key]: val }));
   }
+
+  useEffect(() => {
+    if (!chartTypeOptionsEnabled) {
+      setChartTypes({ ...DEFAULT_CHART_TYPES });
+    }
+  }, [chartTypeOptionsEnabled]);
 
   const activeFile = useMemo(
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
@@ -589,23 +595,6 @@ export function useMcAnalyticsData(analyticsRows) {
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
-    const spanMs = +new Date(sorted.at(-1)[0]) - +new Date(sorted[0][0]);
-    if (intervalMinutes >= 24 * 60 || spanMs > 7 * 86_400_000) {
-      const byDay = new Map();
-      for (const [ts, v] of sorted) {
-        const k = ts.slice(0, 10);
-        if (!byDay.has(k)) byDay.set(k, { sum: 0, hasData: false, hasNull: false });
-        const entry = byDay.get(k);
-        if (v.hasData) { entry.sum += v.sum; entry.hasData = true; }
-        if (v.hasNull) entry.hasNull = true;
-      }
-      return [...byDay.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([day, v]) => ({
-          label: new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-          count: v.hasData ? v.sum : (v.hasNull ? null : 0),
-        }));
-    }
     const includeDate = timeSpanBounds
       && timeSpanBounds.start.slice(0, 10) !== timeSpanBounds.end.slice(0, 10);
     const aggregated = sorted.map(([ts, v]) => ({
@@ -703,27 +692,28 @@ export function useMcAnalyticsData(analyticsRows) {
     }
     const sorted = [...byTs.values()].sort((a, b) => a.ts.localeCompare(b.ts));
     if (!sorted.length) return [];
-    const spanMs = +new Date(sorted.at(-1).ts) - +new Date(sorted[0].ts);
-    if (intervalMinutes >= 24 * 60 || spanMs > 7 * 86_400_000) {
-      const byDay = new Map();
-      for (const item of sorted) {
-        const k = item.ts.slice(0, 10);
-        if (!byDay.has(k)) byDay.set(k, { day: k, dir1: 0, dir2: 0 });
-        const entry = byDay.get(k);
-        entry.dir1 += item.dir1;
-        entry.dir2 += item.dir2;
-      }
-      return [...byDay.values()].map(({ day, dir1, dir2 }) => ({
-        label: new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-        dir1, dir2,
-      }));
-    }
-    return sorted.map((item) => ({
-      label: fmtIntervalLabel(item.ts, { intervalMinutes }),
-      dir1: item.dir1,
-      dir2: item.dir2,
+    const includeDate = timeSpanBounds
+      && timeSpanBounds.start.slice(0, 10) !== timeSpanBounds.end.slice(0, 10);
+    const expanded = expandTimeSeriesToIntervalGrid(
+      sorted,
+      intervalMinutes,
+      timeSpanBounds,
+      {
+        includeDate,
+        createEmptyPoint: (bucketed) => ({
+          ts: bucketed,
+          dir1: 0,
+          dir2: 0,
+          label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
+        }),
+      },
+    );
+    return expanded.map((item) => ({
+      label: fmtIntervalLabel(item.ts, { includeDate, intervalMinutes }),
+      dir1: item.dir1 ?? 0,
+      dir2: item.dir2 ?? 0,
     }));
-  }, [rows, kind, direction, intervalMinutes]);
+  }, [rows, kind, direction, intervalMinutes, timeSpanBounds]);
 
   const dayOfWeekData = useMemo(() => {
     const byDay = new Array(7).fill(0);

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from app.models.generator import JobTrans
 from app.services import job_trans_store
+from app.services.trans_object_store import trans_object_mappings_from_rows, type_tokens
 
 
 class _Cursor:
@@ -26,10 +27,16 @@ class _Cursor:
 
 class _RawConnection:
     def __init__(self) -> None:
-        self.cursor_obj = _Cursor()
+        self.cursors: list[_Cursor] = []
 
     def cursor(self) -> _Cursor:
-        return self.cursor_obj
+        cursor = _Cursor()
+        self.cursors.append(cursor)
+        return cursor
+
+    @property
+    def cursor_obj(self) -> _Cursor:
+        return self.cursors[0]
 
 
 class _CopyDb:
@@ -46,12 +53,16 @@ class _CopyDb:
 class _BulkDb:
     def __init__(self) -> None:
         self.bulk_calls: list[tuple[object, list[dict]]] = []
+        self.execute_calls: list[tuple[str, object]] = []
 
     def get_bind(self):
         return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
     def bulk_insert_mappings(self, model, mappings) -> None:
         self.bulk_calls.append((model, mappings))
+
+    def execute(self, statement, params=None) -> None:
+        self.execute_calls.append((str(statement), params))
 
 
 def test_insert_trj_with_copy_streams_postgres_csv() -> None:
@@ -88,12 +99,17 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert inserted == 1
     assert cursor.closed is True
     assert cursor.sql.startswith("COPY tbl_job_trans")
+    assert "entry_name" not in cursor.sql
+    assert "exit_name" not in cursor.sql
+    assert "types" not in cursor.sql
+    assert "movement" not in cursor.sql
+    assert "count_value" not in cursor.sql
+    assert len(row) == 16
     assert row[1] == str(trans_id)
     assert row[3] == "tester"
-    assert row[11] == '["FHWA1"]'
-    assert row[16] == "[0.9]"
-    assert row[17] == "2026-01-02T03:04:05"
-    assert row[20] == '{"keep": "value"}'
+    assert row[9] == "42.5"
+    assert row[14] == "2026-01-02T03:04:05"
+    assert row[15] == '{"keep": "value"}'
 
 
 def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() -> None:
@@ -119,9 +135,16 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     model, mappings = db.bulk_calls[0]
     assert model is JobTrans
     assert mappings[0]["trans_id"] == dim.trans_id
-    assert mappings[0]["count_value"] == 1
-    assert mappings[0]["types"] == '["FHWA1"]'
+    assert "count_value" not in mappings[0]
+    assert "types" not in mappings[0]
+    assert "movement" not in mappings[0]
+    assert "entry_name" not in mappings[0]
+    assert "exit_name" not in mappings[0]
     assert mappings[0]["payload"] == '{"custom": "kept"}'
+    trans_object_rows = db.execute_calls[0][1]
+    assert len(trans_object_rows) == 1
+    assert trans_object_rows[0]["trans_id"] == str(mappings[0]["id"])
+    assert trans_object_rows[0]["types"] == "FHWA1"
 
 
 def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> None:
@@ -142,5 +165,33 @@ def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> N
     assert len(rows) == 2
     assert rows[0][1] == str(dim_one.trans_id)
     assert rows[1][1] == str(dim_two.trans_id)
-    assert rows[0][18] == "ST"
-    assert rows[1][18] == "NT"
+    trans_object_rows = list(csv.reader(io.StringIO(db.raw_conn.cursors[1].data)))
+    assert [row[1] for row in trans_object_rows] == [rows[0][0], rows[1][0]]
+    assert [row[4] for row in trans_object_rows] == ["ST", "NT"]
+
+
+def test_trans_object_mappings_expand_multiple_type_tokens_against_tbl_row_id() -> None:
+    tbl_job_trans_id = uuid.uuid4()
+
+    rows = trans_object_mappings_from_rows(
+        [
+            {
+                "id": tbl_job_trans_id,
+                "trans_id": uuid.uuid4(),
+                "entry_name": "N",
+                "exit_name": "S",
+                "movement": "ST",
+                "types": '["FHWA1", "FHWA2"]',
+                "count_value": 7,
+            }
+        ]
+    )
+
+    assert [row["types"] for row in rows] == ["FHWA1", "FHWA2"]
+    assert {row["trans_id"] for row in rows} == {str(tbl_job_trans_id)}
+    assert {row["entry_name"] for row in rows} == {"N"}
+    assert {row["count_value"] for row in rows} == {7}
+
+
+def test_type_tokens_accepts_python_list_storage() -> None:
+    assert type_tokens("['FHWA1', 'FHWA2']") == ["FHWA1", "FHWA2"]

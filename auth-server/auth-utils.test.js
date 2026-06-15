@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+import {
+  deriveAdDomain,
+  ldapEscape,
+  ntlmDomainControllerUrl,
+  parseBearerToken,
+  parseCorsOrigins,
+  refreshGraceExceeded,
+  resolveLoginUserDn,
+  userFromJwtPayload,
+} from "./auth-utils.js";
+
+describe("deriveAdDomain", () => {
+  it("derives NetBIOS domain from base DN", () => {
+    expect(deriveAdDomain("DC=ad,DC=one-nds,DC=net")).toBe("ONE-NDS");
+  });
+
+  it("falls back when DN is too short", () => {
+    expect(deriveAdDomain("DC=only")).toBe("ONE-NDS");
+  });
+});
+
+describe("ntlmDomainControllerUrl", () => {
+  it("appends base DN when ldap url has no path", () => {
+    expect(ntlmDomainControllerUrl("ldap://dc.test:389", "DC=test,DC=local")).toBe(
+      "ldap://dc.test:389/DC=test,DC=local"
+    );
+  });
+
+  it("keeps existing ldap path", () => {
+    expect(ntlmDomainControllerUrl("ldap://dc.test:389/DC=test,DC=local", "DC=test,DC=local")).toBe(
+      "ldap://dc.test:389/DC=test,DC=local"
+    );
+  });
+
+  it("appends base DN when ldap url ends with slash only", () => {
+    expect(ntlmDomainControllerUrl("ldap://dc.test:389/", "DC=test,DC=local")).toBe(
+      "ldap://dc.test:389/DC=test,DC=local"
+    );
+  });
+});
+
+describe("ldapEscape", () => {
+  it("escapes RFC 4515 special characters", () => {
+    expect(ldapEscape('user*(test)\\')).toBe("user\\2a\\28test\\29\\5c");
+  });
+});
+
+describe("parseCorsOrigins", () => {
+  it("splits and trims origins", () => {
+    expect(parseCorsOrigins("http://a, http://b ")).toEqual(["http://a", "http://b"]);
+  });
+});
+
+describe("parseBearerToken", () => {
+  it("extracts bearer token", () => {
+    expect(parseBearerToken("Bearer abc.def")).toBe("abc.def");
+  });
+
+  it("returns null for missing header", () => {
+    expect(parseBearerToken("")).toBeNull();
+    expect(parseBearerToken("Token abc")).toBeNull();
+  });
+});
+
+describe("resolveLoginUserDn", () => {
+  it("keeps UPN usernames", () => {
+    expect(resolveLoginUserDn("user@test.local", "dc.test.local")).toBe("user@test.local");
+  });
+
+  it("builds UPN from sAMAccountName", () => {
+    expect(resolveLoginUserDn("jdoe", "dc.test.local")).toBe("jdoe@test.local");
+  });
+});
+
+describe("userFromJwtPayload", () => {
+  it("fills defaults for optional fields", () => {
+    expect(userFromJwtPayload({ username: "jdoe" })).toEqual({
+      username: "jdoe",
+      name: "jdoe",
+      email: "",
+    });
+  });
+});
+
+describe("refreshGraceExceeded", () => {
+  it("detects tokens outside grace window", () => {
+    const decoded = { exp: Math.floor(Date.now() / 1000) - 1000 };
+    expect(refreshGraceExceeded(decoded, 900)).toBe(true);
+  });
+
+  it("allows refresh inside grace window", () => {
+    const decoded = { exp: Math.floor(Date.now() / 1000) - 60 };
+    expect(refreshGraceExceeded(decoded, 900)).toBe(false);
+  });
+});

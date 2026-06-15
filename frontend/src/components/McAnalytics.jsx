@@ -8,11 +8,14 @@ import McDistributionTab from "./mcAnalytics/McDistributionTab.jsx";
 import McComparisonTab from "./mcAnalytics/McComparisonTab.jsx";
 import McDetailsTab from "./mcAnalytics/McDetailsTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
+import { MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED } from "../lib/featureFlags.js";
 
 export default function McAnalytics({ analyticsRows, d }) {
-  const data = useMcAnalyticsData(analyticsRows);
+  const data = useMcAnalyticsData(analyticsRows, {
+    chartTypeOptionsEnabled: MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED,
+  });
   const {
-    fileId, setFileId,
+    setFileId,
     movement, setMovement,
     lane, setLane,
     classType, setClassType,
@@ -26,8 +29,8 @@ export default function McAnalytics({ analyticsRows, d }) {
     selectedDays, setSelectedDays,
     dateRangeStart, setDateRangeStart,
     dateRangeEnd, setDateRangeEnd,
-    volumeRange, setVolumeRange,
-    showAnomaliesOnly, setShowAnomaliesOnly,
+    setVolumeRange,
+    setShowAnomaliesOnly,
     chartTypes, setChartType,
     activeFile, kind,
     movementFilterOptions, lanes, availableDates,
@@ -110,8 +113,6 @@ export default function McAnalytics({ analyticsRows, d }) {
         setDateRangeStart={setDateRangeStart}
         dateRangeEnd={dateRangeEnd}
         setDateRangeEnd={setDateRangeEnd}
-        volumeRange={volumeRange}
-        setVolumeRange={setVolumeRange}
         rows={rows}
         stats={stats}
         dataQuality={dataQuality}
@@ -156,6 +157,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               kind={kind}
               chartTypes={chartTypes}
               setChartType={setChartType}
+              showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               volumeAnomalies={volumeAnomalies}
               heatmap={heatmap}
               classIntervalSeries={classIntervalSeries}
@@ -171,6 +173,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               kind={kind}
               chartTypes={chartTypes}
               setChartType={setChartType}
+              showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               classData={classData}
               classTotalCount={classTotalCount}
               hourlyVolumeData={hourlyVolumeData}
@@ -185,6 +188,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               theme={theme}
               chartTypes={chartTypes}
               setChartType={setChartType}
+              showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               directionComparisonData={directionComparisonData}
               renderMultiSeries={renderMultiSeries}
             />

@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 import os
 import queue
 import shutil
+import tarfile
 import threading
 import time
 import tempfile
 from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, AsyncIterator, Callable, Iterable, Iterator
 
 from google.api_core.exceptions import NotFound
 from sqlalchemy.orm import Session
@@ -234,6 +237,91 @@ def find_trj_blobs_iter(*, source_prefix: str) -> Iterator[Any]:
                 yield blob
     except NotFound:
         return
+
+
+def _matching_source_prefix(object_name: str, source_prefixes: list[str]) -> str | None:
+    normalized_name = str(object_name or "").replace("\\", "/")
+    for prefix in source_prefixes:
+        normalized_prefix = _normalize_prefix(prefix)
+        if not normalized_prefix:
+            continue
+        if normalized_name == normalized_prefix or normalized_name.startswith(f"{normalized_prefix}/"):
+            return normalized_prefix
+    return None
+
+
+def _tar_arcname_for_blob(object_name: str, source_prefix: str) -> str:
+    normalized_name = str(object_name or "").replace("\\", "/")
+    normalized_prefix = _normalize_prefix(source_prefix)
+    if normalized_prefix and normalized_name.startswith(f"{normalized_prefix}/"):
+        relative_name = normalized_name[len(normalized_prefix) + 1 :]
+    else:
+        relative_name = Path(normalized_name).name
+    return relative_name or Path(normalized_name).name
+
+
+def _disambiguate_tar_member_name(arcname: str, seen_names: dict[str, int]) -> str:
+    occurrence = seen_names.get(arcname, 0) + 1
+    seen_names[arcname] = occurrence
+    if occurrence == 1:
+        return arcname
+    return f"{occurrence:05d}-{arcname}"
+
+
+async def stream_trj_blobs_as_tar(
+    blobs: Iterable[Any],
+    *,
+    source_prefixes: list[str],
+    chunk_size: int = 64 * 1024,
+) -> AsyncIterator[bytes]:
+    """Stream TRJ blobs as a tar archive, yielding fixed-size byte chunks."""
+    normalized_prefixes = [
+        prefix
+        for prefix in (_normalize_prefix(value) for value in source_prefixes)
+        if prefix
+    ]
+    if not normalized_prefixes:
+        return
+
+    seen_names: dict[str, int] = {}
+    buffer = BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w|") as archive:
+        for blob in blobs:
+            object_name = str(getattr(blob, "name", "") or "")
+            if not object_name.lower().endswith(".trj"):
+                continue
+
+            matched_prefix = _matching_source_prefix(object_name, normalized_prefixes)
+            if matched_prefix is None:
+                continue
+
+            arcname = _disambiguate_tar_member_name(
+                _tar_arcname_for_blob(object_name, matched_prefix),
+                seen_names,
+            )
+            updated = getattr(blob, "updated", None)
+            mtime = updated.timestamp() if updated is not None else time.time()
+            size = int(getattr(blob, "size", 0) or 0)
+
+            if hasattr(blob, "open"):
+                with blob.open("rb") as stream:
+                    payload = stream.read()
+            else:
+                payload = blob.download_as_bytes()
+
+            info = tarfile.TarInfo(name=arcname)
+            info.size = len(payload) if payload else size
+            info.mtime = int(mtime)
+            archive.addfile(info, fileobj=BytesIO(payload))
+            await asyncio.sleep(0)
+
+    buffer.seek(0)
+    while True:
+        chunk = buffer.read(max(1, int(chunk_size)))
+        if not chunk:
+            break
+        yield chunk
+        await asyncio.sleep(0)
 
 
 def trj_blobs_exist(*, source_prefixes: list[str]) -> bool:
@@ -674,13 +762,23 @@ def _ingest_trj_blobs_optimized(
     if parse_processes:
         process_workers = max(1, int(parse_processes))
     else:
-        process_workers = max(1, min(4, os.cpu_count() or 1))
+        # Parsing is CPU-bound; default to all-but-one core so the orchestration
+        # /COPY thread keeps a core. Override with TRJ_PARSE_PROCESSES.
+        process_workers = max(2, (os.cpu_count() or 2) - 1)
     copy_batch_files = max(1, int(copy_batch_files))
-    max_parse_backlog = max(process_workers * 2, process_workers)
+
+    # Decoupled pipeline: downloads (network I/O, latency-bound) run flat-out up
+    # to ``download_workers`` in flight, independent of parse throughput. Each
+    # completed download waits in ``ready`` until a parse worker (CPU) frees up.
+    # Total in-memory files are capped by ``max_outstanding`` to bound memory.
+    ready_buffer = max(process_workers * 4, 32)
+    parse_inflight_cap = process_workers + 2
+    max_outstanding = download_workers + ready_buffer
 
     blob_iter = enumerate(blobs, start=1)
     download_futures: dict[Future[_TrjDownloadedFile], tuple[int, Any]] = {}
     parse_futures: dict[Future[_TrjParsedFileResult], _TrjDownloadedFile] = {}
+    ready: list[_TrjDownloadedFile] = []
     parsed_batch: list[_TrjParsedFileResult] = []
     submitted_downloads = 0
     cancel_error: InterruptedError | None = None
@@ -698,11 +796,27 @@ def _ingest_trj_blobs_optimized(
         submitted_downloads += 1
         return True
 
+    def _outstanding() -> int:
+        return len(download_futures) + len(ready) + len(parse_futures)
+
     def _active_files() -> int:
-        return len(download_futures) + len(parse_futures)
+        return len(download_futures) + len(parse_futures) + len(ready)
 
     def _queued_files() -> int:
         return max(0, _known_total() - submitted_downloads)
+
+    def _refill_downloads(executor: ThreadPoolExecutor) -> None:
+        # Saturate the download pool independent of parse progress, capped by
+        # ``max_outstanding`` so buffered+in-flight bytes stay bounded.
+        while len(download_futures) < download_workers and _outstanding() < max_outstanding:
+            if not _submit_download(executor):
+                break
+
+    def _pump_parses(parse_pool: ProcessPoolExecutor) -> None:
+        while ready and len(parse_futures) < parse_inflight_cap:
+            downloaded = ready.pop(0)
+            parse_future = parse_pool.submit(_parse_trj_content_for_database, downloaded)
+            parse_futures[parse_future] = downloaded
 
     def _cancel_pending(message: str = "TRJ ingest canceled by user.") -> None:
         nonlocal cancel_error
@@ -773,50 +887,55 @@ def _ingest_trj_blobs_optimized(
 
     with ThreadPoolExecutor(max_workers=download_workers, thread_name_prefix="trj-download") as download_pool:
         with ProcessPoolExecutor(max_workers=process_workers) as parse_pool:
-            for _ in range(download_workers):
-                if not _submit_download(download_pool):
-                    break
+            _refill_downloads(download_pool)
 
-            while download_futures or parse_futures:
+            while download_futures or parse_futures or ready:
                 if cancel_error is not None:
                     break
 
-                if parse_futures and (len(parse_futures) >= max_parse_backlog or not download_futures):
-                    done, _pending = wait(tuple(parse_futures), return_when=FIRST_COMPLETED)
-                    _drain_parse_futures(done)
-                    continue
+                # Keep parse workers fed and the download pool saturated every
+                # turn so downloads never stall behind parse throughput.
+                _pump_parses(parse_pool)
+                _refill_downloads(download_pool)
 
-                wait_for = tuple(download_futures) if download_futures else tuple(parse_futures)
-                done, _pending = wait(wait_for, return_when=FIRST_COMPLETED)
-                if wait_for and next(iter(wait_for)) in download_futures:
-                    for future in done:
-                        index, blob = download_futures.pop(future)
-                        object_name, file_name, source = _blob_source(blob)
-                        try:
-                            downloaded = future.result()
-                        except InterruptedError as exc:
-                            _cancel_pending(str(exc) or "TRJ ingest canceled by user.")
-                            continue
-                        except CancelledError:
-                            continue
-                        except Exception as exc:
-                            logger.warning("Skipping invalid TRJ file %s: %s", object_name, exc)
-                            result = _TrjParsedFileResult(
+                wait_set = set(download_futures) | set(parse_futures)
+                if not wait_set:
+                    # Only buffered downloads remain; loop to pump them to parse.
+                    if ready:
+                        continue
+                    break
+
+                done, _pending = wait(wait_set, return_when=FIRST_COMPLETED)
+
+                for future in done:
+                    if future not in download_futures:
+                        continue
+                    index, blob = download_futures.pop(future)
+                    object_name, file_name, source = _blob_source(blob)
+                    try:
+                        downloaded = future.result()
+                    except InterruptedError as exc:
+                        _cancel_pending(str(exc) or "TRJ ingest canceled by user.")
+                        continue
+                    except CancelledError:
+                        continue
+                    except Exception as exc:
+                        logger.warning("Skipping invalid TRJ file %s: %s", object_name, exc)
+                        _record_parsed_result(
+                            _TrjParsedFileResult(
                                 index=index,
                                 object_name=object_name,
                                 file_name=file_name,
                                 source=source,
                                 skipped_reason=str(exc),
                             )
-                            _record_parsed_result(result)
-                            _submit_download(download_pool)
-                            continue
+                        )
+                        continue
+                    ready.append(downloaded)
 
-                        parse_future = parse_pool.submit(_parse_trj_content_for_database, downloaded)
-                        parse_futures[parse_future] = downloaded
-                        _submit_download(download_pool)
-                else:
-                    _drain_parse_futures(done)
+                parse_done = {future for future in done if future in parse_futures}
+                if parse_done:
+                    _drain_parse_futures(parse_done)
 
     for future in list(download_futures):
         try:
@@ -830,6 +949,10 @@ def _ingest_trj_blobs_optimized(
     for downloaded in list(parse_futures.values()):
         _cleanup_downloaded_file(downloaded)
     parse_futures.clear()
+
+    for downloaded in ready:
+        _cleanup_downloaded_file(downloaded)
+    ready.clear()
 
     if cancel_error is not None:
         raise cancel_error
@@ -952,7 +1075,7 @@ def ingest_trj_files_to_database(
             )
         )
 
-    project = job_trans_store.ensure_project(db, project_id)
+    project = job_trans_store.ensure_project(db, project_id, created_by=created_by)
 
     # Always process all detected TRJ files (the same file/project/location may
     # be ingested again, creating another set of tbl_job_trans rows).

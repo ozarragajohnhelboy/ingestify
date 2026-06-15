@@ -76,7 +76,7 @@ def test_existing_check_marks_same_filename_with_changed_hash(monkeypatch) -> No
     stored_hash = "b" * 64
     created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     stored = SimpleNamespace(
-        payload={"status": "downloaded", "content_hash": stored_hash},
+        payload={"status": "downloaded", "file_hash": stored_hash},
         file_name="same-name.txt",
         trans_id="existing-trans-id",
         created_at=created_at,
@@ -119,6 +119,8 @@ def test_existing_check_marks_same_filename_with_changed_hash(monkeypatch) -> No
     assert response.existing[0].file_name == "same-name.txt"
     assert response.existing[0].trans_id == "existing-trans-id"
     assert response.existing[0].created_at == created_at
+    assert response.existing[0].stored_file_hash == stored_hash
+    assert response.existing[0].filename_conflict is True
     assert response.existing[0].changes_found is True
 
 
@@ -248,6 +250,46 @@ def test_existing_check_treats_empty_and_no_proj_id_as_same_scope(monkeypatch) -
     assert ensured == ["NO_PROJ_ID"]
     assert len(response.existing) == 1
     assert response.existing[0].changes_found is True
+
+
+def test_existing_check_marks_changed_hash_when_status_completed(monkeypatch) -> None:
+    incoming_hash = "a" * 64
+    stored_hash = "b" * 64
+    created_at = datetime(2026, 6, 15, tzinfo=timezone.utc)
+    stored = SimpleNamespace(
+        payload={"status": "completed", "file_hash": stored_hash},
+        file_name="381000131.PRN",
+        trans_id="existing-trans-id",
+        created_at=created_at,
+    )
+
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_source_by_hash",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "ensure_project",
+        lambda *_args, **_kwargs: SimpleNamespace(proj_id="no-proj-uuid"),
+    )
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_sources_by_filenames",
+        lambda *_args, **_kwargs: [stored],
+    )
+
+    response = metrocount._check_existing_metrocount_sources(
+        db=object(),
+        file_names=["381000131.PRN"],
+        file_hashes=[incoming_hash],
+        project_ref=None,
+    )
+
+    assert len(response.existing) == 1
+    assert response.existing[0].filename_conflict is True
+    assert response.existing[0].changes_found is True
+    assert response.existing[0].stored_file_hash == stored_hash
 
 
 def test_existing_check_no_proj_id_no_changes_when_hashes_match(monkeypatch) -> None:

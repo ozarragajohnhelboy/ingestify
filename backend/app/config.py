@@ -63,7 +63,12 @@ class Settings(BaseSettings):
     variable is not set - they are not meant to pin team-specific hosts or buckets.
     """
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        # Local runs from backend/ use repo-root `.env` (docker-compose injects env directly).
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     gcs_env: str = "emulator"
     gcs_emulator_host: str = ""

@@ -24,6 +24,11 @@ from app.services.alg_parity import (
     parse_interval_start,
     resolve_manual_count_project_code,
 )
+from app.services.bt_trans_object_read import (
+    BT_JOB_TRANS_OBJECT_JOIN,
+    sql_coalesce_count_value,
+    sql_coalesce_movement,
+)
 from app.services.bt_upload_paths import normalize_plot_object_name
 from app.services.db_plotter import find_csv_trans_id_by_object_for_project
 from app.services.upload_paths import blob_name_for_upload
@@ -495,14 +500,17 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
 
 
 def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
+    movement_sql = sql_coalesce_movement()
+    count_sql = sql_coalesce_count_value()
     rows = conn.execute(
         text(
-            """
-            SELECT interval_start, movement
-            FROM tbl_job_trans
-            WHERE trans_id = CAST(:tid AS uuid)
-              AND count_value IS NULL
-            ORDER BY interval_start, movement
+            f"""
+            SELECT t.interval_start, {movement_sql} AS movement
+            FROM tbl_job_trans t
+            {BT_JOB_TRANS_OBJECT_JOIN}
+            WHERE t.trans_id = CAST(:tid AS uuid)
+              AND {count_sql} IS NULL
+            ORDER BY t.interval_start, movement
             LIMIT :limit
             """
         ),
@@ -527,14 +535,17 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
 def _db_payload_cell_issues(
     conn: Any, trans_id: str
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
-    """Empty / decimal / negative / non-numeric source cells from tbl_job_trans.payload (no GCS read)."""
+    """Empty / decimal / negative / non-numeric source cells from plotted payload (trans_object-aware)."""
+    movement_sql = sql_coalesce_movement()
+    count_sql = sql_coalesce_count_value()
     rows = conn.execute(
         text(
-            """
-            SELECT interval_start, movement, payload
-            FROM tbl_job_trans
-            WHERE trans_id = CAST(:tid AS uuid)
-            ORDER BY interval_start, movement
+            f"""
+            SELECT t.interval_start, {movement_sql} AS movement, {count_sql} AS count_value, t.payload
+            FROM tbl_job_trans t
+            {BT_JOB_TRANS_OBJECT_JOIN}
+            WHERE t.trans_id = CAST(:tid AS uuid)
+            ORDER BY t.interval_start, movement
             LIMIT 5000
             """
         ),
@@ -550,7 +561,7 @@ def _db_payload_cell_issues(
     seen_negative: set[tuple[str, str]] = set()
     seen_invalid: set[tuple[str, str]] = set()
 
-    for interval_start, movement, payload_raw in rows:
+    for interval_start, movement, count_value, payload_raw in rows:
         movement_key = str(movement or "").strip().upper()
         if not movement_key:
             continue
@@ -568,6 +579,8 @@ def _db_payload_cell_issues(
             continue
 
         raw_cell = _raw_cell_from_payload(payload, movement_key)
+        if raw_cell == "" and count_value is not None:
+            raw_cell = count_cell_text(count_value)
         if raw_cell == "" and not payload.get("source_row") and "source_cell" not in payload:
             continue
 

@@ -28,7 +28,7 @@ import { ChartTip, GapGradientDef, GapLegendBar, McScrollableChart, xAxisInterva
 import { MatrixChart, BubbleChart, InlineHeatmap, MatrixMultiChart, MultiHeatmap, TreemapContent } from "./McAltCharts.jsx";
 
 export function createChartRenderers(theme) {
-  const { d, accentColor, accentStroke, barColor, axisColor, gridColor, palette } = theme;
+  const { d, accentColor, axisColor, gridColor, palette } = theme;
   // €€ Generic single-series renderer €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
   function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null) {
     const TipComp = tip ?? ((props) => <ChartTip {...props} d={d} />);

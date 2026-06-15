@@ -1,8 +1,5 @@
 import { useEffect } from "react";
-import axios from "axios";
 import { refreshAuthToken, tokenNeedsRefresh } from "../api/ad.js";
-
-const AUTH_BASE = "/auth";
 const ACTIVITY_THROTTLE_MS = 45 * 1000;
 const MIN_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const BACKGROUND_CHECK_MS = 3 * 60 * 1000;
