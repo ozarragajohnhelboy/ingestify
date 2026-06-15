@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -218,7 +219,11 @@ def _parse_tbl_payload(raw: Any) -> dict:
             parsed = json.loads(stripped)
             return parsed if isinstance(parsed, dict) else {}
         except json.JSONDecodeError:
-            return {}
+            try:
+                parsed = ast.literal_eval(stripped)
+                return parsed if isinstance(parsed, dict) else {}
+            except (SyntaxError, ValueError):
+                return {}
     return {}
 
 
@@ -450,7 +455,7 @@ def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
             continue
         issue: dict[str, str] = {"time": time_val}
         if line is not None:
-            issue["line"] = str(line)
+            issue["line"] = int(line)
         out.append(issue)
     return out
 
