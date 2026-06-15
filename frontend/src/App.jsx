@@ -361,7 +361,7 @@ export default function App() {
   const metrocountValidationSummary = (report) => {
     const fallback = {
       status: "pass",
-      label: "Validation pass",
+      label: "Validation Passed",
       message: "Validation checks passed.",
       checks: [],
       issues: [],
@@ -481,7 +481,7 @@ export default function App() {
     }
     return {
       status: "pass",
-      label: "Validation pass",
+      label: "Validation Passed",
       message: summary || "Validation checks passed.",
       checks,
       issues,
@@ -490,15 +490,6 @@ export default function App() {
       warningCount,
       errorCount,
     };
-  };
-
-  const metrocountCategoryLabel = (category) => {
-    const value = String(category || "general").toLowerCase();
-    if (value === "column_mapping") return "Mapping";
-    if (value === "timestamps") return "Timestamps";
-    if (value === "values") return "Values";
-    if (value === "source") return "Source";
-    return "General";
   };
 
   const metrocountCheckTone = (status) => {
@@ -516,13 +507,6 @@ export default function App() {
     return u.d
       ? "border-emerald-500/70 bg-emerald-900/35 text-emerald-100"
       : "border-emerald-400 bg-emerald-100 text-emerald-800";
-  };
-
-  const metrocountValidationTextTone = (status) => {
-    const value = String(status || "pass").toLowerCase();
-    if (value === "error") return u.d ? "text-red-100/95" : "text-red-900";
-    if (value === "warning") return u.d ? "text-amber-100/95" : "text-amber-900";
-    return u.d ? "text-emerald-100/95" : "text-emerald-900";
   };
 
   const metrocountResultRows = u.isMetrocountUpload

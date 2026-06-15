@@ -5,11 +5,30 @@ import csv
 import io
 import json
 import uuid
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
 
+from app.services.bt_trans_object_read import BT_JOB_TRANS_OBJECT_JOIN
+
 _COPY_CHUNK_SIZE = 5000
+
+_MC_ANALYTICS_ROWS_SQL = f"""
+SELECT
+  t.interval_start,
+  o.movement,
+  o.entry_name,
+  o.exit_name,
+  o.types,
+  t.lane,
+  o.count_value,
+  t.payload
+FROM tbl_job_trans t
+{BT_JOB_TRANS_OBJECT_JOIN}
+WHERE t.trans_id = CAST(:trans_id AS uuid)
+ORDER BY t.interval_start NULLS LAST, t.sequence_index NULLS LAST, t.id
+"""
 
 
 def _dialect_name(target: Any) -> str | None:
@@ -66,25 +85,46 @@ def type_tokens(value: Any) -> list[str]:
     return [raw]
 
 
+def _types_storage_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple, set)):
+        tokens = [str(item).strip() for item in value if str(item or "").strip()]
+        if not tokens:
+            return None
+        if len(tokens) == 1:
+            return tokens[0]
+        return json.dumps(tokens)
+    if isinstance(value, str):
+        tokens = type_tokens(value)
+        if not tokens:
+            return None
+        if len(tokens) == 1:
+            return tokens[0]
+        return json.dumps(tokens)
+    return str(value)
+
+
 def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build trans_object rows linked to dim_job_trans.trans_id; set trans_object_id on each source row."""
     mappings: list[dict[str, Any]] = []
     for row in rows:
-        tbl_job_trans_id = row.get("id") or row.get("job_trans_id") or row.get("trans_id")
-        if tbl_job_trans_id is None:
+        dim_trans_id = row.get("trans_id")
+        if dim_trans_id is None:
             continue
-        tokens = type_tokens(row.get("types")) or [None]
-        for token in tokens:
-            mappings.append(
-                {
-                    "trans_object_id": str(uuid.uuid4()),
-                    "trans_id": str(tbl_job_trans_id),
-                    "entry_name": row.get("entry_name"),
-                    "exit_name": row.get("exit_name"),
-                    "movement": row.get("movement"),
-                    "types": token,
-                    "count_value": row.get("count_value"),
-                }
-            )
+        trans_object_id = str(uuid.uuid4())
+        row["trans_object_id"] = trans_object_id
+        mappings.append(
+            {
+                "trans_object_id": trans_object_id,
+                "trans_id": str(dim_trans_id),
+                "entry_name": row.get("entry_name"),
+                "exit_name": row.get("exit_name"),
+                "movement": row.get("movement"),
+                "types": _types_storage_value(row.get("types")),
+                "count_value": row.get("count_value"),
+            }
+        )
     return mappings
 
 
@@ -129,6 +169,37 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
             cursor.close()
         inserted += len(chunk)
     return inserted
+
+
+def format_mc_analytics_row(row: tuple[Any, ...]) -> dict[str, Any]:
+    interval_start = row[0]
+    types = type_tokens(row[4])
+    payload = row[7]
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return {
+        "interval_start": interval_start.isoformat() if isinstance(interval_start, datetime) else interval_start,
+        "movement": row[1],
+        "entry_name": row[2],
+        "exit_name": row[3],
+        "types": types,
+        "lane": row[5],
+        "count_value": int(row[6]) if row[6] is not None else None,
+        "payload": payload,
+    }
+
+
+def fetch_mc_analytics_rows(target: Any, *, trans_id: str | None) -> list[dict[str, Any]]:
+    trans_id_text = str(trans_id or "").strip()
+    if not trans_id_text or not hasattr(target, "execute"):
+        return []
+    rows = target.execute(text(_MC_ANALYTICS_ROWS_SQL), {"trans_id": trans_id_text}).fetchall()
+    return [format_mc_analytics_row(row) for row in rows]
 
 
 def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int:

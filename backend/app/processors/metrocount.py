@@ -1401,8 +1401,16 @@ def _class_direction_movements(
     return {1: "NT", 2: "ST"}
 
 
-def _mc_class_row_payload(*, direction: int) -> dict[str, int]:
-    return {"direction": direction}
+def _mc_class_lane_for_row(
+    *,
+    direction: int,
+    file_movement: str | None,
+    file_lane: int | None,
+) -> int:
+    """Class direction (1/2) is stored on lane; explicit filename lane suffix wins when present."""
+    if file_movement and file_lane is not None:
+        return file_lane
+    return direction
 
 
 def _mc_volume_row_payload(*, channel_b: int | None = None) -> dict[str, int] | None:
@@ -1445,13 +1453,14 @@ def normalize_mc_txt_rows(
                         "interval_start": row.get("interval_start"),
                         "movement": movement,
                         "types": [f"FHWA{class_idx}"],
-                        # No bound in filename: lane remains unknown/null.
-                        # Bound in filename: use directional lanes unless an explicit bound lane suffix exists (e.g. E1/E2).
-                        "lane": file_lane if (file_movement and file_lane is not None) else (direction if file_movement else None),
+                        "lane": _mc_class_lane_for_row(
+                            direction=direction,
+                            file_movement=file_movement,
+                            file_lane=file_lane,
+                        ),
                         "count_value": count,
                         "entry_name": entry_name,
                         "exit_name": exit_name,
-                        "payload": _mc_class_row_payload(direction=direction),
                     }
                 )
         return rows

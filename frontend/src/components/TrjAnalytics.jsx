@@ -14,10 +14,6 @@ import {
   ReferenceArea,
   ResponsiveContainer,
   Brush,
-  PieChart,
-  Pie,
-  Cell,
-  Legend,
 } from "recharts";
 
 const FHWA_NAMES = [
