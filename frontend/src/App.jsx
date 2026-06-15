@@ -2,17 +2,21 @@
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
+import { BT_GCS_APPEND_ON_REUPLOAD } from "./lib/featureFlags.js";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
+import { AuthCredentialsModal } from "./components/AuthCredentialsModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
+import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import {
+  DATA_ANALYTICS_EXPLORER_ENABLED,
   METROCOUNT_ANALYTICS_ENABLED,
   TRJ_ANALYTICS_ENABLED,
   TRJ_INGEST_TIMINGS_ENABLED,
@@ -73,9 +77,14 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
               {projectLabel(row) ? (
                 <span className={`text-[10px] ${theme.textMuted}`}>({projectLabel(row)})</span>
               ) : null}
+              {row.filename_conflict ? (
+                <span className="rounded-full border border-sky-400/60 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                  Existing filename
+                </span>
+              ) : null}
               {row.changes_found ? (
                 <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  Changes found
+                  Content changed
                 </span>
               ) : null}
             </li>
@@ -227,9 +236,15 @@ export default function App() {
     selectedUploadType: btUpload.selectedUploadType,
   });
   const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
+  const isUnifiedAnalyticsTab =
+    DATA_ANALYTICS_EXPLORER_ENABLED && u.activeUploadTab === "analytics";
+  const visibleUploadTabs = DATA_ANALYTICS_EXPLORER_ENABLED
+    ? UPLOAD_TABS
+    : UPLOAD_TABS.filter((tab) => tab.id !== "analytics");
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
+  const [showAuthCredentialsPrompt, setShowAuthCredentialsPrompt] = useState(false);
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
@@ -270,10 +285,13 @@ export default function App() {
     const alive = { current: true };
     (async () => {
       try {
-        const user = await ensureValidAuth();
-        if (user) window.dispatchEvent(new Event("bt-auth-ready"));
+        const auth = await ensureValidAuth();
+        if (auth?.invalidCredentials && alive.current) {
+          setShowAuthCredentialsPrompt(true);
+        }
+        if (auth?.user) window.dispatchEvent(new Event("bt-auth-ready"));
       } catch {
-        // NTLM failed or browser blocked credentials
+        // NTLM failed or browser blocked credentials — app still loads below.
       }
       if (!alive.current) return;
       await loadAppData(alive);
@@ -287,13 +305,18 @@ export default function App() {
     u.uploadProgress && u.uploadProgress.total > 0
       ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
       : 0;
+  const metrocountPhaseProgress = u.uploadProgress?.phases || {
+    reading: 0,
+    parsing: 0,
+    writing: 0,
+  };
   const footerVersion = `${APP_VERSION}.${appInfo?.database_ip_suffix || "0"}`;
-  const metrocountProgressLabel =
-    uploadPct < 8
-      ? "Queuing files..."
+  const metrocountProgressLabel = u.uploadProgress?.activeLabel
+    || (uploadPct < 8
+      ? "Reading data..."
       : uploadPct < 97
-        ? "Uploading and processing..."
-        : "Finalizing results...";
+        ? "Processing..."
+        : "Finalizing results...");
 
   const normalizeMetrocountKind = (kind) => {
     const value = String(kind || "").toLowerCase();
@@ -618,6 +641,7 @@ export default function App() {
           onCancel={u.onCancelConfirm}
           d={u.d}
           theme={u.theme}
+          appendMode={BT_GCS_APPEND_ON_REUPLOAD}
         />
       )}
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "ready" && (
@@ -670,6 +694,14 @@ export default function App() {
           theme={u.theme}
         />
       )}
+      {showAuthCredentialsPrompt && (
+        <AuthCredentialsModal
+          onRetry={() => window.location.reload()}
+          onDismiss={() => setShowAuthCredentialsPrompt(false)}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       <header
         className={`sticky top-0 z-50 border-b backdrop-blur-xl ${
           u.d ? "bg-[#0a1525]/90 border-[#1e3052]" : "bg-white/90 border-slate-200"
@@ -711,15 +743,15 @@ export default function App() {
 
       <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
         <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {UPLOAD_TABS.map((tab) => {
+          <div className="flex items-stretch gap-2">
+            {visibleUploadTabs.map((tab) => {
               const active = tab.id === u.activeUploadTab;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => u.onSwitchUploadTab(tab.id)}
-                  className={`rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
+                  className={`flex-1 min-w-0 rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
                     active
                       ? u.d
                         ? "border-blue-500 bg-blue-950/40"
@@ -739,6 +771,10 @@ export default function App() {
         </section>
 
         <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
+          {isUnifiedAnalyticsTab ? (
+            <UnifiedAnalyticsDashboard d={u.d} theme={u.theme} />
+          ) : (
+            <>
           {u.showDbValidationTab ? (
             <div className="absolute left-0 top-8 z-20 flex flex-col gap-2 -translate-x-[calc(100%-6px)]">
               <BtDbValidationTab
@@ -1929,28 +1965,48 @@ export default function App() {
                         {uploadPct.toFixed(1)}%
                       </span>
                     </div>
-                    <div
-                      className={
-                        u.isMetrocountUpload
-                          ? "mc-upload-progress__track"
-                          : `h-2.5 rounded-full overflow-hidden ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`
-                      }
-                      role="progressbar"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round(uploadPct)}
-                    >
+                    {u.isMetrocountUpload ? (
                       <div
-                        className={
-                          u.isMetrocountUpload
-                            ? "mc-upload-progress__fill"
-                            : "h-full bg-blue-500 transition-[width] duration-300 ease-out"
-                        }
-                        style={{
-                          width: `${uploadPct}%`,
-                        }}
-                      />
-                    </div>
+                        className="mc-upload-progress__segments"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(uploadPct)}
+                        aria-label={metrocountProgressLabel}
+                      >
+                        {[
+                          { key: "reading", label: "Read", pct: metrocountPhaseProgress.reading },
+                          { key: "parsing", label: "Parse", pct: metrocountPhaseProgress.parsing },
+                          { key: "writing", label: "DB", pct: metrocountPhaseProgress.writing },
+                        ].map((segment) => (
+                          <div
+                            key={segment.key}
+                            className={`mc-upload-progress__segment ${u.uploadProgress?.activePhase === segment.key ? "is-active" : ""}`}
+                          >
+                            <span className="mc-upload-progress__segment-label">{segment.label}</span>
+                            <div className="mc-upload-progress__segment-track">
+                              <div
+                                className="mc-upload-progress__segment-fill"
+                                style={{ width: `${Math.max(0, Math.min(100, segment.pct))}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div
+                        className={`h-2.5 rounded-full overflow-hidden ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`}
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(uploadPct)}
+                      >
+                        <div
+                          className="h-full bg-blue-500 transition-[width] duration-300 ease-out"
+                          style={{ width: `${uploadPct}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1971,9 +2027,11 @@ export default function App() {
           </div> : null}
             </>
           )}
+            </>
+          )}
         </section>
 
-        {u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
+        {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <div className="flex items-center justify-between gap-3">
               <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
@@ -2544,27 +2602,6 @@ export default function App() {
                     <li key={i}>{s}</li>
                   ))}
                 </ul>
-              </div>
-            )}
-
-            {!u.isTrjUpload &&
-              !u.isMetrocountUpload &&
-              ((u.result.removed_gcs?.length ?? 0) > 0 || (u.result.removed_db?.length ?? 0) > 0) && (
-              <div className={`rounded-xl border p-4 ${u.theme.cardInner}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-2">Removed from storage</p>
-                {(u.result.removed_gcs?.length ?? 0) > 0 && (
-                  <ul className="text-xs space-y-1 max-h-32 overflow-y-auto font-mono">
-                    {u.result.removed_gcs.map((p) => (
-                      <li key={p}>{p}</li>
-                    ))}
-                  </ul>
-                )}
-                {(u.result.removed_db?.length ?? 0) > 0 && (
-                  <p className={`text-xs mt-2 ${u.theme.textMuted}`}>
-                    Database plot removed for {u.result.removed_db.length} CSV file
-                    {u.result.removed_db.length === 1 ? "" : "s"}.
-                  </p>
-                )}
               </div>
             )}
 

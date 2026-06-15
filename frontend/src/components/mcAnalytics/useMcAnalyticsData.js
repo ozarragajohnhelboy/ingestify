@@ -7,26 +7,43 @@ import {
   FHWA_NAMES,
 } from "./constants.js";
 import {
-  bucketIntervalStart,
+  chartIntervalBucketKey,
   detectSuddenShifts,
-  fillTimeSeriesGaps,
+  expandTimeSeriesToIntervalGrid,
   fmtHour,
   fmtIntervalLabel,
   bucketTimeKey,
   hasDirectionTokenInFileName,
+  normalizeMcAnalyticsRows,
 } from "./utils.js";
 
 const QUALITY_CATEGORIES = [
   { key: "missing_timestamps", label: "Missing Timestamps" },
   { key: "missing_data", label: "Missing Data" },
+  { key: "negative_values", label: "Negative Values" },
   { key: "sudden_rise", label: "Sudden Rise" },
   { key: "sudden_drop", label: "Sudden Drop" },
   { key: "duplicate_timestamps", label: "Duplicate Timestamps" },
 ];
 
-function formatValidationStatus(report) {
-  const status = String(report?.status || "pass").toLowerCase();
-  return status === "error" ? "FAILED" : "PASSED";
+function computeQualityScore(totalIssues, totalRows) {
+  if (totalIssues === 0) return 100;
+  if (totalRows <= 0) return 0;
+  const rawScore = ((totalRows - totalIssues) / totalRows) * 100;
+  // Any detected issue should always lower the score below a perfect 100.
+  return Math.max(0, Math.min(99, Math.round(rawScore)));
+}
+
+function deriveValidationStatus(report, totalIssues) {
+  const errorCount = Number(report?.error_count) || 0;
+  const backendStatus = String(report?.status || "pass").toLowerCase();
+  if (totalIssues === 0 && backendStatus !== "error" && errorCount === 0) {
+    return "PASSED";
+  }
+  if (backendStatus === "error" || errorCount > 0) {
+    return "FAILED";
+  }
+  return "WARNING";
 }
 
 function extractRowQualityDetails(rawRows) {
@@ -105,12 +122,6 @@ function buildMissingDataRows(details, rowDetails) {
       lane: null,
       badge: { label: "Missing interval" },
     })),
-    ...gapRanges.map((gap) => ({
-      timestamp: gap.start && gap.end ? `${gap.start}–${gap.end}` : (gap.start || "—"),
-      movement: gap.minutes != null ? `${gap.minutes} min` : null,
-      lane: null,
-      badge: { label: "Gap" },
-    })),
     ...rowDetails.nullValueRows.map((row) => ({
       timestamp: row.timestamp,
       movement: row.movement,
@@ -122,12 +133,6 @@ function buildMissingDataRows(details, rowDetails) {
       movement: row.movement,
       lane: row.lane,
       badge: { label: `"${row.value}"` },
-    })),
-    ...rowDetails.negativeValueRows.map((row) => ({
-      timestamp: row.timestamp,
-      movement: row.movement,
-      lane: row.lane,
-      badge: { label: row.value.toLocaleString() },
     })),
   ];
 }
@@ -151,6 +156,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     missingTimestamps: 0,
     missingTimestampRows: rowDetails.missingTimestampRows,
     missingDataRows: [],
+    negativeValueRows: rowDetails.negativeValueRows,
     gapRanges: [],
     duplicateTimestamps: rowDetails.duplicateTimestamps,
     suddenRiseCount,
@@ -160,7 +166,8 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     issueBreakdown: emptyBreakdown,
     totalIssues: suddenRiseCount + suddenDropCount,
     totalRows: rawRows.length,
-    validationStatus: formatValidationStatus(report),
+    qualityScore: computeQualityScore(suddenRiseCount + suddenDropCount, rawRows.length),
+    validationStatus: deriveValidationStatus(report, suddenRiseCount + suddenDropCount),
   };
 
   if (!report || typeof report !== "object") {
@@ -171,7 +178,8 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
         : item.key === "missing_data"
           ? rowDetails.nullValueRows.length
             + rowDetails.nonNumericalValueRows.length
-            + rowDetails.negativeValueRows.length
+          : item.key === "negative_values"
+            ? rowDetails.negativeValueRows.length
           : item.key === "duplicate_timestamps"
             ? rowDetails.duplicateTimestamps.length
             : item.count,
@@ -179,6 +187,8 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     fallback.missingTimestamps = fallback.issueBreakdown.find((item) => item.key === "missing_timestamps")?.count || 0;
     fallback.missingDataRows = buildMissingDataRows({}, rowDetails);
     fallback.totalIssues = fallback.issueBreakdown.reduce((sum, item) => sum + item.count, 0);
+    fallback.qualityScore = computeQualityScore(fallback.totalIssues, fallback.totalRows);
+    fallback.validationStatus = deriveValidationStatus(report, fallback.totalIssues);
     return fallback;
   }
 
@@ -197,12 +207,13 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     + (Number(details.time_gap_count) || gapRanges.length || parseGapCountFromMessages(messages))
     + (Number(details.null_count_values) || rowDetails.nullValueRows.length)
     + (Number(details.non_numeric_count_values) || rowDetails.nonNumericalValueRows.length)
-    + (Number(details.negative_count_values) || rowDetails.negativeValueRows.length)
   );
+  const negativeValueCount = Number(details.negative_count_values) || rowDetails.negativeValueRows.length;
 
   const countByKey = {
     missing_timestamps: missingTimestampCount,
     missing_data: missingDataCount,
+    negative_values: negativeValueCount,
     sudden_rise: suddenRiseCount,
     sudden_drop: suddenDropCount,
     duplicate_timestamps: duplicateCount,
@@ -236,11 +247,13 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     missingTimestamps: missingTimestampCount,
     missingTimestampRows: rowDetails.missingTimestampRows,
     missingDataRows,
+    negativeValueRows: rowDetails.negativeValueRows,
     gapRanges,
     duplicateTimestamps: rowDetails.duplicateTimestamps,
     issueBreakdown,
     totalIssues,
-    validationStatus: formatValidationStatus(report),
+    qualityScore: computeQualityScore(totalIssues, fallback.totalRows),
+    validationStatus: deriveValidationStatus(report, totalIssues),
   };
 }
 
@@ -314,6 +327,13 @@ function parseIntervalMinutes(value) {
   return 60;
 }
 
+function intervalMinutesToPreset(minutes) {
+  const preset = Object.entries(INTERVAL_PRESET_MINUTES)
+    .filter(([key]) => key !== "raw")
+    .find(([, value]) => value === minutes);
+  return preset?.[0] ?? `custom:${minutes}`;
+}
+
 function detectNativeIntervalMinutes(rawRows) {
   const timestamps = rawRows
     .map((row) => row.interval_start)
@@ -347,7 +367,8 @@ function nearestAllowedIntervalMinutes(value, minIntervalMinutes) {
   return presetEntry?.[0] ?? `custom:${parsed}`;
 }
 
-export function useMcAnalyticsData(analyticsRows) {
+export function useMcAnalyticsData(analyticsRows, options = {}) {
+  const chartTypeOptionsEnabled = options?.chartTypeOptionsEnabled !== false;
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
@@ -368,15 +389,25 @@ export function useMcAnalyticsData(analyticsRows) {
     ...DEFAULT_CHART_TYPES,
   });
   function setChartType(key, val) {
+    if (!chartTypeOptionsEnabled) return;
     setChartTypes((prev) => ({ ...prev, [key]: val }));
   }
+
+  useEffect(() => {
+    if (!chartTypeOptionsEnabled) {
+      setChartTypes({ ...DEFAULT_CHART_TYPES });
+    }
+  }, [chartTypeOptionsEnabled]);
 
   const activeFile = useMemo(
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
     [analyticsRows, fileId],
   );
   const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
-  const rawRows = useMemo(() => activeFile?.rows ?? [], [activeFile]);
+  const rawRows = useMemo(
+    () => normalizeMcAnalyticsRows(activeFile?.rows ?? []),
+    [activeFile],
+  );
   const fileHasDirectionToken = useMemo(
     () => hasDirectionTokenInFileName(activeFile?.fileName),
     [activeFile?.fileName],
@@ -410,6 +441,11 @@ export function useMcAnalyticsData(analyticsRows) {
   );
 
   useEffect(() => {
+    if (!minIntervalMinutes) return;
+    setTimeInterval(intervalMinutesToPreset(minIntervalMinutes));
+  }, [fileId, minIntervalMinutes]);
+
+  useEffect(() => {
     const allowed = nearestAllowedIntervalMinutes(timeInterval, minIntervalMinutes);
     if (allowed !== timeInterval) setTimeInterval(allowed);
   }, [timeInterval, minIntervalMinutes]);
@@ -441,24 +477,38 @@ export function useMcAnalyticsData(analyticsRows) {
     [rawRows, movement, lane, classType, direction, dateFilter, hourRange, selectedDays, dateRangeStart, dateRangeEnd, volumeRange],
   );
 
+  const timeSpanBounds = useMemo(() => {
+    const timestamps = baseRows
+      .map((row) => row.interval_start)
+      .filter(Boolean)
+      .sort();
+    if (!timestamps.length) return null;
+    return { start: timestamps[0], end: timestamps[timestamps.length - 1] };
+  }, [baseRows]);
+
   const preAnomalyTimeData = useMemo(() => {
     const byTs = new Map();
     for (const r of baseRows) {
       if (!r.interval_start) continue;
-      const key = bucketIntervalStart(r.interval_start, intervalMinutes);
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       byTs.set(key, (byTs.get(key) ?? 0) + (r.count_value ?? 0));
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
-    const includeDate = sorted.length > 1
-      && sorted[0][0].slice(0, 10) !== sorted.at(-1)[0].slice(0, 10);
+    const includeDate = timeSpanBounds
+      && timeSpanBounds.start.slice(0, 10) !== timeSpanBounds.end.slice(0, 10);
     const aggregated = sorted.map(([ts, count]) => ({
       ts,
       label: fmtIntervalLabel(ts, { includeDate, intervalMinutes }),
       count,
     }));
-    return fillTimeSeriesGaps(aggregated, intervalMinutes, { includeDate });
-  }, [baseRows, intervalMinutes]);
+    return expandTimeSeriesToIntervalGrid(
+      aggregated,
+      intervalMinutes,
+      timeSpanBounds,
+      { includeDate },
+    );
+  }, [baseRows, intervalMinutes, timeSpanBounds]);
 
   const suddenShiftMetrics = useMemo(() => detectSuddenShifts(preAnomalyTimeData), [preAnomalyTimeData]);
 
@@ -497,7 +547,7 @@ export function useMcAnalyticsData(analyticsRows) {
       const ms = bucketTimeKey(row.interval_start, intervalMinutes);
       if (ms != null && anomalyTimeKeys.has(ms)) return true;
       const label = fmtIntervalLabel(
-        bucketIntervalStart(row.interval_start, intervalMinutes),
+        chartIntervalBucketKey(row.interval_start, intervalMinutes),
         { includeDate: timeSeriesIncludeDate, intervalMinutes },
       );
       return anomalyLabels.has(label);
@@ -509,7 +559,7 @@ export function useMcAnalyticsData(analyticsRows) {
     const perTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const key = bucketIntervalStart(r.interval_start, intervalMinutes);
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       perTs.set(key, (perTs.get(key) ?? 0) + (r.count_value ?? 0));
     }
     const entries = [...perTs.entries()].sort(([a], [b]) => a.localeCompare(b));
@@ -539,7 +589,7 @@ export function useMcAnalyticsData(analyticsRows) {
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;
-      const key = bucketIntervalStart(r.interval_start, intervalMinutes);
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       const ex = byTs.get(key) ?? { sum: 0, hasData: false, hasNull: false };
       if (r.count_value == null) { ex.hasNull = true; }
       else { ex.sum += r.count_value; ex.hasData = true; }
@@ -547,37 +597,33 @@ export function useMcAnalyticsData(analyticsRows) {
     }
     const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
     if (!sorted.length) return [];
-    const spanMs = +new Date(sorted.at(-1)[0]) - +new Date(sorted[0][0]);
-    if (intervalMinutes >= 24 * 60 || spanMs > 7 * 86_400_000) {
-      const byDay = new Map();
-      for (const [ts, v] of sorted) {
-        const k = ts.slice(0, 10);
-        if (!byDay.has(k)) byDay.set(k, { sum: 0, hasData: false, hasNull: false });
-        const entry = byDay.get(k);
-        if (v.hasData) { entry.sum += v.sum; entry.hasData = true; }
-        if (v.hasNull) entry.hasNull = true;
-      }
-      return [...byDay.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([day, v]) => ({
-          label: new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-          count: v.hasData ? v.sum : (v.hasNull ? null : 0),
-        }));
-    }
-    const includeDate = sorted.length > 1
-      && sorted[0][0].slice(0, 10) !== sorted.at(-1)[0].slice(0, 10);
+    const includeDate = timeSpanBounds
+      && timeSpanBounds.start.slice(0, 10) !== timeSpanBounds.end.slice(0, 10);
     const aggregated = sorted.map(([ts, v]) => ({
       ts,
       label: fmtIntervalLabel(ts, { includeDate, intervalMinutes }),
       hourNum: new Date(ts).getUTCHours(),
       count: v.hasData ? v.sum : (v.hasNull ? null : 0),
     }));
-    return fillTimeSeriesGaps(aggregated, intervalMinutes, { includeDate }).map((point) => ({
+    return expandTimeSeriesToIntervalGrid(
+      aggregated,
+      intervalMinutes,
+      timeSpanBounds,
+      {
+        includeDate,
+        createEmptyPoint: (bucketed) => ({
+          ts: bucketed,
+          label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
+          hourNum: new Date(bucketed).getUTCHours(),
+          count: null,
+        }),
+      },
+    ).map((point) => ({
       label: point.label,
       hourNum: point.ts ? new Date(point.ts).getUTCHours() : point.hourNum,
       count: point.count,
     }));
-  }, [rows, intervalMinutes]);
+  }, [rows, intervalMinutes, timeSpanBounds]);
 
   const classData = useMemo(() => {
     if (kind !== "class") return [];
@@ -587,7 +633,7 @@ export function useMcAnalyticsData(analyticsRows) {
       if (n >= 1 && n <= 13) totals[n - 1] += r.count_value ?? 0;
     }
     const mapped = totals.map((count, i) => ({ label: `C${i + 1}`, name: FHWA_NAMES[i], count }));
-    return showAnomaliesOnly ? mapped.filter((item) => item.count > 0) : mapped;
+    return showAnomaliesOnly ? mapped.filter((item) => item.count != null && item.count !== 0) : mapped;
   }, [rows, kind, showAnomaliesOnly]);
 
   const classTotalCount = useMemo(
@@ -624,11 +670,13 @@ export function useMcAnalyticsData(analyticsRows) {
       const dt = new Date(r.interval_start);
       grid[dt.getUTCHours()][dt.getUTCDay()] += r.count_value ?? 0;
     }
-    const max = Math.max(...grid.flat(), 1);
+    const flat = grid.flat();
+    const max = Math.max(...flat.map((v) => (v > 0 ? v : 0)), 1);
+    const min = Math.min(...flat.map((v) => (v < 0 ? v : 0)), 0);
     const activeDays = Array.from({ length: 7 }, (_, dow) =>
-      grid.some((hourRow) => hourRow[dow] > 0)
+      grid.some((hourRow) => hourRow[dow] !== 0)
     );
-    return { grid, max, activeDays };
+    return { grid, max, min, activeDays };
   }, [rows]);
 
   const directionComparisonData = useMemo(() => {
@@ -638,7 +686,7 @@ export function useMcAnalyticsData(analyticsRows) {
       if (!r.interval_start) continue;
       const dir = r.payload?.direction;
       if (!dir) continue;
-      const key = bucketIntervalStart(r.interval_start, intervalMinutes);
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
       if (!byTs.has(key)) byTs.set(key, { ts: key, dir1: 0, dir2: 0 });
       const entry = byTs.get(key);
       if (dir === 1) entry.dir1 += r.count_value ?? 0;
@@ -646,27 +694,28 @@ export function useMcAnalyticsData(analyticsRows) {
     }
     const sorted = [...byTs.values()].sort((a, b) => a.ts.localeCompare(b.ts));
     if (!sorted.length) return [];
-    const spanMs = +new Date(sorted.at(-1).ts) - +new Date(sorted[0].ts);
-    if (intervalMinutes >= 24 * 60 || spanMs > 7 * 86_400_000) {
-      const byDay = new Map();
-      for (const item of sorted) {
-        const k = item.ts.slice(0, 10);
-        if (!byDay.has(k)) byDay.set(k, { day: k, dir1: 0, dir2: 0 });
-        const entry = byDay.get(k);
-        entry.dir1 += item.dir1;
-        entry.dir2 += item.dir2;
-      }
-      return [...byDay.values()].map(({ day, dir1, dir2 }) => ({
-        label: new Date(day + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-        dir1, dir2,
-      }));
-    }
-    return sorted.map((item) => ({
-      label: fmtIntervalLabel(item.ts, { intervalMinutes }),
-      dir1: item.dir1,
-      dir2: item.dir2,
+    const includeDate = timeSpanBounds
+      && timeSpanBounds.start.slice(0, 10) !== timeSpanBounds.end.slice(0, 10);
+    const expanded = expandTimeSeriesToIntervalGrid(
+      sorted,
+      intervalMinutes,
+      timeSpanBounds,
+      {
+        includeDate,
+        createEmptyPoint: (bucketed) => ({
+          ts: bucketed,
+          dir1: 0,
+          dir2: 0,
+          label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
+        }),
+      },
+    );
+    return expanded.map((item) => ({
+      label: fmtIntervalLabel(item.ts, { includeDate, intervalMinutes }),
+      dir1: item.dir1 ?? 0,
+      dir2: item.dir2 ?? 0,
     }));
-  }, [rows, kind, direction, intervalMinutes]);
+  }, [rows, kind, direction, intervalMinutes, timeSpanBounds]);
 
   const dayOfWeekData = useMemo(() => {
     const byDay = new Array(7).fill(0);
@@ -675,7 +724,7 @@ export function useMcAnalyticsData(analyticsRows) {
       byDay[new Date(r.interval_start).getUTCDay()] += r.count_value ?? 0;
     }
     const mapped = byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], label: DAYS[i], count }));
-    return showAnomaliesOnly ? mapped.filter((item) => item.count > 0) : mapped;
+    return showAnomaliesOnly ? mapped.filter((item) => item.count != null && item.count !== 0) : mapped;
   }, [rows, showAnomaliesOnly]);
 
   const peakHoursData = useMemo(() => {
@@ -708,7 +757,7 @@ export function useMcAnalyticsData(analyticsRows) {
       count: v.hasData ? v.sum : (v.hasNull ? null : 0),
     }));
     if (showAnomaliesOnly) {
-      return mapped.filter((item) => item.count != null && item.count > 0);
+      return mapped.filter((item) => item.count != null && item.count !== 0);
     }
     return mapped;
   }, [rows, showAnomaliesOnly]);

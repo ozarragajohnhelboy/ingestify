@@ -4,14 +4,17 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea,
   ResponsiveContainer, LabelList,
 } from "recharts";
-import { buildGapSpans } from "./utils.js";
+import { buildGapSpans, chartYAxisDomain } from "./utils.js";
 import { GapBadge, GapLegendBar, ChartTypeDropdown, GapGradientDef, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels } from "./McChartPrimitives.jsx";
+
+const MAX_INTERVALS_PER_VIEW = 12;
 
 export default function McVolumeOverTimeChart({
   d,
   theme,
   chartTypes,
   setChartType,
+  showChartTypeOptions = true,
   volumeAnomalies,
   renderSingleSeries,
 }) {
@@ -34,7 +37,7 @@ export default function McVolumeOverTimeChart({
         <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{pd.label}</p>
         {pd.count == null
           ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
-          : <p style={{ color: accentColor }}><strong>{Number(pd.count).toLocaleString()}</strong> vehicles</p>
+          : <p style={{ color: Number(pd.count) < 0 ? (d ? "#ec4899" : "#db2777") : accentColor }}><strong>{Number(pd.count).toLocaleString()}</strong> vehicles</p>
         }
         {anomaly && <p className={`mt-1 text-[10px] font-semibold ${anomaly.type === "spike" ? "text-red-500" : "text-orange-500"}`}>⚠ {anomaly.type === "spike" ? "Spike" : "Drop"}: {anomaly.pctChange > 0 ? "+" : ""}{anomaly.pctChange}%</p>}
       </div>
@@ -42,19 +45,44 @@ export default function McVolumeOverTimeChart({
   };
 
   const nullPts = volumeAnomalies.data.filter((item) => item.count == null);
+  const yDomain = chartYAxisDomain(volumeAnomalies.data, "count");
   const gapSpans = buildGapSpans(volumeAnomalies.data, "label", "count");
   const dataLen = volumeAnomalies.data.length;
   const xInterval = xAxisInterval(dataLen);
-  const xAxisHeight = dataLen > 12 ? 52 : 28;
+  const xAxisHeight = dataLen > 12 ? 90 : 40;
   const angleOpts = dataLen > 12
     ? { angle: -45, textAnchor: "end", height: xAxisHeight }
     : { height: xAxisHeight };
-  const chartMargin = chartMarginWithLabels({ left: -4 });
-  const TopLabel = createTopValueLabel(d, dataLen);
+  const chartMargin = chartMarginWithLabels({ left: -4, bottom: 5 });
+  const TopLabel = (props) => {
+    const { x, y, value } = props;
+  
+    if (value == null) return null;
+  
+    return (
+      <text
+        x={x}
+        y={y - 10}
+        textAnchor="middle"
+        fill={d ? "#e2e8f0" : "#334155"}
+        fontSize={10}
+        fontWeight={600}
+      >
+        {Number(value).toLocaleString()}
+      </text>
+    );
+  };
+  const chartHeight = 400;
+
   const scrollChart = (chartBody) => (
-    <McScrollableChart dataLength={dataLen} height={240}>
+    <McScrollableChart
+      dataLength={dataLen}
+      maxVisiblePoints={MAX_INTERVALS_PER_VIEW}
+      height={chartHeight}
+      d={d}
+    >
       {(chartW) => (
-        <ResponsiveContainer width={chartW} height={240}>
+        <ResponsiveContainer width={chartW} height={chartHeight}>
           {chartBody()}
         </ResponsiveContainer>
       )}
@@ -76,7 +104,7 @@ export default function McVolumeOverTimeChart({
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
             <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+            <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
             <Tooltip content={anomalyTip} />
             {gapSpans.map((span, i) => (
               <ReferenceArea key={i} x1={span.x1} x2={span.x2}
@@ -103,7 +131,7 @@ export default function McVolumeOverTimeChart({
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
             <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+            <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
             <Tooltip content={anomalyTip} />
             {gapSpans.map((span, i) => (
               <ReferenceArea key={i} x1={span.x1} x2={span.x2}
@@ -137,7 +165,9 @@ export default function McVolumeOverTimeChart({
               {volumeAnomalies.anomalies.length} anomal{volumeAnomalies.anomalies.length === 1 ? "y" : "ies"}
             </span>
           )}
-          <ChartTypeDropdown chartKey="volumeOverTime" value={chartTypes.volumeOverTime} onChange={(v) => setChartType("volumeOverTime", v)} d={d} />
+          {showChartTypeOptions && (
+            <ChartTypeDropdown chartKey="volumeOverTime" value={chartTypes.volumeOverTime} onChange={(v) => setChartType("volumeOverTime", v)} d={d} />
+          )}
         </div>
       </div>
       {chartContent}
@@ -146,7 +176,7 @@ export default function McVolumeOverTimeChart({
           <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-slate-500" : "text-slate-400"}`}>
             Detected Anomalies ({volumeAnomalies.anomalies.length})
           </p>
-          <div className="grid gap-2 max-h-36 overflow-y-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))" }}>
+          <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))" }}>
             {volumeAnomalies.anomalies.map((anomaly, idx) => (
               <div
                 key={idx}

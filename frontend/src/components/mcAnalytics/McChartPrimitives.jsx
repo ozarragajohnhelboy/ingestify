@@ -82,14 +82,18 @@ export function ChartTip({ active, payload, label, d }) {
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 max-w-[200px] truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
-      {visible.map((p, i) => (
-        <p key={i} style={{ color: p.value == null ? "#ef4444" : p.color }}>
-          {p.value == null
-            ? <><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing)</span></>
-            : <><strong>{Number(p.value).toLocaleString()}</strong> {p.name}</>
-          }
-        </p>
-      ))}
+      {visible.map((p, i) => {
+        const numeric = Number(p.value);
+        const isNegative = p.value != null && Number.isFinite(numeric) && numeric < 0;
+        return (
+          <p key={i} style={{ color: p.value == null ? "#ef4444" : isNegative ? (d ? "#ec4899" : "#db2777") : p.color }}>
+            {p.value == null
+              ? <><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing)</span></>
+              : <><strong>{numeric.toLocaleString()}</strong> {p.name}</>
+            }
+          </p>
+        );
+      })}
     </div>
   );
 }
@@ -97,15 +101,17 @@ export function ChartTip({ active, payload, label, d }) {
 export function ClassTip({ active, payload, label, d, totalCount = 0 }) {
   if (!active || !payload?.length) return null;
   const num = parseInt((label ?? "").replace("C", ""), 10);
-  const value = Number(payload[0].value) || 0;
-  const pct = totalCount > 0 ? (value / totalCount) * 100 : 0;
+  const value = Number(payload[0].value);
+  const displayValue = Number.isFinite(value) ? value : 0;
+  const isNegative = displayValue < 0;
+  const pct = totalCount !== 0 ? (displayValue / totalCount) * 100 : 0;
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>
         FHWA {num} - {FHWA_NAMES[num - 1] ?? label}
       </p>
-      <p style={{ color: payload[0].color }}>
-        <strong>{value.toLocaleString()}</strong> vehicles
+      <p style={{ color: isNegative ? (d ? "#ec4899" : "#db2777") : payload[0].color }}>
+        <strong>{displayValue.toLocaleString()}</strong> vehicles
       </p>
       <p className={`text-[10px] mt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
         {pct.toFixed(1)}% of all class counts
@@ -127,7 +133,11 @@ export function formatChartValue(value) {
   if (value == null || !Number.isFinite(Number(value))) return "";
   const n = Number(value);
   if (n === 0) return "";
-  if (n >= 10000) return `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k`;
+  const abs = Math.abs(n);
+  if (abs >= 10000) {
+    const compact = `${(abs / 1000).toFixed(abs >= 100000 ? 0 : 1)}k`;
+    return n < 0 ? `-${compact}` : compact;
+  }
   return n.toLocaleString();
 }
 
@@ -174,18 +184,26 @@ export function chartMarginWithLabels(base = {}) {
 const CHART_MIN_W = 320;
 
 export function xAxisInterval(dataLength) {
-  if (dataLength <= 1) return 0;
-  const targetTicks = 10;
-  if (dataLength <= targetTicks) return 0;
-  return Math.max(1, Math.ceil(dataLength / targetTicks) - 1);
+  return 0;
 }
 
-export function McScrollableChart({ dataLength, height = 240, intervalMinutes = 60, children }) {
+export function chartScrollClass(d) {
+  return `mc-chart-scroll ${d ? "mc-chart-scroll--dark" : "mc-chart-scroll--light"}`;
+}
+
+export function McScrollableChart({
+  dataLength,
+  height = 240,
+  intervalMinutes = 60,
+  maxVisiblePoints = 48,
+  d = false,
+  children,
+}) {
   const containerRef = useRef(null);
   const [containerW, setContainerW] = useState(CHART_MIN_W);
   const idealSlotW = chartSlotWidth(dataLength, intervalMinutes);
   const idealContentW = Math.max(CHART_MIN_W, 72 + dataLength * idealSlotW);
-  const needsScroll = dataLength > 48 && idealContentW > containerW;
+  const needsScroll = dataLength > maxVisiblePoints && idealContentW > containerW;
   const chartW = needsScroll ? idealContentW : containerW;
 
   useEffect(() => {
@@ -201,7 +219,7 @@ export function McScrollableChart({ dataLength, height = 240, intervalMinutes = 
   return (
     <div
       ref={containerRef}
-      className={`w-full ${needsScroll ? "overflow-x-auto" : "overflow-hidden"}`}
+      className={`w-full ${needsScroll ? `overflow-x-auto ${chartScrollClass(d)}` : "overflow-hidden"}`}
       style={{ height }}
     >
       <div style={{ width: needsScroll ? chartW : "100%", height }}>

@@ -79,6 +79,45 @@ body {
   background: #94a3b8;
 }
 
+/* MetroCount analytics chart scroll areas */
+.mc-chart-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.mc-chart-scroll::-webkit-scrollbar {
+  width: 0px;
+  height: 6px;
+}
+.mc-chart-scroll--dark {
+  scrollbar-color: #1e3a5f #0f172a;
+}
+.mc-chart-scroll--dark::-webkit-scrollbar-track {
+  background: #0f172a;
+  border-radius: 4px;
+}
+.mc-chart-scroll--dark::-webkit-scrollbar-thumb {
+  background: #1e3a5f;
+  border-radius: 4px;
+}
+.mc-chart-scroll--dark::-webkit-scrollbar-thumb:hover {
+  background: #2e5080;
+}
+.mc-chart-scroll--light {
+  scrollbar-color: #cbd5e1 #f1f5f9;
+}
+.mc-chart-scroll--light::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 4px;
+}
+.mc-chart-scroll--light::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+.mc-chart-scroll--light::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
 @keyframes mcProgressSweep {
   0% {
     transform: translateX(-140%);
@@ -137,6 +176,47 @@ body {
   border-radius: 999px;
   background: var(--mc-track-bg);
   border: 1px solid var(--mc-track-border);
+}
+
+.mc-upload-progress__segments {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mc-upload-progress__segment {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mc-upload-progress__segment.is-active .mc-upload-progress__segment-label {
+  color: var(--mc-value-color);
+}
+
+.mc-upload-progress__segment-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(148, 163, 184, 0.95);
+}
+
+.mc-upload-progress__segment-track {
+  position: relative;
+  height: 11px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--mc-track-bg);
+  border: 1px solid var(--mc-track-border);
+}
+
+.mc-upload-progress__segment-fill {
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  background: var(--mc-fill-gradient);
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .mc-upload-progress__fill {

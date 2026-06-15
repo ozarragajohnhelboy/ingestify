@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -18,7 +19,6 @@ from app.processors.metrocount import (
     build_mc_validation_report,
     mc_volume_direction_resolved,
     mc_volume_requires_direction_choice,
-    extract_mc_loc_index_from_filename,
     extract_mc_movement_from_filename,
     MC_DIM_JOB_TRANS_SOURCES,
     normalize_mc_txt_rows,
@@ -39,11 +39,6 @@ settings = get_settings()
 _RL_PROCESS = f"{settings.rate_limit_multipart_per_min}/minute"
 _RL_EXISTING = f"{settings.rate_limit_metrocount_existing_per_min}/minute"
 logger = logging.getLogger(__name__)
-
-
-def _stored_content_hash(row: Any) -> str:
-    payload = row.payload or {}
-    return str(payload.get("content_hash") or payload.get("object_etag") or "").strip().lower()
 
 
 def _validate_metrocount_payload_or_raise(*, file_name: str, payload: bytes) -> None:
@@ -81,8 +76,45 @@ def _movement_selection_signature(
     return None
 
 
-def _compact_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in payload.items() if value is not None}
+def _mc_rows_from_db(db: Session, *, trans_id: str | None) -> list[dict[str, Any]]:
+    trans_id_text = str(trans_id or "").strip()
+    if not trans_id_text:
+        return []
+    rows = db.execute(
+        text(
+            """
+            SELECT
+              t.interval_start,
+              t.movement,
+              t.entry_name,
+              t.exit_name,
+              t.types,
+              t.lane,
+              t.count_value,
+              t.payload
+            FROM tbl_job_trans t
+            WHERE t.trans_id = CAST(:trans_id AS uuid)
+            ORDER BY t.interval_start NULLS LAST, t.sequence_index NULLS LAST, t.id
+            """
+        ),
+        {"trans_id": trans_id_text},
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        interval_start = row[0]
+        out.append(
+            {
+                "interval_start": interval_start.isoformat() if isinstance(interval_start, datetime) else interval_start,
+                "movement": row[1],
+                "entry_name": row[2],
+                "exit_name": row[3],
+                "types": row[4] if isinstance(row[4], list) else [],
+                "lane": row[5],
+                "count_value": row[6],
+                "payload": row[7] if isinstance(row[7], dict) else {},
+            }
+        )
+    return out
 
 
 class MetroCountProcessResponse(BaseModel):
@@ -115,6 +147,8 @@ class MetroCountExistingFile(BaseModel):
     file_name: str
     trans_id: str
     created_at: datetime | None = None
+    stored_file_hash: str | None = None
+    filename_conflict: bool = False
     changes_found: bool = False
 
 
@@ -197,6 +231,7 @@ def _check_existing_metrocount_sources(
         key = f"name:{file_name.strip().lower()}"
         existing_file = found.get(key)
 
+        hash_row = None
         if file_hash:
             hash_row = job_trans_store.find_existing_source_by_hash(
                 db,
@@ -204,18 +239,16 @@ def _check_existing_metrocount_sources(
                 source=MC_DIM_JOB_TRANS_SOURCES,
                 content_hash=file_hash,
             )
-            if hash_row is not None:
-                stored_hash = _stored_content_hash(hash_row)
-                changes_found = bool(stored_hash and file_hash != stored_hash.lower())
-                if existing_file is None:
-                    found[key] = MetroCountExistingFile(
-                        file_name=str(hash_row.file_name or file_name),
-                        trans_id=str(hash_row.trans_id),
-                        created_at=hash_row.created_at,
-                        changes_found=changes_found,
-                    )
-                else:
-                    existing_file.changes_found = existing_file.changes_found or changes_found
+            if hash_row is not None and existing_file is None:
+                found[key] = MetroCountExistingFile(
+                    file_name=str(hash_row.file_name or file_name),
+                    trans_id=str(hash_row.trans_id),
+                    created_at=hash_row.created_at,
+                    stored_file_hash=job_trans_store.stored_metrocount_file_hash(hash_row) or None,
+                    filename_conflict=False,
+                    changes_found=False,
+                )
+                existing_file = found[key]
 
         existing_rows = job_trans_store.find_existing_sources_by_filenames(
             db,
@@ -228,17 +261,22 @@ def _check_existing_metrocount_sources(
             continue
 
         latest = existing_rows[0]
-        stored_hash = _stored_content_hash(latest)
+        stored_hash = job_trans_store.stored_metrocount_file_hash(latest)
         changes_found = bool(file_hash and stored_hash and file_hash != stored_hash)
         existing_file = found.get(key)
         if existing_file is None:
             found[key] = MetroCountExistingFile(
-                file_name=str(latest.file_name or file_name),
+                file_name=str(file_name),
                 trans_id=str(latest.trans_id),
                 created_at=latest.created_at,
+                stored_file_hash=stored_hash or None,
+                filename_conflict=True,
                 changes_found=changes_found,
             )
         else:
+            existing_file.filename_conflict = True
+            if stored_hash:
+                existing_file.stored_file_hash = stored_hash
             existing_file.changes_found = existing_file.changes_found or changes_found
 
     existing_sorted = sorted(found.values(), key=lambda row: row.file_name.lower())
@@ -381,13 +419,18 @@ def _prepare_metrocount_file_for_bulk_insert(
         )
 
         effective_project_ref = _effective_metrocount_project_ref(project_ref)
-        loc_index = extract_mc_loc_index_from_filename(file_name)
-        project = job_trans_store.ensure_project(db, effective_project_ref)
+        project = job_trans_store.ensure_project(
+            db,
+            effective_project_ref,
+            created_by=getattr(request.state, "created_by", None),
+        )
 
         from app.services.metrocount_jobs import (
             _find_latest_prior_upload,
             _find_unchanged_upload,
             _should_append_prior_upload,
+            apply_mc_dim_extra_payload,
+            mc_dim_extra_payload,
         )
 
         unchanged_upload = _find_unchanged_upload(
@@ -398,9 +441,11 @@ def _prepare_metrocount_file_for_bulk_insert(
             exclude_trans_id=None,
         )
         if unchanged_upload is not None:
+            existing_rows = _mc_rows_from_db(db, trans_id=str(unchanged_upload.trans_id))
             return (
                 MetroCountProcessResponse(
                     **result,
+                    rows=existing_rows,
                     db_saved=False,
                     duplicate_skipped=True,
                     inserted_count=0,
@@ -434,43 +479,25 @@ def _prepare_metrocount_file_for_bulk_insert(
             capture_date=capture_date,
             parsing_method=parser_name,
             status="downloaded",
-            payload=_compact_payload(
-                {
-                    "request_id": getattr(request.state, "correlation_id", "unknown"),
-                    "content_hash": content_hash,
-                    "interval_count": len(parsed.get("rows", [])),
-                    "class_movement_pair": class_movement_pair,
-                    "class_movement_override": class_movement_override,
-                    "volume_movement_override": volume_movement_override,
-                    "class_movement_selection": selection_signature,
-                    "location_id": loc_index,
-                    "loc_index": loc_index,
-                    "prior_trans_id": prior_trans_id if appended else None,
-                    "appended": appended,
-                }
+            payload=mc_dim_extra_payload(
+                request_id=getattr(request.state, "correlation_id", "unknown"),
+                file_hash=content_hash,
+                class_movement_selection=selection_signature,
+                prior_trans_id=prior_trans_id,
+                appended=appended,
             ),
             created_by=getattr(request.state, "created_by", None),
         )
 
         inserted_count = len(normalized_rows)
-        dim.payload = {
-            **(dim.payload or {}),
-            **_compact_payload(
-                {
-                    "content_hash": content_hash,
-                    "class_movement_pair": class_movement_pair,
-                    "class_movement_override": class_movement_override,
-                    "volume_movement_override": volume_movement_override,
-                    "class_movement_selection": selection_signature,
-                    "row_count": result["row_count"],
-                    "inserted_count": inserted_count,
-                    "appended": appended,
-                    "prior_trans_id": prior_trans_id if appended else None,
-                }
-            ),
-        }
+        apply_mc_dim_extra_payload(
+            dim,
+            file_hash=content_hash,
+            class_movement_selection=selection_signature,
+            prior_trans_id=prior_trans_id,
+            appended=appended,
+        )
         dim.status = "downloaded"
-        dim._payload_set("ingest_status", "downloaded")
         dim.file_name = file_name
         dim.object_name = file_name
         dim.object_etag = content_hash
@@ -522,8 +549,10 @@ async def process_txt_file(
         if row_group is not None:
             inserted = job_trans_store.insert_mc_txt_transactions_bulk(db, row_groups=[row_group])
             response.inserted_count = inserted
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
         else:
             response.inserted_count = 0
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
         db.commit()
         return response
     except HTTPException:
@@ -583,6 +612,8 @@ async def process_txt_files_bulk(
         total_inserted = 0
         if row_groups:
             total_inserted = job_trans_store.insert_mc_txt_transactions_bulk(db, row_groups=row_groups)
+        for response in responses:
+            response.rows = _mc_rows_from_db(db, trans_id=response.run_trans_id)
 
         db.commit()
         return MetroCountBulkProcessResponse(

@@ -85,7 +85,7 @@ except ImportError:
 # ── Shared project / schema helpers ───────────────────────────────────────────
 
 
-def _ensure_project(conn: Any, project_code: str) -> str:
+def _ensure_project(conn: Any, project_code: str, created_by: str | None = None) -> str:
     """Return dim_proj.proj_id; insert project row when missing."""
     row = conn.execute(
         text("SELECT proj_id::text FROM dim_proj WHERE project_code = :code"),
@@ -97,11 +97,11 @@ def _ensure_project(conn: Any, project_code: str) -> str:
     new_id = str(uuid.uuid4())
     conn.execute(
         text("""
-            INSERT INTO dim_proj (proj_id, project_code, status, active_flag)
-            SELECT CAST(:id AS uuid), :code, 'active', true
+            INSERT INTO dim_proj (proj_id, project_code, status, active_flag, created_by)
+            SELECT CAST(:id AS uuid), :code, 'active', true, :created_by
             WHERE NOT EXISTS (SELECT 1 FROM dim_proj WHERE project_code = :code)
         """),
-        {"id": new_id, "code": project_code},
+        {"id": new_id, "code": project_code, "created_by": created_by},
     )
     row = conn.execute(
         text("SELECT proj_id::text FROM dim_proj WHERE project_code = :code"),
@@ -492,12 +492,90 @@ def _upsert_location_meta(conn: Any, proj_id: str, location_number: str, detail_
 
 
 def _delete_tbl_job_trans_for_trans(conn: Any, trans_id: str) -> int:
-    """Remove interval rows before replacing CSV data on re-upload."""
+    """Remove interval rows (and linked trans_object rows) before replacing CSV data on re-upload."""
+    conn.execute(
+        text("DELETE FROM trans_object WHERE trans_id = CAST(:trans_id AS uuid)"),
+        {"trans_id": trans_id},
+    )
     result = conn.execute(
         text("DELETE FROM tbl_job_trans WHERE trans_id = CAST(:trans_id AS uuid)"),
         {"trans_id": trans_id},
     )
     return result.rowcount or 0
+
+
+def _ensure_trans_object_ids(batch: list[dict[str, Any]]) -> None:
+    for row in batch:
+        if not row.get("trans_object_id"):
+            row["trans_object_id"] = str(uuid.uuid4())
+
+
+def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
+    """Insert movement/count rows into trans_object before tbl_job_trans (dual-write phase)."""
+    if not batch:
+        return
+    _ensure_trans_object_ids(batch)
+    inserted = _copy_trans_object_csv_batch(conn, batch)
+    if inserted == len(batch):
+        return
+    conn.execute(
+        text("""
+            INSERT INTO trans_object (
+                trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
+            ) VALUES (
+                CAST(:trans_object_id AS uuid),
+                CAST(:trans_id AS uuid),
+                :entry_name,
+                :exit_name,
+                :movement,
+                :types,
+                :count_value
+            )
+        """),
+        batch,
+    )
+
+
+def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
+    """Fast path: PostgreSQL COPY for trans_object rows."""
+    if not batch:
+        return 0
+    raw_conn = getattr(conn, "connection", None)
+    if raw_conn is not None:
+        raw_conn = raw_conn.connection
+    if raw_conn is None or not hasattr(raw_conn, "cursor"):
+        return 0
+
+    copy_sql = (
+        "COPY trans_object "
+        "(trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value) "
+        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
+    )
+    inserted = 0
+    for start in range(0, len(batch), _BT_CSV_COPY_CHUNK_SIZE):
+        chunk = batch[start : start + _BT_CSV_COPY_CHUNK_SIZE]
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        for row in chunk:
+            writer.writerow(
+                [
+                    str(row["trans_object_id"]),
+                    str(row["trans_id"]),
+                    row.get("entry_name") or "",
+                    row.get("exit_name") or "",
+                    row.get("movement") or "",
+                    row.get("types") or "",
+                    row.get("count_value") if row.get("count_value") is not None else "",
+                ]
+            )
+        buffer.seek(0)
+        cursor = raw_conn.cursor()
+        try:
+            cursor.copy_expert(copy_sql, buffer)
+        finally:
+            cursor.close()
+        inserted += len(chunk)
+    return inserted
 
 
 def _update_dim_job_trans_source(
@@ -579,6 +657,7 @@ def _insert_tbl_job_trans_batch(
     """Bulk insert interval/movement rows built by _build_csv_tbl_batch."""
     if not batch:
         return
+    _insert_trans_object_batch(conn, batch)
     inserted = _copy_tbl_job_trans_csv_batch(conn, batch)
     if inserted == len(batch):
         return
@@ -588,7 +667,8 @@ def _insert_tbl_job_trans_batch(
                 id, trans_id, loc_id, vehicle_type_id, sequence_index,
                 start_frame, end_frame,
                 entry_name, exit_name, types,
-                interval_start, movement, count_value, payload, created_by
+                interval_start, movement, count_value, payload, created_by,
+                trans_object_id
             ) VALUES (
                 gen_random_uuid(),
                 CAST(:trans_id AS uuid),
@@ -604,7 +684,8 @@ def _insert_tbl_job_trans_batch(
                 :movement,
                 :count_value,
                 CAST(:payload AS jsonb),
-                :created_by
+                :created_by,
+                CAST(:trans_object_id AS uuid)
             )
         """),
         batch,
@@ -625,7 +706,7 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
         "COPY tbl_job_trans "
         "(id, trans_id, loc_id, vehicle_type_id, created_by, sequence_index, "
         "start_frame, end_frame, entry_name, exit_name, types, "
-        "interval_start, movement, count_value, payload) "
+        "interval_start, movement, count_value, payload, trans_object_id) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
     inserted = 0
@@ -652,6 +733,7 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
                     row.get("movement") or "",
                     row.get("count_value") if row.get("count_value") is not None else "",
                     row.get("payload") or "",
+                    str(row["trans_object_id"]),
                 ]
             )
         buffer.seek(0)
@@ -763,7 +845,7 @@ def plot_locations_list(
 
     try:
         with engine.begin() as conn:
-            proj_id = _ensure_project(conn, project_code)
+            proj_id = _ensure_project(conn, project_code, created_by=created_by)
             dim_loc_rows = 0
             meta_inserted = 0
             skipped_no_streets = 0
@@ -847,7 +929,7 @@ def _build_csv_tbl_batch(
     created_by: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build tbl_job_trans insert rows for a parsed manual-count CSV."""
-    type_resolver = VehicleTypeResolver(conn)
+    type_resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
     type_resolver.set_default_from_object_name(object_name)
     batch: list[dict[str, Any]] = []
     for idx, raw_row in enumerate(data_rows):
@@ -935,7 +1017,7 @@ def plot_csv_file_mappings(
             [],
         )
 
-    proj_id = _ensure_project(conn, project_code)
+    proj_id = _ensure_project(conn, project_code, created_by=created_by)
     location_index = parse_manual_count_location_index(file_name, header_meta)
     loc_id = _ensure_loc_id_for_csv(
         conn,

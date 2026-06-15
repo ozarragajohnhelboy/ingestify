@@ -18,6 +18,32 @@ export async function uploadFileResumable(uploadUrl, file, options = {}) {
 
   const report = (loaded) => onProgress?.(Math.min(loaded, total), total);
 
+  if (total === 0) {
+    let attempt = 0;
+    while (true) {
+      attempt += 1;
+      if (attempt > 12) throw new Error("Too many retries while uploading to GCS.");
+      const res = await fetch(uploadUrl, {
+        method: "PUT",
+        headers: {
+          "Content-Length": "0",
+          "Content-Range": "bytes */0",
+        },
+        body: new Blob([]),
+        signal,
+      });
+      if (res.ok || res.status === 200 || res.status === 201) {
+        report(total);
+        return;
+      }
+      if (res.status === 308) {
+        report(total);
+        return;
+      }
+      await sleep(250 * Math.min(attempt, 6));
+    }
+  }
+
   while (offset < total) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 

@@ -75,30 +75,32 @@ function PathList({ paths, theme, emptyLabel }) {
 }
 
 /**
- * Review GCS diff before BT upload: overwrites, removed orphans, and new files.
+ * Review GCS diff before BT upload: append renames and new files.
  */
-export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme }) {
+export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme, appendMode = false }) {
   const [overwriteSelected, setOverwriteSelected] = useState(() => new Set());
-  const [removeSelected, setRemoveSelected] = useState(() => new Set());
 
   useEffect(() => {
     if (diff) {
       setOverwriteSelected(defaultOverwriteSelection(diff));
-      setRemoveSelected(new Set());
     }
   }, [diff]);
+
+  const appendRenames = diff?.append_renames || [];
 
   const uploadCount = useMemo(() => {
     if (!diff) return 0;
     const newSet = new Set(diff.new_files || []);
+    if (appendMode) {
+      return newSet.size + (diff.overwrites?.length ?? 0);
+    }
     const ow = (diff.overwrites || []).filter((e) => overwriteSelected.has(e.object_name));
     return newSet.size + ow.length;
-  }, [diff, overwriteSelected]);
+  }, [diff, overwriteSelected, appendMode]);
 
-  const canProceed = uploadCount > 0 || removeSelected.size > 0;
+  const canProceed = uploadCount > 0;
 
   const overwrites = diff?.overwrites || [];
-  const removed = diff?.removed || [];
   const newFiles = diff?.new_files || [];
 
   return (
@@ -114,8 +116,9 @@ export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme }) {
         <div>
           <h2 className={`text-base font-bold ${theme.text}`}>Review upload</h2>
           <p className={`text-sm mt-1 leading-relaxed ${theme.textSub}`}>
-            Some files already exist for this project and location. Review what to replace or remove
-            before continuing.
+            {appendMode
+              ? "Some files already exist in GCS. Re-uploads will be saved with a (1), (2), … suffix instead of replacing the originals."
+              : "Some files already exist for this project and location. Review what to replace before continuing."}
           </p>
         </div>
 
@@ -124,41 +127,34 @@ export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme }) {
             {overwrites.length > 0 ? (
               <section className="space-y-2">
                 <h3 className={`text-xs font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                  Already exist — overwrite?
+                  {appendMode ? "Already exist — will append as" : "Already exist — overwrite?"}
                 </h3>
-                <p className={`text-xs ${theme.textSub}`}>
-                  Checked files will be replaced with your new versions.
-                </p>
-                <CheckboxList
-                  items={overwrites}
-                  selected={overwriteSelected}
-                  onToggle={setOverwriteSelected}
-                  onSelectAll={setOverwriteSelected}
-                  d={d}
-                  theme={theme}
-                  emptyLabel=""
-                />
-              </section>
-            ) : null}
-
-            {removed.length > 0 ? (
-              <section className="space-y-2">
-                <h3 className={`text-xs font-bold uppercase tracking-wider ${theme.textMuted}`}>
-                  Previously uploaded — not in your selection
-                </h3>
-                <p className={`text-xs ${theme.textSub}`}>
-                  These files were uploaded before but are not in your current selection. Check any
-                  you want to remove.
-                </p>
-                <CheckboxList
-                  items={removed}
-                  selected={removeSelected}
-                  onToggle={setRemoveSelected}
-                  onSelectAll={setRemoveSelected}
-                  d={d}
-                  theme={theme}
-                  emptyLabel=""
-                />
+                {appendMode ? (
+                  <ul className={`max-h-40 overflow-y-auto text-xs space-y-1.5 rounded-xl border p-3 ${theme.cardInner}`}>
+                    {appendRenames.map((row) => (
+                      <li key={row.planned_path} className={`font-mono break-all ${theme.text}`}>
+                        {row.planned_path}
+                        <span className={`mx-1 ${theme.textMuted}`}>→</span>
+                        <span className="text-emerald-400/90">{row.upload_path}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <>
+                    <p className={`text-xs ${theme.textSub}`}>
+                      Checked files will be replaced with your new versions.
+                    </p>
+                    <CheckboxList
+                      items={overwrites}
+                      selected={overwriteSelected}
+                      onToggle={setOverwriteSelected}
+                      onSelectAll={setOverwriteSelected}
+                      d={d}
+                      theme={theme}
+                      emptyLabel=""
+                    />
+                  </>
+                )}
               </section>
             ) : null}
 
@@ -180,15 +176,10 @@ export function BtUploadReviewModal({ diff, onConfirm, onCancel, d, theme }) {
           <button
             type="button"
             disabled={!diff || !canProceed}
-            onClick={() =>
-              onConfirm({
-                overwriteSelected,
-                removeSelected,
-              })
-            }
+            onClick={() => onConfirm({ overwriteSelected })}
             className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed ${theme.btn}`}
           >
-            {`Proceed (${uploadCount} upload${uploadCount === 1 ? "" : "s"}${removeSelected.size ? `, ${removeSelected.size} remove` : ""})`}
+            {`Proceed (${uploadCount} upload${uploadCount === 1 ? "" : "s"})`}
           </button>
           <button
             type="button"

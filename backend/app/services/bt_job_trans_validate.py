@@ -14,53 +14,27 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.db import get_engine
 from app.services.alg_parity import (
+    classify_count_cell,
+    count_cell_text,
     find_unparseable_time_rows,
     floor_to_15_min,
     get_manual_count_project_base,
     get_project_base,
-    parse_csv_for_plot,
+    iter_manual_count_csv_cells,
     parse_interval_start,
     resolve_manual_count_project_code,
+)
+from app.services.bt_trans_object_read import (
+    BT_JOB_TRANS_OBJECT_JOIN,
+    sql_coalesce_count_value,
+    sql_coalesce_movement,
 )
 from app.services.bt_upload_paths import normalize_plot_object_name
 from app.services.db_plotter import find_csv_trans_id_by_object_for_project
 from app.services.upload_paths import blob_name_for_upload
 
 _INTERVAL_STEP = timedelta(minutes=15)
-_DECIMAL_COUNT_RE = re.compile(r"^-?\d+\.\d+$")
 _MAX_ISSUES_PER_FILE = 40
-
-
-def _count_cell_text(raw: Any) -> str:
-    if raw is None:
-        return ""
-    if isinstance(raw, bool):
-        return str(raw)
-    if isinstance(raw, int):
-        return str(raw)
-    if isinstance(raw, float):
-        return str(raw)
-    return str(raw).strip()
-
-
-def classify_count_cell(raw: Any) -> str:
-    """Classify a CSV count cell: empty | integer | decimal | negative | invalid."""
-    text = _count_cell_text(raw)
-    if not text:
-        return "empty"
-
-    try:
-        val = float(text)
-    except ValueError:
-        return "invalid"
-
-    if val < 0:
-        return "negative"
-    if val != int(val):
-        return "decimal"
-    if _DECIMAL_COUNT_RE.fullmatch(text):
-        return "decimal"
-    return "integer"
 
 
 def _norm_interval(dt: datetime) -> datetime:
@@ -238,23 +212,46 @@ def _csv_missing_intervals_from_db_payload(conn: Any, trans_id: str) -> list[dic
     return [{"interval": gap} for gap in _find_missing_intervals(times)[:_MAX_ISSUES_PER_FILE]]
 
 
+def _parse_tbl_payload(raw: Any) -> dict:
+    """Parse tbl_job_trans.payload — column may be text (JSON string) or jsonb."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return {}
+        try:
+            parsed = json.loads(stripped)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            try:
+                parsed = ast.literal_eval(stripped)
+                return parsed if isinstance(parsed, dict) else {}
+            except (SyntaxError, ValueError):
+                return {}
+    return {}
+
+
 def _db_plot_has_source_cells(conn: Any, trans_id: str) -> bool:
-    row = conn.execute(
+    """True when plotted rows carry CSV source_row / source_cell in payload (text or jsonb)."""
+    rows = conn.execute(
         text(
             """
-            SELECT 1
+            SELECT payload
             FROM tbl_job_trans
             WHERE trans_id = CAST(:tid AS uuid)
-              AND (
-                payload ? 'source_row'
-                OR payload ? 'source_cell'
-              )
-            LIMIT 1
+              AND payload IS NOT NULL
+              AND btrim(payload::text) <> ''
+            LIMIT 200
             """
         ),
         {"tid": trans_id},
-    ).fetchone()
-    return row is not None
+    ).fetchall()
+    for (payload_raw,) in rows:
+        payload = _parse_tbl_payload(payload_raw)
+        if "source_cell" in payload or payload.get("source_row"):
+            return True
+    return False
 
 
 def _source_line_from_payload(payload: dict) -> int | None:
@@ -339,10 +336,23 @@ def _cell_issues_from_csv_bytes(
     list[dict[str, str]],
     list[dict[str, str]],
 ]:
-    """Parse uploaded CSV bytes and return empty/decimal/negative/invalid cell issues."""
-    _header, data_rows = parse_csv_for_plot(
-        file_bytes, object_name=object_name, filename=Path(object_name).name
-    )
+    """Scan raw CSV cells (including non-plottable values skipped at DB insert)."""
+    del object_name  # kept for call-site parity with GCS helpers
+    data_rows = [
+        {
+            "interval_start": interval_start,
+            "movement": movement_key,
+            "payload": {
+                "time": time_str,
+                "source_cell": source_cell,
+                "source_line": line_no,
+                "source_row": source_row,
+            },
+        }
+        for line_no, time_str, interval_start, movement_key, source_cell, source_row, _headers in iter_manual_count_csv_cells(
+            file_bytes
+        )
+    ]
     empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells, _missing = (
         _cell_issues_from_plot_rows(data_rows)
     )
@@ -374,7 +384,7 @@ def _cell_issues_from_plot_rows(data_rows: list[dict[str, Any]]) -> tuple[
             continue
 
         raw_cell = _raw_cell_from_payload(payload, movement_key)
-        cell = _count_cell_text(raw_cell)
+        cell = count_cell_text(raw_cell)
         interval_start = row.get("interval_start")
         time_label = (
             str(payload.get("time") or "").strip()
@@ -450,7 +460,7 @@ def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
             continue
         issue: dict[str, str] = {"time": time_val}
         if line is not None:
-            issue["line"] = str(line)
+            issue["line"] = int(line)
         out.append(issue)
     return out
 
@@ -490,14 +500,17 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
 
 
 def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
+    movement_sql = sql_coalesce_movement()
+    count_sql = sql_coalesce_count_value()
     rows = conn.execute(
         text(
-            """
-            SELECT interval_start, movement
-            FROM tbl_job_trans
-            WHERE trans_id = CAST(:tid AS uuid)
-              AND count_value IS NULL
-            ORDER BY interval_start, movement
+            f"""
+            SELECT t.interval_start, {movement_sql} AS movement
+            FROM tbl_job_trans t
+            {BT_JOB_TRANS_OBJECT_JOIN}
+            WHERE t.trans_id = CAST(:tid AS uuid)
+              AND {count_sql} IS NULL
+            ORDER BY t.interval_start, movement
             LIMIT :limit
             """
         ),
@@ -522,14 +535,17 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
 def _db_payload_cell_issues(
     conn: Any, trans_id: str
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
-    """Empty / decimal / negative / non-numeric source cells from tbl_job_trans.payload (no GCS read)."""
+    """Empty / decimal / negative / non-numeric source cells from plotted payload (trans_object-aware)."""
+    movement_sql = sql_coalesce_movement()
+    count_sql = sql_coalesce_count_value()
     rows = conn.execute(
         text(
-            """
-            SELECT interval_start, movement, payload
-            FROM tbl_job_trans
-            WHERE trans_id = CAST(:tid AS uuid)
-            ORDER BY interval_start, movement
+            f"""
+            SELECT t.interval_start, {movement_sql} AS movement, {count_sql} AS count_value, t.payload
+            FROM tbl_job_trans t
+            {BT_JOB_TRANS_OBJECT_JOIN}
+            WHERE t.trans_id = CAST(:tid AS uuid)
+            ORDER BY t.interval_start, movement
             LIMIT 5000
             """
         ),
@@ -545,7 +561,7 @@ def _db_payload_cell_issues(
     seen_negative: set[tuple[str, str]] = set()
     seen_invalid: set[tuple[str, str]] = set()
 
-    for interval_start, movement, payload_raw in rows:
+    for interval_start, movement, count_value, payload_raw in rows:
         movement_key = str(movement or "").strip().upper()
         if not movement_key:
             continue
@@ -563,10 +579,12 @@ def _db_payload_cell_issues(
             continue
 
         raw_cell = _raw_cell_from_payload(payload, movement_key)
+        if raw_cell == "" and count_value is not None:
+            raw_cell = count_cell_text(count_value)
         if raw_cell == "" and not payload.get("source_row") and "source_cell" not in payload:
             continue
 
-        cell = _count_cell_text(raw_cell)
+        cell = count_cell_text(raw_cell)
         ts = interval_start
         if isinstance(ts, datetime) and ts.tzinfo is not None:
             ts = ts.replace(tzinfo=None)

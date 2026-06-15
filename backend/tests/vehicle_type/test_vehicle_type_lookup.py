@@ -6,7 +6,18 @@ from app.services.alg_parity import (
     csv_type_code_for_folder,
     manual_count_folder_from_object_name,
 )
-from app.services.vehicle_type_lookup import VehicleTypeResolver, canonicalize_types_for_storage
+from app.services.vehicle_type_lookup import (
+    VehicleTypeResolver,
+    canonicalize_types_for_storage,
+    normalize_bt_type_code,
+    register_bt_csv_vehicle_type,
+)
+
+
+def test_normalize_bt_type_code_formats_new_name():
+    assert normalize_bt_type_code("new name") == "BT-NEW-NAME"
+    assert normalize_bt_type_code("BT-CARS") == "BT-CARS"
+    assert normalize_bt_type_code("Custom/Vehicle") == "BT-CUSTOM-VEHICLE"
 
 
 def test_csv_type_codes_match_alg_folders():
@@ -75,3 +86,61 @@ def test_canonicalize_fhwa_only(_mock_ready):
 
     out = canonicalize_types_for_storage(conn, ["FHWA2"])
     assert out == ["FHWA2"]
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_resolver_auto_registers_unknown_bt_csv_type(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-uuid-cars", "BT-CARS", "Cars", ["CARS"]),
+    ]
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = ("vt-new", "BT-NEW-VEHICLE")
+    conn.execute.side_effect = [load_result, insert_result]
+
+    resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
+    types, vehicle_type_id = resolver.resolve(
+        {"types": ["BT-NEW-VEHICLE"], "movement": "NT"},
+        object_name="Manual-counts/New-Vehicle/26-430064.csv",
+    )
+
+    assert types == ["BT-NEW-VEHICLE"]
+    assert vehicle_type_id == "vt-new"
+    assert conn.execute.call_count == 2
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_resolver_without_auto_register_keeps_null_vehicle_type_id(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = []
+    conn.execute.return_value = load_result
+
+    resolver = VehicleTypeResolver(conn, auto_register_bt_csv=False)
+    types, vehicle_type_id = resolver.resolve(
+        {"types": ["BT-UNKNOWN"], "movement": "NT"},
+        object_name="Manual-counts/Unknown/26-430064.csv",
+    )
+
+    assert types == ["BT-UNKNOWN"]
+    assert vehicle_type_id is None
+    assert conn.execute.call_count == 1
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_register_bt_csv_vehicle_type_inserts_bt_prefix(_mock_ready):
+    conn = MagicMock()
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = ("vt-1", "BT-MICRO-MOBILE")
+    conn.execute.return_value = insert_result
+
+    code, vehicle_type_id = register_bt_csv_vehicle_type(
+        conn,
+        type_code="micro mobile",
+        manual_count_folder="Micro-mobile",
+        legacy_tokens=["MICRO-MOBILE"],
+    )
+
+    assert code == "BT-MICRO-MOBILE"
+    assert vehicle_type_id == "vt-1"

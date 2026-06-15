@@ -48,9 +48,9 @@ def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
     assert rows[0]["entry_name"] == "S"
     assert rows[0]["exit_name"] == "N"
     assert rows[0]["lane"] == 1
-    assert "source_headers" not in rows[0]["payload"]
-    assert rows[0]["payload"]["time_str"] == "00:00"
+    assert "source_headers" not in (rows[0].get("payload") or {})
     assert rows[0]["payload"]["channel_b"] == 2
+    assert "time_str" not in rows[0]["payload"]
     assert parsed.get("header_lines_raw")
     assert any("MetroCount Traffic Executive" in line for line in parsed["header_lines_raw"])
     assert parsed.get("footer_lines_raw")
@@ -88,9 +88,9 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert rows[-1]["types"] == ["FHWA13"]
     assert rows[-1]["count_value"] == 3
     assert rows[-1]["lane"] is None
-    assert "source_headers" not in rows[0]["payload"]
+    assert "source_headers" not in (rows[0].get("payload") or {})
     assert rows[0]["payload"]["direction"] == 1
-    assert rows[0]["payload"]["class_number"] == 1
+    assert "class_number" not in rows[0]["payload"]
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("*BEGIN")
     assert parsed.get("footer_lines_raw") == []
@@ -333,8 +333,8 @@ def test_two_tube_prn_volume_parses_lane_rows_and_direction_token(tmp_path) -> N
     assert rows[1]["movement"] == "WT"
     assert rows[0]["entry_name"] == "W"
     assert rows[0]["exit_name"] == "E"
-    assert "source_headers" not in rows[0]["payload"]
-    assert rows[0]["payload"]["time_str"] == "0100"
+    assert "source_headers" not in (rows[0].get("payload") or {})
+    assert "payload" not in rows[0] or rows[0].get("payload") is None
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("040.ew.sa.pd")
     assert parsed.get("footer_lines_raw") == []
@@ -383,7 +383,7 @@ def test_two_tube_prn_preupload_only_checks_file_type(tmp_path) -> None:
     assert errors == []
 
 
-def test_two_tube_prn_preupload_rejects_negative_counts(tmp_path) -> None:
+def test_two_tube_prn_preupload_accepts_negative_counts(tmp_path) -> None:
     lines = _numeric_site_two_tube_prn_lines()
     lines[-1] = "01 01 0 0015 -0020"
     path = tmp_path / "311000099.prn"
@@ -391,7 +391,23 @@ def test_two_tube_prn_preupload_rejects_negative_counts(tmp_path) -> None:
 
     errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
     assert kind == "volume"
-    assert any("negative" in err.lower() for err in errors)
+    assert errors == []
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["rows"][-1]["lane_1"] == -20
+
+    normalized = normalize_mc_txt_rows(
+        {
+            **parsed,
+            "kind": "volume",
+            "source_file": "311000099.prn",
+            "movement": "NT",
+        },
+    )
+    negative_rows = [row for row in normalized if (row.get("count_value") or 0) < 0]
+    assert len(negative_rows) == 1
+    assert negative_rows[0]["count_value"] == -20
 
 
 def test_two_tube_prn_preupload_rejects_non_numeric_counts(tmp_path) -> None:
@@ -505,12 +521,39 @@ def test_two_tube_prn_always_maps_end_time_rows_to_interval_start(tmp_path) -> N
 
     parsed = parse_mc_txt_file(path)
     assert parsed is not None
-    assert parsed.get("time_semantics") == "end_time"
+    assert parsed.get("time_semantics") == "start_time"
     assert parsed.get("detected_time_semantics") == "start_time"
     rows = parsed.get("rows", [])
-    assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "081225 23:45"
-    assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:00"
-    assert rows[2]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:15"
+    assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:00"
+    assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:15"
+    assert rows[2]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:30"
+
+
+def test_two_tube_prn_starting_on_0015_uses_end_time_semantics(tmp_path) -> None:
+    path = tmp_path / "0015_start.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "311000099    311000099    01 0000 081225 2345 081325 0015 00 1 100    192  000",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000",
+                "'Lincoln Parish      '                    '",
+                "01 01        0001",
+                "00 00",
+                "00 00",
+                "01 01 0 0015 0000",
+                "01 01 0 0030 0003",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed.get("time_semantics") == "end_time"
+    assert parsed.get("detected_time_semantics") == "end_time"
+    rows = parsed.get("rows", [])
+    assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:00"
+    assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:15"
 
 
 def test_two_tube_prn_multi_day_header_avoids_false_duplicate_timestamps(tmp_path) -> None:

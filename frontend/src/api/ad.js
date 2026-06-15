@@ -6,8 +6,16 @@ import { api } from "./client.js";
 
 const AUTH_BASE = "/auth";   // proxied to auth-server via Apache/nginx
 
+/** Shown when NTLM / AD credentials are rejected. */
+export const AUTH_INVALID_CREDENTIALS_MESSAGE =
+  "Invalid credentials. Please log in with your employee ID and device password.";
+
 /** Refresh when less than this many ms remain before JWT expiry. */
 const REFRESH_LEAD_MS = 60 * 60 * 1000;
+
+function isAuthFailureStatus(status) {
+  return status === 401 || status === 403;
+}
 
 function decodeJwtPayload(token) {
   try {
@@ -56,15 +64,25 @@ export async function refreshAuthToken() {
 
 /**
  * NTLM via express-ntlm — browser handles auth (native prompt on IP, seamless on hostname).
+ * @returns {{ user: object|null, invalidCredentials: boolean }}
  */
 export async function bootstrapAuth() {
-  const { data } = await axios.get(`${AUTH_BASE}/api/auth/ntlm`, { withCredentials: true });
-  if (data?.token) {
-    sessionStorage.setItem("bt_jwt", data.token);
-    return data.user;
+  try {
+    const { data } = await axios.get(`${AUTH_BASE}/api/auth/ntlm`, { withCredentials: true });
+    if (data?.token) {
+      sessionStorage.setItem("bt_jwt", data.token);
+      return { user: data.user, invalidCredentials: false };
+    }
+  } catch (error) {
+    if (isAuthFailureStatus(error.response?.status)) {
+      sessionStorage.removeItem("bt_jwt");
+      return { user: null, invalidCredentials: true };
+    }
+    return { user: null, invalidCredentials: false };
   }
+
   sessionStorage.removeItem("bt_jwt");
-  return null;
+  return { user: null, invalidCredentials: false };
 }
 
 /** Clear stale JWT and run NTLM bootstrap. */
@@ -79,7 +97,7 @@ export async function ensureValidAuth() {
   if (token) {
     try {
       await api.get("/ad/me");
-      return null;
+      return { user: null, invalidCredentials: false };
     } catch {
       sessionStorage.removeItem("bt_jwt");
     }

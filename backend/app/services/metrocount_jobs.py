@@ -4,8 +4,10 @@ import hashlib
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -63,13 +65,59 @@ def _load_mc_dim(db: Session, job_trans_id: str | None) -> DimJobTrans | None:
 
 
 def _stored_content_hash(dim: DimJobTrans) -> str:
-    payload = dim.payload or {}
-    return str(payload.get("content_hash") or payload.get("object_etag") or "").strip().lower()
+    return job_trans_store.stored_metrocount_file_hash(dim)
 
 
 def _compact_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Drop null values before persisting JSON payload."""
     return {key: value for key, value in payload.items() if value is not None}
+
+
+_MC_DIM_REDUNDANT_PAYLOAD_KEYS = frozenset(
+    {
+        "content_hash",
+        "interval_count",
+        "class_movement_pair",
+        "class_movement_override",
+        "volume_movement_override",
+        "location_id",
+        "loc_index",
+        "row_count",
+        "inserted_count",
+        "ingest_status",
+    }
+)
+
+
+def mc_dim_extra_payload(
+    *,
+    request_id: str | None = None,
+    file_hash: str | None = None,
+    class_movement_selection: str | None = None,
+    prior_trans_id: str | None = None,
+    appended: bool | None = None,
+    loc_id: str | None = None,
+) -> dict[str, Any]:
+    """Minimal dim_job_trans payload extras for MetroCount source files."""
+    return _compact_payload(
+        {
+            "request_id": request_id,
+            "file_hash": file_hash,
+            "class_movement_selection": class_movement_selection,
+            "prior_trans_id": prior_trans_id if appended else None,
+            "appended": appended or None,
+            "loc_id": loc_id,
+        }
+    )
+
+
+def apply_mc_dim_extra_payload(dim: DimJobTrans, **kwargs: Any) -> None:
+    """Merge concise MetroCount extras and drop denormalized payload keys."""
+    extra = mc_dim_extra_payload(**kwargs)
+    payload = dict(dim.payload or {})
+    for key in _MC_DIM_REDUNDANT_PAYLOAD_KEYS:
+        payload.pop(key, None)
+    dim.payload = {**payload, **extra}
 
 
 def _find_unchanged_upload(
@@ -150,8 +198,10 @@ def _duplicate_response(
     if dim is not None and dim.trans_id != existing.trans_id and not _is_async_job_dim(dim):
         db.delete(dim)
         dim = None
+    existing_rows = _mc_analytics_rows_for_trans(db, trans_id=str(existing.trans_id))
     return {
         **result,
+        "rows": existing_rows,
         "db_saved": False,
         "duplicate_skipped": True,
         "inserted_count": 0,
@@ -162,9 +212,53 @@ def _duplicate_response(
         "appended": False,
         "prior_trans_id": None,
         "project_code": existing.project_code,
-        "loc_index": (existing.payload or {}).get("loc_index"),
+        "loc_index": (existing.payload or {}).get("loc_index")
+        or extract_mc_loc_index_from_filename(
+            getattr(existing, "file_name", None) or getattr(existing, "object_name", None) or ""
+        ),
         "loc_id": (existing.payload or {}).get("loc_id"),
     }
+
+
+def _mc_analytics_rows_for_trans(db: Session, *, trans_id: str | None) -> list[dict[str, Any]]:
+    trans_id_text = str(trans_id or "").strip()
+    if not trans_id_text or not hasattr(db, "execute"):
+        return []
+    rows = db.execute(
+        text(
+            """
+            SELECT
+              t.interval_start,
+              t.movement,
+              t.entry_name,
+              t.exit_name,
+              t.types,
+              t.lane,
+              t.count_value,
+              t.payload
+            FROM tbl_job_trans t
+            WHERE t.trans_id = CAST(:trans_id AS uuid)
+            ORDER BY t.interval_start NULLS LAST, t.sequence_index NULLS LAST, t.id
+            """
+        ),
+        {"trans_id": trans_id_text},
+    ).fetchall()
+    formatted: list[dict[str, Any]] = []
+    for row in rows:
+        interval_start = row[0]
+        formatted.append(
+            {
+                "interval_start": interval_start.isoformat() if isinstance(interval_start, datetime) else interval_start,
+                "movement": row[1],
+                "entry_name": row[2],
+                "exit_name": row[3],
+                "types": row[4] if isinstance(row[4], list) else [],
+                "lane": row[5],
+                "count_value": row[6],
+                "payload": row[7] if isinstance(row[7], dict) else {},
+            }
+        )
+    return formatted
 
 
 def process_metrocount_payload(
@@ -179,7 +273,17 @@ def process_metrocount_payload(
     request_id: str,
     created_by: str | None = None,
     job_trans_id: str | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
+    def _report_progress(phase: str, percent: int) -> None:
+        if progress_callback is None:
+            return
+        progress_callback(
+            {
+                "phase": phase,
+                "percent": max(0, min(100, int(percent))),
+            }
+        )
     if not filename:
         raise ValueError("Missing filename")
     if Path(filename).suffix.lower() not in {".txt", ".prn"}:
@@ -210,6 +314,7 @@ def process_metrocount_payload(
         tmp_path = Path(tmp.name)
 
     try:
+        _report_progress("parsing", 10)
         validation_errors, validation_warnings, detected_kind = validate_mc_upload_file(
             tmp_path,
             original_filename=filename,
@@ -258,6 +363,7 @@ def process_metrocount_payload(
             volume_movement_override=volume_movement_override,
         )
 
+        _report_progress("parsing", 35)
         result = process_mc_txt_file(
             tmp_path,
             class_movement_pair=class_movement_pair,
@@ -266,6 +372,7 @@ def process_metrocount_payload(
         if not result:
             raise ValueError("Unable to classify or parse MetroCount TXT")
 
+        _report_progress("parsing", 55)
         result["kind"] = detected_kind or result.get("kind")
         result["meta"] = {
             **(result.get("meta") or {}),
@@ -276,6 +383,7 @@ def process_metrocount_payload(
         parsed = parse_mc_txt_file(tmp_path)
         if not parsed or not parsed.get("rows"):
             raise ValueError("File parsed but has no data rows")
+        _report_progress("parsing", 75)
 
         if parsed.get("kind") == "class":
             normalized_rows = normalize_mc_txt_rows(
@@ -302,6 +410,7 @@ def process_metrocount_payload(
                 *[f"[warning] {message}" for message in validation_warnings],
             ],
         )
+        _report_progress("parsing", 100)
 
         effective_project_ref = _effective_metrocount_project_ref(project_ref)
         loc_index = extract_mc_loc_index_from_filename(filename)
@@ -310,7 +419,11 @@ def process_metrocount_payload(
         async_job_dim = job_dim if job_dim is not None and _is_async_job_dim(job_dim) else None
         source_dim = None if async_job_dim is not None else job_dim
 
-        project = job_trans_store.ensure_project(db, effective_project_ref)
+        project = job_trans_store.ensure_project(
+            db,
+            effective_project_ref,
+            created_by=created_by,
+        )
         exclude_trans_id = job_dim.trans_id if job_dim is not None else None
 
         unchanged_upload = _find_unchanged_upload(
@@ -360,14 +473,11 @@ def process_metrocount_payload(
                     file_name=filename,
                     object_etag=content_hash,
                     file_size_bytes=len(payload),
-                    payload={
-                        "request_id": request_id,
-                        "location_id": loc_index,
-                        "loc_index": loc_index,
-                    },
+                    payload=mc_dim_extra_payload(request_id=request_id, file_hash=content_hash),
                     created_by=created_by,
                 )
 
+        _report_progress("writing", 15)
         if parsed.get("kind") == "class":
             inserted = ingest_mc_class_txt_rows(
                 db,
@@ -390,24 +500,15 @@ def process_metrocount_payload(
             parser_name = "metrocount_txt_volume"
             capture_date = parsed.get("filter_start")
 
-        source_dim.payload = {
-            **(source_dim.payload or {}),
-            **_compact_payload(
-                {
-                    "content_hash": content_hash,
-                    "class_movement_pair": class_movement_pair,
-                    "class_movement_override": class_movement_override,
-                    "volume_movement_override": volume_movement_override,
-                    "class_movement_selection": selection_signature,
-                    "row_count": result["row_count"],
-                    "inserted_count": inserted,
-                    "appended": appended,
-                    "prior_trans_id": prior_trans_id if appended else None,
-                }
-            ),
-        }
+        apply_mc_dim_extra_payload(
+            source_dim,
+            file_hash=content_hash,
+            class_movement_selection=selection_signature,
+            appended=appended,
+            prior_trans_id=prior_trans_id,
+            loc_id=source_dim._payload_get("loc_id"),
+        )
         source_dim.status = "downloaded"
-        source_dim._payload_set("ingest_status", "downloaded")
         source_dim.file_name = filename
         source_dim.object_name = filename
         source_dim.object_etag = content_hash
@@ -416,11 +517,15 @@ def process_metrocount_payload(
         source_dim.parsing_method = parser_name
         source_dim.parse_date = datetime.now(timezone.utc)
 
+        _report_progress("writing", 85)
         db.commit()
+        _report_progress("writing", 100)
 
         trans_id = str(source_dim.trans_id)
+        result_rows = _mc_analytics_rows_for_trans(db, trans_id=trans_id)
         return {
             **result,
+            "rows": result_rows,
             "db_saved": True,
             "duplicate_skipped": False,
             "inserted_count": inserted,
@@ -432,7 +537,7 @@ def process_metrocount_payload(
             "prior_trans_id": prior_trans_id if appended else None,
             "project_id": effective_project_ref,
             "project_code": source_dim.project_code,
-            "loc_index": source_dim._payload_get("loc_index") or loc_index,
+            "loc_index": loc_index,
             "loc_id": source_dim._payload_get("loc_id"),
         }
     except Exception:

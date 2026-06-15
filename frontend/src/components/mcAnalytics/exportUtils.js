@@ -239,6 +239,7 @@ function buildSummaryRows(stats, report) {
   ];
   if (report.dataQuality) {
     rows.push(["Validation Status", report.dataQuality.validationStatus ?? "PASSED"]);
+    rows.push(["Quality Score", report.dataQuality.qualityScore ?? 100]);
     rows.push(["Quality Issues",    String(report.dataQuality.totalIssues ?? 0)]);
   }
   return rows;
@@ -730,16 +731,349 @@ async function generateDocxReport({ normalized, fileName, stats, report, snapsho
 // CSV — MAIN GENERATOR
 // ═══════════════════════════════════════════════════════════
 
-function generateCsvReport({ normalized, fileName, stats, report, selectedCols, includeMetadata, includeStats }) {
-  const cols    = (Array.isArray(selectedCols) ? selectedCols : ALL_COLS).filter((k) => COLUMN_MAP[k]);
+function toDisplayTime(ts) {
+  if (!ts) return "";
+  const dt = new Date(ts);
+  if (Number.isNaN(dt.getTime())) return String(ts);
+  const datePart = dt.toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  });
+  const timePart = dt.toLocaleTimeString("en-US", {
+    timeZone: "UTC",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+  return `${datePart} ${timePart}`;
+}
+
+function directionLabelFromMovement(movement) {
+  const m = String(movement || "").toUpperCase();
+  if (!m) return "";
+  if (m.includes("E")) return "ET";
+  if (m.includes("W")) return "WT";
+  if (m.includes("N")) return "NT";
+  if (m.includes("S")) return "ST";
+  return m;
+}
+
+function parseFhwaIndex(row) {
+  const firstType = String(row?.types?.[0] || row?.class_type || "").toUpperCase();
+  const matched = firstType.match(/FHWA\s*([1-9]|1[0-3])/);
+  if (!matched) return null;
+  const n = Number(matched[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+function boundTokenToMovementCol(token) {
+  const t = String(token || "").trim().toUpperCase();
+  if (t === "EB" || t === "ET") return "ET";
+  if (t === "WB" || t === "WT") return "WT";
+  if (t === "NB" || t === "NT") return "NT";
+  if (t === "SB" || t === "ST") return "ST";
+  return directionLabelFromMovement(t) || t;
+}
+
+function movementColForRow(row) {
+  const tagged = String(row?.__exportDirection || "").trim().toUpperCase();
+  if (tagged) return boundTokenToMovementCol(tagged);
+  return directionLabelFromMovement(row?.movement) || "";
+}
+
+function sortDirectionKeys(keys) {
+  const order = ["EB", "WB", "NB", "SB", "ET", "WT", "NT", "ST", "DIR1", "DIR2"];
+  return [...keys].sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia === -1 && ib === -1) return a.localeCompare(b);
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+}
+
+function sortMovementCols(cols) {
+  const order = ["ET", "WT", "NT", "ST"];
+  return [...new Set(cols.filter(Boolean))].sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia === -1 && ib === -1) return a.localeCompare(b);
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+}
+
+function buildProjectMetadata(report) {
+  const projectId = String(report?.projectId || "").trim() || "—";
+  const locId = String(report?.locId ?? "").trim() || "—";
+  return [
+    ["Project ID & Loc", `${projectId}-${locId}`],
+  ];
+}
+
+function tableToSheetAoa(metadata, table) {
+  return [
+    ...metadata,
+    table.headers,
+    ...table.dataRows,
+    table.totalRow,
+  ];
+}
+
+function sanitizeSheetName(name) {
+  const cleaned = String(name || "Sheet")
+    .replace(/[\\/*?:[\]]/g, "")
+    .trim()
+    .slice(0, 31);
+  return cleaned || "Sheet";
+}
+
+function buildClassTable(rows) {
+  const byTime = new Map();
+  const colTotals = new Array(13).fill(0);
+  let grandTotal = 0;
+
+  for (const row of rows) {
+    const ts = String(row?.interval_start || "");
+    const timeKey = toDisplayTime(ts);
+    if (!timeKey) continue;
+    if (!byTime.has(ts)) {
+      byTime.set(ts, { displayTime: timeKey, counts: new Array(13).fill(0), total: 0 });
+    }
+    const entry = byTime.get(ts);
+    const count = Number(row?.count_value) || 0;
+    const fhwaIndex = parseFhwaIndex(row);
+    if (fhwaIndex && fhwaIndex >= 1 && fhwaIndex <= 13) {
+      entry.counts[fhwaIndex - 1] += count;
+      colTotals[fhwaIndex - 1] += count;
+    }
+    entry.total += count;
+    grandTotal += count;
+  }
+
+  const headers = ["TIME", ...Array.from({ length: 13 }, (_, i) => `FHWA${i + 1}`), "TOTAL"];
+  const dataRows = [...byTime.entries()]
+    .sort(([a], [b]) => +new Date(a) - +new Date(b))
+    .map(([, entry]) => [entry.displayTime, ...entry.counts, entry.total]);
+  const totalRow = ["Total", ...colTotals, grandTotal];
+  return { headers, dataRows, totalRow };
+}
+
+function buildVolumeTableSingleDirection(rows, movementCol) {
+  const col = movementCol || "Count";
+  let colTotal = 0;
+  let grandTotal = 0;
+  const byTime = new Map();
+
+  for (const row of rows) {
+    const ts = String(row?.interval_start || "");
+    const timeKey = toDisplayTime(ts);
+    if (!timeKey) continue;
+    if (!byTime.has(ts)) {
+      byTime.set(ts, { displayTime: timeKey, count: 0 });
+    }
+    const count = Number(row?.count_value) || 0;
+    const entry = byTime.get(ts);
+    entry.count += count;
+    colTotal += count;
+    grandTotal += count;
+  }
+
+  const headers = ["TIME", col, "Total"];
+  const dataRows = [...byTime.entries()]
+    .sort(([a], [b]) => +new Date(a) - +new Date(b))
+    .map(([, entry]) => [entry.displayTime, entry.count, entry.count]);
+  const totalRow = ["Total", colTotal, grandTotal];
+  return { headers, dataRows, totalRow };
+}
+
+function buildVolumeTableForFile(rows) {
+  const movementLabels = sortMovementCols(rows.map((row) => movementColForRow(row)));
+  const labels = movementLabels.length ? movementLabels : ["Count"];
+  const colTotals = Object.fromEntries(labels.map((label) => [label, 0]));
+  let grandTotal = 0;
+  const byTime = new Map();
+
+  for (const row of rows) {
+    const ts = String(row?.interval_start || "");
+    const timeKey = toDisplayTime(ts);
+    if (!timeKey) continue;
+    if (!byTime.has(ts)) {
+      byTime.set(ts, { displayTime: timeKey, byDir: Object.create(null), total: 0 });
+    }
+    const entry = byTime.get(ts);
+    const count = Number(row?.count_value) || 0;
+    const dirLabel = movementColForRow(row);
+    const targetLabel = labels.includes(dirLabel) ? dirLabel : labels[0];
+    entry.byDir[targetLabel] = (entry.byDir[targetLabel] || 0) + count;
+    colTotals[targetLabel] += count;
+    entry.total += count;
+    grandTotal += count;
+  }
+
+  const headers = ["TIME", ...labels, "Total"];
+  const dataRows = [...byTime.entries()]
+    .sort(([a], [b]) => +new Date(a) - +new Date(b))
+    .map(([, entry]) => [
+      entry.displayTime,
+      ...labels.map((label) => entry.byDir[label] || 0),
+      entry.total,
+    ]);
+  const totalRow = ["Total", ...labels.map((label) => colTotals[label] || 0), grandTotal];
+  return { headers, dataRows, totalRow };
+}
+
+function buildVolumeTotalsTable(rows, movementCols) {
+  const labels = sortMovementCols(movementCols);
+  const effectiveLabels = labels.length ? labels : ["Count"];
+  const colTotals = Object.fromEntries(effectiveLabels.map((label) => [label, 0]));
+  let grandTotal = 0;
+  const byTime = new Map();
+
+  for (const row of rows) {
+    const ts = String(row?.interval_start || "");
+    const timeKey = toDisplayTime(ts);
+    if (!timeKey) continue;
+    if (!byTime.has(ts)) {
+      byTime.set(ts, { displayTime: timeKey, byDir: Object.create(null), total: 0 });
+    }
+    const entry = byTime.get(ts);
+    const count = Number(row?.count_value) || 0;
+    const dirLabel = movementColForRow(row);
+    const targetLabel = effectiveLabels.includes(dirLabel) ? dirLabel : effectiveLabels[0];
+    entry.byDir[targetLabel] = (entry.byDir[targetLabel] || 0) + count;
+    colTotals[targetLabel] += count;
+    entry.total += count;
+    grandTotal += count;
+  }
+
+  const headers = ["TIME", ...effectiveLabels, "Total"];
+  const dataRows = [...byTime.entries()]
+    .sort(([a], [b]) => +new Date(a) - +new Date(b))
+    .map(([, entry]) => [
+      entry.displayTime,
+      ...effectiveLabels.map((label) => entry.byDir[label] || 0),
+      entry.total,
+    ]);
+  const totalRow = ["Total", ...effectiveLabels.map((label) => colTotals[label] || 0), grandTotal];
+  return { headers, dataRows, totalRow };
+}
+
+function buildStructuredExport(inputRows, report) {
+  const kind = String(report?.kind || "volume").toLowerCase();
+  const rows = Array.isArray(inputRows) ? inputRows : [];
+  const metadata = buildProjectMetadata(report);
+  const exportAllDirections = !!report?.exportAllDirections;
+
+  if (exportAllDirections) {
+    const byDirection = new Map();
+    for (const row of rows) {
+      const key = String(row?.__exportDirection || "").trim().toUpperCase();
+      if (!key) continue;
+      if (!byDirection.has(key)) byDirection.set(key, []);
+      byDirection.get(key).push(row);
+    }
+
+    const directionKeys = sortDirectionKeys([...byDirection.keys()]);
+    if (directionKeys.length > 1) {
+      const movementCols = directionKeys.map((key) => boundTokenToMovementCol(key));
+      const sheets = directionKeys.map((key) => {
+        const directionRows = byDirection.get(key) || [];
+        const movementCol = boundTokenToMovementCol(key);
+        const table = kind === "class"
+          ? buildClassTable(directionRows)
+          : buildVolumeTableSingleDirection(directionRows, movementCol);
+        return {
+          name: key,
+          aoa: tableToSheetAoa(metadata, table),
+        };
+      });
+
+      const totalsTable = kind === "class"
+        ? buildClassTable(rows)
+        : buildVolumeTotalsTable(rows, movementCols);
+      sheets.push({
+        name: "Totals",
+        aoa: tableToSheetAoa(metadata, totalsTable),
+      });
+
+      return { useMultiSheet: true, sheets };
+    }
+  }
+
+  const totalsTable = kind === "class"
+    ? buildClassTable(rows)
+    : buildVolumeTableForFile(rows);
+
+  return {
+    useMultiSheet: false,
+    sheets: [{
+      name: "Totals",
+      aoa: tableToSheetAoa(metadata, totalsTable),
+    }],
+  };
+}
+
+function generateStructuredXlsxReport({ fileName, inputRows, report }) {
+  const { sheets } = buildStructuredExport(inputRows, report);
+  const wb = XLSX.utils.book_new();
+  const usedNames = new Set();
+
+  for (const sheet of sheets) {
+    let sheetName = sanitizeSheetName(sheet.name);
+    let suffix = 2;
+    while (usedNames.has(sheetName)) {
+      const base = sanitizeSheetName(sheet.name).slice(0, 28);
+      sheetName = sanitizeSheetName(`${base}_${suffix}`);
+      suffix += 1;
+    }
+    usedNames.add(sheetName);
+    const ws = XLSX.utils.aoa_to_sheet(sheet.aoa);
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  }
+
+  const buf = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  downloadBlob(
+    new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+    `${fileName}.xlsx`,
+  );
+}
+
+function stringifyCsvRows(aoa) {
+  return aoa
+    .map((row) => row.map((cell) => escapeCsv(cell)).join(","))
+    .join("\n");
+}
+
+function generateCsvReport({ inputRows, normalized, fileName, stats, report, selectedCols, includeMetadata, includeStats }) {
+  const kind = String(report?.kind || "volume").toLowerCase();
+  if (kind === "volume" || kind === "class") {
+    const structured = buildStructuredExport(inputRows, report);
+    if (structured.useMultiSheet) {
+      generateStructuredXlsxReport({ fileName, inputRows, report });
+      return;
+    }
+    downloadBlob(
+      new Blob([stringifyCsvRows(structured.sheets[0].aoa)], { type: "text/csv;charset=utf-8;" }),
+      `${fileName}.csv`,
+    );
+    return;
+  }
+
+  const cols = (Array.isArray(selectedCols) ? selectedCols : ALL_COLS).filter((k) => COLUMN_MAP[k]);
   const safeCols = cols.length ? cols : ALL_COLS;
   const headers = safeCols.map((k) => COLUMN_MAP[k].header).join(",");
-  const lines   = normalized.map((r) =>
+  const lines = normalized.map((r) =>
     safeCols.map((k) => escapeCsv(COLUMN_MAP[k].value(r))).join(",")
   );
 
   const bar = "# " + "═".repeat(54);
-  let out   = "";
+  let out = "";
 
   if (includeMetadata) {
     out = [
@@ -768,11 +1102,11 @@ function generateCsvReport({ normalized, fileName, stats, report, selectedCols, 
       "",
       "",
       "# ── Summary Statistics " + "─".repeat(31),
-      `# Total Vehicles   : ${fmtN(stats.total  ?? 0)}`,
-      `# Avg / Interval   : ${fmtN(stats.avg    ?? 0)}`,
-      `# Peak Hour        : ${stats.peakLabel   ?? "—"}`,
+      `# Total Vehicles   : ${fmtN(stats.total ?? 0)}`,
+      `# Avg / Interval   : ${fmtN(stats.avg ?? 0)}`,
+      `# Peak Hour        : ${stats.peakLabel ?? "—"}`,
       `# Peak Hour Count  : ${fmtN(stats.peakCount ?? 0)}`,
-      `# Date Range       : ${stats.dateRange   ?? "—"}`,
+      `# Date Range       : ${stats.dateRange ?? "—"}`,
       "# " + "─".repeat(54),
     ].join("\n");
   }
@@ -1038,6 +1372,7 @@ export async function exportMcData(rows, config = {}) {
 
     default: // "csv"
       generateCsvReport({
+        inputRows,
         normalized,
         fileName: name,
         stats,

@@ -287,6 +287,8 @@ def create_async_job(
         **({"created_by": created_by} if created_by else {}),
     }
     if job_type == AsyncJobType.METROCOUNT_PROCESS:
+        if payload.get("content_hash"):
+            job_payload["file_hash"] = str(payload.get("content_hash"))
         run = job_trans_store.create_mc_dim_job_trans(
             db,
             project_ref=project_ref,
@@ -383,6 +385,12 @@ def set_async_job_status(
         and ingest_status
     ):
         row._payload_set("ingest_status", ingest_status)
+    if (
+        row.source == MC_DIM_JOB_TRANS_SOURCE
+        and row.trans_type == MC_DIM_JOB_TRANS_TYPE
+        and status == AsyncJobStatus.COMPLETED
+    ):
+        row._payload_set("ingest_status", "downloaded")
     if result is not None:
         row._payload_set("result", result)
     if error is not None:

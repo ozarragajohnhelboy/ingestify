@@ -1,38 +1,162 @@
 import { fmtTs } from "./utils.js";
 
-function issueChipCls(count, d) {
+const CATEGORY_COLORS = {
+  missing_timestamps: { light: "#dc2626", dark: "#ef4444" },
+  missing_data: { light: "#d97706", dark: "#f59e0b" },
+  negative_values: { light: "#db2777", dark: "#ec4899" },
+  sudden_rise: { light: "#059669", dark: "#34d399" },
+  sudden_drop: { light: "#7c3aed", dark: "#a78bfa" },
+  duplicate_timestamps: { light: "#0891b2", dark: "#22d3ee" },
+};
+
+function categoryColor(key, d) {
+  const palette = CATEGORY_COLORS[key] || { light: "#64748b", dark: "#94a3b8" };
+  return d ? palette.dark : palette.light;
+}
+
+function issueChipCls(count, d, tone = "default") {
   if (count > 0) {
+    if (tone === "warning") {
+      return d ? "bg-amber-500/15 text-amber-300 border-amber-700/40" : "bg-amber-50 text-amber-700 border-amber-200";
+    }
     return d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200";
   }
   return d ? "bg-green-500/15 text-green-300 border-green-700/40" : "bg-green-50 text-green-700 border-green-200";
 }
 
-function IssueDetailTable({ d, card, title, count, rows, columns }) {
+const VALIDATION_TIERS = {
+  PASSED: {
+    card: (d) => d
+      ? "border-emerald-500/30 bg-gradient-to-br from-emerald-950/40 to-slate-800/60"
+      : "border-emerald-200 bg-gradient-to-br from-emerald-50 to-white",
+    icon: (d) => d ? "bg-emerald-500/20 ring-1 ring-emerald-500/30" : "bg-emerald-100 ring-1 ring-emerald-200",
+    iconColor: (d) => d ? "text-emerald-400" : "text-emerald-600",
+    badge: (d) => d ? "bg-emerald-500/15 text-emerald-300 border-emerald-600/40" : "bg-emerald-100 text-emerald-800 border-emerald-200",
+    dot: (d) => d ? "bg-emerald-400" : "bg-emerald-500",
+    score: (d) => d ? "text-emerald-300" : "text-emerald-700",
+    message: () => "Quality score 100 — no data quality issues detected.",
+  },
+  WARNING: {
+    card: (d) => d
+      ? "border-amber-500/30 bg-gradient-to-br from-amber-950/35 to-slate-800/60"
+      : "border-amber-200 bg-gradient-to-br from-amber-50 to-white",
+    icon: (d) => d ? "bg-amber-500/20 ring-1 ring-amber-500/30" : "bg-amber-100 ring-1 ring-amber-200",
+    iconColor: (d) => d ? "text-amber-400" : "text-amber-600",
+    badge: (d) => d ? "bg-amber-500/15 text-amber-300 border-amber-600/40" : "bg-amber-100 text-amber-800 border-amber-200",
+    dot: (d) => d ? "bg-amber-400" : "bg-amber-500",
+    score: (d) => d ? "text-amber-300" : "text-amber-700",
+    message: (totalIssues, categoriesAffected) =>
+      `Quality score reduced by ${totalIssues.toLocaleString()} issue${totalIssues === 1 ? "" : "s"} across ${categoriesAffected} categor${categoriesAffected === 1 ? "y" : "ies"}. Review before reporting.`,
+  },
+  FAILED: {
+    card: (d) => d
+      ? "border-red-500/30 bg-gradient-to-br from-red-950/40 to-slate-800/60"
+      : "border-red-200 bg-gradient-to-br from-red-50 to-white",
+    icon: (d) => d ? "bg-red-500/20 ring-1 ring-red-500/30" : "bg-red-100 ring-1 ring-red-200",
+    iconColor: (d) => d ? "text-red-400" : "text-red-600",
+    badge: (d) => d ? "bg-red-500/15 text-red-300 border-red-600/40" : "bg-red-100 text-red-800 border-red-200",
+    dot: (d) => d ? "bg-red-400" : "bg-red-500",
+    score: (d) => d ? "text-red-300" : "text-red-700",
+    message: (totalIssues, categoriesAffected) =>
+      `Critical validation failures detected — ${totalIssues.toLocaleString()} issue${totalIssues === 1 ? "" : "s"} across ${categoriesAffected} categor${categoriesAffected === 1 ? "y" : "ies"}.`,
+  },
+};
+
+function ValidationBanner({ d, status, qualityScore, totalIssues, categoriesAffected }) {
+  const tier = VALIDATION_TIERS[status] || VALIDATION_TIERS.WARNING;
+
+  return (
+    <div
+      className={`rounded-xl border p-4 sm:p-5 ${tier.card(d)}`}
+      data-mc-chart-export="Validation Status"
+    >
+      <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+        <div className={`shrink-0 inline-flex flex-col items-center justify-center w-16 h-16 rounded-2xl ${tier.icon(d)}`}>
+          <span className={`text-2xl font-bold tabular-nums leading-none ${tier.score(d)}`}>
+            {qualityScore}
+          </span>
+          <span className={`text-[9px] font-semibold uppercase tracking-wider mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
+            / 100
+          </span>
+        </div>
+
+        <div className="flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 mb-1">
+            <h3 className={`text-base font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+              Data Validation
+            </h3>
+            <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${tier.badge(d)}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${tier.dot(d)}`} />
+              {status}
+            </span>
+          </div>
+          <p className={`text-sm leading-relaxed ${d ? "text-slate-400" : "text-slate-600"}`}>
+            {status === "PASSED"
+              ? tier.message()
+              : tier.message(totalIssues, categoriesAffected)}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MetricTile({ d, label, value, accent, sub }) {
+  return (
+    <div className={`rounded-xl border px-4 py-3 ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
+      <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
+      <p className={`text-xl font-bold tabular-nums leading-none ${accent}`}>{value}</p>
+      {sub && <p className={`text-[11px] mt-1 ${d ? "text-slate-500" : "text-slate-500"}`}>{sub}</p>}
+    </div>
+  );
+}
+
+function IssueDetailTable({ d, card, title, count, rows, columns, categoryKey }) {
   if (count === 0) return null;
   const chipCls = issueChipCls(count, d);
+  const accent = categoryColor(categoryKey, d);
+
   return (
-    <div className={`${card} overflow-hidden border-l-4 border-l-red-500`}>
-      <div className={`flex items-center justify-between px-4 py-2.5 border-b ${d ? "border-slate-700/50 bg-slate-800/60" : "border-slate-200 bg-slate-50"}`}>
-        <span className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{title}</span>
-        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${chipCls}`}>
+    <div className={`${card} overflow-hidden`} style={{ borderLeft: `4px solid ${accent}` }}>
+      <div className={`flex items-center justify-between px-4 py-3 border-b ${d ? "border-slate-700/50 bg-slate-800/60" : "border-slate-200 bg-slate-50"}`}>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: accent }} />
+          <span className={`text-sm font-bold truncate ${d ? "text-slate-200" : "text-slate-800"}`}>{title}</span>
+        </div>
+        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${chipCls}`}>
           {count.toLocaleString()} issue{count === 1 ? "" : "s"}
         </span>
       </div>
-      <div className={`grid text-[10px] font-bold uppercase tracking-wider px-4 py-1.5 border-b ${d ? "border-slate-700/40 text-slate-500 bg-slate-800/40" : "border-slate-100 text-slate-400 bg-slate-50"}`}
-        style={{ gridTemplateColumns: columns.template }}>
+      <div
+        className={`grid text-[10px] font-bold uppercase tracking-wider px-4 py-2 border-b ${d ? "border-slate-700/40 text-slate-500 bg-slate-800/40" : "border-slate-100 text-slate-400 bg-slate-50/80"}`}
+        style={{ gridTemplateColumns: columns.template }}
+      >
         {columns.headers.map((header) => (
           <span key={header.key} className={header.className}>{header.label}</span>
         ))}
       </div>
-      <div className="overflow-y-auto" style={{ maxHeight: "calc(6 * 2.25rem)" }}>
-        {rows.map((row, idx) => (
-          <div key={idx}
-            className={`grid items-center px-4 text-xs border-b last:border-b-0 transition-colors ${d ? "border-slate-700/30 hover:bg-slate-700/20" : "border-slate-100 hover:bg-slate-50"}`}
-            style={{ gridTemplateColumns: columns.template, minHeight: "2.25rem" }}>
-            {columns.cells(row, d)}
+      <div className={`overflow-y-auto ${d ? "mc-chart-scroll mc-chart-scroll--dark" : "mc-chart-scroll mc-chart-scroll--light"}`} style={{ maxHeight: "calc(6 * 2.25rem)" }}>
+        {rows.length === 0 ? (
+          <div className={`px-4 py-6 text-center text-xs ${d ? "text-slate-500" : "text-slate-400"}`}>
+            Count reported by validation — no row-level detail available.
           </div>
-        ))}
+        ) : (
+          rows.map((row, idx) => (
+            <div
+              key={idx}
+              className={`grid items-center px-4 text-xs border-b last:border-b-0 transition-colors ${d ? "border-slate-700/30 hover:bg-slate-700/20" : "border-slate-100 hover:bg-slate-50"}`}
+              style={{ gridTemplateColumns: columns.template, minHeight: "2.25rem" }}
+            >
+              {columns.cells(row, d)}
+            </div>
+          ))
+        )}
       </div>
+      {rows.length > 0 && rows.length < count && (
+        <div className={`px-4 py-2 text-[10px] border-t ${d ? "border-slate-700/40 text-slate-500 bg-slate-800/30" : "border-slate-100 text-slate-400 bg-slate-50/50"}`}>
+          Showing {rows.length.toLocaleString()} of {count.toLocaleString()} — expand in source data for full list.
+        </div>
+      )}
     </div>
   );
 }
@@ -40,9 +164,13 @@ function IssueDetailTable({ d, card, title, count, rows, columns }) {
 export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMetrics }) {
   const { card } = theme;
   const breakdown = dataQuality.issueBreakdown || [];
-  const totalRows = Math.max(dataQuality.totalRows || 0, 1);
-  const barColor = d ? "#ef4444" : "#dc2626";
-  const validationPassed = dataQuality.validationStatus === "PASSED";
+  const totalRows = dataQuality.totalRows || 0;
+  const totalIssues = dataQuality.totalIssues || 0;
+  const validationStatus = dataQuality.validationStatus || "PASSED";
+  const qualityScore = dataQuality.qualityScore ?? (totalIssues === 0 ? 100 : 0);
+
+  const categoriesWithIssues = breakdown.filter((item) => item.count > 0).length;
+  const issueRate = totalRows > 0 ? ((totalIssues / totalRows) * 100).toFixed(1) : "0.0";
 
   const standardColumns = {
     template: "1fr auto auto auto",
@@ -100,125 +228,197 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
     ),
   };
 
+  const detailSections = [
+    {
+      key: "missing_timestamps",
+      title: "Missing Timestamps",
+      rows: (dataQuality.missingTimestampRows || []).map((row) => ({
+        ...row,
+        badge: { label: "Missing timestamp" },
+      })),
+      columns: standardColumns,
+    },
+    {
+      key: "missing_data",
+      title: "Missing Data",
+      rows: dataQuality.missingDataRows || [],
+      columns: standardColumns,
+    },
+    {
+      key: "negative_values",
+      title: "Negative Values",
+      rows: (dataQuality.negativeValueRows || []).map((row) => ({
+        ...row,
+        badge: { label: row.value.toLocaleString() },
+      })),
+      columns: standardColumns,
+    },
+    {
+      key: "sudden_rise",
+      title: "Sudden Rise",
+      rows: dataQuality.suddenRiseRows || suddenShiftMetrics.rises,
+      columns: suddenColumns,
+    },
+    {
+      key: "sudden_drop",
+      title: "Sudden Drop",
+      rows: dataQuality.suddenDropRows || suddenShiftMetrics.drops,
+      columns: suddenColumns,
+    },
+    {
+      key: "duplicate_timestamps",
+      title: "Duplicate Timestamps",
+      rows: (dataQuality.duplicateTimestamps || []).map((item) => ({
+        timestamp: item.timestamp,
+        movement: item.movement,
+        lane: item.lane,
+        badge: { label: "Duplicate" },
+      })),
+      columns: standardColumns,
+    },
+  ];
+
   return (
     <div className="space-y-4">
-      <div className={`${card} p-4`}>
-        <div className="grid grid-cols-2 gap-2 max-w-md">
-          {[
-            {
-              label: "Total Rows",
-              val: dataQuality.totalRows,
-              accent: d ? "text-sky-400" : "text-sky-700",
-            },
-            {
-              label: "Quality Issues",
-              val: dataQuality.totalIssues,
-              accent: dataQuality.totalIssues > 0
-                ? (d ? "text-red-400" : "text-red-700")
-                : (d ? "text-green-400" : "text-green-700"),
-            },
-          ].map((item) => (
-            <div key={item.label} className={`rounded-lg border px-3 py-2.5 ${d ? "bg-slate-700/30 border-slate-600/40" : "bg-slate-50 border-slate-200"}`}>
-              <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>{item.label}</p>
-              <p className={`text-xl font-bold tabular-nums leading-none ${item.accent}`}>
-                {typeof item.val === "number" ? item.val.toLocaleString() : item.val}
-              </p>
-            </div>
-          ))}
-        </div>
-        <p className={`mt-3 text-[11px] font-bold uppercase tracking-wider ${validationPassed ? (d ? "text-green-400" : "text-green-700") : (d ? "text-red-400" : "text-red-700")}`}>
-          Validation: {dataQuality.validationStatus || "PASSED"}
-        </p>
+      <ValidationBanner
+        d={d}
+        status={validationStatus}
+        qualityScore={qualityScore}
+        totalIssues={totalIssues}
+        categoriesAffected={categoriesWithIssues}
+      />
 
-        <div className={`mt-4 pt-4 border-t ${d ? "border-slate-700/50" : "border-slate-200"}`}>
-          <p className={`text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-500" : "text-slate-400"}`}>Issue Breakdown</p>
-          <div className="space-y-2">
-            {breakdown.map((issue) => {
-              const pct = Math.min(100, (issue.count / totalRows) * 100);
-              const chipCls = issueChipCls(issue.count, d);
-              return (
-                <div key={issue.key} className="flex items-center gap-3">
-                  <div className={`text-[11px] font-semibold shrink-0 w-36 truncate ${d ? "text-slate-300" : "text-slate-600"}`} title={issue.label}>
-                    {issue.label}
-                  </div>
-                  <div className="flex-1 relative h-5 rounded overflow-hidden" style={{ backgroundColor: d ? "rgba(51,65,85,0.5)" : "rgba(226,232,240,0.7)" }}>
-                    <div
-                      className="absolute inset-y-0 left-0 rounded transition-all duration-500"
-                      style={{ width: `${issue.count > 0 ? Math.max(pct, 0.5) : 0}%`, backgroundColor: barColor, opacity: 0.75 }}
-                    />
-                  </div>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border shrink-0 tabular-nums w-24 text-center ${chipCls}`}>
-                    {`${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`}
-                  </span>
-                </div>
-              );
-            })}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-mc-chart-export="Data Quality Summary">
+        <MetricTile
+          d={d}
+          label="Total Rows"
+          value={totalRows.toLocaleString()}
+          accent={d ? "text-sky-400" : "text-sky-700"}
+        />
+        <MetricTile
+          d={d}
+          label="Quality Issues"
+          value={totalIssues.toLocaleString()}
+          accent={totalIssues > 0 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-emerald-400" : "text-emerald-600")}
+        />
+        <MetricTile
+          d={d}
+          label="Categories Affected"
+          value={categoriesWithIssues.toLocaleString()}
+          accent={categoriesWithIssues > 0 ? (d ? "text-amber-400" : "text-amber-600") : (d ? "text-emerald-400" : "text-emerald-600")}
+          sub={categoriesWithIssues === 0 ? "All clear" : `of ${breakdown.length} checked`}
+        />
+        <MetricTile
+          d={d}
+          label="Issue Rate"
+          value={`${issueRate}%`}
+          accent={Number(issueRate) > 5 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-slate-200" : "text-slate-800")}
+          sub="issues ÷ total rows"
+        />
+      </div>
+
+      <div className={`${card} p-4 sm:p-5`} data-mc-chart-export="Issue Breakdown">
+        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 mb-4">
+          <div>
+            <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>Issue Breakdown</p>
+            <p className={`text-[11px] mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
+              Bar length represents each category's share of all issues.
+            </p>
           </div>
+          {totalIssues > 0 && (
+            <p className={`text-[11px] font-semibold tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
+              {totalIssues.toLocaleString()} total issue{totalIssues === 1 ? "" : "s"}
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-3">
+          {breakdown.map((issue) => {
+            const barPct = totalIssues > 0 ? (issue.count / totalIssues) * 100 : 0;
+            const sharePct = totalIssues > 0 ? ((issue.count / totalIssues) * 100).toFixed(0) : "0";
+            const color = categoryColor(issue.key, d);
+            const chipCls = issueChipCls(issue.count, d);
+
+            return (
+              <div key={issue.key} className="group">
+                <div className="flex items-center justify-between gap-3 mb-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                    <span
+                      className={`text-[12px] font-semibold truncate ${d ? "text-slate-200" : "text-slate-700"}`}
+                      title={issue.label}
+                    >
+                      {issue.label}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {totalIssues > 0 && issue.count > 0 && (
+                      <span className={`text-[10px] font-medium tabular-nums ${d ? "text-slate-500" : "text-slate-400"}`}>
+                        {sharePct}% of issues
+                      </span>
+                    )}
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums ${chipCls}`}>
+                      {issue.count > 0
+                        ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
+                        : "None"}
+                    </span>
+                  </div>
+                </div>
+                <div
+                  className="relative h-6 rounded-lg overflow-hidden"
+                  style={{ backgroundColor: d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)" }}
+                >
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-lg transition-all duration-500 ease-out"
+                    style={{
+                      width: `${issue.count > 0 ? Math.max(barPct, 4) : 0}%`,
+                      backgroundColor: color,
+                      opacity: issue.count > 0 ? 0.85 : 0,
+                    }}
+                  />
+                  {issue.count > 0 && barPct >= 18 && (
+                    <div className={`absolute inset-y-0 left-0 flex items-center px-2.5 text-[11px] font-semibold text-white drop-shadow-sm`}>
+                      {issue.count.toLocaleString()}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
-      <IssueDetailTable
-        d={d}
-        card={card}
-        title="Missing Timestamps"
-        count={breakdown.find((item) => item.key === "missing_timestamps")?.count || 0}
-        rows={(dataQuality.missingTimestampRows || []).map((row) => ({
-          ...row,
-          badge: { label: "Missing timestamp" },
-        }))}
-        columns={standardColumns}
-      />
+      {totalIssues > 0 && (
+        <div className="space-y-3">
+          <p className={`text-xs font-bold uppercase tracking-wider px-1 ${d ? "text-slate-400" : "text-slate-500"}`}>
+            Issue Details
+          </p>
+          {detailSections.map((section) => (
+            <IssueDetailTable
+              key={section.key}
+              d={d}
+              card={card}
+              title={section.title}
+              categoryKey={section.key}
+              count={breakdown.find((item) => item.key === section.key)?.count || 0}
+              rows={section.rows}
+              columns={section.columns}
+            />
+          ))}
+        </div>
+      )}
 
-      <IssueDetailTable
-        d={d}
-        card={card}
-        title="Missing Data"
-        count={breakdown.find((item) => item.key === "missing_data")?.count || 0}
-        rows={dataQuality.missingDataRows || []}
-        columns={standardColumns}
-      />
-
-      <IssueDetailTable
-        d={d}
-        card={card}
-        title="Sudden Rise"
-        count={breakdown.find((item) => item.key === "sudden_rise")?.count || 0}
-        rows={dataQuality.suddenRiseRows || suddenShiftMetrics.rises}
-        columns={suddenColumns}
-      />
-
-      <IssueDetailTable
-        d={d}
-        card={card}
-        title="Sudden Drop"
-        count={breakdown.find((item) => item.key === "sudden_drop")?.count || 0}
-        rows={dataQuality.suddenDropRows || suddenShiftMetrics.drops}
-        columns={suddenColumns}
-      />
-
-      <IssueDetailTable
-        d={d}
-        card={card}
-        title="Duplicate Timestamps"
-        count={breakdown.find((item) => item.key === "duplicate_timestamps")?.count || 0}
-        rows={(dataQuality.duplicateTimestamps || []).map((item) => ({
-          timestamp: item.timestamp,
-          movement: item.movement,
-          lane: item.lane,
-          badge: { label: "Duplicate" },
-        }))}
-        columns={standardColumns}
-      />
-
-      {dataQuality.totalIssues === 0 && (
-        <div className={`${card} px-4 py-10 text-center`}>
-          <div className={`inline-flex items-center justify-center w-16 h-16 rounded-full mb-3 ${d ? "bg-green-500/20" : "bg-green-100"}`}>
-            <svg className={`w-8 h-8 ${d ? "text-green-400" : "text-green-600"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      {totalIssues === 0 && (
+        <div className={`${card} px-4 py-12 text-center`}>
+          <div className={`inline-flex items-center justify-center w-16 h-16 rounded-2xl mb-4 ${d ? "bg-emerald-500/15 ring-1 ring-emerald-500/25" : "bg-emerald-50 ring-1 ring-emerald-100"}`}>
+            <svg className={`w-8 h-8 ${d ? "text-emerald-400" : "text-emerald-600"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
           </div>
-          <p className={`text-base font-semibold mb-1 ${d ? "text-slate-100" : "text-slate-900"}`}>Excellent Data Quality!</p>
-          <p className={`text-sm ${d ? "text-slate-400" : "text-slate-500"}`}>Validation PASSED — no quality issues detected in this file.</p>
+          <p className={`text-base font-semibold mb-1 ${d ? "text-slate-100" : "text-slate-900"}`}>Quality Score: 100</p>
+          <p className={`text-sm max-w-md mx-auto ${d ? "text-slate-400" : "text-slate-500"}`}>
+            No data quality issues detected. This dataset is ready for reporting and export.
+          </p>
         </div>
       )}
     </div>

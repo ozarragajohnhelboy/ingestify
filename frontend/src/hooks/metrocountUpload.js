@@ -26,6 +26,7 @@ const TWO_TUBE_HEADER_LINE2_RE = /^(?:\d{4}\s+){4,}24000000\s*$/;
 const TWO_TUBE_HEADER_LINE2_ALT_RE = /^(?:\d{4}\s+){4,}\d{8}\s*$/;
 const TWO_TUBE_ROW_RE = /^\d{2}\s+\d{2}\s+2\s+\d{4}\s+\d+\s+\d+\s*$/;
 const TWO_TUBE_ROW_ZERO_RE = /^\d{2}\s+\d{2}\s+0\s+\d{4}\s+\d+\s*$/;
+const TWO_TUBE_DATA_ROW_RE = /^\d{2}\s+\d{2}\s+[02]\s+\d{4}\s+\d+(?:\s+\d+)?\s*$/;
 const MC_BULK_MAX_FILES_PER_REQUEST = 24;
 const MC_BULK_GROUP_CONCURRENCY = 3;
 const MC_PROGRESS_HOLD_PCT = 97;
@@ -38,27 +39,100 @@ function delay(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-async function animateMetrocountProgressToFull(totalBytes, completedBytes, setUploadProgress) {
-  if (!(totalBytes > 0)) return;
-  const startPct = Math.max(0, Math.min(100, (100 * completedBytes) / totalBytes));
-  const remaining = Math.max(0, 100 - startPct);
-  if (remaining <= 0.05) {
-    setUploadProgress({ done: totalBytes, total: totalBytes });
-    await delay(MC_PROGRESS_FINAL_PAUSE_MS);
-    return;
-  }
+function createMetrocountPhaseState() {
+  return { reading: 0, parsing: 0, writing: 0 };
+}
 
-  const steps = Math.max(4, Math.ceil(remaining / 2));
-  for (let step = 1; step <= steps; step += 1) {
-    const pct = startPct + (remaining * step) / steps;
-    setUploadProgress({ done: (pct / 100) * totalBytes, total: totalBytes });
+function metrocountPhasesFromJobProgress(progress) {
+  const phase = String(progress?.phase || "").toLowerCase();
+  const percent = Math.max(0, Math.min(100, Number(progress?.percent) || 0));
+  if (phase === "writing") {
+    return { reading: 100, parsing: 100, writing: percent };
+  }
+  if (phase === "parsing") {
+    return { reading: 100, parsing: percent, writing: 0 };
+  }
+  return { reading: 100, parsing: 0, writing: 0 };
+}
+
+function aggregateMetrocountPhases(items, phaseStateByKey, itemProgressKey) {
+  let reading = 0;
+  let parsing = 0;
+  let writing = 0;
+  let total = 0;
+  for (const item of items) {
+    const size = Number(item?.file?.size) || 0;
+    if (size <= 0) continue;
+    const phases = phaseStateByKey.get(itemProgressKey(item)) || createMetrocountPhaseState();
+    reading += phases.reading * size;
+    parsing += phases.parsing * size;
+    writing += phases.writing * size;
+    total += size;
+  }
+  if (total <= 0) return createMetrocountPhaseState();
+  return {
+    reading: reading / total,
+    parsing: parsing / total,
+    writing: writing / total,
+  };
+}
+
+function metrocountOverallPct(phases) {
+  return (phases.reading + phases.parsing + phases.writing) / 3;
+}
+
+function metrocountActivePhase(phases) {
+  if (phases.reading < 100) return "reading";
+  if (phases.parsing < 100) return "parsing";
+  if (phases.writing < 100) return "writing";
+  return "writing";
+}
+
+function metrocountPhaseLabel(phase) {
+  if (phase === "reading") return "Reading data";
+  if (phase === "parsing") return "Parsing data";
+  if (phase === "writing") return "Writing to DB";
+  return "Processing";
+}
+
+function buildMetrocountUploadProgress(totalBytes, phases) {
+  const safePhases = phases || createMetrocountPhaseState();
+  const pct = metrocountOverallPct(safePhases);
+  return {
+    total: totalBytes,
+    done: (pct / 100) * totalBytes,
+    phases: safePhases,
+    activePhase: metrocountActivePhase(safePhases),
+    activeLabel: metrocountPhaseLabel(metrocountActivePhase(safePhases)),
+  };
+}
+
+async function animateMetrocountProgressToFull(totalBytes, setUploadProgress) {
+  if (!(totalBytes > 0)) return;
+  const steps = 8;
+  for (let i = 1; i <= steps; i += 1) {
+    const ratio = i / steps;
+    const phases = {
+      reading: 100,
+      parsing: 100,
+      writing: Math.min(100, 85 + ratio * 15),
+    };
+    setUploadProgress(buildMetrocountUploadProgress(totalBytes, phases));
     await delay(MC_PROGRESS_FINAL_TICK_MS);
   }
+  setUploadProgress(buildMetrocountUploadProgress(totalBytes, {
+    reading: 100,
+    parsing: 100,
+    writing: 100,
+  }));
   await delay(MC_PROGRESS_FINAL_PAUSE_MS);
 }
 
 function isTwoTubeDataRow(line) {
-  return TWO_TUBE_ROW_RE.test(line) || TWO_TUBE_ROW_ZERO_RE.test(line);
+  const safe = String(line || "").trim();
+  return TWO_TUBE_DATA_ROW_RE.test(safe)
+    || TWO_TUBE_ROW_RE.test(safe)
+    || TWO_TUBE_ROW_ZERO_RE.test(safe);
 }
 
 function looksLikeTwoTubeHeader(lines) {
@@ -517,22 +591,59 @@ export async function uploadMetrocountQueue({
   let queuedBytes = 0;
   const queuedItems = new Set();
   const completedItems = new Set();
+  const itemPhaseState = new Map();
   const itemProgressKey = (item) => String(item.fileName || item.file?.name || "");
   const refreshProgress = ({ holdBeforeFinish = true } = {}) => {
     if (totalBytes <= 0) return;
-    const donePct = Math.max(0, Math.min(100, (100 * doneBytes) / totalBytes));
-    // Show partial progress for accepted jobs while they are still processing.
-    const queuedPct = Math.max(0, Math.min(100, (100 * queuedBytes) / totalBytes)) * 0.72;
-    const blendedPct = Math.max(donePct, Math.min(100, donePct + queuedPct));
-    const shownPct = holdBeforeFinish ? Math.min(MC_PROGRESS_HOLD_PCT, blendedPct) : blendedPct;
-    setUploadProgress({ done: (shownPct / 100) * totalBytes, total: totalBytes });
+    const phases = aggregateMetrocountPhases(txtItems, itemPhaseState, itemProgressKey);
+    let payload = buildMetrocountUploadProgress(totalBytes, phases);
+    if (holdBeforeFinish) {
+      const cappedPct = Math.min(MC_PROGRESS_HOLD_PCT, metrocountOverallPct(payload.phases));
+      payload = {
+        ...payload,
+        done: (cappedPct / 100) * totalBytes,
+      };
+    }
+    setUploadProgress(payload);
+  };
+  const markItemReading = (item, percent = 35) => {
+    const key = itemProgressKey(item);
+    if (!key || completedItems.has(key)) return;
+    itemPhaseState.set(key, {
+      reading: Math.max(0, Math.min(100, percent)),
+      parsing: 0,
+      writing: 0,
+    });
+    refreshProgress();
   };
   const markItemQueued = (item) => {
     const key = itemProgressKey(item);
     if (!key || queuedItems.has(key) || completedItems.has(key)) return;
     queuedItems.add(key);
     queuedBytes += item.file.size;
+    itemPhaseState.set(key, { reading: 100, parsing: 5, writing: 0 });
     refreshProgress();
+  };
+  const updateItemFromJob = (item, status) => {
+    const key = itemProgressKey(item);
+    if (!key || completedItems.has(key)) return;
+    const statusName = String(status?.status || "").toLowerCase();
+    if (statusName === "completed" || statusName === "failed" || statusName === "canceled") {
+      itemPhaseState.set(key, { reading: 100, parsing: 100, writing: 100 });
+      return;
+    }
+    if (status?.progress) {
+      itemPhaseState.set(key, metrocountPhasesFromJobProgress(status.progress));
+      return;
+    }
+    if (statusName === "db_processing") {
+      const current = itemPhaseState.get(key) || createMetrocountPhaseState();
+      itemPhaseState.set(key, {
+        reading: 100,
+        parsing: Math.max(current.parsing, 12),
+        writing: current.writing,
+      });
+    }
   };
   const markItemDone = (item, { holdBeforeFinish = true } = {}) => {
     const key = itemProgressKey(item);
@@ -542,9 +653,14 @@ export async function uploadMetrocountQueue({
       queuedBytes = Math.max(0, queuedBytes - item.file.size);
     }
     doneBytes += item.file.size;
+    itemPhaseState.set(key, { reading: 100, parsing: 100, writing: 100 });
     refreshProgress({ holdBeforeFinish });
   };
-  setUploadProgress(totalBytes > 0 ? { done: 0, total: totalBytes } : null);
+  setUploadProgress(
+    totalBytes > 0
+      ? buildMetrocountUploadProgress(totalBytes, createMetrocountPhaseState())
+      : null,
+  );
   try {
     const uploaded = [];
     const errorItems = [];
@@ -599,7 +715,9 @@ export async function uploadMetrocountQueue({
         const task = groupTasks[at];
         const files = task.items.map((item) => item.file);
         try {
+          for (const item of task.items) markItemReading(item, 20);
           const enqueue = await processMetrocountBulkAsync(files, projectRef, requestId, task.movementOverride);
+          for (const item of task.items) markItemReading(item, 85);
           const acceptedRows = Array.isArray(enqueue?.files) ? enqueue.files : [];
           const byFileName = new Map(acceptedRows.map((row) => [String(row.file_name || ""), row]));
 
@@ -643,7 +761,14 @@ export async function uploadMetrocountQueue({
                   requestId,
                   MC_JOB_WAIT_TIMEOUT_MS,
                   MC_JOB_POLL_INTERVAL_MS,
-                  { resilient: true, forcePolling: true }
+                  {
+                    resilient: true,
+                    forcePolling: true,
+                    onUpdate: (payload) => {
+                      updateItemFromJob(item, payload);
+                      refreshProgress();
+                    },
+                  },
                 );
                 if (String(status?.status || "").toLowerCase() === "failed") {
                   errorItems.push({
@@ -696,7 +821,9 @@ export async function uploadMetrocountQueue({
           // Fallback isolation for better operator visibility: enqueue one file per request.
           for (const item of task.items) {
             try {
+              markItemReading(item, 20);
               const single = await processMetrocountBulkAsync([item.file], projectRef, requestId, task.movementOverride);
+              markItemReading(item, 85);
               const accepted = Array.isArray(single?.files) ? single.files[0] : null;
               if (!accepted || accepted.status !== "queued" || !accepted.job_id) {
                 errorItems.push({
@@ -715,7 +842,14 @@ export async function uploadMetrocountQueue({
                   requestId,
                   MC_JOB_WAIT_TIMEOUT_MS,
                   MC_JOB_POLL_INTERVAL_MS,
-                  { resilient: true, forcePolling: true }
+                  {
+                    resilient: true,
+                    forcePolling: true,
+                    onUpdate: (payload) => {
+                      updateItemFromJob(item, payload);
+                      refreshProgress();
+                    },
+                  },
                 );
                 if (String(status?.status || "").toLowerCase() === "failed") {
                   errorItems.push({
@@ -771,7 +905,7 @@ export async function uploadMetrocountQueue({
     });
 
     await Promise.all(workers);
-    await animateMetrocountProgressToFull(totalBytes, doneBytes, setUploadProgress);
+    await animateMetrocountProgressToFull(totalBytes, setUploadProgress);
 
     // Keep deterministic UI rows.
     uploaded.sort((a, b) => String(a.filename).localeCompare(String(b.filename)));

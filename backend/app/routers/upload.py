@@ -95,7 +95,7 @@ class ResumableInitBody(BaseModel):
     destination_prefix: str = Field("", description="GCS prefix without leading/trailing slashes")
     object_name: str = Field(..., description="Path relative to prefix (same as multipart filename)")
     content_type: str = "application/octet-stream"
-    size_bytes: int = Field(..., ge=1)
+    size_bytes: int = Field(..., ge=0)
     upload_origin: str | None = Field(None, description="Browser origin for GCS CORS, e.g. https://app.example.com")
 
 
@@ -182,12 +182,21 @@ class UploadDiffRequest(BaseModel):
     planned_paths: list[str] = Field(..., description="Relative paths from upload plan (Manual-counts/...)")
 
 
+class AppendRenameEntry(BaseModel):
+    planned_path: str
+    upload_path: str
+    blob_name: str
+
+
 class UploadDiffResponse(BaseModel):
     bucket: str
     prefix: str
     new_files: list[str]
     overwrites: list[UploadDiffEntry]
     removed: list[UploadDiffEntry]
+    existing_paths: list[str] = Field(default_factory=list)
+    upload_path_map: dict[str, str] = Field(default_factory=dict)
+    append_renames: list[AppendRenameEntry] = Field(default_factory=list)
 
 
 class RemoveOrphansRequest(BaseModel):
@@ -240,6 +249,7 @@ class JobTransFileIssues(BaseModel):
     decimal_count_cells: list[JobTransIssueItem] = Field(default_factory=list)
     negative_count_cells: list[JobTransIssueItem] = Field(default_factory=list)
     invalid_numeric_cells: list[JobTransIssueItem] = Field(default_factory=list)
+    invalid_time_rows: list[JobTransIssueItem] = Field(default_factory=list)
     null_count_values: list[JobTransIssueItem] = Field(default_factory=list)
     db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
     validation_incomplete: list[JobTransIssueItem] = Field(default_factory=list)
@@ -396,7 +406,7 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                     ok=False,
                     errors=[
                         "Not in scope for validation "
-                        "(use Export/ CSV when present, otherwise all CSVs in the folder)."
+                        "(use Flowed/csv/ CSV when present, otherwise all CSVs in the folder)."
                     ],
                 )
             )

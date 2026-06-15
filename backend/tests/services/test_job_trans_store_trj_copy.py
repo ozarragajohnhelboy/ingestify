@@ -109,7 +109,7 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert row[3] == "tester"
     assert row[9] == "42.5"
     assert row[14] == "2026-01-02T03:04:05"
-    assert row[15] == "{'keep': 'value'}"
+    assert row[15] == '{"keep": "value"}'
 
 
 def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() -> None:
@@ -140,7 +140,7 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     assert "movement" not in mappings[0]
     assert "entry_name" not in mappings[0]
     assert "exit_name" not in mappings[0]
-    assert mappings[0]["payload"] == "{'custom': 'kept'}"
+    assert mappings[0]["payload"] == '{"custom": "kept"}'
     trans_object_rows = db.execute_calls[0][1]
     assert len(trans_object_rows) == 1
     assert trans_object_rows[0]["trans_id"] == str(mappings[0]["id"])

@@ -82,11 +82,18 @@ _INPUT_RE = re.compile(r"Input\s+([AB]):\s*\d+\s*-\s*(.*?)\s*-\s*Lane=\s*(\d+)",
 _FILTER_RE = re.compile(r"Filter time:\s*(.+?)\s*=>\s*(.+?)\s*(?:\(\d+\))?\s*$", re.IGNORECASE)
 _SURVEY_RE = re.compile(r"Survey Duration:\s*(.+?)\s+to\s+(.+?)\s*$", re.IGNORECASE)
 _PROFILE_EVENTS_RE = re.compile(r"In profile:\s*Events\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
-_DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(\d+),\s*(\d+)\s*$")
-_CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d+\s+){12}\d+)\s*$")
-_CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:\d{4}\s+){12}\d{4})\s*$")
-_TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(\d+)\s+(\d+)\s*$")
-_TWO_TUBE_ROW_ZERO_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+0\s+(\d{4})\s+(\d+)\s*$")
+_DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(-?\d+),\s*(-?\d+)\s*$")
+_CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:-?\d+\s+){12}-?\d+)\s*$")
+_CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:-?\d{4}\s+){12}-?\d{4})\s*$")
+_TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(-?\d+)\s+(-?\d+)\s*$")
+_TWO_TUBE_ROW_ZERO_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+0\s+(\d{4})\s+(-?\d+)\s*$")
+_TWO_TUBE_DATA_ROW_RE = re.compile(
+    r"^(\d{2})\s+(\d{2})\s+([02])\s+(\d{4})\s+(-?\d+)(?:\s+(-?\d+))?\s*$"
+)
+
+
+def _is_integer_count_token(token: str | None) -> bool:
+    return bool(re.fullmatch(r"-?\d+", str(token or "").strip()))
 _TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b")
 _TWO_TUBE_HEADER_LINE1_ALT_RE = re.compile(r"\b\d{2}\s+0000\s+\d{6}\b")
 _TWO_TUBE_HEADER_RANGE_RE = re.compile(
@@ -119,7 +126,15 @@ def _looks_like_two_tube_header(window: list[str]) -> bool:
 
 
 def _is_two_tube_data_row(line: str) -> bool:
-    return _TWO_TUBE_ROW_RE.match(line) is not None or _TWO_TUBE_ROW_ZERO_RE.match(line) is not None
+    return _parse_two_tube_row_line(line) is not None
+
+
+def _first_two_tube_data_line_index(lines: list[str]) -> int | None:
+    """Index of the first PRN volume data row (five+ space-separated numeric fields)."""
+    for idx, line in enumerate(lines):
+        if _parse_two_tube_row_line(line.strip()):
+            return idx
+    return None
 
 
 def _is_two_tube_volume_file(path: str | Path, *, parsed: dict[str, Any] | None = None) -> bool:
@@ -136,10 +151,19 @@ def _is_two_tube_volume_file(path: str | Path, *, parsed: dict[str, Any] | None 
 
 
 def _parse_two_tube_row_line(line: str) -> tuple[str, str, str] | None:
-    match = _TWO_TUBE_ROW_RE.match(line)
+    match = _TWO_TUBE_DATA_ROW_RE.match(line.strip())
+    if match:
+        lane_mode = match.group(3)
+        hhmm = match.group(4)
+        lane_1 = match.group(5)
+        lane_2 = match.group(6) if lane_mode == "2" else "0"
+        if lane_mode == "2" and lane_2 is None:
+            return None
+        return hhmm, lane_1, lane_2
+    match = _TWO_TUBE_ROW_RE.match(line.strip())
     if match:
         return match.group(3), match.group(4), match.group(5)
-    match = _TWO_TUBE_ROW_ZERO_RE.match(line)
+    match = _TWO_TUBE_ROW_ZERO_RE.match(line.strip())
     if match:
         return match.group(3), match.group(4), "0"
     return None
@@ -257,21 +281,10 @@ def _detect_prn_time_semantics(
     header_range: dict[str, Any] | None,
     first_row_hhmm: str | None,
 ) -> str:
-    """Return 'start_time' or 'end_time' based on header vs first data row."""
-    if header_range is None or not first_row_hhmm:
-        return "end_time"
-    start_hhmm = str(header_range.get("start_hhmm") or "")
-    interval = int(header_range.get("interval_minutes") or 60)
-
+    """Return 'start_time' when the survey opens on 2400, else PRN end-time rows."""
+    _ = header_range
     if first_row_hhmm == "2400":
         return "start_time"
-
-    if start_hhmm == "0000" and first_row_hhmm == "0100" and interval >= 60:
-        return "end_time"
-
-    if interval < 60:
-        return "start_time"
-
     return "end_time"
 
 
@@ -517,10 +530,9 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
     if len(non_empty) < 2:
         return None
 
-    first_data_idx = next(
-        (idx for idx, line in enumerate(lines) if _is_two_tube_data_row(line.strip())),
-        len(lines),
-    )
+    first_data_idx = _first_two_tube_data_line_index(lines)
+    if first_data_idx is None:
+        return None
     header_lines_raw = lines[:first_data_idx]
 
     header_line = non_empty[0]
@@ -550,8 +562,11 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
     )
 
     parsed_data_rows: list[tuple[str, str, str]] = []
-    for line in non_empty:
-        parsed_row = _parse_two_tube_row_line(line)
+    for line in lines[first_data_idx:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parsed_row = _parse_two_tube_row_line(stripped)
         if not parsed_row:
             continue
         parsed_data_rows.append(parsed_row)
@@ -564,8 +579,8 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
         header_range,
         parsed_data_rows[0][0],
     )
-    # PRN volume rows always encode interval END times; map to interval_start by offset.
-    time_semantics = "end_time"
+    # Most PRN rows are end times; surveys that open on 2400 use start-time semantics.
+    time_semantics = detected_time_semantics
     current_date = date_token
     prev_hhmm: str | None = None
     rows: list[dict[str, Any]] = []
@@ -581,8 +596,8 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
         prev_hhmm = hhmm
         if interval_start is None:
             continue
-        lane_1 = max(0, int(lane_1_token))
-        lane_2 = max(0, int(lane_2_token))
+        lane_1 = int(lane_1_token)
+        lane_2 = int(lane_2_token)
         rows.append(
             {
                 "interval_start": interval_start,
@@ -708,8 +723,8 @@ def parse_mc_volume_txt_file(path: str | Path) -> dict[str, Any] | None:
                 "interval_start": interval_start,
                 "date_str": match.group(1),
                 "time_str": match.group(2),
-                "channel_a": max(0, int(float(match.group(3)))),
-                "channel_b": max(0, int(float(match.group(4)))),
+                "channel_a": int(float(match.group(3))),
+                "channel_b": int(float(match.group(4))),
             }
         )
 
@@ -929,10 +944,9 @@ def validate_mc_preupload_file(
 
 
 def _collect_two_tube_raw_lane_errors(path: str | Path) -> list[str]:
-    """Schema-blocking lane count issues on raw two-tube tokens (before max(0, ...) clamping)."""
+    """Schema-blocking lane count issues on raw two-tube tokens."""
     errors: list[str] = []
     non_numeric = 0
-    negative = 0
     candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+(?:0|2)\s+(\d{4})\s+(\S+)(?:\s+(\S+))?\s*$")
     lines = _read_lines(path)
     for line in lines:
@@ -944,19 +958,11 @@ def _collect_two_tube_raw_lane_errors(path: str | Path) -> list[str]:
             continue
         for token in (candidate.group(4), (candidate.group(5) or "0")):
             cleaned = str(token or "").strip()
-            if not cleaned:
-                non_numeric += 1
-                continue
-            if re.fullmatch(r"-?\d+", cleaned):
-                if int(cleaned) < 0:
-                    negative += 1
-            else:
+            if not cleaned or not _is_integer_count_token(cleaned):
                 non_numeric += 1
 
     if non_numeric:
         errors.append(f"{non_numeric} row(s) have non-numeric count values.")
-    if negative:
-        errors.append(f"{negative} row(s) have negative counts.")
     return errors
 
 
@@ -1001,7 +1007,6 @@ def _collect_mc_normalized_schema_errors(
             errors.append("Volume rows have invalid lane mapping.")
 
     null_count_values = 0
-    negative_count_values = 0
     non_numeric_count_values = 0
     for row in normalized_rows:
         value = row.get("count_value")
@@ -1010,16 +1015,11 @@ def _collect_mc_normalized_schema_errors(
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             non_numeric_count_values += 1
-            continue
-        if float(value) < 0:
-            negative_count_values += 1
 
     if null_count_values:
         errors.append(f"{null_count_values} row(s) have null count values.")
     if non_numeric_count_values:
         errors.append(f"{non_numeric_count_values} row(s) have non-numeric count values.")
-    if negative_count_values:
-        errors.append(f"{negative_count_values} row(s) have negative counts.")
 
     return errors
 
@@ -1106,7 +1106,7 @@ def _validate_class_file(
 
         if candidate and loose_match and not strict_match:
             counts_tokens = candidate.group(4).split()
-            if len(counts_tokens) == 13 and any(not re.fullmatch(r"\d{4}", token) for token in counts_tokens):
+            if len(counts_tokens) == 13 and any(not re.fullmatch(r"-?\d{4}", token) for token in counts_tokens):
                 if len(malformed_samples) < 3:
                     malformed_samples.append(line)
 
@@ -1119,8 +1119,6 @@ def _validate_class_file(
         time_token = strict_match.group(2)
         direction_token = strict_match.group(3)
         counts = [int(value) for value in strict_match.group(4).split()]
-        if any(val < 0 for val in counts):
-            errors.append(f"Negative class counts at {date_token} {time_token} direction {direction_token}")
         ts = _parse_class_dt(date_token, time_token)
         if ts is None:
             errors.append(f"Invalid date/time in class row: {date_token} {time_token}")
@@ -1185,7 +1183,7 @@ def _validate_volume_file(
             if candidate and not strict:
                 lane1_token = candidate.group(4).strip()
                 lane2_token = (candidate.group(5) or "0").strip()
-                if not lane1_token.isdigit() or not lane2_token.isdigit():
+                if not _is_integer_count_token(lane1_token) or not _is_integer_count_token(lane2_token):
                     if len(malformed_samples) < 3:
                         malformed_samples.append(line)
         if malformed_samples:
@@ -1227,7 +1225,7 @@ def _validate_volume_file(
             continue
         a_token = candidate.group(3).strip()
         b_token = candidate.group(4).strip()
-        if (not a_token.isdigit()) or (not b_token.isdigit()):
+        if not _is_integer_count_token(a_token) or not _is_integer_count_token(b_token):
             if len(malformed_samples) < 3:
                 malformed_samples.append(line)
 
@@ -1287,8 +1285,6 @@ def _validate_volume_file(
         prev_ts = ts
         a_val = int(row.get("channel_a") or 0)
         b_val = int(row.get("channel_b") or 0)
-        if a_val < 0 or b_val < 0:
-            errors.append(f"Negative count at {ts.isoformat()}: A={a_val}, B={b_val}")
         if a_val > 5000 or b_val > 5000:
             warnings.append(
                 f"High count at {ts.isoformat()}: A={a_val}, B={b_val}"
@@ -1405,6 +1401,16 @@ def _class_direction_movements(
     return {1: "NT", 2: "ST"}
 
 
+def _mc_class_row_payload(*, direction: int) -> dict[str, int]:
+    return {"direction": direction}
+
+
+def _mc_volume_row_payload(*, channel_b: int | None = None) -> dict[str, int] | None:
+    if channel_b is None:
+        return None
+    return {"channel_b": int(channel_b)}
+
+
 def normalize_mc_txt_rows(
     parsed: dict[str, Any],
     *,
@@ -1428,8 +1434,8 @@ def normalize_mc_txt_rows(
             movement = direction_movements.get(direction, direction_movements.get(1))
             direction_str = str(direction)
             for class_idx, count_val in enumerate(row.get("class_counts") or [], start=1):
-                count = max(0, int(count_val or 0))
-                if not count:
+                count = int(count_val or 0)
+                if count == 0:
                     continue
                 entry_name, exit_name = _entry_exit_from_movement(
                     movement, fallback_entry=direction_str, fallback_exit=direction_str
@@ -1445,10 +1451,7 @@ def normalize_mc_txt_rows(
                         "count_value": count,
                         "entry_name": entry_name,
                         "exit_name": exit_name,
-                        "payload": {
-                            "direction": direction,
-                            "class_number": class_idx,
-                        },
+                        "payload": _mc_class_row_payload(direction=direction),
                     }
                 )
         return rows
@@ -1481,12 +1484,9 @@ def normalize_mc_txt_rows(
                         "movement": movement,
                         "types": [],
                         "lane": lane,
-                        "count_value": max(0, int(row.get(count_key) or 0)),
+                        "count_value": int(row.get(count_key) or 0),
                         "entry_name": entry_name,
                         "exit_name": exit_name,
-                        "payload": {
-                            "time_str": row.get("time_str"),
-                        },
                     }
                 )
         return rows
@@ -1505,92 +1505,13 @@ def normalize_mc_txt_rows(
                 "movement": movement,
                 "types": [],
                 "lane": int(parsed.get("channel_a_lane") or 1),
-                "count_value": max(0, int(row.get("channel_a") or 0)),
+                "count_value": int(row.get("channel_a") or 0),
                 "entry_name": entry_name,
                 "exit_name": exit_name,
-                "payload": {
-                    "date_str": row.get("date_str"),
-                    "time_str": row.get("time_str"),
-                    "channel_b": max(0, int(row.get("channel_b") or 0)),
-                },
+                "payload": _mc_volume_row_payload(channel_b=row.get("channel_b")),
             }
         )
     return rows
-
-
-def fill_missing_hourly_timestamps(
-    rows: list[dict[str, Any]],
-    *,
-    kind: str | None = None,
-) -> list[dict[str, Any]]:
-    """
-    MetroCount files are expected to have 24 hours of data at 1-hour intervals.
-    If timestamps are missing, fill them with NULL placeholder rows so the frontend
-    can detect and visualize gaps (missing data vs genuine zero values).
-    """
-    if not rows:
-        return rows
-
-    # Extract all timestamps and sort
-    timestamps = []
-    for row in rows:
-        ts = row.get("interval_start")
-        if isinstance(ts, datetime):
-            timestamps.append(ts)
-    
-    if not timestamps:
-        return rows
-
-    timestamps.sort()
-    start_time = timestamps[0]
-    end_time = timestamps[-1]
-
-    # Generate all expected hourly timestamps
-    expected_timestamps = set()
-    current = start_time
-    while current <= end_time:
-        expected_timestamps.add(current)
-        current += timedelta(hours=1)
-
-    # Find missing timestamps
-    existing_timestamps = set(timestamps)
-    missing_timestamps = expected_timestamps - existing_timestamps
-
-    if not missing_timestamps:
-        return rows
-
-    # Group rows by timestamp to get template data
-    rows_by_timestamp = {}
-    for row in rows:
-        ts = row.get("interval_start")
-        if isinstance(ts, datetime):
-            if ts not in rows_by_timestamp:
-                rows_by_timestamp[ts] = []
-            rows_by_timestamp[ts].append(row)
-
-    # Use first row as template for structure
-    template_row = rows[0]
-    
-    # Create placeholder rows for missing timestamps
-    filled_rows = list(rows)
-    for missing_ts in sorted(missing_timestamps):
-        placeholder = {
-            "interval_start": missing_ts,
-            "movement": template_row.get("movement"),
-            "types": template_row.get("types"),
-            "lane": template_row.get("lane"),
-            "count_value": None,  # NULL to indicate missing data
-            "entry_name": template_row.get("entry_name"),
-            "exit_name": template_row.get("exit_name"),
-            "payload": {
-                "missing_timestamp": True,  # Flag to indicate this is synthesized
-            },
-        }
-        filled_rows.append(placeholder)
-
-    # Sort by timestamp for consistent ordering
-    filled_rows.sort(key=lambda r: r.get("interval_start") or datetime.min)
-    return filled_rows
 
 
 def _coerce_dt(value: Any) -> datetime | None:
@@ -1707,31 +1628,25 @@ def _mc_class_hourly_coverage_issues(
     Class files should include every hour from 01:00 through 24:00 (file tokens 0100-2400)
     for each calendar date present in the upload.
     """
-    observed_intervals: set[datetime] = set()
-    observed_file_hours: dict[str, set[int]] = {}
-
-    for row in parsed_rows:
-        ts = _coerce_dt(row.get("interval_start"))
-        if ts is None:
-            continue
-        observed_intervals.add(ts)
-        date_token, hhmm = _class_file_token_from_interval(ts)
-        observed_file_hours.setdefault(date_token, set()).add(int(hhmm))
-
-    if not observed_file_hours:
+    observed_intervals = sorted(
+        {
+            ts.replace(minute=0, second=0, microsecond=0)
+            for row in parsed_rows
+            for ts in [_coerce_dt(row.get("interval_start"))]
+            if ts is not None
+        }
+    )
+    if not observed_intervals:
         return [], [], []
-
+    observed_interval_set = set(observed_intervals)
+    day_cursor = observed_intervals[0].replace(hour=0, minute=0, second=0, microsecond=0)
+    last_day = observed_intervals[-1].replace(hour=0, minute=0, second=0, microsecond=0)
     expected_sorted: list[datetime] = []
-    for date_token in sorted(observed_file_hours):
-        max_hour = max(observed_file_hours[date_token])
-        for hour in _CLASS_EXPECTED_FILE_HOURS:
-            if hour < 100 or hour > max_hour:
-                continue
-            ts = _parse_class_dt(date_token, f"{hour:04d}")
-            if ts is not None:
-                expected_sorted.append(ts)
+    while day_cursor <= last_day:
+        expected_sorted.extend(day_cursor.replace(hour=hour) for hour in range(24))
+        day_cursor += timedelta(days=1)
 
-    missing_intervals = [ts for ts in expected_sorted if ts not in observed_intervals]
+    missing_intervals = [ts for ts in expected_sorted if ts not in observed_interval_set]
     if not missing_intervals:
         return [], [], []
 
@@ -1781,43 +1696,51 @@ def _mc_volume_hourly_coverage_issues(
     kind: str,
 ) -> tuple[list[str], list[str], list[str]]:
     """Detect gaps and missing hours using unique hourly timestamps (not per-direction rows)."""
-    unique_sorted: list[datetime] = []
-    seen: set[datetime] = set()
-    for row in parsed_rows:
-        ts = _coerce_dt(row.get("interval_start"))
-        if ts is None or ts in seen:
-            continue
-        seen.add(ts)
-        unique_sorted.append(ts)
-    unique_sorted.sort()
+    unique_sorted = sorted(
+        {
+            ts.replace(minute=0, second=0, microsecond=0)
+            for row in parsed_rows
+            for ts in [_coerce_dt(row.get("interval_start"))]
+            if ts is not None
+        }
+    )
+    if not unique_sorted:
+        return [], [], []
     observed_hours = set(unique_sorted)
+    day_cursor = unique_sorted[0].replace(hour=0, minute=0, second=0, microsecond=0)
+    last_day = unique_sorted[-1].replace(hour=0, minute=0, second=0, microsecond=0)
+    expected_sorted: list[datetime] = []
+    while day_cursor <= last_day:
+        expected_sorted.extend(day_cursor.replace(hour=hour) for hour in range(24))
+        day_cursor += timedelta(days=1)
+    missing_intervals = [ts for ts in expected_sorted if ts not in observed_hours]
 
     gap_messages: list[str] = []
     missing_hours: list[str] = []
-
-    if unique_sorted:
-        first = unique_sorted[0]
-        day_start = first.replace(hour=0, minute=0, second=0, microsecond=0)
-        _append_hourly_gap(
-            gap_start=day_start,
-            gap_end=first,
-            kind=kind,
-            observed_hours=observed_hours,
-            gap_messages=gap_messages,
-            missing_hours=missing_hours,
+    idx = 0
+    while idx < len(missing_intervals):
+        block_start = missing_intervals[idx]
+        block_end = block_start
+        next_idx = idx + 1
+        while (
+            next_idx < len(missing_intervals)
+            and (missing_intervals[next_idx] - block_end).total_seconds() == 3600
+        ):
+            block_end = missing_intervals[next_idx]
+            next_idx += 1
+        block_end_exclusive = block_end + timedelta(hours=1)
+        delta_seconds = int((block_end_exclusive - block_start).total_seconds())
+        gap_messages.append(
+            "Gap "
+            f"{delta_seconds // 60}min: "
+            f"{_hourly_start_clock_label(block_start)}-"
+            f"{_hourly_start_gap_range_end(block_end)}"
         )
-
-    for index in range(1, len(unique_sorted)):
-        prev = unique_sorted[index - 1]
-        curr = unique_sorted[index]
-        _append_hourly_gap(
-            gap_start=prev,
-            gap_end=curr,
-            kind=kind,
-            observed_hours=observed_hours,
-            gap_messages=gap_messages,
-            missing_hours=missing_hours,
-        )
+        cursor = block_start
+        while cursor <= block_end:
+            missing_hours.append(_format_missing_hour_label(cursor, kind=kind))
+            cursor += timedelta(hours=1)
+        idx = next_idx
 
     missing_messages: list[str] = []
     if missing_hours:
@@ -2068,7 +1991,7 @@ def build_mc_validation_report(
     if non_numeric_count_values:
         add_issue("error", "values", f"{non_numeric_count_values} row(s) have non-numeric count values.")
     if negative_count_values:
-        add_issue("error", "values", f"{negative_count_values} row(s) have negative counts.")
+        add_issue("warning", "values", f"{negative_count_values} row(s) have negative counts.")
     if high_count_values:
         add_issue("warning", "values", f"{high_count_values} row(s) exceed threshold (>5000).")
     if all_zero:
@@ -2167,7 +2090,6 @@ def build_mc_validation_report(
         + len(coverage_gap_ranges)
         + null_count_values
         + non_numeric_count_values
-        + negative_count_values
     )
     issue_breakdown = [
         {
@@ -2179,6 +2101,11 @@ def build_mc_validation_report(
             "key": "missing_data",
             "label": "Missing Data",
             "count": missing_data_count,
+        },
+        {
+            "key": "negative_values",
+            "label": "Negative Values",
+            "count": negative_count_values,
         },
         {
             "key": "duplicate_timestamps",
@@ -2257,10 +2184,6 @@ def ingest_mc_txt_rows(
     from app.services import job_trans_store
 
     object_name = source.get("object_name") or parsed.get("source_file")
-    dim_payload = {
-        "interval_count": len(parsed.get("rows", [])),
-        "content_hash": source.get("object_etag"),
-    }
     dim.file_name = Path(object_name).name if object_name else dim.file_name
     dim.object_name = object_name
     dim.object_etag = source.get("object_etag")
@@ -2268,34 +2191,24 @@ def ingest_mc_txt_rows(
     dim.capture_date = parsed.get("filter_start")
     dim.parsing_method = "metrocount_txt_volume"
     dim.status = "downloaded"
-    dim._payload_set("ingest_status", "downloaded")
     dim.parse_date = datetime.now(timezone.utc)
-    dim.payload = {**(dim.payload or {}), **dim_payload}
 
-    resolved_override = (
-        movement_override
-        or (dim.payload or {}).get("volume_movement_override")
-        or (dim.payload or {}).get("class_movement_override")
-    )
+    resolved_override = movement_override
     normalized = normalize_mc_txt_rows(
         {**parsed, "kind": _KIND_VOLUME, "source_file": object_name},
         class_movement_override=resolved_override,
     )
-    filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_VOLUME)
 
     site_name = parsed.get("site_name") or Path(object_name or "").stem
-    loc_id, loc_index = job_trans_store.ensure_mc_loc_id_for_file(
+    loc_id, _ = job_trans_store.ensure_mc_loc_id_for_file(
         db, dim=dim, filename=object_name or "", site_name=site_name
     )
-    if loc_index:
-        dim._payload_set("location_id", loc_index)
-        dim._payload_set("loc_index", loc_index)
     if loc_id:
         dim._payload_set("loc_id", str(loc_id))
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
-        rows=filled_rows,
+        rows=normalized,
         loc_id=loc_id,
     )
 
@@ -2313,10 +2226,6 @@ def ingest_mc_class_txt_rows(
 
     object_name = source.get("object_name") or parsed.get("source_file")
     site_name = parsed.get("site_name") or Path(object_name).stem
-    dim_payload = {
-        "interval_count": len(parsed.get("rows", [])),
-        "content_hash": source.get("object_etag"),
-    }
     capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
     dim.file_name = Path(object_name).name if object_name else dim.file_name
     dim.object_name = object_name
@@ -2325,29 +2234,23 @@ def ingest_mc_class_txt_rows(
     dim.capture_date = capture_date
     dim.parsing_method = "metrocount_txt_class"
     dim.status = "downloaded"
-    dim._payload_set("ingest_status", "downloaded")
     dim.parse_date = datetime.now(timezone.utc)
-    dim.payload = {**(dim.payload or {}), **dim_payload}
 
     normalized = normalize_mc_txt_rows(
         {**parsed, "kind": _KIND_CLASS, "site_name": site_name, "source_file": object_name},
         class_movement_pair=class_movement_pair,
         class_movement_override=class_movement_override,
     )
-    filled_rows = fill_missing_hourly_timestamps(normalized, kind=_KIND_CLASS)
 
-    loc_id, loc_index = job_trans_store.ensure_mc_loc_id_for_file(
+    loc_id, _ = job_trans_store.ensure_mc_loc_id_for_file(
         db, dim=dim, filename=object_name or "", site_name=site_name
     )
-    if loc_index:
-        dim._payload_set("location_id", loc_index)
-        dim._payload_set("loc_index", loc_index)
     if loc_id:
         dim._payload_set("loc_id", str(loc_id))
     return job_trans_store.insert_mc_txt_transactions(
         db,
         dim=dim,
-        rows=filled_rows,
+        rows=normalized,
         loc_id=loc_id,
     )
 

@@ -221,6 +221,8 @@ def _text_storage_value(value) -> str | None:
         return None
     if isinstance(value, str):
         return value
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, default=str)
     return str(value)
 
 

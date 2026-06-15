@@ -2,9 +2,9 @@
  * Helpers for BT upload review: diff fetch, task filtering, default selections.
  */
 
-import { fetchUploadDiff, removeUploadOrphans } from "../api/upload.js";
+import { fetchUploadDiff } from "../api/upload.js";
 
-export { fetchUploadDiff, removeUploadOrphans };
+export { fetchUploadDiff };
 
 /** @param {string} destinationPrefix @param {string} objectName */
 export function blobNameForUpload(destinationPrefix, objectName) {
@@ -21,23 +21,25 @@ export function defaultOverwriteSelection(diff) {
   return new Set(diff.overwrites.map((e) => e.object_name));
 }
 
-/** True when user should see overwrite / removed-file review (re-upload scenarios). */
+/** True when user should see overwrite/append review (re-upload scenarios). */
 export function uploadDiffNeedsReview(diff) {
   if (!diff) return false;
-  return (diff.overwrites?.length ?? 0) > 0 || (diff.removed?.length ?? 0) > 0;
+  return (diff.overwrites?.length ?? 0) > 0;
 }
 
 /**
  * @param {object[]} uploadItems rows with generatedPath
  * @param {import("../api/upload.js").UploadDiffResponse | null} diff
  * @param {Set<string>} overwriteSelected
+ * @param {{ appendMode?: boolean }} [opts]
  * @returns {{ tasks: object[]; skipped: string[] }}
  */
-export function filterUploadItemsForReview(uploadItems, diff, overwriteSelected) {
+export function filterUploadItemsForReview(uploadItems, diff, overwriteSelected, opts = {}) {
   if (!diff) {
     return { tasks: [...uploadItems], skipped: [] };
   }
 
+  const appendMode = Boolean(opts.appendMode);
   const newSet = new Set(diff.new_files || []);
   const overwriteSet = new Set((diff.overwrites || []).map((e) => e.object_name));
   const tasks = [];
@@ -50,7 +52,7 @@ export function filterUploadItemsForReview(uploadItems, diff, overwriteSelected)
       continue;
     }
     if (overwriteSet.has(path)) {
-      if (overwriteSelected.has(path)) {
+      if (appendMode || overwriteSelected.has(path)) {
         tasks.push(row);
       } else {
         skipped.push(`${path}: skipped overwrite (keeping existing file in GCS)`);

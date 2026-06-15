@@ -16,6 +16,11 @@ from app.services.alg_parity import (
     resolve_manual_count_project_code,
     get_project_base,
 )
+from app.services.bt_trans_object_read import (
+    BT_JOB_TRANS_OBJECT_JOIN,
+    sql_coalesce_count_value,
+    sql_coalesce_movement,
+)
 from app.services.bt_upload_paths import normalize_plot_object_name
 from app.services.db_plotter import find_csv_trans_id_by_object_for_project
 
@@ -118,16 +123,21 @@ def _find_trans_ids(
 
 
 def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
+    movement_sql = sql_coalesce_movement()
+    count_sql = sql_coalesce_count_value()
     rows = conn.execute(
-        text("""
-            SELECT interval_start, movement, count_value
-            FROM tbl_job_trans
-            WHERE trans_id = CAST(:tid AS uuid)
-              AND interval_start IS NOT NULL
-              AND movement IS NOT NULL
-            ORDER BY interval_start, movement
+        text(
+            f"""
+            SELECT t.interval_start, {movement_sql} AS movement, {count_sql} AS count_value
+            FROM tbl_job_trans t
+            {BT_JOB_TRANS_OBJECT_JOIN}
+            WHERE t.trans_id = CAST(:tid AS uuid)
+              AND t.interval_start IS NOT NULL
+              AND {movement_sql} IS NOT NULL
+            ORDER BY t.interval_start, movement
             LIMIT :lim
-        """),
+            """
+        ),
         {"tid": trans_id, "lim": _MAX_INTERVALS * 20},
     ).fetchall()
     out = []

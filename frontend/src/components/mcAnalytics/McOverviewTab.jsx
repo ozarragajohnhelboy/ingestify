@@ -10,6 +10,7 @@ export default function McOverviewTab({
   kind,
   chartTypes,
   setChartType,
+  showChartTypeOptions = true,
   volumeAnomalies,
   heatmap,
   classIntervalSeries,
@@ -25,13 +26,14 @@ export default function McOverviewTab({
         theme={theme}
         chartTypes={chartTypes}
         setChartType={setChartType}
+        showChartTypeOptions={showChartTypeOptions}
         volumeAnomalies={volumeAnomalies}
         renderSingleSeries={renderSingleSeries}
       />
 
       <div className={`${card} p-4`} data-mc-chart-export="Hour x Day Heatmap">
         <p className={secTitle}>Traffic Pattern — Hour × Day of Week</p>
-        <div className="w-full overflow-x-auto">
+        <div className={`w-full overflow-x-auto ${d ? "mc-chart-scroll mc-chart-scroll--dark" : "mc-chart-scroll mc-chart-scroll--light"}`}>
           <div className="inline-flex flex-col gap-1 min-w-max">
             <div className="flex gap-1">
               <div className="w-12" />
@@ -49,20 +51,23 @@ export default function McOverviewTab({
                   {Array.from({ length: 24 }, (_, h) => {
                     const val = heatmap.grid[h][dow];
                     const isZero = val === 0;
+                    const isNegative = val < 0;
                     const cellTextColor = isZero
                       ? (d ? "#ffffff" : "#1e293b")
                       : "#0f172a";
                     let cellColor = d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)";
-                    if (val > 0) {
-                      cellColor = heatCellColor(val, heatmap.max) ?? cellColor;
+                    if (!isZero) {
+                      cellColor = heatCellColor(val, heatmap.max, heatmap.min ?? 0) ?? cellColor;
                     }
                     return (
                       <div key={h}
-                        title={isZero ? `${day} ${fmtHour(h)} → No data (gap)` : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles`}
-                        className={`w-10 h-8 rounded hover:ring-2 ${isZero ? "hover:ring-red-500" : "hover:ring-blue-400"} cursor-pointer border-2 flex items-center justify-center`}
+                        title={isZero
+                          ? `${day} ${fmtHour(h)} → No data (gap)`
+                          : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles${isNegative ? " (negative)" : ""}`}
+                        className={`w-10 h-8 rounded hover:ring-2 ${isZero ? "hover:ring-red-500" : isNegative ? "hover:ring-pink-400" : "hover:ring-blue-400"} cursor-pointer border-2 flex items-center justify-center`}
                         style={{
                           background: isZero ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 6px)` : cellColor,
-                          borderColor: isZero ? (d ? "#ef4444" : "#dc2626") : "transparent",
+                          borderColor: isZero ? (d ? "#ef4444" : "#dc2626") : isNegative ? (d ? "#ec4899" : "#db2777") : "transparent",
                           borderStyle: isZero ? "dashed" : "solid",
                         }}>
                         <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: cellTextColor }}>
@@ -80,6 +85,8 @@ export default function McOverviewTab({
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>High (Red) - {heatmap.max.toLocaleString()}</span>
               <span className="ml-2 inline-block w-3 h-3 rounded-sm border-2 border-dashed" style={{ background: `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 2px, transparent 2px, transparent 5px)`, borderColor: d ? "#ef4444" : "#dc2626" }} />
               <span className={`text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>Missing</span>
+              <span className="inline-block w-3 h-3 rounded-sm" style={{ backgroundColor: d ? "#ec4899" : "#db2777" }} />
+              <span className={`text-[10px] font-semibold ${d ? "text-pink-400" : "text-pink-600"}`}>Negative</span>
             </div>
           </div>
         </div>
@@ -89,7 +96,9 @@ export default function McOverviewTab({
         <div className={`${card} p-4`}>
           <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
             <p className={secTitle + " mb-0"}>Class Type by Time Interval</p>
-            <ChartTypeDropdown chartKey="classInterval" value={chartTypes.classInterval} onChange={(v) => setChartType("classInterval", v)} d={d} />
+            {showChartTypeOptions && (
+              <ChartTypeDropdown chartKey="classInterval" value={chartTypes.classInterval} onChange={(v) => setChartType("classInterval", v)} d={d} />
+            )}
           </div>
           {renderMultiSeries(chartTypes.classInterval, classIntervalSeries.data, classIntervalSeries.keys, classIntervalSeries.keys, palette, 260)}
         </div>

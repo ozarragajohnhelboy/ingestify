@@ -107,6 +107,9 @@ export async function fetchUploadDiff(payload, requestId) {
  *   new_files: string[];
  *   overwrites: UploadDiffEntry[];
  *   removed: UploadDiffEntry[];
+ *   existing_paths?: string[];
+ *   upload_path_map?: Record<string, string>;
+ *   append_renames?: { planned_path: string; upload_path: string; blob_name: string }[];
  * }} UploadDiffResponse
  */
 

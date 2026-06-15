@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,76 @@ def list_managed_objects(bucket_name: str, destination_prefix: str) -> dict[str,
     return out
 
 
+_APPEND_SUFFIX_RE = re.compile(r"^(.+)\((\d+)\)$")
+
+
+def _split_object_path(object_name: str) -> tuple[str, str]:
+    norm = normalize_object_name(object_name)
+    if "/" in norm:
+        dir_part, filename = norm.rsplit("/", 1)
+        return dir_part, filename
+    return "", norm
+
+
+def _appendable_stem_ext(filename: str) -> tuple[str, str]:
+    dot = filename.rfind(".")
+    if dot >= 0:
+        stem, ext = filename[:dot], filename[dot:]
+    else:
+        stem, ext = filename, ""
+    match = _APPEND_SUFFIX_RE.match(stem)
+    base_stem = match.group(1) if match else stem
+    return base_stem, ext
+
+
+def resolve_gcs_append_path(planned_path: str, taken: set[str]) -> str:
+    """Next free object path: keep planned_path when unused, else base(n).ext."""
+    norm = normalize_object_name(planned_path)
+    if norm not in taken:
+        return norm
+
+    dir_part, filename = _split_object_path(norm)
+    base_stem, ext = _appendable_stem_ext(filename)
+    n = 1
+    while True:
+        candidate_name = f"{base_stem}({n}){ext}"
+        candidate = f"{dir_part}/{candidate_name}" if dir_part else candidate_name
+        candidate = normalize_object_name(candidate)
+        if candidate not in taken:
+            return candidate
+        n += 1
+
+
+def build_upload_path_plan(
+    planned_paths: list[str],
+    existing: dict[str, int],
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """
+  Map each planned path to its GCS object_name (append suffix when taken).
+  Returns (path_map planned->upload, ordered append_renames for planned != upload).
+  """
+    taken = set(existing.keys())
+    path_map: dict[str, str] = {}
+    append_renames: list[dict[str, Any]] = []
+
+    for raw in planned_paths:
+        norm = normalize_object_name(raw)
+        if not norm or unsafe_relative_path(norm) or not is_managed_upload_path(norm):
+            continue
+        upload_as = resolve_gcs_append_path(norm, taken)
+        path_map[norm] = upload_as
+        if upload_as != norm:
+            append_renames.append(
+                {
+                    "planned_path": norm,
+                    "upload_path": upload_as,
+                }
+            )
+        taken.add(upload_as)
+
+    return path_map, append_renames
+
+
 def compute_upload_diff(
     *,
     destination_prefix: str,
@@ -87,12 +158,19 @@ def compute_upload_diff(
             "size_bytes": size,
         }
 
+    path_map, append_renames = build_upload_path_plan(planned_paths, existing)
+    for rename in append_renames:
+        rename["blob_name"] = blob_name_for_upload(prefix, rename["upload_path"])
+
     return {
         "bucket": bucket,
         "prefix": prefix,
         "new_files": new_files,
         "overwrites": [_entry(n, existing.get(n, 0)) for n in overwrite_names],
         "removed": [_entry(n, existing.get(n, 0)) for n in removed_names],
+        "existing_paths": sorted(existing_set),
+        "upload_path_map": path_map,
+        "append_renames": append_renames,
     }
 
 
@@ -102,6 +180,10 @@ def _delete_csv_plot(conn: Any, *, project_code: str, object_name: str) -> bool:
     )
     if not trans_id:
         return False
+    conn.execute(
+        text("DELETE FROM trans_object WHERE trans_id = CAST(:tid AS uuid)"),
+        {"tid": trans_id},
+    )
     conn.execute(
         text("DELETE FROM tbl_job_trans WHERE trans_id = CAST(:tid AS uuid)"),
         {"tid": trans_id},

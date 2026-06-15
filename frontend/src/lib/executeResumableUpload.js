@@ -3,7 +3,7 @@ import { readFileBase64Limited } from "./btFolderValidation.js";
 import { mapPool, uploadFileResumable } from "./gcsResumable.js";
 import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
 import { friendlyUploadFailure } from "./uploadErrors.js";
-import { blobNameForUpload } from "./uploadReview.js";
+import { gcsUploadObjectName } from "./gcsAppendPaths.js";
 
 /**
  * @typedef {Object} UploadConfig
@@ -12,10 +12,6 @@ import { blobNameForUpload } from "./uploadReview.js";
  * @property {(generatedPath: string) => boolean} [isLocationsListFn]
  *   Override the Locations-List detection used to inject `plot_project_code`.
  *   Defaults to the standard `isLocationsListPlotPath`.
- * @property {boolean} [skipGcsOverwrite]
- *   Keep existing GCS blobs; plot from local file bytes (no Contributor overwrite needed).
- * @property {Set<string>} [gcsExistingPaths]
- *   object_name paths already in GCS (from upload diff overwrites).
  * @property {boolean} [bulkPlotEnabled]
  *   MetroCount-style: collect plot items for bulk async job instead of per-file /plot.
  */
@@ -43,8 +39,6 @@ export async function executeResumableUpload(
 ) {
   const resolvedPlotTypeFn = uploadConfig.plotTypeFn ?? dbPlotType;
   const resolvedIsLocListFn = uploadConfig.isLocationsListFn ?? isLocationsListPlotPath;
-  const skipGcsOverwrite = Boolean(uploadConfig.skipGcsOverwrite);
-  const gcsExistingPaths = uploadConfig.gcsExistingPaths ?? new Set();
   const bulkPlotEnabled = Boolean(uploadConfig.bulkPlotEnabled);
   const refreshedConcurrent = limits.max_concurrent_resumable;
   const bucket = limits.bucket || "";
@@ -79,37 +73,29 @@ export async function executeResumableUpload(
 
   const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
     try {
-      const keepGcsAsIs = skipGcsOverwrite && gcsExistingPaths.has(row.generatedPath);
-      let gcsUri;
+      const objectName = gcsUploadObjectName(row);
+      const init = await initResumableUpload(
+        {
+          destination_prefix: destinationPrefix,
+          object_name: objectName,
+          content_type: row.file.type || "application/octet-stream",
+          size_bytes: row.file.size,
+          upload_origin: origin,
+        },
+        requestId
+      );
+      await uploadFileResumable(init.upload_url, row.file, {
+        onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
+      });
+      const gcsUri = init.gcs_uri;
 
-      if (keepGcsAsIs) {
-        const blobName = blobNameForUpload(destinationPrefix, row.generatedPath);
-        gcsUri = `gs://${bucket}/${blobName}`;
-        bumpProgress(row.generatedPath, row.file.size);
-      } else {
-        const init = await initResumableUpload(
-          {
-            destination_prefix: destinationPrefix,
-            object_name: row.generatedPath,
-            content_type: row.file.type || "application/octet-stream",
-            size_bytes: row.file.size,
-            upload_origin: origin,
-          },
-          requestId
-        );
-        await uploadFileResumable(init.upload_url, row.file, {
-          onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
-        });
-        gcsUri = init.gcs_uri;
-      }
-
-      if (resolvedPlotTypeFn(row.generatedPath)) {
+      if (resolvedPlotTypeFn(objectName)) {
         const body = {
           gcs_uri: gcsUri,
-          object_name: row.generatedPath,
+          object_name: objectName,
           destination_prefix: destinationPrefix,
         };
-        if (manualCountProject && resolvedIsLocListFn(row.generatedPath)) {
+        if (manualCountProject && resolvedIsLocListFn(objectName)) {
           body.plot_project_code = manualCountProject;
         }
         // Plot from browser bytes — avoids backend re-download from GCS after upload.
@@ -120,7 +106,7 @@ export async function executeResumableUpload(
           plotPromises.push(
             schedulePlot(async () => {
               const res = await plotUploadedFile(body, requestId);
-              return { ...res, object_name: row.generatedPath };
+              return { ...res, object_name: objectName };
             })
           );
         }
@@ -129,10 +115,10 @@ export async function executeResumableUpload(
       return {
         ok: true,
         row,
-        filename: row.generatedPath,
+        filename: objectName,
         gcs_path: gcsUri,
         size_bytes: row.file.size,
-        gcs_kept: keepGcsAsIs,
+        appended: objectName !== row.generatedPath,
       };
     } catch (e) {
       const raw = e?.message || String(e);
