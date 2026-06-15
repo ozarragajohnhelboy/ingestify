@@ -418,7 +418,11 @@ def process_metrocount_payload(
         async_job_dim = job_dim if job_dim is not None and _is_async_job_dim(job_dim) else None
         source_dim = None if async_job_dim is not None else job_dim
 
-        project = job_trans_store.ensure_project(db, effective_project_ref)
+        project = job_trans_store.ensure_project(
+            db,
+            effective_project_ref,
+            created_by=created_by,
+        )
         exclude_trans_id = job_dim.trans_id if job_dim is not None else None
 
         unchanged_upload = _find_unchanged_upload(

@@ -202,6 +202,7 @@ class DimJobTrans(Base):
 
     project: Mapped["DimProj | None"] = relationship(back_populates="job_dimensions")
     transactions: Mapped[list["JobTrans"]] = relationship(back_populates="job_dimension", cascade="all, delete-orphan")
+    trans_objects: Mapped[list["TransObject"]] = relationship(back_populates="job_dimension", cascade="all, delete-orphan")
 
     def _payload_get(self, key: str, default=None):
         import json
@@ -452,6 +453,29 @@ class DimJobTrans(Base):
         self._payload_set("row_count", value)
 
 
+class TransObject(Base):
+    __tablename__ = "trans_object"
+    __table_args__ = (
+        Index("idx_trans_object_trans_id", "trans_id"),
+        Index("idx_trans_object_movement", "movement"),
+    )
+
+    trans_object_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    trans_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("dim_job_trans.trans_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    entry_name: Mapped[str | None] = mapped_column(nullable=True)
+    exit_name: Mapped[str | None] = mapped_column(nullable=True)
+    movement: Mapped[str | None] = mapped_column(nullable=True)
+    types: Mapped[str | None] = mapped_column(Text, nullable=True)
+    count_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    job_dimension: Mapped["DimJobTrans"] = relationship(back_populates="trans_objects")
+    transactions: Mapped[list["JobTrans"]] = relationship(back_populates="trans_object")
+
+
 class JobTrans(Base):
     __tablename__ = "tbl_job_trans"
     __table_args__ = (
@@ -459,6 +483,7 @@ class JobTrans(Base):
         Index("idx_tbl_job_trans_loc_id", "loc_id"),
         Index("idx_tbl_job_trans_interval", "interval_start"),
         Index("idx_tbl_job_trans_movement", "movement"),
+        Index("idx_tbl_job_trans_trans_object_id", "trans_object_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -488,6 +513,11 @@ class JobTrans(Base):
     interval_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     movement: Mapped[str | None] = mapped_column(nullable=True)
     count_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trans_object_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("trans_object.trans_object_id", ondelete="SET NULL"),
+        nullable=True,
+    )
     payload: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -496,6 +526,7 @@ class JobTrans(Base):
 
     job_dimension: Mapped["DimJobTrans"] = relationship(back_populates="transactions")
     location: Mapped["DimLoc | None"] = relationship(back_populates="transactions")
+    trans_object: Mapped["TransObject | None"] = relationship(back_populates="transactions")
 
 
 class GeneratorTemplateAsset(Base):

@@ -952,7 +952,7 @@ def ingest_trj_files_to_database(
             )
         )
 
-    project = job_trans_store.ensure_project(db, project_id)
+    project = job_trans_store.ensure_project(db, project_id, created_by=created_by)
 
     # Always process all detected TRJ files (the same file/project/location may
     # be ingested again, creating another set of tbl_job_trans rows).
