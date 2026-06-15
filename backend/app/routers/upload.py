@@ -249,6 +249,7 @@ class JobTransFileIssues(BaseModel):
     decimal_count_cells: list[JobTransIssueItem] = Field(default_factory=list)
     negative_count_cells: list[JobTransIssueItem] = Field(default_factory=list)
     invalid_numeric_cells: list[JobTransIssueItem] = Field(default_factory=list)
+    invalid_time_rows: list[JobTransIssueItem] = Field(default_factory=list)
     null_count_values: list[JobTransIssueItem] = Field(default_factory=list)
     db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
     validation_incomplete: list[JobTransIssueItem] = Field(default_factory=list)
