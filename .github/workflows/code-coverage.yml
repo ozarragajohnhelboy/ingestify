@@ -1,0 +1,100 @@
+name: "Code Coverage Analysis"
+
+on:
+  pull_request:
+    branches: [ "main"]
+  push:
+    branches: [ "main"]
+
+jobs:
+  test-and-cover:
+    name: Coverage (${{ matrix.project }})
+    # Runs natively on your corporate devops-01 machine
+    runs-on: [self-hosted, Linux, X64]
+    
+    permissions:
+      code-quality: write
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # Categorized by matching technology stacks
+        include:
+          - project: 'backend'
+            type: 'python'
+            dir: './backend'
+          - project: 'auth-server'
+            type: 'node'
+            dir: './auth-server'
+          - project: 'frontend'
+            type: 'node'
+            dir: './frontend'
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    # ==========================================
+    # PYTHON MODULES (backend)
+    # ==========================================
+    - name: Set up Python
+      if: matrix.type == 'python'
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install Python dependencies
+      if: matrix.type == 'python'
+      working-directory: ${{ matrix.dir }}
+      run: |
+        python -m pip install --upgrade pip
+        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        pip install pytest pytest-cov
+
+    - name: Run Python Coverage
+      if: matrix.type == 'python'
+      working-directory: ${{ matrix.dir }}
+      # Outputs out-of-source Cobertura XML files to prevent monorepo conflicts
+      run: pytest --cov=./ --cov-report=xml:../${{ matrix.project }}-coverage.xml
+
+    # ==========================================
+    # NODE / JAVASCRIPT MODULE (frontend)
+    # ==========================================
+    - name: Set up Node.js
+      if: matrix.type == 'node'
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+        cache: 'npm'
+        cache-dependency-path: './frontend/package-lock.json'
+
+    - name: Install JS dependencies
+      if: matrix.type == 'node'
+      working-directory: ${{ matrix.dir }}
+      run: npm ci
+
+    - name: Run Node.js Coverage
+      if: matrix.type == 'node'
+      working-directory: ${{ matrix.dir }}
+      # Ensures your Node framework exports Cobertura XML format
+      run: npm test -- --coverage --coverageReporters="text" --coverageReporters="cobertura"
+
+    # ==========================================
+    # REPORT INGESTION VIA CODE QUALITY INTERFACES
+    # ==========================================
+    - name: Upload Python Coverage Reports
+      if: matrix.type == 'python'
+      uses: actions/upload-code-coverage@v1
+      with:
+        file: ./${{ matrix.project }}-coverage.xml
+        language: Python
+        label: code-coverage/${{ matrix.project }}
+
+    - name: Upload Node.js Coverage Reports
+      if: matrix.type == 'node'
+      uses: actions/upload-code-coverage@v1
+      with:
+        file: ./frontend/coverage/cobertura-coverage.xml
+        language: JavaScript
+        label: code-coverage/frontend
