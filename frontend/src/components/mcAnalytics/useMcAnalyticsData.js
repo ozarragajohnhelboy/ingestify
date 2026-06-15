@@ -29,7 +29,9 @@ const QUALITY_CATEGORIES = [
 function computeQualityScore(totalIssues, totalRows) {
   if (totalIssues === 0) return 100;
   if (totalRows <= 0) return 0;
-  return Math.max(0, Math.round(((totalRows - totalIssues) / totalRows) * 100));
+  const rawScore = ((totalRows - totalIssues) / totalRows) * 100;
+  // Any detected issue should always lower the score below a perfect 100.
+  return Math.max(0, Math.min(99, Math.round(rawScore)));
 }
 
 function deriveValidationStatus(report, totalIssues) {
