@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -74,6 +74,7 @@ _TRJ_BULK_INSERT_CHUNK_SIZE = 1000
 _TRJ_COPY_INSERT_CHUNK_SIZE = 5000
 _MC_COPY_INSERT_CHUNK_SIZE = 5000
 _TRJ_TRANS_OBJECT_FIELDS = {"entry_name", "exit_name", "types", "movement", "count_value"}
+_MC_TRANS_OBJECT_FIELDS = _TRJ_TRANS_OBJECT_FIELDS
 
 # ── Manual-count CSV: movement → compass entry/exit (db_plotter via apply_csv_entry_exit_for_row) ──
 #
@@ -668,6 +669,10 @@ def find_existing_source_by_filename(
 
 
 def delete_tbl_job_trans_for_dim(db: Session, dim: DimJobTrans) -> int:
+    db.execute(
+        text("DELETE FROM trans_object WHERE trans_id = CAST(:tid AS uuid)"),
+        {"tid": str(dim.trans_id)},
+    )
     deleted = (
         db.query(JobTrans)
         .filter(JobTrans.trans_id == dim.trans_id)
@@ -797,7 +802,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
     copy_sql = (
         "COPY tbl_job_trans "
         "(id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
-        "speed, lane, track_points_count, wheel_records_count, confidence_values, interval_start, payload) "
+        "speed, lane, track_points_count, wheel_records_count, confidence_values, interval_start, payload, trans_object_id) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -824,6 +829,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
                     _text_copy_value(row.get("confidence_values")),
                     _datetime_copy_value(row.get("interval_start")),
                     _text_copy_value(row.get("payload")),
+                    str(row["trans_object_id"]) if row.get("trans_object_id") else "",
                 ]
             )
         buffer.seek(0)
@@ -858,14 +864,12 @@ def insert_trj_transactions(
     if not rows:
         return 0
     mappings = _trj_bulk_mappings(dim=dim, rows=rows)
+    insert_trans_object_mappings(db, mappings)
     inserted = _insert_trj_with_copy(db, mappings)
     if inserted == len(mappings):
-        insert_trans_object_mappings(db, mappings)
         return inserted
 
-    inserted = _insert_trj_with_bulk_mappings(db, mappings)
-    insert_trans_object_mappings(db, mappings)
-    return inserted
+    return _insert_trj_with_bulk_mappings(db, mappings)
 
 
 def insert_trj_transaction_groups(
@@ -880,14 +884,12 @@ def insert_trj_transaction_groups(
     if not mappings:
         return 0
 
+    insert_trans_object_mappings(db, mappings)
     inserted = _insert_trj_with_copy(db, mappings)
     if inserted == len(mappings):
-        insert_trans_object_mappings(db, mappings)
         return inserted
 
-    inserted = _insert_trj_with_bulk_mappings(db, mappings)
-    insert_trans_object_mappings(db, mappings)
-    return inserted
+    return _insert_trj_with_bulk_mappings(db, mappings)
 
 
 
@@ -989,6 +991,13 @@ def _mc_bulk_mappings(row_groups: list[tuple[DimJobTrans, list[dict], UUID | Non
     return mappings
 
 
+def _mc_tbl_job_trans_mappings(mappings: list[dict]) -> list[dict]:
+    return [
+        {key: value for key, value in row.items() if key not in _MC_TRANS_OBJECT_FIELDS}
+        for row in mappings
+    ]
+
+
 def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
     if not mappings:
         return 0
@@ -1003,12 +1012,13 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
     inserted = 0
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, created_by, sequence_index, interval_start, movement, entry_name, exit_name, types, lane, count_value, payload) "
+        "(id, trans_id, loc_id, created_by, sequence_index, interval_start, lane, payload, trans_object_id) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
-    for start in range(0, len(mappings), _MC_COPY_INSERT_CHUNK_SIZE):
-        chunk = mappings[start : start + _MC_COPY_INSERT_CHUNK_SIZE]
+    tbl_mappings = _mc_tbl_job_trans_mappings(mappings)
+    for start in range(0, len(tbl_mappings), _MC_COPY_INSERT_CHUNK_SIZE):
+        chunk = tbl_mappings[start : start + _MC_COPY_INSERT_CHUNK_SIZE]
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         for row in chunk:
@@ -1017,17 +1027,13 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
                 [
                     str(row["id"]),
                     str(row["trans_id"]),
-                    "",
+                    str(row["loc_id"]) if row.get("loc_id") else "",
                     row.get("created_by") or "",
                     row.get("sequence_index"),
                     interval_start.isoformat() if interval_start else "",
-                    row.get("movement") or "",
-                    row.get("entry_name") or "",
-                    row.get("exit_name") or "",
-                    _text_copy_value(row.get("types")),
                     row.get("lane") if row.get("lane") is not None else "",
-                    row.get("count_value") if row.get("count_value") is not None else "",
                     _text_copy_value(row.get("payload")),
+                    str(row["trans_object_id"]) if row.get("trans_object_id") else "",
                 ]
             )
         buffer.seek(0)
@@ -1044,8 +1050,9 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
 def _insert_mc_with_bulk_mappings(db: Session, mappings: list[dict]) -> int:
     if not mappings:
         return 0
-    for start in range(0, len(mappings), _MC_COPY_INSERT_CHUNK_SIZE):
-        chunk = mappings[start : start + _MC_COPY_INSERT_CHUNK_SIZE]
+    tbl_mappings = _mc_tbl_job_trans_mappings(mappings)
+    for start in range(0, len(tbl_mappings), _MC_COPY_INSERT_CHUNK_SIZE):
+        chunk = tbl_mappings[start : start + _MC_COPY_INSERT_CHUNK_SIZE]
         db.bulk_insert_mappings(JobTrans, chunk)
     return len(mappings)
 
@@ -1067,6 +1074,7 @@ def insert_mc_txt_transactions_bulk(
     if not mappings:
         return 0
 
+    insert_trans_object_mappings(db, mappings)
     inserted = _insert_mc_with_copy(db, mappings)
     if inserted == len(mappings):
         return inserted

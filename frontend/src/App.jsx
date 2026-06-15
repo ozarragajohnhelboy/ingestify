@@ -361,7 +361,7 @@ export default function App() {
   const metrocountValidationSummary = (report) => {
     const fallback = {
       status: "pass",
-      label: "Validation pass",
+      label: "Validation Passed",
       message: "Validation checks passed.",
       checks: [],
       issues: [],
@@ -481,7 +481,7 @@ export default function App() {
     }
     return {
       status: "pass",
-      label: "Validation pass",
+      label: "Validation Passed",
       message: summary || "Validation checks passed.",
       checks,
       issues,
