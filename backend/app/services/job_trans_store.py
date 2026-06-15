@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from typing import Any
 
 import csv
 import io
@@ -34,9 +35,12 @@ def _match_dim_source(source: str | Collection[str]):
 
 
 def _ingest_downloaded_filter():
+    # MetroCount async jobs mark payload.status as "completed" after ingest; sync
+    # paths use "downloaded". Treat both (and "reused") as successfully stored sources.
+    successful = ("downloaded", "completed", "reused")
     return or_(
-        DimJobTrans.payload["status"].astext == "downloaded",
-        DimJobTrans.payload["ingest_status"].astext == "downloaded",
+        DimJobTrans.payload["status"].astext.in_(successful),
+        DimJobTrans.payload["ingest_status"].astext.in_(successful),
     )
 
 
@@ -521,6 +525,33 @@ def create_processing_run(
     return row
 
 
+def stored_metrocount_file_hash(row: Any) -> str:
+    """Read MetroCount source-file hash from dim_job_trans payload (file_hash preferred)."""
+    if hasattr(row, "_payload_get"):
+        return str(
+            row._payload_get("file_hash")
+            or row._payload_get("content_hash")
+            or row._payload_get("object_etag")
+            or ""
+        ).strip().lower()
+
+    payload = getattr(row, "payload", None) or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError:
+            payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    return str(
+        payload.get("file_hash")
+        or payload.get("content_hash")
+        or payload.get("object_etag")
+        or ""
+    ).strip().lower()
+
+
 def get_dim_job_trans_by_trans_id(db: Session, trans_id: UUID | str) -> DimJobTrans | None:
     uid = trans_id if isinstance(trans_id, UUID) else UUID(str(trans_id))
     return db.scalars(
@@ -543,6 +574,7 @@ def find_existing_source_by_hash(
         .where(_ingest_downloaded_filter())
         .where(
             or_(
+                func.lower(DimJobTrans.payload["file_hash"].astext) == content_hash.lower(),
                 func.lower(DimJobTrans.payload["content_hash"].astext) == content_hash.lower(),
                 func.lower(DimJobTrans.payload["object_etag"].astext) == content_hash.lower(),
             )
@@ -588,6 +620,7 @@ def find_existing_sources_by_hashes(
         .where(_ingest_downloaded_filter())
         .where(
             or_(
+                func.lower(DimJobTrans.payload["file_hash"].astext).in_(cleaned),
                 func.lower(DimJobTrans.payload["content_hash"].astext).in_(cleaned),
                 func.lower(DimJobTrans.payload["object_etag"].astext).in_(cleaned),
             )

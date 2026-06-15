@@ -10,6 +10,7 @@ export default function McOverviewTab({
   kind,
   chartTypes,
   setChartType,
+  showChartTypeOptions = true,
   volumeAnomalies,
   heatmap,
   classIntervalSeries,
@@ -25,6 +26,7 @@ export default function McOverviewTab({
         theme={theme}
         chartTypes={chartTypes}
         setChartType={setChartType}
+        showChartTypeOptions={showChartTypeOptions}
         volumeAnomalies={volumeAnomalies}
         renderSingleSeries={renderSingleSeries}
       />
@@ -94,7 +96,9 @@ export default function McOverviewTab({
         <div className={`${card} p-4`}>
           <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
             <p className={secTitle + " mb-0"}>Class Type by Time Interval</p>
-            <ChartTypeDropdown chartKey="classInterval" value={chartTypes.classInterval} onChange={(v) => setChartType("classInterval", v)} d={d} />
+            {showChartTypeOptions && (
+              <ChartTypeDropdown chartKey="classInterval" value={chartTypes.classInterval} onChange={(v) => setChartType("classInterval", v)} d={d} />
+            )}
           </div>
           {renderMultiSeries(chartTypes.classInterval, classIntervalSeries.data, classIntervalSeries.keys, classIntervalSeries.keys, palette, 260)}
         </div>

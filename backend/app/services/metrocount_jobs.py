@@ -65,8 +65,7 @@ def _load_mc_dim(db: Session, job_trans_id: str | None) -> DimJobTrans | None:
 
 
 def _stored_content_hash(dim: DimJobTrans) -> str:
-    payload = dim.payload or {}
-    return str(payload.get("content_hash") or payload.get("object_etag") or "").strip().lower()
+    return job_trans_store.stored_metrocount_file_hash(dim)
 
 
 def _compact_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -93,6 +92,7 @@ _MC_DIM_REDUNDANT_PAYLOAD_KEYS = frozenset(
 def mc_dim_extra_payload(
     *,
     request_id: str | None = None,
+    file_hash: str | None = None,
     class_movement_selection: str | None = None,
     prior_trans_id: str | None = None,
     appended: bool | None = None,
@@ -102,6 +102,7 @@ def mc_dim_extra_payload(
     return _compact_payload(
         {
             "request_id": request_id,
+            "file_hash": file_hash,
             "class_movement_selection": class_movement_selection,
             "prior_trans_id": prior_trans_id if appended else None,
             "appended": appended or None,
@@ -468,7 +469,7 @@ def process_metrocount_payload(
                     file_name=filename,
                     object_etag=content_hash,
                     file_size_bytes=len(payload),
-                    payload=mc_dim_extra_payload(request_id=request_id),
+                    payload=mc_dim_extra_payload(request_id=request_id, file_hash=content_hash),
                     created_by=created_by,
                 )
 
@@ -497,6 +498,7 @@ def process_metrocount_payload(
 
         apply_mc_dim_extra_payload(
             source_dim,
+            file_hash=content_hash,
             class_movement_selection=selection_signature,
             appended=appended,
             prior_trans_id=prior_trans_id,

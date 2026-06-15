@@ -77,9 +77,14 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
               {projectLabel(row) ? (
                 <span className={`text-[10px] ${theme.textMuted}`}>({projectLabel(row)})</span>
               ) : null}
+              {row.filename_conflict ? (
+                <span className="rounded-full border border-sky-400/60 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                  Existing filename
+                </span>
+              ) : null}
               {row.changes_found ? (
                 <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  Changes found
+                  Content changed
                 </span>
               ) : null}
             </li>

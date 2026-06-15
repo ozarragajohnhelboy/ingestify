@@ -5,13 +5,16 @@ import {
   ResponsiveContainer, LabelList,
 } from "recharts";
 import { buildGapSpans, chartYAxisDomain } from "./utils.js";
-import { GapBadge, GapLegendBar, ChartTypeDropdown, GapGradientDef, McScrollableChart, chartScrollClass, xAxisInterval, createTopValueLabel, chartMarginWithLabels } from "./McChartPrimitives.jsx";
+import { GapBadge, GapLegendBar, ChartTypeDropdown, GapGradientDef, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels } from "./McChartPrimitives.jsx";
+
+const MAX_INTERVALS_PER_VIEW = 12;
 
 export default function McVolumeOverTimeChart({
   d,
   theme,
   chartTypes,
   setChartType,
+  showChartTypeOptions = true,
   volumeAnomalies,
   renderSingleSeries,
 }) {
@@ -51,9 +54,26 @@ export default function McVolumeOverTimeChart({
     ? { angle: -45, textAnchor: "end", height: xAxisHeight }
     : { height: xAxisHeight };
   const chartMargin = chartMarginWithLabels({ left: -4 });
-  const TopLabel = createTopValueLabel(d, dataLen);
+  const TopLabel = (props) => {
+    const { x, y, value } = props;
+  
+    if (value == null) return null;
+  
+    return (
+      <text
+        x={x}
+        y={y - 10}
+        textAnchor="middle"
+        fill={d ? "#e2e8f0" : "#334155"}
+        fontSize={10}
+        fontWeight={600}
+      >
+        {Number(value).toLocaleString()}
+      </text>
+    );
+  };
   const scrollChart = (chartBody) => (
-    <McScrollableChart dataLength={dataLen} height={240} d={d}>
+    <McScrollableChart dataLength={dataLen} maxVisiblePoints={MAX_INTERVALS_PER_VIEW} height={240} d={d}>
       {(chartW) => (
         <ResponsiveContainer width={chartW} height={240}>
           {chartBody()}
@@ -138,7 +158,9 @@ export default function McVolumeOverTimeChart({
               {volumeAnomalies.anomalies.length} anomal{volumeAnomalies.anomalies.length === 1 ? "y" : "ies"}
             </span>
           )}
-          <ChartTypeDropdown chartKey="volumeOverTime" value={chartTypes.volumeOverTime} onChange={(v) => setChartType("volumeOverTime", v)} d={d} />
+          {showChartTypeOptions && (
+            <ChartTypeDropdown chartKey="volumeOverTime" value={chartTypes.volumeOverTime} onChange={(v) => setChartType("volumeOverTime", v)} d={d} />
+          )}
         </div>
       </div>
       {chartContent}
@@ -147,7 +169,7 @@ export default function McVolumeOverTimeChart({
           <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-slate-500" : "text-slate-400"}`}>
             Detected Anomalies ({volumeAnomalies.anomalies.length})
           </p>
-          <div className={`grid gap-2 max-h-36 overflow-y-auto ${chartScrollClass(d)}`} style={{ gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))" }}>
+          <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))" }}>
             {volumeAnomalies.anomalies.map((anomaly, idx) => (
               <div
                 key={idx}
