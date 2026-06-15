@@ -1,6 +1,16 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+/** Frontend libs gated for coverage (same idea as backend pytest --cov list). */
+const COVERAGE_INCLUDE = [
+  "src/lib/gcsAppendPaths.js",
+  "src/lib/uploadReview.js",
+  "src/lib/fileHash.js",
+  "src/lib/uploadConstants.js",
+  "src/lib/btFolderValidation.js",
+  "src/lib/failedJobsAlert.js",
+];
+
 export default defineConfig({
   plugins: [react()],
   server: {
@@ -9,6 +19,24 @@ export default defineConfig({
       "/api": {
         target: process.env.VITE_API_URL || "http://localhost:8000",
         changeOrigin: true,
+      },
+    },
+  },
+  test: {
+    environment: "node",
+    setupFiles: ["./vitest.setup.js"],
+    include: ["src/**/*.test.js"],
+    coverage: {
+      provider: "v8",
+      include: COVERAGE_INCLUDE,
+      exclude: ["src/**/*.test.js"],
+      reportsDirectory: "./coverage",
+      reporter: ["text", "json-summary", "json"],
+      thresholds: {
+        lines: 70,
+        functions: 70,
+        branches: 70,
+        statements: 70,
       },
     },
   },
