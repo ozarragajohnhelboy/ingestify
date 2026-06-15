@@ -2324,7 +2324,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               </div>
 
               {/* Time of Day Distribution (24-hour volume profile) */}
-              <div className={`${card} p-4`}>
+              <div className={`${card} p-4 ${movementDistribution.length > 1 ? "lg:col-span-2" : ""}`}>
                 <p className={secTitle}>Time of Day Distribution</p>
                 <ResponsiveContainer width="100%" height={240}>
                   <BarChart data={hourOfDayDistribution} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>

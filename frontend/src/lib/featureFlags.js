@@ -16,10 +16,10 @@ export const BT_GCS_APPEND_ON_REUPLOAD = true;
 export const BT_BULK_PLOT_ENABLED = true;
 
 /** TRJ Analytics */
-export const TRJ_ANALYTICS_ENABLED = true;
+export const TRJ_ANALYTICS_ENABLED = false;
 
 /** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
-export const TRJ_INGEST_TIMINGS_ENABLED = true;
+export const TRJ_INGEST_TIMINGS_ENABLED = false;
 
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED =  false;
