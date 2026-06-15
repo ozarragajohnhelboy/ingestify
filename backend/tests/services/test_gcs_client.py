@@ -19,7 +19,7 @@ def test_bt_upload_uses_dedicated_emulator_when_flag_on(monkeypatch):
 
     client = gcs_client.get_gcs_client(for_bt_upload=True)
     assert isinstance(client._credentials, AnonymousCredentials)
-    assert client._client_options.api_endpoint == "http://192.168.10.254:4444"
+    assert client.api_endpoint == "http://192.168.10.254:4444"
     assert gcs_client.bt_upload_uses_emulator() is True
 
 
@@ -33,5 +33,5 @@ def test_bt_upload_follows_global_gcs_when_flag_off(monkeypatch):
     gcs_client.settings = get_settings()
 
     client = gcs_client.get_gcs_client(for_bt_upload=True)
-    assert client._client_options.api_endpoint == "http://127.0.0.1:4444"
+    assert client.api_endpoint == "http://127.0.0.1:4444"
     assert gcs_client.bt_upload_uses_emulator() is False

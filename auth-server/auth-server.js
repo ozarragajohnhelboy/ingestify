@@ -5,6 +5,16 @@ const cors    = require("cors");
 const ntlm    = require("express-ntlm");
 const ldap    = require("ldapjs");
 const jwt     = require("jsonwebtoken");
+const {
+  deriveAdDomain,
+  ntlmDomainControllerUrl,
+  ldapEscape,
+  parseCorsOrigins,
+  parseBearerToken,
+  resolveLoginUserDn,
+  userFromJwtPayload,
+  refreshGraceExceeded,
+} = require("./auth-utils");
 
 // ── Config (from environment) ─────────────────────────────────────────────────
 const PORT        = parseInt(process.env.AUTH_PORT  || "3001", 10);
@@ -31,27 +41,13 @@ if (missing.length) {
   process.exit(1);
 }
 
-const CORS_ORIGINS = (process.env.CORS_ORIGINS || "http://localhost,http://localhost:5173")
-  .split(",").map((s) => s.trim()).filter(Boolean);
-
-/** NetBIOS domain from AD_BASE_DN — e.g. DC=ad,DC=one-nds,DC=net → ONE-NDS */
-function deriveAdDomain(baseDn) {
-  const parts = String(baseDn).match(/DC=([^,]+)/gi);
-  if (!parts || parts.length < 2) return "ONE-NDS";
-  return parts[1].replace(/^DC=/i, "").toUpperCase();
-}
-
-/** express-ntlm expects ldap://host:port/BaseDN — validates password via AD SASL bind. */
-function ntlmDomainControllerUrl() {
-  const base = AD_LDAP_URL.replace(/\/$/, "");
-  const pathStart = base.indexOf("/", base.indexOf("://") + 3);
-  if (pathStart !== -1 && base.length > pathStart + 1) return base;
-  return `${base}/${AD_BASE_DN}`;
-}
+const CORS_ORIGINS = parseCorsOrigins(
+  process.env.CORS_ORIGINS || "http://localhost,http://localhost:5173"
+);
 
 const NTLM_OPTS = {
   domain: AD_DOMAIN,
-  domaincontroller: ntlmDomainControllerUrl(),
+  domaincontroller: ntlmDomainControllerUrl(AD_LDAP_URL, AD_BASE_DN),
   debug(...args) {
     console.log("[express-ntlm]", ...args);
   },
@@ -62,16 +58,6 @@ const NTLM_OPTS = {
     res.status(401).json({ error: "Invalid credentials." });
   },
 };
-
-/** ldapjs v3 removed ldap.escape — inline RFC 4515 escape for filter values. */
-function ldapEscape(value) {
-  return String(value)
-    .replace(/\\/g, "\\5c")
-    .replace(/\*/g, "\\2a")
-    .replace(/\(/g, "\\28")
-    .replace(/\)/g, "\\29")
-    .replace(/\0/g, "\\00");
-}
 
 const app = express();
 app.use(express.json());
@@ -251,7 +237,7 @@ app.post("/api/auth/login", async (req, res) => {
   }
 
   // Attempt to bind as the user to validate password
-  const userDn = username.includes("@") ? username : `${username}@${AD_DC.split(".").slice(1).join(".")}`;
+  const userDn = resolveLoginUserDn(username, AD_DC);
   const verifyClient = ldap.createClient({ url: `ldap://${AD_DC}` });
 
   verifyClient.on("error", (err) => {
@@ -282,8 +268,7 @@ app.post("/api/auth/login", async (req, res) => {
 const JWT_REFRESH_GRACE_SEC = parseInt(process.env.JWT_REFRESH_GRACE_SEC || "900", 10);
 
 app.post("/api/auth/refresh", (req, res) => {
-  const authHeader = req.headers.authorization || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+  const token = parseBearerToken(req.headers.authorization);
   if (!token) return res.status(401).json({ error: "No token." });
 
   try {
@@ -293,17 +278,12 @@ app.post("/api/auth/refresh", (req, res) => {
     } catch (err) {
       if (err.name !== "TokenExpiredError") throw err;
       decoded = jwt.verify(token, JWT_SECRET, { ignoreExpiration: true });
-      const expiredBy = Math.floor(Date.now() / 1000) - decoded.exp;
-      if (expiredBy > JWT_REFRESH_GRACE_SEC) {
+      if (refreshGraceExceeded(decoded, JWT_REFRESH_GRACE_SEC)) {
         return res.status(401).json({ error: "Token expired." });
       }
     }
 
-    const user = {
-      username: decoded.username,
-      name: decoded.name || decoded.username,
-      email: decoded.email || "",
-    };
+    const user = userFromJwtPayload(decoded);
     if (!user.username) return res.status(401).json({ error: "Invalid token payload." });
     res.json({ token: signToken(user), user });
   } catch {
@@ -313,12 +293,11 @@ app.post("/api/auth/refresh", (req, res) => {
 
 // ── Route 4: Token profile ───────────────────────────────────────────────────
 app.get("/api/auth/me", (req, res) => {
-  const authHeader = req.headers.authorization || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+  const token = parseBearerToken(req.headers.authorization);
   if (!token) return res.status(401).json({ error: "No token." });
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    res.json({ user: { username: decoded.username, name: decoded.name, email: decoded.email } });
+    res.json({ user: userFromJwtPayload(decoded) });
   } catch {
     res.status(401).json({ error: "Invalid or expired token." });
   }
@@ -327,13 +306,17 @@ app.get("/api/auth/me", (req, res) => {
 // ── Health ────────────────────────────────────────────────────────────────────
 app.get("/health", (_req, res) => res.json({ status: "ok", service: "bt-upload-auth-server" }));
 
-app.listen(PORT, () => {
-  console.log(`[auth-server] Listening on port ${PORT}`);
-  console.log(`[auth-server] LDAP url: ${AD_LDAP_URL}  Base: ${AD_BASE_DN}`);
-  console.log(`[auth-server] NTLM domain: ${AD_DOMAIN}  DC: ${ntlmDomainControllerUrl()}`);
-  console.log(`[auth-server] CORS origins: ${CORS_ORIGINS.join(", ")}`);
-  probeLdap().then(({ ok, detail }) => {
-    if (ok) console.log("[auth-server] LDAP startup probe: OK");
-    else console.error("[auth-server] LDAP startup probe FAILED:", detail);
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`[auth-server] Listening on port ${PORT}`);
+    console.log(`[auth-server] LDAP url: ${AD_LDAP_URL}  Base: ${AD_BASE_DN}`);
+    console.log(`[auth-server] NTLM domain: ${AD_DOMAIN}  DC: ${ntlmDomainControllerUrl(AD_LDAP_URL, AD_BASE_DN)}`);
+    console.log(`[auth-server] CORS origins: ${CORS_ORIGINS.join(", ")}`);
+    probeLdap().then(({ ok, detail }) => {
+      if (ok) console.log("[auth-server] LDAP startup probe: OK");
+      else console.error("[auth-server] LDAP startup probe FAILED:", detail);
+    });
   });
-});
+}
+
+module.exports = { app };

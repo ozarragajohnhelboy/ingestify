@@ -4,7 +4,10 @@
   "description": "NTLM → LDAP → JWT auth gateway for BT Upload App",
   "main": "auth-server.js",
   "scripts": {
-    "start": "node auth-server.js"
+    "start": "node auth-server.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -12,5 +15,10 @@
     "express-ntlm": "^2.6.1",
     "jsonwebtoken": "^9.0.2",
     "ldapjs": "^3.0.7"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "^2.1.9",
+    "supertest": "^7.0.0",
+    "vitest": "^2.1.9"
   }
 }

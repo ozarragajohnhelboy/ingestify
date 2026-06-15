@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 import os
 import queue
 import shutil
+import tarfile
 import threading
 import time
 import tempfile
 from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, AsyncIterator, Callable, Iterable, Iterator
 
 from google.api_core.exceptions import NotFound
 from sqlalchemy.orm import Session
@@ -234,6 +237,91 @@ def find_trj_blobs_iter(*, source_prefix: str) -> Iterator[Any]:
                 yield blob
     except NotFound:
         return
+
+
+def _matching_source_prefix(object_name: str, source_prefixes: list[str]) -> str | None:
+    normalized_name = str(object_name or "").replace("\\", "/")
+    for prefix in source_prefixes:
+        normalized_prefix = _normalize_prefix(prefix)
+        if not normalized_prefix:
+            continue
+        if normalized_name == normalized_prefix or normalized_name.startswith(f"{normalized_prefix}/"):
+            return normalized_prefix
+    return None
+
+
+def _tar_arcname_for_blob(object_name: str, source_prefix: str) -> str:
+    normalized_name = str(object_name or "").replace("\\", "/")
+    normalized_prefix = _normalize_prefix(source_prefix)
+    if normalized_prefix and normalized_name.startswith(f"{normalized_prefix}/"):
+        relative_name = normalized_name[len(normalized_prefix) + 1 :]
+    else:
+        relative_name = Path(normalized_name).name
+    return relative_name or Path(normalized_name).name
+
+
+def _disambiguate_tar_member_name(arcname: str, seen_names: dict[str, int]) -> str:
+    occurrence = seen_names.get(arcname, 0) + 1
+    seen_names[arcname] = occurrence
+    if occurrence == 1:
+        return arcname
+    return f"{occurrence:05d}-{arcname}"
+
+
+async def stream_trj_blobs_as_tar(
+    blobs: Iterable[Any],
+    *,
+    source_prefixes: list[str],
+    chunk_size: int = 64 * 1024,
+) -> AsyncIterator[bytes]:
+    """Stream TRJ blobs as a tar archive, yielding fixed-size byte chunks."""
+    normalized_prefixes = [
+        prefix
+        for prefix in (_normalize_prefix(value) for value in source_prefixes)
+        if prefix
+    ]
+    if not normalized_prefixes:
+        return
+
+    seen_names: dict[str, int] = {}
+    buffer = BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w|") as archive:
+        for blob in blobs:
+            object_name = str(getattr(blob, "name", "") or "")
+            if not object_name.lower().endswith(".trj"):
+                continue
+
+            matched_prefix = _matching_source_prefix(object_name, normalized_prefixes)
+            if matched_prefix is None:
+                continue
+
+            arcname = _disambiguate_tar_member_name(
+                _tar_arcname_for_blob(object_name, matched_prefix),
+                seen_names,
+            )
+            updated = getattr(blob, "updated", None)
+            mtime = updated.timestamp() if updated is not None else time.time()
+            size = int(getattr(blob, "size", 0) or 0)
+
+            if hasattr(blob, "open"):
+                with blob.open("rb") as stream:
+                    payload = stream.read()
+            else:
+                payload = blob.download_as_bytes()
+
+            info = tarfile.TarInfo(name=arcname)
+            info.size = len(payload) if payload else size
+            info.mtime = int(mtime)
+            archive.addfile(info, fileobj=BytesIO(payload))
+            await asyncio.sleep(0)
+
+    buffer.seek(0)
+    while True:
+        chunk = buffer.read(max(1, int(chunk_size)))
+        if not chunk:
+            break
+        yield chunk
+        await asyncio.sleep(0)
 
 
 def trj_blobs_exist(*, source_prefixes: list[str]) -> bool:

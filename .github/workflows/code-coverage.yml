@@ -1,0 +1,100 @@
+name: "Code Coverage Analysis"
+
+on:
+  pull_request:
+    branches: [ "main"]
+  push:
+    branches: [ "main"]
+
+jobs:
+  test-and-cover:
+    name: Coverage (${{ matrix.project }})
+    # Runs natively on your corporate devops-01 machine
+    runs-on: [self-hosted, Linux, X64]
+    
+    permissions:
+      code-quality: write
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # Categorized by matching technology stacks
+        include:
+          - project: 'backend'
+            type: 'python'
+            dir: './backend'
+          - project: 'frontend'
+            type: 'vitest'
+            dir: './frontend'
+          - project: 'auth-server'
+            type: 'vitest'
+            dir: './auth-server'
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    # ==========================================
+    # PYTHON MODULES (backend)
+    # ==========================================
+    - name: Set up Python
+      if: matrix.type == 'python'
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install Python dependencies
+      if: matrix.type == 'python'
+      working-directory: ${{ matrix.dir }}
+      run: |
+        python -m pip install --upgrade pip
+        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        pip install pytest pytest-cov
+
+    - name: Run Python Coverage
+      if: matrix.type == 'python'
+      working-directory: ${{ matrix.dir }}
+      # Outputs out-of-source Cobertura XML files to prevent monorepo conflicts
+      run: pytest --cov=./ --cov-report=xml:../${{ matrix.project }}-coverage.xml
+
+    # ==========================================
+    # NODE MODULES (Vitest + @vitest/coverage-v8)
+    # ==========================================
+    - name: Set up Node.js
+      if: matrix.type == 'vitest'
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+        cache: 'npm'
+        cache-dependency-path: '${{ matrix.dir }}/package-lock.json'
+
+    - name: Install Node dependencies
+      if: matrix.type == 'vitest'
+      working-directory: ${{ matrix.dir }}
+      run: npm ci
+
+    - name: Run Vitest coverage
+      if: matrix.type == 'vitest'
+      working-directory: ${{ matrix.dir }}
+      # 70% thresholds enforced in each project's vitest config
+      run: npm run test:coverage
+
+    # ==========================================
+    # REPORT INGESTION VIA CODE QUALITY INTERFACES
+    # ==========================================
+    - name: Upload Python Coverage Reports
+      if: matrix.type == 'python'
+      uses: actions/upload-code-coverage@v1
+      with:
+        file: ./${{ matrix.project }}-coverage.xml
+        language: Python
+        label: code-coverage/${{ matrix.project }}
+
+    - name: Upload Node coverage reports
+      if: matrix.type == 'vitest'
+      uses: actions/upload-code-coverage@v1
+      with:
+        file: ${{ matrix.dir }}/coverage/cobertura-coverage.xml
+        language: JavaScript
+        label: code-coverage/${{ matrix.project }}

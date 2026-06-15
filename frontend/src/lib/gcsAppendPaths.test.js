@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { applyGcsAppendPaths, resolveGcsAppendPath } from "./gcsAppendPaths.js";
+import {
+  applyGcsAppendPaths,
+  gcsUploadObjectName,
+  resolveGcsAppendPath,
+} from "./gcsAppendPaths.js";
 
 describe("resolveGcsAppendPath", () => {
   it("keeps path when unused", () => {
@@ -17,6 +21,21 @@ describe("resolveGcsAppendPath", () => {
     expect(resolveGcsAppendPath("Cars/26-99234.csv", taken)).toBe("Cars/26-99234(2).csv");
   });
 
+  it("normalizes backslashes and leading slashes", () => {
+    const taken = new Set();
+    expect(resolveGcsAppendPath("\\Cars\\26-99234.csv", taken)).toBe("Cars/26-99234.csv");
+  });
+
+  it("handles root-level filenames without extension", () => {
+    const taken = new Set(["readme"]);
+    expect(resolveGcsAppendPath("readme", taken)).toBe("readme(1)");
+  });
+
+  it("increments when stem already has (n) suffix", () => {
+    const taken = new Set(["26-99234(1).csv"]);
+    expect(resolveGcsAppendPath("26-99234(1).csv", taken)).toBe("26-99234(2).csv");
+  });
+
   it("handles duplicates within one batch", () => {
     const rows = [
       { generatedPath: "Cars/26-99234.csv" },
@@ -25,5 +44,17 @@ describe("resolveGcsAppendPath", () => {
     const out = applyGcsAppendPaths(rows, ["Cars/26-99234.csv"]);
     expect(out[0].uploadPath).toBe("Cars/26-99234(1).csv");
     expect(out[1].uploadPath).toBe("Cars/26-99234(2).csv");
+  });
+});
+
+describe("gcsUploadObjectName", () => {
+  it("prefers uploadPath when present", () => {
+    expect(
+      gcsUploadObjectName({ uploadPath: "Cars/a(1).csv", generatedPath: "Cars/a.csv" })
+    ).toBe("Cars/a(1).csv");
+  });
+
+  it("falls back to generatedPath", () => {
+    expect(gcsUploadObjectName({ generatedPath: "Cars/a.csv" })).toBe("Cars/a.csv");
   });
 });

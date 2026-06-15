@@ -648,7 +648,11 @@ def test_process_metrocount_payload_appends_for_same_hash_in_different_project(
     monkeypatch.setattr(
         metrocount_jobs.job_trans_store,
         "ensure_project",
-        lambda _db, project_ref: type("Proj", (), {"proj_id": f"proj-{project_ref}"})(),
+        lambda *_args, **_kwargs: type(
+            "Proj",
+            (),
+            {"proj_id": f"proj-{_args[1] if len(_args) > 1 else 'unknown'}"},
+        )(),
     )
     fake_dim = type("Dim", (), {"trans_id": "new-trans-id", "project_code": "PROJECT-B", "payload": {}, "file_name": "", "capture_date": None, "parsing_method": "", "status": ""})()
     fake_dim._payload_get = lambda _key, default=None: default  # noqa: ARG005
