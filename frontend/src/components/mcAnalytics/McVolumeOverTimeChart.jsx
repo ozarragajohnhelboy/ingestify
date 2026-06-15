@@ -49,11 +49,11 @@ export default function McVolumeOverTimeChart({
   const gapSpans = buildGapSpans(volumeAnomalies.data, "label", "count");
   const dataLen = volumeAnomalies.data.length;
   const xInterval = xAxisInterval(dataLen);
-  const xAxisHeight = dataLen > 12 ? 52 : 28;
+  const xAxisHeight = dataLen > 12 ? 90 : 40;
   const angleOpts = dataLen > 12
     ? { angle: -45, textAnchor: "end", height: xAxisHeight }
     : { height: xAxisHeight };
-  const chartMargin = chartMarginWithLabels({ left: -4 });
+  const chartMargin = chartMarginWithLabels({ left: -4, bottom: 5 });
   const TopLabel = (props) => {
     const { x, y, value } = props;
   
@@ -72,10 +72,17 @@ export default function McVolumeOverTimeChart({
       </text>
     );
   };
+  const chartHeight = 400;
+
   const scrollChart = (chartBody) => (
-    <McScrollableChart dataLength={dataLen} maxVisiblePoints={MAX_INTERVALS_PER_VIEW} height={240} d={d}>
+    <McScrollableChart
+      dataLength={dataLen}
+      maxVisiblePoints={MAX_INTERVALS_PER_VIEW}
+      height={chartHeight}
+      d={d}
+    >
       {(chartW) => (
-        <ResponsiveContainer width={chartW} height={240}>
+        <ResponsiveContainer width={chartW} height={chartHeight}>
           {chartBody()}
         </ResponsiveContainer>
       )}

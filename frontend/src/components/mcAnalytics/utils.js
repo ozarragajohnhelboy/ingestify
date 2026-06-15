@@ -314,7 +314,7 @@ export function hasDirectionTokenInFileName(fileName) {
 }
 
 export function detectSuddenShifts(series) {
-  const WINDOW = 4;
+  const WINDOW = 2;
   const Z_THRESHOLD = 3.5;
   const MIN_BASELINE = 5;
   const MIN_ABS_CHANGE = 5;
