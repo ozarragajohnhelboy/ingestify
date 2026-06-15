@@ -23,10 +23,15 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     return files.map((file, index) => {
       const rows = Array.isArray(file.rows) ? file.rows : [];
       const hasClassTypes = rows.some((row) => Array.isArray(row.types) && row.types.length > 0);
+      const resolvedKind = String(file.kind || "").toLowerCase();
       return {
         id: `mc-${file.trans_id || index}`,
         fileName: file.file_name || `Metrocount file ${index + 1}`,
-        kind: hasClassTypes ? "CLASS" : "VOLUME",
+        kind: resolvedKind === "class" || resolvedKind === "volume"
+          ? resolvedKind.toUpperCase()
+          : (hasClassTypes ? "CLASS" : "VOLUME"),
+        projectId: result?.project_id || "",
+        locIndex: file.loc_index || result?.location_id || "",
         rows,
         validation_report: null,
       };

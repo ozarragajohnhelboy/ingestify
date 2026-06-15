@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.db import get_engine
 from app.services.rabbitmq_admin import queue_health
 from app.services.bt_data_visual import get_data_visual_series
+from app.processors.metrocount import extract_mc_loc_index_from_filename
 from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
 from app.services.trans_object_store import fetch_mc_analytics_rows
 
@@ -39,6 +40,7 @@ class AppInfoResponse(BaseModel):
 class AnalyticsSearchRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
+    include_all_locations: bool = False
 
 
 class AnalyticsSearchResponse(BaseModel):
@@ -166,7 +168,18 @@ def _available_upload_types_from_sources(sources: list[str]) -> list[str]:
     return upload_types
 
 
-def _metrocount_dashboard_payload(*, proj_id: Any, loc_id: Any, loc_index: str) -> dict[str, Any]:
+def _metrocount_row_kind(rows: list[dict[str, Any]]) -> str:
+    has_class_types = any(bool(row.get("types")) for row in rows)
+    return "class" if has_class_types else "volume"
+
+
+def _metrocount_dashboard_payload(
+    *,
+    proj_id: Any,
+    loc_id: Any,
+    loc_index: str,
+    include_all_locations: bool = False,
+) -> dict[str, Any]:
     engine = get_engine()
     if engine is None:
         return {"ok": False, "files": [], "error": "Database is not configured."}
@@ -177,40 +190,82 @@ def _metrocount_dashboard_payload(*, proj_id: Any, loc_id: Any, loc_index: str) 
                 SELECT
                   d.trans_id::text,
                   d.file_name,
-                  d.created_at
+                  d.created_at,
+                  COALESCE(
+                    NULLIF(d.payload->>'loc_index', ''),
+                    (
+                      SELECT dl.loc_index
+                      FROM tbl_job_trans t
+                      JOIN dim_loc dl ON dl.loc_id = t.loc_id
+                      WHERE t.trans_id = d.trans_id
+                        AND dl.proj_id = :proj_id
+                      LIMIT 1
+                    )
+                  ) AS resolved_loc_index
                 FROM dim_job_trans d
                 WHERE d.proj_id = :proj_id
                   AND d.trans_type = 'source_file'
                   AND d.source IN ('mc', 'mc_txt', 'mc_txt_api')
                   AND (
-                    EXISTS (
-                      SELECT 1
-                      FROM tbl_job_trans t
-                      WHERE t.trans_id = d.trans_id
-                        AND t.loc_id = :loc_id
-                      LIMIT 1
+                    :include_all_locations = TRUE
+                    OR (
+                      EXISTS (
+                        SELECT 1
+                        FROM tbl_job_trans t
+                        WHERE t.trans_id = d.trans_id
+                          AND t.loc_id = :loc_id
+                        LIMIT 1
+                      )
+                      OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
+                      OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
                     )
-                    OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                    OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
                   )
                 ORDER BY d.created_at DESC
-                LIMIT 6
+                LIMIT :row_limit
                 """
             ),
-            {"proj_id": proj_id, "loc_id": loc_id, "loc_index": loc_index},
+            {
+                "proj_id": proj_id,
+                "loc_id": loc_id,
+                "loc_index": loc_index,
+                "include_all_locations": include_all_locations,
+                "row_limit": 500 if include_all_locations else 6,
+            },
         ).fetchall()
-        files = []
-        for trans_id, file_name, created_at in rows:
+
+        files: list[dict[str, Any]] = []
+        latest_by_loc_and_kind: set[tuple[str, str]] = set()
+        for trans_id, file_name, created_at, resolved_loc_index in rows:
             db_rows = _mc_rows_for_trans(conn, trans_id=str(trans_id))
+            if not db_rows:
+                continue
+            kind = _metrocount_row_kind(db_rows)
+            file_loc_index = (
+                str(resolved_loc_index or "").strip()
+                or extract_mc_loc_index_from_filename(str(file_name or ""))
+                or ""
+            )
+            if include_all_locations:
+                dedupe_key = (file_loc_index.lower(), kind)
+                if dedupe_key in latest_by_loc_and_kind:
+                    continue
+                latest_by_loc_and_kind.add(dedupe_key)
             files.append(
                 {
                     "trans_id": str(trans_id),
                     "file_name": str(file_name or ""),
                     "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+                    "loc_index": file_loc_index,
+                    "kind": kind,
                     "rows": db_rows,
                 }
             )
-    return {"ok": True, "files": files, "source": "mc"}
+    return {
+        "ok": True,
+        "files": files,
+        "source": "mc",
+        "include_all_locations": include_all_locations,
+    }
 
 
 def _bt_dashboard_payload(*, project_code: str, proj_id: Any, loc_id: Any, loc_index: str) -> dict[str, Any]:
@@ -312,6 +367,7 @@ def read_app_info() -> AppInfoResponse:
 def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchResponse:
     project_id = str(body.project_id or "").strip()
     location_id = str(body.location_id or "").strip()
+    include_all_locations = bool(body.include_all_locations)
     engine = get_engine()
     if engine is None:
         raise HTTPException(status_code=500, detail="Database is not configured.")
@@ -334,7 +390,12 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
 
     if "metrocount" in available_upload_types:
         try:
-            metrocount = _metrocount_dashboard_payload(proj_id=proj_id, loc_id=loc_id, loc_index=loc_index)
+            metrocount = _metrocount_dashboard_payload(
+                proj_id=proj_id,
+                loc_id=loc_id,
+                loc_index=loc_index,
+                include_all_locations=include_all_locations,
+            )
         except Exception as exc:
             metrocount = {"ok": False, "files": [], "error": f"Metrocount analytics lookup failed: {exc}"}
     else:
