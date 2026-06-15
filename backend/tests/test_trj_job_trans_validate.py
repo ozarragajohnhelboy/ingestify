@@ -7,6 +7,8 @@ from app.services.trj_job_trans_validate import (
     _find_missing_trj_file_windows,
     _invalid_type_code_summary,
     _latest_trj_run,
+    _trj_analytics_rows_for_run,
+    _trj_files_for_run,
 )
 
 
@@ -153,3 +155,69 @@ def test_latest_trj_run_falls_back_to_latest_source_file_parent() -> None:
     assert len(conn.calls) == 2
     assert conn.calls[1][1]["path_fragment"] == "25-360104/160208/"
     assert "ORDER BY MAX(f.created_at) DESC" in conn.calls[1][0]
+
+
+def test_trj_file_validation_counts_use_trans_object_join() -> None:
+    class _Result:
+        def fetchall(self):
+            return [
+                (
+                    "file-trans",
+                    "20240101_080000.trj",
+                    datetime(2024, 1, 1, 8, 0),
+                    datetime(2024, 1, 1, 8, 0),
+                    {"trajectory_count": 1},
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                )
+            ]
+
+    class _Conn:
+        def __init__(self):
+            self.sql = ""
+
+        def execute(self, statement, params):
+            self.sql = str(statement)
+            return _Result()
+
+    conn = _Conn()
+
+    files = _trj_files_for_run(conn, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+    assert files[0]["row_count"] == 1
+    assert "LEFT JOIN trans_object o ON o.trans_id = t.id" in conn.sql
+    assert "COUNT(DISTINCT t.id) AS row_count" in conn.sql
+    assert "o.movement" in conn.sql
+
+
+def test_trj_analytics_rows_use_trans_object_values() -> None:
+    interval = datetime(2024, 1, 1, 8, 0)
+
+    class _Result:
+        def fetchall(self):
+            return [("file-trans", interval, "ST", "N", "S", "FHWA1", 2, 42.5)]
+
+    class _Conn:
+        def __init__(self):
+            self.sql = ""
+
+        def execute(self, statement, params):
+            self.sql = str(statement)
+            return _Result()
+
+    conn = _Conn()
+
+    by_file = _trj_analytics_rows_for_run(conn, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+    assert by_file["file-trans"][0]["movement"] == "ST"
+    assert by_file["file-trans"][0]["types"] == ["FHWA1"]
+    assert by_file["file-trans"][0]["count_value"] == 2
+    assert "JOIN trans_object o ON o.trans_id = t.id" in conn.sql
+    assert "t.interval_start" in conn.sql
+    assert "o.types" in conn.sql
