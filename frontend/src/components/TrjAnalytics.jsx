@@ -14,10 +14,6 @@ import {
   ReferenceArea,
   ResponsiveContainer,
   Brush,
-  PieChart,
-  Pie,
-  Cell,
-  Legend,
 } from "recharts";
 
 const FHWA_NAMES = [
@@ -308,24 +304,6 @@ function ChartTip({ active, payload, label, d }) {
           <strong>{Number(p.value).toLocaleString()}</strong> {p.name}
         </p>
       ))}
-    </div>
-  );
-}
-
-function ClassTip({ active, payload, label, d }) {
-  if (!active || !payload?.length) return null;
-  const num = parseInt(String(label ?? "").replace(/^FHWA/i, "").replace(/^C/i, ""), 10);
-  const title = Number.isFinite(num) && num >= 1 && num <= FHWA_NAMES.length
-    ? `FHWA ${num} - ${FHWA_NAMES[num - 1]}`
-    : String(label ?? "");
-  return (
-    <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
-      <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>
-        FHWA {num} — {FHWA_NAMES[num - 1] ?? label}
-      </p>
-      <p style={{ color: payload[0].color }}>
-        <strong>{Number(payload[0].value).toLocaleString()}</strong> vehicles
-      </p>
     </div>
   );
 }

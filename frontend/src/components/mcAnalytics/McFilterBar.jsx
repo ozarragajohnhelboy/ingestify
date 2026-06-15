@@ -137,11 +137,6 @@ export default function McFilterBar({
   minIntervalMinutes = 1,
   selectedDays = [0, 1, 2, 3, 4, 5, 6],
   setSelectedDays,
-  // Extended optional props — all have internal fallback state
-  volumeRange: extVolumeRange,
-  setVolumeRange: extSetVolumeRange,
-  showAnomaliesOnly: extShowAnomalies,
-  setShowAnomaliesOnly: extSetShowAnomalies,
   dateRangeStart: extDateStart,
   setDateRangeStart: extSetDateStart,
   dateRangeEnd: extDateEnd,
@@ -149,17 +144,10 @@ export default function McFilterBar({
 }) {
   const { card } = theme;
 
-  // ── Internal state fallbacks for new optional props ─────────────────────────
-  const [intVolumeRange,    setIntVolumeRange]    = useState({ min: "", max: "" });
-  const [intShowAnomalies,  setIntShowAnomalies]  = useState(false);
-  const [intDateStart,      setIntDateStart]      = useState("");
-  const [intDateEnd,        setIntDateEnd]        = useState("");
+  const [intDateStart, setIntDateStart] = useState("");
+  const [intDateEnd, setIntDateEnd] = useState("");
 
-  const volumeRange        = extVolumeRange        ?? intVolumeRange;
-  const setVolumeRange     = extSetVolumeRange     ?? setIntVolumeRange;
-  const showAnomaliesOnly  = extShowAnomalies      ?? intShowAnomalies;
-  const setShowAnomaliesOnly = extSetShowAnomalies ?? setIntShowAnomalies;
-  const dateRangeStart     = extDateStart          ?? intDateStart;
+  const dateRangeStart = extDateStart ?? intDateStart;
   const setDateRangeStart  = extSetDateStart       ?? setIntDateStart;
   const dateRangeEnd       = extDateEnd            ?? intDateEnd;
   const setDateRangeEnd    = extSetDateEnd         ?? setIntDateEnd;
@@ -175,12 +163,12 @@ export default function McFilterBar({
   const isCsvOnlyMode = exportFormats.length === 1 && exportFormats[0].value === "csv";
 
   // ── Export state ────────────────────────────────────────────────────────────
-  const [exportFormat,    setExportFormat]    = useState(exportFormats[0]?.value || "csv");
-  const [includeMetadata, setIncludeMetadata] = useState(false);
-  const [includeStats,    setIncludeStats]    = useState(true);
-  const [appendTimestamp, setAppendTimestamp] = useState(false);
-  const [customFileName,  setCustomFileName]  = useState("");
-  const [exportAllDirections, setExportAllDirections] = useState(false);
+  const [exportFormat] = useState(exportFormats[0]?.value || "csv");
+  const [includeMetadata] = useState(false);
+  const [includeStats] = useState(true);
+  const [appendTimestamp] = useState(false);
+  const [customFileName, setCustomFileName] = useState("");
+  const [exportAllDirections] = useState(false);
   const [exportLoading,   setExportLoading]   = useState(false);
   const activeFileDirection = parseDirectionFileMeta(activeFile?.fileName);
   const allDirectionalFiles = latestDirectionalFiles(analyticsRows, activeFile, kind);

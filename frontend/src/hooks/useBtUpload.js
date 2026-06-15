@@ -19,7 +19,6 @@ import {
   createMetrocountBucket,
   findMetrocountCrossGroupDuplicateFiles,
 } from "./metrocountUpload.js";
-import { ensureValidAuth, waitForAuthToken } from "../api/ad.js";
 import {
   collectFilesFromDirectoryHandle,
   collectFilesFromDropDirectory,
@@ -40,7 +39,6 @@ import {
   dbPlotType,
   checkProjectIdMajorityMismatch,
   findFilesWithoutProjectCode,
-  getBaseName,
   getExtension,
   isBtLocationsListPath,
   inferDominantManualCountProject,
@@ -55,7 +53,6 @@ import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   UPLOAD_TABS,
   resolveMetrocountProjectRef,
-  metrocountProjectDisplayLabel,
   metrocountUploadScopeKey,
 } from "../lib/uploadConstants.js";
 import {
@@ -72,11 +69,6 @@ import {
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
-function resolveProjectCodeForDb(manualCountProject, projectPathSegments) {
-  if (manualCountProject) return manualCountProject;
-  if (projectPathSegments?.length) return projectPathSegments.join("-");
-  return null;
-}
 
 function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
   const incoming = String(uploadHash || "").trim().toLowerCase();
@@ -521,7 +513,6 @@ export function useBtUpload(shell = {}) {
     postUploadMinimalUi &&
     plottableUploadedCsvs.length > 0 &&
     Boolean(destinationPrefix);
-  const showTrjDbValidationTab = false;
   const showDbValidationTab = showBtDbValidationTab;
 
   const hasActiveSession = useMemo(() => {

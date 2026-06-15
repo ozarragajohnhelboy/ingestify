@@ -41,7 +41,6 @@ export async function executeResumableUpload(
   const resolvedIsLocListFn = uploadConfig.isLocationsListFn ?? isLocationsListPlotPath;
   const bulkPlotEnabled = Boolean(uploadConfig.bulkPlotEnabled);
   const refreshedConcurrent = limits.max_concurrent_resumable;
-  const bucket = limits.bucket || "";
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
     return { uploaded: [], errorItems: [], failedRows: [], plotPromises: [], plotItems: [] };
