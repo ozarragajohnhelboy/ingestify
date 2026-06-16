@@ -1,10 +1,10 @@
 """Build ALG-style report exports for the latest TRJ ingest run (DB-only).
 
-Both reports are sourced exclusively from the database by reusing the same run
+Reports are sourced exclusively from the database by reusing the same run
 resolution and analytics-row query the DB-Check validation uses (so the export
 reflects the latest uploaded TRJ run with no client-side aggregation).
 
-Volume — single CSV mirroring the visible "Totals" sheet of the ALG report:
+Volume — single .xlsx mirroring the visible "Totals" sheet of the ALG report:
     Row 1 : Project ID & Loc, <project-location id>
     Row 2 : TIME, <movements present...>, Total
     Rows  : one per continuous 15-min interval (zero-filled), counts per movement, row Total
@@ -17,16 +17,27 @@ the movement pivot. Each sheet:
     Row 2 : TIME, FHWA1..FHWA13, Total      (movement sheets)
             TIME, <movements...>, Total      (Totals sheet)
     Rows  : one per continuous 15-min interval (zero-filled)
+
+Speed — single .xlsx, one row per detected trajectory:
+    Row 1 : Object Class, Entry, Exit, Lane, Entry Time, Exit Time, Speed
+    Rows  : object class / entry / exit / lane / speed from the DB; Entry and Exit
+            Time computed as file_start + start_frame|end_frame / 25 fps, where
+            file_start is parsed from the TRJ filename's capture timestamp.
+    Write-only .xlsx so Excel can display Entry Time and Exit Time with seconds
+    instead of applying its default minute-only CSV date format.
 """
 from __future__ import annotations
 
-import csv
 import io
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Iterator
 
 import openpyxl
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.utils import get_column_letter
+from sqlalchemy import text
 
 from app.db import get_engine
 from app.services.alg_parity import floor_to_15_min, get_project_base
@@ -34,13 +45,17 @@ from app.services.trj_job_trans_validate import (
     _latest_trj_run,
     _trj_analytics_rows_for_run,
     _trj_run_by_trans_id,
+    _type_tokens_from_value,
 )
 
 _INTERVAL_STEP = timedelta(minutes=15)
-_CSV_MEDIA_TYPE = "text/csv; charset=utf-8"
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-# Excel date format used by the ALG report's TIME column.
-_TIME_NUMBER_FORMAT = "mm/dd/yy hh:mm AM/PM"
+_XLSX_MAX_ROWS = 1_048_576
+# Frames per second used to turn trajectory frame numbers into wall-clock times.
+_FPS = 25.0
+# Date formats used by the ALG reports.
+_TIME_NUMBER_FORMAT = "mm/dd/yy hh:mm AM/PM"          # Volume/Class TIME column (Excel)
+_SPEED_TIME_NUMBER_FORMAT = "m/d/yyyy h:mm:ss"        # Speed Entry/Exit Time columns (Excel)
 
 # Canonical turning-movement order for report headers/sheets. Only movements that
 # actually have data are emitted; any non-standard movements are appended sorted.
@@ -54,6 +69,7 @@ _MOVEMENT_ORDER = [
 _FHWA_CLASSES = list(range(1, 14))  # FHWA1..FHWA13
 _FHWA_COLUMNS = [f"FHWA{n}" for n in _FHWA_CLASSES]
 _FHWA_TOKEN_RE = re.compile(r"^FHWA(\d{1,2})$")
+_SPEED_HEADERS = ["Object Class", " Entry", " Exit", " Lane", " Entry Time", " Exit Time", " Speed"]
 
 
 def _parse_interval(value: Any) -> datetime | None:
@@ -117,10 +133,11 @@ def _continuous_intervals(intervals: set[datetime]) -> list[datetime]:
     return slots
 
 
-def _resolve_run_rows(
+@contextmanager
+def _open_run(
     project_code: str, location_id: str, run_trans_id: str | None
-) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
-    """Resolve the target run and its analytics rows, or raise LookupError."""
+) -> Iterator[tuple[Any, dict[str, Any]]]:
+    """Yield (connection, run) for the target TRJ run, or raise LookupError."""
     engine = get_engine()
     if engine is None:
         raise RuntimeError("Database is not configured.")
@@ -130,8 +147,77 @@ def _resolve_run_rows(
             run = _latest_trj_run(conn, project_code=project_code, location_id=location_id)
         if not run:
             raise LookupError("No completed TRJ ingest run found for this project/location.")
-        analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
-    return run, analytics_rows_by_file
+        yield conn, run
+
+
+def _object_class(types: Any) -> str:
+    """First FHWA token (e.g. 'FHWA2') from a row's types, falling back to the first token."""
+    tokens = _type_tokens_from_value(types)
+    for token in tokens:
+        if _FHWA_TOKEN_RE.match(token):
+            return token
+    return tokens[0] if tokens else ""
+
+
+def _frame_time(file_start: Any, frame: Any) -> datetime | None:
+    """Wall-clock time of a trajectory frame: file_start + frame / 25 fps."""
+    if not isinstance(file_start, datetime) or frame is None:
+        return None
+    dt = file_start + timedelta(seconds=float(frame) / _FPS)
+    return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
+
+
+def _speed_time_cell(ws: Any, file_start: Any, frame: Any) -> WriteOnlyCell:
+    """Excel datetime cell for speed entry/exit times, truncated to displayed seconds."""
+    dt = _frame_time(file_start, frame)
+    cell = WriteOnlyCell(ws, value=dt.replace(microsecond=0) if dt is not None else "")
+    if dt is not None:
+        cell.number_format = _SPEED_TIME_NUMBER_FORMAT
+    return cell
+
+
+def _interval_time_cell(ws: Any, interval: datetime) -> WriteOnlyCell:
+    cell = WriteOnlyCell(ws, value=interval)
+    cell.number_format = _TIME_NUMBER_FORMAT
+    return cell
+
+
+def _create_speed_sheet(wb: openpyxl.Workbook, sheet_number: int) -> Any:
+    ws = wb.create_sheet(title="Speed" if sheet_number == 1 else f"Speed {sheet_number}")
+    ws.freeze_panes = "A2"
+    ws.column_dimensions["A"].width = 14
+    ws.column_dimensions["B"].width = 12
+    ws.column_dimensions["C"].width = 12
+    ws.column_dimensions["D"].width = 10
+    ws.column_dimensions["E"].width = 22
+    ws.column_dimensions["F"].width = 22
+    ws.column_dimensions["G"].width = 10
+    # Header labels match the ALG report exactly (note the leading spaces on B-G).
+    ws.append(_SPEED_HEADERS)
+    return ws
+
+
+# One row per trajectory for the latest run: object class, entry/exit, lane, frames, speed.
+_SPEED_ROWS_SQL = text(
+    """
+    SELECT
+      d.capture_date,
+      o.types,
+      o.entry_name,
+      o.exit_name,
+      t.lane,
+      t.start_frame,
+      t.end_frame,
+      t.speed
+    FROM dim_job_trans d
+    JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+    JOIN trans_object o ON o.trans_object_id = t.trans_object_id
+    WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
+      AND d.trans_type = 'source_file'
+      AND d.source = 'trj'
+    ORDER BY d.capture_date NULLS LAST, t.start_frame NULLS LAST
+    """
+)
 
 
 def build_trj_volume_report(
@@ -140,8 +226,9 @@ def build_trj_volume_report(
     location_id: str = "",
     run_trans_id: str | None = None,
 ) -> tuple[str, bytes, str]:
-    """Return (filename, content, media_type) for the latest run's volume totals (single CSV)."""
-    run, analytics_rows_by_file = _resolve_run_rows(project_code, location_id, run_trans_id)
+    """Return (filename, content, media_type) for the latest run's volume totals (single .xlsx)."""
+    with _open_run(project_code, location_id, run_trans_id) as (conn, run):
+        analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
     combined_id = _combined_project_location(project_code, location_id, run.get("payload") or {})
 
     # Pivot all files of the run combined: (interval, movement) -> summed count.
@@ -161,10 +248,14 @@ def build_trj_volume_report(
 
     movements = _ordered_movements(present_movements)
 
-    out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow(["Project ID & Loc", combined_id])
-    writer.writerow(["TIME", *movements, "Total"])
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet(title="Totals")
+    ws.freeze_panes = "A3"
+    ws.column_dimensions["A"].width = 22
+    for column_index in range(2, len(movements) + 3):
+        ws.column_dimensions[get_column_letter(column_index)].width = 12
+    ws.append(["Project ID & Loc", combined_id])
+    ws.append(["TIME", *movements, "Total"])
 
     column_totals = {m: 0 for m in movements}
     grand_total = 0
@@ -175,11 +266,13 @@ def build_trj_volume_report(
         for movement, value in zip(movements, row_vals):
             column_totals[movement] += value
         grand_total += row_total
-        writer.writerow([interval.strftime("%m/%d/%Y %H:%M"), *row_vals, row_total])
-    writer.writerow(["Total", *[column_totals[m] for m in movements], grand_total])
+        ws.append([_interval_time_cell(ws, interval), *row_vals, row_total])
+    ws.append(["Total", *[column_totals[m] for m in movements], grand_total])
 
-    filename = f"{combined_id}_ALG Report - Volume.csv"
-    return filename, out.getvalue().encode("utf-8-sig"), _CSV_MEDIA_TYPE
+    bio = io.BytesIO()
+    wb.save(bio)
+    filename = f"{combined_id}_ALG Report - Volume.xlsx"
+    return filename, bio.getvalue(), _XLSX_MEDIA_TYPE
 
 
 def build_trj_class_report(
@@ -189,7 +282,8 @@ def build_trj_class_report(
     run_trans_id: str | None = None,
 ) -> tuple[str, bytes, str]:
     """Return (filename, content, media_type) for the FHWA class breakdown (multi-tab .xlsx)."""
-    run, analytics_rows_by_file = _resolve_run_rows(project_code, location_id, run_trans_id)
+    with _open_run(project_code, location_id, run_trans_id) as (conn, run):
+        analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
     combined_id = _combined_project_location(project_code, location_id, run.get("payload") or {})
 
     # Pivot: movement -> interval -> {fhwa class number -> summed count}.
@@ -248,4 +342,50 @@ def build_trj_class_report(
     bio = io.BytesIO()
     wb.save(bio)
     filename = f"{combined_id}_ALG Report - Class.xlsx"
+    return filename, bio.getvalue(), _XLSX_MEDIA_TYPE
+
+
+def build_trj_speed_report(
+    *,
+    project_code: str = "",
+    location_id: str = "",
+    run_trans_id: str | None = None,
+) -> tuple[str, bytes, str]:
+    """Return (filename, content, media_type) for the per-trajectory speed listing (single .xlsx).
+
+    One row per detected object: object class, entry/exit direction, lane, and speed
+    come straight from the DB; entry/exit times are computed as file_start + frame/25fps,
+    where file_start is the TRJ file's capture timestamp. Rows are streamed from a
+    server-side cursor into a write-only workbook so Excel displays seconds on
+    Entry Time and Exit Time.
+    """
+    wb = openpyxl.Workbook(write_only=True)
+    sheet_number = 1
+    rows_in_sheet = 0
+    ws = _create_speed_sheet(wb, sheet_number)
+
+    with _open_run(project_code, location_id, run_trans_id) as (conn, run):
+        combined_id = _combined_project_location(project_code, location_id, run.get("payload") or {})
+        result = conn.execution_options(stream_results=True).execute(
+            _SPEED_ROWS_SQL, {"run_trans_id": run["trans_id"]}
+        )
+        for capture_date, types, entry_name, exit_name, lane, start_frame, end_frame, speed in result:
+            if rows_in_sheet >= _XLSX_MAX_ROWS - 1:
+                sheet_number += 1
+                rows_in_sheet = 0
+                ws = _create_speed_sheet(wb, sheet_number)
+            ws.append([
+                _object_class(types),
+                entry_name,
+                exit_name,
+                lane,
+                _speed_time_cell(ws, capture_date, start_frame),
+                _speed_time_cell(ws, capture_date, end_frame),
+                "" if speed is None else float(speed),
+            ])
+            rows_in_sheet += 1
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    filename = f"{combined_id}_ALG Report - Speed.xlsx"
     return filename, bio.getvalue(), _XLSX_MEDIA_TYPE

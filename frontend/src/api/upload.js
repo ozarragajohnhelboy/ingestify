@@ -82,9 +82,9 @@ export async function validateTrjJobTransData(payload, requestId) {
 
 /**
  * Download an ALG-style report of the latest TRJ ingest run (DB-only).
- * Volume returns a CSV; Class returns a multi-tab .xlsx. Triggers a browser
- * download and resolves once the file has been saved.
- * @param {{ kind?: "volume" | "class"; project_id?: string; location_id?: string; run_trans_id?: string | null }} payload
+ * Volume, Class, and Speed return .xlsx files. Triggers a browser download and
+ * resolves once the file has been saved.
+ * @param {{ kind?: "volume" | "class" | "speed"; project_id?: string; location_id?: string; run_trans_id?: string | null }} payload
  * @param {string | undefined} requestId
  */
 export async function exportTrjReport(payload, requestId) {
@@ -92,13 +92,15 @@ export async function exportTrjReport(payload, requestId) {
   const response = await api.post(
     "/trj-ingest/export",
     { kind, ...payload },
-    { headers: correlationHeaders(requestId), responseType: "blob", timeout: 120000 }
+    // Speed is one row per trajectory and can be very large, so allow well past the
+    // default — the backend builds the whole file before the response returns.
+    { headers: correlationHeaders(requestId), responseType: "blob", timeout: 600000 }
   );
   const contentType = response.headers?.["content-type"] || "application/octet-stream";
   const blob = new Blob([response.data], { type: contentType });
   const disposition = response.headers?.["content-disposition"] || "";
   const match = /filename="?([^"]+)"?/i.exec(disposition);
-  const filename = match?.[1] || `TRJ_${kind}.${kind === "class" ? "xlsx" : "csv"}`;
+  const filename = match?.[1] || `TRJ_${kind}.xlsx`;
   const url = window.URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

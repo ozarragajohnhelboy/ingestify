@@ -19,7 +19,11 @@ from app.services.gcs_client import get_gcs_client
 from app.services.rabbitmq_client import publish_message
 from app.services.raw_ingest import validate_trj_payload_schema
 from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
-from app.services.trj_report_export import build_trj_class_report, build_trj_volume_report
+from app.services.trj_report_export import (
+    build_trj_class_report,
+    build_trj_speed_report,
+    build_trj_volume_report,
+)
 from app.services.trj_ingest import (
     build_trj_source_prefix,
     find_trj_blobs,
@@ -344,13 +348,14 @@ def validate_trj_job_trans_endpoint(
 _EXPORT_BUILDERS = {
     "volume": build_trj_volume_report,
     "class": build_trj_class_report,
+    "speed": build_trj_speed_report,
 }
 
 
 @router.post("/export")
 @limiter.limit(_RL_TRJ_INGEST)
 def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
-    """Stream an ALG-style report of the latest TRJ ingest run (kind: volume | class)."""
+    """Stream an ALG-style report of the latest TRJ ingest run (kind: volume | class | speed)."""
     kind = str(body.kind or "volume").strip().lower()
     builder = _EXPORT_BUILDERS.get(kind)
     if builder is None:

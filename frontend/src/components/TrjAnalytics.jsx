@@ -393,7 +393,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [direction, setDirection] = useState("all");
   const [chartTab, setChartTab] = useState("overview");
   const [overviewTab, setOverviewTab] = useState("volume");
-  // Export dropdown. Volume downloads an ALG-style CSV from the DB; Class/Speed are placeholders.
+  // Export dropdown. Volume, Class, and Speed download ALG-style .xlsx reports from the DB.
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
   const [exportBusy, setExportBusy] = useState(false);
@@ -1570,7 +1570,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {[
                   { id: "volume", label: "Volume" },
                   { id: "class", label: "Class" },
-                  { id: "speed", label: "Speed (coming soon)" },
+                  { id: "speed", label: "Speed" },
                 ].map((opt) => (
                   <label
                     key={opt.id}
@@ -1590,15 +1590,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {exportError && (
                   <p className={`px-1.5 py-1 text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{exportError}</p>
                 )}
+                {exportBusy && <div className="trj-export-bar mt-1.5 mx-0.5" aria-hidden="true" />}
                 <button
                   type="button"
                   disabled={exportBusy || (!exportSel.volume && !exportSel.class && !exportSel.speed)}
                   onClick={async () => {
                     setExportError("");
-                    // Volume and Class are wired up; Speed is still a placeholder.
                     const kinds = [];
                     if (exportSel.volume) kinds.push("volume");
                     if (exportSel.class) kinds.push("class");
+                    if (exportSel.speed) kinds.push("speed");
                     if (!kinds.length) return;
                     setExportBusy(true);
                     try {
