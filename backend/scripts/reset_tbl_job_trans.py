@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
-import app.models.generator  # noqa: F401
 from app.db import get_engine
 from app.models.generator import JobTrans
 from app.services.vehicle_type_seed import ensure_vehicle_type_schema
