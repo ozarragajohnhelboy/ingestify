@@ -86,6 +86,152 @@ function fmtHeatVal(value) {
   return n.toLocaleString();
 }
 
+// Compact percentage label for the class-composition cells. Keeps the value
+// readable inside a 24px box: rounds to whole %, but never collapses a real
+// (non-zero) share to "0" — tiny shares render as "<1".
+function fmtPct(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n < 1) return "<1";
+  if (n >= 99.5) return "100";
+  return String(Math.round(n));
+}
+
+// Reusable interactive heatmap. Shared by the volume Hour×Day grid, the class
+// count grid, the speed grid and the class-percentage grid. Each call site maps
+// its native data into a normalized model (rows → cells with a precomputed
+// color / display / readout) and the component handles the interactive layer:
+// hover readout, row+column cross-highlight, focus dimming and cell zoom. Hover
+// state is local so moving the cursor never re-renders the whole analytics view.
+//
+// Props:
+//   columns: [{ key, label }]
+//   rows:    [{ key, label, cells: [{ value, display, missing, color, primary, secondary }] }]
+//   renderHeaderLabel(col, idx): node for the rotated/horizontal column header
+//   rowLabelWidthClass / cellWidthClass / headerWrapClass / legendPadClass: layout
+//   legendLow / legendHigh: gradient endpoint captions
+function InteractiveHeatmap({
+  d, card, secTitle, heatGradient, missingCellBg, accentColor,
+  title, columns, rows, renderHeaderLabel,
+  rowLabelWidthClass, cellWidthClass, headerWrapClass, legendPadClass,
+  legendLow, legendHigh, hasMissing,
+}) {
+  const [hover, setHover] = useState(null); // { r, c }
+  const muted = d ? "text-slate-500" : "text-slate-400";
+
+  const hRow = hover ? rows[hover.r] : null;
+  const hCol = hover ? columns[hover.c] : null;
+  const hCell = hover ? hRow?.cells[hover.c] : null;
+
+  return (
+    <div className={`${card} p-4`}>
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <p className={`${secTitle} mb-0`}>{title}</p>
+        {/* Live readout — fixed height so the layout never jumps on hover */}
+        <div className="h-5 flex items-center">
+          {hCell && !hCell.missing ? (
+            <div className="flex items-center gap-2 text-[11px] leading-none">
+              <span className="font-bold" style={{ color: accentColor }}>{hRow.label}</span>
+              <span className={muted}>·</span>
+              <span className={d ? "text-slate-300" : "text-slate-600"}>{hCol.label}</span>
+              <span
+                className="font-extrabold px-1.5 py-0.5 rounded text-[#0f172a]"
+                style={{ backgroundColor: hCell.color }}
+              >
+                {hCell.primary}
+              </span>
+              {hCell.secondary && <span className={muted}>{hCell.secondary}</span>}
+            </div>
+          ) : hCell && hCell.missing ? (
+            <span className="text-[11px] text-rose-400 font-medium">{hCol.label} — missing file</span>
+          ) : (
+            <span className={`text-[10px] ${muted}`}>Hover a cell for details</span>
+          )}
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <div className="inline-flex flex-col gap-[3px] min-w-max">
+          {/* Column headers */}
+          <div className="flex gap-[3px] mb-2">
+            <div className={rowLabelWidthClass} />
+            {columns.map((col, cIdx) => {
+              const on = hover?.c === cIdx;
+              return (
+                <div
+                  key={col.key}
+                  className={`${headerWrapClass} leading-none transition-colors ${on ? "font-bold" : muted}`}
+                  style={on ? { color: accentColor } : undefined}
+                >
+                  {renderHeaderLabel(col, cIdx)}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Rows */}
+          {rows.map((row, rIdx) => {
+            const rowOn = hover?.r === rIdx;
+            return (
+              <div key={row.key} className="flex gap-[3px] items-center">
+                <div
+                  className={`${rowLabelWidthClass} text-[10px] font-medium text-right pr-1.5 transition-colors ${rowOn ? "font-bold" : muted}`}
+                  style={rowOn ? { color: accentColor } : undefined}
+                >
+                  {row.label}
+                </div>
+                {row.cells.map((cell, cIdx) => {
+                  const isCell = hover?.r === rIdx && hover?.c === cIdx;
+                  const inCross = hover && (hover.r === rIdx || hover.c === cIdx);
+                  const dim = hover && !inCross;
+                  return (
+                    <div
+                      key={columns[cIdx].key}
+                      onMouseEnter={() => setHover({ r: rIdx, c: cIdx })}
+                      onMouseLeave={() => setHover((h) => (h && h.r === rIdx && h.c === cIdx ? null : h))}
+                      className={`${cellWidthClass} h-6 rounded-[3px] flex items-center justify-center cursor-pointer transition-all duration-150`}
+                      style={{
+                        background: cell.missing ? missingCellBg : cell.color,
+                        opacity: dim ? 0.4 : 1,
+                        transform: isCell ? "scale(1.18)" : "scale(1)",
+                        outline: isCell ? `2px solid ${accentColor}` : "none",
+                        outlineOffset: isCell ? "1px" : "0",
+                        position: isCell ? "relative" : "static",
+                        zIndex: isCell ? 10 : "auto",
+                        boxShadow: isCell ? "0 4px 12px rgba(0,0,0,0.35)" : "none",
+                      }}
+                    >
+                      <span
+                        className="text-[8px] font-bold leading-none pointer-events-none"
+                        style={{ color: cell.value ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}
+                      >
+                        {cell.missing ? "" : cell.display}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+
+          {/* Legend */}
+          <div className={`flex items-center gap-2 mt-2 ${legendPadClass}`}>
+            <span className={`text-[9px] ${muted}`}>{legendLow}</span>
+            <div className="w-24 h-2 rounded-full" style={{ background: heatGradient }} />
+            <span className={`text-[9px] ${muted}`}>{legendHigh}</span>
+            {hasMissing && (
+              <span className="inline-flex items-center gap-1 ml-3">
+                <span className="w-3 h-3 rounded-[2px]" style={{ background: missingCellBg }} />
+                <span className={`text-[9px] ${muted}`}>Missing file</span>
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function fmtClock(minutes) {
   const normalized = ((minutes % 1440) + 1440) % 1440;
   const hour = Math.floor(normalized / 60);
@@ -786,6 +932,42 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }));
     const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
     return { columns, rows: heatRows, max, hasMissing: columns.some((col) => col.missing) };
+  }, [rows, classTypeKeys, missingFileKeys]);
+
+  // Column-normalized view of classHeatmap: each cell is the class's share (%)
+  // of total traffic in that interval, so every column sums to ~100%.
+  const classShareHeatmap = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, {});
+      const item = byTs.get(r.interval_start);
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim().toUpperCase();
+        if (!/^FHWA\d+$/.test(key)) continue;
+        item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
+      }
+    }
+    const sortedTs = [...byTs.keys()].sort();
+    const firstDay = String(sortedTs[0] || "").slice(0, 10);
+    const lastDay = String(sortedTs.at(-1) || "").slice(0, 10);
+    const includeDate = firstDay !== lastDay;
+    const columns = buildHeatmapTimeColumns(sortedTs, missingFileKeys, includeDate);
+    const colTotals = columns.map((col) => {
+      const data = byTs.get(col.ts);
+      if (!data) return 0;
+      return classTypeKeys.reduce((sum, t) => sum + (data[t] ?? 0), 0);
+    });
+    const heatRows = classTypeKeys.map((type) => ({
+      type,
+      counts: columns.map((col) => byTs.get(col.ts)?.[type] ?? 0),
+      values: columns.map((col, idx) => {
+        const count = byTs.get(col.ts)?.[type] ?? 0;
+        const total = colTotals[idx];
+        return total > 0 ? (count / total) * 100 : 0;
+      }),
+    }));
+    return { columns, rows: heatRows, colTotals, hasMissing: columns.some((col) => col.missing) };
   }, [rows, classTypeKeys, missingFileKeys]);
 
   const speedTimeData = useMemo(() => {
@@ -2107,63 +2289,36 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               </div>
 
               {/* Heatmap */}
-              <div className={`${card} p-4`}>
-                <p className={secTitle}>Traffic Pattern — Hour × Day of Week</p>
-                <div className="overflow-x-auto">
-                  <div className="inline-flex flex-col gap-[3px] min-w-max">
-                    <div className="flex gap-[3px]">
-                      <div className="w-9" />
-                      {heatmap.columns.map((col) => (
-                        <div key={col.slot} className={`${timeMode === "raw" ? "w-7 h-24 flex items-end justify-center text-[8px]" : "w-7 text-center text-[9px]"} leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
-                          {timeMode === "raw" ? (
-                            <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-4">{col.label}</span>
-                          ) : col.slot % 3 === 0 ? col.label : ""}
-                        </div>
-                      ))}
-                    </div>
-                    {heatmap.rows.map((row) => (
-                      <div key={row.key} className="flex gap-[3px] items-center">
-                        <div className={`w-9 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
-                          {row.label}
-                        </div>
-                        {heatmap.columns.map((col, idx) => {
-                          const val = row.values[idx];
-                          const isMissing = row.missing?.[idx];
-                          const day = row.label;
-                          return (
-                            <div
-                              key={col.slot}
-                              title={isMissing
-                                ? `${day} ${col.label} — missing file`
-                                : `${day} ${col.label} → ${val.toLocaleString()}`}
-                              className="w-7 h-6 rounded-[3px] transition-opacity flex items-center justify-center"
-                              style={isMissing ? { background: missingCellBg } : { backgroundColor: heatBg(val) }}
-                            >
-                              <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: val ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}>
-                                {isMissing ? "" : fmtHeatVal(val)}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ))}
-                    <div className="flex items-center gap-2 mt-2 pl-9">
-                      <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
-                      <div
-                        className="w-20 h-2 rounded-full"
-                        style={{ background: heatGradient }}
-                      />
-                      <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({heatmap.max.toLocaleString()})</span>
-                      {heatmap.hasMissing && (
-                        <span className="inline-flex items-center gap-1 ml-3">
-                          <span className="w-3 h-3 rounded-[2px]" style={{ background: missingCellBg }} />
-                          <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Missing file</span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <InteractiveHeatmap
+                d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
+                title="Traffic Pattern — Hour × Day of Week"
+                rowLabelWidthClass="w-9"
+                cellWidthClass="w-7"
+                legendPadClass="pl-9"
+                headerWrapClass={timeMode === "raw" ? "w-7 h-24 flex items-end justify-center text-[8px]" : "w-7 text-center text-[9px]"}
+                renderHeaderLabel={(col) => timeMode === "raw"
+                  ? <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-4">{col.label}</span>
+                  : (col.slot % 3 === 0 ? col.label : "")}
+                columns={heatmap.columns.map((col) => ({ key: col.slot, slot: col.slot, label: col.label }))}
+                rows={heatmap.rows.map((row) => ({
+                  key: row.key,
+                  label: row.label,
+                  cells: row.values.map((val, idx) => {
+                    const missing = row.missing?.[idx];
+                    return {
+                      value: val,
+                      display: fmtHeatVal(val),
+                      missing,
+                      color: heatBg(val),
+                      primary: val.toLocaleString(),
+                      secondary: "vehicles",
+                    };
+                  }),
+                }))}
+                legendLow="Low"
+                legendHigh={`High (${heatmap.max.toLocaleString()})`}
+                hasMissing={heatmap.hasMissing}
+              />
                 </>
               )}
 
@@ -2287,61 +2442,61 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     </div>
                   </div>
 
-                  <div className={`${card} p-4`}>
-                    <p className={secTitle}>Class Traffic Pattern</p>
-                    <div className="overflow-x-auto">
-                      <div className="inline-flex flex-col gap-[3px] min-w-max">
-                        <div className="flex gap-[3px] mb-2">
-                          <div className="w-14" />
-                          {classHeatmap.columns.map((col) => {
-                            return (
-                              <div key={col.ts} className={`w-6 h-10 flex items-end justify-center text-[8px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
-                                <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                        {classHeatmap.rows.map((row) => (
-                          <div key={row.type} className="flex gap-[3px] items-center">
-                            <div className={`w-14 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
-                              {row.type}
-                            </div>
-                            {classHeatmap.columns.map((col, idx) => {
-                              const val = row.values[idx];
-                              return (
-                                <div
-                                  key={col.ts}
-                                  title={col.missing
-                                    ? `${row.type} ${col.label} — missing file`
-                                    : `${row.type} ${col.label} -> ${val.toLocaleString()}`}
-                                  className="w-6 h-6 rounded-[3px] transition-opacity flex items-center justify-center"
-                                  style={col.missing ? { background: missingCellBg } : { backgroundColor: heatBg(val, classHeatmap.max) }}
-                                >
-                                  <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: val ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}>
-                                    {col.missing ? "" : fmtHeatVal(val)}
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ))}
-                        <div className="flex items-center gap-2 mt-2 pl-14">
-                          <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
-                          <div
-                            className="w-20 h-2 rounded-full"
-                            style={{ background: heatGradient }}
-                          />
-                          <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({classHeatmap.max.toLocaleString()})</span>
-                          {classHeatmap.hasMissing && (
-                            <span className="inline-flex items-center gap-1 ml-3">
-                              <span className="w-3 h-3 rounded-[2px]" style={{ background: missingCellBg }} />
-                              <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Missing file</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  <InteractiveHeatmap
+                    d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
+                    title="Class Traffic Pattern"
+                    rowLabelWidthClass="w-14"
+                    cellWidthClass="w-6"
+                    legendPadClass="pl-14"
+                    headerWrapClass="w-6 h-10 flex items-end justify-center text-[8px]"
+                    renderHeaderLabel={(col) => (
+                      <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
+                    )}
+                    columns={classHeatmap.columns.map((col) => ({ key: col.ts, label: col.label }))}
+                    rows={classHeatmap.rows.map((row) => ({
+                      key: row.type,
+                      label: row.type,
+                      cells: row.values.map((val, idx) => ({
+                        value: val,
+                        display: fmtHeatVal(val),
+                        missing: classHeatmap.columns[idx].missing,
+                        color: heatBg(val, classHeatmap.max),
+                        primary: val.toLocaleString(),
+                        secondary: "vehicles",
+                      })),
+                    }))}
+                    legendLow="Low"
+                    legendHigh={`High (${classHeatmap.max.toLocaleString()})`}
+                    hasMissing={classHeatmap.hasMissing}
+                  />
+
+                  <InteractiveHeatmap
+                    d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
+                    title="Class Traffic Pattern Percentage"
+                    rowLabelWidthClass="w-14"
+                    cellWidthClass="w-6"
+                    legendPadClass="pl-14"
+                    headerWrapClass="w-6 h-10 flex items-end justify-center text-[8px]"
+                    renderHeaderLabel={(col) => (
+                      <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
+                    )}
+                    columns={classShareHeatmap.columns.map((col) => ({ key: col.ts, label: col.label }))}
+                    rows={classShareHeatmap.rows.map((row) => ({
+                      key: row.type,
+                      label: row.type,
+                      cells: row.values.map((val, idx) => ({
+                        value: val,
+                        display: fmtPct(val),
+                        missing: classShareHeatmap.columns[idx].missing,
+                        color: val > 0 ? heatColorAt(Math.min(1, val / 100)) : heatLow,
+                        primary: val >= 0.05 ? `${val.toFixed(val < 10 ? 1 : 0)}%` : "0%",
+                        secondary: `${row.counts[idx].toLocaleString()} of ${(classShareHeatmap.colTotals[idx] ?? 0).toLocaleString()} veh`,
+                      })),
+                    }))}
+                    legendLow="0%"
+                    legendHigh="100% of interval"
+                    hasMissing={classShareHeatmap.hasMissing}
+                  />
 
                 </>
               )}
@@ -2412,59 +2567,33 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         </ResponsiveContainer>
                       </div>
 
-                      <div className={`${card} p-4`}>
-                        <p className={secTitle}>Speed Traffic Pattern</p>
-                        <div className="overflow-x-auto">
-                          <div className="inline-flex flex-col gap-[3px] min-w-max">
-                            <div className="flex gap-[3px] mb-2">
-                              <div className="w-14" />
-                              {speedHeatmap.columns.map((col) => (
-                                <div key={col.ts} className={`w-6 h-10 flex items-end justify-center text-[8px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
-                                  <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
-                                </div>
-                              ))}
-                            </div>
-                            {speedHeatmap.rows.map((row) => (
-                              <div key={row.type} className="flex gap-[3px] items-center">
-                                <div className={`w-14 text-[10px] font-medium text-right pr-1.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
-                                  {row.type}
-                                </div>
-                                {speedHeatmap.columns.map((col, idx) => {
-                                  const val = row.values[idx];
-                                  return (
-                                    <div
-                                      key={col.ts}
-                                      title={col.missing
-                                        ? `${row.type} ${col.label} — missing file`
-                                        : `${row.type} ${col.label} -> ${val.toLocaleString()} speed`}
-                                      className="w-6 h-6 rounded-[3px] transition-opacity flex items-center justify-center"
-                                      style={col.missing ? { background: missingCellBg } : { backgroundColor: heatBg(val, speedHeatmap.max) }}
-                                    >
-                                      <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: val ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}>
-                                        {col.missing ? "" : fmtHeatVal(val)}
-                                      </span>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            ))}
-                            <div className="flex items-center gap-2 mt-2 pl-14">
-                              <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Low</span>
-                              <div
-                                className="w-20 h-2 rounded-full"
-                                style={{ background: heatGradient }}
-                              />
-                              <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>High ({speedHeatmap.max.toLocaleString()})</span>
-                              {speedHeatmap.hasMissing && (
-                                <span className="inline-flex items-center gap-1 ml-3">
-                                  <span className="w-3 h-3 rounded-[2px]" style={{ background: missingCellBg }} />
-                                  <span className={`text-[9px] ${d ? "text-slate-500" : "text-slate-400"}`}>Missing file</span>
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
+                      <InteractiveHeatmap
+                        d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
+                        title="Speed Traffic Pattern"
+                        rowLabelWidthClass="w-14"
+                        cellWidthClass="w-6"
+                        legendPadClass="pl-14"
+                        headerWrapClass="w-6 h-10 flex items-end justify-center text-[8px]"
+                        renderHeaderLabel={(col) => (
+                          <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
+                        )}
+                        columns={speedHeatmap.columns.map((col) => ({ key: col.ts, label: col.label }))}
+                        rows={speedHeatmap.rows.map((row) => ({
+                          key: row.type,
+                          label: row.type,
+                          cells: row.values.map((val, idx) => ({
+                            value: val,
+                            display: fmtHeatVal(val),
+                            missing: speedHeatmap.columns[idx].missing,
+                            color: heatBg(val, speedHeatmap.max),
+                            primary: `${val.toLocaleString()} mph`,
+                            secondary: "avg speed",
+                          })),
+                        }))}
+                        legendLow="Low"
+                        legendHigh={`High (${speedHeatmap.max.toLocaleString()})`}
+                        hasMissing={speedHeatmap.hasMissing}
+                      />
                 </>
               )}
             </div>
