@@ -127,6 +127,25 @@ body {
   }
 }
 
+/* Indeterminate sliding bar for the TRJ Analytics export button (slow DB exports). */
+.trj-export-bar {
+  position: relative;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.18);
+}
+.trj-export-bar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0), #3b82f6 50%, rgba(37, 99, 235, 0));
+  animation: mcProgressSweep 1.1s ease-in-out infinite;
+}
+
 @keyframes mcProgressPulse {
   0%,
   100% {
