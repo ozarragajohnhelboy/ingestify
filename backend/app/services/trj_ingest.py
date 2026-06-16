@@ -32,6 +32,13 @@ from app.services.raw_ingest import (
     load_trj_payload_bytes,
     load_trj_payload_stream,
 )
+from app.services.trj_config import (
+    TRJ_COMMIT_EVERY_FILES,
+    TRJ_COPY_BATCH_FILES,
+    TRJ_MAX_CONCURRENT_FILES,
+    TRJ_OPTIMIZED_PIPELINE_ENABLED,
+    TRJ_PARSE_PROCESSES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -763,7 +770,7 @@ def _ingest_trj_blobs_optimized(
         process_workers = max(1, int(parse_processes))
     else:
         # Parsing is CPU-bound; default to all-but-one core so the orchestration
-        # /COPY thread keeps a core. Override with TRJ_PARSE_PROCESSES.
+        # /COPY thread keeps a core.
         process_workers = max(2, (os.cpu_count() or 2) - 1)
     copy_batch_files = max(1, int(copy_batch_files))
 
@@ -1008,11 +1015,11 @@ def ingest_trj_files_to_database(
 ) -> dict[str, Any]:
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
-    commit_every_files = max(0, int(getattr(settings, "trj_commit_every_files", 25)))
-    max_concurrent_files = max(1, int(getattr(settings, "trj_max_concurrent_files", 100)))
-    optimized_pipeline_enabled = bool(getattr(settings, "trj_optimized_pipeline_enabled", True))
-    parse_processes = max(0, int(getattr(settings, "trj_parse_processes", 0)))
-    copy_batch_files = max(1, int(getattr(settings, "trj_copy_batch_files", 25)))
+    commit_every_files = max(0, int(TRJ_COMMIT_EVERY_FILES))
+    max_concurrent_files = max(1, int(TRJ_MAX_CONCURRENT_FILES))
+    optimized_pipeline_enabled = bool(TRJ_OPTIMIZED_PIPELINE_ENABLED)
+    parse_processes = max(0, int(TRJ_PARSE_PROCESSES))
+    copy_batch_files = max(1, int(TRJ_COPY_BATCH_FILES))
     if commit_every_files:
         copy_batch_files = min(copy_batch_files, commit_every_files)
 
