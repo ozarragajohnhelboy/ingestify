@@ -307,13 +307,14 @@ export default function App() {
     u.uploadProgress && u.uploadProgress.total > 0
       ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
       : 0;
-  const metrocountPhaseProgress = u.uploadProgress?.phases || {
+  const useSegmentedUploadProgress = u.isMetrocountUpload || u.isBtUpload;
+  const uploadPhaseProgress = u.uploadProgress?.phases || {
     reading: 0,
     parsing: 0,
     writing: 0,
   };
   const footerVersion = `${APP_VERSION}.${appInfo?.database_ip_suffix || "0"}`;
-  const metrocountProgressLabel = u.uploadProgress?.activeLabel
+  const uploadProgressLabel = u.uploadProgress?.activeLabel
     || (uploadPct < 8
       ? "Reading data..."
       : uploadPct < 97
@@ -1291,14 +1292,11 @@ export default function App() {
                     type="button"
                     onClick={u.onClearSelection}
                     aria-label="Remove selected folder or files"
-                    title="Remove selection"
-                    className={`flex-shrink-0 flex items-center justify-center w-7 h-7 rounded-md text-sm font-bold transition-colors ${
-                      u.d
-                        ? "text-slate-400 hover:bg-red-950/50 hover:text-red-300"
-                        : "text-slate-500 hover:bg-red-50 hover:text-red-600"
+                    className={`flex-shrink-0 text-xs font-semibold transition-colors ${
+                      u.d ? "text-red-400 hover:text-red-300" : "text-red-600 hover:text-red-700"
                     }`}
                   >
-                    ×
+                    Remove
                   </button>
                 </div>
               )}
@@ -1970,30 +1968,30 @@ export default function App() {
                 {!u.isTrjUpload && u.loading && u.uploadProgress && u.uploadProgress.total > 0 && (
                   <div
                     className={`mt-4 space-y-1.5 ${
-                      u.isMetrocountUpload
+                      useSegmentedUploadProgress
                         ? `mc-upload-progress ${u.d ? "mc-upload-progress--dark" : "mc-upload-progress--light"}`
                         : ""
                     }`}
                   >
                     <div className={`flex justify-between text-xs font-medium ${u.theme.textSub}`}>
-                      <span>{u.isMetrocountUpload ? metrocountProgressLabel : "Upload to DB"}</span>
-                      <span className={`tabular-nums ${u.isMetrocountUpload ? "mc-upload-progress__value" : "text-blue-400"}`}>
+                      <span>{useSegmentedUploadProgress ? uploadProgressLabel : "Upload to DB"}</span>
+                      <span className={`tabular-nums ${useSegmentedUploadProgress ? "mc-upload-progress__value" : "text-blue-400"}`}>
                         {uploadPct.toFixed(1)}%
                       </span>
                     </div>
-                    {u.isMetrocountUpload ? (
+                    {useSegmentedUploadProgress ? (
                       <div
                         className="mc-upload-progress__segments"
                         role="progressbar"
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={Math.round(uploadPct)}
-                        aria-label={metrocountProgressLabel}
+                        aria-label={uploadProgressLabel}
                       >
                         {[
-                          { key: "reading", label: "Read", pct: metrocountPhaseProgress.reading },
-                          { key: "parsing", label: "Parse", pct: metrocountPhaseProgress.parsing },
-                          { key: "writing", label: "DB", pct: metrocountPhaseProgress.writing },
+                          { key: "reading", label: u.isBtUpload ? "Upload" : "Read", pct: uploadPhaseProgress.reading },
+                          { key: "parsing", label: "Parse", pct: uploadPhaseProgress.parsing },
+                          { key: "writing", label: "DB", pct: uploadPhaseProgress.writing },
                         ].map((segment) => (
                           <div
                             key={segment.key}

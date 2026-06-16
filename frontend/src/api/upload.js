@@ -1,5 +1,6 @@
 import { api } from "./client.js";
 import { cancelJob, cancelJobOnPageClose, waitForJob } from "./jobs.js";
+import { phasesFromJobProgress } from "../lib/uploadProgress.js";
 
 const BT_BULK_PLOT_MAX_ITEMS = 24;
 const BT_BULK_PLOT_CONCURRENCY = 3;
@@ -263,8 +264,10 @@ export async function settleBulkPlotItems(
   plotItems,
   destinationPrefix,
   plotProjectCode,
-  requestId
+  requestId,
+  options = {}
 ) {
+  const onProgress = options.onProgress;
   if (!plotItems?.length) {
     return { plotted: 0, failed: 0, failures: [] };
   }
@@ -273,6 +276,21 @@ export async function settleBulkPlotItems(
   for (let i = 0; i < plotItems.length; i += BT_BULK_PLOT_MAX_ITEMS) {
     batches.push(plotItems.slice(i, i + BT_BULK_PLOT_MAX_ITEMS));
   }
+  const totalBatches = batches.length;
+  let batchesDone = 0;
+
+  const reportBatchProgress = (jobPhases) => {
+    if (!onProgress) return;
+    const batchRatio = totalBatches > 0 ? batchesDone / totalBatches : 1;
+    const phases = jobPhases || { reading: 100, parsing: 15, writing: 0 };
+    onProgress({
+      reading: 100,
+      parsing: Math.min(100, batchRatio * 35 + phases.parsing * 0.65),
+      writing: Math.min(100, batchRatio * 25 + phases.writing * 0.75),
+    });
+  };
+
+  onProgress?.({ reading: 100, parsing: 8, writing: 0 });
 
   let cursor = 0;
   const outcomes = [];
@@ -298,8 +316,23 @@ export async function settleBulkPlotItems(
           requestId,
           BT_JOB_WAIT_TIMEOUT_MS,
           BT_JOB_POLL_INTERVAL_MS,
-          { resilient: true, forcePolling: true }
+          {
+            resilient: true,
+            forcePolling: true,
+            onUpdate: (update) => {
+              if (update?.progress) {
+                reportBatchProgress(phasesFromJobProgress(update.progress));
+                return;
+              }
+              const statusName = String(update?.status || "").toLowerCase();
+              if (statusName === "db_processing") {
+                reportBatchProgress({ reading: 100, parsing: 100, writing: 35 });
+              }
+            },
+          }
         );
+        batchesDone += 1;
+        reportBatchProgress({ reading: 100, parsing: 100, writing: Math.min(100, (batchesDone / totalBatches) * 100) });
         if (String(status?.status || "").toLowerCase() === "failed") {
           for (const item of items) {
             outcomes.push({
@@ -334,6 +367,8 @@ export async function settleBulkPlotItems(
   );
 
   await Promise.all(workers);
+
+  onProgress?.({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
 
   let plotted = 0;
   let failed = 0;

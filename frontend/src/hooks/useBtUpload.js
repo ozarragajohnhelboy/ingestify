@@ -62,6 +62,12 @@ import {
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
 } from "../lib/featureFlags.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
+import {
+  animateProgressToFull,
+  createPhasedProgressReporter,
+  createUploadPhaseState,
+  phasesFromBytes,
+} from "../lib/uploadProgress.js";
 import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
 import {
   formatCsvValidationAlert,
@@ -92,11 +98,19 @@ async function runBtPlotSettlement({
   manualCountProject,
   requestId,
   isBtUpload,
+  onProgress,
 }) {
   if (isBtUpload && BT_BULK_PLOT_ENABLED && plotItems?.length) {
-    return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId);
+    return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, { onProgress });
   }
-  return settlePlotPromises(plotPromises);
+  if (onProgress) {
+    onProgress({ reading: 100, parsing: 12, writing: 0 });
+  }
+  const result = await settlePlotPromises(plotPromises);
+  if (onProgress) {
+    onProgress({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
+  }
+  return result;
 }
 
 export function useBtUpload(shell = {}) {
@@ -1660,6 +1674,17 @@ export function useBtUpload(shell = {}) {
         return;
       }
 
+      const reportProgress = isBtUpload
+        ? createPhasedProgressReporter(setUploadProgress, totalBytes)
+        : null;
+      const onUploadByteProgress = reportProgress
+        ? ({ done, total }) => reportProgress(phasesFromBytes(done, total))
+        : setUploadProgress;
+
+      if (reportProgress) {
+        reportProgress(createUploadPhaseState());
+      }
+
       const btUploadConfig = isBtUpload
         ? {
             plotTypeFn: btPlotTypeFn ?? dbPlotType,
@@ -1672,7 +1697,7 @@ export function useBtUpload(shell = {}) {
         limits,
         requestId,
         destinationPrefix,
-        setUploadProgress,
+        onUploadByteProgress,
         manualCountProject,
         btUploadConfig
       );
@@ -1687,58 +1712,67 @@ export function useBtUpload(shell = {}) {
       });
 
       setRetryQueue(failedRows);
-      setLoading(false);
-      setUploadProgress(null);
-      if (uploaded.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
-        setPostUploadMinimalUi(true);
-      }
 
       if (plotPromises?.length || plotItems?.length) {
-        void runBtPlotSettlement({
+        if (reportProgress) {
+          reportProgress({ reading: 100, parsing: 8, writing: 0 });
+        }
+        const plotStats = await runBtPlotSettlement({
           plotPromises,
           plotItems,
           destinationPrefix,
           manualCountProject,
           requestId,
           isBtUpload,
-        })
-          .then((plotStats) => {
-            setResult((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    plot_pending: 0,
-                    plot_plotted: plotStats.plotted,
-                    plot_failed: plotStats.failed,
-                  }
-                : prev
-            );
-            void runDbValidation(uploaded);
-            const locFail = plotStats.failures?.find((f) => /locations?\s*list/i.test(f.object_name));
-            if (locFail) {
-              setBannerAlert({
-                summary: `Locations List was not saved to dim_loc: ${locFail.reason}`,
-                technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
-              });
-            }
-            return import("../lib/failedJobsAlert.js").then(({ buildFailedJobsBanner }) =>
-              buildFailedJobsBanner("upload_plot")
-            );
-          })
-          .then((failedBanner) => {
-            if (failedBanner) setBannerAlert(failedBanner);
-          })
-          .catch((err) => {
-            console.warn("[db-plot]", err?.message || err);
+          onProgress: reportProgress || undefined,
+        });
+        if (reportProgress) {
+          await animateProgressToFull(reportProgress);
+        }
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                plot_pending: 0,
+                plot_plotted: plotStats.plotted,
+                plot_failed: plotStats.failed,
+              }
+            : prev
+        );
+        const locFail = plotStats.failures?.find((f) => /locations?\s*list/i.test(f.object_name));
+        if (locFail) {
+          setBannerAlert({
+            summary: `Locations List was not saved to dim_loc: ${locFail.reason}`,
+            technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
           });
-      } else if (
-        uploaded.some((item) =>
-          isBtUpload
-            ? filterBtPlottableCsvUploads([item]).length > 0
-            : dbPlotType(item.filename) === "csv"
-        )
-      ) {
+        }
+        try {
+          const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
+          const failedBanner = await buildFailedJobsBanner("upload_plot");
+          if (failedBanner) setBannerAlert(failedBanner);
+        } catch (err) {
+          console.warn("[db-plot]", err?.message || err);
+        }
         void runDbValidation(uploaded);
+      } else {
+        if (reportProgress) {
+          await animateProgressToFull(reportProgress);
+        }
+        if (
+          uploaded.some((item) =>
+            isBtUpload
+              ? filterBtPlottableCsvUploads([item]).length > 0
+              : dbPlotType(item.filename) === "csv"
+          )
+        ) {
+          void runDbValidation(uploaded);
+        }
+      }
+
+      setLoading(false);
+      setUploadProgress(null);
+      if (uploaded.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
+        setPostUploadMinimalUi(true);
       }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
@@ -1782,13 +1816,25 @@ export function useBtUpload(shell = {}) {
             bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
           }
         : {};
+      const retryTotalBytes = retryRows.reduce((acc, row) => acc + row.file.size, 0);
+      const reportProgress = isBtUpload
+        ? createPhasedProgressReporter(setUploadProgress, retryTotalBytes)
+        : null;
+      const onUploadByteProgress = reportProgress
+        ? ({ done, total }) => reportProgress(phasesFromBytes(done, total))
+        : setUploadProgress;
+
+      if (reportProgress) {
+        reportProgress(createUploadPhaseState());
+      }
+
       const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises, plotItems } =
         await executeResumableUpload(
           retryRows,
           limits,
           requestId,
           destinationPrefix,
-          setUploadProgress,
+          onUploadByteProgress,
           manualCountProject,
           btRetryConfig
         );
@@ -1819,21 +1865,31 @@ export function useBtUpload(shell = {}) {
       });
 
       setRetryQueue(failedRows);
-      setLoading(false);
-      setUploadProgress(null);
-      if (newOk.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
-        setPostUploadMinimalUi(true);
-      }
 
       if (plotPromises?.length || plotItems?.length) {
-        void runBtPlotSettlement({
+        if (reportProgress) {
+          reportProgress({ reading: 100, parsing: 8, writing: 0 });
+        }
+        await runBtPlotSettlement({
           plotPromises,
           plotItems,
           destinationPrefix,
           manualCountProject,
           requestId,
           isBtUpload,
-        }).catch((err) => console.warn("[db-plot]", err?.message || err));
+          onProgress: reportProgress || undefined,
+        });
+        if (reportProgress) {
+          await animateProgressToFull(reportProgress);
+        }
+      } else if (reportProgress) {
+        await animateProgressToFull(reportProgress);
+      }
+
+      setLoading(false);
+      setUploadProgress(null);
+      if (newOk.length > 0 && (!isBtUpload || BT_POST_UPLOAD_MINIMAL_UI_ENABLED)) {
+        setPostUploadMinimalUi(true);
       }
     } catch (err) {
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
