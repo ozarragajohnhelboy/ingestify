@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from google.api_core.exceptions import NotFound
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from app.services.gcs_client import get_gcs_client
 from app.services.rabbitmq_client import publish_message
 from app.services.raw_ingest import validate_trj_payload_schema
 from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
+from app.services.trj_report_export import build_trj_class_report, build_trj_volume_report
 from app.services.trj_ingest import (
     build_trj_source_prefix,
     find_trj_blobs,
@@ -121,6 +123,13 @@ class TrjValidateJobTransRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
     run_trans_id: str | None = None
+
+
+class TrjExportRequest(BaseModel):
+    project_id: str = ""
+    location_id: str = ""
+    run_trans_id: str | None = None
+    kind: str = "volume"
 
 
 class TrjValidationIssueItem(BaseModel):
@@ -330,6 +339,43 @@ def validate_trj_job_trans_endpoint(
         raise HTTPException(status_code=500, detail=f"TRJ DB validation failed: {exc}") from exc
 
     return TrjValidateJobTransResponse(**payload)
+
+
+_EXPORT_BUILDERS = {
+    "volume": build_trj_volume_report,
+    "class": build_trj_class_report,
+}
+
+
+@router.post("/export")
+@limiter.limit(_RL_TRJ_INGEST)
+def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
+    """Stream an ALG-style report of the latest TRJ ingest run (kind: volume | class)."""
+    kind = str(body.kind or "volume").strip().lower()
+    builder = _EXPORT_BUILDERS.get(kind)
+    if builder is None:
+        raise HTTPException(status_code=400, detail=f"Export kind '{kind}' is not supported yet.")
+
+    try:
+        filename, content, media_type = builder(
+            project_code=str(body.project_id or "").strip(),
+            location_id=str(body.location_id or "").strip(),
+            run_trans_id=body.run_trans_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("TRJ %s export failed", kind)
+        raise HTTPException(status_code=500, detail=f"TRJ {kind} export failed: {exc}") from exc
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
 
 """
 Description: API endpoint used to ingest TRJ files into the database.

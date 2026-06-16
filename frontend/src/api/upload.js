@@ -81,6 +81,35 @@ export async function validateTrjJobTransData(payload, requestId) {
 }
 
 /**
+ * Download an ALG-style report of the latest TRJ ingest run (DB-only).
+ * Volume returns a CSV; Class returns a multi-tab .xlsx. Triggers a browser
+ * download and resolves once the file has been saved.
+ * @param {{ kind?: "volume" | "class"; project_id?: string; location_id?: string; run_trans_id?: string | null }} payload
+ * @param {string | undefined} requestId
+ */
+export async function exportTrjReport(payload, requestId) {
+  const kind = payload?.kind || "volume";
+  const response = await api.post(
+    "/trj-ingest/export",
+    { kind, ...payload },
+    { headers: correlationHeaders(requestId), responseType: "blob", timeout: 120000 }
+  );
+  const contentType = response.headers?.["content-type"] || "application/octet-stream";
+  const blob = new Blob([response.data], { type: contentType });
+  const disposition = response.headers?.["content-disposition"] || "";
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || `TRJ_${kind}.${kind === "class" ? "xlsx" : "csv"}`;
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+/**
  * Compare planned upload paths with objects already in GCS under destination_prefix.
  *
  * @param {{ destination_prefix: string; planned_paths: string[] }} payload

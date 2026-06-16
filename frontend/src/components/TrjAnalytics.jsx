@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { exportTrjReport } from "../api/upload.js";
 import {
   AreaChart,
   Area,
@@ -392,6 +393,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [direction, setDirection] = useState("all");
   const [chartTab, setChartTab] = useState("overview");
   const [overviewTab, setOverviewTab] = useState("volume");
+  // Export dropdown. Volume downloads an ALG-style CSV from the DB; Class/Speed are placeholders.
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState("");
   // Classes the user has clicked to hide on the "Class Over Time" chart, so the
   // remaining lines rescale and become readable instead of all 13 overlapping.
   const [hiddenClasses, setHiddenClasses] = useState(() => new Set());
@@ -1435,6 +1441,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     : 100;
   const displayedCleanRows = Math.max(0, dataQuality.totalRows - displayedTotalIssues);
   const noData = rows.length === 0;
+  const overviewBadgeStyles = {
+    volume: d ? "bg-sky-900/30 border-sky-600/50 text-sky-300" : "bg-sky-50 border-sky-200 text-sky-700",
+    class: d ? "bg-violet-900/30 border-violet-600/50 text-violet-300" : "bg-violet-50 border-violet-200 text-violet-700",
+    speed: d ? "bg-emerald-900/30 border-emerald-600/50 text-emerald-300" : "bg-emerald-50 border-emerald-200 text-emerald-700",
+  };
 
   if (!analyticsRows.length) {
     return (
@@ -1522,14 +1533,108 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           </div>
         )}
 
-        {/* Kind badge */}
-        <span className={`ml-auto text-[10px] px-2.5 py-0.5 rounded-full border font-semibold shrink-0 ${
-          kind === "class"
-            ? d ? "bg-violet-900/30 border-violet-600/50 text-violet-300" : "bg-violet-50 border-violet-200 text-violet-700"
-            : d ? "bg-sky-900/30 border-sky-600/50 text-sky-300" : "bg-sky-50 border-sky-200 text-sky-700"
-        }`}>
-          {kind.toUpperCase()}
-        </span>
+        {/* Right side: Overview badge (follows sub-tab) + Export (always visible) */}
+        <div className="ml-auto flex items-center gap-2 shrink-0">
+          {chartTab === "overview" && (
+            <span className={`text-[10px] px-2.5 py-0.5 rounded-full border font-semibold ${overviewBadgeStyles[overviewTab]}`}>
+              {overviewTab.toUpperCase()}
+            </span>
+          )}
+
+          {/* Export button + checkbox dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setExportOpen((o) => !o)}
+              className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-3 py-1 rounded-lg border transition-colors ${
+                d
+                  ? "bg-slate-700 border-slate-600 text-slate-100 hover:bg-slate-600"
+                  : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 5 17 10" />
+                <line x1="12" y1="5" x2="12" y2="15" />
+              </svg>
+              Export
+            </button>
+
+            {exportOpen && (
+              <div className={`absolute right-0 top-full mt-1.5 z-20 w-48 rounded-xl border shadow-lg p-2 ${
+                d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-200"
+              }`}>
+                <p className={`text-[10px] font-bold uppercase tracking-wider px-1.5 pb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>
+                  Select data to export
+                </p>
+                {[
+                  { id: "volume", label: "Volume" },
+                  { id: "class", label: "Class" },
+                  { id: "speed", label: "Speed (coming soon)" },
+                ].map((opt) => (
+                  <label
+                    key={opt.id}
+                    className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg cursor-pointer text-xs ${
+                      d ? "text-slate-200 hover:bg-slate-700/60" : "text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={exportSel[opt.id]}
+                      onChange={() => setExportSel((s) => ({ ...s, [opt.id]: !s[opt.id] }))}
+                      className="accent-blue-500"
+                    />
+                    {opt.label}
+                  </label>
+                ))}
+                {exportError && (
+                  <p className={`px-1.5 py-1 text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{exportError}</p>
+                )}
+                <button
+                  type="button"
+                  disabled={exportBusy || (!exportSel.volume && !exportSel.class && !exportSel.speed)}
+                  onClick={async () => {
+                    setExportError("");
+                    // Volume and Class are wired up; Speed is still a placeholder.
+                    const kinds = [];
+                    if (exportSel.volume) kinds.push("volume");
+                    if (exportSel.class) kinds.push("class");
+                    if (!kinds.length) return;
+                    setExportBusy(true);
+                    try {
+                      for (const kind of kinds) {
+                        await exportTrjReport({
+                          kind,
+                          project_id: validationResult?.project_code || "",
+                          location_id: validationResult?.location_id || "",
+                          run_trans_id:
+                            validationResult?.run_trans_id || activeFile?.run_trans_id || null,
+                        });
+                      }
+                      setExportOpen(false);
+                    } catch {
+                      setExportError("Export failed. Please try again.");
+                    } finally {
+                      setExportBusy(false);
+                    }
+                  }}
+                  className={`mt-1 w-full inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded-lg border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    d
+                      ? "bg-blue-600 border-blue-500 text-white hover:bg-blue-500"
+                      : "bg-blue-600 border-blue-600 text-white hover:bg-blue-700"
+                  }`}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 5 17 10" />
+                    <line x1="12" y1="5" x2="12" y2="15" />
+                  </svg>
+                  {exportBusy ? "Exporting…" : "Export"}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {noData ? (
