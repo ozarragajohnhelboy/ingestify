@@ -1,6 +1,7 @@
 /** DB interval_start wall-clock is GMT+8; analytics charts/reports use UTC. */
 const DB_INTERVAL_GMT8_OFFSET_MS = 8 * 60 * 60 * 1000;
 const INTERVAL_START_WALL_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?/;
+const INTERVAL_HAS_TIMEZONE_RE = /(Z|[+-]\d{2}:?\d{2})$/i;
 
 /**
  * Parse DB interval_start as GMT+8 wall time (ignoring any timezone suffix)
@@ -8,7 +9,13 @@ const INTERVAL_START_WALL_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}
  */
 export function intervalStartDbGmt8ToUtc(iso) {
   if (!iso) return null;
-  const match = String(iso).trim().match(INTERVAL_START_WALL_CLOCK_RE);
+  const raw = String(iso).trim();
+  // If DB/API already sent an explicit timezone, trust it and avoid double-shifting.
+  if (INTERVAL_HAS_TIMEZONE_RE.test(raw)) {
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  const match = raw.match(INTERVAL_START_WALL_CLOCK_RE);
   if (!match) return null;
   const [, year, month, day, hour, minute, second] = match;
   const gmt8WallMs = Date.UTC(
@@ -27,6 +34,15 @@ export function intervalStartDbGmt8ToUtcIso(iso) {
   const dt = intervalStartDbGmt8ToUtc(iso);
   if (!dt || Number.isNaN(dt.getTime())) return iso || "";
   return dt.toISOString();
+}
+
+/** Class direction (1/2) is stored on lane; legacy rows may still have payload.direction. */
+export function mcClassDirectionFromRow(row) {
+  const lane = Number(row?.lane);
+  if (lane === 1 || lane === 2) return lane;
+  const legacy = Number(row?.payload?.direction);
+  if (legacy === 1 || legacy === 2) return legacy;
+  return null;
 }
 
 /** Normalize MetroCount analytics rows: interval_start from DB (GMT+8) → UTC. */
@@ -314,10 +330,10 @@ export function hasDirectionTokenInFileName(fileName) {
 }
 
 export function detectSuddenShifts(series) {
-  const WINDOW = 2;
-  const Z_THRESHOLD = 3.5;
-  const MIN_BASELINE = 5;
-  const MIN_ABS_CHANGE = 5;
+  const WINDOW = 4;
+  const Z_THRESHOLD = 3.0;
+  const MIN_BASELINE = 10;
+  const MIN_ABS_CHANGE = 10;
 
   if (!Array.isArray(series) || series.length < WINDOW + 1) {
     return {
@@ -345,7 +361,8 @@ export function detectSuddenShifts(series) {
       }
     }
 
-    if (history.length < Math.max(4, WINDOW - 1)) continue;
+    // Require a full rolling window of prior numeric points.
+    if (history.length < WINDOW) continue;
 
     const mean = history.reduce((a, b) => a + b, 0) / history.length;
     if (mean < MIN_BASELINE) continue;

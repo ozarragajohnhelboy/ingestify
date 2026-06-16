@@ -1,10 +1,11 @@
 /**
- * MetroCount Export Utilities — v2
+ * MetroCount Export Utilities — v3
  *
- * New dependencies (add to your project):
- *   npm install jspdf-autotable xlsx
- *
- * Existing (unchanged): html2canvas, jspdf, docx
+ * Changes from v2:
+ *   - Unified timestamp format: M/D/YYYY HH:MM (24-hr), midnight → 24:00 of prev day
+ *   - Volume export from class files: derives volume by summing count_value per
+ *     interval_start × direction when no native volume rows exist
+ *   - PDF/DOCX/XLSX timestamp columns all route through toDisplayTime
  */
 
 import html2canvas from "html2canvas";
@@ -22,25 +23,23 @@ import { fmtTs } from "./utils.js";
 // PALETTE
 // ═══════════════════════════════════════════════════════════
 
-/** RGB triplets for jsPDF */
 const C = {
-  primary:     [37,  99,  235],   // blue-600
-  primaryDark: [29,  78,  216],   // blue-700
-  dark:        [15,  23,  42 ],   // slate-900
-  body:        [51,  65,  85 ],   // slate-700
-  muted:       [100, 116, 139],   // slate-500
-  subtle:      [148, 163, 184],   // slate-400
-  surface:     [248, 250, 252],   // slate-50
-  border:      [226, 232, 240],   // slate-200
-  rowAlt:      [241, 245, 249],   // slate-100
-  success:     [16,  185, 129],   // emerald-500
-  warning:     [245, 158, 11 ],   // amber-500
-  amPeak:      [217, 119, 6  ],   // amber-600
-  pmPeak:      [234, 88,  12 ],   // orange-600
+  primary:     [37,  99,  235],
+  primaryDark: [29,  78,  216],
+  dark:        [15,  23,  42 ],
+  body:        [51,  65,  85 ],
+  muted:       [100, 116, 139],
+  subtle:      [148, 163, 184],
+  surface:     [248, 250, 252],
+  border:      [226, 232, 240],
+  rowAlt:      [241, 245, 249],
+  success:     [16,  185, 129],
+  warning:     [245, 158, 11 ],
+  amPeak:      [217, 119, 6  ],
+  pmPeak:      [234, 88,  12 ],
   white:       [255, 255, 255],
 };
 
-/** Hex strings for docx (no # prefix) */
 const H = {
   primary:     "2563EB",
   primaryDark: "1D4ED8",
@@ -75,16 +74,42 @@ const COLUMN_MAP = {
 
 const ALL_COLS = Object.keys(COLUMN_MAP);
 
-// PDF layout constants (letter page = 612pt wide)
-const MARGIN   = 40;
-const INNER_W  = 532; // 612 − 2×40
+const MARGIN  = 40;
+const INNER_W = 532;
+
+// ═══════════════════════════════════════════════════════════
+// TIMESTAMP FORMATTING
+// ═══════════════════════════════════════════════════════════
+
+/**
+ * Unified display format: M/D/YYYY HH:MM (24-hr, no seconds).
+ * Midnight is rendered as 00:00 on its actual calendar date so the
+ * first interval of each day is never lost or shifted to the previous day.
+ *
+ * Examples:
+ *   2025-11-17T07:30:00Z  →  "11/17/2025 07:30"
+ *   2025-11-17T15:00:00Z  →  "11/17/2025 15:00"
+ *   2025-11-20T00:00:00Z  →  "11/20/2025 00:00"  ← first interval of the day
+ */
+function toDisplayTime(ts) {
+  if (!ts) return "";
+  const dt = new Date(ts);
+  if (Number.isNaN(dt.getTime())) return String(ts);
+
+  const m  = dt.getUTCMonth() + 1;
+  const d  = dt.getUTCDate();
+  const y  = dt.getUTCFullYear();
+  const hh = String(dt.getUTCHours()).padStart(2, "0");
+  const mm = String(dt.getUTCMinutes()).padStart(2, "0");
+  return `${m}/${d}/${y} ${hh}:${mm}`;
+}
 
 // ═══════════════════════════════════════════════════════════
 // CORE UTILITIES
 // ═══════════════════════════════════════════════════════════
 
 function deriveRowFields(row) {
-  const dt = row?.interval_start ? new Date(row.interval_start) : null;
+  const dt      = row?.interval_start ? new Date(row.interval_start) : null;
   const baseIso = dt && !Number.isNaN(dt.getTime()) ? dt.toISOString() : "";
   const dateKey      = baseIso ? baseIso.split("T")[0] : "";
   const hourInterval = baseIso ? baseIso.split("T")[1].substring(0, 5) : "";
@@ -97,8 +122,8 @@ function deriveRowFields(row) {
   return {
     interval_start: baseIso,
     count_value:    Number.isFinite(Number(row?.count_value)) ? Number(row.count_value) : 0,
-    movement:       row.movement || "",
-    lane:           row.lane ?? "",
+    movement:       row.movement   || "",
+    lane:           row.lane       ?? "",
     date_key:       dateKey,
     hour_interval:  hourInterval,
     day_of_week:    dayOfWeek,
@@ -109,7 +134,6 @@ function deriveRowFields(row) {
   };
 }
 
-/** Locale-formatted number; returns "—" for nullish. */
 function fmtN(n) {
   return typeof n === "number" ? n.toLocaleString() : String(n ?? "—");
 }
@@ -137,43 +161,29 @@ async function captureChartSnapshots(rootSelector = "#mc-analytics-report") {
 
   const forceLightStyles = (target) => {
     if (!target) return;
-
-    const setImportant = (el, prop, value) => {
-      if (!el?.style) return;
-      el.style.setProperty(prop, value, "important");
-    };
-
-    // Keep export images readable regardless of current dark UI theme.
-    setImportant(target, "background", "#ffffff");
-    setImportant(target, "color", "#0f172a");
-    setImportant(target, "border-color", "#e2e8f0");
-
-    target.querySelectorAll('[class*="bg-slate-9"], [class*="bg-slate-8"], [class*="bg-slate-7"]').forEach((el) => {
-      setImportant(el, "background", "#ffffff");
-      setImportant(el, "color", "#0f172a");
-      setImportant(el, "border-color", "#e2e8f0");
+    const si = (el, prop, val) => el?.style?.setProperty(prop, val, "important");
+    si(target, "background", "#ffffff");
+    si(target, "color",      "#0f172a");
+    si(target, "border-color", "#e2e8f0");
+    target.querySelectorAll('[class*="bg-slate-9"],[class*="bg-slate-8"],[class*="bg-slate-7"]').forEach((el) => {
+      si(el, "background",   "#ffffff");
+      si(el, "color",        "#0f172a");
+      si(el, "border-color", "#e2e8f0");
     });
-
-    target.querySelectorAll('[class*="text-slate-"], [class*="text-white"]').forEach((el) => {
-      setImportant(el, "color", "#334155");
+    target.querySelectorAll('[class*="text-slate-"],[class*="text-white"]').forEach((el) => {
+      si(el, "color", "#334155");
     });
-
-    // Recharts axis/grid/legend labels need explicit overrides for snapshots.
-    target.querySelectorAll("svg text").forEach((el) => {
-      setImportant(el, "fill", "#334155");
-    });
-    target.querySelectorAll(".recharts-cartesian-axis line, .recharts-cartesian-axis path").forEach((el) => {
-      setImportant(el, "stroke", "#94a3b8");
+    target.querySelectorAll("svg text").forEach((el) => si(el, "fill", "#334155"));
+    target.querySelectorAll(".recharts-cartesian-axis line,.recharts-cartesian-axis path").forEach((el) => {
+      si(el, "stroke", "#94a3b8");
     });
     target.querySelectorAll(".recharts-cartesian-grid line").forEach((el) => {
-      setImportant(el, "stroke", "#e2e8f0");
+      si(el, "stroke", "#e2e8f0");
     });
-
-    // Some heatmap labels are rendered as inline white text in dark mode.
     target.querySelectorAll("span").forEach((el) => {
       const c = String(el.style?.color || "").trim().toLowerCase();
-      if (c === "#fff" || c === "#ffffff" || c === "white" || c === "rgb(255, 255, 255)") {
-        setImportant(el, "color", "#0f172a");
+      if (["#fff","#ffffff","white","rgb(255, 255, 255)"].includes(c)) {
+        si(el, "color", "#0f172a");
       }
     });
   };
@@ -185,12 +195,12 @@ async function captureChartSnapshots(rootSelector = "#mc-analytics-report") {
     try {
       const canvas = await html2canvas(node, {
         backgroundColor: "#ffffff",
-        scale: 2,
-        logging: false,
-        useCORS: true,
+        scale:           2,
+        logging:         false,
+        useCORS:         true,
         onclone: (clonedDoc) => {
-          const clonedNode = clonedDoc.querySelector(`[data-mc-export-id="${exportId}"]`);
-          forceLightStyles(clonedNode);
+          const cloned = clonedDoc.querySelector(`[data-mc-export-id="${exportId}"]`);
+          forceLightStyles(cloned);
         },
       });
       snapshots.push({
@@ -200,9 +210,7 @@ async function captureChartSnapshots(rootSelector = "#mc-analytics-report") {
         height:  canvas.height,
       });
     } catch { /* skip unrenderable charts */ }
-    finally {
-      node.removeAttribute("data-mc-export-id");
-    }
+    finally { node.removeAttribute("data-mc-export-id"); }
   }
   return snapshots;
 }
@@ -214,14 +222,12 @@ function dataUrlToBytes(dataUrl) {
   return bytes;
 }
 
-// ── Shared data builders ───────────────────────────────────
-
 function buildKpis(stats, report) {
   return [
-    { label: "Total Vehicles",   value: fmtN(stats.total),      accent: C.primary  },
-    { label: "Avg / Interval",   value: fmtN(stats.avg),        accent: C.success  },
-    { label: "Peak Hour Count",  value: fmtN(stats.peakCount),  accent: C.warning  },
-    { label: "Filtered Rows",    value: fmtN(report.rowCount),  accent: C.muted    },
+    { label: "Total Vehicles",  value: fmtN(stats.total),     accent: C.primary },
+    { label: "Avg / Interval",  value: fmtN(stats.avg),       accent: C.success },
+    { label: "Peak Hour Count", value: fmtN(stats.peakCount), accent: C.warning },
+    { label: "Filtered Rows",   value: fmtN(report.rowCount), accent: C.muted   },
   ];
 }
 
@@ -233,21 +239,52 @@ function buildSummaryRows(stats, report) {
     ["Total Vehicles",     fmtN(stats.total)],
     ["Average / Interval", fmtN(stats.avg)],
     ["Peak Hour",          stats.peakLabel
-                             ? `${stats.peakLabel}  (${fmtN(stats.peakCount)} vehicles)`
-                             : "—"],
+      ? `${stats.peakLabel}  (${fmtN(stats.peakCount)} vehicles)` : "—"],
     ["Filtered Rows",      fmtN(report.rowCount)],
   ];
   if (report.dataQuality) {
     rows.push(["Validation Status", report.dataQuality.validationStatus ?? "PASSED"]);
-    rows.push(["Quality Score", report.dataQuality.qualityScore ?? 100]);
+    rows.push(["Quality Score",     report.dataQuality.qualityScore ?? 100]);
     rows.push(["Quality Issues",    String(report.dataQuality.totalIssues ?? 0)]);
   }
   return rows;
 }
 
-// ─── aggregation helpers ───────────────────────────────────
 const sumCount  = (arr) => arr.reduce((s, r) => s + (r.count_value ?? 0), 0);
 const meanCount = (arr) => arr.length ? Math.round(sumCount(arr) / arr.length) : 0;
+
+// ═══════════════════════════════════════════════════════════
+// VOLUME DERIVATION FROM CLASS DATA
+// ═══════════════════════════════════════════════════════════
+
+/**
+ * Collapses class rows into synthetic volume rows by summing count_value
+ * per (interval_start × __exportDirection / movement).
+ *
+ * This lets a "volume only" export work correctly when the source file
+ * is a class-count file — volume is simply the row total across all FHWA classes.
+ */
+function deriveVolumeFromClassRows(rows) {
+  const byKey = new Map();
+  for (const row of rows) {
+    const ts  = String(row?.interval_start || "");
+    const dir = String(row?.__exportDirection || row?.movement || "");
+    const loc = String(row?.__exportLocation  || "");
+    const key = `${ts}|${dir}|${loc}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        ...row,
+        count_value: 0,
+        // Strip class-specific fields so downstream volume builders
+        // don't misclassify the row as class data
+        types:      [],
+        class_type: "",
+      });
+    }
+    byKey.get(key).count_value += Number(row?.count_value) || 0;
+  }
+  return [...byKey.values()];
+}
 
 // ═══════════════════════════════════════════════════════════
 // PDF — DRAWING PRIMITIVES
@@ -257,70 +294,44 @@ const setFill = (doc, rgb) => doc.setFillColor(...rgb);
 const setText = (doc, rgb) => doc.setTextColor(...rgb);
 const setDraw = (doc, rgb) => doc.setDrawColor(...rgb);
 
-/**
- * Blue gradient header bar. Returns Y after header.
- */
 function drawPdfHeader(doc, fileName) {
   const W = doc.internal.pageSize.getWidth();
-  // Dark accent stripe at very top
   setFill(doc, C.primaryDark); doc.rect(0, 0, W, 4,  "F");
-  // Main header band
   setFill(doc, C.primary);     doc.rect(0, 4, W, 52, "F");
-
-  // Left: title + subtitle
   setText(doc, C.white);
   doc.setFont("helvetica", "bold");   doc.setFontSize(17);
   doc.text("MetroCount Traffic Analytics", MARGIN, 30);
   doc.setFont("helvetica", "normal"); doc.setFontSize(9);
   doc.text("Comprehensive Traffic Count Report", MARGIN, 43);
-
-  // Right: timestamp + filename
   const ts = `Generated ${new Date().toLocaleString()}`;
   doc.text(ts,       W - MARGIN, 30, { align: "right" });
   doc.text(fileName, W - MARGIN, 43, { align: "right" });
-
-  return 68; // Y cursor after header + gutter
+  return 68;
 }
 
-/**
- * Row of 4 KPI cards with colored top-accent bars. Returns new Y.
- */
 function drawKpiCards(doc, kpis, y) {
   const gap   = 8;
   const cardW = (INNER_W - gap * (kpis.length - 1)) / kpis.length;
   const cardH = 54;
-
   kpis.forEach(({ label, value, accent }, i) => {
     const x = MARGIN + i * (cardW + gap);
-
     setFill(doc, C.surface);
     doc.roundedRect(x, y, cardW, cardH, 3, 3, "F");
-
     setDraw(doc, C.border);
     doc.setLineWidth(0.4);
     doc.roundedRect(x, y, cardW, cardH, 3, 3, "S");
-
-    // Top accent stripe
     setFill(doc, accent);
     doc.roundedRect(x, y, cardW, 3, 1.5, 1.5, "F");
-
-    // Value (large)
     setText(doc, C.dark);
     doc.setFont("helvetica", "bold");   doc.setFontSize(15);
     doc.text(String(value), x + cardW / 2, y + 26, { align: "center" });
-
-    // Label (small, muted)
     setText(doc, C.muted);
     doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
     doc.text(label.toUpperCase(), x + cardW / 2, y + 39, { align: "center" });
   });
-
   return y + cardH + 14;
 }
 
-/**
- * Section divider with colored title bar. Returns new Y.
- */
 function drawSection(doc, title, y) {
   const W = doc.internal.pageSize.getWidth();
   setText(doc, C.primary);
@@ -332,9 +343,6 @@ function drawSection(doc, title, y) {
   return y + 24;
 }
 
-/**
- * Stamp "Page X of N" footers on every page after content is finalized.
- */
 function stampPdfFooters(doc, fileName) {
   const W = doc.internal.pageSize.getWidth();
   const H = doc.internal.pageSize.getHeight();
@@ -346,8 +354,8 @@ function stampPdfFooters(doc, fileName) {
     doc.line(MARGIN, H - 28, W - MARGIN, H - 28);
     setText(doc, C.subtle);
     doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
-    doc.text("NDS · MetroCount Traffic Analytics", MARGIN,     H - 16);
-    doc.text(fileName,                              W / 2,     H - 16, { align: "center" });
+    doc.text("NDS · MetroCount Traffic Analytics", MARGIN,      H - 16);
+    doc.text(fileName,                              W / 2,      H - 16, { align: "center" });
     doc.text(`Page ${p} of ${n}`,                  W - MARGIN, H - 16, { align: "right"  });
   }
 }
@@ -357,11 +365,10 @@ function stampPdfFooters(doc, fileName) {
 // ═══════════════════════════════════════════════════════════
 
 async function generatePdfReport({ normalized, fileName, stats, report, snapshots }) {
-  const doc    = new jsPDF({ orientation: "portrait", unit: "pt", format: "letter" });
-  const pageH  = doc.internal.pageSize.getHeight();
-  const footH  = 46; // reserved for footer
+  const doc   = new jsPDF({ orientation: "portrait", unit: "pt", format: "letter" });
+  const pageH = doc.internal.pageSize.getHeight();
+  const footH = 46;
 
-  /** Add a new page if `needed` points don't fit; return updated Y. */
   const bump = (needed, y) => {
     if (y + needed > pageH - footH) { doc.addPage(); return MARGIN + 8; }
     return y;
@@ -369,11 +376,9 @@ async function generatePdfReport({ normalized, fileName, stats, report, snapshot
 
   let y = drawPdfHeader(doc, fileName);
 
-  // ── KPI CARDS ──────────────────────────────────────────────
   const kpis = buildKpis(stats, { ...report, rowCount: normalized.length });
   y = drawKpiCards(doc, kpis, y);
 
-  // ── REPORT SUMMARY TABLE ───────────────────────────────────
   y = drawSection(doc, "Report Summary", y);
   autoTable(doc, {
     startY: y,
@@ -395,46 +400,39 @@ async function generatePdfReport({ normalized, fileName, stats, report, snapshot
   });
   y = (doc.lastAutoTable?.finalY ?? y) + 18;
 
-  // ── DATA QUALITY BANNER (if issues present) ────────────────
   if (report.dataQuality?.totalIssues > 0) {
     y = bump(28, y);
-    setFill(doc, [254, 243, 199]); // amber-100
+    setFill(doc, [254, 243, 199]);
     doc.roundedRect(MARGIN, y, INNER_W, 22, 3, 3, "F");
-    setText(doc, [120, 53, 15]); // amber-900
+    setText(doc, [120, 53, 15]);
     doc.setFont("helvetica", "bold"); doc.setFontSize(9);
     doc.text(
       `⚠  Data Quality: ${report.dataQuality.validationStatus ?? "WARNING"}` +
       `  ·  ${report.dataQuality.totalIssues} issue(s) detected`,
-      MARGIN + 10, y + 14
+      MARGIN + 10, y + 14,
     );
     y += 32;
   }
 
-  // ── CHART SNAPSHOTS ────────────────────────────────────────
   if (snapshots.length) {
     y = bump(40, y);
     y = drawSection(doc, "Charts & Visualisations", y);
-
     for (const snap of snapshots) {
       const imgW = INNER_W;
       const imgH = Math.min(imgW * (snap.height / snap.width), 260);
       y = bump(imgH + 32, y);
-
       setText(doc, C.body);
       doc.setFont("helvetica", "bold"); doc.setFontSize(9);
       doc.text(snap.label, MARGIN, y);
       y += 11;
-
-      // Image with light border frame
-      setFill(doc, C.surface);   doc.rect(MARGIN, y, imgW, imgH, "F");
-      setDraw(doc, C.border);    doc.setLineWidth(0.4);
+      setFill(doc, C.surface); doc.rect(MARGIN, y, imgW, imgH, "F");
+      setDraw(doc, C.border);  doc.setLineWidth(0.4);
       doc.rect(MARGIN, y, imgW, imgH, "S");
       doc.addImage(snap.dataUrl, "PNG", MARGIN + 2, y + 2, imgW - 4, imgH - 4);
       y += imgH + 16;
     }
   }
 
-  // ── TRAFFIC DATA TABLE ─────────────────────────────────────
   const rowLimit   = 500;
   const tableTitle = normalized.length > rowLimit
     ? `Traffic Data  ·  First ${rowLimit} of ${fmtN(normalized.length)} rows`
@@ -447,9 +445,10 @@ async function generatePdfReport({ normalized, fileName, stats, report, snapshot
     startY: y,
     margin: { left: MARGIN, right: MARGIN },
     theme:  "striped",
-    head: [["Timestamp", "Date", "Time", "Day of Week", "Period", "Movement", "Lane", "Count"]],
-    body: normalized.slice(0, rowLimit).map((r) => [
-      fmtTs(r.interval_start) || r.interval_start,
+    head:   [["Timestamp", "Date", "Time", "Day of Week", "Period", "Movement", "Lane", "Count"]],
+    body:   normalized.slice(0, rowLimit).map((r) => [
+      // Use toDisplayTime for consistent M/D/YYYY HH:MM format
+      toDisplayTime(r.interval_start),
       r.date_key,
       r.hour_interval,
       r.day_of_week,
@@ -480,7 +479,6 @@ async function generatePdfReport({ normalized, fileName, stats, report, snapshot
       lineWidth:   0.3,
       overflow:    "ellipsize",
     },
-    // Colour-code the Period column cells
     willDrawCell(data) {
       if (data.section !== "body" || data.column.index !== 4) return;
       const v = String(data.cell.raw ?? "");
@@ -494,7 +492,6 @@ async function generatePdfReport({ normalized, fileName, stats, report, snapshot
     },
   });
 
-  // ── FOOTERS ────────────────────────────────────────────────
   stampPdfFooters(doc, fileName);
   doc.save(`${fileName}.pdf`);
 }
@@ -503,7 +500,7 @@ async function generatePdfReport({ normalized, fileName, stats, report, snapshot
 // DOCX — BUILDING BLOCKS
 // ═══════════════════════════════════════════════════════════
 
-const border = (color = H.border, size = 4) => ({ style: BorderStyle.SINGLE, size, color });
+const border    = (color = H.border, size = 4) => ({ style: BorderStyle.SINGLE, size, color });
 const allBorders = (color = H.border) => ({
   top: border(color), bottom: border(color),
   left: border(color), right: border(color),
@@ -572,20 +569,18 @@ function dxSummaryTable(rows) {
 }
 
 function dxDataTable(normalized, maxRows = 500) {
-  const heads = ["Timestamp", "Date", "Interval", "Day of Week", "Period", "Movement", "Lane", "Count"];
+  const heads     = ["Timestamp", "Date", "Interval", "Day of Week", "Period", "Movement", "Lane", "Count"];
   const peakColor = (p) =>
     p === "AM Peak" ? H.amPeak : p === "PM Peak" ? H.pmPeak : H.muted;
 
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
     rows: [
-      new TableRow({
-        tableHeader: true,
-        children:    heads.map((h) => dxHeaderCell(h)),
-      }),
+      new TableRow({ tableHeader: true, children: heads.map((h) => dxHeaderCell(h)) }),
       ...normalized.slice(0, maxRows).map((r, i) => new TableRow({
         children: [
-          dxBodyCell(fmtTs(r.interval_start) || r.interval_start, i % 2 === 1),
+          // Use toDisplayTime for consistent format in DOCX too
+          dxBodyCell(toDisplayTime(r.interval_start), i % 2 === 1),
           dxBodyCell(r.date_key,              i % 2 === 1),
           dxBodyCell(r.hour_interval,         i % 2 === 1),
           dxBodyCell(r.day_of_week,           i % 2 === 1),
@@ -621,15 +616,14 @@ const dxSpacer = () => new Paragraph({ spacing: { after: 200 }, children: [new T
 // ═══════════════════════════════════════════════════════════
 
 async function generateDocxReport({ normalized, fileName, stats, report, snapshots }) {
-  const kpis  = buildKpis(stats, { ...report, rowCount: normalized.length });
-  const sRows = buildSummaryRows(stats, report);
+  const kpis       = buildKpis(stats, { ...report, rowCount: normalized.length });
+  const sRows      = buildSummaryRows(stats, report);
   const rowLimit   = 500;
   const tableTitle = normalized.length > rowLimit
     ? `Traffic Data — First ${rowLimit} of ${fmtN(normalized.length)} rows`
     : `Traffic Data — ${fmtN(normalized.length)} rows`;
 
   const children = [
-    // ── TITLE ───────────────────────────────────────────────
     dxH1("MetroCount Traffic Analytics Report"),
     new Paragraph({
       spacing: { after: 200 },
@@ -638,19 +632,14 @@ async function generateDocxReport({ normalized, fileName, stats, report, snapsho
         italics: true, color: H.muted, size: 18,
       })],
     }),
-
-    // ── KPI CARDS ───────────────────────────────────────────
     dxH2("Key Performance Indicators"),
     dxKpiTable(kpis),
     dxSpacer(),
-
-    // ── REPORT SUMMARY ──────────────────────────────────────
     dxH2("Report Summary"),
     dxSummaryTable(sRows),
     dxSpacer(),
   ];
 
-  // ── DATA QUALITY ──────────────────────────────────────────
   if (report.dataQuality) {
     const status   = report.dataQuality.validationStatus ?? "PASSED";
     const issues   = report.dataQuality.totalIssues ?? 0;
@@ -685,7 +674,6 @@ async function generateDocxReport({ normalized, fileName, stats, report, snapsho
     children.push(dxSpacer());
   }
 
-  // ── CHARTS ────────────────────────────────────────────────
   if (snapshots.length) {
     children.push(dxH2("Charts & Visualisations"));
     for (const s of snapshots) {
@@ -707,7 +695,6 @@ async function generateDocxReport({ normalized, fileName, stats, report, snapsho
     children.push(dxSpacer());
   }
 
-  // ── DATA TABLE ────────────────────────────────────────────
   children.push(dxH2(tableTitle));
   children.push(dxDataTable(normalized, rowLimit));
   children.push(dxSpacer());
@@ -717,9 +704,7 @@ async function generateDocxReport({ normalized, fileName, stats, report, snapsho
     title:       `Traffic Report — ${fileName}`,
     description: "MetroCount comprehensive traffic analytics export",
     styles: {
-      default: {
-        document: { run: { font: "Calibri", size: 20 } },
-      },
+      default: { document: { run: { font: "Calibri", size: 20 } } },
     },
     sections: [{ children }],
   });
@@ -728,28 +713,8 @@ async function generateDocxReport({ normalized, fileName, stats, report, snapsho
 }
 
 // ═══════════════════════════════════════════════════════════
-// CSV — MAIN GENERATOR
+// CSV / XLSX — STRUCTURED TABLE BUILDERS
 // ═══════════════════════════════════════════════════════════
-
-function toDisplayTime(ts) {
-  if (!ts) return "";
-  const dt = new Date(ts);
-  if (Number.isNaN(dt.getTime())) return String(ts);
-  const datePart = dt.toLocaleDateString("en-US", {
-    timeZone: "UTC",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-  });
-  const timePart = dt.toLocaleTimeString("en-US", {
-    timeZone: "UTC",
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: true,
-  });
-  return `${datePart} ${timePart}`;
-}
 
 function directionLabelFromMovement(movement) {
   const m = String(movement || "").toUpperCase();
@@ -763,7 +728,7 @@ function directionLabelFromMovement(movement) {
 
 function parseFhwaIndex(row) {
   const firstType = String(row?.types?.[0] || row?.class_type || "").toUpperCase();
-  const matched = firstType.match(/FHWA\s*([1-9]|1[0-3])/);
+  const matched   = firstType.match(/FHWA\s*([1-9]|1[0-3])/);
   if (!matched) return null;
   const n = Number(matched[1]);
   return Number.isFinite(n) ? n : null;
@@ -785,10 +750,9 @@ function movementColForRow(row) {
 }
 
 function sortDirectionKeys(keys) {
-  const order = ["EB", "WB", "NB", "SB", "ET", "WT", "NT", "ST", "DIR1", "DIR2"];
+  const order = ["EB","WB","NB","SB","ET","WT","NT","ST","DIR1","DIR2"];
   return [...keys].sort((a, b) => {
-    const ia = order.indexOf(a);
-    const ib = order.indexOf(b);
+    const ia = order.indexOf(a), ib = order.indexOf(b);
     if (ia === -1 && ib === -1) return a.localeCompare(b);
     if (ia === -1) return 1;
     if (ib === -1) return -1;
@@ -797,10 +761,9 @@ function sortDirectionKeys(keys) {
 }
 
 function sortMovementCols(cols) {
-  const order = ["ET", "WT", "NT", "ST"];
+  const order = ["ET","WT","NT","ST"];
   return [...new Set(cols.filter(Boolean))].sort((a, b) => {
-    const ia = order.indexOf(a);
-    const ib = order.indexOf(b);
+    const ia = order.indexOf(a), ib = order.indexOf(b);
     if (ia === -1 && ib === -1) return a.localeCompare(b);
     if (ia === -1) return 1;
     if (ib === -1) return -1;
@@ -808,21 +771,14 @@ function sortMovementCols(cols) {
   });
 }
 
-function buildProjectMetadata(report) {
+function buildProjectMetadata(report, locOverride = null) {
   const projectId = String(report?.projectId || "").trim() || "—";
-  const locId = String(report?.locId ?? "").trim() || "—";
-  return [
-    ["Project ID & Loc", `${projectId}-${locId}`],
-  ];
+  const locId     = String(locOverride ?? report?.locId ?? "").trim() || "—";
+  return [["Project ID & Loc", `${projectId}-${locId}`]];
 }
 
 function tableToSheetAoa(metadata, table) {
-  return [
-    ...metadata,
-    table.headers,
-    ...table.dataRows,
-    table.totalRow,
-  ];
+  return [...metadata, table.headers, ...table.dataRows, table.totalRow];
 }
 
 function sanitizeSheetName(name) {
@@ -833,13 +789,15 @@ function sanitizeSheetName(name) {
   return cleaned || "Sheet";
 }
 
+// ─── Class table ───────────────────────────────────────────
+
 function buildClassTable(rows) {
-  const byTime = new Map();
+  const byTime    = new Map();
   const colTotals = new Array(13).fill(0);
-  let grandTotal = 0;
+  let grandTotal  = 0;
 
   for (const row of rows) {
-    const ts = String(row?.interval_start || "");
+    const ts      = String(row?.interval_start || "");
     const timeKey = toDisplayTime(ts);
     if (!timeKey) continue;
     if (!byTime.has(ts)) {
@@ -850,187 +808,313 @@ function buildClassTable(rows) {
     const fhwaIndex = parseFhwaIndex(row);
     if (fhwaIndex && fhwaIndex >= 1 && fhwaIndex <= 13) {
       entry.counts[fhwaIndex - 1] += count;
-      colTotals[fhwaIndex - 1] += count;
+      colTotals[fhwaIndex - 1]    += count;
     }
     entry.total += count;
-    grandTotal += count;
+    grandTotal  += count;
   }
 
-  const headers = ["TIME", ...Array.from({ length: 13 }, (_, i) => `FHWA${i + 1}`), "TOTAL"];
+  const headers  = ["TIME", ...Array.from({ length: 13 }, (_, i) => `FHWA${i + 1}`), "TOTAL"];
   const dataRows = [...byTime.entries()]
     .sort(([a], [b]) => +new Date(a) - +new Date(b))
-    .map(([, entry]) => [entry.displayTime, ...entry.counts, entry.total]);
+    .map(([, e]) => [e.displayTime, ...e.counts, e.total]);
   const totalRow = ["Total", ...colTotals, grandTotal];
   return { headers, dataRows, totalRow };
 }
 
+// ─── Volume tables ─────────────────────────────────────────
+
 function buildVolumeTableSingleDirection(rows, movementCol) {
   const col = movementCol || "Count";
-  let colTotal = 0;
-  let grandTotal = 0;
+  let colTotal = 0, grandTotal = 0;
   const byTime = new Map();
 
   for (const row of rows) {
-    const ts = String(row?.interval_start || "");
+    const ts      = String(row?.interval_start || "");
     const timeKey = toDisplayTime(ts);
     if (!timeKey) continue;
-    if (!byTime.has(ts)) {
-      byTime.set(ts, { displayTime: timeKey, count: 0 });
-    }
+    if (!byTime.has(ts)) byTime.set(ts, { displayTime: timeKey, count: 0 });
     const count = Number(row?.count_value) || 0;
-    const entry = byTime.get(ts);
-    entry.count += count;
-    colTotal += count;
+    byTime.get(ts).count += count;
+    colTotal   += count;
     grandTotal += count;
   }
 
-  const headers = ["TIME", col, "Total"];
+  const headers  = ["TIME", col, "Total"];
   const dataRows = [...byTime.entries()]
     .sort(([a], [b]) => +new Date(a) - +new Date(b))
-    .map(([, entry]) => [entry.displayTime, entry.count, entry.count]);
+    .map(([, e]) => [e.displayTime, e.count, e.count]);
   const totalRow = ["Total", colTotal, grandTotal];
   return { headers, dataRows, totalRow };
 }
 
 function buildVolumeTableForFile(rows) {
   const movementLabels = sortMovementCols(rows.map((row) => movementColForRow(row)));
-  const labels = movementLabels.length ? movementLabels : ["Count"];
-  const colTotals = Object.fromEntries(labels.map((label) => [label, 0]));
-  let grandTotal = 0;
-  const byTime = new Map();
+  const labels         = movementLabels.length ? movementLabels : ["Count"];
+  const colTotals      = Object.fromEntries(labels.map((l) => [l, 0]));
+  let grandTotal       = 0;
+  const byTime         = new Map();
 
   for (const row of rows) {
-    const ts = String(row?.interval_start || "");
+    const ts      = String(row?.interval_start || "");
     const timeKey = toDisplayTime(ts);
     if (!timeKey) continue;
-    if (!byTime.has(ts)) {
-      byTime.set(ts, { displayTime: timeKey, byDir: Object.create(null), total: 0 });
-    }
-    const entry = byTime.get(ts);
-    const count = Number(row?.count_value) || 0;
-    const dirLabel = movementColForRow(row);
+    if (!byTime.has(ts)) byTime.set(ts, { displayTime: timeKey, byDir: Object.create(null), total: 0 });
+    const entry       = byTime.get(ts);
+    const count       = Number(row?.count_value) || 0;
+    const dirLabel    = movementColForRow(row);
     const targetLabel = labels.includes(dirLabel) ? dirLabel : labels[0];
     entry.byDir[targetLabel] = (entry.byDir[targetLabel] || 0) + count;
-    colTotals[targetLabel] += count;
+    colTotals[targetLabel]  += count;
     entry.total += count;
-    grandTotal += count;
+    grandTotal  += count;
   }
 
-  const headers = ["TIME", ...labels, "Total"];
+  const headers  = ["TIME", ...labels, "Total"];
   const dataRows = [...byTime.entries()]
     .sort(([a], [b]) => +new Date(a) - +new Date(b))
-    .map(([, entry]) => [
-      entry.displayTime,
-      ...labels.map((label) => entry.byDir[label] || 0),
-      entry.total,
-    ]);
-  const totalRow = ["Total", ...labels.map((label) => colTotals[label] || 0), grandTotal];
+    .map(([, e]) => [e.displayTime, ...labels.map((l) => e.byDir[l] || 0), e.total]);
+  const totalRow = ["Total", ...labels.map((l) => colTotals[l] || 0), grandTotal];
   return { headers, dataRows, totalRow };
 }
 
 function buildVolumeTotalsTable(rows, movementCols) {
-  const labels = sortMovementCols(movementCols);
-  const effectiveLabels = labels.length ? labels : ["Count"];
-  const colTotals = Object.fromEntries(effectiveLabels.map((label) => [label, 0]));
-  let grandTotal = 0;
-  const byTime = new Map();
+  const labels     = sortMovementCols(movementCols);
+  const effective  = labels.length ? labels : ["Count"];
+  const colTotals  = Object.fromEntries(effective.map((l) => [l, 0]));
+  let grandTotal   = 0;
+  const byTime     = new Map();
 
   for (const row of rows) {
-    const ts = String(row?.interval_start || "");
+    const ts      = String(row?.interval_start || "");
     const timeKey = toDisplayTime(ts);
     if (!timeKey) continue;
-    if (!byTime.has(ts)) {
-      byTime.set(ts, { displayTime: timeKey, byDir: Object.create(null), total: 0 });
-    }
-    const entry = byTime.get(ts);
-    const count = Number(row?.count_value) || 0;
-    const dirLabel = movementColForRow(row);
-    const targetLabel = effectiveLabels.includes(dirLabel) ? dirLabel : effectiveLabels[0];
+    if (!byTime.has(ts)) byTime.set(ts, { displayTime: timeKey, byDir: Object.create(null), total: 0 });
+    const entry       = byTime.get(ts);
+    const count       = Number(row?.count_value) || 0;
+    const dirLabel    = movementColForRow(row);
+    const targetLabel = effective.includes(dirLabel) ? dirLabel : effective[0];
     entry.byDir[targetLabel] = (entry.byDir[targetLabel] || 0) + count;
-    colTotals[targetLabel] += count;
+    colTotals[targetLabel]  += count;
     entry.total += count;
-    grandTotal += count;
+    grandTotal  += count;
   }
 
-  const headers = ["TIME", ...effectiveLabels, "Total"];
+  const headers  = ["TIME", ...effective, "Total"];
   const dataRows = [...byTime.entries()]
     .sort(([a], [b]) => +new Date(a) - +new Date(b))
-    .map(([, entry]) => [
-      entry.displayTime,
-      ...effectiveLabels.map((label) => entry.byDir[label] || 0),
-      entry.total,
-    ]);
-  const totalRow = ["Total", ...effectiveLabels.map((label) => colTotals[label] || 0), grandTotal];
+    .map(([, e]) => [e.displayTime, ...effective.map((l) => e.byDir[l] || 0), e.total]);
+  const totalRow = ["Total", ...effective.map((l) => colTotals[l] || 0), grandTotal];
   return { headers, dataRows, totalRow };
 }
 
+// ═══════════════════════════════════════════════════════════
+// STRUCTURED EXPORT ORCHESTRATOR
+// ═══════════════════════════════════════════════════════════
+
+/**
+ * Returns whether a row originated from a class file (has a parseable FHWA index).
+ * Rows that were derived via deriveVolumeFromClassRows will have types:[] and
+ * class_type:"" so they correctly read as "volume" here.
+ */
+const rowKind = (row) => (parseFhwaIndex(row) ? "class" : "volume");
+
+/**
+ * When the requested export kind is "volume" but the file only contains class
+ * rows, derive synthetic volume rows rather than returning nothing.
+ */
+function resolveKindRows(rows, exportKind) {
+  if (exportKind === "all") return rows;
+
+  const filtered = rows.filter((row) => rowKind(row) === exportKind);
+  if (filtered.length > 0) return filtered;
+
+  // Fallback: derive volume from class data
+  if (exportKind === "volume") {
+    const classRows = rows.filter((row) => rowKind(row) === "class");
+    if (classRows.length > 0) return deriveVolumeFromClassRows(classRows);
+  }
+
+  return [];
+}
+
+function tableForKind(kind, tableRows) {
+  return kind === "class"
+    ? buildClassTable(tableRows)
+    : buildVolumeTableForFile(tableRows);
+}
+
 function buildStructuredExport(inputRows, report) {
-  const kind = String(report?.kind || "volume").toLowerCase();
-  const rows = Array.isArray(inputRows) ? inputRows : [];
+  const kind     = String(report?.kind || "volume").toLowerCase();
+  const rows     = Array.isArray(inputRows) ? inputRows : [];
   const metadata = buildProjectMetadata(report);
   const exportAllDirections = !!report?.exportAllDirections;
+  const exportAllLocations  = !!report?.exportAllLocations;
+  const exportKind          = String(report?.exportKind || kind).toLowerCase();
 
-  if (exportAllDirections) {
-    const byDirection = new Map();
+  // ── All-locations scope ────────────────────────────────────
+  if (exportAllLocations) {
+    const byLocation = new Map();
     for (const row of rows) {
-      const key = String(row?.__exportDirection || "").trim().toUpperCase();
-      if (!key) continue;
-      if (!byDirection.has(key)) byDirection.set(key, []);
-      byDirection.get(key).push(row);
+      const locationKey = String(
+        row?.__exportLocation ?? row?.loc_index ?? report?.locId ?? "",
+      ).trim() || "Unknown";
+      if (!byLocation.has(locationKey)) byLocation.set(locationKey, []);
+      byLocation.get(locationKey).push(row);
+    }
+    const locationKeys = [...byLocation.keys()].sort((a, b) => a.localeCompare(b));
+
+    if (exportKind === "all") {
+      const sheets = [];
+      for (const targetKind of ["class", "volume"]) {
+        const kindRows = rows.filter((row) => rowKind(row) === targetKind);
+        // For volume, also try deriving from class rows if native volume is absent
+        const effectiveKindRows = (targetKind === "volume" && kindRows.length === 0)
+          ? deriveVolumeFromClassRows(rows.filter((row) => rowKind(row) === "class"))
+          : kindRows;
+        if (!effectiveKindRows.length) continue;
+
+        const byKindLocation = new Map();
+        for (const row of effectiveKindRows) {
+          const locationKey = String(
+            row?.__exportLocation ?? row?.loc_index ?? report?.locId ?? "",
+          ).trim() || "Unknown";
+          if (!byKindLocation.has(locationKey)) byKindLocation.set(locationKey, []);
+          byKindLocation.get(locationKey).push(row);
+        }
+        for (const locationKey of [...byKindLocation.keys()].sort((a, b) => a.localeCompare(b))) {
+          const lr = byKindLocation.get(locationKey) || [];
+          sheets.push({
+            name: sanitizeSheetName(`${locationKey}_${targetKind.toUpperCase()}`),
+            aoa:  tableToSheetAoa(buildProjectMetadata(report, locationKey), tableForKind(targetKind, lr)),
+          });
+        }
+        sheets.push({
+          name: sanitizeSheetName(`Totals_${targetKind.toUpperCase()}`),
+          aoa:  tableToSheetAoa(buildProjectMetadata(report, "ALL"), tableForKind(targetKind, effectiveKindRows)),
+        });
+      }
+      if (sheets.length) return { useMultiSheet: true, sheets };
     }
 
-    const directionKeys = sortDirectionKeys([...byDirection.keys()]);
-    if (directionKeys.length > 1) {
-      const movementCols = directionKeys.map((key) => boundTokenToMovementCol(key));
-      const sheets = directionKeys.map((key) => {
-        const directionRows = byDirection.get(key) || [];
-        const movementCol = boundTokenToMovementCol(key);
-        const table = kind === "class"
-          ? buildClassTable(directionRows)
-          : buildVolumeTableSingleDirection(directionRows, movementCol);
+    if (locationKeys.length > 1) {
+      const sheets = locationKeys.map((locationKey) => {
+        const lr           = resolveKindRows(byLocation.get(locationKey) || [], exportKind);
+        const locationTable = tableForKind(exportKind === "all" ? kind : exportKind, lr);
         return {
-          name: key,
-          aoa: tableToSheetAoa(metadata, table),
+          name: sanitizeSheetName(locationKey),
+          aoa:  tableToSheetAoa(buildProjectMetadata(report, locationKey), locationTable),
         };
       });
-
-      const totalsTable = kind === "class"
-        ? buildClassTable(rows)
-        : buildVolumeTotalsTable(rows, movementCols);
+      const allLr      = resolveKindRows(rows, exportKind);
+      const totalsTable = tableForKind(exportKind === "all" ? kind : exportKind, allLr);
       sheets.push({
         name: "Totals",
-        aoa: tableToSheetAoa(metadata, totalsTable),
+        aoa:  tableToSheetAoa(buildProjectMetadata(report, "ALL"), totalsTable),
       });
-
       return { useMultiSheet: true, sheets };
     }
   }
 
-  const totalsTable = kind === "class"
-    ? buildClassTable(rows)
-    : buildVolumeTableForFile(rows);
+  // ── All-directions scope ────────────────────────────────────
+  if (exportAllDirections) {
+    // Build per-direction maps; for volume exports, use derived rows if needed
+    const buildDirectionMap = (sourceRows) => {
+      const byDir = new Map();
+      for (const row of sourceRows) {
+        const key = String(row?.__exportDirection || "").trim().toUpperCase();
+        if (!key) continue;
+        if (!byDir.has(key)) byDir.set(key, []);
+        byDir.get(key).push(row);
+      }
+      return byDir;
+    };
+
+    if (exportKind === "all") {
+      const sheets = [];
+      for (const targetKind of ["class", "volume"]) {
+        const kindRows = rows.filter((row) => rowKind(row) === targetKind);
+        const effectiveKindRows = (targetKind === "volume" && kindRows.length === 0)
+          ? deriveVolumeFromClassRows(rows.filter((row) => rowKind(row) === "class"))
+          : kindRows;
+        if (!effectiveKindRows.length) continue;
+
+        const byKindDir    = buildDirectionMap(effectiveKindRows);
+        const keys         = sortDirectionKeys([...byKindDir.keys()]);
+        const movementCols = keys.map((k) => boundTokenToMovementCol(k));
+
+        for (const key of keys) {
+          const dr          = byKindDir.get(key) || [];
+          const movementCol = boundTokenToMovementCol(key);
+          const t = targetKind === "class"
+            ? buildClassTable(dr)
+            : buildVolumeTableSingleDirection(dr, movementCol);
+          sheets.push({
+            name: sanitizeSheetName(`${key}_${targetKind.toUpperCase()}`),
+            aoa:  tableToSheetAoa(metadata, t),
+          });
+        }
+        const totalsTable = targetKind === "class"
+          ? buildClassTable(effectiveKindRows)
+          : buildVolumeTotalsTable(effectiveKindRows, movementCols);
+        sheets.push({
+          name: sanitizeSheetName(`Totals_${targetKind.toUpperCase()}`),
+          aoa:  tableToSheetAoa(metadata, totalsTable),
+        });
+      }
+      if (sheets.length) return { useMultiSheet: true, sheets };
+    }
+
+    // Single kind (class or volume)
+    const kindFilteredRows = resolveKindRows(rows, exportKind);
+    const byDirection      = buildDirectionMap(kindFilteredRows);
+    const directionKeys    = sortDirectionKeys([...byDirection.keys()]);
+
+    if (directionKeys.length > 1) {
+      const movementCols = directionKeys.map((k) => boundTokenToMovementCol(k));
+      const sheets       = directionKeys.map((key) => {
+        const dr          = byDirection.get(key) || [];
+        const movementCol = boundTokenToMovementCol(key);
+        const t = exportKind === "class"
+          ? buildClassTable(dr)
+          : buildVolumeTableSingleDirection(dr, movementCol);
+        return { name: sanitizeSheetName(key), aoa: tableToSheetAoa(metadata, t) };
+      });
+      const totalsTable = exportKind === "class"
+        ? buildClassTable(kindFilteredRows)
+        : buildVolumeTotalsTable(kindFilteredRows, movementCols);
+      sheets.push({ name: "Totals", aoa: tableToSheetAoa(metadata, totalsTable) });
+      return { useMultiSheet: true, sheets };
+    }
+  }
+
+  // ── Single-file fallback ────────────────────────────────────
+  const fallbackKind    = exportKind === "all" ? kind : exportKind;
+  const fallbackRows    = resolveKindRows(rows, fallbackKind);
+  const totalsTable     = tableForKind(fallbackKind, fallbackRows);
 
   return {
     useMultiSheet: false,
-    sheets: [{
-      name: "Totals",
-      aoa: tableToSheetAoa(metadata, totalsTable),
-    }],
+    sheets: [{ name: "Totals", aoa: tableToSheetAoa(metadata, totalsTable) }],
   };
 }
 
+// ═══════════════════════════════════════════════════════════
+// XLSX — STRUCTURED REPORT (CSV/XLSX structured tables)
+// ═══════════════════════════════════════════════════════════
+
 function generateStructuredXlsxReport({ fileName, inputRows, report }) {
   const { sheets } = buildStructuredExport(inputRows, report);
-  const wb = XLSX.utils.book_new();
-  const usedNames = new Set();
+  const wb         = XLSX.utils.book_new();
+  const usedNames  = new Set();
 
   for (const sheet of sheets) {
     let sheetName = sanitizeSheetName(sheet.name);
-    let suffix = 2;
+    let suffix    = 2;
     while (usedNames.has(sheetName)) {
       const base = sanitizeSheetName(sheet.name).slice(0, 28);
-      sheetName = sanitizeSheetName(`${base}_${suffix}`);
-      suffix += 1;
+      sheetName  = sanitizeSheetName(`${base}_${suffix}`);
+      suffix    += 1;
     }
     usedNames.add(sheetName);
     const ws = XLSX.utils.aoa_to_sheet(sheet.aoa);
@@ -1045,10 +1129,12 @@ function generateStructuredXlsxReport({ fileName, inputRows, report }) {
 }
 
 function stringifyCsvRows(aoa) {
-  return aoa
-    .map((row) => row.map((cell) => escapeCsv(cell)).join(","))
-    .join("\n");
+  return aoa.map((row) => row.map((cell) => escapeCsv(cell)).join(",")).join("\n");
 }
+
+// ═══════════════════════════════════════════════════════════
+// CSV — MAIN GENERATOR
+// ═══════════════════════════════════════════════════════════
 
 function generateCsvReport({ inputRows, normalized, fileName, stats, report, selectedCols, includeMetadata, includeStats }) {
   const kind = String(report?.kind || "volume").toLowerCase();
@@ -1065,15 +1151,16 @@ function generateCsvReport({ inputRows, normalized, fileName, stats, report, sel
     return;
   }
 
-  const cols = (Array.isArray(selectedCols) ? selectedCols : ALL_COLS).filter((k) => COLUMN_MAP[k]);
+  // Generic fallback (non-volume / non-class raw export)
+  const cols    = (Array.isArray(selectedCols) ? selectedCols : ALL_COLS).filter((k) => COLUMN_MAP[k]);
   const safeCols = cols.length ? cols : ALL_COLS;
-  const headers = safeCols.map((k) => COLUMN_MAP[k].header).join(",");
-  const lines = normalized.map((r) =>
-    safeCols.map((k) => escapeCsv(COLUMN_MAP[k].value(r))).join(",")
+  const headers  = safeCols.map((k) => COLUMN_MAP[k].header).join(",");
+  const lines    = normalized.map((r) =>
+    safeCols.map((k) => escapeCsv(COLUMN_MAP[k].value(r))).join(","),
   );
 
   const bar = "# " + "═".repeat(54);
-  let out = "";
+  let out   = "";
 
   if (includeMetadata) {
     out = [
@@ -1113,12 +1200,12 @@ function generateCsvReport({ inputRows, normalized, fileName, stats, report, sel
 
   downloadBlob(
     new Blob([out], { type: "text/csv;charset=utf-8;" }),
-    `${fileName}.csv`
+    `${fileName}.csv`,
   );
 }
 
 // ═══════════════════════════════════════════════════════════
-// EXCEL — MAIN GENERATOR  (5 worksheets)
+// EXCEL — FULL 5-SHEET WORKBOOK
 // ═══════════════════════════════════════════════════════════
 
 function xlsColWidths(rows, headers) {
@@ -1135,9 +1222,7 @@ function generateExcelReport({ normalized, fileName, stats, report }) {
     CreatedDate: new Date(),
   };
 
-  // ──────────────────────────────────────────────────────────
-  // Sheet 1: Executive Summary
-  // ──────────────────────────────────────────────────────────
+  // ── Sheet 1: Executive Summary ─────────────────────────────
   const kpis  = buildKpis(stats, { ...report, rowCount: normalized.length });
   const sRows = buildSummaryRows(stats, report);
 
@@ -1153,39 +1238,35 @@ function generateExcelReport({ normalized, fileName, stats, report }) {
     ["Field", "Value"],
     ...sRows,
   ];
-
   if (report.dataQuality) {
     summaryAoa.push(
       [],
       ["DATA QUALITY"],
       ["Validation Status", "Issues Detected"],
-      [report.dataQuality.validationStatus ?? "PASSED", report.dataQuality.totalIssues ?? 0]
+      [report.dataQuality.validationStatus ?? "PASSED", report.dataQuality.totalIssues ?? 0],
     );
   }
-
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
   wsSummary["!cols"] = [{ wch: 30 }, { wch: 50 }, { wch: 20 }, { wch: 20 }];
   XLSX.utils.book_append_sheet(wb, wsSummary, "Summary");
 
-  // ──────────────────────────────────────────────────────────
-  // Sheet 2: Full Traffic Data
-  // ──────────────────────────────────────────────────────────
-  const dataHeaders = ALL_COLS.map((k) => COLUMN_MAP[k].header);
-  const dataRows    = normalized.map((r) => ALL_COLS.map((k) => COLUMN_MAP[k].value(r)));
+  // ── Sheet 2: Full Traffic Data ─────────────────────────────
+  // Use toDisplayTime for the timestamp column for consistent format
+  const dataHeaders = ["Timestamp", ...ALL_COLS.slice(1).map((k) => COLUMN_MAP[k].header)];
+  const dataRows    = normalized.map((r) => [
+    toDisplayTime(r.interval_start),
+    ...ALL_COLS.slice(1).map((k) => COLUMN_MAP[k].value(r)),
+  ]);
 
   const wsData = XLSX.utils.aoa_to_sheet([dataHeaders, ...dataRows]);
   wsData["!cols"] = xlsColWidths(dataRows, dataHeaders);
   XLSX.utils.book_append_sheet(wb, wsData, "Traffic Data");
 
-  // ──────────────────────────────────────────────────────────
-  // Sheet 3: Peak Period Analysis
-  // ──────────────────────────────────────────────────────────
+  // ── Sheet 3: Peak Period Analysis ──────────────────────────
   const amPeak  = normalized.filter((r) => r.peak_period === "AM Peak");
   const pmPeak  = normalized.filter((r) => r.peak_period === "PM Peak");
   const offPeak = normalized.filter((r) => r.peak_period === "Off-Peak");
-  const pct     = (n) => normalized.length
-    ? +(n / normalized.length * 100).toFixed(1)
-    : 0;
+  const pct     = (n) => normalized.length ? +(n / normalized.length * 100).toFixed(1) : 0;
 
   const peakAoa = [
     ["Peak Period Analysis"],
@@ -1196,46 +1277,41 @@ function generateExcelReport({ normalized, fileName, stats, report }) {
     ["Off-Peak", offPeak.length, sumCount(offPeak), meanCount(offPeak), pct(offPeak.length)],
     ["TOTAL",    normalized.length, sumCount(normalized), meanCount(normalized), 100],
     [],
-    [`AM Peak Detail (showing up to 500 rows)`],
+    ["AM Peak Detail (showing up to 500 rows)"],
     ["Timestamp", "Date", "Interval", "Day", "Movement", "Lane", "Count"],
     ...amPeak.slice(0, 500).map((r) => [
-      r.interval_start, r.date_key, r.hour_interval, r.day_of_week,
+      toDisplayTime(r.interval_start), r.date_key, r.hour_interval, r.day_of_week,
       r.movement || "—", r.lane || "—", r.count_value,
     ]),
     [],
-    [`PM Peak Detail (showing up to 500 rows)`],
+    ["PM Peak Detail (showing up to 500 rows)"],
     ["Timestamp", "Date", "Interval", "Day", "Movement", "Lane", "Count"],
     ...pmPeak.slice(0, 500).map((r) => [
-      r.interval_start, r.date_key, r.hour_interval, r.day_of_week,
+      toDisplayTime(r.interval_start), r.date_key, r.hour_interval, r.day_of_week,
       r.movement || "—", r.lane || "—", r.count_value,
     ]),
   ];
-
   const wsPeak = XLSX.utils.aoa_to_sheet(peakAoa);
   wsPeak["!cols"] = [
-    { wch: 22 }, { wch: 14 }, { wch: 18 }, { wch: 14 },
+    { wch: 20 }, { wch: 14 }, { wch: 18 }, { wch: 14 },
     { wch: 12  }, { wch: 10 }, { wch: 10 },
   ];
   XLSX.utils.book_append_sheet(wb, wsPeak, "Peak Analysis");
 
-  // ──────────────────────────────────────────────────────────
-  // Sheet 4: Daily Summary
-  // ──────────────────────────────────────────────────────────
+  // ── Sheet 4: Daily Summary ─────────────────────────────────
   const byDay = {};
   for (const r of normalized) {
     if (!r.date_key) continue;
     if (!byDay[r.date_key]) {
-      byDay[r.date_key] = { date: r.date_key, dow: r.day_of_week,
-        total: 0, intervals: 0, am: 0, pm: 0, off: 0 };
+      byDay[r.date_key] = { date: r.date_key, dow: r.day_of_week, total: 0, intervals: 0, am: 0, pm: 0, off: 0 };
     }
     const d = byDay[r.date_key];
-    d.total += r.count_value;
+    d.total     += r.count_value;
     d.intervals += 1;
-    if      (r.peak_period === "AM Peak")  d.am  += r.count_value;
-    else if (r.peak_period === "PM Peak")  d.pm  += r.count_value;
-    else                                   d.off += r.count_value;
+    if      (r.peak_period === "AM Peak") d.am  += r.count_value;
+    else if (r.peak_period === "PM Peak") d.pm  += r.count_value;
+    else                                  d.off += r.count_value;
   }
-
   const dailyAoa = [
     ["Daily Traffic Summary"],
     [],
@@ -1249,7 +1325,6 @@ function generateExcelReport({ normalized, fileName, stats, report }) {
         d.am, d.pm, d.off,
       ]),
   ];
-
   const wsDaily = XLSX.utils.aoa_to_sheet(dailyAoa);
   wsDaily["!cols"] = [
     { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 16 },
@@ -1257,9 +1332,7 @@ function generateExcelReport({ normalized, fileName, stats, report }) {
   ];
   XLSX.utils.book_append_sheet(wb, wsDaily, "Daily Summary");
 
-  // ──────────────────────────────────────────────────────────
-  // Sheet 5: Hourly Distribution
-  // ──────────────────────────────────────────────────────────
+  // ── Sheet 5: Hourly Distribution ───────────────────────────
   const byHour = {};
   for (const r of normalized) {
     if (!r.hour_interval) continue;
@@ -1269,7 +1342,6 @@ function generateExcelReport({ normalized, fileName, stats, report }) {
     byHour[r.hour_interval].total += r.count_value;
     byHour[r.hour_interval].count += 1;
   }
-
   const hourlyAoa = [
     ["Hourly Traffic Distribution"],
     [],
@@ -1281,26 +1353,22 @@ function generateExcelReport({ normalized, fileName, stats, report }) {
           h.hour >= "06:00" && h.hour < "09:00" ? "AM Peak" :
           h.hour >= "15:00" && h.hour < "18:00" ? "PM Peak" : "Off-Peak";
         return [
-          h.hour,
-          h.total,
-          h.count,
+          h.hour, h.total, h.count,
           h.count > 0 ? Math.round(h.total / h.count) : 0,
           period,
         ];
       }),
   ];
-
   const wsHourly = XLSX.utils.aoa_to_sheet(hourlyAoa);
   wsHourly["!cols"] = [
     { wch: 10 }, { wch: 16 }, { wch: 16 }, { wch: 18 }, { wch: 12 },
   ];
   XLSX.utils.book_append_sheet(wb, wsHourly, "Hourly Distribution");
 
-  // ── Write & download ───────────────────────────────────────
-  const buf  = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  const buf = XLSX.write(wb, { bookType: "xlsx", type: "array" });
   downloadBlob(
     new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
-    `${fileName}.xlsx`
+    `${fileName}.xlsx`,
   );
 }
 
@@ -1329,13 +1397,13 @@ export async function exportMcData(rows, config = {}) {
     appendTimestamp = true,
     stats           = {},
     report          = {},
-    selectedCols    = ALL_COLS,   // ← now defaults to all 9 columns
+    selectedCols    = ALL_COLS,
   } = config;
 
-  const base   = fileName.replace(/\.[^/.]+$/, "");
-  const suffix = appendTimestamp ? `-${Date.now()}` : "";
-  const name   = `${base}${suffix}`;
-  const inputRows = Array.isArray(rows) ? rows : [];
+  const base       = fileName.replace(/\.[^/.]+$/, "");
+  const suffix     = appendTimestamp ? `-${Date.now()}` : "";
+  const name       = `${base}${suffix}`;
+  const inputRows  = Array.isArray(rows) ? rows : [];
   const normalized = inputRows.map(deriveRowFields);
 
   switch (format) {
@@ -1365,7 +1433,7 @@ export async function exportMcData(rows, config = {}) {
         : normalized;
       downloadBlob(
         new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8;" }),
-        `${name}.json`
+        `${name}.json`,
       );
       break;
     }
@@ -1376,7 +1444,7 @@ export async function exportMcData(rows, config = {}) {
         normalized,
         fileName: name,
         stats,
-        report: { ...report, rowCount: inputRows.length },
+        report:      { ...report, rowCount: inputRows.length },
         selectedCols,
         includeMetadata,
         includeStats,
