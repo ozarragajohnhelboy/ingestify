@@ -32,6 +32,14 @@ const CLASS_COLORS = [
   "#60a5fa", "#fb7185", "#22d3ee", "#c084fc", "#84cc16",
   "#f97316", "#14b8a6", "#e879f9",
 ];
+// Colors for the per-direction volume filter pills (keyed by direction value).
+// Leading color avoids blue (the "All" aggregate line) and red/orange (the
+// sudden-change overlay) so the first direction (NT) stays distinct from both.
+const DIRECTION_COLORS = ["#eab308", "#a78bfa", "#34d399", "#f472b6", "#22d3ee", "#fb7185"];
+const directionColor = (dir) => {
+  const num = Number(dir);
+  return DIRECTION_COLORS[(Number.isFinite(num) ? num - 1 : 0) % DIRECTION_COLORS.length] || "#64748b";
+};
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const TRJ_DATA_QUALITY_SECTIONS = [
@@ -401,6 +409,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // Classes the user has clicked to hide on FHWA over-time charts, so the
   // remaining lines rescale and become readable instead of all 13 overlapping.
   const [hiddenClasses, setHiddenClasses] = useState(() => new Set());
+  // Volume Over Time visibility: "All" (the whole-volume aggregate line) is on
+  // by default; individual direction lines are off until toggled on.
+  const [showAllVolume, setShowAllVolume] = useState(true);
+  const [visibleDirections, setVisibleDirections] = useState(() => new Set());
 
   const activeFile = useMemo(
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
@@ -722,6 +734,26 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         if (!/^FHWA\d+$/.test(key)) continue;
         item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
       }
+    }
+    const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+    const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
+    const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
+    const includeDate = firstDay !== lastDay;
+    const labeled = sorted.map((item) => ({ ...item, label: fmtIntervalLabel(item.ts, includeDate) }));
+    return insertMissingFileMarkers(labeled, missingFileKeys, includeDate);
+  }, [rows, missingFileKeys]);
+
+  // Volume series for the Volume Over Time chart: a `count` total (the whole
+  // volume, like before) plus one key per movement (NT/NU/ST/SU…) so each
+  // direction can be drawn as its own line. Mirrors classTimeData.
+  const directionTimeData = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, { ts: r.interval_start });
+      const item = byTs.get(r.interval_start);
+      item.count = (item.count ?? 0) + (r.count_value ?? 0);
+      if (r.movement) item[r.movement] = (item[r.movement] ?? 0) + (r.count_value ?? 0);
     }
     const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
     const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
@@ -1312,6 +1344,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     () => buildMissingFileSpans(speedTimeData),
     [speedTimeData],
   );
+  const directionMissingFileSpans = useMemo(
+    () => buildMissingFileSpans(directionTimeData),
+    [directionTimeData],
+  );
 
   // ── Styles ─────────────────────────────────────────────────────────
   const classAnomalies = useMemo(() => {
@@ -1367,6 +1403,63 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       data: chartData,
     };
   }, [classTimeData, classTypeKeys]);
+
+  // Per-direction sudden-change detection, mirroring classAnomalies but keyed on
+  // movement, so the multi-line Volume Over Time chart gets the same red overlay
+  // segments and review list.
+  const directionAnomalies = useMemo(() => {
+    // Series drawn on the chart: the aggregate "count" total plus each movement.
+    const seriesKeys = ["count", ...movements];
+    if (directionTimeData.length < 3) {
+      return { anomalies: [], changeSegments: [], data: directionTimeData };
+    }
+    const chartData = directionTimeData.map((point) => {
+      if (point.missingFile) return { ...point };
+      const output = { ...point };
+      for (const key of seriesKeys) output[key] = Number(point[key] ?? 0);
+      return output;
+    });
+    const anomalies = [];
+    for (const key of seriesKeys) {
+      const points = chartData.map((point, index) => ({
+        index,
+        label: point.label,
+        value: point.missingFile ? NaN : Number(point[key] ?? 0),
+      }));
+      anomalies.push(
+        ...detectSuddenEdges(points).map((anomaly) => ({
+          ...anomaly,
+          series: key,
+          // Only movement series get a direction label; "count" is the whole volume.
+          direction: key === "count" ? null : key,
+          baseline: Math.round(anomaly.baseline),
+          nextLevel: Math.round(anomaly.nextLevel),
+          change: Math.round(anomaly.change),
+          absChange: Math.round(anomaly.absChange),
+          pctChange: Math.round(anomaly.pctChange * 100),
+          localNoise: Number(anomaly.localNoise.toFixed(2)),
+        })),
+      );
+    }
+    anomalies.sort((a, b) => a.index - b.index || String(a.series).localeCompare(String(b.series)));
+    const changeSegments = anomalies
+      .filter((anomaly) => anomaly.index > 0)
+      .map((anomaly, idx) => ({ ...anomaly, key: `${anomaly.series}SuddenChange${idx}` }));
+    for (const segment of changeSegments) {
+      chartData[segment.index - 1][segment.key] = chartData[segment.index - 1][segment.series];
+      chartData[segment.index][segment.key] = chartData[segment.index][segment.series];
+    }
+    return { anomalies, changeSegments, data: chartData };
+  }, [directionTimeData, movements]);
+
+  // The Volume Over Time chart always uses the combined series (aggregate
+  // "count" + per-direction lines); pills control which are visible.
+  const volumeChart = directionAnomalies;
+  const volumeChartSpans = directionMissingFileSpans;
+  // Series currently visible on the chart: "All" (aggregate count) plus each
+  // toggled-on direction. Anomalies/segments are filtered to these.
+  const visibleVolumeSeries = new Set([...(showAllVolume ? ["count"] : []), ...visibleDirections]);
+  const visibleVolumeAnomalies = volumeChart.anomalies.filter((a) => visibleVolumeSeries.has(a.series));
 
   const card = d ? "rounded-xl border bg-slate-800/50 border-slate-700/50" : "rounded-xl border bg-white border-slate-200";
   const accentColor = d ? "#38bdf8" : "#3b82f6";
@@ -1502,6 +1595,71 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             </button>
           </div>
         )}
+      </div>
+    );
+  }
+
+  // Visibility pills for the Volume Over Time chart. "All" (the whole-volume
+  // aggregate line) is on by default; each direction line is off until toggled
+  // on. Multi-select — turning on 3 directions draws 3 lines.
+  function renderDirectionVisibilityControls() {
+    if (movements.length < 2) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mb-3">
+        <button
+          type="button"
+          onClick={() => setShowAllVolume((v) => !v)}
+          title={showAllVolume ? "Hide total volume" : "Show total volume"}
+          className="text-[10px] px-2 py-0.5 rounded-full border font-medium inline-flex items-center gap-1 transition-all duration-150"
+          style={
+            showAllVolume
+              ? { borderColor: accentStroke, color: accentStroke }
+              : { borderColor: d ? "#334155" : "#e2e8f0", color: d ? "#475569" : "#cbd5e1" }
+          }
+        >
+          <span
+            className="w-2 h-2 rounded-full"
+            style={{
+              backgroundColor: showAllVolume ? accentStroke : "transparent",
+              border: `1px solid ${showAllVolume ? accentStroke : (d ? "#475569" : "#cbd5e1")}`,
+            }}
+          />
+          All
+        </button>
+        {movements.map((dir) => {
+          const color = directionColor(movements.indexOf(dir) + 1);
+          const visible = visibleDirections.has(dir);
+          return (
+            <button
+              key={dir}
+              type="button"
+              onClick={() =>
+                setVisibleDirections((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(dir)) next.delete(dir);
+                  else next.add(dir);
+                  return next;
+                })
+              }
+              title={visible ? `Hide ${dir}` : `Show ${dir}`}
+              className="text-[10px] px-2 py-0.5 rounded-full border font-medium inline-flex items-center gap-1 transition-all duration-150"
+              style={
+                visible
+                  ? { borderColor: color, color }
+                  : { borderColor: d ? "#334155" : "#e2e8f0", color: d ? "#475569" : "#cbd5e1" }
+              }
+            >
+              <span
+                className="w-2 h-2 rounded-full"
+                style={{
+                  backgroundColor: visible ? color : "transparent",
+                  border: `1px solid ${visible ? color : (d ? "#475569" : "#cbd5e1")}`,
+                }}
+              />
+              {dir}
+            </button>
+          );
+        })}
       </div>
     );
   }
@@ -1722,7 +1880,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               { id: "overview", label: "Overview" },
               { id: "distribution", label: "Distribution" },
               ...(kind === "class" && direction === "all" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
-              { id: "details", label: "Details" },
+              { id: "details", label: "Peak Hours" },
               { id: "quality", label: "Data Quality", badge: displayedTotalIssues > 0 ? displayedTotalIssues : null },
             ].map((tab) => (
               <button
@@ -1797,17 +1955,18 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         {missingFileKeys.size} missing file window{missingFileKeys.size === 1 ? "" : "s"}
                       </span>
                     )}
-                    {volumeAnomalies.anomalies.length > 0 && (
+                    {visibleVolumeAnomalies.length > 0 && (
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
                         d ? "bg-red-900/30 border-red-600/50 text-red-300" : "bg-red-50 border-red-200 text-red-700"
                       }`}>
-                        {volumeAnomalies.anomalies.length} sudden change{volumeAnomalies.anomalies.length === 1 ? "" : "s"}
+                        {visibleVolumeAnomalies.length} sudden change{visibleVolumeAnomalies.length === 1 ? "" : "s"}
                       </span>
                     )}
                   </div>
                 </div>
+                {renderDirectionVisibilityControls()}
                 <ResponsiveContainer width="100%" height={270}>
-                  <ComposedChart data={volumeAnomalies.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
+                  <ComposedChart data={volumeChart.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
                     <defs>
                       <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
@@ -1815,7 +1974,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                    {missingFileSpans.map((span, i) => (
+                    {volumeChartSpans.map((span, i) => (
                       <ReferenceArea
                         key={`missing-file-${i}`}
                         x1={span.x1}
@@ -1844,38 +2003,54 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     <Tooltip content={(props) => {
                       if (!props.active || !props.payload?.length) return null;
                       const data = props.payload[0].payload;
-                      const anomaly = volumeAnomalies.anomalies.find(a => a.label === data.label);
+                      // Drop the hidden red anomaly-overlay keys from the tooltip.
+                      const series = props.payload.filter((p) => !String(p.dataKey || "").includes("SuddenChange"));
                       return (
                         <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                           <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{data.label}</p>
-                          {data.missingFile || data.count == null ? (
+                          {data.missingFile ? (
                             <p style={{ color: d ? "#fb7185" : "#e11d48" }}>
                               <strong>Missing file</strong> <span style={{ opacity: 0.75 }}>(no TRJ uploaded)</span>
                             </p>
                           ) : (
-                            <p style={{ color: props.payload[0].color }}>
-                              <strong>{Number(data.count).toLocaleString()}</strong> vehicles
-                            </p>
-                          )}
-                          {anomaly && (
-                            <p className="mt-1 text-[10px] font-semibold text-red-500">
-                              Sudden {anomaly.type}: {anomaly.pctChange}% {anomaly.type === "drop" ? "below" : "above"} baseline {anomaly.baseline.toLocaleString()}
-                            </p>
+                            series.map((p, i) => (
+                              <p key={i} style={{ color: p.color }}>
+                                <strong>{Number(p.value).toLocaleString()}</strong> {p.dataKey === "count" ? "vehicles" : p.name}
+                              </p>
+                            ))
                           )}
                         </div>
                       );
                     }} />
-                    <Area
-                      type="monotone"
-                      dataKey="count"
-                      name="vehicles"
-                      stroke={accentStroke}
-                      strokeWidth={2}
-                      fill="url(#mcAreaGrad)"
-                      dot={false}
-                      activeDot={{ r: 4, fill: accentStroke }}
-                    />
-                    {volumeAnomalies.changeSegments.map((segment) => (
+                    {showAllVolume && (
+                      <Area
+                        type="monotone"
+                        dataKey="count"
+                        name="vehicles"
+                        stroke={accentStroke}
+                        strokeWidth={2}
+                        fill="url(#mcAreaGrad)"
+                        dot={false}
+                        activeDot={{ r: 4, fill: accentStroke }}
+                      />
+                    )}
+                    {movements.map((dir) =>
+                      visibleDirections.has(dir) ? (
+                        <Line
+                          key={dir}
+                          type="monotone"
+                          dataKey={dir}
+                          name={dir}
+                          stroke={directionColor(movements.indexOf(dir) + 1)}
+                          strokeWidth={2}
+                          dot={false}
+                          connectNulls={false}
+                        />
+                      ) : null
+                    )}
+                    {volumeChart.changeSegments
+                      .filter((segment) => visibleVolumeSeries.has(segment.series))
+                      .map((segment) => (
                       <Line
                         key={segment.key}
                         type="linear"
@@ -1904,11 +2079,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                     Sudden Change Review
                   </p>
-                  {volumeAnomalies.anomalies.length > 0 ? (
+                  {visibleVolumeAnomalies.length > 0 ? (
                     <div className="space-y-1.5 max-h-28 overflow-y-auto">
-                      {volumeAnomalies.anomalies.map((anomaly, idx) => (
+                      {visibleVolumeAnomalies.map((anomaly, idx) => (
                         <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
                           <span className="w-2 h-2 rounded-full bg-red-500" />
+                          {anomaly.direction && <span className="font-semibold">{anomaly.direction}</span>}
                           <span className="font-medium">{anomaly.label}</span>
                           <span className={`uppercase text-[9px] font-bold ${anomaly.type === "drop" ? "text-red-400" : "text-orange-400"}`}>
                             {anomaly.type}
