@@ -112,11 +112,6 @@ class Settings(BaseSettings):
     worker_prefetch_status: int = 24
     worker_max_retries: int = 2
     trj_worker_max_retries: int = 360
-    trj_commit_every_files: int = 10
-    trj_max_concurrent_files: int = 32
-    trj_optimized_pipeline_enabled: bool = True
-    trj_parse_processes: int = 0
-    trj_copy_batch_files: int = 25
     trj_stale_requeue_sec: int = 600
     worker_retry_delay_ms: int = 10000
     async_job_timeout_queued_sec: int = 900
