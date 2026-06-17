@@ -295,3 +295,66 @@ body {
   filter: blur(0.4px);
   animation: mcProgressSweep 1.45s linear infinite;
 }
+
+/* ── Analytics entrance animations ─────────────────────────────────────
+   Heatmap cells fade + pop in on mount with a left-to-right wave (the
+   per-cell delay is set inline). `backwards` keeps the cell hidden during
+   its delay, then reverts to the element's own styles once finished so the
+   hover scale/outline in InteractiveHeatmap keeps working. */
+@keyframes heatCellIn {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.heat-cell-animate {
+  animation: heatCellIn 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* Horizontal bars (Top 10 Peak Intervals, Issue Breakdown, etc.) grow from
+   the left on mount. scaleX is relative to the bar's final width, so this
+   works regardless of each bar's percentage. Per-bar delay is set inline. */
+@keyframes barGrowX {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.peak-bar-animate {
+  transform-origin: left center;
+  animation: barGrowX 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Cards / list rows lift up and fade in on mount (Data Quality tab). The
+   per-element stagger delay is set inline. `backwards` holds the hidden
+   start state during the delay, then reverts so hover transforms work. */
+@keyframes dqRiseIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dq-rise {
+  animation: dqRiseIn 480ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heat-cell-animate,
+  .peak-bar-animate,
+  .dq-rise {
+    animation: none;
+  }
+}
