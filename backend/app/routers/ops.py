@@ -41,6 +41,7 @@ class AnalyticsSearchRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
     include_all_locations: bool = False
+    include_all_direction_files: bool = False
 
 
 class AnalyticsSearchResponse(BaseModel):
@@ -119,7 +120,11 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
             SELECT l.loc_id, l.loc_index
             FROM dim_loc l
             WHERE l.proj_id = :proj_id
-              AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+              AND (
+                LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                OR LOWER(COALESCE(l.payload->>'location_index', '')) = LOWER(:location_id)
+              )
+            ORDER BY l.created_at ASC NULLS LAST, l.loc_id ASC
             LIMIT 1
             """
         ),
@@ -205,6 +210,7 @@ def _metrocount_dashboard_payload(
     loc_id: Any,
     loc_index: str,
     include_all_locations: bool = False,
+    include_all_direction_files: bool = False,
 ) -> dict[str, Any]:
     engine = get_engine()
     if engine is None:
@@ -255,7 +261,7 @@ def _metrocount_dashboard_payload(
                 "loc_id": loc_id,
                 "loc_index": loc_index,
                 "include_all_locations": include_all_locations,
-                "row_limit": 500 if include_all_locations else 6,
+                "row_limit": 2000 if include_all_locations else (500 if include_all_direction_files else 6),
             },
         ).fetchall()
 
@@ -271,7 +277,7 @@ def _metrocount_dashboard_payload(
                 or extract_mc_loc_index_from_filename(str(file_name or ""))
                 or ""
             )
-            if include_all_locations:
+            if include_all_locations and not include_all_direction_files:
                 dedupe_key = (file_loc_index.lower(), kind)
                 if dedupe_key in latest_by_loc_and_kind:
                     continue
@@ -424,6 +430,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
     project_id = str(body.project_id or "").strip()
     location_id = str(body.location_id or "").strip()
     include_all_locations = bool(body.include_all_locations)
+    include_all_direction_files = bool(body.include_all_direction_files)
     engine = get_engine()
     if engine is None:
         raise HTTPException(status_code=500, detail="Database is not configured.")
@@ -451,6 +458,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
                 loc_id=loc_id,
                 loc_index=loc_index,
                 include_all_locations=include_all_locations,
+                include_all_direction_files=include_all_direction_files,
             )
         except Exception as exc:
             metrocount = {"ok": False, "files": [], "error": f"Metrocount analytics lookup failed: {exc}"}

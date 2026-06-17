@@ -16,10 +16,13 @@ export const BT_GCS_APPEND_ON_REUPLOAD = true;
 export const BT_BULK_PLOT_ENABLED = true;
 
 /** TRJ Analytics */
-export const TRJ_ANALYTICS_ENABLED = false;
+export const TRJ_ANALYTICS_ENABLED = true;
 
 /** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
 export const TRJ_INGEST_TIMINGS_ENABLED = false;
+
+/** "Class Over Time" and "Speed Over Time" chart + Class Sudden Change Review on the Class overview tab. */
+export const TRJ_CLASS_OVER_TIME_ENABLED = false;
 
 /** BT upload: search DB by project/location and open Data Visual (MetroCount-style viewer). */
 export const BT_ANALYTICS_EXPLORER_ENABLED = false;

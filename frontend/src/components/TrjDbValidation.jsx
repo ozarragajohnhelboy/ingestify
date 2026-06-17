@@ -222,7 +222,7 @@ function IssueTable({ issueRows, theme, d }) {
           </span>
         </div>
       </div>
-      {open ? <div className="mt-3 overflow-x-auto">
+      {open ? <div className={`mt-3 overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
         <table className="w-full min-w-[44rem] text-left text-xs">
           <thead className={theme.textMuted}>
             <tr className="border-b border-slate-700/40">
@@ -340,7 +340,7 @@ export function TrjDbValidationPanel({ result, loading, error, onClose, onRechec
             </div>
           </div>
 
-          <ul className="space-y-3 max-h-[28rem] overflow-y-auto">
+          <ul className={`space-y-3 max-h-[28rem] overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
             {filesToShow.map((file) => {
               const fileIssueTotal = issueTotal(file.issues);
               return (

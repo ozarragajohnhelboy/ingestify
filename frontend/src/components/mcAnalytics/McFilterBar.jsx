@@ -1,4 +1,4 @@
-﻿import React, { useState } from "react";
+﻿import React, { useEffect, useState } from "react";
 import { ALL_FHWA_CLASSES } from "./constants.js";
 import { fmtHour } from "./utils.js";
 import { exportMcData } from "./exportUtils.js";
@@ -126,6 +126,32 @@ function inferMcFileKind(file) {
   return hasClassTypes ? "class" : "volume";
 }
 
+function normalizeLocationKey(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return raw.toLowerCase();
+  return String(Number.parseInt(digits, 10));
+}
+
+function movementToDirectionToken(movement) {
+  const token = String(movement || "").trim().toUpperCase();
+  if (!token) return "";
+  if (token.startsWith("N")) return "NB";
+  if (token.startsWith("S")) return "SB";
+  if (token.startsWith("E")) return "EB";
+  if (token.startsWith("W")) return "WB";
+  return token;
+}
+
+function fileDirectionToken(file) {
+  const fromName = parseDirectionFileMeta(file?.file_name || file?.fileName)?.direction || "";
+  if (fromName) return fromName;
+  const rows = Array.isArray(file?.rows) ? file.rows : [];
+  const rowTokens = [...new Set(rows.map((row) => movementToDirectionToken(row?.movement)).filter(Boolean))];
+  return rowTokens.length === 1 ? rowTokens[0] : "";
+}
+
 function fileMatchesExportKind(file, selectedKind) {
   if (selectedKind === "all") return true;
   return inferMcFileKind(file) === selectedKind;
@@ -234,13 +260,19 @@ export default function McFilterBar({
   const [appendTimestamp,  setAppendTimestamp]  = useState(false);
   const [customFileName,   setCustomFileName]   = useState("");
   const [exportScope,      setExportScope]      = useState("current");
-  const [exportKindChoice, setExportKindChoice] = useState("active");
+  const [exportKindChoice, setExportKindChoice] = useState("volume");
   const [exportLoading,    setExportLoading]    = useState(false);
 
   const activeFileDirection  = parseDirectionFileMeta(activeFile?.fileName);
-  const resolvedExportKind   = exportKindChoice === "active"
-    ? String(kind || "volume").toLowerCase()
-    : exportKindChoice;
+  const detectedReportType   = inferMcFileKind(activeFile) || String(kind || "volume").toLowerCase();
+  const isCurrentFileScope   = exportScope === "current";
+  const resolvedExportKind   = isCurrentFileScope ? detectedReportType : exportKindChoice;
+
+  useEffect(() => {
+    if (isCurrentFileScope) {
+      setExportKindChoice(detectedReportType === "class" ? "class" : "volume");
+    }
+  }, [isCurrentFileScope, detectedReportType]);
   const useDirectionScope    = exportScope === "location_directions";
   const useAllLocationsScope = exportScope === "project_locations";
   const useMultiSheetExport  = useDirectionScope || useAllLocationsScope;
@@ -315,6 +347,7 @@ export default function McFilterBar({
       const filenameInput  = customFileName.trim();
       const projectId      = String(activeFile?.projectId || "").trim();
       const locationId     = String(activeFile?.locIndex  || "").trim();
+      const locationKey    = normalizeLocationKey(locationId);
       const requestedKind  =
         resolvedExportKind === "all" ? "all"
         : resolvedExportKind === "class" ? "class"
@@ -330,10 +363,17 @@ export default function McFilterBar({
         }
         const payload = await fetchUnifiedAnalytics({
           project_id: projectId, location_id: locationId, include_all_locations: false,
+          include_all_direction_files: true,
         });
         const sourceFiles    = Array.isArray(payload?.metrocount?.files) ? payload.metrocount.files : [];
         const locationFiles  = sourceFiles
-          .filter((file) => String(file?.loc_index || "").trim().toLowerCase() === locationId.toLowerCase())
+          .filter((file) => {
+            const fileLocs = [
+              file?.loc_index,
+              parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey,
+            ];
+            return fileLocs.some((candidate) => normalizeLocationKey(candidate) === locationKey);
+          })
           .filter((file) => {
             // When exporting volume, also accept class files so that volume can be
             // derived from them downstream via deriveVolumeFromClassRows.
@@ -345,7 +385,7 @@ export default function McFilterBar({
           });
         const byDirectionAndKind = new Map();
         for (const file of locationFiles) {
-          const directionKey = String(parseDirectionFileMeta(file?.file_name || file?.fileName)?.direction || "DIR").toUpperCase();
+          const directionKey = String(fileDirectionToken(file) || `DIR-${file?.trans_id || file?.file_name || file?.fileName || ""}`).toUpperCase();
           const kindKey      = inferMcFileKind(file);
           const mapKey       = `${kindKey}|${directionKey}`;
           const current      = byDirectionAndKind.get(mapKey);
@@ -357,11 +397,11 @@ export default function McFilterBar({
         }
         exportRows = [...byDirectionAndKind.values()].flatMap((file) => {
           const fileRows      = Array.isArray(file?.rows) ? file.rows : [];
-          const fileDirection = parseDirectionFileMeta(file?.file_name || file?.fileName)?.direction || "";
+          const fileDirection = fileDirectionToken(file);
           const fileKind      = inferMcFileKind(file);
           return fileRows.map((row) => ({
             ...row,
-            __exportDirection: fileDirection || activeFileDirection?.direction || "",
+            __exportDirection: fileDirection || movementToDirectionToken(row?.movement) || activeFileDirection?.direction || "",
             __exportKind: fileKind,
           }));
         });
@@ -374,6 +414,7 @@ export default function McFilterBar({
         }
         const payload = await fetchUnifiedAnalytics({
           project_id: projectId, location_id: locationId, include_all_locations: true,
+          include_all_direction_files: true,
         });
         const sourceFiles   = Array.isArray(payload?.metrocount?.files) ? payload.metrocount.files : [];
         const matchingFiles = sourceFiles.filter((file) => {
@@ -385,13 +426,32 @@ export default function McFilterBar({
           }
           return fileMatchesExportKind(file, requestedKind);
         });
-        exportRows = matchingFiles.flatMap((file) => {
+        const latestByLocationDirectionAndKind = new Map();
+        for (const file of matchingFiles) {
+          const locLabel = String(file?.loc_index || "").trim()
+            || parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey
+            || "Unknown";
+          const direction = fileDirectionToken(file) || "DIR";
+          const kindKey = inferMcFileKind(file);
+          const mapKey = `${normalizeLocationKey(locLabel)}|${direction}|${kindKey}`;
+          const current = latestByLocationDirectionAndKind.get(mapKey);
+          const currentKey = `${current?.created_at || ""}|${current?.trans_id || ""}`;
+          const nextKey = `${file?.created_at || ""}|${file?.trans_id || ""}`;
+          if (!current || compareVersionKey(nextKey, currentKey) > 0) {
+            latestByLocationDirectionAndKind.set(mapKey, file);
+          }
+        }
+        exportRows = [...latestByLocationDirectionAndKind.values()].flatMap((file) => {
           const fileRows      = Array.isArray(file?.rows) ? file.rows : [];
-          const locationLabel = String(file?.loc_index || "").trim() || "Unknown";
+          const locationLabel = String(file?.loc_index || "").trim()
+            || parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey
+            || "Unknown";
+          const directionLabel = fileDirectionToken(file);
           const fileKind      = inferMcFileKind(file);
           return fileRows.map((row) => ({
             ...row,
             __exportLocation: locationLabel,
+            __exportDirection: directionLabel || movementToDirectionToken(row?.movement) || "",
             __exportKind: fileKind,
           }));
         });
@@ -923,74 +983,47 @@ export default function McFilterBar({
                 ════════════════════════════════ */}
                 <div className="flex flex-col gap-5">
 
-                  {/* Format — either locked CSV badge or selectable cards */}
-                  <div>
-                    <ExportLabel d={d}>Format</ExportLabel>
-
-                    {isCsvOnlyMode ? (
-                      /* CSV-only locked state */
-                      <div className={`flex items-center gap-2.5 px-3 py-2.5 rounded-lg border ${
-                        d ? "bg-slate-800/60 border-slate-700" : "bg-slate-50 border-slate-200"
-                      }`}>
-                        <ExportFormatIcon format="csv" active={false} d={d} />
-                        <div className="flex-1 min-w-0">
-                          <span className={`block text-[11px] font-semibold ${d ? "text-slate-200" : "text-slate-700"}`}>
-                            CSV
-                          </span>
-                          <span className={`block text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-                            {FORMAT_META.csv.desc}
-                          </span>
-                        </div>
-                        <span className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border shrink-0 ${
-                          d ? "bg-slate-700 border-slate-600 text-slate-400"
-                            : "bg-slate-100 border-slate-300 text-slate-500"
-                        }`}>
-                          Only
-                        </span>
+                  {!isCsvOnlyMode && (
+                    <div>
+                      <ExportLabel d={d}>Format</ExportLabel>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {exportFormats.map((fmt) => {
+                          const active = exportFormat === fmt.value;
+                          return (
+                            <button
+                              key={fmt.value}
+                              onClick={() => setExportFormat(fmt.value)}
+                              title={FORMAT_META[fmt.value]?.desc}
+                              className={`flex flex-col items-center gap-1.5 py-2.5 px-1 rounded-lg border transition-all ${
+                                active
+                                  ? d
+                                    ? "border-blue-500 bg-blue-600/10"
+                                    : "border-blue-400 bg-blue-50"
+                                  : d
+                                    ? "border-slate-700 hover:border-slate-600 hover:bg-slate-800/60"
+                                    : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"
+                              }`}
+                            >
+                              <ExportFormatIcon format={fmt.value} active={active} d={d} />
+                              <span className={`text-[9px] font-bold uppercase tracking-wider ${
+                                active
+                                  ? "text-blue-500"
+                                  : d ? "text-slate-400" : "text-slate-500"
+                              }`}>
+                                {fmt.label}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
-                    ) : (
-                      /* Multi-format selectable cards */
-                      <>
-                        <div className="grid grid-cols-5 gap-1.5">
-                          {exportFormats.map((fmt) => {
-                            const active = exportFormat === fmt.value;
-                            return (
-                              <button
-                                key={fmt.value}
-                                onClick={() => setExportFormat(fmt.value)}
-                                title={FORMAT_META[fmt.value]?.desc}
-                                className={`flex flex-col items-center gap-1.5 py-2.5 px-1 rounded-lg border transition-all ${
-                                  active
-                                    ? d
-                                      ? "border-blue-500 bg-blue-600/10"
-                                      : "border-blue-400 bg-blue-50"
-                                    : d
-                                      ? "border-slate-700 hover:border-slate-600 hover:bg-slate-800/60"
-                                      : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"
-                                }`}
-                              >
-                                <ExportFormatIcon format={fmt.value} active={active} d={d} />
-                                <span className={`text-[9px] font-bold uppercase tracking-wider ${
-                                  active
-                                    ? "text-blue-500"
-                                    : d ? "text-slate-400" : "text-slate-500"
-                                }`}>
-                                  {fmt.label}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {/* Live format description */}
-                        <p className={`mt-2 text-[10px] leading-relaxed px-2.5 py-1.5 rounded-md ${
-                          d ? "bg-slate-800/60 text-slate-400 border border-slate-700/60"
-                            : "bg-slate-50 text-slate-500 border border-slate-200"
-                        }`}>
-                          {FORMAT_META[exportFormat]?.desc ?? ""}
-                        </p>
-                      </>
-                    )}
-                  </div>
+                      <p className={`mt-2 text-[10px] leading-relaxed px-2.5 py-1.5 rounded-md ${
+                        d ? "bg-slate-800/60 text-slate-400 border border-slate-700/60"
+                          : "bg-slate-50 text-slate-500 border border-slate-200"
+                      }`}>
+                        {FORMAT_META[exportFormat]?.desc ?? ""}
+                      </p>
+                    </div>
+                  )}
 
                   {/* Filename */}
                   <div>
@@ -1109,27 +1142,26 @@ export default function McFilterBar({
                     </div>
                   </div>
 
-                  {/* File kind */}
+                  {/* Report type */}
                   <div>
-                    <ExportLabel d={d}>File kind</ExportLabel>
+                    <ExportLabel d={d}>Report type</ExportLabel>
                     <select
-                      value={exportKindChoice}
+                      value={isCurrentFileScope ? detectedReportType : exportKindChoice}
                       onChange={(e) => setExportKindChoice(e.target.value)}
-                      disabled={exportScope === "current"}
+                      disabled={isCurrentFileScope}
                       className={`w-full text-[11px] rounded-md border px-2.5 py-1.5 font-medium outline-none transition-opacity ${
                         d ? "bg-slate-800 border-slate-700 text-slate-100"
                           : "bg-white border-slate-300 text-slate-800"
-                      } ${exportScope === "current" ? "opacity-40 cursor-not-allowed" : ""}`}
+                      } ${isCurrentFileScope ? "opacity-60 cursor-not-allowed" : ""}`}
                     >
-                      <option value="active">Current file kind ({String(kind || "volume").toUpperCase()})</option>
-                      <option value="class">Class files only</option>
-                      <option value="volume">Volume files only</option>
+                      <option value="class">Class only</option>
+                      <option value="volume">Volume only</option>
                       <option value="all">Both class and volume</option>
                     </select>
                     <p className={`mt-1 text-[10px] ${d ? "text-slate-600" : "text-slate-400"}`}>
-                      {exportScope === "current"
-                        ? "Kind filter only applies for multi-file exports."
-                        : "Choose which MetroCount kind to include."}
+                      {isCurrentFileScope
+                        ? `Auto-detected from current file (${detectedReportType}).`
+                        : "Choose which report type to include."}
                     </p>
                   </div>
 

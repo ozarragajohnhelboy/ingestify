@@ -39,7 +39,7 @@ export default function McDistributionTab({
               <ChartTypeDropdown chartKey="hourlyDistribution" value={chartTypes.hourlyDistribution} onChange={(v) => setChartType("hourlyDistribution", v)} d={d} />
             )}
           </div>
-          {renderSingleSeries(chartTypes.hourlyDistribution, hourlyVolumeData, "count", "vehicles", d ? "#818cf8" : "#4f46e5", 220, "hour")}
+          {renderSingleSeries(chartTypes.hourlyDistribution, hourlyVolumeData, "count", "vehicles", d ? "#818cf8" : "#4f46e5", 220, "hour", null, true)}
         </div>
       )}
       <div className={`${card} p-4`}>

@@ -30,15 +30,18 @@ import { MatrixChart, BubbleChart, InlineHeatmap, MatrixMultiChart, MultiHeatmap
 export function createChartRenderers(theme) {
   const { d, accentColor, axisColor, gridColor, palette } = theme;
   // €€ Generic single-series renderer €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
-  function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null) {
+  function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null, allBarLabels = false) {
     const TipComp = tip ?? ((props) => <ChartTip {...props} d={d} />);
-    const labeledMargin = chartMarginWithLabels();
+    const labeledMargin = allBarLabels
+      ? chartMarginWithLabels({ top: 22 })
+      : chartMarginWithLabels();
     const nullCount = data.filter((r) => isNullChartValue(r[dataKey])).length;
     const negativeCount = data.filter((r) => isNegativeChartValue(r[dataKey])).length;
     const valueExtents = chartValueExtents(data, dataKey);
     const yDomain = chartYAxisDomain(data, dataKey);
     const nullDisplayValue = nullBarDisplayValue(valueExtents.absMax);
-    const TopLabel = createTopValueLabel(d, data.length);
+    const labelOpts = allBarLabels ? { everyBar: true, showZero: true } : {};
+    const TopLabel = createTopValueLabel(d, data.length, labelOpts);
     const RightLabel = createRightValueLabel(d, data.length);
     const TopLabelSkipNull = (props) => (
       isNullChartValue(data[props.index]?.[dataKey]) ? null : TopLabel(props)

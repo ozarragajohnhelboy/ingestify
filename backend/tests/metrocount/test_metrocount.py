@@ -16,6 +16,10 @@ def test_extract_mc_loc_index_from_filename() -> None:
 
     assert extract_mc_loc_index_from_filename("000123.txt") == "123"
     assert extract_mc_loc_index_from_filename("00004785_EB.prn") == "4785"
+    assert extract_mc_loc_index_from_filename("123 NB.txt") == "123"
+    assert extract_mc_loc_index_from_filename("123 SB.txt") == "123"
+    assert extract_mc_loc_index_from_filename("123_NB.txt") == "123"
+    assert extract_mc_loc_index_from_filename("123_SB.txt") == "123"
 
 
 def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
