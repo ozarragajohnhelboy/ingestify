@@ -11,6 +11,7 @@ Parsing lives in alg_parity.py; entry/exit mapping in job_trans_store.py.
 from __future__ import annotations
 
 import csv
+import importlib.util
 import io
 import json
 import logging
@@ -67,19 +68,8 @@ def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
     }
     return mapping.get((entry, exit_))
 
-try:
-    import openpyxl  # noqa: F401
-
-    _HAS_OPENPYXL = True
-except ImportError:
-    _HAS_OPENPYXL = False
-
-try:
-    import xlrd  # noqa: F401
-
-    _HAS_XLRD = True
-except ImportError:
-    _HAS_XLRD = False
+_HAS_OPENPYXL = importlib.util.find_spec("openpyxl") is not None
+_HAS_XLRD = importlib.util.find_spec("xlrd") is not None
 
 
 # ── Shared project / schema helpers ───────────────────────────────────────────

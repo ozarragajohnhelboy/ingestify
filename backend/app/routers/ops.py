@@ -53,6 +53,15 @@ class AnalyticsSearchResponse(BaseModel):
     bt: dict[str, Any]
 
 
+class BtAnalyticsSearchRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+
+
+class BtAnalyticsSearchResponse(BaseModel):
+    project_id: str
+    bt: dict[str, Any]
+
+
 def _is_local_host(host: str) -> bool:
     value = (host or "").strip().lower()
     if value in {"localhost", "host.docker.internal"}:
@@ -123,6 +132,23 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
         )
 
     return project_row[0], str(project_row[1]), location_row[0], str(location_row[1])
+
+
+def _resolve_project(conn: Any, *, project_id: str) -> tuple[Any, str]:
+    project_row = conn.execute(
+        text(
+            """
+            SELECT p.proj_id, p.project_code
+            FROM dim_proj p
+            WHERE LOWER(COALESCE(p.project_code, '')) = LOWER(:project_id)
+            LIMIT 1
+            """
+        ),
+        {"project_id": project_id},
+    ).fetchone()
+    if not project_row:
+        raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found in dim_proj.")
+    return project_row[0], str(project_row[1])
 
 
 def _normalize_source(value: Any) -> str:
@@ -266,6 +292,36 @@ def _metrocount_dashboard_payload(
         "source": "mc",
         "include_all_locations": include_all_locations,
     }
+
+
+def _bt_dashboard_payload_for_project(*, project_code: str, proj_id: Any) -> dict[str, Any]:
+    engine = get_engine()
+    if engine is None:
+        return {"ok": False, "files": [], "error": "Database is not configured."}
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT DISTINCT
+                  COALESCE(d.payload->>'object_name', d.file_name) AS object_name
+                FROM dim_job_trans d
+                WHERE d.proj_id = :proj_id
+                  AND d.source = 'csv'
+                  AND d.trans_type = 'source_file'
+                ORDER BY object_name
+                LIMIT 100
+                """
+            ),
+            {"proj_id": proj_id},
+        ).fetchall()
+    object_names = [str(row[0]) for row in rows if row and row[0]]
+    if not object_names:
+        return {"ok": False, "files": [], "error": "No matching BT uploads found for this project."}
+    return get_data_visual_series(
+        project_code=project_code,
+        destination_prefix="",
+        object_names=object_names,
+    )
 
 
 def _bt_dashboard_payload(*, project_code: str, proj_id: Any, loc_id: Any, loc_index: str) -> dict[str, Any]:
@@ -418,3 +474,21 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
         metrocount=metrocount,
         bt=bt,
     )
+
+
+@router.post("/bt-analytics-search", response_model=BtAnalyticsSearchResponse)
+def search_bt_analytics_dashboard(body: BtAnalyticsSearchRequest) -> BtAnalyticsSearchResponse:
+    project_id = str(body.project_id or "").strip()
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    with engine.connect() as conn:
+        proj_id, project_code = _resolve_project(conn, project_id=project_id)
+
+    try:
+        bt = _bt_dashboard_payload_for_project(project_code=project_code, proj_id=proj_id)
+    except Exception as exc:
+        bt = {"ok": False, "files": [], "error": f"BT analytics lookup failed: {exc}"}
+
+    return BtAnalyticsSearchResponse(project_id=project_code, bt=bt)
