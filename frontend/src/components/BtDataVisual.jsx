@@ -789,28 +789,25 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
   );
 }
 
-const HEAT_BLUE = { r: 37, g: 99, b: 235 };
-const HEAT_WHITE = { r: 255, g: 255, b: 255 };
+const HEAT_GREEN = { r: 34, g: 197, b: 94 };
 const HEAT_RED = { r: 220, g: 38, b: 38 };
 
 function heatCellColor(value, maxVal) {
-  if (value === 0) return `rgb(${HEAT_BLUE.r}, ${HEAT_BLUE.g}, ${HEAT_BLUE.b})`;
-  const t = Math.min(1, value / (maxVal || 1));
-  const r = Math.round(HEAT_WHITE.r + (HEAT_RED.r - HEAT_WHITE.r) * t);
-  const g = Math.round(HEAT_WHITE.g + (HEAT_RED.g - HEAT_WHITE.g) * t);
-  const b = Math.round(HEAT_WHITE.b + (HEAT_RED.b - HEAT_WHITE.b) * t);
+  const t = maxVal > 0 ? Math.min(1, value / maxVal) : 0;
+  const r = Math.round(HEAT_GREEN.r + (HEAT_RED.r - HEAT_GREEN.r) * t);
+  const g = Math.round(HEAT_GREEN.g + (HEAT_RED.g - HEAT_GREEN.g) * t);
+  const b = Math.round(HEAT_GREEN.b + (HEAT_RED.b - HEAT_GREEN.b) * t);
   return `rgb(${r}, ${g}, ${b})`;
 }
 
 function heatCellTextColor(value, maxVal) {
-  if (value === 0) return "#ffffff";
-  const t = value / (maxVal || 1);
-  return t >= 0.55 ? "#ffffff" : "#0f172a";
+  const t = maxVal > 0 ? value / maxVal : 0;
+  return t >= 0.45 ? "#ffffff" : "#0f172a";
 }
 
 /**
  * Heat map grid — time intervals on the left (rows), directions across the top (columns).
- * Blue = 0, white = lower counts, red = higher counts.
+ * Green = low counts, red = higher counts.
  */
 function HeatMapGrid({ intervals, movements, series, theme, d }) {
   const matrix = useMemo(
@@ -925,21 +922,21 @@ function HeatMapLegend({ maxVal, theme, d }) {
             className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
             style={{ backgroundColor: heatCellColor(0, sampleMax) }}
           />
-          <span className={theme.textSub}>0</span>
+          <span className={d ? "text-emerald-400" : "text-emerald-600"}>Low (Green)</span>
         </span>
         <span className="flex items-center gap-1.5">
           <span
             className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
             style={{ backgroundColor: heatCellColor(Math.max(1, Math.round(sampleMax * 0.15)), sampleMax) }}
           />
-          <span className={theme.textSub}>Lower</span>
+          <span className={theme.textSub}>Mid</span>
         </span>
         <span className="flex items-center gap-1.5">
           <span
             className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
             style={{ backgroundColor: heatCellColor(sampleMax, sampleMax) }}
           />
-          <span className={d ? "text-red-400" : "text-red-600"}>Higher</span>
+          <span className={d ? "text-red-400" : "text-red-600"}>High (Red)</span>
         </span>
       </div>
       <div className="flex items-center gap-2 flex-1 max-w-xs">

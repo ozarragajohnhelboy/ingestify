@@ -11,6 +11,7 @@ from google.oauth2 import service_account
 from requests.adapters import HTTPAdapter
 
 from app.config import get_settings
+from app.services.trj_config import TRJ_MAX_CONCURRENT_FILES
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -21,12 +22,12 @@ def _configure_connection_pool(client: storage.Client) -> storage.Client:
 
     google-cloud-storage shares a single ``requests`` session whose urllib3
     pool defaults to 10 connections. When many threads download blobs at once
-    (see ``trj_max_concurrent_files``), the surplus threads block waiting for a
+    (see ``TRJ_MAX_CONCURRENT_FILES``), the surplus threads block waiting for a
     free connection, silently capping real parallelism at ~10. We mount an
     adapter sized to the configured concurrency so the threads run in parallel.
     """
     try:
-        pool_size = max(int(settings.trj_max_concurrent_files), 16) + 8
+        pool_size = max(int(TRJ_MAX_CONCURRENT_FILES), 16) + 8
         adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
         http = client._http  # lazily builds the AuthorizedSession
         http.mount("https://", adapter)

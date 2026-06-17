@@ -46,7 +46,6 @@ from plot_compare_lib import (
     find_trans_id,
     load_csv_bytes,
     load_script_env,
-    parse_gs_uri,
     parsed_csv_counts,
     print_compare_report,
 )

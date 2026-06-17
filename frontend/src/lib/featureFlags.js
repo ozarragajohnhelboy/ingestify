@@ -19,7 +19,10 @@ export const BT_BULK_PLOT_ENABLED = true;
 export const TRJ_ANALYTICS_ENABLED = true;
 
 /** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
-export const TRJ_INGEST_TIMINGS_ENABLED = true;
+export const TRJ_INGEST_TIMINGS_ENABLED = false;
+
+/** BT upload: search DB by project/location and open Data Visual (MetroCount-style viewer). */
+export const BT_ANALYTICS_EXPLORER_ENABLED = false;
 
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED =  false;

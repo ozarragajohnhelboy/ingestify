@@ -84,13 +84,10 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert rows[0]["count_value"] == 1
     assert rows[0]["entry_name"] == "S"
     assert rows[0]["exit_name"] == "N"
-    assert rows[0]["lane"] is None
+    assert rows[0]["lane"] == 1
+    assert rows[-1]["lane"] == 2
     assert rows[-1]["types"] == ["FHWA13"]
     assert rows[-1]["count_value"] == 3
-    assert rows[-1]["lane"] is None
-    assert "source_headers" not in (rows[0].get("payload") or {})
-    assert rows[0]["payload"]["direction"] == 1
-    assert "class_number" not in rows[0]["payload"]
     assert parsed.get("header_lines_raw")
     assert parsed["header_lines_raw"][0].startswith("*BEGIN")
     assert parsed.get("footer_lines_raw") == []
@@ -251,10 +248,10 @@ def test_class_movement_pair_applies_direction_1_and_2_when_filename_has_no_boun
 
     result = build_mc_process_result(path, class_movement_pair="ET/WT")
     assert result is not None
-    by_dir = {row["payload"]["direction"]: row["movement"] for row in result["rows"]}
+    by_dir = {row["lane"]: row["movement"] for row in result["rows"]}
     assert by_dir[1] == "ET"
     assert by_dir[2] == "WT"
-    assert all(row["lane"] is None for row in result["rows"])
+    assert all(row["lane"] in (1, 2) for row in result["rows"])
 
 
 def test_class_movement_pair_supports_reversed_order(tmp_path) -> None:
@@ -274,10 +271,10 @@ def test_class_movement_pair_supports_reversed_order(tmp_path) -> None:
 
     result = build_mc_process_result(path, class_movement_pair="ST/NT")
     assert result is not None
-    by_dir = {row["payload"]["direction"]: row["movement"] for row in result["rows"]}
+    by_dir = {row["lane"]: row["movement"] for row in result["rows"]}
     assert by_dir[1] == "ST"
     assert by_dir[2] == "NT"
-    assert all(row["lane"] is None for row in result["rows"])
+    assert all(row["lane"] in (1, 2) for row in result["rows"])
 
 
 def test_filename_bound_lane_suffix_sets_single_class_lane(tmp_path) -> None:
