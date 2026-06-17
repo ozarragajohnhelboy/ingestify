@@ -25,6 +25,6 @@ def test_sudden_drop_requires_at_least_sixty_percent_drop() -> None:
     assert _detect_sudden_drops([10, 4, 10]) == [False, True, False]
 
 
-def test_sudden_drop_skips_when_previous_below_minimum() -> None:
-    assert _detect_sudden_drops([2, 0, 2]) == [False, False, False]
-    assert _detect_sudden_drops([1, 0, 1]) == [False, False, False]
+def test_sudden_drop_skips_null_values() -> None:
+    assert _detect_sudden_drops([100, None, 100]) == [False, False, False]
+    assert _detect_sudden_drops([None, 10, 105]) == [False, False, False]

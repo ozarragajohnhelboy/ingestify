@@ -193,3 +193,22 @@ def test_parse_csv_for_plot_skips_non_integer_count_cells() -> None:
         ("ST", 0),
     }
     assert all(r["payload"]["source_cell"] in {"1", "2", "0"} for r in rows)
+
+
+def test_parse_csv_for_plot_stores_empty_cells_as_null() -> None:
+    csv_bytes = (
+        b"Unit Type:,Cars\r\n"
+        b"Start Date:,01/01/2024\r\n"
+        b"Start Time:,08:00\r\n"
+        b"TIME,NL,NT\r\n"
+        b"01/01/2024 08:00,,2\r\n"
+        b"01/01/2024 08:15,1,2\r\n"
+    ).replace(b"\r\n", b"\n")
+    _header, rows = parse_csv_for_plot(
+        csv_bytes,
+        object_name="26-450017/Manual-counts/Cars/26-450017 Cars-001.csv",
+        filename="26-450017 Cars-001.csv",
+    )
+    nl_blank = next(r for r in rows if r["movement"] == "NL" and r["payload"]["source_cell"] == "")
+    assert nl_blank["count_value"] is None
+    assert len(rows) == 4

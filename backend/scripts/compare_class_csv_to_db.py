@@ -121,10 +121,11 @@ def db_type_summary(conn, trans_id: str, expected_type: str) -> dict:
 
     rows = conn.execute(
         text("""
-            SELECT types::text, COUNT(*)::int
-            FROM tbl_job_trans
-            WHERE trans_id = CAST(:tid AS uuid)
-            GROUP BY types::text
+            SELECT o.types::text, COUNT(*)::int
+            FROM tbl_job_trans t
+            JOIN trans_object o ON o.trans_object_id = t.trans_object_id
+            WHERE t.trans_id = CAST(:tid AS uuid)
+            GROUP BY o.types::text
             ORDER BY COUNT(*) DESC
         """),
         {"tid": trans_id},

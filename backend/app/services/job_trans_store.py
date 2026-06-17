@@ -892,69 +892,6 @@ def insert_trj_transaction_groups(
     return _insert_trj_with_bulk_mappings(db, mappings)
 
 
-
-def insert_ec_transactions(
-    db: Session,
-    *,
-    dim: DimJobTrans,
-    rows: list[dict],
-) -> int:
-    if not rows:
-        return 0
-    transactions = [
-        JobTrans(
-            trans_id=dim.trans_id,
-            loc_id=None,
-            created_by=dim.created_by,
-            sequence_index=idx,
-            interval_start=row.get("interval_start"),
-            movement=row.get("movement"),
-            speed=row.get("speed"),
-            count_value=row.get("count_value"),
-            payload=_text_storage_value(_clean_job_payload(row.get("payload"))),
-        )
-        for idx, row in enumerate(rows)
-    ]
-    db.add_all(transactions)
-    return len(transactions)
-
-
-def insert_csv_transactions(
-    db: Session,
-    *,
-    dim: DimJobTrans,
-    rows: list[dict],
-) -> int:
-    if not rows:
-        return 0
-
-    transactions: list[JobTrans] = []
-
-    for idx, row in enumerate(rows):
-        entry_name, exit_name, movement = apply_csv_entry_exit_for_row(row)
-
-        transactions.append(
-            JobTrans(
-                trans_id=dim.trans_id,
-                loc_id=None,
-                created_by=dim.created_by,
-                sequence_index=idx,
-                start_frame=row.get("start_frame"),
-                end_frame=row.get("end_frame"),
-                entry_name=entry_name,
-                exit_name=exit_name,
-                types=_text_storage_value(row.get("types")),
-                interval_start=row.get("interval_start"),
-                movement=movement,
-                count_value=row.get("count_value"),
-                payload=_text_storage_value(_clean_job_payload(row.get("payload"))),
-            )
-        )
-
-    db.add_all(transactions)
-    return len(transactions)
-
-
 def insert_mc_txt_transactions(
     db: Session,
     *,

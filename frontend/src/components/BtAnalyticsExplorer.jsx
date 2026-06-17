@@ -86,8 +86,6 @@ export default function BtAnalyticsExplorer({
             result={result.bt}
             loading={false}
             error={result.bt?.error || null}
-            dbCheckLoading={false}
-            dbCheckHasIssues={false}
             onClose={() => setResult(null)}
             onRecheck={onSearch}
             theme={theme}

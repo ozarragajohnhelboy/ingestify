@@ -756,8 +756,7 @@ export function useBtUpload(shell = {}) {
     if (next) {
       // Close DB Check when opening Data Visual
       setDbValidationOpen(false);
-      const dbCheckPassed = !dbValidationLoading && dbValidationHasIssues === false;
-      if (dbCheckPassed && !dataVisualLoading && !dataVisualResult) {
+      if (!dataVisualLoading && !dataVisualResult) {
         void runDataVisual();
       }
     }
@@ -766,7 +765,7 @@ export function useBtUpload(shell = {}) {
   const onCloseDataVisual = () => setDataVisualOpen(false);
 
   const onRefreshDataVisual = () => {
-    if (dataVisualLoading || dbValidationLoading || dbValidationHasIssues !== false) return;
+    if (dataVisualLoading) return;
     void runDataVisual();
   };
 

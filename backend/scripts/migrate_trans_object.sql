@@ -39,3 +39,6 @@ END $$;
 
 CREATE INDEX IF NOT EXISTS idx_tbl_job_trans_trans_object_id
     ON tbl_job_trans (trans_object_id);
+
+-- Phase 3 (after backfill): python scripts/run_migrate_trans_object_drop_columns.py
+-- Drops entry_name, exit_name, types, movement, count_value from tbl_job_trans.
