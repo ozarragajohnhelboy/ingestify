@@ -243,10 +243,11 @@ function movementTotals(file, fromMin, toMin) {
       const mins = intervalMinutes(iv);
       if (mins != null && mins >= fromMin && mins <= toMin) {
         const v = values[i];
-        if (v == null) {
+        if (v === null) {
           hasNull = true;
           return;
         }
+        if (v === undefined) return;
         sum += Number(v);
       }
     });
@@ -258,8 +259,9 @@ function movementTotals(file, fromMin, toMin) {
 function sumMovements(totals, movements) {
   let sum = 0;
   for (const mv of movements) {
+    if (!Object.prototype.hasOwnProperty.call(totals, mv)) continue;
     const t = totals[mv];
-    if (t == null) return null;
+    if (t === null) return null;
     sum += t;
   }
   return sum;
@@ -286,7 +288,7 @@ export function startSlotValues(file, fromMin, toMin) {
   const values = {};
   for (const slotKey of FLOW_SLOT_ORDER) {
     const v = flowValueForSlot(totals, slotKey);
-    values[slotKey] = v == null ? "null" : String(v);
+    values[slotKey] = v === null ? "null" : String(v);
   }
   return values;
 }

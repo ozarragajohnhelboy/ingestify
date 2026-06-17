@@ -6,6 +6,7 @@ import {
   nextPinCode,
   recyclePinCode,
   resolveFileForPin,
+  startSlotValues,
   takeNextPinCode,
 } from "./flowCompareCore.js";
 
@@ -49,5 +50,39 @@ describe("flowCompareCore", () => {
       code: "001",
       remaining: ["002"],
     });
+  });
+
+  it("sums all-flow slots when optional movement columns are absent", () => {
+    const file = {
+      movements: ["NL", "NT", "SL", "ST"],
+      intervals: [
+        "01/01/2024 07:00",
+        "01/01/2024 07:15",
+        "01/01/2024 08:45",
+      ],
+      series: {
+        NL: { values: [10, 10, 10] },
+        NT: { values: [5, 5, 5] },
+        SL: { values: [8, 8, 8] },
+        ST: { values: [4, 4, 4] },
+      },
+    };
+    const values = startSlotValues(file, 7 * 60, 8 * 60 + 45);
+    expect(values.NT).toBe("15");
+    expect(values.ST).not.toBe("null");
+  });
+
+  it("marks all-flow slots null only for explicit blank counts", () => {
+    const file = {
+      movements: ["NL", "NT"],
+      intervals: ["01/01/2024 07:00", "01/01/2024 07:15"],
+      series: {
+        NL: { values: [10, null] },
+        NT: { values: [5, 5] },
+      },
+    };
+    const values = startSlotValues(file, 7 * 60, 7 * 60 + 15);
+    expect(values.NL).toBe("null");
+    expect(values.NT).toBe("10");
   });
 });

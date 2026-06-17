@@ -240,7 +240,10 @@ def get_data_visual_series(
             # Build series per movement
             series: dict[str, dict] = {}
             for movement in movements:
-                values = [lookup[movement].get(iv) for iv in intervals_sorted]
+                values = [
+                    lookup[movement][iv] if iv in lookup[movement] else 0
+                    for iv in intervals_sorted
+                ]
                 drops = _detect_sudden_drops(values)
                 series[movement] = {
                     "values": values,
