@@ -186,8 +186,6 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
               result={result.bt}
               loading={false}
               error={result.bt?.error || null}
-              dbCheckLoading={false}
-              dbCheckHasIssues={false}
               onClose={() => {}}
               onRecheck={onSearch}
               theme={theme}

@@ -283,7 +283,7 @@ class DataVisualRequest(BaseModel):
 
 
 class DataVisualMovementSeries(BaseModel):
-    values: list[int]
+    values: list[int | None]
     sudden_drops: list[bool]
 
 

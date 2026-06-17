@@ -1,4 +1,9 @@
-"""Backfill trans_object from legacy tbl_job_trans columns, then drop moved columns."""
+"""Backfill trans_object from legacy tbl_job_trans columns, then drop moved columns.
+
+Prefer running backfill and drop separately when data is already migrated:
+  python scripts/run_migrate_trans_object_backfill.py
+  python scripts/run_migrate_trans_object_drop_columns.py
+"""
 from __future__ import annotations
 
 import sys

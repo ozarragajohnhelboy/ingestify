@@ -147,12 +147,12 @@ def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
         out.append({
             "interval_start": _norm(interval_start) if isinstance(interval_start, datetime) else None,
             "movement": str(movement).strip().upper(),
-            "count_value": int(count_value) if count_value is not None else 0,
+            "count_value": int(count_value) if count_value is not None else None,
         })
     return out
 
 
-def _detect_sudden_drops(values: list[int]) -> list[bool]:
+def _detect_sudden_drops(values: list[int | None]) -> list[bool]:
     """Flag V-shaped dips: sharp drop vs previous interval, then recovery on the next.
 
     Interval i is flagged when:
@@ -174,6 +174,8 @@ def _detect_sudden_drops(values: list[int]) -> list[bool]:
         prev = values[i - 1]
         curr = values[i]
         nxt = values[i + 1]
+        if prev is None or curr is None or nxt is None:
+            continue
         if prev < _SUDDEN_DROP_MIN_PREV:
             continue
         if curr > prev * _SUDDEN_DROP_RATIO:
@@ -229,8 +231,8 @@ def get_data_visual_series(
             intervals_sorted = sorted(interval_set.keys())
             movements = list(movement_set.keys())
 
-            # Build {movement: {interval_start: count_value}}
-            lookup: dict[str, dict[datetime, int]] = {m: {} for m in movements}
+            # Build {movement: {interval_start: count_value | None}}
+            lookup: dict[str, dict[datetime, int | None]] = {m: {} for m in movements}
             for r in raw_rows:
                 if r["interval_start"]:
                     lookup[r["movement"]][r["interval_start"]] = r["count_value"]
@@ -238,7 +240,7 @@ def get_data_visual_series(
             # Build series per movement
             series: dict[str, dict] = {}
             for movement in movements:
-                values = [lookup[movement].get(iv, 0) for iv in intervals_sorted]
+                values = [lookup[movement].get(iv) for iv in intervals_sorted]
                 drops = _detect_sudden_drops(values)
                 series[movement] = {
                     "values": values,

@@ -789,8 +789,6 @@ export default function App() {
               result={u.dataVisualResult}
               loading={u.dataVisualLoading}
               error={u.dataVisualError}
-              dbCheckLoading={u.dbValidationLoading}
-              dbCheckHasIssues={u.dbValidationHasIssues}
               onClose={u.onCloseDataVisual}
               onRecheck={u.onRefreshDataVisual}
               theme={u.theme}
