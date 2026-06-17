@@ -147,13 +147,16 @@ export function chartLabelStep(dataLength) {
   return Math.max(1, Math.ceil(dataLength / 12));
 }
 
-export function createTopValueLabel(d, dataLength) {
-  const step = chartLabelStep(dataLength);
+export function createTopValueLabel(d, dataLength, { everyBar = false, showZero = false } = {}) {
+  const step = everyBar ? 1 : chartLabelStep(dataLength);
   const fill = d ? "#94a3b8" : "#64748b";
   return function TopValueLabel(props) {
     const { x, y, width, value, index } = props;
     if (index == null || index % step !== 0) return null;
-    const text = formatChartValue(value);
+    const n = Number(value);
+    const text = Number.isFinite(n) && n === 0 && showZero
+      ? "0"
+      : formatChartValue(value);
     if (!text) return null;
     return (
       <text x={x + (width || 0) / 2} y={(y ?? 0) - 4} fill={fill} textAnchor="middle" fontSize={9} fontWeight={600}>
