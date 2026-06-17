@@ -928,7 +928,7 @@ export default function App() {
                     ) : null}
                   </div>
                 ) : null}
-                <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-500/20">
+                <div className={`max-h-52 overflow-y-auto rounded-lg border border-slate-500/20 themed-scroll ${u.d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
                   {u.trjBrowse.status === "loading" ? (
                     <p className={`px-3 py-2 text-sm ${u.theme.textMuted}`}>Loading folders...</p>
                   ) : u.trjBrowseFolders.length > 0 ? (
