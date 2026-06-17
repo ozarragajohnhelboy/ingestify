@@ -337,9 +337,11 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
                       key={columns[cIdx].key}
                       data-r={rIdx}
                       data-c={cIdx}
-                      className={`${cellWidthClass} h-6 rounded-[3px] flex items-center justify-center cursor-pointer`}
+                      className={`${cellWidthClass} h-6 rounded-[3px] flex items-center justify-center cursor-pointer heat-cell-animate`}
                       style={{
                         background: cell.missing ? missingCellBg : cell.color,
+                        // Left-to-right wave on mount; capped so large grids stay snappy.
+                        animationDelay: `${Math.min(cIdx * 14 + rIdx * 6, 560)}ms`,
                         transition: isCell ? "transform 150ms" : undefined,
                         transform: isCell ? "scale(1.18)" : undefined,
                         outline: isCell ? `2px solid ${accentColor}` : undefined,
@@ -3301,22 +3303,23 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     const maxCount = peakHoursData[0]?.count || 1;
                     const pct = (item.count / maxCount) * 100;
                     return (
-                      <div key={idx} className="flex items-center gap-3">
+                      <div key={idx} className="flex items-center gap-2">
                         <div className={`text-[11px] font-semibold w-7 text-right ${d ? "text-slate-400" : "text-slate-500"}`}>
                           #{idx + 1}
                         </div>
-                        <div className={`text-xs font-medium ${timeMode === "raw" ? "w-24" : "w-12"} ${d ? "text-slate-300" : "text-slate-700"}`}>
+                        <div className={`text-[11px] font-medium whitespace-nowrap ${timeMode === "raw" ? "w-[88px]" : "w-12"} ${d ? "text-slate-300" : "text-slate-700"}`}>
                           {item.hour}
                         </div>
                         <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
                           <div
-                            className="absolute inset-y-0 left-0 transition-all duration-300"
+                            className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate"
                             style={{
                               width: `${pct}%`,
                               backgroundColor: d ? "#3b82f6" : "#2563eb",
+                              animationDelay: `${idx * 55}ms`,
                             }}
                           />
-                          <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                          <div className={`absolute inset-0 flex items-center px-1.5 text-[10px] font-semibold whitespace-nowrap ${d ? "text-slate-200" : "text-slate-800"}`}>
                             {item.count.toLocaleString()} vehicles
                           </div>
                         </div>
@@ -3377,23 +3380,23 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   Weighted by traffic-count impact. Missing files and missing saved data reduce the score more than review-only anomalies.
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                  <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "0ms" }}>
                     <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Rows</p>
                     <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.totalRows.toLocaleString()}</p>
                   </div>
-                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                  <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "70ms" }}>
                     <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Total Issues</p>
                     <p className={`text-lg font-bold ${displayedTotalIssues > 0 ? (d ? "text-red-400" : "text-red-600") : (d ? "text-green-400" : "text-green-600")}`}>
                       {displayedTotalIssues.toLocaleString()}
                     </p>
                   </div>
-                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                  <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "140ms" }}>
                     <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Clean Rows</p>
                     <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
                       {displayedCleanRows.toLocaleString()}
                     </p>
                   </div>
-                  <div className={`rounded-lg border px-3 py-2 ${d ? "bg-slate-700/30 border-slate-600/50" : "bg-slate-50 border-slate-200"}`}>
+                  <div className={`dq-rise rounded-lg border px-3 py-2 transition-transform duration-150 hover:-translate-y-0.5 hover:shadow-lg ${d ? "bg-slate-700/30 border-slate-600/50 hover:border-slate-500" : "bg-slate-50 border-slate-200 hover:border-slate-300"}`} style={{ animationDelay: "210ms" }}>
                     <p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${d ? "text-slate-400" : "text-slate-500"}`}>Zero Values</p>
                     <p className={`text-lg font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>{dataQuality.zeroValues.toLocaleString()}</p>
                   </div>
@@ -3431,8 +3434,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   </div>
                   <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
                     <div className="flex flex-col gap-[3px] min-w-[600px]">
-                      {coverageTimeline.rows.map((day) => (
-                        <div key={day.key} className="flex gap-[2px] items-center">
+                      {coverageTimeline.rows.map((day, dayIdx) => (
+                        <div key={day.key} className="flex gap-[2px] items-center dq-rise" style={{ animationDelay: `${dayIdx * 45}ms` }}>
                           <div className={`w-20 text-[10px] font-medium text-right pr-2 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`}>
                             {day.label}
                           </div>
@@ -3443,8 +3446,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 title={slot
                                   ? `${day.label} ${fmtClock(i * 15)} — ${slot.status}${slot.count != null ? ` (${slot.count.toLocaleString()})` : ""}`
                                   : `${day.label} ${fmtClock(i * 15)} — outside collection window`}
-                                className="flex-1 h-4 rounded-[1px]"
-                                style={{ backgroundColor: coverageColor(slot) }}
+                                className="flex-1 h-4 rounded-[1px] heat-cell-animate relative cursor-pointer transition-transform duration-150 hover:scale-[1.6] hover:z-10 hover:shadow-md"
+                                style={{ backgroundColor: coverageColor(slot), animationDelay: `${Math.min(dayIdx * 45 + i * 6, 520)}ms` }}
                               />
                             ))}
                           </div>
@@ -3466,14 +3469,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     const maxCount = Math.max(...issues.map((item) => item.count), 1);
                     const pct = (issue.count / maxCount) * 100;
                     return (
-                      <div key={idx} className="flex items-center gap-3">
-                        <div className={`text-[11px] font-medium w-40 ${d ? "text-slate-300" : "text-slate-700"}`}>
+                      <div key={idx} className="group flex items-center gap-3 rounded-md -mx-1 px-1 py-0.5 transition-colors duration-150 hover:bg-slate-500/10">
+                        <div className={`text-[11px] font-medium w-40 transition-colors ${d ? "text-slate-300 group-hover:text-slate-100" : "text-slate-700 group-hover:text-slate-900"}`}>
                           {issue.label}
                         </div>
                         <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
                           <div
-                            className="absolute inset-y-0 left-0 transition-all duration-300"
-                            style={{ width: `${pct}%`, backgroundColor: issue.color }}
+                            className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate group-hover:brightness-110"
+                            style={{ width: `${pct}%`, backgroundColor: issue.color, animationDelay: `${idx * 55}ms` }}
                           />
                           <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
                             {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? '' : 's'}` : 'None'}
@@ -3497,8 +3500,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   Formula: 100 - sum(min(issue count x weight, max penalty)).
                 </p>
                 <div className="space-y-1.5">
-                  {weightedQualityBreakdown.filter((issue) => issue.count > 0).map((issue) => (
-                    <div key={issue.label} className={`grid grid-cols-[1fr_auto_auto_auto] gap-2 rounded-md px-2 py-1.5 text-[11px] ${d ? "bg-slate-700/30 text-slate-300" : "bg-slate-50 text-slate-700"}`}>
+                  {weightedQualityBreakdown.filter((issue) => issue.count > 0).map((issue, idx) => (
+                    <div key={issue.label} style={{ animationDelay: `${idx * 45}ms` }} className={`dq-rise grid grid-cols-[1fr_auto_auto_auto] gap-2 rounded-md px-2 py-1.5 text-[11px] transition-colors duration-150 ${d ? "bg-slate-700/30 text-slate-300 hover:bg-slate-600/40" : "bg-slate-50 text-slate-700 hover:bg-slate-100"}`}>
                       <span className="font-medium">{issue.label}</span>
                       <span>{issue.impact}</span>
                       <span>{issue.count.toLocaleString()} x {issue.weight}</span>
@@ -3517,7 +3520,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   <p className={secTitle}>Extreme Values Detected (Top 10)</p>
                   <div className={`space-y-1.5 max-h-60 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} ${d ? "text-slate-300" : "text-slate-700"}`}>
                     {dataQuality.extremeValues.slice(0, 10).map((item, idx) => (
-                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                      <div key={idx} style={{ animationDelay: `${idx * 45}ms` }} className={`dq-rise text-xs flex items-center justify-between py-1.5 px-2 rounded transition-colors duration-150 ${d ? "bg-slate-700/30 hover:bg-slate-600/40" : "bg-slate-50 hover:bg-slate-100"}`}>
                         <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
                         <div className="flex items-center gap-2">
                           <span className={`font-semibold ${d ? "text-cyan-400" : "text-cyan-600"}`}>
@@ -3539,7 +3542,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   <p className={secTitle}>Duplicate Timestamps (Top 10)</p>
                   <div className={`space-y-1.5 max-h-60 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} ${d ? "text-slate-300" : "text-slate-700"}`}>
                     {dataQuality.duplicateTimestamps.slice(0, 10).map((item, idx) => (
-                      <div key={idx} className={`text-xs flex items-center justify-between py-1.5 px-2 rounded ${d ? "bg-slate-700/30" : "bg-slate-50"}`}>
+                      <div key={idx} style={{ animationDelay: `${idx * 45}ms` }} className={`dq-rise text-xs flex items-center justify-between py-1.5 px-2 rounded transition-colors duration-150 ${d ? "bg-slate-700/30 hover:bg-slate-600/40" : "bg-slate-50 hover:bg-slate-100"}`}>
                         <span className="font-medium">{new Date(item.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", hour12: true })}</span>
                         <div className="flex items-center gap-2">
                           <span className={d ? "text-slate-400" : "text-slate-600"}>
