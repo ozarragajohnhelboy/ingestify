@@ -46,6 +46,42 @@ body {
   background: #2a4060;
 }
 
+/* Theme-aware scrollbar for any panel. Pairs with --light / --dark to override
+   the default dark global scrollbar so the thumb/track stay visible in light
+   mode. Adds only scrollbar colors — no layout — so it can be dropped onto any
+   existing overflow container. */
+.themed-scroll {
+  scrollbar-width: thin;
+}
+.themed-scroll--dark {
+  scrollbar-color: #334155 #0f172a;
+}
+.themed-scroll--dark::-webkit-scrollbar-track {
+  background: #0f172a;
+  border-radius: 4px;
+}
+.themed-scroll--dark::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 4px;
+}
+.themed-scroll--dark::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+.themed-scroll--light {
+  scrollbar-color: #94a3b8 #e2e8f0;
+}
+.themed-scroll--light::-webkit-scrollbar-track {
+  background: #e2e8f0;
+  border-radius: 4px;
+}
+.themed-scroll--light::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 4px;
+}
+.themed-scroll--light::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
 /* MetroCount results scroll panel */
 .mc-results-scroll {
   max-height: 560px;
