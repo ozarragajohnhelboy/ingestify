@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useRef, useCallback, useEffect, memo } from "react";
 import { exportTrjReport } from "../api/upload.js";
+import { TRJ_CLASS_OVER_TIME_ENABLED } from "../lib/featureFlags.js";
 import {
   AreaChart,
   Area,
@@ -13,6 +14,7 @@ import {
   CartesianGrid,
   Tooltip,
   ReferenceArea,
+  ReferenceLine,
   ResponsiveContainer,
   Brush,
   PieChart,
@@ -31,6 +33,14 @@ const CLASS_COLORS = [
   "#38bdf8", "#a78bfa", "#34d399", "#f59e0b", "#f472b6",
   "#60a5fa", "#fb7185", "#22d3ee", "#c084fc", "#84cc16",
   "#f97316", "#14b8a6", "#e879f9",
+];
+// FHWA line colors for the Speed Distribution chart. Deliberately avoids blue
+// (the "All" aggregate line) so no class line is mistaken for the total, and
+// gives all 13 FHWA classes a visually distinct hue.
+const SPEED_CLASS_COLORS = [
+  "#a78bfa", "#34d399", "#f59e0b", "#f472b6", "#fb7185",
+  "#84cc16", "#c084fc", "#14b8a6", "#f97316", "#e879f9",
+  "#facc15", "#4ade80", "#fda4af",
 ];
 // Colors for the per-direction volume filter pills (keyed by direction value).
 // Leading color avoids blue (the "All" aggregate line) and red/orange (the
@@ -86,15 +96,56 @@ function fmtHeatVal(value) {
   return n.toLocaleString();
 }
 
+// Speed-distribution bins for the "Speed Distribution by Time" heatmap (ALG
+// report style): a wide 5–15 low bin, 5-wide bins up to 95, then a 95+ catch-all.
+// Each column header stacks the lower bound over the upper bound (e.g. 60 / 65).
+const SPEED_DIST_BINS = (() => {
+  const edges = [{ lo: 5, hi: 15 }];
+  for (let s = 15; s < 95; s += 5) edges.push({ lo: s, hi: s + 5 });
+  edges.push({ lo: 95, hi: Infinity });
+  return edges.map(({ lo, hi }) => ({
+    key: hi === Infinity ? `${lo}+` : `${lo}-${hi}`,
+    label: hi === Infinity ? `${lo}+` : `${lo}-${hi}`,
+    top: String(lo),
+    bottom: hi === Infinity ? "+" : String(hi),
+  }));
+})();
+
+function speedDistBinIndex(speed) {
+  if (!Number.isFinite(speed)) return -1;
+  if (speed >= 95) return SPEED_DIST_BINS.length - 1;
+  if (speed < 15) return 0;
+  return Math.floor((speed - 15) / 5) + 1;
+}
+
+// Pure green→yellow→orange→red interpolation for a 0..1 heat value. Module-level
+// (no component state) so it's a stable reference that memoized heatmap cell
+// builders can depend on without re-running every render.
+const HEAT_STOPS = [
+  [34, 197, 94],
+  [234, 179, 8],
+  [249, 115, 22],
+  [239, 68, 68],
+];
+function heatColorAt(t) {
+  const clamped = Math.max(0, Math.min(1, t));
+  const scaled = clamped * (HEAT_STOPS.length - 1);
+  const idx = Math.min(HEAT_STOPS.length - 2, Math.floor(scaled));
+  const local = scaled - idx;
+  const from = HEAT_STOPS[idx];
+  const to = HEAT_STOPS[idx + 1];
+  const rgb = from.map((channel, i) => Math.round(channel + (to[i] - channel) * local));
+  return `rgb(${rgb.join(",")})`;
+}
+
 // Compact percentage label for the class-composition cells. Keeps the value
 // readable inside a 24px box: rounds to whole %, but never collapses a real
 // (non-zero) share to "0" — tiny shares render as "<1".
 function fmtPct(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return "";
-  if (n < 1) return "<1";
-  if (n >= 99.5) return "100";
-  return String(Math.round(n));
+  if (n >= 99.95) return "100";
+  return n.toFixed(1);
 }
 
 // Reusable interactive heatmap. Shared by the volume Hour×Day grid, the class
@@ -110,13 +161,74 @@ function fmtPct(value) {
 //   renderHeaderLabel(col, idx): node for the rotated/horizontal column header
 //   rowLabelWidthClass / cellWidthClass / headerWrapClass / legendPadClass: layout
 //   legendLow / legendHigh: gradient endpoint captions
-function InteractiveHeatmap({
+/**
+ * Shared state for a pair of heatmaps that have identical rows/columns (e.g.
+ * "Speed Traffic Pattern" + its percentage twin). Returns a `sync` object that
+ * each `InteractiveHeatmap` consumes so that:
+ *   - hovering/highlighting a cell on one mirrors the same {r,c} on the other, and
+ *   - scrolling one (horizontally or vertically) scrolls the other to match.
+ */
+function useSyncedHeatmapGroup() {
+  const [hover, setHover] = useState(null); // { r, c }
+  const nodesRef = useRef(new Set());
+  const syncingRef = useRef(false);
+
+  const register = useCallback((node) => {
+    if (!node) return undefined;
+    nodesRef.current.add(node);
+    return () => nodesRef.current.delete(node);
+  }, []);
+
+  const handleScroll = useCallback((node) => {
+    if (syncingRef.current || !node) return;
+    syncingRef.current = true;
+    const { scrollLeft, scrollTop } = node;
+    nodesRef.current.forEach((other) => {
+      if (other === node) return;
+      if (other.scrollLeft !== scrollLeft) other.scrollLeft = scrollLeft;
+      if (other.scrollTop !== scrollTop) other.scrollTop = scrollTop;
+    });
+    window.requestAnimationFrame(() => {
+      syncingRef.current = false;
+    });
+  }, []);
+
+  return useMemo(
+    () => ({ hover, setHover, register, handleScroll }),
+    [hover, register, handleScroll],
+  );
+}
+
+const InteractiveHeatmap = memo(function InteractiveHeatmap({
   d, card, secTitle, heatGradient, missingCellBg, accentColor,
   title, columns, rows, renderHeaderLabel,
   rowLabelWidthClass, cellWidthClass, headerWrapClass, legendPadClass,
-  legendLow, legendHigh, hasMissing,
+  legendLow, legendHigh, hasMissing, sync, scrollClass, stickyHeader,
 }) {
-  const [hover, setHover] = useState(null); // { r, c }
+  // When `sync` is provided the hover state lives in the shared group so a
+  // twin heatmap highlights the same cell; otherwise it stays local.
+  const [internalHover, setInternalHover] = useState(null); // { r, c }
+  const hover = sync ? sync.hover : internalHover;
+  const setHover = sync ? sync.setHover : setInternalHover;
+
+  const scrollerRef = useRef(null);
+  const register = sync?.register;
+  useEffect(() => {
+    if (!register) return undefined;
+    return register(scrollerRef.current);
+  }, [register]);
+
+  // One delegated listener for the whole grid instead of two handlers per cell
+  // (thousands of closures). Cells carry data-r/data-c; we read them on bubble.
+  const handleGridOver = useCallback((e) => {
+    const el = e.target.closest("[data-r]");
+    if (!el) return;
+    const r = Number(el.dataset.r);
+    const c = Number(el.dataset.c);
+    setHover((h) => (h && h.r === r && h.c === c ? h : { r, c }));
+  }, [setHover]);
+  const handleGridLeave = useCallback(() => setHover(null), [setHover]);
+
   const muted = d ? "text-slate-500" : "text-slate-400";
 
   const hRow = hover ? rows[hover.r] : null;
@@ -150,17 +262,25 @@ function InteractiveHeatmap({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <div className="inline-flex flex-col gap-[3px] min-w-max">
+      <div
+        className={`overflow-x-auto ${scrollClass || ""}`}
+        ref={scrollerRef}
+        onScroll={sync ? () => sync.handleScroll(scrollerRef.current) : undefined}
+      >
+        <div
+          className="inline-flex flex-col gap-[3px] min-w-max"
+          onMouseOver={handleGridOver}
+          onMouseLeave={handleGridLeave}
+        >
           {/* Column headers */}
-          <div className="flex gap-[3px] mb-2">
+          <div className={`flex gap-[3px] mb-2 ${stickyHeader ? `sticky top-0 z-20 pt-1 ${d ? "bg-slate-800" : "bg-white"}` : ""}`}>
             <div className={rowLabelWidthClass} />
             {columns.map((col, cIdx) => {
               const on = hover?.c === cIdx;
               return (
                 <div
                   key={col.key}
-                  className={`${headerWrapClass} leading-none transition-colors ${on ? "font-bold" : muted}`}
+                  className={`${headerWrapClass} leading-none ${on ? "font-bold" : muted}`}
                   style={on ? { color: accentColor } : undefined}
                 >
                   {renderHeaderLabel(col, cIdx)}
@@ -169,36 +289,39 @@ function InteractiveHeatmap({
             })}
           </div>
 
-          {/* Rows */}
+          {/* Rows — content-visibility lets the browser skip laying out/painting
+              rows that are scrolled out of view (native virtualization). */}
           {rows.map((row, rIdx) => {
             const rowOn = hover?.r === rIdx;
             return (
-              <div key={row.key} className="flex gap-[3px] items-center">
+              <div
+                key={row.key}
+                className="flex gap-[3px] items-center"
+                style={{ contentVisibility: "auto", containIntrinsicSize: "auto 24px" }}
+              >
                 <div
-                  className={`${rowLabelWidthClass} text-[10px] font-medium text-right pr-1.5 transition-colors ${rowOn ? "font-bold" : muted}`}
+                  className={`${rowLabelWidthClass} text-[10px] font-medium text-right pr-1.5 ${rowOn ? "font-bold" : muted}`}
                   style={rowOn ? { color: accentColor } : undefined}
                 >
                   {row.label}
                 </div>
                 {row.cells.map((cell, cIdx) => {
                   const isCell = hover?.r === rIdx && hover?.c === cIdx;
-                  const inCross = hover && (hover.r === rIdx || hover.c === cIdx);
-                  const dim = hover && !inCross;
                   return (
                     <div
                       key={columns[cIdx].key}
-                      onMouseEnter={() => setHover({ r: rIdx, c: cIdx })}
-                      onMouseLeave={() => setHover((h) => (h && h.r === rIdx && h.c === cIdx ? null : h))}
-                      className={`${cellWidthClass} h-6 rounded-[3px] flex items-center justify-center cursor-pointer transition-all duration-150`}
+                      data-r={rIdx}
+                      data-c={cIdx}
+                      className={`${cellWidthClass} h-6 rounded-[3px] flex items-center justify-center cursor-pointer`}
                       style={{
                         background: cell.missing ? missingCellBg : cell.color,
-                        opacity: dim ? 0.4 : 1,
-                        transform: isCell ? "scale(1.18)" : "scale(1)",
-                        outline: isCell ? `2px solid ${accentColor}` : "none",
-                        outlineOffset: isCell ? "1px" : "0",
-                        position: isCell ? "relative" : "static",
-                        zIndex: isCell ? 10 : "auto",
-                        boxShadow: isCell ? "0 4px 12px rgba(0,0,0,0.35)" : "none",
+                        transition: isCell ? "transform 150ms" : undefined,
+                        transform: isCell ? "scale(1.18)" : undefined,
+                        outline: isCell ? `2px solid ${accentColor}` : undefined,
+                        outlineOffset: isCell ? "1px" : undefined,
+                        position: isCell ? "relative" : undefined,
+                        zIndex: isCell ? 10 : undefined,
+                        boxShadow: isCell ? "0 4px 12px rgba(0,0,0,0.35)" : undefined,
                       }}
                     >
                       <span
@@ -213,24 +336,143 @@ function InteractiveHeatmap({
               </div>
             );
           })}
-
-          {/* Legend */}
-          <div className={`flex items-center gap-2 mt-2 ${legendPadClass}`}>
-            <span className={`text-[9px] ${muted}`}>{legendLow}</span>
-            <div className="w-24 h-2 rounded-full" style={{ background: heatGradient }} />
-            <span className={`text-[9px] ${muted}`}>{legendHigh}</span>
-            {hasMissing && (
-              <span className="inline-flex items-center gap-1 ml-3">
-                <span className="w-3 h-3 rounded-[2px]" style={{ background: missingCellBg }} />
-                <span className={`text-[9px] ${muted}`}>Missing file</span>
-              </span>
-            )}
-          </div>
         </div>
+      </div>
+
+      {/* Legend */}
+      <div className={`flex items-center gap-2 mt-2 ${legendPadClass}`}>
+        <span className={`text-[9px] ${muted}`}>{legendLow}</span>
+        <div className="w-24 h-2 rounded-full" style={{ background: heatGradient }} />
+        <span className={`text-[9px] ${muted}`}>{legendHigh}</span>
+        {hasMissing && (
+          <span className="inline-flex items-center gap-1 ml-3">
+            <span className="w-3 h-3 rounded-[2px]" style={{ background: missingCellBg }} />
+            <span className={`text-[9px] ${muted}`}>Missing file</span>
+          </span>
+        )}
       </div>
     </div>
   );
+});
+
+// Stable header renderer for the speed-distribution grids: stacks the bin's
+// lower bound over its upper bound (e.g. 60 / 65), or "Total" for the last col.
+function renderSpeedBinHeader(col) {
+  return col.isTotal ? (
+    <span className="font-semibold">Total</span>
+  ) : (
+    <>
+      <span>{col.top}</span>
+      <span className="opacity-50">{col.bottom}</span>
+    </>
+  );
 }
+
+// Isolated subtree for the speed-distribution pair. Owning the shared hover +
+// scroll sync here (instead of in TrjAnalytics) means hovering a cell only
+// re-renders these two grids, not the whole analytics page. The per-cell arrays
+// are memoized so they aren't rebuilt on each hover.
+const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
+  d, card, secTitle, heatGradient, missingCellBg, accentColor, speedDist,
+}) {
+  const sync = useSyncedHeatmapGroup();
+  const totalColor = d ? "#93c5fd" : "#dbeafe";
+
+  const columns = useMemo(
+    () => [
+      ...SPEED_DIST_BINS.map((b) => ({ key: b.key, label: b.label, top: b.top, bottom: b.bottom })),
+      { key: "__total", label: "Total", isTotal: true },
+    ],
+    [],
+  );
+
+  const countRows = useMemo(
+    () =>
+      speedDist.rows.map((row) => ({
+        key: row.key,
+        label: row.label,
+        cells: [
+          ...row.counts.map((val, idx) => ({
+            value: val,
+            display: val === 0 ? "0" : fmtHeatVal(val),
+            missing: row.missing,
+            color: heatColorAt(speedDist.max > 0 ? val / speedDist.max : 0),
+            primary: `${val.toLocaleString()} veh`,
+            secondary: `${SPEED_DIST_BINS[idx].label} mph`,
+          })),
+          {
+            value: row.total,
+            display: row.total === 0 ? "0" : fmtHeatVal(row.total),
+            missing: row.missing,
+            color: totalColor,
+            primary: `${row.total.toLocaleString()} veh`,
+            secondary: "interval total",
+          },
+        ],
+      })),
+    [speedDist, totalColor],
+  );
+
+  const pctRows = useMemo(
+    () =>
+      speedDist.rows.map((row) => ({
+        key: row.key,
+        label: row.label,
+        cells: [
+          ...row.pcts.map((pct, idx) => ({
+            value: pct,
+            display: pct === 0 ? "0" : pct.toFixed(1),
+            missing: row.missing,
+            color: heatColorAt(speedDist.maxPct > 0 ? pct / speedDist.maxPct : 0),
+            primary: pct >= 0.05 ? `${pct.toFixed(1)}%` : "0%",
+            secondary: `${row.counts[idx].toLocaleString()} of ${row.total.toLocaleString()} veh · ${SPEED_DIST_BINS[idx].label} mph`,
+          })),
+          {
+            value: row.total > 0 ? 100 : 0,
+            display: row.total > 0 ? "100.0" : "0",
+            missing: row.missing,
+            color: totalColor,
+            primary: `${row.total.toLocaleString()} veh`,
+            secondary: "interval total",
+          },
+        ],
+      })),
+    [speedDist, totalColor],
+  );
+
+  const shared = {
+    d, card, secTitle, heatGradient, missingCellBg, accentColor,
+    sync,
+    scrollClass: "max-h-[640px] overflow-y-auto",
+    stickyHeader: true,
+    rowLabelWidthClass: "w-16",
+    cellWidthClass: "w-6",
+    legendPadClass: "pl-16",
+    headerWrapClass: "w-6 h-9 flex flex-col items-center justify-end leading-tight text-[8px]",
+    renderHeaderLabel: renderSpeedBinHeader,
+    columns,
+    hasMissing: speedDist.hasMissing,
+  };
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      <InteractiveHeatmap
+        {...shared}
+        title="Speed Distribution by Time"
+        rows={countRows}
+        legendLow="Low"
+        legendHigh={`High (${speedDist.max.toLocaleString()})`}
+      />
+      <InteractiveHeatmap
+        {...shared}
+        title="Speed Distribution by Time Percentage"
+        rows={pctRows}
+        legendLow="0%"
+        legendHigh="Peak share"
+      />
+    </div>
+  );
+});
 
 function fmtClock(minutes) {
   const normalized = ((minutes % 1440) + 1440) % 1440;
@@ -559,6 +801,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // by default; individual direction lines are off until toggled on.
   const [showAllVolume, setShowAllVolume] = useState(true);
   const [visibleDirections, setVisibleDirections] = useState(() => new Set());
+  // Speed Distribution (volume-by-speed) visibility: the "All" aggregate line is
+  // on by default; each FHWA class line is off until toggled on.
+  const [showAllSpeedVolume, setShowAllSpeedVolume] = useState(true);
+  const [visibleSpeedClasses, setVisibleSpeedClasses] = useState(() => new Set());
+  // Linked hover + horizontal scroll for each pair of identical heatmaps
+  // (count grid + its percentage twin).
+  const classHeatmapSync = useSyncedHeatmapGroup();
 
   const activeFile = useMemo(
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
@@ -970,70 +1219,80 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return { columns, rows: heatRows, colTotals, hasMissing: columns.some((col) => col.missing) };
   }, [rows, classTypeKeys, missingFileKeys]);
 
-  const speedTimeData = useMemo(() => {
-    const byTs = new Map();
+  // Speed-distribution grid (ALG report style): rows are time intervals, columns
+  // are speed bins (5-15 … 95+) plus a Total, and each cell is the vehicle count
+  // whose recorded speed falls in that bin during that interval.
+  const speedDistHeatmap = useMemo(() => {
+    const byTs = new Map(); // ts -> counts[] per bin
     for (const r of rows) {
       const speed = Number(r.speed_value);
       if (!r.interval_start || !Number.isFinite(speed)) continue;
-      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, { ts: r.interval_start });
-      const item = byTs.get(r.interval_start);
-      for (const type of new Set(r.types || [])) {
-        const key = String(type || "").trim().toUpperCase();
-        if (!/^FHWA\d+$/.test(key)) continue;
-        const weight = Math.max(1, Number(r.count_value) || 0);
-        const bucket = item[`${key}__speed`] || { total: 0, weight: 0 };
-        bucket.total += speed * weight;
-        bucket.weight += weight;
-        item[`${key}__speed`] = bucket;
+      const bin = speedDistBinIndex(speed);
+      if (bin < 0) continue;
+      if (!byTs.has(r.interval_start)) {
+        byTs.set(r.interval_start, new Array(SPEED_DIST_BINS.length).fill(0));
       }
-    }
-    const sorted = [...byTs.values()].sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
-    const firstDay = String(sorted[0]?.ts || "").slice(0, 10);
-    const lastDay = String(sorted.at(-1)?.ts || "").slice(0, 10);
-    const includeDate = firstDay !== lastDay;
-    const labeled = sorted.map((item) => {
-      const output = { ts: item.ts, label: fmtIntervalLabel(item.ts, includeDate) };
-      for (const type of classTypeKeys) {
-        const bucket = item[`${type}__speed`];
-        if (bucket?.weight) output[type] = Number((bucket.total / bucket.weight).toFixed(1));
-      }
-      return output;
-    });
-    return insertMissingFileMarkers(labeled, missingFileKeys, includeDate);
-  }, [rows, classTypeKeys, missingFileKeys]);
-
-  const speedHeatmap = useMemo(() => {
-    const byTs = new Map();
-    for (const r of rows) {
-      const speed = Number(r.speed_value);
-      if (!r.interval_start || !Number.isFinite(speed)) continue;
-      if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, {});
-      const item = byTs.get(r.interval_start);
-      for (const type of new Set(r.types || [])) {
-        const key = String(type || "").trim().toUpperCase();
-        if (!/^FHWA\d+$/.test(key)) continue;
-        const weight = Math.max(1, Number(r.count_value) || 0);
-        const bucket = item[key] || { total: 0, weight: 0 };
-        bucket.total += speed * weight;
-        bucket.weight += weight;
-        item[key] = bucket;
-      }
+      byTs.get(r.interval_start)[bin] += Number(r.count_value) || 0;
     }
     const sortedTs = [...byTs.keys()].sort();
     const firstDay = String(sortedTs[0] || "").slice(0, 10);
     const lastDay = String(sortedTs.at(-1) || "").slice(0, 10);
     const includeDate = firstDay !== lastDay;
-    const columns = buildHeatmapTimeColumns(sortedTs, missingFileKeys, includeDate);
-    const heatRows = classTypeKeys.map((type) => ({
-      type,
-      values: columns.map((col) => {
-        const bucket = byTs.get(col.ts)?.[type];
-        return bucket?.weight ? Number((bucket.total / bucket.weight).toFixed(1)) : 0;
-      }),
-    }));
-    const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
-    return { columns, rows: heatRows, max, hasMissing: columns.some((col) => col.missing) };
-  }, [rows, classTypeKeys, missingFileKeys]);
+    // Reuse the time-column builder for rows so missing-file windows still show.
+    const timeRows = buildHeatmapTimeColumns(sortedTs, missingFileKeys, includeDate);
+    const heatRows = timeRows.map((row) => {
+      const counts = byTs.get(row.ts) || new Array(SPEED_DIST_BINS.length).fill(0);
+      const total = counts.reduce((sum, c) => sum + c, 0);
+      // Row-normalized: each cell is its bin's share (%) of the interval's volume.
+      const pcts = counts.map((c) => (total > 0 ? (c / total) * 100 : 0));
+      return { key: row.ts, label: row.label, missing: row.missing, counts, total, pcts };
+    });
+    const max = Math.max(...heatRows.flatMap((r) => (r.missing ? [] : r.counts)), 1);
+    const maxPct = Math.max(...heatRows.flatMap((r) => (r.missing ? [] : r.pcts)), 1);
+    return { rows: heatRows, max, maxPct, hasMissing: timeRows.some((c) => c.missing) };
+  }, [rows, missingFileKeys]);
+
+  // Speed Distribution line chart (x = speed bin, y = volume): one "All" series
+  // summing every vehicle into its speed bin, plus one series per FHWA class so
+  // each class can be toggled on as its own line. Mirrors the heatmap binning.
+  const speedVolumeData = useMemo(() => {
+    // Seed every FHWA class (and All) to 0 in every bin so each series is a
+    // continuous line across the whole speed range, not an isolated point.
+    const points = SPEED_DIST_BINS.map((b) => {
+      const point = { bin: b.key, label: b.label, speed: Number(b.top), All: 0 };
+      for (const type of classTypeKeys) point[type] = 0;
+      return point;
+    });
+    for (const r of rows) {
+      const speed = Number(r.speed_value);
+      if (!Number.isFinite(speed)) continue;
+      const idx = speedDistBinIndex(speed);
+      if (idx < 0) continue;
+      const count = Number(r.count_value) || 0;
+      points[idx].All += count;
+      for (const type of new Set(r.types || [])) {
+        const key = String(type || "").trim().toUpperCase();
+        if (!/^FHWA\d+$/.test(key)) continue;
+        points[idx][key] = (points[idx][key] ?? 0) + count;
+      }
+    }
+    return points;
+  }, [rows, classTypeKeys]);
+
+  // 85th-percentile speed: the bin at or below which 85% of all vehicles travel
+  // (standard traffic-engineering metric). Walks the All distribution and marks
+  // the first bin where the cumulative share crosses 85%.
+  const speedP85 = useMemo(() => {
+    const total = speedVolumeData.reduce((sum, p) => sum + p.All, 0);
+    if (total <= 0) return null;
+    const target = total * 0.85;
+    let cumulative = 0;
+    for (const p of speedVolumeData) {
+      cumulative += p.All;
+      if (cumulative >= target) return { label: p.label };
+    }
+    return { label: speedVolumeData.at(-1)?.label };
+  }, [speedVolumeData]);
 
   const directionComparisonData = useMemo(() => {
     if (kind !== "class" || direction !== "all") return [];
@@ -1522,10 +1781,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     () => buildMissingFileSpans(classTimeData),
     [classTimeData],
   );
-  const speedMissingFileSpans = useMemo(
-    () => buildMissingFileSpans(speedTimeData),
-    [speedTimeData],
-  );
   const directionMissingFileSpans = useMemo(
     () => buildMissingFileSpans(directionTimeData),
     [directionTimeData],
@@ -1662,23 +1917,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const missingCellBg = d
     ? "repeating-linear-gradient(45deg, rgba(244,63,94,0.6) 0, rgba(244,63,94,0.6) 2px, rgba(244,63,94,0.15) 2px, rgba(244,63,94,0.15) 4px)"
     : "repeating-linear-gradient(45deg, rgba(225,29,72,0.55) 0, rgba(225,29,72,0.55) 2px, rgba(225,29,72,0.12) 2px, rgba(225,29,72,0.12) 4px)";
-
-  function heatColorAt(t) {
-    const stops = [
-      [34, 197, 94],
-      [234, 179, 8],
-      [249, 115, 22],
-      [239, 68, 68],
-    ];
-    const clamped = Math.max(0, Math.min(1, t));
-    const scaled = clamped * (stops.length - 1);
-    const idx = Math.min(stops.length - 2, Math.floor(scaled));
-    const local = scaled - idx;
-    const from = stops[idx];
-    const to = stops[idx + 1];
-    const rgb = from.map((channel, i) => Math.round(channel + (to[i] - channel) * local));
-    return `rgb(${rgb.join(",")})`;
-  }
 
   function heatBg(val, max = heatmap.max) {
     if (!val) return heatLow;
@@ -1842,6 +2080,87 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             </button>
           );
         })}
+      </div>
+    );
+  }
+
+  // Visibility pills for the Speed Distribution line chart. "All" (total volume
+  // by speed) is on by default; each FHWA class line is off until toggled on.
+  function renderSpeedClassVisibilityControls() {
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mb-3">
+        <button
+          type="button"
+          onClick={() => setShowAllSpeedVolume((v) => !v)}
+          title={showAllSpeedVolume ? "Hide total volume" : "Show total volume"}
+          className="text-[10px] px-2 py-0.5 rounded-full border font-medium inline-flex items-center gap-1 transition-all duration-150"
+          style={
+            showAllSpeedVolume
+              ? { borderColor: accentStroke, color: accentStroke }
+              : { borderColor: d ? "#334155" : "#e2e8f0", color: d ? "#475569" : "#cbd5e1" }
+          }
+        >
+          <span
+            className="w-2 h-2 rounded-full"
+            style={{
+              backgroundColor: showAllSpeedVolume ? accentStroke : "transparent",
+              border: `1px solid ${showAllSpeedVolume ? accentStroke : (d ? "#475569" : "#cbd5e1")}`,
+            }}
+          />
+          All
+        </button>
+        {classTypeKeys.map((type, idx) => {
+          const color = SPEED_CLASS_COLORS[idx % SPEED_CLASS_COLORS.length];
+          const visible = visibleSpeedClasses.has(type);
+          return (
+            <button
+              key={type}
+              type="button"
+              onClick={() =>
+                setVisibleSpeedClasses((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(type)) next.delete(type);
+                  else next.add(type);
+                  return next;
+                })
+              }
+              title={visible ? `Hide ${type}` : `Show ${type}`}
+              className="text-[10px] px-2 py-0.5 rounded-full border font-medium inline-flex items-center gap-1 transition-all duration-150"
+              style={
+                visible
+                  ? { borderColor: color, color }
+                  : { borderColor: d ? "#334155" : "#e2e8f0", color: d ? "#475569" : "#cbd5e1" }
+              }
+            >
+              <span
+                className="w-2 h-2 rounded-full"
+                style={{
+                  backgroundColor: visible ? color : "transparent",
+                  border: `1px solid ${visible ? color : (d ? "#475569" : "#cbd5e1")}`,
+                }}
+              />
+              {type}
+            </button>
+          );
+        })}
+        {classTypeKeys.length > 0 && (
+          <div className="flex items-center gap-1 ml-auto">
+            <button
+              type="button"
+              onClick={() => setVisibleSpeedClasses(new Set(classTypeKeys))}
+              className={`text-[10px] px-2 py-0.5 rounded-full border ${d ? "border-slate-600/50 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-500 hover:text-slate-700"}`}
+            >
+              Show all
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisibleSpeedClasses(new Set())}
+              className={`text-[10px] px-2 py-0.5 rounded-full border ${d ? "border-slate-600/50 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-500 hover:text-slate-700"}`}
+            >
+              Hide all
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -2097,7 +2416,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {[
                   { id: "volume", label: "Volume", enabled: true },
                   { id: "class", label: "Class", enabled: classTypeKeys.length > 0 },
-                  { id: "speed", label: "Speed", enabled: speedTimeData.length > 0 },
+                  { id: "speed", label: "Speed", enabled: speedDistHeatmap.rows.length > 0 },
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -2324,6 +2643,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
               {overviewTab === "class" && classTypeKeys.length > 0 && (
                 <>
+                  {TRJ_CLASS_OVER_TIME_ENABLED && (
                   <div className={`${card} p-4`}>
                     <div className="flex items-center justify-between mb-3">
                       <p className={secTitle}>Class Over Time</p>
@@ -2347,6 +2667,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     {renderClassVisibilityControls()}
                     <ResponsiveContainer width="100%" height={290}>
                       <ComposedChart data={classAnomalies.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
+                        <defs>
+                          {classTypeKeys.map((type, idx) => {
+                            const c = CLASS_COLORS[idx % CLASS_COLORS.length];
+                            return (
+                              <linearGradient key={`class-grad-${type}`} id={`classArea-${idx}`} x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stopColor={c} stopOpacity={0.5} />
+                                <stop offset="95%" stopColor={c} stopOpacity={0.04} />
+                              </linearGradient>
+                            );
+                          })}
+                        </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
                         {classMissingFileSpans.map((span, i) => (
                           <ReferenceArea
@@ -2373,15 +2704,22 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
                         {classTypeKeys.map((type, idx) =>
                           hiddenClasses.has(type) ? null : (
-                            <Line
+                            <Area
                               key={type}
                               type="monotone"
                               dataKey={type}
                               name={type}
                               stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
                               strokeWidth={2}
+                              fill={`url(#classArea-${idx})`}
+                              fillOpacity={1}
                               dot={false}
+                              activeDot={{ r: 4, strokeWidth: 0 }}
                               connectNulls={false}
+                              isAnimationActive
+                              animationBegin={idx * 80}
+                              animationDuration={800}
+                              animationEasing="ease-out"
                             />
                           )
                         )}
@@ -2441,9 +2779,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       )}
                     </div>
                   </div>
+                  )}
 
                   <InteractiveHeatmap
                     d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
+                    sync={classHeatmapSync}
                     title="Class Traffic Pattern"
                     rowLabelWidthClass="w-14"
                     cellWidthClass="w-6"
@@ -2472,6 +2812,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
                   <InteractiveHeatmap
                     d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
+                    sync={classHeatmapSync}
                     title="Class Traffic Pattern Percentage"
                     rowLabelWidthClass="w-14"
                     cellWidthClass="w-6"
@@ -2489,7 +2830,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         display: fmtPct(val),
                         missing: classShareHeatmap.columns[idx].missing,
                         color: val > 0 ? heatColorAt(Math.min(1, val / 100)) : heatLow,
-                        primary: val >= 0.05 ? `${val.toFixed(val < 10 ? 1 : 0)}%` : "0%",
+                        primary: val >= 0.05 ? `${val.toFixed(1)}%` : "0%",
                         secondary: `${row.counts[idx].toLocaleString()} of ${(classShareHeatmap.colTotals[idx] ?? 0).toLocaleString()} veh`,
                       })),
                     }))}
@@ -2501,99 +2842,125 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </>
               )}
 
-              {overviewTab === "speed" && speedTimeData.length > 0 && (
+              {overviewTab === "speed" && speedDistHeatmap.rows.length > 0 && (
                 <>
-                      <div className={`${card} p-4`}>
-                        <div className="flex items-center justify-between mb-3">
-                          <p className={secTitle}>Speed Over Time</p>
-                          {speedMissingFileSpans.length > 0 && (
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                              d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
-                            }`}>
-                              {speedMissingFileSpans.length} missing file gap{speedMissingFileSpans.length === 1 ? "" : "s"}
-                            </span>
-                          )}
-                        </div>
-                        {renderClassVisibilityControls()}
-                        <ResponsiveContainer width="100%" height={290}>
-                          <LineChart data={speedTimeData} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
-                            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                            {speedMissingFileSpans.map((span, i) => (
-                              <ReferenceArea
-                                key={`speed-missing-file-${i}`}
-                                x1={span.x1}
-                                x2={span.x2}
-                                ifOverflow="extendDomain"
-                                fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
-                                stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
-                                strokeDasharray="4 3"
-                              />
-                            ))}
-                            <XAxis
-                              dataKey="label"
-                              tick={{ fill: axisColor, fontSize: 10 }}
-                              tickLine={false}
-                              axisLine={false}
-                              angle={-90}
-                              textAnchor="end"
-                              height={64}
-                              interval="preserveStartEnd"
-                            />
-                            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-                            <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-                            {classTypeKeys.map((type, idx) =>
-                              hiddenClasses.has(type) ? null : (
-                                <Line
-                                  key={type}
-                                  type="monotone"
-                                  dataKey={type}
-                                  name={`${type} speed`}
-                                  stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
-                                  strokeWidth={2}
-                                  dot={false}
-                                  connectNulls={false}
-                                />
-                              )
-                            )}
-                            <Brush
-                              dataKey="label"
-                              height={22}
-                              y={252}
-                              stroke={accentStroke}
-                              travellerWidth={8}
-                              fill={d ? "#0f172a" : "#f8fafc"}
-                            />
-                          </LineChart>
-                        </ResponsiveContainer>
-                      </div>
+                <SpeedDistHeatmaps
+                  d={d}
+                  card={card}
+                  secTitle={secTitle}
+                  heatGradient={heatGradient}
+                  missingCellBg={missingCellBg}
+                  accentColor={accentColor}
+                  speedDist={speedDistHeatmap}
+                />
 
-                      <InteractiveHeatmap
-                        d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
-                        title="Speed Traffic Pattern"
-                        rowLabelWidthClass="w-14"
-                        cellWidthClass="w-6"
-                        legendPadClass="pl-14"
-                        headerWrapClass="w-6 h-10 flex items-end justify-center text-[8px]"
-                        renderHeaderLabel={(col) => (
-                          <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
-                        )}
-                        columns={speedHeatmap.columns.map((col) => ({ key: col.ts, label: col.label }))}
-                        rows={speedHeatmap.rows.map((row) => ({
-                          key: row.type,
-                          label: row.type,
-                          cells: row.values.map((val, idx) => ({
-                            value: val,
-                            display: fmtHeatVal(val),
-                            missing: speedHeatmap.columns[idx].missing,
-                            color: heatBg(val, speedHeatmap.max),
-                            primary: `${val.toLocaleString()} mph`,
-                            secondary: "avg speed",
-                          })),
-                        }))}
-                        legendLow="Low"
-                        legendHigh={`High (${speedHeatmap.max.toLocaleString()})`}
-                        hasMissing={speedHeatmap.hasMissing}
+                {/* Speed Distribution — volume by speed, one line per FHWA class */}
+                <div className={`${card} p-4`}>
+                  <p className={secTitle}>Speed Distribution</p>
+                  {renderSpeedClassVisibilityControls()}
+                  <ResponsiveContainer width="100%" height={320}>
+                    <LineChart data={speedVolumeData} margin={{ top: 4, right: 12, bottom: 60, left: -10 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                      {speedP85 && (
+                        <ReferenceArea
+                          x1={speedP85.label}
+                          x2={speedP85.label}
+                          ifOverflow="extendDomain"
+                          fill={d ? "rgba(251,191,36,0.18)" : "rgba(245,158,11,0.14)"}
+                          stroke="none"
+                        />
+                      )}
+                      {speedP85 && (
+                        <ReferenceLine
+                          x={speedP85.label}
+                          ifOverflow="extendDomain"
+                          stroke={d ? "#fbbf24" : "#f59e0b"}
+                          strokeWidth={2}
+                          strokeDasharray="5 3"
+                          label={{
+                            value: "85th %ile",
+                            position: "top",
+                            fill: d ? "#fbbf24" : "#d97706",
+                            fontSize: 10,
+                            fontWeight: 700,
+                          }}
+                        />
+                      )}
+                      <XAxis
+                        dataKey="label"
+                        type="category"
+                        interval={0}
+                        tick={{ fill: axisColor, fontSize: 9 }}
+                        tickLine={false}
+                        axisLine={false}
+                        angle={-90}
+                        textAnchor="end"
+                        height={52}
+                        label={{ value: "Speed (mph)", position: "insideBottom", offset: 2, fill: axisColor, fontSize: 10 }}
                       />
+                      <YAxis
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                        label={{ value: "Volume", angle: -90, position: "insideLeft", offset: 18, fill: axisColor, fontSize: 10 }}
+                      />
+                      <Tooltip content={(props) => {
+                        if (!props.active || !props.payload?.length) return null;
+                        const bin = props.payload[0].payload?.label;
+                        const isP85 = speedP85 && bin === speedP85.label;
+                        return (
+                          <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+                            <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{bin} mph</p>
+                            {isP85 && (
+                              <p className="font-bold mb-0.5" style={{ color: d ? "#fbbf24" : "#d97706" }}>
+                                85th percentile speed
+                              </p>
+                            )}
+                            {props.payload.map((p, i) => (
+                              <p key={i} style={{ color: p.color }}>
+                                <strong>{Number(p.value).toLocaleString()}</strong> {p.name === "All" ? "vehicles" : p.name}
+                              </p>
+                            ))}
+                          </div>
+                        );
+                      }} />
+                      {showAllSpeedVolume && (
+                        <Line
+                          type="monotone"
+                          dataKey="All"
+                          name="All"
+                          stroke={accentStroke}
+                          strokeWidth={2}
+                          dot={false}
+                          activeDot={{ r: 4, fill: accentStroke }}
+                          connectNulls
+                        />
+                      )}
+                      {classTypeKeys.map((type, idx) =>
+                        visibleSpeedClasses.has(type) ? (
+                          <Line
+                            key={type}
+                            type="monotone"
+                            dataKey={type}
+                            name={type}
+                            stroke={SPEED_CLASS_COLORS[idx % SPEED_CLASS_COLORS.length]}
+                            strokeWidth={2}
+                            dot={false}
+                            activeDot={{ r: 4 }}
+                            connectNulls
+                          />
+                        ) : null
+                      )}
+                      <Brush
+                        dataKey="label"
+                        height={20}
+                        stroke={accentStroke}
+                        travellerWidth={8}
+                        fill={d ? "#0f172a" : "#f8fafc"}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
                 </>
               )}
             </div>
