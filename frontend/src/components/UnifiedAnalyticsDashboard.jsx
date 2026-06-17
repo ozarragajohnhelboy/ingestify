@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import McAnalytics from "./McAnalytics.jsx";
 import TrjAnalytics from "./TrjAnalytics.jsx";
+import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { fetchUnifiedAnalytics } from "../api/ops.js";
 
@@ -96,59 +97,16 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
 
   return (
     <section className="space-y-4">
-      <div className={`rounded-2xl border p-5 sm:p-6 ${d ? "border-[#27446f] bg-gradient-to-br from-[#0a1525] via-[#101e33] to-[#0a1525]" : "border-blue-100 bg-gradient-to-br from-white via-blue-50/70 to-white"}`}>
-        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
-          <div>
-            <h2 className={`text-base sm:text-lg font-bold ${theme.text}`}>Data Analytics Explorer</h2>
-            <p className={`text-xs sm:text-sm mt-1 ${theme.textSub}`}>
-              Search by project id and location id:
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="sm:col-span-1">
-            <p className={`text-xs font-semibold uppercase tracking-wider mb-1 ${theme.textMuted}`}>Project ID</p>
-            <input
-              value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void onSearch();
-              }}
-              className={`w-full rounded-xl border px-3 py-2.5 text-sm transition-colors ${
-                d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
-              }`}
-              placeholder="26-430064"
-            />
-          </div>
-          <div className="sm:col-span-1">
-            <p className={`text-xs font-semibold uppercase tracking-wider mb-1 ${theme.textMuted}`}>Location ID</p>
-            <input
-              value={locationId}
-              onChange={(event) => setLocationId(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void onSearch();
-              }}
-              className={`w-full rounded-xl border px-3 py-2.5 text-sm transition-colors ${
-                d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
-              }`}
-              placeholder="001"
-            />
-          </div>
-          <div className="sm:col-span-1 flex items-end">
-            <button
-              type="button"
-              onClick={onSearch}
-              disabled={loading}
-              className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition-all ${
-                loading ? theme.btnDisabled : theme.btn
-              }`}
-            >
-              {loading ? "Searching..." : "Search Analytics"}
-            </button>
-          </div>
-        </div>
-      </div>
+      <AnalyticsSearchForm
+        projectId={projectId}
+        locationId={locationId}
+        onProjectIdChange={setProjectId}
+        onLocationIdChange={setLocationId}
+        onSearch={onSearch}
+        loading={loading}
+        d={d}
+        theme={theme}
+      />
 
       {error ? (
         <div className={`rounded-xl border px-3 py-2 text-sm ${d ? "border-red-700/50 bg-red-950/20 text-red-300" : "border-red-200 bg-red-50 text-red-700"}`}>

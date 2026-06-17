@@ -67,9 +67,11 @@ class _BulkDb:
 
 def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     trans_id = uuid.uuid4()
+    trans_object_id = uuid.uuid4()
     mapping = {
         "id": uuid.uuid4(),
         "trans_id": trans_id,
+        "trans_object_id": trans_object_id,
         "loc_id": None,
         "created_by": "tester",
         "zone_index": 1,
@@ -104,12 +106,14 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert "types" not in cursor.sql
     assert "movement" not in cursor.sql
     assert "count_value" not in cursor.sql
-    assert len(row) == 16
+    assert "trans_object_id" in cursor.sql
+    assert len(row) == 17
     assert row[1] == str(trans_id)
     assert row[3] == "tester"
     assert row[9] == "42.5"
     assert row[14] == "2026-01-02T03:04:05"
     assert row[15] == '{"keep": "value"}'
+    assert row[16] == str(trans_object_id)
 
 
 def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() -> None:
@@ -143,7 +147,8 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     assert mappings[0]["payload"] == '{"custom": "kept"}'
     trans_object_rows = db.execute_calls[0][1]
     assert len(trans_object_rows) == 1
-    assert trans_object_rows[0]["trans_id"] == str(mappings[0]["id"])
+    assert trans_object_rows[0]["trans_id"] == str(dim.trans_id)
+    assert trans_object_rows[0]["trans_object_id"] == str(mappings[0]["trans_object_id"])
     assert trans_object_rows[0]["types"] == "FHWA1"
 
 
@@ -160,24 +165,26 @@ def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> N
         ],
     )
 
-    rows = list(csv.reader(io.StringIO(db.raw_conn.cursor_obj.data)))
+    rows = list(csv.reader(io.StringIO(db.raw_conn.cursors[1].data)))
     assert inserted == 2
     assert len(rows) == 2
     assert rows[0][1] == str(dim_one.trans_id)
     assert rows[1][1] == str(dim_two.trans_id)
-    trans_object_rows = list(csv.reader(io.StringIO(db.raw_conn.cursors[1].data)))
-    assert [row[1] for row in trans_object_rows] == [rows[0][0], rows[1][0]]
+    trans_object_rows = list(csv.reader(io.StringIO(db.raw_conn.cursor_obj.data)))
+    assert [row[0] for row in trans_object_rows] == [rows[0][16], rows[1][16]]
+    assert [row[1] for row in trans_object_rows] == [rows[0][1], rows[1][1]]
     assert [row[4] for row in trans_object_rows] == ["ST", "NT"]
 
 
-def test_trans_object_mappings_expand_multiple_type_tokens_against_tbl_row_id() -> None:
+def test_trans_object_mappings_store_types_json_and_link_dim_trans_id() -> None:
+    dim_trans_id = uuid.uuid4()
     tbl_job_trans_id = uuid.uuid4()
 
     rows = trans_object_mappings_from_rows(
         [
             {
                 "id": tbl_job_trans_id,
-                "trans_id": uuid.uuid4(),
+                "trans_id": dim_trans_id,
                 "entry_name": "N",
                 "exit_name": "S",
                 "movement": "ST",
@@ -187,10 +194,11 @@ def test_trans_object_mappings_expand_multiple_type_tokens_against_tbl_row_id() 
         ]
     )
 
-    assert [row["types"] for row in rows] == ["FHWA1", "FHWA2"]
-    assert {row["trans_id"] for row in rows} == {str(tbl_job_trans_id)}
-    assert {row["entry_name"] for row in rows} == {"N"}
-    assert {row["count_value"] for row in rows} == {7}
+    assert len(rows) == 1
+    assert rows[0]["trans_id"] == str(dim_trans_id)
+    assert rows[0]["types"] == '["FHWA1", "FHWA2"]'
+    assert rows[0]["entry_name"] == "N"
+    assert rows[0]["count_value"] == 7
 
 
 def test_type_tokens_accepts_python_list_storage() -> None:
