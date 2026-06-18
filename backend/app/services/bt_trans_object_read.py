@@ -1,4 +1,4 @@
-"""Read BT movement/count fields from trans_object (linked via tbl_job_trans.trans_object_id)."""
+"""Read BT movement/count fields from tbl_trans_object (linked via tbl_job_trans.trans_object_id)."""
 
 from __future__ import annotations
 

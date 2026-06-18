@@ -1,4 +1,4 @@
--- trans_object: normalized movement / count columns split from tbl_job_trans.
+-- tbl_trans_object: normalized movement / count columns split from tbl_job_trans.
 -- Phase 1 only — existing tbl_job_trans columns are kept until backend is updated.
 --
 -- Run: python scripts/run_migrate_trans_object.py  (from backend/, with DATABASE_URL or DB_SECRET_NAME)
