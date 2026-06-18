@@ -4,6 +4,7 @@ import TrjAnalytics from "./TrjAnalytics.jsx";
 import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { fetchUnifiedAnalytics } from "../api/ops.js";
+import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 
 const TAB_META = {
   metrocount: { id: "metrocount", label: "Metrocount", badge: "MC" },
@@ -13,6 +14,7 @@ const TAB_META = {
 
 export default function UnifiedAnalyticsDashboard({ d, theme }) {
   const [projectId, setProjectId] = useState("");
+  const [projectIdNotApplicable, setProjectIdNotApplicable] = useState(false);
   const [locationId, setLocationId] = useState("");
   const [activeTab, setActiveTab] = useState("metrocount");
   const [loading, setLoading] = useState(false);
@@ -23,18 +25,27 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     const files = Array.isArray(result?.metrocount?.files) ? result.metrocount.files : [];
     return files.map((file, index) => {
       const rows = Array.isArray(file.rows) ? file.rows : [];
+      const transId = file.trans_id || null;
+      const createdAt = file.created_at || null;
       const hasClassTypes = rows.some((row) => Array.isArray(row.types) && row.types.length > 0);
       const resolvedKind = String(file.kind || "").toLowerCase();
       return {
-        id: `mc-${file.trans_id || index}`,
+        id: `mc-${transId || index}`,
+        transId,
         fileName: file.file_name || `Metrocount file ${index + 1}`,
+        createdAt,
         kind: resolvedKind === "class" || resolvedKind === "volume"
           ? resolvedKind.toUpperCase()
           : (hasClassTypes ? "CLASS" : "VOLUME"),
         projectId: result?.project_id || "",
         locIndex: file.loc_index || result?.location_id || "",
-        rows,
-        validation_report: null,
+        rows: rows.map((row) => ({
+          ...row,
+          __sourceTransId: transId,
+          __uploadCreatedAt: createdAt,
+          __sourceFileName: file.file_name || "",
+        })),
+        validation_report: file.validation_report || null,
       };
     });
   }, [result]);
@@ -76,7 +87,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   }, [activeTab, availableTabs]);
 
   async function onSearch() {
-    const pid = String(projectId || "").trim();
+    const pid = projectIdNotApplicable
+      ? METROCOUNT_NO_PROJECT_ID
+      : String(projectId || "").trim();
     const lid = String(locationId || "").trim();
     if (!pid || !lid) {
       setError("Project ID and Location ID are required.");
@@ -85,7 +98,14 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     setLoading(true);
     setError("");
     try {
-      const payload = await fetchUnifiedAnalytics({ project_id: pid, location_id: lid });
+      const payload = await fetchUnifiedAnalytics({
+        project_id: pid,
+        location_id: lid,
+        // Keep explorer aligned with the unified analytics backend:
+        // include all direction files so Metrocount rows are not dropped by
+        // narrow recent-file limits when source records exist.
+        include_all_direction_files: true,
+      });
       setResult(payload);
     } catch (err) {
       setError(err?.response?.data?.detail || err?.message || "Failed to load analytics.");
@@ -99,8 +119,10 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     <section className="space-y-4">
       <AnalyticsSearchForm
         projectId={projectId}
+        projectIdNotApplicable={projectIdNotApplicable}
         locationId={locationId}
         onProjectIdChange={setProjectId}
+        onProjectIdNotApplicableChange={setProjectIdNotApplicable}
         onLocationIdChange={setLocationId}
         onSearch={onSearch}
         loading={loading}

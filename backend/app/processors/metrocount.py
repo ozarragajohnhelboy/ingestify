@@ -2177,6 +2177,7 @@ def build_mc_process_result(
         "source_file": parsed.get("source_file") or Path(path).name,
         "site_name": parsed.get("site_name") or Path(path).stem,
         "row_count": len(rows),
+        "raw_text": parsed.get("raw_text"),
         "meta": {k: v for k, v in parsed.items() if k != "rows"},
         "rows": rows,
     }
