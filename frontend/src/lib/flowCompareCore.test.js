@@ -72,17 +72,21 @@ describe("flowCompareCore", () => {
     expect(values.ST).not.toBe("null");
   });
 
-  it("marks all-flow slots null only for explicit blank counts", () => {
+  it("marks all-flow slots null when a contributing movement is blank", () => {
     const file = {
-      movements: ["NL", "NT"],
+      movements: ["NL", "NT", "WL", "WT"],
       intervals: ["01/01/2024 07:00", "01/01/2024 07:15"],
       series: {
         NL: { values: [10, null] },
         NT: { values: [5, 5] },
+        WL: { values: [2, 2] },
+        WT: { values: [3, 3] },
       },
     };
     const values = startSlotValues(file, 7 * 60, 7 * 60 + 15);
-    expect(values.NL).toBe("null");
+    // NL movement feeds north-in (ST) and east-out (WL) macro sums, not the NL slot label.
+    expect(values.ST).toBe("null");
+    expect(values.WL).toBe("null");
     expect(values.NT).toBe("10");
   });
 });
