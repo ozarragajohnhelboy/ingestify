@@ -98,6 +98,19 @@ const QUALITY_IMPACT_WEIGHTS = {
   "Flatlines": { weight: 1.5, cap: 12, impact: "High" },
 };
 
+// Bucket a coverage slot's issues into a single category so each problem cell
+// is colored by the most meaningful issue it carries. Precedence (highest
+// first) — anomalies (volume drops/spikes & flatlines) and missing-data both
+// override the generic "other error" red; missing-file is handled separately as
+// a coverage status (gray) before this is ever called.
+function coverageIssueCategory(slot) {
+  if (!slot || !slot.issues || !slot.issues.length) return null;
+  const labels = slot.issues.map((i) => i.label);
+  if (labels.some((l) => l === "Volume Drops/Spikes" || l === "Flatlines")) return "anomaly";
+  if (labels.includes("Missing Data")) return "missingData";
+  return "error";
+}
+
 function fmtHour(h) {
   if (h === 0) return "12am";
   if (h === 12) return "12pm";
@@ -915,6 +928,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [statHover, setStatHover] = useState(null);
   // Selected day in the Statistics-per-Day section (one day shown at a time).
   const [statDayKey, setStatDayKey] = useState(null);
+  // Interval Coverage interactive tooltip: hovering a 15-min cell surfaces its
+  // status, volume, and the validation issues (with source files) for that slot.
+  // { day, slotIdx, slot, x, y }
+  const [coverageHover, setCoverageHover] = useState(null);
   // Export dropdown. Volume, Class, and Speed download ALG-style .xlsx reports from the DB.
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
@@ -978,6 +995,47 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       if (iso) keys.add(iso);
     }
     return keys;
+  }, [validationResult]);
+
+  // ── Issues mapped to their 15-minute interval ──────────────────────
+  // Each validation issue that carries an `interval` is bucketed by its ISO
+  // timestamp so the Interval Coverage cells can be colored/annotated with the
+  // data-quality problems (and their source files) for that exact slot.
+  const intervalIssuesByTs = useMemo(() => {
+    const byTs = new Map();
+    if (!validationResult) return byTs;
+    const add = (iso, entry) => {
+      if (!iso) return;
+      if (!byTs.has(iso)) byTs.set(iso, []);
+      byTs.get(iso).push(entry);
+    };
+    for (const section of TRJ_DATA_QUALITY_SECTIONS) {
+      // "missing_intervals" is the missing-file gap, already rendered as the
+      // gray "missing file" status — skip it so it isn't double-counted here.
+      if (section.key === "missing_intervals") continue;
+      if (section.scope === "run") {
+        for (const item of validationResult.run_issues?.[section.key] || []) {
+          const iso = validationIntervalIso(item?.interval);
+          add(iso, {
+            label: section.label,
+            file: item.file_name || "",
+            text: section.detail(item),
+          });
+        }
+      } else {
+        for (const file of validationResult.results || []) {
+          for (const item of file.issues?.[section.key] || []) {
+            const iso = validationIntervalIso(item?.interval);
+            add(iso, {
+              label: section.label,
+              file: file.file_name || "",
+              text: section.detail(item),
+            });
+          }
+        }
+      }
+    }
+    return byTs;
   }, [validationResult]);
 
   // ── Stats ──────────────────────────────────────────────────────────
@@ -2167,6 +2225,76 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     (a) => visibleVolumeSeries.has(a.series) || (a.type === "flatline" && showAllVolume),
   );
 
+  // ── Every Issue-Breakdown issue, mapped to its 15-min interval ─────
+  // Merges the validation issues (intervalIssuesByTs) with the anomaly-derived
+  // issues (Volume Drops/Spikes, Flatlines) so the Interval Coverage cells can
+  // surface the full set of problems the Issue Breakdown lists. Anomalies are
+  // located via the `index` they carry into their source time series, which
+  // exposes the interval's `ts`.
+  const coverageIssuesByTs = useMemo(() => {
+    const byTs = new Map();
+    const toKey = (ts) => {
+      const ms = parseIntervalMs(ts);
+      return Number.isFinite(ms) ? intervalIsoFromMs(ms) : null;
+    };
+    const add = (ts, entry) => {
+      const key = toKey(ts);
+      if (!key) return;
+      if (!byTs.has(key)) byTs.set(key, []);
+      byTs.get(key).push(entry);
+    };
+    // 1) Validation issues already keyed by ISO interval.
+    for (const [key, entries] of intervalIssuesByTs) {
+      if (!byTs.has(key)) byTs.set(key, []);
+      byTs.get(key).push(...entries);
+    }
+    // 2) Volume drops/spikes — keyed off the aggregate time series.
+    for (const a of volumeAnomalies.anomalies) {
+      add(volumeAnomalies.data[a.index]?.ts, {
+        label: "Volume Drops/Spikes",
+        file: "",
+        text: `${a.type} ${a.baseline.toLocaleString()} -> ${a.nextLevel.toLocaleString()} (${a.change > 0 ? "+" : "-"}${a.pctChange}%)`,
+      });
+    }
+    // 3) Flatlines — a sustained zero outage spanning `length` intervals; mark
+    // every interval in the span so the whole outage lights up.
+    for (const a of directionAnomalies.anomalies) {
+      if (a.type !== "flatline") continue;
+      const span = Math.max(1, a.length || 1);
+      for (let i = 0; i < span; i++) {
+        add(directionAnomalies.data[a.index + i]?.ts, {
+          label: "Flatlines",
+          file: "",
+          text: `${a.direction || "All"} flat at 0 for ${a.length} interval${a.length === 1 ? "" : "s"} (was ${a.baseline.toLocaleString()})`,
+        });
+      }
+    }
+    return byTs;
+  }, [intervalIssuesByTs, volumeAnomalies, directionAnomalies]);
+
+  // Layer the merged issues onto the coverage timeline: tag each slot with its
+  // issues and recompute the per-day / total issue counts.
+  const coverageWithIssues = useMemo(() => {
+    if (!coverageTimeline) return null;
+    let issues = 0;
+    const issueCounts = { anomaly: 0, missingData: 0, error: 0 };
+    const rowsOut = coverageTimeline.rows.map((day) => {
+      let dayIssues = 0;
+      const slots = day.slots.map((slot) => {
+        if (!slot) return slot;
+        const slotIssues = coverageIssuesByTs.get(slot.ts) || [];
+        const withIssues = { ...slot, issues: slotIssues };
+        // Missing-file cells render gray (not an issue color), so don't tally
+        // them here even if a missing-data entry happens to share the slot.
+        const cat = slot.status === "missing" ? null : coverageIssueCategory(withIssues);
+        if (cat) { dayIssues++; issues++; issueCounts[cat]++; }
+        return withIssues;
+      });
+      return { ...day, slots, issues: dayIssues };
+    });
+    return { ...coverageTimeline, rows: rowsOut, issues, issueCounts };
+  }, [coverageTimeline, coverageIssuesByTs]);
+
   const card = d ? "rounded-xl border bg-slate-800/50 border-slate-700/50" : "rounded-xl border bg-white border-slate-200";
   const accentColor = d ? "#38bdf8" : "#3b82f6";
   const accentStroke = d ? "#0ea5e9" : "#2563eb";
@@ -2195,10 +2323,25 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return heatColorAt(max > 0 ? val / max : 0);
   }
 
+  // Per-category issue colors. Anomalies (volume/flatline) read orange, missing
+  // data reads a warm gold (wrong-but-not-fatal), and everything else is red.
+  const ISSUE_COLORS = {
+    anomaly: d ? "#fb923c" : "#ea580c",      // orange — volume drops/spikes & flatlines
+    missingData: d ? "#fbbf24" : "#b45309",  // warm gold — missing data / intervals
+    error: d ? "#f87171" : "#dc2626",        // red — all other issues
+  };
+
   function coverageColor(slot) {
     if (!slot) return heatLow;
+    // Missing file (no source uploaded) stays gray and wins over any issue
+    // overlay — the whole interval is absent, so that's the headline status.
     if (slot.status === "missing") return d ? "#94a3b8" : "#64748b";
-    if (slot.status === "empty") return d ? "#f59e0b" : "#d97706";
+    // Otherwise color by the slot's most meaningful issue category.
+    const cat = coverageIssueCategory(slot);
+    if (cat) return ISSUE_COLORS[cat];
+    // Empty intervals (file present, zero count) are valid coverage, so they
+    // read as green "with data" rather than a warm tone that clashes with the
+    // gold missing-data cells.
     return d ? "#22c55e" : "#16a34a";
   }
 
@@ -3766,37 +3909,51 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               </div>
 
               {/* Interval Coverage Timeline */}
-              {coverageTimeline && (
+              {coverageWithIssues && (
                 <div className={`${card} p-4`}>
                   <div className="flex items-center justify-between mb-3">
                     <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                       Interval Coverage
                     </p>
                     <span className={`text-[11px] font-semibold ${
-                      coverageTimeline.coverage >= 95 ? (d ? "text-green-400" : "text-green-600") :
-                      coverageTimeline.coverage >= 80 ? (d ? "text-yellow-400" : "text-yellow-600") :
+                      coverageWithIssues.coverage >= 95 ? (d ? "text-green-400" : "text-green-600") :
+                      coverageWithIssues.coverage >= 80 ? (d ? "text-yellow-400" : "text-yellow-600") :
                       (d ? "text-red-400" : "text-red-600")
                     }`}>
-                      {coverageTimeline.coverage}% covered
+                      {coverageWithIssues.coverage}% covered
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-3 text-[11px]">
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#22c55e" : "#16a34a" }} />
-                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.present.toLocaleString()} with data</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#f59e0b" : "#d97706" }} />
-                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.empty.toLocaleString()} empty interval</span>
+                      <span className={d ? "text-slate-300" : "text-slate-600"}>{(coverageWithIssues.present + coverageWithIssues.empty).toLocaleString()} with data</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#94a3b8" : "#64748b" }} />
-                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.missing.toLocaleString()} missing file</span>
+                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.missing.toLocaleString()} missing file</span>
                     </span>
+                    {coverageWithIssues.issueCounts.anomaly > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: ISSUE_COLORS.anomaly }} />
+                        <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.issueCounts.anomaly.toLocaleString()} volume/flatline</span>
+                      </span>
+                    )}
+                    {coverageWithIssues.issueCounts.missingData > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: ISSUE_COLORS.missingData }} />
+                        <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.issueCounts.missingData.toLocaleString()} missing data</span>
+                      </span>
+                    )}
+                    {coverageWithIssues.issueCounts.error > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: ISSUE_COLORS.error }} />
+                        <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.issueCounts.error.toLocaleString()} other issue{coverageWithIssues.issueCounts.error === 1 ? "" : "s"}</span>
+                      </span>
+                    )}
                   </div>
                   <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
                     <div className="flex flex-col gap-[3px] min-w-[600px]">
-                      {coverageTimeline.rows.map((day, dayIdx) => (
+                      {coverageWithIssues.rows.map((day, dayIdx) => (
                         <div key={day.key} className="flex gap-[2px] items-center dq-rise" style={{ animationDelay: `${dayIdx * 45}ms` }}>
                           <div className={`w-20 text-[10px] font-medium text-right pr-2 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`}>
                             {day.label}
@@ -3805,9 +3962,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             {day.slots.map((slot, i) => (
                               <div
                                 key={i}
-                                title={slot
-                                  ? `${day.label} ${fmtClock(i * 15)} — ${slot.status}${slot.count != null ? ` (${slot.count.toLocaleString()})` : ""}`
-                                  : `${day.label} ${fmtClock(i * 15)} — outside collection window`}
+                                onMouseEnter={(e) => setCoverageHover({ day, slotIdx: i, slot, x: e.clientX, y: e.clientY })}
+                                onMouseMove={(e) => setCoverageHover((prev) => (prev && prev.day === day && prev.slotIdx === i ? { ...prev, x: e.clientX, y: e.clientY } : prev))}
+                                onMouseLeave={() => setCoverageHover((prev) => (prev && prev.day === day && prev.slotIdx === i ? null : prev))}
                                 className="flex-1 h-4 rounded-[1px] heat-cell-animate relative cursor-pointer transition-transform duration-150 hover:scale-[1.6] hover:z-10 hover:shadow-md"
                                 style={{ backgroundColor: coverageColor(slot), animationDelay: `${Math.min(dayIdx * 45 + i * 6, 520)}ms` }}
                               />
@@ -3820,6 +3977,66 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       ))}
                     </div>
                   </div>
+                  {/* Interactive cell tooltip: status, volume, and per-file issues. */}
+                  {coverageHover && (() => {
+                    const { day, slotIdx, slot, x, y } = coverageHover;
+                    const slotIssues = slot && slot.issues ? slot.issues : [];
+                    const statusLabel = !slot
+                      ? "Outside collection window"
+                      : slot.status === "missing" ? "Missing file"
+                      : slot.status === "empty" ? "Empty interval"
+                      : "With data";
+                    // Group issues by their source file so the tooltip lists each
+                    // problem file once with its issue types underneath.
+                    const byFile = new Map();
+                    for (const it of slotIssues) {
+                      const key = it.file || "(run-level)";
+                      if (!byFile.has(key)) byFile.set(key, []);
+                      byFile.get(key).push(it);
+                    }
+                    return (
+                      <div
+                        className={`fixed z-50 pointer-events-none max-w-xs rounded-md border px-3 py-2 text-[11px] shadow-xl ${d ? "bg-slate-900 border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-700"}`}
+                        style={{ left: Math.min(x + 14, (typeof window !== "undefined" ? window.innerWidth : 9999) - 300), top: y + 14 }}
+                      >
+                        <div className="font-semibold mb-0.5">
+                          {day.label} {fmtClock(slotIdx * 15)}
+                        </div>
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: coverageColor(slot) }} />
+                          <span>{statusLabel}</span>
+                        </div>
+                        <div className={d ? "text-slate-400" : "text-slate-500"}>
+                          Volume: <span className={`font-semibold ${d ? "text-slate-200" : "text-slate-700"}`}>{slot && slot.count != null ? slot.count.toLocaleString() : "—"}</span>
+                        </div>
+                        {slotIssues.length > 0 ? (
+                          <div className={`mt-1.5 pt-1.5 border-t ${d ? "border-slate-700" : "border-slate-200"}`}>
+                            <div className={`font-semibold mb-1 ${d ? "text-red-400" : "text-red-600"}`}>
+                              {slotIssues.length} issue{slotIssues.length === 1 ? "" : "s"}
+                            </div>
+                            <div className="space-y-1">
+                              {[...byFile.entries()].map(([file, items]) => (
+                                <div key={file}>
+                                  <div className={`font-medium truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{file}</div>
+                                  <ul className="ml-2 list-disc list-inside">
+                                    {items.map((it, idx) => (
+                                      <li key={idx} className={d ? "text-slate-400" : "text-slate-500"}>
+                                        <span className="font-medium">{it.label}</span>{it.text ? ` — ${it.text}` : ""}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          slot && (
+                            <div className={`mt-1 ${d ? "text-slate-500" : "text-slate-400"}`}>No issues</div>
+                          )
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
