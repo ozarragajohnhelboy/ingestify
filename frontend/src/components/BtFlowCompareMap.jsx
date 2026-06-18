@@ -15,7 +15,8 @@ import {
 const FLOW_COMPARE_HELP_LINES = [
   "Search an address, then click Go (or pick a suggestion) to move the map.",
   "Click the map to add pins — locations auto-number as 001, 002, 003…",
-  "Select Period, From/To times, and Type (Cars, Bikes, etc.) to load flow values.",
+  "Pick Period (AM, Noon, PM, or Whole day) and Type to load flow values.",
+  "Adjust From/To manually if needed — matching Period buttons turn blue (e.g. 8:00 am–12:00 pm highlights AM and Noon). Click a Period preset to select one only.",
   "Click a pin to open its info panel; click the same pin again to close it. Multiple pins can stay open.",
   "Check two or more adjacent pins to open the Iterate panel (bottom-left).",
   "Colored badges between pins show match % · difference · reverse % (zoom in to see them).",
@@ -684,6 +685,11 @@ export default function BtFlowCompareMap({
     return computeMapComparisonBadges(pins, cells, nodeSlots);
   }, [pins, cells, nodeSlots]);
 
+  const badgesOverlayKey = useMemo(
+    () => badges.map((b) => `${b.id}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
+    [badges],
+  );
+
   const refreshOverlays = useCallback((mapInstance) => {
     if (!mapInstance || !window.google?.maps?.event) return;
     window.google.maps.event.trigger(mapInstance, "resize");
@@ -805,9 +811,18 @@ export default function BtFlowCompareMap({
   }, [pins]);
 
   useEffect(() => {
-    if (!map || !pins.length) return;
-    refreshOverlays(map);
-  }, [map, pins, refreshOverlays]);
+    if (!map) return undefined;
+    const run = () => refreshOverlays(map);
+    run();
+    const raf = window.requestAnimationFrame(run);
+    const t1 = window.setTimeout(run, 50);
+    const t2 = window.setTimeout(run, 200);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [map, pins, badgesOverlayKey, cells, nodeSlots, refreshOverlays]);
 
   useEffect(() => () => {
     mapListenersRef.current.forEach((l) => l.remove());
@@ -885,7 +900,11 @@ export default function BtFlowCompareMap({
           >
             {zoom >= COMPARISON_BADGE_MIN_ZOOM &&
               badges.map((badge) => (
-                <ComparisonBadge key={badge.id} badge={badge} d={d} />
+                <ComparisonBadge
+                  key={`${badge.id}-${badge.cmp.text}-${badge.stackIndex ?? 0}`}
+                  badge={badge}
+                  d={d}
+                />
               ))}
 
             {pins.map((pin, index) => (

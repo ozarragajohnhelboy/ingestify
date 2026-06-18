@@ -52,6 +52,55 @@ export const PERIOD_DEFAULTS = {
   PM: { from: 16 * 60, to: 18 * 60 },
 };
 
+export const FLOW_COMPARE_PERIOD_OPTIONS = [
+  { id: "AM", label: "AM" },
+  { id: "NOON", label: "Noon" },
+  { id: "PM", label: "PM" },
+  { id: "WHOLE_DAY", label: "Whole day" },
+];
+
+export function nearestAvailableTime(target, availableTimes) {
+  if (!availableTimes?.length) return target;
+  return availableTimes.reduce(
+    (best, x) => (Math.abs(x - target) < Math.abs(best - target) ? x : best),
+    availableTimes[0],
+  );
+}
+
+/** Period preset windows overlapped by a user From–To range (manual time pick). */
+export function activePeriodsForRange(fromMin, toMin, availableTimes = []) {
+  if (!Number.isFinite(fromMin) || !Number.isFinite(toMin)) return ["AM"];
+  if (availableTimes.length >= 2) {
+    const minT = availableTimes[0];
+    const maxT = availableTimes[availableTimes.length - 1];
+    if (fromMin === minT && toMin === maxT) return ["WHOLE_DAY"];
+  }
+  const start = Math.min(fromMin, toMin);
+  const end = Math.max(fromMin, toMin);
+  const overlapping = Object.entries(PERIOD_DEFAULTS)
+    .filter(([, { from, to }]) => start <= to && end >= from)
+    .map(([key]) => key);
+  return overlapping.length ? overlapping : ["AM"];
+}
+
+/** @deprecated Use activePeriodsForRange — kept for tests expecting a single closest preset. */
+export function inferPeriodFromRange(fromMin, toMin, availableTimes = []) {
+  const active = activePeriodsForRange(fromMin, toMin, availableTimes);
+  if (active.includes("WHOLE_DAY")) return "WHOLE_DAY";
+  if (active.length === 1) return active[0];
+  let best = active[0];
+  let bestScore = Infinity;
+  for (const key of active) {
+    const range = PERIOD_DEFAULTS[key];
+    const score = Math.abs(fromMin - range.from) + Math.abs(toMin - range.to);
+    if (score < bestScore) {
+      bestScore = score;
+      best = key;
+    }
+  }
+  return best;
+}
+
 const PEDS_MOVEMENT_RE = /^[NSEW][NSEW]B$/i;
 
 /** Types excluded from the Flow Comparison type picker. */

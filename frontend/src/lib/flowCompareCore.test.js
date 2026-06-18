@@ -3,6 +3,8 @@ import {
   detectFlowType,
   fileMatchesPinName,
   flowCompare,
+  activePeriodsForRange,
+  inferPeriodFromRange,
   nextPinCode,
   recyclePinCode,
   resolveFileForPin,
@@ -38,6 +40,23 @@ describe("flowCompareCore", () => {
   it("auto-increments pin codes", () => {
     expect(nextPinCode({})).toBe("001");
     expect(nextPinCode({ a: "001", b: "002" })).toBe("003");
+  });
+
+  it("infers period from a from/to range", () => {
+    const times = [360, 420, 480, 540, 600, 660, 720, 780, 960, 1020, 1080];
+    expect(inferPeriodFromRange(6 * 60, 9 * 60, times)).toBe("AM");
+    expect(inferPeriodFromRange(7 * 60, 11 * 60, times)).toBe("AM");
+    expect(inferPeriodFromRange(11 * 60, 13 * 60, times)).toBe("NOON");
+    expect(inferPeriodFromRange(16 * 60, 18 * 60, times)).toBe("PM");
+    expect(inferPeriodFromRange(times[0], times[times.length - 1], times)).toBe("WHOLE_DAY");
+  });
+
+  it("highlights multiple periods when a manual range spans them", () => {
+    const times = [360, 420, 480, 540, 600, 660, 720, 780, 960, 1020, 1080];
+    expect(activePeriodsForRange(8 * 60, 12 * 60, times)).toEqual(["AM", "NOON"]);
+    expect(activePeriodsForRange(12 * 60, 17 * 60, times)).toEqual(["NOON", "PM"]);
+    expect(activePeriodsForRange(7 * 60, 9 * 60, times)).toEqual(["AM"]);
+    expect(activePeriodsForRange(times[0], times[times.length - 1], times)).toEqual(["WHOLE_DAY"]);
   });
 
   it("reuses deleted pin codes before allocating new ones", () => {
