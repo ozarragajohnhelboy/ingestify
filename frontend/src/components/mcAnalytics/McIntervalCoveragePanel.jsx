@@ -1,16 +1,23 @@
 import { useCallback, useState } from "react";
-import { coverageSlotColor, fmtClock } from "./utils.js";
+import { coverageSlotColor, formatCoverageSlotTooltip } from "./utils.js";
 
 function CoverageCellTip({ d, tip }) {
   if (!tip) return null;
   return (
     <div
-      className={`fixed z-50 rounded-lg border px-2.5 py-1.5 text-[11px] shadow-xl pointer-events-none max-w-[240px] ${
+      className={`fixed z-50 rounded-lg border px-3 py-2 text-[11px] shadow-xl pointer-events-none max-w-[280px] ${
         d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"
       }`}
       style={{ left: tip.x, top: tip.y, transform: "translate(-50%, calc(-100% - 8px))" }}
     >
-      {tip.text}
+      <p className={`font-semibold leading-snug ${d ? "text-slate-100" : "text-slate-900"}`}>{tip.title}</p>
+      <p className={`mt-1 font-medium ${d ? "text-slate-200" : "text-slate-700"}`}>{tip.status}</p>
+      {tip.detail ? (
+        <p className={`mt-1 leading-relaxed ${d ? "text-slate-400" : "text-slate-500"}`}>{tip.detail}</p>
+      ) : null}
+      {tip.meta ? (
+        <p className={`mt-1.5 text-[10px] font-mono ${d ? "text-slate-500" : "text-slate-400"}`}>{tip.meta}</p>
+      ) : null}
     </div>
   );
 }
@@ -19,8 +26,8 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
   const { card } = theme;
   const [tip, setTip] = useState(null);
 
-  const showTip = useCallback((event, text) => {
-    setTip({ x: event.clientX, y: event.clientY, text });
+  const showTip = useCallback((event, payload) => {
+    setTip({ x: event.clientX, y: event.clientY, ...payload });
   }, []);
 
   const hideTip = useCallback(() => setTip(null), []);
@@ -34,6 +41,25 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
       ? (d ? "text-yellow-400" : "text-yellow-600")
       : (d ? "text-red-400" : "text-red-600");
 
+  const legendItems = [
+    {
+      color: d ? "#22c55e" : "#16a34a",
+      label: `${coverageTimeline.present.toLocaleString()} with data`,
+    },
+    {
+      color: d ? "#f59e0b" : "#d97706",
+      label: `${coverageTimeline.empty.toLocaleString()} empty interval`,
+    },
+    {
+      color: d ? "#94a3b8" : "#64748b",
+      label: `${coverageTimeline.missingData.toLocaleString()} missing data`,
+    },
+    {
+      color: d ? "#ef4444" : "#dc2626",
+      label: `${coverageTimeline.missingTimestamp.toLocaleString()} missing timestamp`,
+    },
+  ];
+
   return (
     <div className={`${card} p-4 sm:p-5`} data-mc-chart-export="Interval Coverage">
       <div className="flex items-center justify-between mb-3">
@@ -45,18 +71,12 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-3 text-[11px]">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#22c55e" : "#16a34a" }} />
-          <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.present.toLocaleString()} with data</span>
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#f59e0b" : "#d97706" }} />
-          <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.empty.toLocaleString()} empty interval</span>
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#ef4444" : "#dc2626" }} />
-          <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.missing.toLocaleString()} missing file</span>
-        </span>
+        {legendItems.map((item) => (
+          <span key={item.label} className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: item.color }} />
+            <span className={d ? "text-slate-300" : "text-slate-600"}>{item.label}</span>
+          </span>
+        ))}
       </div>
       <div
         className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}
@@ -70,14 +90,12 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
               </div>
               <div className="flex gap-[2px] flex-1 min-w-0">
                 {day.slots.map((slot, i) => {
-                  const slotText = slot
-                    ? `${day.label} ${fmtClock(i * 15)} — ${slot.status}${slot.count != null ? ` (${slot.count.toLocaleString()})` : ""}`
-                    : `${day.label} ${fmtClock(i * 15)} — outside collection window`;
+                  const tooltip = formatCoverageSlotTooltip(slot, day.label, i * 15);
                   return (
                     <div
                       key={i}
-                      onMouseEnter={(e) => showTip(e, slotText)}
-                      onMouseMove={(e) => showTip(e, slotText)}
+                      onMouseEnter={(e) => showTip(e, tooltip)}
+                      onMouseMove={(e) => showTip(e, tooltip)}
                       className="flex-1 h-4 rounded-[1px] relative cursor-pointer hover:scale-[1.6] hover:z-10 hover:shadow-md"
                       style={{ backgroundColor: coverageSlotColor(slot, d) }}
                     />
