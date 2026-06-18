@@ -1034,6 +1034,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
               iteratePairs={iteratePairs}
               onRequestClear={() => setShowClearConfirm(true)}
               canClear={mapPins.length > 0}
+              projectId={projectId}
               theme={theme}
               d={d}
             />

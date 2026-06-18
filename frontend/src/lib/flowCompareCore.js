@@ -149,6 +149,77 @@ const SLOT_FLOW = {
   ET: { dir: "west", kind: "out" },
 };
 
+export function firstStreetSegment(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if ((text.match(/\//g) || []).length >= 2) {
+    return text.split("/")[0].trim();
+  }
+  return text;
+}
+
+export function formatLocationAddress(loc) {
+  const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  const city = String(loc?.loc_city || loc?.city || "").trim();
+  const county = String(loc?.loc_county || loc?.county || "").trim();
+  const locIndex = String(loc?.loc_index || "").trim();
+  let street = "";
+  if (ns && ew) street = `${ns} & ${ew}`;
+  else if (ns || ew) street = ns || ew;
+  const parts = [street, city, county].filter(Boolean);
+  if (parts.length) return parts.join(", ");
+  return locIndex ? `Loc ${locIndex}` : "";
+}
+
+/** Intersection query for Google geocoding (NS × EW streets). */
+export function buildGeocodeQuery(loc) {
+  const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  const city = String(loc?.loc_city || loc?.city || "").trim();
+  const county = String(loc?.loc_county || loc?.county || "").trim();
+  let street = "";
+  if (ns && ew) street = `${ns} and ${ew}`;
+  else if (ns || ew) street = ns || ew;
+  const parts = [street, city, county].filter(Boolean);
+  if (parts.length) return parts.join(", ");
+  const locIndex = String(loc?.loc_index || "").trim();
+  return locIndex ? `Loc ${locIndex}` : "";
+}
+
+/** Full location token for display, e.g. 26-450017-001 */
+export function buildLocationDisplayId(projectId, locIndex) {
+  const pid = String(projectId || "").trim();
+  const idx = String(locIndex || "").trim();
+  if (pid && idx) return `${pid}-${idx}`;
+  return idx || pid || "—";
+}
+
+/** Short label for the project location dropdown. */
+export function locationDropdownLabel(projectId, loc) {
+  const id = buildLocationDisplayId(projectId, loc?.loc_index);
+  const ns = firstStreetSegment(loc?.loc_street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew);
+  let streets = "";
+  if (ns && ew) streets = `${ns} & ${ew}`;
+  else streets = ns || ew;
+  const city = String(loc?.loc_city || "").trim();
+  const detail = [streets, city].filter(Boolean).join(", ");
+  const text = detail ? `${id} — ${detail}` : id;
+  return text.length > 72 ? `${text.slice(0, 71)}…` : text;
+}
+
+export function summarizeProjectLocations(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  if (!rows.length) return "";
+  if (rows.length === 1) {
+    return rows[0].address_label || formatLocationAddress(rows[0]);
+  }
+  const indexes = rows.map((row) => row.loc_index).filter(Boolean).join(", ");
+  const first = rows[0].address_label || formatLocationAddress(rows[0]);
+  return indexes ? `${rows.length} locations (${indexes}) · ${first}` : first;
+}
+
 export const DEFAULT_MAP_CENTER = { lat: -41.2865, lng: 174.7762 };
 export const MAX_NEIGHBOR_DISTANCE_M = 1200;
 

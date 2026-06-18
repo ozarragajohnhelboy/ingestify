@@ -9,3 +9,11 @@ export async function fetchUnifiedAnalytics(payload) {
   const { data } = await api.post("/ops/analytics-search", payload, { timeout: 120000 });
   return data;
 }
+
+export async function fetchProjectLocations(projectId) {
+  const { data } = await api.get("/ops/project-locations", {
+    params: { project_id: projectId },
+    timeout: 60000,
+  });
+  return data;
+}

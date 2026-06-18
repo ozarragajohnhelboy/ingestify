@@ -4,6 +4,9 @@ import {
   fileMatchesPinName,
   flowCompare,
   activePeriodsForRange,
+  formatLocationAddress,
+  buildGeocodeQuery,
+  firstStreetSegment,
   inferPeriodFromRange,
   nextPinCode,
   recyclePinCode,
@@ -57,6 +60,35 @@ describe("flowCompareCore", () => {
     expect(activePeriodsForRange(12 * 60, 17 * 60, times)).toEqual(["NOON", "PM"]);
     expect(activePeriodsForRange(7 * 60, 9 * 60, times)).toEqual(["AM"]);
     expect(activePeriodsForRange(times[0], times[times.length - 1], times)).toEqual(["WHOLE_DAY"]);
+  });
+
+  it("formats dim_loc addresses for map geocoding", () => {
+    expect(formatLocationAddress({
+      loc_street_ns: "Rankin Rd",
+      loc_street_ew: "Main St",
+      loc_city: "Houston",
+      loc_county: "Harris County",
+    })).toBe("Rankin Rd & Main St, Houston, Harris County");
+  });
+
+  it("normalizes slash-separated street aliases", () => {
+    expect(firstStreetSegment("Eastex Freeway Feeder Rd/Eastex Fwy/I 69/US 59 NB Frontage Rd"))
+      .toBe("Eastex Freeway Feeder Rd");
+    expect(firstStreetSegment("Rankin Rd/North Main"))
+      .toBe("Rankin Rd/North Main");
+    expect(firstStreetSegment("Main St")).toBe("Main St");
+    expect(formatLocationAddress({
+      loc_street_ns: "Eastex Freeway Feeder Rd/Eastex Fwy/I 69",
+      loc_street_ew: "Rankin Rd/North Main",
+      loc_city: "Houston",
+      loc_county: "Harris County",
+    })).toBe("Eastex Freeway Feeder Rd & Rankin Rd/North Main, Houston, Harris County");
+    expect(buildGeocodeQuery({
+      loc_street_ns: "Eastex Freeway Feeder Rd/Eastex Fwy/I 69",
+      loc_street_ew: "Rankin Rd/North Main",
+      loc_city: "Houston",
+      loc_county: "Harris County",
+    })).toBe("Eastex Freeway Feeder Rd and Rankin Rd/North Main, Houston, Harris County");
   });
 
   it("reuses deleted pin codes before allocating new ones", () => {
