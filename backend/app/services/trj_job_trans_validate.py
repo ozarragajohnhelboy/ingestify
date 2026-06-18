@@ -337,7 +337,7 @@ def _trj_files_for_run(conn: Any, run_trans_id: str) -> list[dict[str, Any]]:
               COUNT(DISTINCT t.interval_start) FILTER (WHERE t.interval_start IS NOT NULL) AS interval_count
             FROM dim_job_trans d
             LEFT JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            LEFT JOIN trans_object o ON o.trans_object_id = t.trans_object_id
+            LEFT JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -402,7 +402,7 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
               AVG(t.speed) FILTER (WHERE t.speed IS NOT NULL) AS speed_value
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            JOIN trans_object o ON o.trans_object_id = t.trans_object_id
+            JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 BT_JOB_TRANS_OBJECT_JOIN = (
-    "LEFT JOIN trans_object o ON o.trans_object_id = t.trans_object_id"
+    "LEFT JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id"
 )
 
 

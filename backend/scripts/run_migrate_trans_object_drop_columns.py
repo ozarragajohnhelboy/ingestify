@@ -40,7 +40,7 @@ def _preflight(conn) -> None:
             text("SELECT COUNT(*) FROM tbl_job_trans WHERE trans_object_id IS NOT NULL")
         ).scalar()
         total = conn.execute(text("SELECT COUNT(*) FROM tbl_job_trans")).scalar()
-        trans_object_rows = conn.execute(text("SELECT COUNT(*) FROM trans_object")).scalar()
+        trans_object_rows = conn.execute(text("SELECT COUNT(*) FROM tbl_trans_object")).scalar()
         print(f"tbl_job_trans linked: {linked}/{total}")
         print(f"trans_object rows: {trans_object_rows}")
         raise SystemExit(0)
@@ -49,7 +49,7 @@ def _preflight(conn) -> None:
     unlinked = conn.execute(
         text("SELECT COUNT(*) FROM tbl_job_trans WHERE trans_object_id IS NULL")
     ).scalar() or 0
-    trans_object_rows = conn.execute(text("SELECT COUNT(*) FROM trans_object")).scalar() or 0
+    trans_object_rows = conn.execute(text("SELECT COUNT(*) FROM tbl_trans_object")).scalar() or 0
 
     print(f"tbl_job_trans rows: {total}")
     print(f"trans_object rows: {trans_object_rows}")

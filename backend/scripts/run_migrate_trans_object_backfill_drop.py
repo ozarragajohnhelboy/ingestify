@@ -57,7 +57,7 @@ def main() -> None:
                 text("SELECT COUNT(*) FROM tbl_job_trans WHERE trans_object_id IS NOT NULL")
             ).scalar()
             total = conn.execute(text("SELECT COUNT(*) FROM tbl_job_trans")).scalar()
-            trans_object_rows = conn.execute(text("SELECT COUNT(*) FROM trans_object")).scalar()
+            trans_object_rows = conn.execute(text("SELECT COUNT(*) FROM tbl_trans_object")).scalar()
             print(f"tbl_job_trans linked: {linked}/{total}")
             print(f"trans_object rows: {trans_object_rows}")
             return
@@ -89,7 +89,7 @@ def main() -> None:
         inserted = conn.execute(
             text(
                 """
-                INSERT INTO trans_object (
+                INSERT INTO tbl_trans_object (
                     trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
                 )
                 SELECT
@@ -140,7 +140,7 @@ def main() -> None:
             )
         ).scalars()
         print("tbl_job_trans columns now:", list(cols))
-        print("trans_object rows:", conn.execute(text("SELECT COUNT(*) FROM trans_object")).scalar())
+        print("tbl_trans_object rows:", conn.execute(text("SELECT COUNT(*) FROM tbl_trans_object")).scalar())
 
 
 if __name__ == "__main__":

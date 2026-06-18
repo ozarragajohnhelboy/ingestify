@@ -453,7 +453,7 @@ class DimJobTrans(Base):
 
 
 class TransObject(Base):
-    __tablename__ = "trans_object"
+    __tablename__ = "tbl_trans_object"
     __table_args__ = (
         Index("idx_trans_object_trans_id", "trans_id"),
         Index("idx_trans_object_movement", "movement"),
@@ -503,7 +503,7 @@ class JobTrans(Base):
     interval_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     trans_object_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("trans_object.trans_object_id", ondelete="SET NULL"),
+        ForeignKey("tbl_trans_object.trans_object_id", ondelete="SET NULL"),
         nullable=True,
     )
     payload: Mapped[str | None] = mapped_column(Text, nullable=True)

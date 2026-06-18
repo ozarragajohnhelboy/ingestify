@@ -34,7 +34,7 @@ def main() -> None:
         conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS pgcrypto")
         conn.exec_driver_sql(
             """
-            CREATE TABLE IF NOT EXISTS trans_object (
+            CREATE TABLE IF NOT EXISTS tbl_trans_object (
                 trans_object_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
                 trans_id uuid NOT NULL,
                 entry_name varchar,
@@ -47,20 +47,20 @@ def main() -> None:
         )
         conn.exec_driver_sql(
             """
-            ALTER TABLE trans_object
+            ALTER TABLE tbl_trans_object
             ALTER COLUMN trans_object_id SET DEFAULT gen_random_uuid()
             """
         )
         conn.exec_driver_sql(
             """
-            ALTER TABLE trans_object
+            ALTER TABLE tbl_trans_object
             DROP CONSTRAINT IF EXISTS trans_object_trans_id_fkey
             """
         )
         conn.exec_driver_sql(
             """
             CREATE INDEX IF NOT EXISTS idx_trans_object_trans_id
-            ON trans_object (trans_id)
+            ON tbl_trans_object (trans_id)
             """
         )
 
@@ -85,7 +85,7 @@ def main() -> None:
 
         conn.exec_driver_sql(
             """
-            DELETE FROM trans_object o
+            DELETE FROM tbl_trans_object o
             USING tbl_job_trans t
             JOIN dim_job_trans d ON d.trans_id = t.trans_id
             WHERE o.trans_id = t.id
@@ -95,7 +95,7 @@ def main() -> None:
         )
         conn.exec_driver_sql(
             """
-            DELETE FROM trans_object o
+            DELETE FROM tbl_trans_object o
             USING dim_job_trans d
             WHERE o.trans_id = d.trans_id
               AND d.trans_type = 'source_file'
@@ -105,7 +105,7 @@ def main() -> None:
 
         inserted = conn.exec_driver_sql(
             """
-            INSERT INTO trans_object (
+            INSERT INTO tbl_trans_object (
                 trans_object_id,
                 trans_id,
                 entry_name,

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { fmtTs } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
+import McIntervalCoveragePanel from "./McIntervalCoveragePanel.jsx";
 
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
@@ -173,7 +174,7 @@ function IssueDetailTable({ d, card, count, rows, columns, categoryKey }) {
   );
 }
 
-export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMetrics }) {
+export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMetrics, coverageTimeline }) {
   const { card } = theme;
   const breakdown = dataQuality.issueBreakdown || [];
   const totalRows = dataQuality.totalRows || 0;
@@ -368,6 +369,8 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           sub="issues ÷ total rows"
         />
       </div>
+
+      <McIntervalCoveragePanel d={d} theme={theme} coverageTimeline={coverageTimeline} />
 
       <div className={`${card} p-4 sm:p-5`} data-mc-chart-export="Issue Breakdown">
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 mb-4">

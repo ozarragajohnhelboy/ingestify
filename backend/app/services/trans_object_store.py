@@ -136,7 +136,7 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
         return 0
 
     copy_sql = (
-        "COPY trans_object "
+        "COPY tbl_trans_object "
         "(trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
@@ -214,7 +214,7 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
     if _dialect_name(target) == "postgresql":
         statement = text(
             """
-            INSERT INTO trans_object (
+            INSERT INTO tbl_trans_object (
                 trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
             ) VALUES (
                 CAST(:trans_object_id AS uuid),
@@ -230,7 +230,7 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
     else:
         statement = text(
             """
-            INSERT INTO trans_object (
+            INSERT INTO tbl_trans_object (
                 trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
             ) VALUES (
                 :trans_object_id,
