@@ -38,7 +38,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     classData, classTotalCount,
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData,
     peakHoursData, hourlyVolumeData, hourOfDayDistribution, directionDistribution,
-    detailInsights, suddenShiftMetrics, dataQuality, volumeAnomalies,
+    detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, volumeAnomalies,
     noData,
   } = data;
 
@@ -200,9 +200,13 @@ export default function McAnalytics({ analyticsRows, d }) {
             <McPeakHoursTab
               d={d}
               theme={theme}
+              kind={kind}
+              rows={rows}
+              minIntervalMinutes={minIntervalMinutes}
               peakHoursData={peakHoursData}
               hourlyVolumeData={hourlyVolumeData}
               detailInsights={detailInsights}
+              dailyStatistics={dailyStatistics}
             />
           )}
 

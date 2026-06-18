@@ -13,6 +13,7 @@ import {
   fmtHour,
   fmtIntervalLabel,
   bucketTimeKey,
+  computeMcDailyStatistics,
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
@@ -867,6 +868,60 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     return { busiest3h, quietest3h, largestRise, largestDrop, activeHours };
   }, [hourlyVolumeData]);
 
+  const summaryMetrics = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
+      byTs.set(key, (byTs.get(key) ?? 0) + (r.count_value ?? 0));
+    }
+    const entries = [...byTs.entries()];
+    const total = entries.reduce((sum, [, count]) => sum + count, 0);
+    const dayCount = new Set(entries.map(([ts]) => String(ts).slice(0, 10))).size;
+    const dailyAvg = dayCount ? Math.round(total / dayCount) : 0;
+
+    const byHourOfDay = new Array(24).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      let hour = new Date(r.interval_start).getUTCHours();
+      if (kind === "class") hour = (hour + 1) % 24;
+      byHourOfDay[hour] += r.count_value ?? 0;
+    }
+    let amPeak = { hour: null, count: 0 };
+    let pmPeak = { hour: null, count: 0 };
+    byHourOfDay.forEach((count, hour) => {
+      if (hour < 12) {
+        if (count > amPeak.count) amPeak = { hour, count };
+      } else if (count > pmPeak.count) {
+        pmPeak = { hour, count };
+      }
+    });
+
+    const byClockHour = new Map();
+    for (const [ts, count] of entries) {
+      const match = String(ts).match(/^(\d{4}-\d{2}-\d{2}T\d{2})/);
+      if (!match) continue;
+      if (!byClockHour.has(match[1])) byClockHour.set(match[1], { sum: 0, peak15: 0 });
+      const bucket = byClockHour.get(match[1]);
+      bucket.sum += count;
+      bucket.peak15 = Math.max(bucket.peak15, count);
+    }
+    let peakHourBucket = null;
+    for (const bucket of byClockHour.values()) {
+      if (!peakHourBucket || bucket.sum > peakHourBucket.sum) peakHourBucket = bucket;
+    }
+    const phf = peakHourBucket && peakHourBucket.peak15 > 0
+      ? Number((peakHourBucket.sum / (4 * peakHourBucket.peak15)).toFixed(2))
+      : null;
+
+    return { total, dayCount, dailyAvg, amPeak, pmPeak, phf, peakHourVolume: peakHourBucket?.sum ?? 0 };
+  }, [rows, kind, intervalMinutes]);
+
+  const dailyStatistics = useMemo(
+    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes }),
+    [rows, minIntervalMinutes],
+  );
+
   const dataQuality = useMemo(() => {
     return buildDataQualityFromValidationReport(
       activeFile?.validation_report,
@@ -911,7 +966,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     rows, stats, timeData, classData, classTotalCount,
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
     hourOfDayDistribution, directionDistribution,
-    detailInsights, suddenShiftMetrics, dataQuality, volumeAnomalies,
+    detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, volumeAnomalies,
     noData,
   };
 }

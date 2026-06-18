@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { fmtTs } from "./utils.js";
+import { SUDDEN_SHIFT_COLORS } from "./constants.js";
+
+const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
 const CATEGORY_COLORS = {
   missing_timestamps: { light: "#64748b", dark: "#94a3b8" },
   missing_data: { light: "#64748b", dark: "#94a3b8" },
   negative_values: { light: "#db2777", dark: "#ec4899" },
-  sudden_rise: { light: "#E15759", dark: "#E15759" },
-  sudden_drop: { light: "#48CAE4", dark: "#48CAE4" },
+  sudden_rise: { light: RISE.solid, dark: RISE.solid },
+  sudden_drop: { light: DROP.solid, dark: DROP.solid },
   flatlines: { light: "#e11d48", dark: "#f43f5e" },
   duplicate_timestamps: { light: "#0891b2", dark: "#22d3ee" },
 };
@@ -19,13 +22,13 @@ function categoryColor(key, d) {
 function issueGradientFill(key, d, fallbackColor) {
   if (key === "sudden_rise") {
     return d
-      ? "linear-gradient(135deg, rgba(240,138,139,0.95) 0%, rgba(225,87,89,0.95) 100%)"
-      : "linear-gradient(135deg, #F08A8B 0%, #E15759 100%)";
+      ? `linear-gradient(135deg, ${RISE.gradStartAlpha} 0%, ${RISE.gradEndAlpha} 100%)`
+      : `linear-gradient(135deg, ${RISE.gradStart} 0%, ${RISE.gradEnd} 100%)`;
   }
   if (key === "sudden_drop") {
     return d
-      ? "linear-gradient(135deg, rgba(125,154,192,0.95) 0%, rgba(78,121,167,0.95) 100%)"
-      : "linear-gradient(135deg, #7D9AC0 0%, #4E79A7 100%)";
+      ? `linear-gradient(135deg, ${DROP.gradStartAlpha} 0%, ${DROP.gradEndAlpha} 100%)`
+      : `linear-gradient(135deg, ${DROP.gradStart} 0%, ${DROP.gradEnd} 100%)`;
   }
   return fallbackColor;
 }
@@ -227,10 +230,10 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           <span
             className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${dark ? "text-slate-100" : "text-slate-900"}`}
             style={{
-              borderColor: row.type === "spike" ? "#E15759" : "#4E79A7",
+              borderColor: row.type === "spike" ? RISE.solid : DROP.solid,
               backgroundImage: row.type === "spike"
-                ? "linear-gradient(135deg, #F08A8B 0%, #E15759 100%)"
-                : "linear-gradient(135deg, #7D9AC0 0%, #4E79A7 100%)",
+                ? `linear-gradient(135deg, ${RISE.gradStart} 0%, ${RISE.gradEnd} 100%)`
+                : `linear-gradient(135deg, ${DROP.gradStart} 0%, ${DROP.gradEnd} 100%)`,
             }}
           >
             {row.type === "spike" ? "↑ Rise" : "↓ Drop"}
@@ -241,7 +244,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
         </span>
         <span
           className="w-20 text-right font-bold tabular-nums"
-          style={{ color: row.type === "spike" ? "#E15759" : "#4E79A7" }}
+          style={{ color: row.type === "spike" ? RISE.solid : DROP.solid }}
         >
           {row.pctChange > 0 ? "+" : ""}{row.pctChange}%
         </span>

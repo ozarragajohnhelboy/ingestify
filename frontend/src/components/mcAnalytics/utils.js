@@ -645,7 +645,7 @@ export function detectSuddenShifts(series, intervalMinutes = 15) {
       };
       for (const segment of changeSegments) {
         const start = Math.max(0, segment.index - 1);
-        const end = Math.min(series.length - 2, segment.index + 1);
+        const end = Math.min(series.length - 1, segment.index);
         if (i >= start && i <= end) {
           output[segment.key] = row.count;
         }
@@ -696,4 +696,198 @@ export function buildWaterfallData(data) {
     running += val;
     return { ...row, base, value: val, total: running, isNeg: val < 0 };
   });
+}
+
+/** 12-hour clock label from minutes-from-midnight, e.g. 7:00 AM */
+export function fmtClock(minutes) {
+  const normalized = ((minutes % 1440) + 1440) % 1440;
+  const hour = Math.floor(normalized / 60);
+  const minute = normalized % 60;
+  const suffix = hour < 12 ? "AM" : "PM";
+  const hour12 = hour % 12 || 12;
+  return `${hour12}:${String(minute).padStart(2, "0")} ${suffix}`;
+}
+
+/** Contiguous missing-file spans for ReferenceArea bands on interval charts. */
+export function buildMissingFileSpans(data, labelKey = "label", missingKey = "missingFile") {
+  const spans = [];
+  let start = null;
+  for (let i = 0; i < data.length; i++) {
+    const miss = Boolean(data[i][missingKey]);
+    if (miss && start === null) start = i;
+    if (!miss && start !== null) {
+      spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[i][labelKey] });
+      start = null;
+    }
+  }
+  if (start !== null) {
+    spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[data.length - 1][labelKey] });
+  }
+  return spans;
+}
+
+/**
+ * Per-day AM/PM period statistics aligned to UTC survey-day buckets (same as volume charts).
+ * Movement columns use MC labels: NT, ST, ET, WT.
+ */
+export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
+  const slotMinutes = intervalMinutes >= 60 ? 60 : 15;
+  const slotsPerDay = 1440 / slotMinutes;
+  const windowSlots = slotMinutes >= 60 ? 1 : 4;
+
+  const BOUND_OF = { N: "NT", S: "ST", E: "ET", W: "WT" };
+  const ALL_BOUNDS = ["NT", "ST", "ET", "WT"];
+  const PERIODS = [
+    { key: "amPeriod", label: "AM Period", note: "12 AM – 12 PM", start: 0, end: 720 },
+    { key: "pmPeriod", label: "PM Period", note: "12 PM – 12 AM", start: 720, end: 1440 },
+    { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 420, end: 540 },
+    { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 960, end: 1080 },
+  ];
+
+  const slotIso = (dayKey, slot) => {
+    const dayStartMs = Date.parse(`${dayKey}T00:00:00.000Z`);
+    return new Date(dayStartMs + slot * slotMinutes * 60_000).toISOString();
+  };
+
+  const days = new Map();
+  for (const r of rows) {
+    if (!r.interval_start) continue;
+    const dt = new Date(r.interval_start);
+    if (Number.isNaN(dt.getTime())) continue;
+
+    const dayKey = new Date(utcSurveyDayAnchorMs(r.interval_start)).toISOString().slice(0, 10);
+    const dayStartMs = utcSurveyDayAnchorMs(r.interval_start);
+    const minutesFromStart = (dt.getTime() - dayStartMs) / 60_000;
+    const slot = Math.floor(minutesFromStart / slotMinutes);
+    if (slot < 0 || slot >= slotsPerDay) continue;
+
+    let day = days.get(dayKey);
+    if (!day) {
+      day = {
+        slots: { TOTAL: new Array(slotsPerDay).fill(0) },
+        present: new Array(slotsPerDay).fill(false),
+        missing: new Array(slotsPerDay).fill(false),
+        bounds: new Set(),
+        labels: new Array(slotsPerDay).fill(null),
+        isos: new Array(slotsPerDay).fill(null),
+      };
+      days.set(dayKey, day);
+    }
+
+    const bucketIso = chartIntervalBucketKey(r.interval_start, slotMinutes);
+    day.present[slot] = true;
+    day.slots.TOTAL[slot] += r.count_value ?? 0;
+    day.labels[slot] = fmtIntervalLabel(bucketIso, { intervalMinutes: slotMinutes });
+    day.isos[slot] = bucketIso;
+
+    const bound = BOUND_OF[String(r.movement || "").trim().toUpperCase()[0]];
+    if (bound) {
+      if (!day.slots[bound]) day.slots[bound] = new Array(slotsPerDay).fill(0);
+      day.slots[bound][slot] += r.count_value ?? 0;
+      day.bounds.add(bound);
+    }
+  }
+
+  const computeCol = (arr, startSlot, endSlot, labels, isos) => {
+    let volume = 0;
+    for (let s = startSlot; s < endSlot; s++) volume += arr[s];
+    let bestSum = -1;
+    let bestStart = -1;
+    for (let s = startSlot; s + windowSlots <= endSlot; s++) {
+      let sum = 0;
+      for (let w = 0; w < windowSlots; w++) sum += arr[s + w];
+      if (sum > bestSum) { bestSum = sum; bestStart = s; }
+    }
+    if (bestStart < 0 || bestSum <= 0) {
+      return { volume, peakHour: null, peakVolume: bestStart < 0 ? null : 0, peakStart: null, phf: null };
+    }
+    const peakSlice = arr.slice(bestStart, bestStart + windowSlots);
+    const peakMax = Math.max(...peakSlice);
+    const peakLabel = labels[bestStart]
+      || (isos[bestStart] ? fmtIntervalLabel(isos[bestStart], { intervalMinutes: slotMinutes }) : null);
+    return {
+      volume,
+      peakHour: peakLabel,
+      peakVolume: bestSum,
+      peakStart: bestStart,
+      phf: windowSlots > 1 && peakMax > 0
+        ? Number((bestSum / (windowSlots * peakMax)).toFixed(3))
+        : null,
+    };
+  };
+
+  const startSlotOf = (minutes) => minutes / slotMinutes;
+  const endSlotOf = (minutes) => minutes / slotMinutes;
+
+  return [...days.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dayKey, day]) => {
+      const dirs = ALL_BOUNDS.filter((b) => day.bounds.has(b));
+      const cols = [...dirs, "TOTAL"];
+      const blocks = PERIODS.map((p) => {
+        const startSlot = startSlotOf(p.start);
+        const endSlot = endSlotOf(p.end);
+        let covered = false;
+        for (let s = startSlot; s < endSlot && !covered; s++) covered = day.present[s];
+        const colData = {};
+        for (const c of cols) {
+          colData[c] = covered
+            ? computeCol(day.slots[c], startSlot, endSlot, day.labels, day.isos)
+            : null;
+        }
+        return { key: p.key, label: p.label, note: p.note, covered, cols: colData, startSlot, endSlot };
+      });
+
+      const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
+      const winStart = {
+        amPeriod: byKey.amPeriod.cols.TOTAL?.peakStart ?? null,
+        pmPeriod: byKey.pmPeriod.cols.TOTAL?.peakStart ?? null,
+        amPeak: byKey.amPeak.cols.TOTAL?.peakStart ?? null,
+        pmPeak: byKey.pmPeak.cols.TOTAL?.peakStart ?? null,
+      };
+      const inWindow = (slot, start) => start != null && slot >= start && slot < start + windowSlots;
+      const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
+      const intervals = [];
+      for (let s = 0; s < slotsPerDay; s++) {
+        const iso = day.isos[s] || slotIso(dayKey, s);
+        intervals.push({
+          label: day.labels[s] || fmtIntervalLabel(iso, { intervalMinutes: slotMinutes }),
+          total: day.slots.TOTAL[s],
+          wins: WIN_KEYS.filter((k) => inWindow(s, winStart[k])),
+          missingFile: day.missing[s],
+        });
+      }
+      const peakOf = (blk) => {
+        const t = blk.cols.TOTAL;
+        return t?.peakStart != null ? { hour: t.peakHour, vol: t.peakVolume } : null;
+      };
+      const peaks = {
+        amPeriod: peakOf(byKey.amPeriod),
+        pmPeriod: peakOf(byKey.pmPeriod),
+        amPeak: peakOf(byKey.amPeak),
+        pmPeak: peakOf(byKey.pmPeak),
+      };
+
+      const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
+      const [y, mo, dd] = dayKey.split("-").map(Number);
+      const dateObj = new Date(Date.UTC(y, mo - 1, dd, 12));
+      const label = dateObj.toLocaleDateString("en-US", {
+        weekday: "short", month: "short", day: "numeric", year: "numeric",
+      });
+      const shortLabel = `${mo}/${dd} ${dateObj.toLocaleDateString("en-US", { weekday: "short" })}`;
+      const missingCount = day.missing.reduce((a, v) => a + (v ? 1 : 0), 0);
+      return {
+        dayKey,
+        label,
+        shortLabel,
+        cols,
+        blocks,
+        intervals,
+        peaks,
+        dailyTotal,
+        missingCount,
+        slotMinutes,
+        windowSlots,
+      };
+    });
 }

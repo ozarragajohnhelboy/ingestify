@@ -6,11 +6,11 @@ import {
   ResponsiveContainer, LabelList,
 } from "recharts";
 import { buildGapSpans, chartYAxisDomain } from "./utils.js";
+import { SUDDEN_SHIFT_COLORS } from "./constants.js";
 import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels } from "./McChartPrimitives.jsx";
 
 const MAX_INTERVALS_PER_VIEW = 12;
-const SUDDEN_RISE_COLOR = "#E15759";
-const SUDDEN_DROP_COLOR = "#4E79A7";
+const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
 export default function McVolumeOverTimeChart({
   d,
@@ -52,8 +52,8 @@ export default function McVolumeOverTimeChart({
               color: anomaly.type === "flatline"
                 ? "#ef4444"
                 : anomaly.type === "spike"
-                  ? SUDDEN_RISE_COLOR
-                  : SUDDEN_DROP_COLOR,
+                  ? RISE.solid
+                  : DROP.solid,
             }}
           >
             ⚠ {anomaly.type === "flatline"
@@ -165,12 +165,12 @@ export default function McVolumeOverTimeChart({
                 <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
               </linearGradient>
               <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#F08A8B" />
-                <stop offset="100%" stopColor={SUDDEN_RISE_COLOR} />
+                <stop offset="0%" stopColor={RISE.gradStart} />
+                <stop offset="100%" stopColor={RISE.gradEnd} />
               </linearGradient>
               <linearGradient id="mcSuddenDropGrad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#7D9AC0" />
-                <stop offset="100%" stopColor={SUDDEN_DROP_COLOR} />
+                <stop offset="0%" stopColor={DROP.gradStart} />
+                <stop offset="100%" stopColor={DROP.gradEnd} />
               </linearGradient>
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
@@ -208,12 +208,12 @@ export default function McVolumeOverTimeChart({
           <LineChart data={chartData} margin={chartMargin}>
             <defs>
               <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#F08A8B" />
-                <stop offset="100%" stopColor={SUDDEN_RISE_COLOR} />
+                <stop offset="0%" stopColor={RISE.gradStart} />
+                <stop offset="100%" stopColor={RISE.gradEnd} />
               </linearGradient>
               <linearGradient id="mcSuddenDropGrad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#7D9AC0" />
-                <stop offset="100%" stopColor={SUDDEN_DROP_COLOR} />
+                <stop offset="0%" stopColor={DROP.gradStart} />
+                <stop offset="100%" stopColor={DROP.gradEnd} />
               </linearGradient>
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
@@ -291,8 +291,8 @@ export default function McVolumeOverTimeChart({
                       backgroundColor: anomaly.type === "flatline"
                         ? "#ef4444"
                         : anomaly.type === "spike"
-                          ? SUDDEN_RISE_COLOR
-                          : SUDDEN_DROP_COLOR,
+                          ? RISE.solid
+                          : DROP.solid,
                     }}
                   />
                   <span className={`font-semibold truncate ${d ? "text-slate-200" : "text-slate-800"}`}>{anomaly.label}</span>
@@ -302,8 +302,8 @@ export default function McVolumeOverTimeChart({
                       backgroundImage: anomaly.type === "flatline"
                         ? undefined
                         : anomaly.type === "spike"
-                          ? "linear-gradient(135deg, #F08A8B 0%, #E15759 100%)"
-                          : "linear-gradient(135deg, #7D9AC0 0%, #4E79A7 100%)",
+                          ? `linear-gradient(135deg, ${RISE.gradStart} 0%, ${RISE.gradEnd} 100%)`
+                          : `linear-gradient(135deg, ${DROP.gradStart} 0%, ${DROP.gradEnd} 100%)`,
                       backgroundColor: anomaly.type === "flatline" ? (d ? "rgba(239,68,68,0.2)" : "#fee2e2") : undefined,
                     }}
                   >
@@ -321,7 +321,7 @@ export default function McVolumeOverTimeChart({
                     </div>
                     <div
                       className="font-bold tabular-nums"
-                      style={{ color: anomaly.type === "spike" ? SUDDEN_RISE_COLOR : SUDDEN_DROP_COLOR }}
+                      style={{ color: anomaly.type === "spike" ? RISE.solid : DROP.solid }}
                     >
                       {anomaly.change > 0 ? "+" : ""}{anomaly.pctChange}%
                     </div>
