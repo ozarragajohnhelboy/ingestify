@@ -3725,7 +3725,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     const winColor = {
                       amPeriod: d ? "#fbbf24" : "#d97706", // amber
                       pmPeriod: d ? "#fb923c" : "#ea580c", // orange
-                      amPeak: d ? "#34d399" : "#059669", // emerald
+                      amPeak: d ? "#f472b6" : "#be185d", // pink
                       pmPeak: d ? "#c084fc" : "#9333ea", // violet
                     };
                     // Active slot range highlighted from the stats table hover.
