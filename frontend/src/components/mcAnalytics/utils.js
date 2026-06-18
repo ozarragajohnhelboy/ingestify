@@ -71,6 +71,83 @@ export function fmtHour(h) {
   return h < 12 ? `${h}am` : `${h - 12}pm`;
 }
 
+/** Format minutes-from-midnight (UTC) as compact clock label, e.g. 7:15am. */
+export function fmtMinuteOfDay(minutes) {
+  const total = ((minutes % (24 * 60)) + (24 * 60)) % (24 * 60);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (m === 0) return fmtHour(h);
+  const period = h < 12 ? "am" : "pm";
+  const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
+  return `${h12}:${String(m).padStart(2, "0")}${period}`;
+}
+
+/** Format a time-of-day window, e.g. 7:15am–8:00am. */
+export function fmtWindowRange(startMin, endMin) {
+  return `${fmtMinuteOfDay(startMin)}–${fmtMinuteOfDay(endMin)}`;
+}
+
+/**
+ * Peak-hour entries sorted by count descending.
+ * Hourly native data uses clock-hour totals; sub-hour raw data uses sliding 1-hour windows.
+ */
+export function computePeakHourEntries(rows, nativeIntervalMinutes = 60) {
+  if (nativeIntervalMinutes >= 60) {
+    const byHour = new Array(24).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      byHour[new Date(r.interval_start).getUTCHours()] += r.count_value ?? 0;
+    }
+    return byHour
+      .map((count, hourNum) => ({
+        hour: fmtHour(hourNum),
+        hourNum,
+        count,
+        windowStartMin: hourNum * 60,
+        windowEndMin: (hourNum + 1) * 60,
+        chartHourNum: hourNum,
+      }))
+      .sort((a, b) => b.count - a.count);
+  }
+
+  const bucketMinutes = nativeIntervalMinutes;
+  const bucketsPerHour = 60 / bucketMinutes;
+  if (!Number.isInteger(bucketsPerHour) || bucketsPerHour <= 0) {
+    return computePeakHourEntries(rows, 60);
+  }
+
+  const totalBuckets = 24 * bucketsPerHour;
+  const byBucket = new Array(totalBuckets).fill(0);
+  for (const r of rows) {
+    if (!r.interval_start) continue;
+    const dt = new Date(r.interval_start);
+    const mins = dt.getUTCHours() * 60 + dt.getUTCMinutes();
+    const idx = Math.floor(mins / bucketMinutes);
+    if (idx >= 0 && idx < totalBuckets) {
+      byBucket[idx] += r.count_value ?? 0;
+    }
+  }
+
+  const windows = [];
+  for (let i = 0; i <= totalBuckets - bucketsPerHour; i += 1) {
+    let count = 0;
+    for (let j = 0; j < bucketsPerHour; j += 1) {
+      count += byBucket[i + j];
+    }
+    const windowStartMin = i * bucketMinutes;
+    const windowEndMin = windowStartMin + 60;
+    windows.push({
+      hour: fmtWindowRange(windowStartMin, windowEndMin),
+      hourNum: Math.floor(windowStartMin / 60),
+      count,
+      windowStartMin,
+      windowEndMin,
+      chartHourNum: Math.floor(windowStartMin / 60),
+    });
+  }
+  return windows.sort((a, b) => b.count - a.count);
+}
+
 /** Format interval_start for chart axes — always UTC, never local timezone. */
 export function fmtIntervalLabel(iso, { includeDate = false, intervalMinutes = 60 } = {}) {
   if (!iso) return "—";

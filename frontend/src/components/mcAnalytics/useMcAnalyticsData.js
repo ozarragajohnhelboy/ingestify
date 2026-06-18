@@ -7,6 +7,7 @@ import {
 } from "./constants.js";
 import {
   chartIntervalBucketKey,
+  computePeakHourEntries,
   detectSuddenShifts,
   expandTimeSeriesToIntervalGrid,
   fmtHour,
@@ -420,6 +421,26 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
     [rawRows],
   );
+  const hideLaneFilter = useMemo(() => {
+    if (fileHasDirectionToken) return false;
+    if (movements.length <= 1) return false;
+    if (lanes.length <= 1) return false;
+
+    // If every movement maps to exactly one lane (and no movement has multiple lanes),
+    // lane is effectively just a direction proxy and should not be exposed as a filter.
+    const lanesByMovement = new Map();
+    for (const row of rawRows) {
+      const movementKey = String(row?.movement || "").trim();
+      const laneValue = row?.lane;
+      if (!movementKey || laneValue == null) continue;
+      if (!lanesByMovement.has(movementKey)) lanesByMovement.set(movementKey, new Set());
+      lanesByMovement.get(movementKey).add(String(laneValue));
+    }
+    if (!lanesByMovement.size) return false;
+    const hasPerMovementLaneSubdivision = [...lanesByMovement.values()].some((laneSet) => laneSet.size > 1);
+    if (hasPerMovementLaneSubdivision) return false;
+    return lanesByMovement.size >= 2;
+  }, [fileHasDirectionToken, movements, lanes, rawRows]);
   const directions = useMemo(
     () => kind === "class"
       ? [...new Set(rawRows.map((r) => mcClassDirectionFromRow(r)).filter((v) => v != null))].sort((a, b) => a - b)
@@ -450,6 +471,11 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     const allowed = nearestAllowedIntervalMinutes(timeInterval, minIntervalMinutes);
     if (allowed !== timeInterval) setTimeInterval(allowed);
   }, [timeInterval, minIntervalMinutes]);
+
+  useEffect(() => {
+    if (!hideLaneFilter) return;
+    if (lane !== "all") setLane("all");
+  }, [hideLaneFilter, lane]);
 
   const intervalMinutes = useMemo(() => parseIntervalMinutes(timeInterval), [timeInterval]);
 
@@ -574,17 +600,12 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
           ? fmt(first, { month: "short", day: "numeric", year: "numeric" })
           : `${fmt(first, { month: "short", day: "numeric" })} - ${fmt(last, { month: "short", day: "numeric", year: "numeric" })}`
         : "—";
-    const byHour = new Array(24).fill(0);
-    for (const r of rows) {
-      if (!r.interval_start) continue;
-      const hour = new Date(r.interval_start).getUTCHours();
-      byHour[hour] += r.count_value ?? 0;
-    }
-    const peakHourIdx = byHour.indexOf(Math.max(...byHour));
-    const peakCount = byHour[peakHourIdx];
-    const peakLabel = peakCount > 0 ? fmtHour(peakHourIdx) : "—";
+    const peakEntries = computePeakHourEntries(rows, minIntervalMinutes);
+    const topPeak = peakEntries[0];
+    const peakCount = topPeak?.count ?? 0;
+    const peakLabel = peakCount > 0 ? topPeak.hour : "—";
     return { total, avg, peakLabel, peakCount, dateRange };
-  }, [rows, intervalMinutes]);
+  }, [rows, intervalMinutes, minIntervalMinutes]);
 
   const timeData = useMemo(() => {
     const byTs = new Map();
@@ -665,19 +686,35 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [rows, kind, showAnomaliesOnly]);
 
   const heatmap = useMemo(() => {
-    const grid = Array.from({ length: 24 }, () => new Array(7).fill(0));
+    const cells = Array.from({ length: 24 }, () =>
+      Array.from({ length: 7 }, () => ({ sum: 0, hasData: false, hasNull: false })),
+    );
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
-      grid[dt.getUTCHours()][dt.getUTCDay()] += r.count_value ?? 0;
+      const h = dt.getUTCHours();
+      const dow = dt.getUTCDay();
+      if (r.count_value == null) {
+        cells[h][dow].hasNull = true;
+      } else {
+        cells[h][dow].sum += Number(r.count_value) || 0;
+        cells[h][dow].hasData = true;
+      }
     }
-    const flat = grid.flat();
-    const max = Math.max(...flat.map((v) => (v > 0 ? v : 0)), 1);
-    const min = Math.min(...flat.map((v) => (v < 0 ? v : 0)), 0);
-    const activeDays = Array.from({ length: 7 }, (_, dow) =>
-      grid.some((hourRow) => hourRow[dow] !== 0)
+    const grid = cells.map((hourRow) =>
+      hourRow.map((cell) => {
+        if (cell.hasData) return cell.sum;
+        if (cell.hasNull) return null;
+        return undefined;
+      }),
     );
-    return { grid, max, min, activeDays };
+    const numericValues = grid.flat().filter((v) => v != null && Number.isFinite(v));
+    const max = Math.max(...numericValues.map((v) => (v > 0 ? v : 0)), 1);
+    const min = Math.min(...numericValues.map((v) => (v < 0 ? v : 0)), 0);
+    const activeDays = Array.from({ length: 7 }, (_, dow) =>
+      cells.some((hourRow) => hourRow[dow].hasData || hourRow[dow].hasNull),
+    );
+    return { grid, cells, max, min, activeDays };
   }, [rows]);
 
   const directionComparisonData = useMemo(() => {
@@ -728,14 +765,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     return showAnomaliesOnly ? mapped.filter((item) => item.count != null && item.count !== 0) : mapped;
   }, [rows, showAnomaliesOnly]);
 
-  const peakHoursData = useMemo(() => {
-    const byHour = new Array(24).fill(0);
-    for (const r of rows) {
-      if (!r.interval_start) continue;
-      byHour[new Date(r.interval_start).getUTCHours()] += r.count_value ?? 0;
-    }
-    return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count })).sort((a, b) => b.count - a.count);
-  }, [rows]);
+  const peakHoursData = useMemo(
+    () => computePeakHourEntries(rows, minIntervalMinutes),
+    [rows, minIntervalMinutes],
+  );
 
   const hourlyVolumeData = useMemo(() => {
     const byHour = Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false }));
@@ -824,7 +857,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     volumeRange, setVolumeRange,
     showAnomaliesOnly, setShowAnomaliesOnly,
     activeFile, kind, rawRows, fileHasDirectionToken,
-    movements, movementFilterOptions, lanes, directions, availableDates,
+    movements, movementFilterOptions, lanes, hideLaneFilter, directions, availableDates,
     rows, stats, timeData, classData, classTotalCount, classIntervalSeries,
     heatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
     detailInsights, suddenShiftMetrics, dataQuality, volumeAnomalies,

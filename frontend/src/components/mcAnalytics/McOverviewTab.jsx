@@ -50,28 +50,37 @@ export default function McOverviewTab({
                   <div className={`w-12 text-[11px] font-medium text-right pr-2 ${d ? "text-slate-400" : "text-slate-500"}`}>{day}</div>
                   {Array.from({ length: 24 }, (_, h) => {
                     const val = heatmap.grid[h][dow];
+                    const isMissing = val == null;
+                    const isInactive = val === undefined;
                     const isZero = val === 0;
-                    const isNegative = val < 0;
-                    const cellTextColor = isZero
-                      ? (d ? "#ffffff" : "#1e293b")
-                      : "#0f172a";
+                    const isNegative = !isMissing && !isInactive && val < 0;
+                    const cellTextColor = isMissing
+                      ? (d ? "#f87171" : "#dc2626")
+                      : isZero
+                        ? (d ? "#ffffff" : "#1e293b")
+                        : "#0f172a";
                     let cellColor = d ? "rgba(30,41,59,0.3)" : "rgba(241,245,249,0.6)";
-                    if (!isZero) {
+                    if (!isMissing && !isInactive) {
                       cellColor = heatCellColor(val, heatmap.max, heatmap.min ?? 0) ?? cellColor;
                     }
                     return (
                       <div key={h}
-                        title={isZero
-                          ? `${day} ${fmtHour(h)} → No data (gap)`
-                          : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles${isNegative ? " (negative)" : ""}`}
-                        className={`w-10 h-8 rounded hover:ring-2 ${isZero ? "hover:ring-red-500" : isNegative ? "hover:ring-pink-400" : "hover:ring-blue-400"} cursor-pointer border-2 flex items-center justify-center`}
+                        title={isMissing
+                          ? `${day} ${fmtHour(h)} → Missing data (gap)`
+                          : isInactive
+                            ? `${day} ${fmtHour(h)} → No records`
+                            : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles${isNegative ? " (negative)" : ""}`}
+                        className={`w-10 h-8 rounded hover:ring-2 ${isMissing ? "hover:ring-red-500" : isNegative ? "hover:ring-pink-400" : "hover:ring-blue-400"} cursor-pointer border-2 flex items-center justify-center`}
                         style={{
-                          background: isZero ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 6px)` : cellColor,
-                          borderColor: isZero ? (d ? "#ef4444" : "#dc2626") : isNegative ? (d ? "#ec4899" : "#db2777") : "transparent",
-                          borderStyle: isZero ? "dashed" : "solid",
+                          background: isMissing
+                            ? `repeating-linear-gradient(45deg, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 0px, ${d ? "rgba(239,68,68,0.3)" : "rgba(220,38,38,0.2)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 3px, ${d ? "rgba(239,68,68,0.05)" : "rgba(220,38,38,0.03)"} 6px)`
+                            : cellColor,
+                          borderColor: isMissing ? (d ? "#ef4444" : "#dc2626") : isNegative ? (d ? "#ec4899" : "#db2777") : "transparent",
+                          borderStyle: isMissing ? "dashed" : "solid",
+                          opacity: isInactive ? 0.35 : 1,
                         }}>
                         <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: cellTextColor }}>
-                          {isZero ? "0" : formatChartValue(val)}
+                          {isMissing ? "—" : isInactive ? "" : isZero ? "0" : formatChartValue(val)}
                         </span>
                       </div>
                     );

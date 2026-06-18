@@ -816,6 +816,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [direction, setDirection] = useState("all");
   const [chartTab, setChartTab] = useState("overview");
   const [overviewTab, setOverviewTab] = useState("volume");
+  // Statistics-per-Day cross-highlight: hovering a period/peak block in the
+  // table lights up its slot range on that day's bar chart (and vice-versa).
+  // { dayKey, start, end, source: "table" | "chart" }
+  const [statHover, setStatHover] = useState(null);
+  // Selected day in the Statistics-per-Day section (one day shown at a time).
+  const [statDayKey, setStatDayKey] = useState(null);
   // Export dropdown. Volume, Class, and Speed download ALG-style .xlsx reports from the DB.
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
@@ -1489,6 +1495,128 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
   }, [rows, kind, timeMode]);
+
+  // ── Per-Day Peak-Hour Statistics (ALG "STATISTICS" block) ──────────
+  // One entry per calendar day. For each of four periods — the AM/PM
+  // half-days plus the fixed AM (7–9) / PM (4–6) commute windows — we
+  // report, per cardinal bound (NB/SB/EB/WB, taken from the movement's
+  // first letter) and Total: total volume, the peak 60-minute sliding
+  // window (4 consecutive 15-min intervals lying fully inside the period),
+  // that window's volume, and the Peak Hour Factor = peakVolume / (4 ×
+  // busiest 15-min in the window). A period with no intervals collected in
+  // its window renders as N/A (e.g. a PM-only dataset blanks the AM rows).
+  const dailyStatistics = useMemo(() => {
+    const BOUND_OF = { N: "NB", S: "SB", E: "EB", W: "WB" };
+    const ALL_BOUNDS = ["NB", "SB", "EB", "WB"];
+    const PERIODS = [
+      { key: "amPeriod", label: "AM Period", note: "12 AM – 12 PM", start: 0, end: 720 },
+      { key: "pmPeriod", label: "PM Period", note: "12 PM – 12 AM", start: 720, end: 1440 },
+      { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 420, end: 540 },
+      { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 960, end: 1080 },
+    ];
+
+    // Group into per-day, per-bound 96-slot (15-min) volume arrays. A
+    // `present` mask records which slots actually had a row, so a real zero
+    // stays distinct from an uncollected gap (drives the N/A logic).
+    const days = new Map();
+    for (const r of rows) {
+      const m = String(r.interval_start || "").match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
+      if (!m) continue;
+      let hour = Number(m[2]);
+      if (kind === "class") hour = (hour + 1) % 24; // backend stores class -1h
+      const slot = hour * 4 + Math.floor(Number(m[3]) / 15);
+      if (slot < 0 || slot > 95) continue;
+      let day = days.get(m[1]);
+      if (!day) {
+        day = {
+          slots: { TOTAL: new Array(96).fill(0) },
+          present: new Array(96).fill(false),
+          bounds: new Set(),
+        };
+        days.set(m[1], day);
+      }
+      const value = r.count_value ?? 0;
+      day.present[slot] = true;
+      day.slots.TOTAL[slot] += value;
+      const bound = BOUND_OF[String(r.movement || "").trim().toUpperCase()[0]];
+      if (bound) {
+        if (!day.slots[bound]) day.slots[bound] = new Array(96).fill(0);
+        day.slots[bound][slot] += value;
+        day.bounds.add(bound);
+      }
+    }
+
+    // Volume, peak 60-min window, and PHF for one column over [startSlot, endSlot).
+    const computeCol = (arr, startSlot, endSlot) => {
+      let volume = 0;
+      for (let s = startSlot; s < endSlot; s++) volume += arr[s];
+      let bestSum = -1;
+      let bestStart = -1;
+      for (let s = startSlot; s + 4 <= endSlot; s++) {
+        const sum = arr[s] + arr[s + 1] + arr[s + 2] + arr[s + 3];
+        if (sum > bestSum) { bestSum = sum; bestStart = s; } // strict > keeps earliest on ties
+      }
+      if (bestStart < 0 || bestSum <= 0) {
+        return { volume, peakHour: null, peakVolume: bestStart < 0 ? null : 0, peakStart: null, phf: null };
+      }
+      const peak15 = Math.max(arr[bestStart], arr[bestStart + 1], arr[bestStart + 2], arr[bestStart + 3]);
+      return {
+        volume,
+        peakHour: fmtClock(bestStart * 15),
+        peakVolume: bestSum,
+        peakStart: bestStart,
+        phf: peak15 > 0 ? Number((bestSum / (4 * peak15)).toFixed(3)) : null,
+      };
+    };
+
+    return [...days.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([dayKey, day]) => {
+        const dirs = ALL_BOUNDS.filter((b) => day.bounds.has(b));
+        const cols = [...dirs, "TOTAL"];
+        const blocks = PERIODS.map((p) => {
+          const startSlot = p.start / 15;
+          const endSlot = p.end / 15;
+          let covered = false;
+          for (let s = startSlot; s < endSlot && !covered; s++) covered = day.present[s];
+          const colData = {};
+          for (const c of cols) colData[c] = covered ? computeCol(day.slots[c], startSlot, endSlot) : null;
+          return { key: p.key, label: p.label, note: p.note, covered, cols: colData, startSlot, endSlot };
+        });
+
+        // 15-minute volume bars for the day's chart. We highlight the exact
+        // 60-minute peak window (4 contiguous bars) of the day's dominant AM
+        // and PM peaks — the 0–12 / 12–24 half-day Totals — so the highlight
+        // lands on the tallest stretch instead of a single clock-hour bar
+        // that a rolling peak (e.g. 4:30 PM) can never line up with.
+        const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
+        const amTotal = byKey.amPeriod.cols.TOTAL;
+        const pmTotal = byKey.pmPeriod.cols.TOTAL;
+        const amStart = amTotal?.peakStart ?? null;
+        const pmStart = pmTotal?.peakStart ?? null;
+        const inWindow = (slot, start) => start != null && slot >= start && slot < start + 4;
+        const intervals = [];
+        for (let s = 0; s < 96; s++) {
+          intervals.push({
+            label: fmtClock(s * 15),
+            total: day.slots.TOTAL[s],
+            peak: inWindow(s, amStart) ? "am" : inWindow(s, pmStart) ? "pm" : null,
+          });
+        }
+        const amPeak = amStart != null ? { hour: amTotal.peakHour, vol: amTotal.peakVolume } : null;
+        const pmPeak = pmStart != null ? { hour: pmTotal.peakHour, vol: pmTotal.peakVolume } : null;
+
+        const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
+        const [y, mo, dd] = dayKey.split("-").map(Number);
+        const dateObj = new Date(Date.UTC(y, mo - 1, dd, 12));
+        const label = dateObj.toLocaleDateString("en-US", {
+          weekday: "short", month: "short", day: "numeric", year: "numeric",
+        });
+        // Compact tab label, e.g. "10/12 Sun".
+        const shortLabel = `${mo}/${dd} ${dateObj.toLocaleDateString("en-US", { weekday: "short" })}`;
+        return { dayKey, label, shortLabel, cols, blocks, intervals, amPeak, pmPeak, dailyTotal };
+      });
+  }, [rows, kind]);
 
   // ── Traffic Summary Metrics (Details) ──────────────────────────────
   const summaryMetrics = useMemo(() => {
@@ -3358,6 +3486,202 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
               </div>
               </div>
+
+              {/* ── Statistics per Day ──────────────────────────────── */}
+              {dailyStatistics.length > 0 && (() => {
+                const activeDayKey = dailyStatistics.some((dd) => dd.dayKey === statDayKey)
+                  ? statDayKey
+                  : dailyStatistics[0].dayKey;
+                return (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <p className={secTitle}>Statistics per Day</p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {dailyStatistics.map((dd) => {
+                        const active = dd.dayKey === activeDayKey;
+                        return (
+                          <button
+                            key={dd.dayKey}
+                            type="button"
+                            onClick={() => setStatDayKey(dd.dayKey)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 ${
+                              active
+                                ? (d ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40" : "bg-sky-100 text-sky-700 ring-1 ring-sky-300")
+                                : (d ? "bg-slate-700/40 text-slate-400 hover:bg-slate-700/70 hover:text-slate-200" : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700")
+                            }`}
+                          >
+                            {dd.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {dailyStatistics.filter((day) => day.dayKey === activeDayKey).map((day) => {
+                    const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
+                    const fmtP = (v) => (v == null ? "—" : v.toFixed(3));
+                    const barBase = d ? "#38bdf8" : "#3b82f6";
+                    const barAm = d ? "#fbbf24" : "#d97706";
+                    const barPm = d ? "#fb923c" : "#ea580c";
+                    // Active slot range highlighted from the stats table hover.
+                    const range = statHover?.dayKey === day.dayKey ? statHover : null;
+                    return (
+                      <div key={day.dayKey} className="flex flex-col lg:flex-row gap-4">
+                        {/* Statistics — 25% (matches Top 10 Peak Intervals) */}
+                        <div className={`${card} p-4 w-full lg:w-1/4`}>
+                          <div className="flex items-baseline justify-between mb-3">
+                            <p className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{day.label}</p>
+                            <span className={`text-[10px] font-medium ${d ? "text-slate-400" : "text-slate-500"}`}>
+                              {day.dailyTotal.toLocaleString()} veh
+                            </span>
+                          </div>
+                          <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
+                            <table className="w-full text-[10px] border-collapse">
+                              <thead>
+                                <tr className={d ? "text-slate-400" : "text-slate-500"}>
+                                  <th className="text-left font-semibold py-0.5 pr-1" />
+                                  {day.cols.map((c) => (
+                                    <th key={c} className="text-right font-semibold py-0.5 px-1 whitespace-nowrap">
+                                      {c === "TOTAL" ? "Total" : c}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              {day.blocks.map((blk) => {
+                                const accent = blk.key === "amPeriod" || blk.key === "amPeak" ? barAm : barPm;
+                                // Highlight the actual 60-min peak window (the
+                                // "Peak Hour" the table shows), not the whole
+                                // period definition. Fall back to the full
+                                // window only if no peak was found.
+                                const peakStart = blk.covered ? blk.cols.TOTAL?.peakStart ?? null : null;
+                                const hStart = peakStart != null ? peakStart : blk.startSlot;
+                                const hEnd = peakStart != null ? peakStart + 4 : blk.endSlot;
+                                const blkActive = range && range.key === blk.key;
+                                return (
+                                  <tbody
+                                    key={blk.key}
+                                    onMouseEnter={() =>
+                                      blk.covered &&
+                                      setStatHover({
+                                        dayKey: day.dayKey,
+                                        key: blk.key,
+                                        start: hStart,
+                                        end: hEnd,
+                                      })
+                                    }
+                                    onMouseLeave={() => setStatHover(null)}
+                                    className={`transition-colors duration-150 ${
+                                      blk.covered ? "cursor-pointer" : ""
+                                    } ${blkActive ? (d ? "bg-slate-700/40" : "bg-slate-100") : ""}`}
+                                  >
+                                    <tr>
+                                      <td colSpan={day.cols.length + 1} className="pt-2.5 pb-1">
+                                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                          <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: accent }} />
+                                          <span className={`font-bold uppercase tracking-wide ${d ? "text-slate-300" : "text-slate-600"}`}>
+                                            {blk.label}
+                                          </span>
+                                          <span className={d ? "text-slate-500" : "text-slate-400"}>· {blk.note}</span>
+                                        </span>
+                                      </td>
+                                    </tr>
+                                    {[
+                                      ["Volume", (cd) => fmtV(cd?.volume)],
+                                      ["Peak Hour", (cd) => cd?.peakHour ?? "—"],
+                                      ["Peak Vol", (cd) => fmtV(cd?.peakVolume)],
+                                      ["PHF", (cd) => fmtP(cd?.phf)],
+                                    ].map(([rowLabel, get]) => (
+                                      <tr key={rowLabel}>
+                                        <td className={`text-left py-0.5 pr-2 whitespace-nowrap ${d ? "text-slate-400" : "text-slate-500"}`}>
+                                          {rowLabel}
+                                        </td>
+                                        {day.cols.map((c) => (
+                                          <td
+                                            key={c}
+                                            className={`text-right py-0.5 px-1 tabular-nums font-medium ${d ? "text-slate-200" : "text-slate-700"}`}
+                                          >
+                                            {blk.covered ? (
+                                              get(blk.cols[c])
+                                            ) : (
+                                              <span className={`font-normal ${d ? "text-slate-500" : "text-slate-400"}`}>N/A</span>
+                                            )}
+                                          </td>
+                                        ))}
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                );
+                              })}
+                            </table>
+                          </div>
+                        </div>
+
+                        {/* Peak-hour bar graph — 75% (matches Interval Distribution) */}
+                        <div className={`${card} p-4 w-full lg:w-3/4 flex flex-col`}>
+                          <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
+                            <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
+                              Volume by 15-min &amp; Peak Hours
+                            </p>
+                            <div className="flex items-center gap-3 text-[10px]">
+                              <span className="inline-flex items-center gap-1">
+                                <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: barAm }} />
+                                <span className={d ? "text-slate-300" : "text-slate-600"}>
+                                  AM peak {day.amPeak ? `${day.amPeak.hour} · ${day.amPeak.vol.toLocaleString()}` : "—"}
+                                </span>
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: barPm }} />
+                                <span className={d ? "text-slate-300" : "text-slate-600"}>
+                                  PM peak {day.pmPeak ? `${day.pmPeak.hour} · ${day.pmPeak.vol.toLocaleString()}` : "—"}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={day.intervals} margin={{ top: 4, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
+                                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                                <XAxis
+                                  dataKey="label"
+                                  tick={{ fill: axisColor, fontSize: 9 }}
+                                  tickLine={false}
+                                  axisLine={false}
+                                  interval={7}
+                                  tickFormatter={(v) => String(v).replace(":00 ", " ")}
+                                />
+                                <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                                <Tooltip
+                                  cursor={{ fill: d ? "rgba(148,163,184,0.1)" : "rgba(148,163,184,0.15)" }}
+                                  content={(props) => <ChartTip {...props} d={d} />}
+                                />
+                                <Bar
+                                  dataKey="total"
+                                  name="vehicles"
+                                  radius={[1, 1, 0, 0]}
+                                  activeBar={{ stroke: d ? "#e2e8f0" : "#334155", strokeWidth: 1.5 }}
+                                >
+                                  {day.intervals.map((it, i) => {
+                                    const inRange = !range || (i >= range.start && i < range.end);
+                                    const base = it.peak === "am" ? barAm : it.peak === "pm" ? barPm : barBase;
+                                    return (
+                                      <Cell
+                                        key={i}
+                                        fill={base}
+                                        fillOpacity={inRange ? 1 : 0.15}
+                                        style={{ transition: "fill-opacity 150ms ease" }}
+                                      />
+                                    );
+                                  })}
+                                </Bar>
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                );
+              })()}
             </div>
           )}
 

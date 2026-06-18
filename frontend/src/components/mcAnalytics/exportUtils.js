@@ -982,6 +982,102 @@ function totalsTableForKind(kindFilteredRows, movementCols, kind) {
     : buildVolumeTotalsTable(kindFilteredRows, movementCols);
 }
 
+/** Project grand total: all locations, chronological by timestamp. */
+function buildProjectGrandTotalTable(rows, kind) {
+  const sorted = [...rows].sort((a, b) => {
+    const diff = +new Date(a.interval_start || 0) - +new Date(b.interval_start || 0);
+    if (diff !== 0) return diff;
+    const locDiff = locationKeyFromRow(a).localeCompare(locationKeyFromRow(b));
+    if (locDiff !== 0) return locDiff;
+    return String(a.__exportDirection || a.movement || "").localeCompare(String(b.__exportDirection || b.movement || ""));
+  });
+
+  if (kind === "class") {
+    const byTimeLoc = new Map();
+    const colTotals = new Array(13).fill(0);
+    let grandTotal = 0;
+
+    for (const row of sorted) {
+      const ts = String(row?.interval_start || "");
+      const timeKey = toDisplayTime(ts);
+      if (!timeKey) continue;
+      const loc = locationKeyFromRow(row);
+      const mapKey = `${ts}|${loc}`;
+      if (!byTimeLoc.has(mapKey)) {
+        byTimeLoc.set(mapKey, { sortTs: ts, displayTime: timeKey, location: loc, counts: new Array(13).fill(0), total: 0 });
+      }
+      const entry = byTimeLoc.get(mapKey);
+      const count = Number(row?.count_value) || 0;
+      const fhwaIndex = parseFhwaIndex(row);
+      if (fhwaIndex && fhwaIndex >= 1 && fhwaIndex <= 13) {
+        entry.counts[fhwaIndex - 1] += count;
+        colTotals[fhwaIndex - 1] += count;
+      }
+      entry.total += count;
+      grandTotal += count;
+    }
+
+    const headers = ["TIME", "Location", ...Array.from({ length: 13 }, (_, i) => `FHWA${i + 1}`), "TOTAL"];
+    const dataRows = [...byTimeLoc.values()]
+      .sort((a, b) => {
+        const diff = +new Date(a.sortTs || 0) - +new Date(b.sortTs || 0);
+        if (diff !== 0) return diff;
+        return String(a.location || "").localeCompare(String(b.location || ""));
+      })
+      .map((entry) => [
+      entry.displayTime,
+      entry.location,
+      ...entry.counts,
+      entry.total,
+    ]);
+    return { headers, dataRows, totalRow: ["Total", "ALL", ...colTotals, grandTotal] };
+  }
+
+  const movementLabels = sortMovementCols(sorted.map((row) => movementColForRow(row)));
+  const labels = movementLabels.length ? movementLabels : ["Count"];
+  const colTotals = Object.fromEntries(labels.map((label) => [label, 0]));
+  let grandTotal = 0;
+  const byTimeLoc = new Map();
+
+  for (const row of sorted) {
+    const ts = String(row?.interval_start || "");
+    const timeKey = toDisplayTime(ts);
+    if (!timeKey) continue;
+    const loc = locationKeyFromRow(row);
+    const mapKey = `${ts}|${loc}`;
+    if (!byTimeLoc.has(mapKey)) {
+      byTimeLoc.set(mapKey, { sortTs: ts, displayTime: timeKey, location: loc, byDir: Object.create(null), total: 0 });
+    }
+    const entry = byTimeLoc.get(mapKey);
+    const count = Number(row?.count_value) || 0;
+    const dirLabel = movementColForRow(row);
+    const targetLabel = labels.includes(dirLabel) ? dirLabel : labels[0];
+    entry.byDir[targetLabel] = (entry.byDir[targetLabel] || 0) + count;
+    colTotals[targetLabel] += count;
+    entry.total += count;
+    grandTotal += count;
+  }
+
+  const headers = ["TIME", "Location", ...labels, "Total"];
+  const dataRows = [...byTimeLoc.values()]
+    .sort((a, b) => {
+      const diff = +new Date(a.sortTs || 0) - +new Date(b.sortTs || 0);
+      if (diff !== 0) return diff;
+      return String(a.location || "").localeCompare(String(b.location || ""));
+    })
+    .map((entry) => [
+    entry.displayTime,
+    entry.location,
+    ...labels.map((label) => entry.byDir[label] || 0),
+    entry.total,
+  ]);
+  return {
+    headers,
+    dataRows,
+    totalRow: ["Total", "ALL", ...labels.map((label) => colTotals[label] || 0), grandTotal],
+  };
+}
+
 /**
  * Per-direction worksheets + one totals sheet (same layout as all-directions scope).
  * Optional locationKey prefixes sheet names for all-locations nesting.
@@ -1060,12 +1156,11 @@ function buildAllLocationsExportSheets(rows, report, exportKind) {
       }));
     }
 
-    const projectMovementCols = directionKeysFromRows(projectKindRows).map((k) => boundTokenToMovementCol(k));
     sheets.push({
       name: sanitizeSheetName(exportKind === "all" ? `${projectTotalsLabel}_${targetKind.toUpperCase()}` : projectTotalsLabel),
       aoa: tableToSheetAoa(
         buildProjectMetadata(report, "ALL"),
-        totalsTableForKind(projectKindRows, projectMovementCols, targetKind),
+        buildProjectGrandTotalTable(projectKindRows, targetKind),
       ),
     });
   }
