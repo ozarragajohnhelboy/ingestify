@@ -14,6 +14,8 @@ import {
   fmtIntervalLabel,
   bucketTimeKey,
   computeMcDailyStatistics,
+  computeIntervalCoverageTimeline,
+  buildMissingIntervalKeys,
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
@@ -967,6 +969,11 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     );
   }, [activeFile?.validation_report, suddenShiftMetrics, rawRows, kind, activeTransId]);
 
+  const coverageTimeline = useMemo(() => {
+    const missingKeys = buildMissingIntervalKeys(activeFile?.validation_report);
+    return computeIntervalCoverageTimeline(rawRows, missingKeys, { days: DAYS });
+  }, [rawRows, activeFile?.validation_report]);
+
   const volumeAnomalies = useMemo(() => {
     if (!showAnomaliesOnly) return suddenShiftMetrics;
     const filtered = suddenShiftMetrics.data.filter((point) => point.isAnomaly);
@@ -1003,7 +1010,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     rows, stats, timeData, classData, classTotalCount,
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
     hourOfDayDistribution, directionDistribution,
-    detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, volumeAnomalies,
+    detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, coverageTimeline, volumeAnomalies,
     noData,
   };
 }

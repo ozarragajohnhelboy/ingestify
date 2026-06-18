@@ -130,7 +130,7 @@ def main() -> None:
         ).scalar()
 
     print(f"tbl_job_trans linked : {linked:,}")
-    print(f"trans_object rows    : {obj_rows:,}")
+    print(f"tbl_trans_object rows    : {obj_rows:,}")
     print(f"Still pending        : {pending:,}")
     print()
     print("Columns NOT dropped — run Phase 3 separately when ready.")
