@@ -49,7 +49,7 @@ function deriveValidationStatus(report, totalIssues) {
   return "WARNING";
 }
 
-function extractRowQualityDetails(rawRows) {
+function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") {
   const missingTimestampRows = [];
   const nullValueRows = [];
   const nonNumericalValueRows = [];
@@ -68,7 +68,17 @@ function extractRowQualityDetails(rawRows) {
       continue;
     }
 
-    const key = `${ts}|${row.movement ?? ""}|${row.lane ?? ""}`;
+    const versionScope = String(
+      activeTransId
+      || row?.__sourceTransId
+      || row?.source_trans_id
+      || row?.run_trans_id
+      || "active-trans",
+    );
+    const duplicateScope = kind === "class"
+      ? `${ts}|${String(mcClassDirectionFromRow(row) ?? "")}`
+      : `${ts}`;
+    const key = `${versionScope}|${duplicateScope}`;
     if (seenKeys.has(key)) {
       duplicateTimestamps.push({
         timestamp: ts,
@@ -139,8 +149,14 @@ function buildMissingDataRows(details, rowDetails) {
   ];
 }
 
-function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRows = []) {
-  const rowDetails = extractRowQualityDetails(rawRows);
+function buildDataQualityFromValidationReport(
+  report,
+  suddenShiftMetrics,
+  rawRows = [],
+  kind = "volume",
+  activeTransId = "",
+) {
+  const rowDetails = extractRowQualityDetails(rawRows, kind, activeTransId);
   const suddenRiseCount = suddenShiftMetrics.rises.length;
   const suddenDropCount = suddenShiftMetrics.drops.length;
   const flatlineCount = suddenShiftMetrics.flatlines?.length || 0;
@@ -178,6 +194,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
   };
 
   if (!report || typeof report !== "object") {
+    const duplicateFallbackCount = kind === "class" ? 0 : rowDetails.duplicateTimestamps.length;
     fallback.issueBreakdown = emptyBreakdown.map((item) => ({
       ...item,
       count: item.key === "missing_timestamps"
@@ -188,11 +205,12 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
           : item.key === "negative_values"
             ? rowDetails.negativeValueRows.length
           : item.key === "duplicate_timestamps"
-            ? rowDetails.duplicateTimestamps.length
+            ? duplicateFallbackCount
             : item.count,
     }));
     fallback.missingTimestamps = fallback.issueBreakdown.find((item) => item.key === "missing_timestamps")?.count || 0;
     fallback.missingDataRows = buildMissingDataRows({}, rowDetails);
+    fallback.duplicateTimestamps = kind === "class" ? [] : rowDetails.duplicateTimestamps;
     fallback.totalIssues = fallback.issueBreakdown.reduce((sum, item) => sum + item.count, 0);
     fallback.qualityScore = computeQualityScore(fallback.totalIssues, fallback.totalRows);
     fallback.validationStatus = deriveValidationStatus(report, fallback.totalIssues);
@@ -207,7 +225,11 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     : parseMissingIntervalsFromMessages(messages);
 
   const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
-  const duplicateCount = Number(details.duplicate_timestamp_count) || rowDetails.duplicateTimestamps.length;
+  const reportDuplicateCount = Number(details.duplicate_timestamp_count);
+  const hasReportDuplicateCount = Number.isFinite(reportDuplicateCount);
+  const duplicateCount = hasReportDuplicateCount
+    ? reportDuplicateCount
+    : (kind === "class" ? 0 : rowDetails.duplicateTimestamps.length);
   const missingTimestampCount = Number(details.missing_timestamp_count) || rowDetails.missingTimestampRows.length;
   const missingDataCount = Number(details.missing_data_count) || (
     (Number(details.missing_interval_count) || missingIntervalTimestamps.length)
@@ -257,7 +279,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     missingDataRows,
     negativeValueRows: rowDetails.negativeValueRows,
     gapRanges,
-    duplicateTimestamps: rowDetails.duplicateTimestamps,
+    duplicateTimestamps: hasReportDuplicateCount ? [] : (kind === "class" ? [] : rowDetails.duplicateTimestamps),
     issueBreakdown,
     totalIssues,
     qualityScore: computeQualityScore(totalIssues, fallback.totalRows),
@@ -411,11 +433,24 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
     [analyticsRows, fileId],
   );
+  const activeTransId = String(
+    activeFile?.transId
+    || activeFile?.source_trans_id
+    || activeFile?.run_trans_id
+    || "",
+  ).trim();
   const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
-  const rawRows = useMemo(
+  const normalizedRows = useMemo(
     () => normalizeMcAnalyticsRows(activeFile?.rows ?? []),
     [activeFile],
   );
+  const rawRows = useMemo(() => {
+    if (!activeTransId) return normalizedRows;
+    return normalizedRows.filter((row) => {
+      const rowTransId = String(row?.__sourceTransId || row?.source_trans_id || row?.run_trans_id || "").trim();
+      return !rowTransId || rowTransId === activeTransId;
+    });
+  }, [activeTransId, normalizedRows]);
   const fileHasDirectionToken = useMemo(
     () => hasDirectionTokenInFileName(activeFile?.fileName),
     [activeFile?.fileName],
@@ -927,8 +962,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       activeFile?.validation_report,
       suddenShiftMetrics,
       rawRows,
+      kind,
+      activeTransId,
     );
-  }, [activeFile?.validation_report, suddenShiftMetrics, rawRows]);
+  }, [activeFile?.validation_report, suddenShiftMetrics, rawRows, kind, activeTransId]);
 
   const volumeAnomalies = useMemo(() => {
     if (!showAnomaliesOnly) return suddenShiftMetrics;

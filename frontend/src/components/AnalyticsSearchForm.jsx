@@ -1,7 +1,9 @@
 export default function AnalyticsSearchForm({
   projectId,
+  projectIdNotApplicable = false,
   locationId = "",
   onProjectIdChange,
+  onProjectIdNotApplicableChange,
   onLocationIdChange,
   onSearch,
   loading,
@@ -31,7 +33,7 @@ export default function AnalyticsSearchForm({
         <div className="sm:col-span-1">
           <p className={`text-xs font-semibold uppercase tracking-wider mb-1 ${theme.textMuted}`}>Project ID</p>
           <input
-            value={projectId}
+            value={projectIdNotApplicable ? "" : projectId}
             onChange={(event) => onProjectIdChange(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") void onSearch();
@@ -39,8 +41,18 @@ export default function AnalyticsSearchForm({
             className={`w-full rounded-xl border px-3 py-2.5 text-sm transition-colors ${
               d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
             }`}
-            placeholder={projectPlaceholder}
+            placeholder={projectIdNotApplicable ? "" : projectPlaceholder}
+            disabled={projectIdNotApplicable}
           />
+          <label className={`mt-2 inline-flex items-center gap-2 text-xs font-medium ${d ? "text-slate-300" : "text-slate-600"}`}>
+            <input
+              type="checkbox"
+              checked={Boolean(projectIdNotApplicable)}
+              onChange={(event) => onProjectIdNotApplicableChange?.(event.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+            No Project ID applicable
+          </label>
         </div>
         {showLocationId ? (
           <div className="sm:col-span-1">

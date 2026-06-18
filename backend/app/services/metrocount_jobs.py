@@ -98,6 +98,7 @@ def mc_dim_extra_payload(
     appended: bool | None = None,
     loc_id: str | None = None,
     raw_text: str | None = None,
+    validation_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Minimal dim_job_trans payload extras for MetroCount source files."""
     return _compact_payload(
@@ -109,6 +110,7 @@ def mc_dim_extra_payload(
             "appended": appended or None,
             "loc_id": loc_id,
             "raw_text": raw_text,
+            "validation_report": validation_report,
         }
     )
 
@@ -477,6 +479,7 @@ def process_metrocount_payload(
                 or (result.get("meta") or {}).get("raw_text")
                 or payload.decode("utf-8")
             ),
+            validation_report=result.get("validation_report"),
         )
         source_dim.status = "downloaded"
         source_dim.file_name = filename

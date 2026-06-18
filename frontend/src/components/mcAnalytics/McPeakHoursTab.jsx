@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
 } from "recharts";
 import { chartIntervalBucketKey, fmtHour, fmtIntervalLabel } from "./utils.js";
 import { Clock3, Moon, TrendingUp, TrendingDown, BarChart2 } from "lucide-react";
@@ -98,15 +98,24 @@ export default function McPeakHoursTab({
       let totalCount = 0;
       let peakCount = 0;
       let peakLabel = "—";
+      let peakSlot = -1;
       rowsBySlot.forEach((slotRow) => {
         const value = Number(slotRow[key]) || 0;
         totalCount += value;
         if (value > peakCount) {
           peakCount = value;
           peakLabel = slotRow.label;
+          peakSlot = slotRow.slot;
         }
       });
-      return { key, color, totalCount, peakCount, peakLabel };
+      return {
+        key,
+        color,
+        totalCount,
+        peakCount,
+        peakLabel,
+        peakSlot,
+      };
     }).filter((item) => item.totalCount > 0);
 
     return { slotMinutes, rowsBySlot, series };
@@ -133,6 +142,10 @@ export default function McPeakHoursTab({
   };
 
   const focusedClassKey = pinnedClassKey || hoverClassKey;
+  const focusedClassPeak = useMemo(
+    () => classChartModel.series.find((series) => series.key === focusedClassKey) || null,
+    [classChartModel.series, focusedClassKey],
+  );
   const chartMaxY = useMemo(() => {
     if (!classChartModel.rowsBySlot.length) return 10;
     if (focusedClassKey) {
@@ -322,6 +335,22 @@ export default function McPeakHoursTab({
                       allowDecimals={false}
                     />
                     <Tooltip content={classTooltip} />
+                    {focusedClassPeak && focusedClassPeak.peakCount > 0 && (
+                      <ReferenceLine
+                        x={focusedClassPeak.peakLabel}
+                        stroke={focusedClassPeak.color}
+                        strokeDasharray="4 4"
+                        strokeWidth={1.6}
+                        ifOverflow="extendDomain"
+                        label={{
+                          value: `${focusedClassPeak.key} peak`,
+                          position: "insideTopRight",
+                          fill: focusedClassPeak.color,
+                          fontSize: 10,
+                          fontWeight: 700,
+                        }}
+                      />
+                    )}
                     {classChartModel.series.map((series) => {
                       const hasFocus = Boolean(focusedClassKey);
                       const focused = focusedClassKey === series.key;
@@ -334,17 +363,30 @@ export default function McPeakHoursTab({
                           stroke={series.color}
                           strokeWidth={focused ? 2.8 : 1.4}
                           strokeOpacity={hasFocus ? (focused ? 1 : 0.18) : 0.62}
-                          dot={focused ? { r: 2 } : false}
-                          activeDot={focused ? { r: 3 } : false}
+                          dot={focused ? ({ cx, cy, payload, value }) => {
+                            const numeric = Number(value) || 0;
+                            if (numeric <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+                            const isPeak = payload?.slot === focusedClassPeak?.peakSlot;
+                            if (!isPeak) {
+                              return <circle cx={cx} cy={cy} r={1.8} fill={series.color} fillOpacity={0.9} />;
+                            }
+                            return (
+                              <g>
+                                <circle cx={cx} cy={cy} r={9} fill={series.color} fillOpacity={0.16} />
+                                <circle cx={cx} cy={cy} r={5} fill={series.color} stroke={d ? "#f8fafc" : "#0f172a"} strokeWidth={1.8} />
+                              </g>
+                            );
+                          } : false}
+                          activeDot={focused ? { r: 5, strokeWidth: 2 } : false}
                           label={focused ? ({ x, y, value }) => {
                             const numeric = Number(value) || 0;
                             if (numeric <= 0) return null;
                             return (
                               <text
                                 x={x}
-                                y={y - 6}
+                                y={y - 8}
                                 textAnchor="middle"
-                                fontSize={8}
+                                fontSize={10}
                                 fontWeight={700}
                                 fill={d ? "#cbd5e1" : "#334155"}
                               >

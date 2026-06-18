@@ -198,6 +198,10 @@ def _metrocount_dashboard_payload(
                   d.file_name,
                   d.created_at,
                   COALESCE(
+                    d.payload->'validation_report',
+                    d.payload->'result'->'validation_report'
+                  ) AS validation_report,
+                  COALESCE(
                     NULLIF(d.payload->>'loc_index', ''),
                     (
                       SELECT dl.loc_index
@@ -241,7 +245,7 @@ def _metrocount_dashboard_payload(
 
         files: list[dict[str, Any]] = []
         latest_by_loc_and_kind: set[tuple[str, str]] = set()
-        for trans_id, file_name, created_at, resolved_loc_index in rows:
+        for trans_id, file_name, created_at, validation_report, resolved_loc_index in rows:
             db_rows = _mc_rows_for_trans(conn, trans_id=str(trans_id))
             if not db_rows:
                 continue
@@ -263,6 +267,7 @@ def _metrocount_dashboard_payload(
                     "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
                     "loc_index": file_loc_index,
                     "kind": kind,
+                    "validation_report": validation_report if isinstance(validation_report, dict) else None,
                     "rows": db_rows,
                 }
             )
