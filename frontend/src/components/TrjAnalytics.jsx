@@ -37,14 +37,15 @@ const SPEED_CLASS_COLORS = [
   "#84cc16", "#c084fc", "#14b8a6", "#f97316", "#e879f9",
   "#facc15", "#4ade80", "#fda4af",
 ];
-// Colors for the per-direction volume filter pills (keyed by direction value).
-// Leading color avoids blue (the "All" aggregate line) and red/orange (the
-// sudden-change overlay) so the first direction (NT) stays distinct from both.
-const DIRECTION_COLORS = ["#eab308", "#a78bfa", "#34d399", "#f472b6", "#22d3ee", "#fb7185"];
-const directionColor = (dir) => {
+// Overview Volume Over Time colors for per-direction filter pills/lines.
+// Keep these away from mustard/yellow/orange so direction lines never blend into
+// the sudden-change overlays.
+const OVERVIEW_VOLUME_DIRECTION_COLORS = ["#8b5cf6", "#14b8a6", "#22c55e", "#06b6d4", "#6366f1", "#10b981"];
+const overviewVolumeDirectionColor = (dir) => {
   const num = Number(dir);
-  return DIRECTION_COLORS[(Number.isFinite(num) ? num - 1 : 0) % DIRECTION_COLORS.length] || "#64748b";
+  return OVERVIEW_VOLUME_DIRECTION_COLORS[(Number.isFinite(num) ? num - 1 : 0) % OVERVIEW_VOLUME_DIRECTION_COLORS.length] || "#64748b";
 };
+const VOLUME_ANOMALY_COLOR = "#FFA600";
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 // `detail` mirrors the per-issue formatters in TrjDbValidation.jsx so the Issue
@@ -2063,7 +2064,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
   // ── Styles ─────────────────────────────────────────────────────────
   // Per-direction sudden-change detection keyed on movement, so the multi-line
-  // Volume Over Time chart gets red overlay segments and a review list.
+  // Volume Over Time chart gets amber overlay segments and a review list.
   const directionAnomalies = useMemo(() => {
     // Series drawn on the chart: the aggregate "count" total plus each movement.
     const seriesKeys = ["count", ...movements];
@@ -2133,10 +2134,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       chartData[segment.index - 1][segment.key] = chartData[segment.index - 1][segment.series];
       chartData[segment.index][segment.key] = chartData[segment.index][segment.series];
     }
-    // A flat run gets a red line at 0 spanning its whole length (not just the
-    // entry edge), so the sustained outage reads as red across the chart.
+    // A flat run gets an amber line at 0 spanning its whole length (not
+    // just the entry edge), so the sustained outage reads across the chart.
     const flatSegments = flatlines.map((flat, idx) => ({
       ...flat,
+      type: "flatline",
       key: `${flat.series}Flatline${idx}`,
     }));
     for (const segment of flatSegments) {
@@ -2152,7 +2154,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const volumeChart = directionAnomalies;
   const volumeChartSpans = directionMissingFileSpans;
   // Series currently visible on the chart: "All" (aggregate count) plus each
-  // toggled-on direction. The red chart overlays are scoped to these (so a
+  // toggled-on direction. The amber overlays are scoped to these (so a
   // direction's flat-zero line only draws once that direction is toggled on).
   const visibleVolumeSeries = new Set([...(showAllVolume ? ["count"] : []), ...visibleDirections]);
   // The Sudden Change Review list is broader than the chart: a direction can
@@ -2278,7 +2280,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           All
         </button>
         {movements.map((dir) => {
-          const color = directionColor(movements.indexOf(dir) + 1);
+          const color = overviewVolumeDirectionColor(movements.indexOf(dir) + 1);
           const visible = visibleDirections.has(dir);
           return (
             <button
@@ -2773,7 +2775,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           type="monotone"
                           dataKey={dir}
                           name={dir}
-                          stroke={directionColor(movements.indexOf(dir) + 1)}
+                          stroke={overviewVolumeDirectionColor(movements.indexOf(dir) + 1)}
                           strokeWidth={2}
                           dot={false}
                           connectNulls={false}
@@ -2783,37 +2785,37 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     {volumeChart.changeSegments
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
                       .map((segment) => (
-                      <Line
-                        key={segment.key}
-                        type="linear"
-                        dataKey={segment.key}
-                        stroke="#FFA600"
-                        strokeWidth={4}
-                        fill="none"
-                        dot={false}
-                        activeDot={false}
-                        connectNulls={false}
-                        isAnimationActive={false}
-                        legendType="none"
-                      />
-                    ))}
+                        <Line
+                          key={segment.key}
+                          type="linear"
+                          dataKey={segment.key}
+                          stroke={VOLUME_ANOMALY_COLOR}
+                          strokeWidth={4}
+                          fill="none"
+                          dot={false}
+                          activeDot={false}
+                          connectNulls={false}
+                          isAnimationActive={false}
+                          legendType="none"
+                        />
+                      ))}
                     {(volumeChart.flatSegments || [])
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
                       .map((segment) => (
-                      <Line
-                        key={segment.key}
-                        type="linear"
-                        dataKey={segment.key}
-                        stroke="#FFA600"
-                        strokeWidth={4}
-                        fill="none"
-                        dot={false}
-                        activeDot={false}
-                        connectNulls
-                        isAnimationActive={false}
-                        legendType="none"
-                      />
-                    ))}
+                        <Line
+                          key={segment.key}
+                          type="linear"
+                          dataKey={segment.key}
+                          stroke={VOLUME_ANOMALY_COLOR}
+                          strokeWidth={4}
+                          fill="none"
+                          dot={false}
+                          activeDot={false}
+                          connectNulls
+                          isAnimationActive={false}
+                          legendType="none"
+                        />
+                      ))}
                     <Brush
                       dataKey="label"
                       height={22}
@@ -2830,14 +2832,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   </p>
                   {visibleVolumeAnomalies.length > 0 ? (
                     <div className={`space-y-1.5 max-h-28 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-                      {visibleVolumeAnomalies.map((anomaly, idx) => (
-                        <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
-                          <span className="w-2 h-2 rounded-full bg-red-500" />
+                      {visibleVolumeAnomalies.map((anomaly, idx) => {
+                        const eventColor = VOLUME_ANOMALY_COLOR;
+                        return (
+                          <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: eventColor }} />
                           {anomaly.direction && <span className="font-semibold">{anomaly.direction}</span>}
                           <span className="font-medium">{anomaly.label}</span>
-                          <span className={`uppercase text-[9px] font-bold ${
-                            anomaly.type === "flatline" ? "text-red-500" : anomaly.type === "drop" ? "text-red-400" : "text-orange-400"
-                          }`}>
+                          <span className="uppercase text-[9px] font-bold" style={{ color: eventColor }}>
                             {anomaly.type}
                           </span>
                           {anomaly.type === "flatline" ? (
@@ -2849,13 +2851,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                               <span className={d ? "text-slate-400" : "text-slate-500"}>
                                 local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
                               </span>
-                              <span className="ml-auto font-semibold text-red-400">
+                              <span className="ml-auto font-semibold" style={{ color: eventColor }}>
                                 {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
                               </span>
                             </>
                           )}
-                        </div>
-                      ))}
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : (
                     <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
