@@ -564,7 +564,7 @@ def _ensure_trans_object_ids(batch: list[dict[str, Any]]) -> None:
 
 
 def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
-    """Insert movement/count rows into trans_object before tbl_job_trans (dual-write phase)."""
+    """Insert movement/count rows into tbl_trans_object before tbl_job_trans (dual-write phase)."""
     if not batch:
         return
     _ensure_trans_object_ids(batch)
@@ -590,7 +590,7 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
 
 
 def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
-    """Fast path: PostgreSQL COPY for trans_object rows."""
+    """Fast path: PostgreSQL COPY for tbl_trans_object rows."""
     if not batch:
         return 0
     raw_conn = getattr(conn, "connection", None)
@@ -913,6 +913,7 @@ def plot_locations_list(
                     county=fields.get("loc_county"),
                     source_file=filename,
                     dim_payload=dim_payload,
+                    dedupe_by_index_only=True,
                 )
                 dim_loc_rows += 1
 

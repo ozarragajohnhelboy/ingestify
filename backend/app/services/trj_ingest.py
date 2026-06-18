@@ -533,6 +533,7 @@ def _ingest_trj_blob_to_database(
     index: int,
     blob: Any,
     run_trans_id: Any,
+    loc_id: Any = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> _TrjFileIngestResult:
     object_name, file_name, source = _blob_source(blob)
@@ -572,7 +573,7 @@ def _ingest_trj_blob_to_database(
                 payload={"trajectory_count": len(rows)},
                 sync_project_from_source=False,
             )
-            job_trans_store.insert_trj_transactions(session, dim=dim_file, rows=rows)
+            job_trans_store.insert_trj_transactions(session, dim=dim_file, rows=rows, loc_id=loc_id)
             write_duration_ms = int((time.perf_counter() - t0) * 1000)
         finally:
             _remove_temp_file(local_path)
@@ -613,6 +614,7 @@ def _ingest_trj_blobs_concurrently(
     *,
     blobs: list[Any],
     run_trans_id: Any,
+    loc_id: Any = None,
     max_concurrent_files: int,
     cancel_check: Callable[[], bool] | None = None,
     on_file_complete: Callable[[_TrjBatchIngestSummary, _TrjFileIngestResult, int, int], None] | None = None,
@@ -644,6 +646,7 @@ def _ingest_trj_blobs_concurrently(
             index=index,
             blob=blob,
             run_trans_id=run_trans_id,
+            loc_id=loc_id,
             cancel_check=cancel_check,
         )
         futures[future] = (index, blob)
@@ -712,8 +715,9 @@ def _write_parsed_trj_batch(
     *,
     run: DimJobTrans,
     parsed_files: list[_TrjParsedFileResult],
+    loc_id: Any = None,
 ) -> int:
-    row_groups: list[tuple[DimJobTrans, list[dict]]] = []
+    row_groups: list[tuple[DimJobTrans, list[dict], Any]] = []
     for parsed in parsed_files:
         capture_date = _parse_start_datetime_from_object_name(parsed.object_name)
         dim = job_trans_store.create_dim_job_trans(
@@ -729,7 +733,7 @@ def _write_parsed_trj_batch(
             payload={"trajectory_count": parsed.trajectory_count},
             sync_project_from_source=False,
         )
-        row_groups.append((dim, parsed.rows))
+        row_groups.append((dim, parsed.rows, loc_id))
     return job_trans_store.insert_trj_transaction_groups(db, row_groups=row_groups)
 
 
@@ -738,6 +742,7 @@ def _ingest_trj_blobs_optimized(
     *,
     blobs: Iterable[Any],
     run: DimJobTrans,
+    loc_id: Any = None,
     max_concurrent_files: int,
     parse_processes: int,
     copy_batch_files: int,
@@ -838,7 +843,7 @@ def _ingest_trj_blobs_optimized(
         if not parsed_batch:
             return
         t0 = time.perf_counter()
-        _write_parsed_trj_batch(db, run=run, parsed_files=parsed_batch)
+        _write_parsed_trj_batch(db, run=run, parsed_files=parsed_batch, loc_id=loc_id)
         summary.write_duration_ms += int((time.perf_counter() - t0) * 1000)
         parsed_batch.clear()
 
@@ -1083,6 +1088,11 @@ def ingest_trj_files_to_database(
         )
 
     project = job_trans_store.ensure_project(db, project_id, created_by=created_by)
+    loc_id = job_trans_store.ensure_trj_loc_id(
+        db,
+        project_ref=project.proj_id if project else project_id,
+        location_index=location_id,
+    )
 
     # Always process all detected TRJ files (the same file/project/location may
     # be ingested again, creating another set of tbl_job_trans rows).
@@ -1114,7 +1124,6 @@ def ingest_trj_files_to_database(
         trj_ingest_job._payload_set("project_name", project.project_code)
     trj_ingest_job.extra_params = {
         "project_id": project_id,
-        "location_id": location_id,
         "source_prefixes": source_prefix_values,
         "duplicate_check_basis": "disabled",
     }
@@ -1205,6 +1214,7 @@ def ingest_trj_files_to_database(
                 db,
                 blobs=blobs_to_process,
                 run=trj_ingest_job,
+                loc_id=loc_id,
                 max_concurrent_files=max_concurrent_files,
                 parse_processes=parse_processes,
                 copy_batch_files=copy_batch_files,
@@ -1218,6 +1228,7 @@ def ingest_trj_files_to_database(
             summary = _ingest_trj_blobs_concurrently(
                 blobs=list(blobs_to_process),
                 run_trans_id=trj_ingest_job.trans_id,
+                loc_id=loc_id,
                 max_concurrent_files=max_concurrent_files,
                 cancel_check=cancel_check,
                 on_file_complete=_on_file_complete,

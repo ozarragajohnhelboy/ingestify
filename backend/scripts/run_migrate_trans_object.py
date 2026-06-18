@@ -24,8 +24,8 @@ STATEMENTS = [
         count_value INTEGER
     )
     """,
-    "CREATE INDEX IF NOT EXISTS idx_trans_object_trans_id ON tbl_trans_object (trans_id)",
-    "CREATE INDEX IF NOT EXISTS idx_trans_object_movement ON tbl_trans_object (movement)",
+    "CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_trans_id ON tbl_trans_object (trans_id)",
+    "CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_movement ON tbl_trans_object (movement)",
     "ALTER TABLE tbl_job_trans ADD COLUMN IF NOT EXISTS trans_object_id UUID",
     """
     DO $$
@@ -66,7 +66,7 @@ def main() -> None:
             print("OK:", stmt.strip().split("\n")[0][:72])
 
     with engine.connect() as conn:
-        trans_object = conn.execute(
+        tbl_trans_object = conn.execute(
             text("SELECT to_regclass('public.tbl_trans_object') IS NOT NULL")
         ).scalar()
         col = conn.execute(
@@ -82,7 +82,7 @@ def main() -> None:
                 """
             )
         ).scalar()
-    print("tbl_trans_object table:", bool(trans_object))
+    print("tbl_trans_object table:", bool(tbl_trans_object))
     print("tbl_job_trans.trans_object_id:", bool(col))
 
 
