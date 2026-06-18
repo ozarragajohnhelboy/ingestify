@@ -142,6 +142,19 @@ function heatColorAt(t) {
   return `rgb(${rgb.join(",")})`;
 }
 
+// Speed Overview heat scale (ALG report style): 0 stays green, but ANY non-zero
+// value jumps straight to yellow and then ramps yellow → orange → red with
+// magnitude. The plain heatColorAt() interpolation starts at green, so a single
+// vehicle against a large peak (e.g. 1 / 230) would render as green; here the
+// first third of the gradient (green → yellow) is reserved for zero so the
+// smallest real count is already yellow.
+function speedHeatColor(value, max) {
+  if (!(value > 0)) return heatColorAt(0);
+  const yellow = 1 / (HEAT_STOPS.length - 1); // first non-green stop
+  if (!(max > 0)) return heatColorAt(yellow);
+  return heatColorAt(yellow + (value / max) * (1 - yellow));
+}
+
 // Compact percentage label for the class-composition cells. Keeps the value
 // readable inside a 24px box: rounds to whole %, but never collapses a real
 // (non-zero) share to "0" — tiny shares render as "<1".
@@ -428,7 +441,7 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
             value: val,
             display: val === 0 ? "0" : fmtHeatVal(val),
             missing: row.missing,
-            color: heatColorAt(speedDist.max > 0 ? val / speedDist.max : 0),
+            color: speedHeatColor(val, speedDist.max),
             primary: `${val.toLocaleString()} veh`,
             secondary: `${SPEED_DIST_BINS[idx].label} mph`,
           })),
@@ -455,7 +468,7 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
             value: pct,
             display: pct === 0 ? "0" : pct.toFixed(1),
             missing: row.missing,
-            color: heatColorAt(speedDist.maxPct > 0 ? pct / speedDist.maxPct : 0),
+            color: speedHeatColor(pct, speedDist.maxPct),
             primary: pct >= 0.05 ? `${pct.toFixed(1)}%` : "0%",
             secondary: `${row.counts[idx].toLocaleString()} of ${row.total.toLocaleString()} veh · ${SPEED_DIST_BINS[idx].label} mph`,
           })),
@@ -680,12 +693,6 @@ function buildMissingFileSpans(data, labelKey = "label", missingKey = "missingFi
 
 function issueItemCount(items) {
   return Array.isArray(items) ? items.length : 0;
-}
-
-/** "FHWA7" / "C7" → "C7" for compact axis/legend labels. */
-function classShortLabel(label) {
-  const num = parseInt(String(label || "").replace(/^FHWA/i, "").replace(/^C/i, ""), 10);
-  return Number.isFinite(num) ? `C${num}` : String(label || "");
 }
 
 function median(values) {
@@ -1082,18 +1089,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       });
   }, [rows]);
 
-  // ── Distribution: class share (%), direction, lane, movement ─────────
-  const classShareData = useMemo(
-    () =>
-      classData.map((item, idx) => ({
-        label: classShortLabel(item.label),
-        fullLabel: item.label,
-        count: item.count,
-        fill: CLASS_COLORS[idx % CLASS_COLORS.length],
-      })),
-    [classData],
-  );
-
+  // ── Distribution: direction, lane, movement ─────────
   const directionSplitData = useMemo(() => {
     if (kind !== "class") return [];
     const totals = new Map();
@@ -1488,6 +1484,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             day: DAYS_FULL[date.getUTCDay()],
             short: DAYS[date.getUTCDay()],
             dateLabel: `${Number(month)}/${Number(day)}`,
+            tickLabel: `${Number(month)}/${Number(day)} ${DAYS[date.getUTCDay()]}`,
             count: 0,
           });
         }
@@ -1504,7 +1501,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       const dow = dt.getUTCDay();
       byDay[dow] += r.count_value ?? 0;
     }
-    return byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], count }));
+    return byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], tickLabel: DAYS[i], count }));
   }, [rows, timeMode]);
 
   // ── Peak Hours Analysis ────────────────────────────────────────────
@@ -2956,9 +2953,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <InteractiveHeatmap
                 d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                 title="Traffic Pattern — Hour × Day of Week"
-                rowLabelWidthClass="w-9"
+                rowLabelWidthClass={timeMode === "raw" ? "w-16" : "w-9"}
                 cellWidthClass="w-7"
-                legendPadClass="pl-9"
+                legendPadClass={timeMode === "raw" ? "pl-16" : "pl-9"}
                 headerWrapClass={timeMode === "raw" ? "w-7 h-24 flex items-end justify-center text-[8px]" : "w-7 text-center text-[9px]"}
                 renderHeaderLabel={(col) => timeMode === "raw"
                   ? <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-4">{col.label}</span>
@@ -2966,7 +2963,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 columns={heatmap.columns.map((col) => ({ key: col.slot, slot: col.slot, label: col.label }))}
                 rows={heatmap.rows.map((row) => ({
                   key: row.key,
-                  label: row.label,
+                  label: row.dateLabel ? `${row.dateLabel} ${row.label}` : row.label,
                   cells: row.values.map((val, idx) => {
                     const missing = row.missing?.[idx];
                     return {
@@ -3348,30 +3345,27 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
               )}
 
-              {/* Class Share (%) */}
-              {classShareData.length > 0 && (
+              {/* Speed Distribution (volume by speed bin) */}
+              {speedVolumeData.length > 0 && (
                 <div className={`${card} p-4`}>
-                  <p className={secTitle}>Class Share</p>
+                  <p className={secTitle}>Speed Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
-                    <PieChart>
-                      <Pie
-                        data={classShareData}
-                        dataKey="count"
-                        nameKey="fullLabel"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={52}
-                        outerRadius={88}
-                        paddingAngle={1}
-                        stroke="none"
-                      >
-                        {classShareData.map((entry) => (
-                          <Cell key={entry.fullLabel} fill={entry.fill} />
-                        ))}
-                      </Pie>
-                      <Tooltip content={(props) => <ShareTip {...props} d={d} />} />
-                      <Legend wrapperStyle={{ fontSize: 11 }} iconType="circle" />
-                    </PieChart>
+                    <BarChart data={speedVolumeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                        angle={-90}
+                        textAnchor="end"
+                        height={58}
+                        interval={0}
+                      />
+                      <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                      <Bar dataKey="All" name="vehicles" fill={d ? "#22d3ee" : "#0891b2"} radius={[3, 3, 0, 0]} />
+                    </BarChart>
                   </ResponsiveContainer>
                 </div>
               )}
@@ -3445,14 +3439,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <div className={`${card} p-4`}>
                 <p className={secTitle}>{timeMode === "raw" ? "Date Distribution" : "Day of Week Distribution"}</p>
                 <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={dayOfWeekData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
+                  <BarChart data={dayOfWeekData} margin={{ top: 30, right: 4, bottom: timeMode === "raw" ? 28 : 0, left: -10 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
-                      dataKey="short"
+                      dataKey="tickLabel"
                       tick={{ fill: axisColor, fontSize: 10 }}
                       tickLine={false}
                       axisLine={false}
                       interval={0}
+                      angle={timeMode === "raw" ? -45 : 0}
+                      textAnchor={timeMode === "raw" ? "end" : "middle"}
+                      height={timeMode === "raw" ? 56 : 30}
                     />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
