@@ -140,7 +140,7 @@ def main() -> None:
             )
         ).scalars()
         print("tbl_job_trans columns now:", list(cols))
-        print("trans_object rows:", conn.execute(text("SELECT COUNT(*) FROM tbl_trans_object")).scalar())
+        print("tbl_trans_object rows:", conn.execute(text("SELECT COUNT(*) FROM tbl_trans_object")).scalar())
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ def test_classify_count_cell_negative() -> None:
     assert classify_count_cell("-10") == "negative"
     assert classify_count_cell("-100") == "negative"
     assert classify_count_cell(-5) == "negative"
-    assert classify_count_cell("-2.1") == "negative"
+    assert classify_count_cell("-2.1") == "decimal"
 
 
 def test_classify_count_cell_decimal() -> None:
@@ -172,7 +172,7 @@ def test_parse_tbl_payload_accepts_text_json_and_dict() -> None:
     assert _parse_tbl_payload("not-json") == {}
 
 
-def test_parse_csv_for_plot_skips_non_integer_count_cells() -> None:
+def test_parse_csv_for_plot_skips_decimal_and_invalid_count_cells() -> None:
     csv_bytes = (
         b"Unit Type:,Cars\r\n"
         b"Start Date:,01/01/2024\r\n"
@@ -186,13 +186,34 @@ def test_parse_csv_for_plot_skips_non_integer_count_cells() -> None:
         object_name="26-450017/Manual-counts/Cars/26-450017 Cars-001.csv",
         filename="26-450017 Cars-001.csv",
     )
-    assert len(rows) == 3
+    assert len(rows) == 4
     assert {(r["movement"], r["count_value"]) for r in rows} == {
         ("NL", 1),
         ("NT", 2),
         ("ST", 0),
+        ("NT", -2),
     }
-    assert all(r["payload"]["source_cell"] in {"1", "2", "0"} for r in rows)
+    nt_negative = next(
+        r for r in rows if r["movement"] == "NT" and r["payload"]["source_cell"] == "-2"
+    )
+    assert nt_negative["count_value"] == -2
+
+
+def test_parse_csv_for_plot_stores_negative_whole_numbers() -> None:
+    csv_bytes = (
+        b"Unit Type:,Cars\r\n"
+        b"Start Date:,01/01/2024\r\n"
+        b"Start Time:,08:00\r\n"
+        b"TIME,NL\r\n"
+        b"01/01/2024 08:00,-5\r\n"
+    ).replace(b"\r\n", b"\n")
+    _header, rows = parse_csv_for_plot(
+        csv_bytes,
+        object_name="26-450017/Manual-counts/Cars/26-450017 Cars-001.csv",
+        filename="26-450017 Cars-001.csv",
+    )
+    assert len(rows) == 1
+    assert rows[0]["count_value"] == -5
 
 
 def test_parse_csv_for_plot_stores_empty_cells_as_null() -> None:

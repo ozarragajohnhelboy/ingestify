@@ -197,3 +197,61 @@ def test_ensure_metrocount_dim_loc_skips_source_file_dedupe(monkeypatch):
 
     assert source_file_lookup["calls"] == 0
     assert len(conn.rows) == 1
+
+
+def test_locations_list_inserts_each_row_for_same_source_file(monkeypatch):
+    """Each Locations List row must get its own dim_loc (not collapse via source_file)."""
+    conn = _StatefulDimLocConn()
+    proj_id = "11111111-1111-1111-1111-111111111111"
+    source_file = "26-470119 Locations List.xlsx"
+    monkeypatch.setattr(db_plotter, "refresh_dim_loc_schema_cache", lambda: frozenset({"loc_index", "payload"}))
+    monkeypatch.setattr(db_plotter, "_dim_loc_has", lambda col: col in {"loc_index", "payload"})
+    monkeypatch.setattr(db_plotter, "_find_loc_id_by_streets", lambda *_a, **_k: None)
+    monkeypatch.setattr(db_plotter, "_find_loc_id_by_source_file", lambda *_a, **_k: None)
+
+    for idx, ns, ew in [("001", "Rankin Rd", "Main St"), ("002", "Oak Ave", "Pine St"), ("003", "Elm St", "Maple Dr")]:
+        db_plotter._ensure_dim_loc_location_index(
+            conn,
+            proj_id=proj_id,
+            location_index=idx,
+            ns=ns,
+            ew=ew,
+            city="Houston",
+            source_file=source_file,
+            dim_payload={"location_index": idx, "source": "locations_list", "source_file": source_file},
+            dedupe_by_index_only=True,
+        )
+
+    assert len(conn.rows) == 3
+    assert {row["loc_index"] for row in conn.rows} == {"001", "002", "003"}
+
+
+def test_locations_list_without_index_dedupe_collapses_same_source_file(monkeypatch):
+    """Regression: source_file dedupe must not apply to multi-row Locations List uploads."""
+    conn = _StatefulDimLocConn()
+    proj_id = "11111111-1111-1111-1111-111111111111"
+    source_file = "26-470119 Locations List.xlsx"
+    monkeypatch.setattr(db_plotter, "refresh_dim_loc_schema_cache", lambda: frozenset({"loc_index", "payload"}))
+    monkeypatch.setattr(db_plotter, "_dim_loc_has", lambda col: col in {"loc_index", "payload"})
+    monkeypatch.setattr(db_plotter, "_find_loc_id_by_streets", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        db_plotter,
+        "_find_loc_id_by_source_file",
+        lambda *_a, **_k: conn.rows[0]["loc_id"] if conn.rows else None,
+    )
+
+    for idx, ns, ew in [("001", "Rankin Rd", "Main St"), ("002", "Oak Ave", "Pine St")]:
+        db_plotter._ensure_dim_loc_location_index(
+            conn,
+            proj_id=proj_id,
+            location_index=idx,
+            ns=ns,
+            ew=ew,
+            city="Houston",
+            source_file=source_file,
+            dim_payload={"location_index": idx, "source": "locations_list", "source_file": source_file},
+            dedupe_by_index_only=False,
+        )
+
+    assert len(conn.rows) == 1
+    assert conn.rows[0]["loc_index"] == "002"

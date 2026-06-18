@@ -455,8 +455,8 @@ class DimJobTrans(Base):
 class TransObject(Base):
     __tablename__ = "tbl_trans_object"
     __table_args__ = (
-        Index("idx_trans_object_trans_id", "trans_id"),
-        Index("idx_trans_object_movement", "movement"),
+        Index("idx_tbl_trans_object_trans_id", "trans_id"),
+        Index("idx_tbl_trans_object_movement", "movement"),
     )
 
     trans_object_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

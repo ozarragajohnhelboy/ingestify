@@ -52,7 +52,12 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
           amPeak: d ? "#f472b6" : "#be185d",
           pmPeak: d ? "#c084fc" : "#9333ea",
         };
-        const barCountLabel = ({ x, y, width, value }) => {
+        const pinnedRange = statPinned?.dayKey === day.dayKey ? statPinned : null;
+        const hoverRange = statHover?.dayKey === day.dayKey ? statHover : null;
+        const range = pinnedRange || hoverRange || null;
+        const dayMissingSpans = buildMissingFileSpans(day.intervals);
+        const barCountLabel = ({ x, y, width, value, index }) => {
+          if (!range || index == null || index < range.start || index >= range.end) return null;
           const numeric = Number(value);
           if (!Number.isFinite(numeric) || numeric <= 0) return null;
           return (
@@ -68,10 +73,6 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
             </text>
           );
         };
-        const pinnedRange = statPinned?.dayKey === day.dayKey ? statPinned : null;
-        const hoverRange = statHover?.dayKey === day.dayKey ? statHover : null;
-        const range = pinnedRange || hoverRange || null;
-        const dayMissingSpans = buildMissingFileSpans(day.intervals);
 
         return (
           <div key={day.dayKey} className="flex flex-col lg:flex-row gap-4">
@@ -123,7 +124,7 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                           });
                           setStatHover(null);
                         }}
-                        className={`transition-colors duration-150 ${
+                        className={`${
                           blk.covered ? "cursor-pointer" : ""
                         } ${blkActive ? (d ? "bg-slate-700/40" : "bg-slate-100") : ""}`}
                       >
@@ -243,6 +244,8 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                     />
                     <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
                     <Tooltip
+                      isAnimationActive={false}
+                      animationDuration={0}
                       cursor={{ fill: d ? "rgba(148,163,184,0.1)" : "rgba(148,163,184,0.15)" }}
                       content={(props) => <ChartTip {...props} d={d} />}
                     />
@@ -270,7 +273,6 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                             strokeWidth={stroke ? 2 : undefined}
                             fillOpacity={inRange ? 1 : 0.15}
                             strokeOpacity={inRange ? 1 : 0.15}
-                            style={{ transition: "fill-opacity 150ms ease" }}
                           />
                         );
                       })}

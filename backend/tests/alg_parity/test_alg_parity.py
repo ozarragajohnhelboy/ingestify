@@ -312,6 +312,9 @@ def test_parse_sample_locations_list_xlsx_headers_and_movements():
         return
     rows = parse_locations_list_bytes(sample.read_bytes(), sample.name, "26-470119")
     assert len(rows) >= 1
+    if len(rows) >= 2:
+        indexes = {row["location_number"] for row in rows}
+        assert len(indexes) == len(rows), "each parsed row should have a distinct location number"
     first = rows[0]
     assert first["project_id"] == "26-470119-001"
     assert first["location_number"] == "001"

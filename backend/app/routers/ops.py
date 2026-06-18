@@ -433,6 +433,144 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
     )
 
 
+class ProjectLocationRow(BaseModel):
+    loc_id: str
+    loc_index: str
+    loc_city: str | None = None
+    loc_county: str | None = None
+    loc_street_ns: str | None = None
+    loc_street_ew: str | None = None
+    address_label: str
+    geocode_query: str
+
+
+class ProjectLocationsResponse(BaseModel):
+    project_id: str
+    locations: list[ProjectLocationRow]
+
+
+def _first_street_segment(value: str | None) -> str:
+    """Normalize slash-separated street aliases from dim_loc.
+
+    - Two or more ``/`` characters: use only the first segment.
+    - Exactly one ``/``: keep the full value (both names as one).
+    """
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if text.count("/") >= 2:
+        return text.split("/")[0].strip()
+    return text
+
+
+def _format_dim_loc_address(
+    *,
+    loc_index: str,
+    loc_city: str | None,
+    loc_county: str | None,
+    loc_street_ns: str | None,
+    loc_street_ew: str | None,
+) -> tuple[str, str]:
+    """Return (display label, geocoder query) for a dim_loc row."""
+    ns = _first_street_segment(loc_street_ns)
+    ew = _first_street_segment(loc_street_ew)
+    city = (loc_city or "").strip()
+    county = (loc_county or "").strip()
+    street = ""
+    geocode_street = ""
+    if ns and ew:
+        street = f"{ns} & {ew}"
+        geocode_street = f"{ns} and {ew}"
+    elif ns or ew:
+        street = ns or ew
+        geocode_street = street
+    label_parts = [p for p in [street, city, county] if p]
+    if label_parts:
+        label = ", ".join(label_parts)
+        geocode_parts = [p for p in [geocode_street or street, city, county] if p]
+        geocode = ", ".join(geocode_parts)
+    else:
+        label = f"Loc {loc_index}" if loc_index else "Unknown location"
+        geocode = label
+    return label, geocode
+
+
+@router.get("/project-locations", response_model=ProjectLocationsResponse)
+def list_project_locations(project_id: str) -> ProjectLocationsResponse:
+    project_code = str(project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    with engine.connect() as conn:
+        project_row = conn.execute(
+            text(
+                """
+                SELECT p.proj_id, p.project_code
+                FROM dim_proj p
+                WHERE LOWER(COALESCE(p.project_code, '')) = LOWER(:project_id)
+                LIMIT 1
+                """
+            ),
+            {"project_id": project_code},
+        ).fetchone()
+        if not project_row:
+            raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found in dim_proj.")
+
+        rows = conn.execute(
+            text(
+                """
+                SELECT
+                  l.loc_id::text AS loc_id,
+                  COALESCE(NULLIF(BTRIM(l.loc_index), ''), NULLIF(BTRIM(l.payload->>'location_index'), '')) AS loc_index,
+                  l.loc_city,
+                  l.loc_county,
+                  l.loc_street_ns,
+                  l.loc_street_ew
+                FROM dim_loc l
+                WHERE l.proj_id = :proj_id
+                  AND (
+                    NULLIF(BTRIM(l.loc_index), '') IS NOT NULL
+                    OR NULLIF(BTRIM(l.payload->>'location_index'), '') IS NOT NULL
+                  )
+                ORDER BY loc_index ASC NULLS LAST, l.created_at ASC NULLS LAST, l.loc_id ASC
+                """
+            ),
+            {"proj_id": project_row[0]},
+        ).fetchall()
+
+    locations: list[ProjectLocationRow] = []
+    for loc_id, loc_index, loc_city, loc_county, loc_street_ns, loc_street_ew in rows:
+        index_text = str(loc_index or "").strip()
+        loc_id_text = str(loc_id or "").strip()
+        if not index_text or not loc_id_text:
+            continue
+        address_label, geocode_query = _format_dim_loc_address(
+            loc_index=index_text,
+            loc_city=str(loc_city) if loc_city is not None else None,
+            loc_county=str(loc_county) if loc_county is not None else None,
+            loc_street_ns=str(loc_street_ns) if loc_street_ns is not None else None,
+            loc_street_ew=str(loc_street_ew) if loc_street_ew is not None else None,
+        )
+        locations.append(
+            ProjectLocationRow(
+                loc_id=loc_id_text,
+                loc_index=index_text,
+                loc_city=str(loc_city).strip() if loc_city else None,
+                loc_county=str(loc_county).strip() if loc_county else None,
+                loc_street_ns=str(loc_street_ns).strip() if loc_street_ns else None,
+                loc_street_ew=str(loc_street_ew).strip() if loc_street_ew else None,
+                address_label=address_label,
+                geocode_query=geocode_query,
+            )
+        )
+
+    return ProjectLocationsResponse(project_id=str(project_row[1]), locations=locations)
+
+
 class McRawFileResponse(BaseModel):
     trans_id: str
     file_name: str

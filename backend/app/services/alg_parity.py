@@ -225,18 +225,18 @@ def classify_count_cell(raw: Any) -> str:
     except ValueError:
         return "invalid"
 
-    if val < 0:
-        return "negative"
     if val != int(val):
         return "decimal"
     if _DECIMAL_COUNT_RE.fullmatch(text):
         return "decimal"
+    if val < 0:
+        return "negative"
     return "integer"
 
 
 def parse_plottable_int(value: str) -> int | None:
-    """Return a non-negative whole-number count for DB insert, or None if not plottable."""
-    if classify_count_cell(value) != "integer":
+    """Return a whole-number count for DB insert (negative allowed), or None if not plottable."""
+    if classify_count_cell(value) not in ("integer", "negative"):
         return None
     return int(float(count_cell_text(value)))
 
@@ -523,7 +523,7 @@ def iter_csv_count_rows_from_bytes(
         kind = classify_count_cell(source_cell)
         if kind == "empty":
             count_value = None
-        elif kind == "integer":
+        elif kind in ("integer", "negative"):
             count_value = parse_plottable_int(source_cell)
             if count_value is None:
                 continue
