@@ -25,8 +25,9 @@ export const browseGcs = (prefix = "", signal, includeTrjSummary = false) =>
 
 /**
  * @param {string} query
+ * @param {string} [prefix]
  * @param {AbortSignal} [signal]
- * @returns {Promise<{ bucket: string; query: string; folders: string[] }>}
+ * @returns {Promise<{ bucket: string; query: string; prefix?: string; folders: string[] }>}
  */
-export const searchTrjFolders = (query, signal) =>
-  api.get("/gcs/search-trj-folders", { params: { query }, signal }).then((r) => r.data);
+export const searchTrjFolders = (query, prefix = "", signal) =>
+  api.get("/gcs/search-trj-folders", { params: { query, prefix }, signal }).then((r) => r.data);

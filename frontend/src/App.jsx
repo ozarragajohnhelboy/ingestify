@@ -530,6 +530,7 @@ export default function App() {
               validation_report: row.validation_report || null,
               run_trans_id: row.run_trans_id || null,
               source_trans_id: row.source_trans_id || null,
+              transId: row.source_trans_id || row.run_trans_id || null,
               existing_trans_id: row.existing_trans_id || null,
             }))
           : []),

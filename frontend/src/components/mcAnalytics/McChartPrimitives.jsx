@@ -1,17 +1,17 @@
 ﻿import { useEffect, useRef, useState } from "react";
 import { CHART_OPTIONS, FHWA_NAMES } from "./constants.js";
-import { chartSlotWidth } from "./utils.js";
+import { chartSlotWidth, missingStripeBackground } from "./utils.js";
 
 export function GapBadge({ count, d }) {
   if (!count) return null;
   return (
     <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-      d ? "bg-red-900/30 border-red-700/50 text-red-300" : "bg-red-50 border-red-200 text-red-600"
+      d ? "bg-slate-700/40 border-slate-600/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
     }`}>
       <span className="inline-block w-3 h-3 rounded-sm border border-dashed shrink-0"
         style={{
-          borderColor: d ? "#ef4444" : "#dc2626",
-          background: `repeating-linear-gradient(45deg,${d?"rgba(239,68,68,0.35)":"rgba(220,38,38,0.2)"} 0px,${d?"rgba(239,68,68,0.35)":"rgba(220,38,38,0.2)"} 2px,transparent 2px,transparent 5px)`,
+          borderColor: d ? "#94a3b8" : "#64748b",
+          background: missingStripeBackground(d),
         }} />
       {count} gap{count > 1 ? "s" : ""}
     </span>
@@ -22,14 +22,14 @@ export function GapLegendBar({ count, d }) {
   if (!count) return null;
   return (
     <div className={`flex items-center gap-2 mt-2.5 px-3 py-2 rounded-lg ${
-      d ? "bg-red-950/30 border border-red-800/40" : "bg-red-50 border border-red-200"
+      d ? "bg-slate-800/40 border border-slate-600/40" : "bg-slate-100 border border-slate-300"
     }`}>
       <div className="w-5 h-4 rounded-sm border-2 border-dashed shrink-0" style={{
-        borderColor: d ? "#ef4444" : "#dc2626",
-        background: `repeating-linear-gradient(45deg,${d?"rgba(239,68,68,0.3)":"rgba(220,38,38,0.15)"} 0px,${d?"rgba(239,68,68,0.3)":"rgba(220,38,38,0.15)"} 3px,transparent 3px,transparent 7px)`,
+        borderColor: d ? "#94a3b8" : "#64748b",
+        background: missingStripeBackground(d),
       }} />
-      <span className={`text-[11px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
-        {count} missing interval{count > 1 ? "s" : ""} - red shaded areas indicate data gaps in the database
+      <span className={`text-[11px] font-semibold ${d ? "text-slate-400" : "text-slate-600"}`}>
+        {count} missing interval{count > 1 ? "s" : ""} — gray shaded areas indicate data gaps
       </span>
     </div>
   );
@@ -123,8 +123,8 @@ export function ClassTip({ active, payload, label, d, totalCount = 0 }) {
 export function GapGradientDef({ id, d: dark }) {
   return (
     <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stopColor={dark ? "#ef4444" : "#dc2626"} stopOpacity={0.38} />
-      <stop offset="100%" stopColor={dark ? "#ef4444" : "#dc2626"} stopOpacity={0.08} />
+      <stop offset="0%" stopColor={dark ? "#94a3b8" : "#64748b"} stopOpacity={0.38} />
+      <stop offset="100%" stopColor={dark ? "#94a3b8" : "#64748b"} stopOpacity={0.08} />
     </linearGradient>
   );
 }

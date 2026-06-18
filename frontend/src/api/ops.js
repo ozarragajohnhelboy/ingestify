@@ -17,3 +17,8 @@ export async function fetchProjectLocations(projectId) {
   });
   return data;
 }
+
+export async function fetchMcRawFile(transId) {
+  const { data } = await api.get(`/ops/metrocount/raw-file/${encodeURIComponent(transId)}`);
+  return data;
+}

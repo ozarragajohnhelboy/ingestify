@@ -89,11 +89,29 @@ export const CHART_OPTIONS = {
 export const CLASS_PALETTE_DARK  = ["#60a5fa","#34d399","#f59e0b","#a78bfa","#fb7185","#94a3b8","#22d3ee","#f472b6","#facc15","#4ade80","#c084fc","#f87171","#2dd4bf"];
 export const CLASS_PALETTE_LIGHT = ["#2563eb","#059669","#d97706","#7c3aed","#e11d48","#475569","#0891b2","#be185d","#ca8a04","#16a34a","#9333ea","#dc2626","#0f766e"];
 
+/** Cheddar-orange sudden shift palette — keep in sync across volume + quality views */
+export const SUDDEN_SHIFT_COLORS = {
+  rise: {
+    solid: "#f97316",
+    gradStart: "#fdba74",
+    gradEnd: "#f97316",
+    gradStartAlpha: "rgba(253,186,116,0.95)",
+    gradEndAlpha: "rgba(249,115,22,0.95)",
+  },
+  drop: {
+    solid: "#ea580c",
+    gradStart: "#fb923c",
+    gradEnd: "#ea580c",
+    gradStartAlpha: "rgba(251,146,60,0.95)",
+    gradEndAlpha: "rgba(234,88,12,0.95)",
+  },
+};
+
 export const DEFAULT_CHART_TYPES = {
   volumeOverTime:     "line",
   hourlyDistribution: "bar",
   classDistribution:  "bar",
   dayOfWeek:          "bar",
   classInterval:      "stackedBar",
-  dirComparison:      "area",
+  dirComparison:      "line",
 };

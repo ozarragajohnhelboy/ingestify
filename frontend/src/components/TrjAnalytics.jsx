@@ -1,6 +1,5 @@
 import { useMemo, useState, useRef, useCallback, useEffect, memo } from "react";
 import { exportTrjReport } from "../api/upload.js";
-import { TRJ_CLASS_OVER_TIME_ENABLED } from "../lib/featureFlags.js";
 import {
   AreaChart,
   Area,
@@ -30,11 +29,6 @@ const FHWA_NAMES = [
   "5-Axle Single", "5-Axle Multi", "6-Axle Multi",
   "7-Axle", "8-Axle", "9+ Axle",
 ];
-const CLASS_COLORS = [
-  "#38bdf8", "#a78bfa", "#34d399", "#f59e0b", "#f472b6",
-  "#60a5fa", "#fb7185", "#22d3ee", "#c084fc", "#84cc16",
-  "#f97316", "#14b8a6", "#e879f9",
-];
 // FHWA line colors for the Speed Distribution chart. Deliberately avoids blue
 // (the "All" aggregate line) so no class line is mistaken for the total, and
 // gives all 13 FHWA classes a visually distinct hue.
@@ -43,29 +37,47 @@ const SPEED_CLASS_COLORS = [
   "#84cc16", "#c084fc", "#14b8a6", "#f97316", "#e879f9",
   "#facc15", "#4ade80", "#fda4af",
 ];
-// Colors for the per-direction volume filter pills (keyed by direction value).
-// Leading color avoids blue (the "All" aggregate line) and red/orange (the
-// sudden-change overlay) so the first direction (NT) stays distinct from both.
-const DIRECTION_COLORS = ["#eab308", "#a78bfa", "#34d399", "#f472b6", "#22d3ee", "#fb7185"];
-const directionColor = (dir) => {
+// Overview Volume Over Time colors for per-direction filter pills/lines.
+// Keep these away from mustard/yellow/orange so direction lines never blend into
+// the sudden-change overlays.
+const OVERVIEW_VOLUME_DIRECTION_COLORS = ["#8b5cf6", "#14b8a6", "#22c55e", "#06b6d4", "#6366f1", "#10b981"];
+const overviewVolumeDirectionColor = (dir) => {
   const num = Number(dir);
-  return DIRECTION_COLORS[(Number.isFinite(num) ? num - 1 : 0) % DIRECTION_COLORS.length] || "#64748b";
+  return OVERVIEW_VOLUME_DIRECTION_COLORS[(Number.isFinite(num) ? num - 1 : 0) % OVERVIEW_VOLUME_DIRECTION_COLORS.length] || "#64748b";
 };
+const VOLUME_ANOMALY_COLOR = "#FFA600";
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+// `detail` mirrors the per-issue formatters in TrjDbValidation.jsx so the Issue
+// Breakdown drop-downs read the same as the File Results validation list.
 const TRJ_DATA_QUALITY_SECTIONS = [
-  { scope: "run", key: "missing_latest_run", label: "Latest Run" },
-  { scope: "run", key: "missing_intervals", label: "Missing Files" },
-  { scope: "run", key: "db_missing_intervals", label: "Missing Data" },
-  { scope: "run", key: "files_without_capture_time", label: "File Timestamp" },
-  { scope: "file", key: "empty_intervals", label: "No Trajectory Data" },
-  { scope: "file", key: "null_intervals", label: "Missing Time" },
-  { scope: "file", key: "null_movements", label: "Missing Movement" },
-  { scope: "file", key: "null_count_values", label: "Missing Count" },
-  { scope: "file", key: "unexpected_count_values", label: "Invalid Count" },
-  { scope: "file", key: "invalid_type_codes", label: "Invalid Type Code" },
-  { scope: "file", key: "missing_entry_exit", label: "Missing Entry/Exit" },
-  { scope: "file", key: "row_count_mismatches", label: "Count Mismatch" },
+  { scope: "run", key: "missing_latest_run", label: "Latest Run", detail: (item) => item.detail },
+  { scope: "run", key: "missing_intervals", label: "Missing Files", detail: (item) => item.detail },
+  {
+    scope: "run",
+    key: "db_missing_intervals",
+    label: "Missing Data",
+    detail: (item) => `${item.detail}${item.file_name ? ` Source file: ${item.file_name}.` : ""}`,
+  },
+  {
+    scope: "run",
+    key: "files_without_capture_time",
+    label: "File Timestamp",
+    detail: (item) => `${item.file_name} - ${item.detail}`,
+  },
+  { scope: "file", key: "empty_intervals", label: "No Trajectory Data", detail: (item) => item.detail },
+  { scope: "file", key: "null_intervals", label: "Missing Time", detail: (item) => `${item.interval} - ${item.count} record(s)` },
+  { scope: "file", key: "null_movements", label: "Missing Movement", detail: (item) => `${item.interval} - ${item.count} record(s)` },
+  { scope: "file", key: "null_count_values", label: "Missing Count", detail: (item) => `${item.interval} - ${item.count} record(s)` },
+  { scope: "file", key: "unexpected_count_values", label: "Invalid Count", detail: (item) => `${item.interval} - ${item.count} record(s)` },
+  { scope: "file", key: "invalid_type_codes", label: "Invalid Type Code", detail: (item) => item.detail || `${item.interval} - ${item.count} record(s)` },
+  { scope: "file", key: "missing_entry_exit", label: "Missing Entry/Exit", detail: (item) => `${item.interval} - ${item.count} value(s)` },
+  {
+    scope: "file",
+    key: "row_count_mismatches",
+    label: "Count Mismatch",
+    detail: (item) => `${item.interval} - expected ${item.expected}, saved ${item.actual}`,
+  },
 ];
 const QUALITY_IMPACT_WEIGHTS = {
   "Latest Run": { weight: 50, cap: 50, impact: "Critical" },
@@ -81,8 +93,23 @@ const QUALITY_IMPACT_WEIGHTS = {
   "Missing Entry/Exit": { weight: 0.3, cap: 8, impact: "Medium" },
   "File Timestamp": { weight: 0.25, cap: 5, impact: "Low" },
   "Volume Drops/Spikes": { weight: 0.1, cap: 8, impact: "Review" },
-  "Class Drops/Spikes": { weight: 0.08, cap: 6, impact: "Review" },
+  // A flatline is a sustained zero outage (hours of a direction not counted),
+  // so it weighs much heavier per occurrence than a single drop/spike.
+  "Flatlines": { weight: 1.5, cap: 12, impact: "High" },
 };
+
+// Bucket a coverage slot's issues into a single category so each problem cell
+// is colored by the most meaningful issue it carries. Precedence (highest
+// first) — anomalies (volume drops/spikes & flatlines) and missing-data both
+// override the generic "other error" red; missing-file is handled separately as
+// a coverage status (gray) before this is ever called.
+function coverageIssueCategory(slot) {
+  if (!slot || !slot.issues || !slot.issues.length) return null;
+  const labels = slot.issues.map((i) => i.label);
+  if (labels.some((l) => l === "Volume Drops/Spikes" || l === "Flatlines")) return "anomaly";
+  if (labels.includes("Missing Data")) return "missingData";
+  return "error";
+}
 
 function fmtHour(h) {
   if (h === 0) return "12am";
@@ -139,6 +166,19 @@ function heatColorAt(t) {
   return `rgb(${rgb.join(",")})`;
 }
 
+// Speed Overview heat scale (ALG report style): 0 stays green, but ANY non-zero
+// value jumps straight to yellow and then ramps yellow → orange → red with
+// magnitude. The plain heatColorAt() interpolation starts at green, so a single
+// vehicle against a large peak (e.g. 1 / 230) would render as green; here the
+// first third of the gradient (green → yellow) is reserved for zero so the
+// smallest real count is already yellow.
+function speedHeatColor(value, max) {
+  if (!(value > 0)) return heatColorAt(0);
+  const yellow = 1 / (HEAT_STOPS.length - 1); // first non-green stop
+  if (!(max > 0)) return heatColorAt(yellow);
+  return heatColorAt(yellow + (value / max) * (1 - yellow));
+}
+
 // Compact percentage label for the class-composition cells. Keeps the value
 // readable inside a 24px box: rounds to whole %, but never collapses a real
 // (non-zero) share to "0" — tiny shares render as "<1".
@@ -150,7 +190,7 @@ function fmtPct(value) {
 }
 
 // Factory for a Recharts <LabelList content> renderer that prints each bar's
-// share of the chart total (as a %) centered just above the bar. Returns null
+// count and share of the chart total centered just above the bar. Returns null
 // for zero/empty bars so the chart stays clean.
 function makePctLabel(total, fill) {
   return function PctLabel({ x, y, width, value }) {
@@ -158,16 +198,18 @@ function makePctLabel(total, fill) {
     if (!total || !Number.isFinite(n) || n <= 0) return null;
     const pct = (n / total) * 100;
     if (pct < 0.05) return null;
+    const cx = Number(x) + Number(width) / 2;
     return (
       <text
-        x={Number(x) + Number(width) / 2}
-        y={Number(y) - 4}
+        x={cx}
+        y={Number(y) - 16}
         fill={fill}
         fontSize={9}
         fontWeight={700}
         textAnchor="middle"
       >
-        {pct.toFixed(1)}%
+        <tspan x={cx}>{n.toLocaleString()}</tspan>
+        <tspan x={cx} dy={10}>{pct.toFixed(1)}%</tspan>
       </text>
     );
   };
@@ -280,7 +322,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
               {hCell.secondary && <span className={muted}>{hCell.secondary}</span>}
             </div>
           ) : hCell && hCell.missing ? (
-            <span className="text-[11px] text-rose-400 font-medium">{hCol.label} — missing file</span>
+            <span className="text-[11px] text-slate-400 font-medium">{hCol.label} — missing file</span>
           ) : (
             <span className={`text-[10px] ${muted}`}>Hover a cell for details</span>
           )}
@@ -423,7 +465,7 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
             value: val,
             display: val === 0 ? "0" : fmtHeatVal(val),
             missing: row.missing,
-            color: heatColorAt(speedDist.max > 0 ? val / speedDist.max : 0),
+            color: speedHeatColor(val, speedDist.max),
             primary: `${val.toLocaleString()} veh`,
             secondary: `${SPEED_DIST_BINS[idx].label} mph`,
           })),
@@ -450,7 +492,7 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
             value: pct,
             display: pct === 0 ? "0" : pct.toFixed(1),
             missing: row.missing,
-            color: heatColorAt(speedDist.maxPct > 0 ? pct / speedDist.maxPct : 0),
+            color: speedHeatColor(pct, speedDist.maxPct),
             primary: pct >= 0.05 ? `${pct.toFixed(1)}%` : "0%",
             secondary: `${row.counts[idx].toLocaleString()} of ${row.total.toLocaleString()} veh · ${SPEED_DIST_BINS[idx].label} mph`,
           })),
@@ -630,7 +672,7 @@ function insertMissingFileMarkers(items, missingFileKeys, includeDate) {
  * Build the sorted column list for a per-timestamp heatmap (class/speed),
  * inserting `missing: true` columns for missing-file windows that fall between
  * the first and last present timestamp. Those columns have no source file, so
- * they render as a red gap — mirroring the line charts' missing-file bands.
+ * they render as a gray gap — mirroring the line charts' missing-file bands.
  */
 function buildHeatmapTimeColumns(sortedTs, missingFileKeys, includeDate) {
   const columns = sortedTs.map((ts) => ({ ts, label: fmtIntervalLabel(ts, includeDate), missing: false }));
@@ -651,32 +693,26 @@ function buildHeatmapTimeColumns(sortedTs, missingFileKeys, includeDate) {
   return columns.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
 }
 
-/** Contiguous missing-file spans → {x1,x2} label pairs for red ReferenceArea bands. */
-function buildMissingFileSpans(data) {
+/**
+ * Contiguous missing-file spans → {x1,x2} label pairs for gray ReferenceArea
+ * bands. `missingKey` selects which field flags a gap (default `missingFile`),
+ * `labelKey` which field supplies the x-axis category value (default `label`).
+ */
+function buildMissingFileSpans(data, labelKey = "label", missingKey = "missingFile") {
   const spans = [];
   let start = null;
   for (let i = 0; i < data.length; i++) {
-    const miss = Boolean(data[i].missingFile);
+    const miss = Boolean(data[i][missingKey]);
     if (miss && start === null) start = i;
     if (!miss && start !== null) {
-      spans.push({ x1: data[start > 0 ? start - 1 : start].label, x2: data[i].label });
+      spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[i][labelKey] });
       start = null;
     }
   }
   if (start !== null) {
-    spans.push({ x1: data[start > 0 ? start - 1 : start].label, x2: data[data.length - 1].label });
+    spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[data.length - 1][labelKey] });
   }
   return spans;
-}
-
-function issueItemCount(items) {
-  return Array.isArray(items) ? items.length : 0;
-}
-
-/** "FHWA7" / "C7" → "C7" for compact axis/legend labels. */
-function classShortLabel(label) {
-  const num = parseInt(String(label || "").replace(/^FHWA/i, "").replace(/^C/i, ""), 10);
-  return Number.isFinite(num) ? `C${num}` : String(label || "");
 }
 
 function median(values) {
@@ -741,6 +777,63 @@ function detectSuddenEdges(points) {
   return anomalies;
 }
 
+// Consecutive zero intervals required before a flat run counts as a flatline.
+// directionTimeData is raw 15-min granularity, so 4 ≈ 1 hour — long enough to
+// rule out a brief legitimate zero, short enough to catch a real outage.
+const FLATLINE_MIN_RUN = 4;
+// The series must have been carrying at least this many counts/interval just
+// before it pinned to zero. This is what separates a real outage (e.g. a
+// direction abruptly dropping from ~35 to a sustained 0) from a genuinely
+// low-traffic stretch where single-digit counts and the odd 0 are normal — a
+// gradual overnight decline reaches 0 only after its pre-zero level is already
+// tiny, so it stays below this bar and is left alone.
+const FLATLINE_MIN_BASELINE = 20;
+// How many finite intervals before the run feed the pre-zero level estimate.
+const FLATLINE_PRE_WINDOW = 4;
+
+// Detect sustained flat-zero stretches the series *fell into* from a substantial
+// level. Missing-file gaps are NaN (drawn as gray bands elsewhere), so they break
+// a run and are never treated as flatline. A series that was always zero / never
+// present, or one that just bottomed out from low single-digit traffic, is left
+// alone — we only flag a line that was carrying real volume and then dropped to a
+// hard zero and stayed there.
+function detectFlatlines(points) {
+  const segments = [];
+  let i = 0;
+  while (i < points.length) {
+    if (points[i].value !== 0) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < points.length && points[j + 1].value === 0) j++;
+    const runLen = j - i + 1;
+
+    // Average the finite counts immediately before the run, so one noisy reading
+    // can't fake (or hide) an outage. A gradual decline to 0 yields a small
+    // pre-level; an abrupt outage yields a large one.
+    const pre = [];
+    for (let k = i - 1; k >= 0 && pre.length < FLATLINE_PRE_WINDOW; k--) {
+      if (Number.isFinite(points[k].value)) pre.push(points[k].value);
+    }
+    const preLevel = pre.length ? pre.reduce((s, v) => s + v, 0) / pre.length : NaN;
+
+    if (runLen >= FLATLINE_MIN_RUN && Number.isFinite(preLevel) && preLevel >= FLATLINE_MIN_BASELINE) {
+      segments.push({
+        startIndex: points[i].index,
+        endIndex: points[j].index,
+        startLocal: i,
+        endLocal: j,
+        label: points[i].label,
+        length: runLen,
+        baseline: Math.max(preLevel, 0),
+      });
+    }
+    i = j + 1;
+  }
+  return segments;
+}
+
 function StatCard({ label, value, sub, d }) {
   return (
     <div className={`rounded-xl border px-4 py-3 ${d ? "bg-slate-800/50 border-slate-700/50" : "bg-white border-slate-200"}`}>
@@ -755,6 +848,17 @@ function ChartTip({ active, payload, label, d }) {
   if (!active || !payload?.length) return null;
   const visiblePayload = payload.filter((p) => !String(p.dataKey || "").includes("SuddenChange"));
   if (!visiblePayload.length) return null;
+  // Missing-file slot (no source TRJ uploaded) — mirror the volume chart tooltip.
+  if (payload[0]?.payload?.missingFile) {
+    return (
+      <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+        <p className={`font-semibold mb-0.5 max-w-[200px] truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
+        <p style={{ color: d ? "#fb7185" : "#e11d48" }}>
+          <strong>Missing file</strong> <span style={{ opacity: 0.75 }}>(no TRJ uploaded)</span>
+        </p>
+      </div>
+    );
+  }
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 max-w-[200px] truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
@@ -816,20 +920,23 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [direction, setDirection] = useState("all");
   const [chartTab, setChartTab] = useState("overview");
   const [overviewTab, setOverviewTab] = useState("volume");
+  // Issue Breakdown rows with details expand into a File-Results-style drop-down.
+  const [expandedIssues, setExpandedIssues] = useState(() => new Set());
   // Statistics-per-Day cross-highlight: hovering a period/peak block in the
   // table lights up its slot range on that day's bar chart (and vice-versa).
   // { dayKey, start, end, source: "table" | "chart" }
   const [statHover, setStatHover] = useState(null);
   // Selected day in the Statistics-per-Day section (one day shown at a time).
   const [statDayKey, setStatDayKey] = useState(null);
+  // Interval Coverage interactive tooltip: hovering a 15-min cell surfaces its
+  // status, volume, and the validation issues (with source files) for that slot.
+  // { day, slotIdx, slot, x, y }
+  const [coverageHover, setCoverageHover] = useState(null);
   // Export dropdown. Volume, Class, and Speed download ALG-style .xlsx reports from the DB.
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState("");
-  // Classes the user has clicked to hide on FHWA over-time charts, so the
-  // remaining lines rescale and become readable instead of all 13 overlapping.
-  const [hiddenClasses, setHiddenClasses] = useState(() => new Set());
   // Volume Over Time visibility: "All" (the whole-volume aggregate line) is on
   // by default; individual direction lines are off until toggled on.
   const [showAllVolume, setShowAllVolume] = useState(true);
@@ -888,6 +995,47 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       if (iso) keys.add(iso);
     }
     return keys;
+  }, [validationResult]);
+
+  // ── Issues mapped to their 15-minute interval ──────────────────────
+  // Each validation issue that carries an `interval` is bucketed by its ISO
+  // timestamp so the Interval Coverage cells can be colored/annotated with the
+  // data-quality problems (and their source files) for that exact slot.
+  const intervalIssuesByTs = useMemo(() => {
+    const byTs = new Map();
+    if (!validationResult) return byTs;
+    const add = (iso, entry) => {
+      if (!iso) return;
+      if (!byTs.has(iso)) byTs.set(iso, []);
+      byTs.get(iso).push(entry);
+    };
+    for (const section of TRJ_DATA_QUALITY_SECTIONS) {
+      // "missing_intervals" is the missing-file gap, already rendered as the
+      // gray "missing file" status — skip it so it isn't double-counted here.
+      if (section.key === "missing_intervals") continue;
+      if (section.scope === "run") {
+        for (const item of validationResult.run_issues?.[section.key] || []) {
+          const iso = validationIntervalIso(item?.interval);
+          add(iso, {
+            label: section.label,
+            file: item.file_name || "",
+            text: section.detail(item),
+          });
+        }
+      } else {
+        for (const file of validationResult.results || []) {
+          for (const item of file.issues?.[section.key] || []) {
+            const iso = validationIntervalIso(item?.interval);
+            add(iso, {
+              label: section.label,
+              file: file.file_name || "",
+              text: section.detail(item),
+            });
+          }
+        }
+      }
+    }
+    return byTs;
   }, [validationResult]);
 
   // ── Stats ──────────────────────────────────────────────────────────
@@ -1005,18 +1153,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       });
   }, [rows]);
 
-  // ── Distribution: class share (%), direction, lane, movement ─────────
-  const classShareData = useMemo(
-    () =>
-      classData.map((item, idx) => ({
-        label: classShortLabel(item.label),
-        fullLabel: item.label,
-        count: item.count,
-        fill: CLASS_COLORS[idx % CLASS_COLORS.length],
-      })),
-    [classData],
-  );
-
+  // ── Distribution: direction, lane, movement ─────────
   const directionSplitData = useMemo(() => {
     if (kind !== "class") return [];
     const totals = new Map();
@@ -1100,7 +1237,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         ensureDate(`${year}-${month}-${day}`).values[slotFor(hourRaw, minuteRaw)] += r.count_value ?? 0;
       }
       // Flag missing-file windows (no source TRJ uploaded) so they render as a
-      // red gap, matching the line chart's missing-file bands.
+      // gray gap, matching the line chart's missing-file bands.
       for (const isoKey of missingFileKeys) {
         const match = String(isoKey).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
         if (!match) continue;
@@ -1411,6 +1548,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             day: DAYS_FULL[date.getUTCDay()],
             short: DAYS[date.getUTCDay()],
             dateLabel: `${Number(month)}/${Number(day)}`,
+            tickLabel: `${Number(month)}/${Number(day)} ${DAYS[date.getUTCDay()]}`,
             count: 0,
           });
         }
@@ -1427,7 +1565,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       const dow = dt.getUTCDay();
       byDay[dow] += r.count_value ?? 0;
     }
-    return byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], count }));
+    return byDay.map((count, i) => ({ day: DAYS_FULL[i], short: DAYS[i], tickLabel: DAYS[i], count }));
   }, [rows, timeMode]);
 
   // ── Peak Hours Analysis ────────────────────────────────────────────
@@ -1438,13 +1576,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         if (!r.interval_start) continue;
         byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
       }
-      const sortedKeys = [...byTs.keys()].sort();
-      const firstDay = String(sortedKeys[0] || "").slice(0, 10);
-      const lastDay = String(sortedKeys.at(-1) || "").slice(0, 10);
-      const includeDate = firstDay !== lastDay;
       return [...byTs.entries()]
         .map(([ts, count]) => ({
-          hour: fmtIntervalLabel(ts, includeDate),
+          hour: fmtIntervalLabel(ts, true),
           hourNum: ts,
           count,
         }))
@@ -1473,13 +1607,18 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
       }
       const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
-      const firstDay = String(sorted[0]?.[0] || "").slice(0, 10);
-      const lastDay = String(sorted.at(-1)?.[0] || "").slice(0, 10);
+      if (!sorted.length) return [];
+      // Fill the gaps so missing-file windows (null) stay distinct from real
+      // zeros, mirroring the Volume Over Time chart.
+      const filled = fillMissingQuarterHours(sorted, missingFileKeys);
+      const firstDay = String(filled[0]?.[0] || "").slice(0, 10);
+      const lastDay = String(filled.at(-1)?.[0] || "").slice(0, 10);
       const includeDate = firstDay !== lastDay;
-      return sorted.map(([ts, count]) => ({
+      return filled.map(([ts, count]) => ({
         hour: fmtIntervalLabel(ts, includeDate),
         hourNum: ts,
         count,
+        missingFile: count === null && missingFileKeys.has(ts),
       }));
     }
 
@@ -1494,7 +1633,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
-  }, [rows, kind, timeMode]);
+  }, [rows, kind, timeMode, missingFileKeys]);
 
   // ── Per-Day Peak-Hour Statistics (ALG "STATISTICS" block) ──────────
   // One entry per calendar day. For each of four periods — the AM/PM
@@ -1531,6 +1670,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         day = {
           slots: { TOTAL: new Array(96).fill(0) },
           present: new Array(96).fill(false),
+          missing: new Array(96).fill(false),
           bounds: new Set(),
         };
         days.set(m[1], day);
@@ -1544,6 +1684,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         day.slots[bound][slot] += value;
         day.bounds.add(bound);
       }
+    }
+
+    // Flag missing-file windows (no source TRJ uploaded) on each day's slot
+    // grid so the chart can mark them — distinct from a present-but-empty zero.
+    // Class files are stored at −1h, so shift to display time before bucketing.
+    for (const key of missingFileKeys) {
+      const ms = parseIntervalMs(key);
+      if (!Number.isFinite(ms)) continue;
+      const dt = new Date(ms + (kind === "class" ? 60 * 60 * 1000 : 0));
+      const dayKey = dt.toISOString().slice(0, 10);
+      const day = days.get(dayKey);
+      if (!day) continue; // only mark gaps inside days that have data
+      const slot = dt.getUTCHours() * 4 + Math.floor(dt.getUTCMinutes() / 15);
+      if (slot >= 0 && slot <= 95) day.missing[slot] = true;
     }
 
     // Volume, peak 60-min window, and PHF for one column over [startSlot, endSlot).
@@ -1590,21 +1744,36 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         // lands on the tallest stretch instead of a single clock-hour bar
         // that a rolling peak (e.g. 4:30 PM) can never line up with.
         const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
-        const amTotal = byKey.amPeriod.cols.TOTAL;
-        const pmTotal = byKey.pmPeriod.cols.TOTAL;
-        const amStart = amTotal?.peakStart ?? null;
-        const pmStart = pmTotal?.peakStart ?? null;
+        // Each of the four stats blocks highlights its own 60-min peak window
+        // (4 contiguous bars). The half-day period peaks and the 7–9 / 4–6
+        // rush peaks can coincide, so a slot may belong to two windows at once.
+        const winStart = {
+          amPeriod: byKey.amPeriod.cols.TOTAL?.peakStart ?? null,
+          pmPeriod: byKey.pmPeriod.cols.TOTAL?.peakStart ?? null,
+          amPeak: byKey.amPeak.cols.TOTAL?.peakStart ?? null,
+          pmPeak: byKey.pmPeak.cols.TOTAL?.peakStart ?? null,
+        };
         const inWindow = (slot, start) => start != null && slot >= start && slot < start + 4;
+        const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
         const intervals = [];
         for (let s = 0; s < 96; s++) {
           intervals.push({
             label: fmtClock(s * 15),
             total: day.slots.TOTAL[s],
-            peak: inWindow(s, amStart) ? "am" : inWindow(s, pmStart) ? "pm" : null,
+            wins: WIN_KEYS.filter((k) => inWindow(s, winStart[k])),
+            missingFile: day.missing[s],
           });
         }
-        const amPeak = amStart != null ? { hour: amTotal.peakHour, vol: amTotal.peakVolume } : null;
-        const pmPeak = pmStart != null ? { hour: pmTotal.peakHour, vol: pmTotal.peakVolume } : null;
+        const peakOf = (blk) => {
+          const t = blk.cols.TOTAL;
+          return t?.peakStart != null ? { hour: t.peakHour, vol: t.peakVolume } : null;
+        };
+        const peaks = {
+          amPeriod: peakOf(byKey.amPeriod),
+          pmPeriod: peakOf(byKey.pmPeriod),
+          amPeak: peakOf(byKey.amPeak),
+          pmPeak: peakOf(byKey.pmPeak),
+        };
 
         const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
         const [y, mo, dd] = dayKey.split("-").map(Number);
@@ -1614,9 +1783,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         });
         // Compact tab label, e.g. "10/12 Sun".
         const shortLabel = `${mo}/${dd} ${dateObj.toLocaleDateString("en-US", { weekday: "short" })}`;
-        return { dayKey, label, shortLabel, cols, blocks, intervals, amPeak, pmPeak, dailyTotal };
+        const missingCount = day.missing.reduce((a, v) => a + (v ? 1 : 0), 0);
+        return { dayKey, label, shortLabel, cols, blocks, intervals, peaks, dailyTotal, missingCount };
       });
-  }, [rows, kind]);
+  }, [rows, kind, missingFileKeys]);
 
   // ── Traffic Summary Metrics (Details) ──────────────────────────────
   const summaryMetrics = useMemo(() => {
@@ -1734,16 +1904,24 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
     if (validationResult) {
       const issueBreakdown = TRJ_DATA_QUALITY_SECTIONS.map((section, idx) => {
-        const count =
-          section.scope === "run"
-            ? issueItemCount(validationResult.run_issues?.[section.key])
-            : (validationResult.results || []).reduce(
-                (sum, file) => sum + issueItemCount(file.issues?.[section.key]),
-                0,
-              );
+        // Flatten each section into per-row detail entries ({ file, text }) so the
+        // Issue Breakdown bars can expand into a File-Results-style drop-down.
+        const details = [];
+        if (section.scope === "run") {
+          for (const item of validationResult.run_issues?.[section.key] || []) {
+            details.push({ file: item.file_name || "", text: section.detail(item) });
+          }
+        } else {
+          for (const file of validationResult.results || []) {
+            for (const item of file.issues?.[section.key] || []) {
+              details.push({ file: file.file_name || "", text: section.detail(item) });
+            }
+          }
+        }
         return {
           label: section.label,
-          count,
+          count: details.length,
+          details,
           color: [
             d ? "#ef4444" : "#dc2626",
             d ? "#f59e0b" : "#d97706",
@@ -1927,83 +2105,29 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     };
   }, [timeData]);
 
-  // ── Missing-file red bands (contiguous gaps) for the volume chart ──
+  // ── Missing-file gray bands (contiguous gaps) for the volume chart ──
   const missingFileSpans = useMemo(
     () => buildMissingFileSpans(volumeAnomalies.data),
     [volumeAnomalies.data],
-  );
-  const classMissingFileSpans = useMemo(
-    () => buildMissingFileSpans(classTimeData),
-    [classTimeData],
   );
   const directionMissingFileSpans = useMemo(
     () => buildMissingFileSpans(directionTimeData),
     [directionTimeData],
   );
+  // Interval Distribution bar chart keys its x-axis on `hour`, not `label`.
+  const intervalDistMissingSpans = useMemo(
+    () => (timeMode === "raw" ? buildMissingFileSpans(hourlyVolumeData, "hour") : []),
+    [hourlyVolumeData, timeMode],
+  );
 
   // ── Styles ─────────────────────────────────────────────────────────
-  const classAnomalies = useMemo(() => {
-    if (classTimeData.length < 3 || !classTypeKeys.length) {
-      return { anomalies: [], suddenDrops: [], suddenSpikes: [], changeSegments: [], data: classTimeData };
-    }
-
-    const chartData = classTimeData.map((point) => {
-      // Leave missing-file markers without value keys so each class line breaks
-      // (null) across the gap instead of dropping to a fake zero.
-      if (point.missingFile) return { ...point };
-      const output = { ...point };
-      for (const type of classTypeKeys) output[type] = Number(point[type] ?? 0);
-      return output;
-    });
-    const anomalies = [];
-
-    for (const type of classTypeKeys) {
-      const points = chartData.map((point, index) => ({
-        index,
-        label: point.label,
-        value: point.missingFile ? NaN : Number(point[type] ?? 0),
-      }));
-      anomalies.push(
-        ...detectSuddenEdges(points).map((anomaly) => ({
-          ...anomaly,
-          classType: type,
-          baseline: Math.round(anomaly.baseline),
-          nextLevel: Math.round(anomaly.nextLevel),
-          change: Math.round(anomaly.change),
-          absChange: Math.round(anomaly.absChange),
-          pctChange: Math.round(anomaly.pctChange * 100),
-          localNoise: Number(anomaly.localNoise.toFixed(2)),
-        })),
-      );
-    }
-
-    anomalies.sort((a, b) => a.index - b.index || a.classType.localeCompare(b.classType));
-    const changeSegments = anomalies
-      .filter((anomaly) => anomaly.index > 0)
-      .map((anomaly, idx) => ({ ...anomaly, key: `${anomaly.classType}SuddenChange${idx}` }));
-
-    for (const segment of changeSegments) {
-      chartData[segment.index - 1][segment.key] = chartData[segment.index - 1][segment.classType];
-      chartData[segment.index][segment.key] = chartData[segment.index][segment.classType];
-    }
-
-    return {
-      anomalies,
-      suddenDrops: anomalies.filter((anomaly) => anomaly.type === "drop"),
-      suddenSpikes: anomalies.filter((anomaly) => anomaly.type === "spike"),
-      changeSegments,
-      data: chartData,
-    };
-  }, [classTimeData, classTypeKeys]);
-
-  // Per-direction sudden-change detection, mirroring classAnomalies but keyed on
-  // movement, so the multi-line Volume Over Time chart gets the same red overlay
-  // segments and review list.
+  // Per-direction sudden-change detection keyed on movement, so the multi-line
+  // Volume Over Time chart gets amber overlay segments and a review list.
   const directionAnomalies = useMemo(() => {
     // Series drawn on the chart: the aggregate "count" total plus each movement.
     const seriesKeys = ["count", ...movements];
     if (directionTimeData.length < 3) {
-      return { anomalies: [], changeSegments: [], data: directionTimeData };
+      return { anomalies: [], changeSegments: [], flatSegments: [], data: directionTimeData };
     }
     const chartData = directionTimeData.map((point) => {
       if (point.missingFile) return { ...point };
@@ -2012,6 +2136,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       return output;
     });
     const anomalies = [];
+    const flatlines = [];
     for (const key of seriesKeys) {
       const points = chartData.map((point, index) => ({
         index,
@@ -2032,16 +2157,54 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           localNoise: Number(anomaly.localNoise.toFixed(2)),
         })),
       );
+      flatlines.push(
+        ...detectFlatlines(points).map((flat) => ({
+          ...flat,
+          series: key,
+          direction: key === "count" ? null : key,
+          baseline: Math.round(flat.baseline),
+        })),
+      );
+    }
+    // Flatlines surface in the same review list / red overlay as sudden edges,
+    // tagged type "flatline" so the UI can label them distinctly. `index` mirrors
+    // an edge anomaly's so existing visibility filtering / sorting just works.
+    for (const flat of flatlines) {
+      anomalies.push({
+        type: "flatline",
+        series: flat.series,
+        direction: flat.direction,
+        index: flat.startIndex,
+        label: flat.label,
+        baseline: flat.baseline,
+        nextLevel: 0,
+        change: -flat.baseline,
+        absChange: flat.baseline,
+        pctChange: 100,
+        length: flat.length,
+      });
     }
     anomalies.sort((a, b) => a.index - b.index || String(a.series).localeCompare(String(b.series)));
     const changeSegments = anomalies
-      .filter((anomaly) => anomaly.index > 0)
+      .filter((anomaly) => anomaly.type !== "flatline" && anomaly.index > 0)
       .map((anomaly, idx) => ({ ...anomaly, key: `${anomaly.series}SuddenChange${idx}` }));
     for (const segment of changeSegments) {
       chartData[segment.index - 1][segment.key] = chartData[segment.index - 1][segment.series];
       chartData[segment.index][segment.key] = chartData[segment.index][segment.series];
     }
-    return { anomalies, changeSegments, data: chartData };
+    // A flat run gets an amber line at 0 spanning its whole length (not
+    // just the entry edge), so the sustained outage reads across the chart.
+    const flatSegments = flatlines.map((flat, idx) => ({
+      ...flat,
+      type: "flatline",
+      key: `${flat.series}Flatline${idx}`,
+    }));
+    for (const segment of flatSegments) {
+      for (let i = segment.startIndex; i <= segment.endIndex; i++) {
+        if (chartData[i] && !chartData[i].missingFile) chartData[i][segment.key] = 0;
+      }
+    }
+    return { anomalies, changeSegments, flatSegments, data: chartData };
   }, [directionTimeData, movements]);
 
   // The Volume Over Time chart always uses the combined series (aggregate
@@ -2049,9 +2212,88 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const volumeChart = directionAnomalies;
   const volumeChartSpans = directionMissingFileSpans;
   // Series currently visible on the chart: "All" (aggregate count) plus each
-  // toggled-on direction. Anomalies/segments are filtered to these.
+  // toggled-on direction. The amber overlays are scoped to these (so a
+  // direction's flat-zero line only draws once that direction is toggled on).
   const visibleVolumeSeries = new Set([...(showAllVolume ? ["count"] : []), ...visibleDirections]);
-  const visibleVolumeAnomalies = volumeChart.anomalies.filter((a) => visibleVolumeSeries.has(a.series));
+  // The Sudden Change Review list is broader than the chart: a direction can
+  // flatline (a sustained outage) while the aggregate "All" line stays healthy
+  // because the other direction keeps counting, so that outage never shows on the
+  // All line. List every direction's flatline whenever "All" is shown — even for
+  // directions not individually toggled on — so it isn't silently missed. Sudden
+  // drops/spikes stay scoped to the visible series.
+  const visibleVolumeAnomalies = volumeChart.anomalies.filter(
+    (a) => visibleVolumeSeries.has(a.series) || (a.type === "flatline" && showAllVolume),
+  );
+
+  // ── Every Issue-Breakdown issue, mapped to its 15-min interval ─────
+  // Merges the validation issues (intervalIssuesByTs) with the anomaly-derived
+  // issues (Volume Drops/Spikes, Flatlines) so the Interval Coverage cells can
+  // surface the full set of problems the Issue Breakdown lists. Anomalies are
+  // located via the `index` they carry into their source time series, which
+  // exposes the interval's `ts`.
+  const coverageIssuesByTs = useMemo(() => {
+    const byTs = new Map();
+    const toKey = (ts) => {
+      const ms = parseIntervalMs(ts);
+      return Number.isFinite(ms) ? intervalIsoFromMs(ms) : null;
+    };
+    const add = (ts, entry) => {
+      const key = toKey(ts);
+      if (!key) return;
+      if (!byTs.has(key)) byTs.set(key, []);
+      byTs.get(key).push(entry);
+    };
+    // 1) Validation issues already keyed by ISO interval.
+    for (const [key, entries] of intervalIssuesByTs) {
+      if (!byTs.has(key)) byTs.set(key, []);
+      byTs.get(key).push(...entries);
+    }
+    // 2) Volume drops/spikes — keyed off the aggregate time series.
+    for (const a of volumeAnomalies.anomalies) {
+      add(volumeAnomalies.data[a.index]?.ts, {
+        label: "Volume Drops/Spikes",
+        file: "",
+        text: `${a.type} ${a.baseline.toLocaleString()} -> ${a.nextLevel.toLocaleString()} (${a.change > 0 ? "+" : "-"}${a.pctChange}%)`,
+      });
+    }
+    // 3) Flatlines — a sustained zero outage spanning `length` intervals; mark
+    // every interval in the span so the whole outage lights up.
+    for (const a of directionAnomalies.anomalies) {
+      if (a.type !== "flatline") continue;
+      const span = Math.max(1, a.length || 1);
+      for (let i = 0; i < span; i++) {
+        add(directionAnomalies.data[a.index + i]?.ts, {
+          label: "Flatlines",
+          file: "",
+          text: `${a.direction || "All"} flat at 0 for ${a.length} interval${a.length === 1 ? "" : "s"} (was ${a.baseline.toLocaleString()})`,
+        });
+      }
+    }
+    return byTs;
+  }, [intervalIssuesByTs, volumeAnomalies, directionAnomalies]);
+
+  // Layer the merged issues onto the coverage timeline: tag each slot with its
+  // issues and recompute the per-day / total issue counts.
+  const coverageWithIssues = useMemo(() => {
+    if (!coverageTimeline) return null;
+    let issues = 0;
+    const issueCounts = { anomaly: 0, missingData: 0, error: 0 };
+    const rowsOut = coverageTimeline.rows.map((day) => {
+      let dayIssues = 0;
+      const slots = day.slots.map((slot) => {
+        if (!slot) return slot;
+        const slotIssues = coverageIssuesByTs.get(slot.ts) || [];
+        const withIssues = { ...slot, issues: slotIssues };
+        // Missing-file cells render gray (not an issue color), so don't tally
+        // them here even if a missing-data entry happens to share the slot.
+        const cat = slot.status === "missing" ? null : coverageIssueCategory(withIssues);
+        if (cat) { dayIssues++; issues++; issueCounts[cat]++; }
+        return withIssues;
+      });
+      return { ...day, slots, issues: dayIssues };
+    });
+    return { ...coverageTimeline, rows: rowsOut, issues, issueCounts };
+  }, [coverageTimeline, coverageIssuesByTs]);
 
   const card = d ? "rounded-xl border bg-slate-800/50 border-slate-700/50" : "rounded-xl border bg-white border-slate-200";
   const accentColor = d ? "#38bdf8" : "#3b82f6";
@@ -2068,21 +2310,38 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const heatGradient = d
     ? "linear-gradient(to right, #0f3b2e, #16a34a, #eab308, #f97316, #ef4444)"
     : "linear-gradient(to right, #dcfce7, #22c55e, #eab308, #f97316, #dc2626)";
-  // Diagonal rose hatch for missing-file windows — distinct from the solid heat
-  // scale (whose high end is red) and consistent with the line chart's bands.
+  // Diagonal gray hatch for missing-file windows — neutral so it reads as
+  // "no file" rather than an error, and distinct from the heat scale (whose
+  // high end is red) and the red anomaly overlays. Consistent with the line
+  // chart's bands. Slate-400 (dark) / slate-500 (light) stay visible in both modes.
   const missingCellBg = d
-    ? "repeating-linear-gradient(45deg, rgba(244,63,94,0.6) 0, rgba(244,63,94,0.6) 2px, rgba(244,63,94,0.15) 2px, rgba(244,63,94,0.15) 4px)"
-    : "repeating-linear-gradient(45deg, rgba(225,29,72,0.55) 0, rgba(225,29,72,0.55) 2px, rgba(225,29,72,0.12) 2px, rgba(225,29,72,0.12) 4px)";
+    ? "repeating-linear-gradient(45deg, rgba(148,163,184,0.6) 0, rgba(148,163,184,0.6) 2px, rgba(148,163,184,0.15) 2px, rgba(148,163,184,0.15) 4px)"
+    : "repeating-linear-gradient(45deg, rgba(100,116,139,0.55) 0, rgba(100,116,139,0.55) 2px, rgba(100,116,139,0.12) 2px, rgba(100,116,139,0.12) 4px)";
 
   function heatBg(val, max = heatmap.max) {
     if (!val) return heatLow;
     return heatColorAt(max > 0 ? val / max : 0);
   }
 
+  // Per-category issue colors. Anomalies (volume/flatline) read orange, missing
+  // data reads a warm gold (wrong-but-not-fatal), and everything else is red.
+  const ISSUE_COLORS = {
+    anomaly: d ? "#fb923c" : "#ea580c",      // orange — volume drops/spikes & flatlines
+    missingData: d ? "#fbbf24" : "#b45309",  // warm gold — missing data / intervals
+    error: d ? "#f87171" : "#dc2626",        // red — all other issues
+  };
+
   function coverageColor(slot) {
     if (!slot) return heatLow;
-    if (slot.status === "missing") return d ? "#ef4444" : "#dc2626";
-    if (slot.status === "empty") return d ? "#f59e0b" : "#d97706";
+    // Missing file (no source uploaded) stays gray and wins over any issue
+    // overlay — the whole interval is absent, so that's the headline status.
+    if (slot.status === "missing") return d ? "#94a3b8" : "#64748b";
+    // Otherwise color by the slot's most meaningful issue category.
+    const cat = coverageIssueCategory(slot);
+    if (cat) return ISSUE_COLORS[cat];
+    // Empty intervals (file present, zero count) are valid coverage, so they
+    // read as green "with data" rather than a warm tone that clashes with the
+    // gold missing-data cells.
     return d ? "#22c55e" : "#16a34a";
   }
 
@@ -2095,8 +2354,28 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       { label: "Duplicate Timestamps", count: dataQuality.duplicateTimestamps.length, color: d ? "#8b5cf6" : "#7c3aed" },
       { label: "Extreme Values", count: dataQuality.extremeValues.length, color: d ? "#06b6d4" : "#0891b2" },
     ]),
-    { label: "Volume Drops/Spikes", count: volumeAnomalies.anomalies.length, color: d ? "#ef4444" : "#dc2626" },
-    { label: "Class Drops/Spikes", count: classAnomalies.anomalies.length, color: d ? "#f97316" : "#ea580c" },
+    {
+      label: "Volume Drops/Spikes",
+      count: volumeAnomalies.anomalies.length,
+      color: d ? "#ef4444" : "#dc2626",
+      // Anomalies come from the aggregate time series, not a single file, so there
+      // is no file name to show — the time + magnitude carries the detail instead.
+      details: volumeAnomalies.anomalies.map((a) => ({
+        file: "",
+        text: `${a.label} — ${a.type} ${a.baseline.toLocaleString()} -> ${a.nextLevel.toLocaleString()} (${a.change > 0 ? "+" : "-"}${a.pctChange}%)`,
+      })),
+    },
+    {
+      label: "Flatlines",
+      count: directionAnomalies.anomalies.filter((a) => a.type === "flatline").length,
+      color: d ? "#f43f5e" : "#e11d48",
+      details: directionAnomalies.anomalies
+        .filter((a) => a.type === "flatline")
+        .map((a) => ({
+          file: "",
+          text: `${a.direction || "All"} @ ${a.label} — flat at 0 for ${a.length} interval${a.length === 1 ? "" : "s"} (was ${a.baseline.toLocaleString()})`,
+        })),
+    },
   ];
   const displayedTotalIssues = qualityIssueBreakdown.reduce((sum, issue) => sum + (Number(issue.count) || 0), 0);
   const weightedQualityBreakdown = qualityIssueBreakdown.map((issue) => {
@@ -2115,65 +2394,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     class: d ? "bg-violet-900/30 border-violet-600/50 text-violet-300" : "bg-violet-50 border-violet-200 text-violet-700",
     speed: d ? "bg-emerald-900/30 border-emerald-600/50 text-emerald-300" : "bg-emerald-50 border-emerald-200 text-emerald-700",
   };
-
-  function renderClassVisibilityControls() {
-    return (
-      <div className="flex flex-wrap items-center gap-1.5 mb-3">
-        {classTypeKeys.map((type, idx) => {
-          const color = CLASS_COLORS[idx % CLASS_COLORS.length];
-          const hidden = hiddenClasses.has(type);
-          return (
-            <button
-              key={type}
-              type="button"
-              onClick={() =>
-                setHiddenClasses((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(type)) next.delete(type);
-                  else next.add(type);
-                  return next;
-                })
-              }
-              title={hidden ? `Show ${type}` : `Hide ${type}`}
-              className="text-[10px] px-2 py-0.5 rounded-full border font-medium inline-flex items-center gap-1 transition-all duration-150"
-              style={
-                hidden
-                  ? { borderColor: d ? "#334155" : "#e2e8f0", color: d ? "#475569" : "#cbd5e1" }
-                  : { borderColor: color, color }
-              }
-            >
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{
-                  backgroundColor: hidden ? "transparent" : color,
-                  border: `1px solid ${hidden ? (d ? "#475569" : "#cbd5e1") : color}`,
-                }}
-              />
-              {type}
-            </button>
-          );
-        })}
-        {classTypeKeys.length > 1 && (
-          <div className="flex items-center gap-1 ml-auto">
-            <button
-              type="button"
-              onClick={() => setHiddenClasses(new Set())}
-              className={`text-[10px] px-2 py-0.5 rounded-full border ${d ? "border-slate-600/50 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-500 hover:text-slate-700"}`}
-            >
-              Show all
-            </button>
-            <button
-              type="button"
-              onClick={() => setHiddenClasses(new Set(classTypeKeys))}
-              className={`text-[10px] px-2 py-0.5 rounded-full border ${d ? "border-slate-600/50 text-slate-400 hover:text-slate-200" : "border-slate-300 text-slate-500 hover:text-slate-700"}`}
-            >
-              Hide all
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  }
 
   // Visibility pills for the Volume Over Time chart. "All" (the whole-volume
   // aggregate line) is on by default; each direction line is off until toggled
@@ -2203,7 +2423,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           All
         </button>
         {movements.map((dir) => {
-          const color = directionColor(movements.indexOf(dir) + 1);
+          const color = overviewVolumeDirectionColor(movements.indexOf(dir) + 1);
           const visible = visibleDirections.has(dir);
           return (
             <button
@@ -2607,7 +2827,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   <div className="flex items-center gap-1.5">
                     {missingFileKeys.size > 0 && (
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                        d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
+                        d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
                       }`}>
                         {missingFileKeys.size} missing file window{missingFileKeys.size === 1 ? "" : "s"}
                       </span>
@@ -2637,8 +2857,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         x1={span.x1}
                         x2={span.x2}
                         ifOverflow="extendDomain"
-                        fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
-                        stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                        fill={d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)"}
+                        stroke={d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)"}
                         strokeDasharray="4 3"
                       />
                     ))}
@@ -2666,7 +2886,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                           <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{data.label}</p>
                           {data.missingFile ? (
-                            <p style={{ color: d ? "#fb7185" : "#e11d48" }}>
+                            <p style={{ color: d ? "#94a3b8" : "#64748b" }}>
                               <strong>Missing file</strong> <span style={{ opacity: 0.75 }}>(no TRJ uploaded)</span>
                             </p>
                           ) : (
@@ -2698,7 +2918,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           type="monotone"
                           dataKey={dir}
                           name={dir}
-                          stroke={directionColor(movements.indexOf(dir) + 1)}
+                          stroke={overviewVolumeDirectionColor(movements.indexOf(dir) + 1)}
                           strokeWidth={2}
                           dot={false}
                           connectNulls={false}
@@ -2708,20 +2928,37 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     {volumeChart.changeSegments
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
                       .map((segment) => (
-                      <Line
-                        key={segment.key}
-                        type="linear"
-                        dataKey={segment.key}
-                        stroke="#ef4444"
-                        strokeWidth={4}
-                        fill="none"
-                        dot={false}
-                        activeDot={false}
-                        connectNulls={false}
-                        isAnimationActive={false}
-                        legendType="none"
-                      />
-                    ))}
+                        <Line
+                          key={segment.key}
+                          type="linear"
+                          dataKey={segment.key}
+                          stroke={VOLUME_ANOMALY_COLOR}
+                          strokeWidth={4}
+                          fill="none"
+                          dot={false}
+                          activeDot={false}
+                          connectNulls={false}
+                          isAnimationActive={false}
+                          legendType="none"
+                        />
+                      ))}
+                    {(volumeChart.flatSegments || [])
+                      .filter((segment) => visibleVolumeSeries.has(segment.series))
+                      .map((segment) => (
+                        <Line
+                          key={segment.key}
+                          type="linear"
+                          dataKey={segment.key}
+                          stroke={VOLUME_ANOMALY_COLOR}
+                          strokeWidth={4}
+                          fill="none"
+                          dot={false}
+                          activeDot={false}
+                          connectNulls
+                          isAnimationActive={false}
+                          legendType="none"
+                        />
+                      ))}
                     <Brush
                       dataKey="label"
                       height={22}
@@ -2738,22 +2975,33 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   </p>
                   {visibleVolumeAnomalies.length > 0 ? (
                     <div className={`space-y-1.5 max-h-28 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-                      {visibleVolumeAnomalies.map((anomaly, idx) => (
-                        <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
-                          <span className="w-2 h-2 rounded-full bg-red-500" />
+                      {visibleVolumeAnomalies.map((anomaly, idx) => {
+                        const eventColor = VOLUME_ANOMALY_COLOR;
+                        return (
+                          <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: eventColor }} />
                           {anomaly.direction && <span className="font-semibold">{anomaly.direction}</span>}
                           <span className="font-medium">{anomaly.label}</span>
-                          <span className={`uppercase text-[9px] font-bold ${anomaly.type === "drop" ? "text-red-400" : "text-orange-400"}`}>
+                          <span className="uppercase text-[9px] font-bold" style={{ color: eventColor }}>
                             {anomaly.type}
                           </span>
-                          <span className={d ? "text-slate-400" : "text-slate-500"}>
-                            local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
-                          </span>
-                          <span className="ml-auto font-semibold text-red-400">
-                            {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
-                          </span>
-                        </div>
-                      ))}
+                          {anomaly.type === "flatline" ? (
+                            <span className={d ? "text-slate-400" : "text-slate-500"}>
+                              flat at 0 from {anomaly.baseline.toLocaleString()} · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
+                            </span>
+                          ) : (
+                            <>
+                              <span className={d ? "text-slate-400" : "text-slate-500"}>
+                                local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
+                              </span>
+                              <span className="ml-auto font-semibold" style={{ color: eventColor }}>
+                                {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
+                              </span>
+                            </>
+                          )}
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : (
                     <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -2767,9 +3015,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <InteractiveHeatmap
                 d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                 title="Traffic Pattern — Hour × Day of Week"
-                rowLabelWidthClass="w-9"
+                rowLabelWidthClass={timeMode === "raw" ? "w-16" : "w-9"}
                 cellWidthClass="w-7"
-                legendPadClass="pl-9"
+                legendPadClass={timeMode === "raw" ? "pl-16" : "pl-9"}
                 headerWrapClass={timeMode === "raw" ? "w-7 h-24 flex items-end justify-center text-[8px]" : "w-7 text-center text-[9px]"}
                 renderHeaderLabel={(col) => timeMode === "raw"
                   ? <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-4">{col.label}</span>
@@ -2777,7 +3025,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 columns={heatmap.columns.map((col) => ({ key: col.slot, slot: col.slot, label: col.label }))}
                 rows={heatmap.rows.map((row) => ({
                   key: row.key,
-                  label: row.label,
+                  label: row.dateLabel ? `${row.dateLabel} ${row.label}` : row.label,
                   cells: row.values.map((val, idx) => {
                     const missing = row.missing?.[idx];
                     return {
@@ -2799,144 +3047,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
               {overviewTab === "class" && classTypeKeys.length > 0 && (
                 <>
-                  {TRJ_CLASS_OVER_TIME_ENABLED && (
-                  <div className={`${card} p-4`}>
-                    <div className="flex items-center justify-between mb-3">
-                      <p className={secTitle}>Class Over Time</p>
-                      <div className="flex items-center gap-1.5">
-                        {classMissingFileSpans.length > 0 && (
-                          <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                            d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
-                          }`}>
-                            {classMissingFileSpans.length} missing file gap{classMissingFileSpans.length === 1 ? "" : "s"}
-                          </span>
-                        )}
-                        {classAnomalies.anomalies.length > 0 && (
-                          <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                            d ? "bg-red-900/30 border-red-600/50 text-red-300" : "bg-red-50 border-red-200 text-red-700"
-                          }`}>
-                            {classAnomalies.anomalies.length} sudden change{classAnomalies.anomalies.length === 1 ? "" : "s"}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    {renderClassVisibilityControls()}
-                    <ResponsiveContainer width="100%" height={290}>
-                      <ComposedChart data={classAnomalies.data} margin={{ top: 4, right: 12, bottom: 72, left: -10 }}>
-                        <defs>
-                          {classTypeKeys.map((type, idx) => {
-                            const c = CLASS_COLORS[idx % CLASS_COLORS.length];
-                            return (
-                              <linearGradient key={`class-grad-${type}`} id={`classArea-${idx}`} x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="0%" stopColor={c} stopOpacity={0.5} />
-                                <stop offset="95%" stopColor={c} stopOpacity={0.04} />
-                              </linearGradient>
-                            );
-                          })}
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                        {classMissingFileSpans.map((span, i) => (
-                          <ReferenceArea
-                            key={`class-missing-file-${i}`}
-                            x1={span.x1}
-                            x2={span.x2}
-                            ifOverflow="extendDomain"
-                            fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
-                            stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
-                            strokeDasharray="4 3"
-                          />
-                        ))}
-                        <XAxis
-                          dataKey="label"
-                          tick={{ fill: axisColor, fontSize: 10 }}
-                          tickLine={false}
-                          axisLine={false}
-                          angle={-90}
-                          textAnchor="end"
-                          height={64}
-                          interval="preserveStartEnd"
-                        />
-                        <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-                        <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-                        {classTypeKeys.map((type, idx) =>
-                          hiddenClasses.has(type) ? null : (
-                            <Area
-                              key={type}
-                              type="monotone"
-                              dataKey={type}
-                              name={type}
-                              stroke={CLASS_COLORS[idx % CLASS_COLORS.length]}
-                              strokeWidth={2}
-                              fill={`url(#classArea-${idx})`}
-                              fillOpacity={1}
-                              dot={false}
-                              activeDot={{ r: 4, strokeWidth: 0 }}
-                              connectNulls={false}
-                              isAnimationActive
-                              animationBegin={idx * 80}
-                              animationDuration={800}
-                              animationEasing="ease-out"
-                            />
-                          )
-                        )}
-                        {classAnomalies.changeSegments
-                          .filter((segment) => !hiddenClasses.has(segment.classType))
-                          .map((segment) => (
-                          <Line
-                            key={segment.key}
-                            type="linear"
-                            dataKey={segment.key}
-                            stroke="#ef4444"
-                            strokeWidth={4}
-                            dot={false}
-                            activeDot={false}
-                            connectNulls={false}
-                            isAnimationActive={false}
-                            legendType="none"
-                          />
-                        ))}
-                        <Brush
-                          dataKey="label"
-                          height={22}
-                          y={252}
-                          stroke={accentStroke}
-                          travellerWidth={8}
-                          fill={d ? "#0f172a" : "#f8fafc"}
-                        />
-                      </ComposedChart>
-                    </ResponsiveContainer>
-                    <div className={`mt-3 pt-3 border-t space-y-2 ${d ? "border-slate-700/50" : "border-slate-200"}`}>
-                      <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
-                        Class Sudden Change Review
-                      </p>
-                      {classAnomalies.anomalies.length > 0 ? (
-                        <div className={`space-y-1.5 max-h-28 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
-                          {classAnomalies.anomalies.map((anomaly, idx) => (
-                            <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
-                              <span className="w-2 h-2 rounded-full bg-red-500" />
-                              <span className="font-semibold">{anomaly.classType}</span>
-                              <span className="font-medium">{anomaly.label}</span>
-                              <span className={`uppercase text-[9px] font-bold ${anomaly.type === "drop" ? "text-red-400" : "text-orange-400"}`}>
-                                {anomaly.type}
-                              </span>
-                              <span className={d ? "text-slate-400" : "text-slate-500"}>
-                                local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
-                              </span>
-                              <span className="ml-auto font-semibold text-red-400">
-                                {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                          No class sudden changes detected.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  )}
-
                   <InteractiveHeatmap
                     d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                     sync={classHeatmapSync}
@@ -3130,7 +3240,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <div className={`${card} p-4`}>
                   <p className={secTitle}>Class Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
-                    <BarChart data={classData} margin={{ top: 18, right: 4, bottom: 0, left: -10 }}>
+                    <BarChart data={classData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis
                         dataKey="label"
@@ -3159,30 +3269,27 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
               )}
 
-              {/* Class Share (%) */}
-              {classShareData.length > 0 && (
+              {/* Speed Distribution (volume by speed bin) */}
+              {speedVolumeData.length > 0 && (
                 <div className={`${card} p-4`}>
-                  <p className={secTitle}>Class Share</p>
+                  <p className={secTitle}>Speed Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
-                    <PieChart>
-                      <Pie
-                        data={classShareData}
-                        dataKey="count"
-                        nameKey="fullLabel"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={52}
-                        outerRadius={88}
-                        paddingAngle={1}
-                        stroke="none"
-                      >
-                        {classShareData.map((entry) => (
-                          <Cell key={entry.fullLabel} fill={entry.fill} />
-                        ))}
-                      </Pie>
-                      <Tooltip content={(props) => <ShareTip {...props} d={d} />} />
-                      <Legend wrapperStyle={{ fontSize: 11 }} iconType="circle" />
-                    </PieChart>
+                    <BarChart data={speedVolumeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                        angle={-90}
+                        textAnchor="end"
+                        height={58}
+                        interval={0}
+                      />
+                      <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                      <Bar dataKey="All" name="vehicles" fill={d ? "#22d3ee" : "#0891b2"} radius={[3, 3, 0, 0]} />
+                    </BarChart>
                   </ResponsiveContainer>
                 </div>
               )}
@@ -3236,7 +3343,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <div className={`${card} p-4`}>
                   <p className={secTitle}>Movement Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
-                    <BarChart data={movementDistribution} margin={{ top: 18, right: 4, bottom: 0, left: -10 }}>
+                    <BarChart data={movementDistribution} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} angle={-45} textAnchor="end" height={54} interval={0} />
                       <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
@@ -3256,14 +3363,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <div className={`${card} p-4`}>
                 <p className={secTitle}>{timeMode === "raw" ? "Date Distribution" : "Day of Week Distribution"}</p>
                 <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={dayOfWeekData} margin={{ top: 18, right: 4, bottom: 0, left: -10 }}>
+                  <BarChart data={dayOfWeekData} margin={{ top: 30, right: 4, bottom: timeMode === "raw" ? 28 : 0, left: -10 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
-                      dataKey="short"
+                      dataKey="tickLabel"
                       tick={{ fill: axisColor, fontSize: 10 }}
                       tickLine={false}
                       axisLine={false}
                       interval={0}
+                      angle={timeMode === "raw" ? -45 : 0}
+                      textAnchor={timeMode === "raw" ? "end" : "middle"}
+                      height={timeMode === "raw" ? 56 : 30}
                     />
                     <YAxis
                       tick={{ fill: axisColor, fontSize: 10 }}
@@ -3285,7 +3395,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <div className={`${card} p-4 ${movementDistribution.length > 1 ? "lg:col-span-2" : ""}`}>
                 <p className={secTitle}>Time of Day Distribution</p>
                 <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={hourOfDayDistribution} margin={{ top: 18, right: 4, bottom: 0, left: -10 }}>
+                  <BarChart data={hourOfDayDistribution} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
                       dataKey="label"
@@ -3423,68 +3533,76 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
               {/* Peak Hours + Distribution side by side */}
               <div className="flex flex-col lg:flex-row gap-4">
-              {/* Peak Hours Analysis */}
-              <div className={`${card} p-4 w-full lg:w-1/4`}>
-                <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
-                <div className="space-y-2">
-                  {peakHoursData.slice(0, 10).map((item, idx) => {
-                    const maxCount = peakHoursData[0]?.count || 1;
-                    const pct = (item.count / maxCount) * 100;
-                    return (
-                      <div key={idx} className="flex items-center gap-2">
-                        <div className={`text-[11px] font-semibold w-7 text-right ${d ? "text-slate-400" : "text-slate-500"}`}>
+                {/* Peak Hours Analysis */}
+                <div className={`${card} p-4 w-full lg:w-[13%]`}>
+                  <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
+                  <div className="space-y-2">
+                    {peakHoursData.slice(0, 10).map((item, idx) => (
+                      <div key={idx} className="grid grid-cols-[2rem_minmax(0,1fr)] items-start gap-2">
+                        <div className={`text-[11px] font-semibold text-right pt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
                           #{idx + 1}
                         </div>
-                        <div className={`text-[11px] font-medium whitespace-nowrap ${timeMode === "raw" ? "w-[88px]" : "w-12"} ${d ? "text-slate-300" : "text-slate-700"}`}>
-                          {item.hour}
-                        </div>
-                        <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
-                          <div
-                            className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate"
-                            style={{
-                              width: `${pct}%`,
-                              backgroundColor: d ? "#3b82f6" : "#2563eb",
-                              animationDelay: `${idx * 55}ms`,
-                            }}
-                          />
-                          <div className={`absolute inset-0 flex items-center px-1.5 text-[10px] font-semibold whitespace-nowrap ${d ? "text-slate-200" : "text-slate-800"}`}>
+                        <div className="min-w-0">
+                          <div className={`text-[11px] font-medium leading-tight ${d ? "text-slate-300" : "text-slate-700"}`}>
+                            {item.hour}
+                          </div>
+                          <div className={`mt-0.5 text-[11px] font-semibold tabular-nums ${d ? "text-slate-100" : "text-slate-900"}`}>
                             {item.count.toLocaleString()} vehicles
                           </div>
                         </div>
                       </div>
-                    );
-                  })}
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              {/* Hourly Distribution */}
-              <div className={`${card} p-4 w-full lg:w-3/4 flex flex-col`}>
-                <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
-                <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                      <XAxis
-                        dataKey="hour"
-                        tick={{ fill: axisColor, fontSize: 9 }}
-                        tickLine={false}
-                        axisLine={false}
-                        angle={timeMode === "raw" ? -90 : 0}
-                        textAnchor={timeMode === "raw" ? "end" : "middle"}
-                        height={timeMode === "raw" ? 70 : 30}
-                        interval={timeMode === "raw" ? "preserveStartEnd" : 1}
-                      />
-                      <YAxis
-                        tick={{ fill: axisColor, fontSize: 10 }}
-                        tickLine={false}
-                        axisLine={false}
-                      />
-                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-                      <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                {/* Hourly Distribution */}
+                <div className={`${card} p-4 w-full lg:w-[87%] flex flex-col`}>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
+                    {intervalDistMissingSpans.length > 0 && (
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                        d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
+                      }`}>
+                        {intervalDistMissingSpans.length} missing file gap{intervalDistMissingSpans.length === 1 ? "" : "s"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                        {intervalDistMissingSpans.map((span, i) => (
+                          <ReferenceArea
+                            key={`interval-missing-${i}`}
+                            x1={span.x1}
+                            x2={span.x2}
+                            ifOverflow="extendDomain"
+                            fill={d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)"}
+                            stroke={d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)"}
+                            strokeDasharray="4 3"
+                          />
+                        ))}
+                        <XAxis
+                          dataKey="hour"
+                          tick={{ fill: axisColor, fontSize: 9 }}
+                          tickLine={false}
+                          axisLine={false}
+                          angle={timeMode === "raw" ? -90 : 0}
+                          textAnchor={timeMode === "raw" ? "end" : "middle"}
+                          height={timeMode === "raw" ? 70 : 30}
+                          interval={timeMode === "raw" ? "preserveStartEnd" : 1}
+                        />
+                        <YAxis
+                          tick={{ fill: axisColor, fontSize: 10 }}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                        <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
                 </div>
-              </div>
               </div>
 
               {/* ── Statistics per Day ──────────────────────────────── */}
@@ -3519,11 +3637,22 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   {dailyStatistics.filter((day) => day.dayKey === activeDayKey).map((day) => {
                     const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
                     const fmtP = (v) => (v == null ? "—" : v.toFixed(3));
+                    // Neutral blue baseline; one distinct color per stats block
+                    // so its highlighted 60-min window stands out in the chart,
+                    // the legend, and the table dot. Where two windows overlap
+                    // (a half's period peak == its rush peak) the bar is filled
+                    // with the rush-peak color and outlined in the period color.
                     const barBase = d ? "#38bdf8" : "#3b82f6";
-                    const barAm = d ? "#fbbf24" : "#d97706";
-                    const barPm = d ? "#fb923c" : "#ea580c";
+                    const winColor = {
+                      amPeriod: d ? "#fbbf24" : "#d97706", // amber
+                      pmPeriod: d ? "#fb923c" : "#ea580c", // orange
+                      amPeak: d ? "#f472b6" : "#be185d", // pink
+                      pmPeak: d ? "#c084fc" : "#9333ea", // violet
+                    };
                     // Active slot range highlighted from the stats table hover.
                     const range = statHover?.dayKey === day.dayKey ? statHover : null;
+                    // Red bands over missing-file windows (no source TRJ uploaded).
+                    const dayMissingSpans = buildMissingFileSpans(day.intervals);
                     return (
                       <div key={day.dayKey} className="flex flex-col lg:flex-row gap-4">
                         {/* Statistics — 25% (matches Top 10 Peak Intervals) */}
@@ -3547,7 +3676,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 </tr>
                               </thead>
                               {day.blocks.map((blk) => {
-                                const accent = blk.key === "amPeriod" || blk.key === "amPeak" ? barAm : barPm;
+                                const accent = winColor[blk.key];
                                 // Highlight the actual 60-min peak window (the
                                 // "Peak Hour" the table shows), not the whole
                                 // period definition. Fall back to the full
@@ -3621,25 +3750,60 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                               Volume by 15-min &amp; Peak Hours
                             </p>
-                            <div className="flex items-center gap-3 text-[10px]">
-                              <span className="inline-flex items-center gap-1">
-                                <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: barAm }} />
-                                <span className={d ? "text-slate-300" : "text-slate-600"}>
-                                  AM peak {day.amPeak ? `${day.amPeak.hour} · ${day.amPeak.vol.toLocaleString()}` : "—"}
+                            <div className="flex items-center justify-end gap-x-3 gap-y-1 text-[10px] flex-wrap">
+                              {dayMissingSpans.length > 0 && (
+                                <span className="inline-flex items-center gap-1">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-sm shrink-0 border"
+                                    style={{
+                                      background: d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)",
+                                      borderColor: d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)",
+                                    }}
+                                  />
+                                  <span className={d ? "text-slate-300" : "text-slate-600"}>
+                                    {dayMissingSpans.length} missing file gap{dayMissingSpans.length === 1 ? "" : "s"}
+                                  </span>
                                 </span>
-                              </span>
-                              <span className="inline-flex items-center gap-1">
-                                <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: barPm }} />
-                                <span className={d ? "text-slate-300" : "text-slate-600"}>
-                                  PM peak {day.pmPeak ? `${day.pmPeak.hour} · ${day.pmPeak.vol.toLocaleString()}` : "—"}
+                              )}
+                              {[
+                                ["amPeriod", "AM period"],
+                                ["amPeak", "AM peak"],
+                                ["pmPeriod", "PM period"],
+                                ["pmPeak", "PM peak"],
+                              ].map(([k, lbl]) => (
+                                <span key={k} className="inline-flex items-center gap-1">
+                                  <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: winColor[k] }} />
+                                  <span className={d ? "text-slate-300" : "text-slate-600"}>
+                                    {lbl} {day.peaks[k] ? `${day.peaks[k].hour} · ${day.peaks[k].vol.toLocaleString()}` : "—"}
+                                  </span>
                                 </span>
-                              </span>
+                              ))}
+                              {day.intervals.some((it) => it.wins.length > 1) && (
+                                <span className="inline-flex items-center gap-1">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-sm shrink-0"
+                                    style={{ backgroundColor: winColor.amPeak, outline: `2px solid ${winColor.amPeriod}`, outlineOffset: -1 }}
+                                  />
+                                  <span className={d ? "text-slate-400" : "text-slate-500"}>= both (peak in period)</span>
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
                             <ResponsiveContainer width="100%" height="100%">
                               <BarChart data={day.intervals} margin={{ top: 4, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
                                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                                {dayMissingSpans.map((span, i) => (
+                                  <ReferenceArea
+                                    key={`stat-missing-${i}`}
+                                    x1={span.x1}
+                                    x2={span.x2}
+                                    ifOverflow="extendDomain"
+                                    fill={d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)"}
+                                    stroke={d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)"}
+                                    strokeDasharray="4 3"
+                                  />
+                                ))}
                                 <XAxis
                                   dataKey="label"
                                   tick={{ fill: axisColor, fontSize: 9 }}
@@ -3661,12 +3825,29 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 >
                                   {day.intervals.map((it, i) => {
                                     const inRange = !range || (i >= range.start && i < range.end);
-                                    const base = it.peak === "am" ? barAm : it.peak === "pm" ? barPm : barBase;
+                                    // A slot can fall in two windows (a half's
+                                    // period peak == its rush peak). Fill with
+                                    // the more specific rush-peak color and
+                                    // outline in the period color so the overlap
+                                    // stays visible; otherwise just fill.
+                                    const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
+                                    const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
+                                    // While hovering a block, paint its window in
+                                    // that block's own color (drop the overlap
+                                    // outline) so the highlight matches the row.
+                                    const hovered = range && inRange;
+                                    const fill = hovered
+                                      ? winColor[range.key]
+                                      : it.wins.length ? winColor[peakWin ?? periodWin] : barBase;
+                                    const stroke = hovered ? undefined : (peakWin && periodWin ? winColor[periodWin] : undefined);
                                     return (
                                       <Cell
                                         key={i}
-                                        fill={base}
+                                        fill={fill}
+                                        stroke={stroke}
+                                        strokeWidth={stroke ? 2 : undefined}
                                         fillOpacity={inRange ? 1 : 0.15}
+                                        strokeOpacity={inRange ? 1 : 0.15}
                                         style={{ transition: "fill-opacity 150ms ease" }}
                                       />
                                     );
@@ -3728,37 +3909,51 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               </div>
 
               {/* Interval Coverage Timeline */}
-              {coverageTimeline && (
+              {coverageWithIssues && (
                 <div className={`${card} p-4`}>
                   <div className="flex items-center justify-between mb-3">
                     <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                       Interval Coverage
                     </p>
                     <span className={`text-[11px] font-semibold ${
-                      coverageTimeline.coverage >= 95 ? (d ? "text-green-400" : "text-green-600") :
-                      coverageTimeline.coverage >= 80 ? (d ? "text-yellow-400" : "text-yellow-600") :
+                      coverageWithIssues.coverage >= 95 ? (d ? "text-green-400" : "text-green-600") :
+                      coverageWithIssues.coverage >= 80 ? (d ? "text-yellow-400" : "text-yellow-600") :
                       (d ? "text-red-400" : "text-red-600")
                     }`}>
-                      {coverageTimeline.coverage}% covered
+                      {coverageWithIssues.coverage}% covered
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-3 text-[11px]">
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#22c55e" : "#16a34a" }} />
-                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.present.toLocaleString()} with data</span>
+                      <span className={d ? "text-slate-300" : "text-slate-600"}>{(coverageWithIssues.present + coverageWithIssues.empty).toLocaleString()} with data</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#f59e0b" : "#d97706" }} />
-                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.empty.toLocaleString()} empty interval</span>
+                      <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#94a3b8" : "#64748b" }} />
+                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.missing.toLocaleString()} missing file</span>
                     </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#ef4444" : "#dc2626" }} />
-                      <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.missing.toLocaleString()} missing file</span>
-                    </span>
+                    {coverageWithIssues.issueCounts.anomaly > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: ISSUE_COLORS.anomaly }} />
+                        <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.issueCounts.anomaly.toLocaleString()} volume/flatline</span>
+                      </span>
+                    )}
+                    {coverageWithIssues.issueCounts.missingData > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: ISSUE_COLORS.missingData }} />
+                        <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.issueCounts.missingData.toLocaleString()} missing data</span>
+                      </span>
+                    )}
+                    {coverageWithIssues.issueCounts.error > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: ISSUE_COLORS.error }} />
+                        <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageWithIssues.issueCounts.error.toLocaleString()} other issue{coverageWithIssues.issueCounts.error === 1 ? "" : "s"}</span>
+                      </span>
+                    )}
                   </div>
                   <div className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
                     <div className="flex flex-col gap-[3px] min-w-[600px]">
-                      {coverageTimeline.rows.map((day, dayIdx) => (
+                      {coverageWithIssues.rows.map((day, dayIdx) => (
                         <div key={day.key} className="flex gap-[2px] items-center dq-rise" style={{ animationDelay: `${dayIdx * 45}ms` }}>
                           <div className={`w-20 text-[10px] font-medium text-right pr-2 shrink-0 ${d ? "text-slate-400" : "text-slate-500"}`}>
                             {day.label}
@@ -3767,9 +3962,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             {day.slots.map((slot, i) => (
                               <div
                                 key={i}
-                                title={slot
-                                  ? `${day.label} ${fmtClock(i * 15)} — ${slot.status}${slot.count != null ? ` (${slot.count.toLocaleString()})` : ""}`
-                                  : `${day.label} ${fmtClock(i * 15)} — outside collection window`}
+                                onMouseEnter={(e) => setCoverageHover({ day, slotIdx: i, slot, x: e.clientX, y: e.clientY })}
+                                onMouseMove={(e) => setCoverageHover((prev) => (prev && prev.day === day && prev.slotIdx === i ? { ...prev, x: e.clientX, y: e.clientY } : prev))}
+                                onMouseLeave={() => setCoverageHover((prev) => (prev && prev.day === day && prev.slotIdx === i ? null : prev))}
                                 className="flex-1 h-4 rounded-[1px] heat-cell-animate relative cursor-pointer transition-transform duration-150 hover:scale-[1.6] hover:z-10 hover:shadow-md"
                                 style={{ backgroundColor: coverageColor(slot), animationDelay: `${Math.min(dayIdx * 45 + i * 6, 520)}ms` }}
                               />
@@ -3782,6 +3977,66 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       ))}
                     </div>
                   </div>
+                  {/* Interactive cell tooltip: status, volume, and per-file issues. */}
+                  {coverageHover && (() => {
+                    const { day, slotIdx, slot, x, y } = coverageHover;
+                    const slotIssues = slot && slot.issues ? slot.issues : [];
+                    const statusLabel = !slot
+                      ? "Outside collection window"
+                      : slot.status === "missing" ? "Missing file"
+                      : slot.status === "empty" ? "Empty interval"
+                      : "With data";
+                    // Group issues by their source file so the tooltip lists each
+                    // problem file once with its issue types underneath.
+                    const byFile = new Map();
+                    for (const it of slotIssues) {
+                      const key = it.file || "(run-level)";
+                      if (!byFile.has(key)) byFile.set(key, []);
+                      byFile.get(key).push(it);
+                    }
+                    return (
+                      <div
+                        className={`fixed z-50 pointer-events-none max-w-xs rounded-md border px-3 py-2 text-[11px] shadow-xl ${d ? "bg-slate-900 border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-700"}`}
+                        style={{ left: Math.min(x + 14, (typeof window !== "undefined" ? window.innerWidth : 9999) - 300), top: y + 14 }}
+                      >
+                        <div className="font-semibold mb-0.5">
+                          {day.label} {fmtClock(slotIdx * 15)}
+                        </div>
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: coverageColor(slot) }} />
+                          <span>{statusLabel}</span>
+                        </div>
+                        <div className={d ? "text-slate-400" : "text-slate-500"}>
+                          Volume: <span className={`font-semibold ${d ? "text-slate-200" : "text-slate-700"}`}>{slot && slot.count != null ? slot.count.toLocaleString() : "—"}</span>
+                        </div>
+                        {slotIssues.length > 0 ? (
+                          <div className={`mt-1.5 pt-1.5 border-t ${d ? "border-slate-700" : "border-slate-200"}`}>
+                            <div className={`font-semibold mb-1 ${d ? "text-red-400" : "text-red-600"}`}>
+                              {slotIssues.length} issue{slotIssues.length === 1 ? "" : "s"}
+                            </div>
+                            <div className="space-y-1">
+                              {[...byFile.entries()].map(([file, items]) => (
+                                <div key={file}>
+                                  <div className={`font-medium truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{file}</div>
+                                  <ul className="ml-2 list-disc list-inside">
+                                    {items.map((it, idx) => (
+                                      <li key={idx} className={d ? "text-slate-400" : "text-slate-500"}>
+                                        <span className="font-medium">{it.label}</span>{it.text ? ` — ${it.text}` : ""}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          slot && (
+                            <div className={`mt-1 ${d ? "text-slate-500" : "text-slate-400"}`}>No issues</div>
+                          )
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -3792,20 +4047,70 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   {qualityIssueBreakdown.map((issue, idx, issues) => {
                     const maxCount = Math.max(...issues.map((item) => item.count), 1);
                     const pct = (issue.count / maxCount) * 100;
+                    const details = issue.details || [];
+                    const expandable = issue.count > 0 && details.length > 0;
+                    const expanded = expandedIssues.has(issue.label);
+                    const toggle = () =>
+                      setExpandedIssues((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(issue.label)) next.delete(issue.label);
+                        else next.add(issue.label);
+                        return next;
+                      });
                     return (
-                      <div key={idx} className="group flex items-center gap-3 rounded-md -mx-1 px-1 py-0.5 transition-colors duration-150 hover:bg-slate-500/10">
-                        <div className={`text-[11px] font-medium w-40 transition-colors ${d ? "text-slate-300 group-hover:text-slate-100" : "text-slate-700 group-hover:text-slate-900"}`}>
-                          {issue.label}
-                        </div>
-                        <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
-                          <div
-                            className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate group-hover:brightness-110"
-                            style={{ width: `${pct}%`, backgroundColor: issue.color, animationDelay: `${idx * 55}ms` }}
-                          />
-                          <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
-                            {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? '' : 's'}` : 'None'}
+                      <div key={idx}>
+                        <div
+                          role={expandable ? "button" : undefined}
+                          tabIndex={expandable ? 0 : undefined}
+                          aria-expanded={expandable ? expanded : undefined}
+                          onClick={expandable ? toggle : undefined}
+                          onKeyDown={expandable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } } : undefined}
+                          className={`group flex items-center gap-3 rounded-md -mx-1 px-1 py-0.5 transition-colors duration-150 hover:bg-slate-500/10 ${expandable ? "cursor-pointer" : ""}`}
+                        >
+                          <div className={`text-[11px] font-medium w-40 flex items-center gap-1 transition-colors ${d ? "text-slate-300 group-hover:text-slate-100" : "text-slate-700 group-hover:text-slate-900"}`}>
+                            {expandable && (
+                              <svg
+                                className={`w-3 h-3 shrink-0 transition-transform duration-150 ${expanded ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}
+                                fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                              >
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                              </svg>
+                            )}
+                            <span className={expandable ? "" : "pl-4"}>{issue.label}</span>
+                          </div>
+                          <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
+                            <div
+                              className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate group-hover:brightness-110"
+                              style={{ width: `${pct}%`, backgroundColor: issue.color, animationDelay: `${idx * 55}ms` }}
+                            />
+                            <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                              {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? '' : 's'}` : 'None'}
+                            </div>
                           </div>
                         </div>
+                        {expandable && expanded && (
+                          <div className={`ml-4 mt-1 mb-1.5 rounded-md border ${d ? "border-slate-700/50 bg-slate-800/30" : "border-slate-200 bg-slate-50"}`}>
+                            <div className={`max-h-52 overflow-y-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} divide-y ${d ? "divide-slate-700/40" : "divide-slate-200/70"}`}>
+                              {details.slice(0, 50).map((item, dIdx) => (
+                                <div key={dIdx} className="flex items-start gap-2 px-2.5 py-1.5 text-[11px]">
+                                  {item.file ? (
+                                    <span className={`font-mono font-medium shrink-0 max-w-[40%] truncate ${d ? "text-sky-300" : "text-sky-700"}`} title={item.file}>
+                                      {item.file}
+                                    </span>
+                                  ) : null}
+                                  <span className={`break-all ${d ? "text-slate-300" : "text-slate-600"}`}>
+                                    {item.text}
+                                  </span>
+                                </div>
+                              ))}
+                              {details.length > 50 && (
+                                <div className={`px-2.5 py-1.5 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                                  +{(details.length - 50).toLocaleString()} more
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

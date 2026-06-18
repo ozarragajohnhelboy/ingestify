@@ -21,16 +21,13 @@ export const TRJ_ANALYTICS_ENABLED = true;
 /** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
 export const TRJ_INGEST_TIMINGS_ENABLED = false;
 
-/** "Class Over Time" and "Speed Over Time" chart + Class Sudden Change Review on the Class overview tab. */
-export const TRJ_CLASS_OVER_TIME_ENABLED = false;
-
 /** Metrocount Analytics */
-export const METROCOUNT_ANALYTICS_ENABLED =  false;
+export const METROCOUNT_ANALYTICS_ENABLED =  true;
 /** Metrocount analytics chart type selector options (false = default chart types only). */
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
 /** Top-level unified DB analytics explorer tab. */
-export const DATA_ANALYTICS_EXPLORER_ENABLED = false;
+export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
 
 /**
  * MetroCount analytics export formats.

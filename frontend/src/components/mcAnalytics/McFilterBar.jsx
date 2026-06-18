@@ -2,8 +2,9 @@
 import { ALL_FHWA_CLASSES } from "./constants.js";
 import { fmtHour } from "./utils.js";
 import { exportMcData } from "./exportUtils.js";
+import { exportMcRawFileBatch, resolveMcTransId } from "./rawFileExport.js";
 import { MC_ANALYTICS_EXPORT_FORMATS } from "../../lib/featureFlags.js";
-import { fetchUnifiedAnalytics } from "../../api/ops.js";
+import { fetchUnifiedAnalytics, fetchMcRawFile } from "../../api/ops.js";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -152,9 +153,51 @@ function fileDirectionToken(file) {
   return rowTokens.length === 1 ? rowTokens[0] : "";
 }
 
+function buildRawDownloadName(file, { locationLabel, directionLabel, fileFormat }) {
+  const base = String(file?.file_name || file?.fileName || "metrocount").replace(/\.(txt|prn)$/i, "");
+  const ext = fileFormat === "prn" ? ".prn" : ".txt";
+  const parts = [base];
+  if (locationLabel) parts.unshift(String(locationLabel).trim());
+  if (directionLabel) parts.push(String(directionLabel).trim());
+  return `${parts.filter(Boolean).join("_")}${ext}`.replace(/\.(txt|prn)\.(txt|prn)$/i, ext);
+}
+
+function pickLatestFiles(files, keyFn) {
+  const latest = new Map();
+  for (const file of files) {
+    const mapKey = keyFn(file);
+    const current = latest.get(mapKey);
+    const currentKey = `${current?.created_at || ""}|${current?.trans_id || ""}`;
+    const nextKey = `${file?.created_at || ""}|${file?.trans_id || ""}`;
+    if (!current || compareVersionKey(nextKey, currentKey) > 0) {
+      latest.set(mapKey, file);
+    }
+  }
+  return [...latest.values()];
+}
+
 function fileMatchesExportKind(file, selectedKind) {
   if (selectedKind === "all") return true;
   return inferMcFileKind(file) === selectedKind;
+}
+
+function formatUploadCreatedAt(value) {
+  if (!value) return "Unknown upload time";
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return String(value);
+  const date = dt.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  const time = dt.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZone: "UTC",
+  });
+  return `${date} ${time} UTC`;
 }
 
 // ─── Sub-components ────────────────────────────────────────────────────────────
@@ -260,11 +303,43 @@ export default function McFilterBar({
   const [exportKindChoice, setExportKindChoice] = useState("volume");
   const [exportFileLayout, setExportFileLayout] = useState("single");
   const [exportLoading,    setExportLoading]    = useState(false);
+  const [rawExportLoading, setRawExportLoading]  = useState(false);
+  const [rawExportFormat,  setRawExportFormat]   = useState("txt");
+
+  const resolvedTransId = resolveMcTransId(activeFile);
+  const fileOptions = analyticsRows.map((row) => ({
+    id: row.id,
+    fileName: String(row.fileName || "Unnamed file"),
+    createdAt: row.createdAt || row.created_at || null,
+    versionTag: String(row.run_trans_id || row.id || "").slice(0, 8),
+  }));
+  const latestByFileName = new Map();
+  for (const option of fileOptions) {
+    const current = latestByFileName.get(option.fileName);
+    const currentKey = `${current?.createdAt || ""}|${current?.id || ""}`;
+    const nextKey = `${option.createdAt || ""}|${option.id || ""}`;
+    if (!current || compareVersionKey(nextKey, currentKey) > 0) {
+      latestByFileName.set(option.fileName, option);
+    }
+  }
+  const fileNameChoices = [...latestByFileName.values()].sort((a, b) => a.fileName.localeCompare(b.fileName));
+  const activeFileName = String(activeFile?.fileName || fileNameChoices[0]?.fileName || "");
+  const activeFileVersions = fileOptions
+    .filter((option) => option.fileName === activeFileName)
+    .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`));
+  const hasUploadVersions = activeFileVersions.length > 1;
+  const defaultRawExt = String(activeFile?.fileName || "").match(/\.(txt|prn)$/i)?.[1]?.toLowerCase();
 
   const activeFileDirection  = parseDirectionFileMeta(activeFile?.fileName);
   const detectedReportType   = inferMcFileKind(activeFile) || String(kind || "volume").toLowerCase();
   const isCurrentFileScope   = exportScope === "current";
   const resolvedExportKind   = isCurrentFileScope ? detectedReportType : exportKindChoice;
+
+  useEffect(() => {
+    if (defaultRawExt === "txt" || defaultRawExt === "prn") {
+      setRawExportFormat(defaultRawExt);
+    }
+  }, [activeFile?.fileName, defaultRawExt]);
 
   useEffect(() => {
     if (isCurrentFileScope) {
@@ -510,6 +585,132 @@ export default function McFilterBar({
     }
   };
 
+  const handleRawExport = async () => {
+    setRawExportLoading(true);
+    try {
+      const projectId = String(activeFile?.projectId || "").trim();
+      const locationId = String(activeFile?.locIndex || "").trim();
+      const locationKey = normalizeLocationKey(locationId);
+      const requestedKind =
+        resolvedExportKind === "all" ? "all"
+        : resolvedExportKind === "class" ? "class"
+        : "volume";
+
+      let targets = [];
+
+      if (exportScope === "current") {
+        if (!resolvedTransId) {
+          throw new Error("No source file ID available for raw export.");
+        }
+        targets = [{
+          trans_id: resolvedTransId,
+          file_name: activeFile?.fileName,
+          downloadName: buildRawDownloadName(
+            { file_name: activeFile?.fileName },
+            { fileFormat: rawExportFormat },
+          ),
+        }];
+      } else if (useDirectionScope) {
+        if (!projectId || !locationId) {
+          throw new Error("Project ID and Location ID are required to export all directions for this location.");
+        }
+        const payload = await fetchUnifiedAnalytics({
+          project_id: projectId,
+          location_id: locationId,
+          include_all_locations: false,
+          include_all_direction_files: true,
+        });
+        const sourceFiles = Array.isArray(payload?.metrocount?.files) ? payload.metrocount.files : [];
+        const locationFiles = sourceFiles
+          .filter((file) => {
+            const fileLocs = [
+              file?.loc_index,
+              parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey,
+            ];
+            return fileLocs.some((candidate) => normalizeLocationKey(candidate) === locationKey);
+          })
+          .filter((file) => {
+            if (requestedKind === "all") return true;
+            if (requestedKind === "volume") {
+              return inferMcFileKind(file) === "volume" || inferMcFileKind(file) === "class";
+            }
+            return fileMatchesExportKind(file, requestedKind);
+          });
+        const latestFiles = pickLatestFiles(locationFiles, (file) => {
+          const directionKey = String(fileDirectionToken(file) || `DIR-${file?.trans_id || file?.file_name || ""}`).toUpperCase();
+          const kindKey = inferMcFileKind(file);
+          return `${kindKey}|${directionKey}`;
+        });
+        targets = latestFiles.map((file) => {
+          const directionLabel = fileDirectionToken(file) || "";
+          return {
+            ...file,
+            downloadName: buildRawDownloadName(file, {
+              locationLabel: locationId,
+              directionLabel,
+              fileFormat: rawExportFormat,
+            }),
+          };
+        });
+      } else if (useAllLocationsScope) {
+        if (!projectId || !locationId) {
+          throw new Error("Project ID and Location ID are required to include all project locations.");
+        }
+        const payload = await fetchUnifiedAnalytics({
+          project_id: projectId,
+          location_id: locationId,
+          include_all_locations: true,
+          include_all_direction_files: true,
+        });
+        const sourceFiles = Array.isArray(payload?.metrocount?.files) ? payload.metrocount.files : [];
+        const matchingFiles = sourceFiles.filter((file) => {
+          if (requestedKind === "all") return true;
+          if (requestedKind === "volume") {
+            return inferMcFileKind(file) === "volume" || inferMcFileKind(file) === "class";
+          }
+          return fileMatchesExportKind(file, requestedKind);
+        });
+        const latestFiles = pickLatestFiles(matchingFiles, (file) => {
+          const locLabel = String(file?.loc_index || "").trim()
+            || parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey
+            || "Unknown";
+          const direction = fileDirectionToken(file) || "DIR";
+          const kindKey = inferMcFileKind(file);
+          return `${normalizeLocationKey(locLabel)}|${direction}|${kindKey}`;
+        });
+        targets = latestFiles.map((file) => {
+          const locationLabel = String(file?.loc_index || "").trim()
+            || parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey
+            || "Unknown";
+          const directionLabel = fileDirectionToken(file) || "";
+          return {
+            ...file,
+            downloadName: buildRawDownloadName(file, {
+              locationLabel,
+              directionLabel,
+              fileFormat: rawExportFormat,
+            }),
+          };
+        });
+      }
+
+      const exported = await exportMcRawFileBatch({
+        targets,
+        fileFormat: rawExportFormat,
+        fetchRawFile: fetchMcRawFile,
+      });
+
+      if (exported > 1) {
+        window.alert(`Downloaded ${exported} raw source file${exported === 1 ? "" : "s"}.`);
+      }
+    } catch (err) {
+      const message = err?.response?.data?.detail || err?.message || "Raw file export failed.";
+      window.alert(message);
+    } finally {
+      setRawExportLoading(false);
+    }
+  };
+
   // ── Chip classes ────────────────────────────────────────────────────────────
   const chipOn  = "text-[10px] font-mono font-semibold px-2 py-0.5 rounded border transition-all bg-blue-600 border-blue-500 text-white";
   const chipOff = `text-[10px] font-mono font-semibold px-2 py-0.5 rounded border transition-all ${
@@ -562,29 +763,54 @@ export default function McFilterBar({
               </span>
             </div>
           ) : analyticsRows.length > 1 ? (
-            <div className="flex flex-col min-w-0">
-              <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">File</label>
-              <select
-                value={activeFile?.id ?? ""}
-                onChange={(e) => {
-                  setFileId(e.target.value);
-                  setMovement("all"); setLane("all"); setClassType("all");
-                  setDirection("all"); setDateFilter("all");
-                }}
-                className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-36 ${
-                  d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
-                    : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
-                }`}
-              >
-                {analyticsRows.map((f) => {
-                  const sameNameCount = analyticsRows.filter((row) => row.fileName === f.fileName).length;
-                  const versionTag    = String(f.run_trans_id || f.id || "").slice(0, 8);
-                  const label         = sameNameCount > 1 && versionTag
-                    ? `${f.fileName} (${versionTag})`
-                    : f.fileName;
-                  return <option key={f.id} value={f.id}>{label}</option>;
-                })}
-              </select>
+            <div className="flex items-end gap-2.5 min-w-0">
+              <div className="flex flex-col min-w-0">
+                <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">File</label>
+                <select
+                  value={activeFileName}
+                  onChange={(e) => {
+                    const selectedName = e.target.value;
+                    const firstVersion = fileOptions
+                      .filter((option) => option.fileName === selectedName)
+                      .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`))[0];
+                    if (!firstVersion) return;
+                    setFileId(firstVersion.id);
+                    setMovement("all"); setLane("all"); setClassType("all");
+                    setDirection("all"); setDateFilter("all");
+                  }}
+                  className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-40 ${
+                    d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
+                      : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
+                  }`}
+                >
+                  {fileNameChoices.map((option) => (
+                    <option key={option.fileName} value={option.fileName}>{option.fileName}</option>
+                  ))}
+                </select>
+              </div>
+              {hasUploadVersions && (
+                <div className="flex flex-col min-w-0">
+                  <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">Uploaded At</label>
+                  <select
+                    value={activeFile?.id ?? ""}
+                    onChange={(e) => {
+                      setFileId(e.target.value);
+                      setMovement("all"); setLane("all"); setClassType("all");
+                      setDirection("all"); setDateFilter("all");
+                    }}
+                    className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-52 ${
+                      d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
+                        : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
+                    }`}
+                  >
+                    {activeFileVersions.map((version) => (
+                      <option key={version.id} value={version.id}>
+                        {formatUploadCreatedAt(version.createdAt)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           ) : null}
 
@@ -1136,10 +1362,10 @@ export default function McFilterBar({
                   )}
 
                   {/* Run Export Button */}
-                  <div className="mt-auto pt-2">
+                  <div className="mt-auto pt-2 space-y-2">
                     <button
                       onClick={handleExport}
-                      disabled={exportLoading}
+                      disabled={exportLoading || rawExportLoading}
                       className={`w-full py-3 rounded-xl font-bold text-[12px] shadow-sm flex items-center justify-center gap-2 transition-all ${
                         exportLoading
                           ? d ? "bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700" 
@@ -1160,6 +1386,62 @@ export default function McFilterBar({
                             <line x1="12" y1="15" x2="12" y2="3"/>
                           </svg>
                           Export Data
+                        </>
+                      )}
+                    </button>
+
+                    <div>
+                      <ExportLabel d={d}>Raw Source Format</ExportLabel>
+                      <div className={`flex p-0.5 mt-2 rounded-lg border ${
+                        d ? "bg-slate-800/80 border-slate-700" : "bg-slate-100 border-slate-200"
+                      }`}>
+                        {[
+                          { id: "txt", name: ".txt" },
+                          { id: "prn", name: ".prn" },
+                        ].map((opt) => {
+                          const active = rawExportFormat === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setRawExportFormat(opt.id)}
+                              className={`flex-1 text-[11px] py-2 rounded-md font-bold transition-all ${
+                                active
+                                  ? d ? "bg-slate-700 text-white shadow-sm" : "bg-white text-slate-800 shadow-sm"
+                                  : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                              }`}
+                            >
+                              {opt.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={handleRawExport}
+                      disabled={rawExportLoading || exportLoading}
+                      title="Download original source from dim_job_trans.payload.raw_text"
+                      className={`w-full py-2.5 rounded-xl font-bold text-[11px] flex items-center justify-center gap-2 transition-all border ${
+                        rawExportLoading
+                          ? d ? "bg-slate-800 text-slate-500 cursor-not-allowed border-slate-700"
+                              : "bg-slate-100 text-slate-400 cursor-not-allowed border-slate-200"
+                          : d ? "bg-slate-800/60 border-slate-600 text-slate-200 hover:bg-slate-700 hover:border-slate-500"
+                              : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50 hover:border-slate-400"
+                      }`}
+                    >
+                      {rawExportLoading ? (
+                        <>
+                          <span className="w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+                          Fetching Raw File…
+                        </>
+                      ) : (
+                        <>
+                          <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                            <polyline points="14 2 14 8 20 8"/>
+                          </svg>
+                          Export Raw Source (.txt / .prn)
                         </>
                       )}
                     </button>
