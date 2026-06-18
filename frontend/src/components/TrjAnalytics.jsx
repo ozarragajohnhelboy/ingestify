@@ -298,7 +298,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
               {hCell.secondary && <span className={muted}>{hCell.secondary}</span>}
             </div>
           ) : hCell && hCell.missing ? (
-            <span className="text-[11px] text-rose-400 font-medium">{hCol.label} — missing file</span>
+            <span className="text-[11px] text-slate-400 font-medium">{hCol.label} — missing file</span>
           ) : (
             <span className={`text-[10px] ${muted}`}>Hover a cell for details</span>
           )}
@@ -648,7 +648,7 @@ function insertMissingFileMarkers(items, missingFileKeys, includeDate) {
  * Build the sorted column list for a per-timestamp heatmap (class/speed),
  * inserting `missing: true` columns for missing-file windows that fall between
  * the first and last present timestamp. Those columns have no source file, so
- * they render as a red gap — mirroring the line charts' missing-file bands.
+ * they render as a gray gap — mirroring the line charts' missing-file bands.
  */
 function buildHeatmapTimeColumns(sortedTs, missingFileKeys, includeDate) {
   const columns = sortedTs.map((ts) => ({ ts, label: fmtIntervalLabel(ts, includeDate), missing: false }));
@@ -670,7 +670,7 @@ function buildHeatmapTimeColumns(sortedTs, missingFileKeys, includeDate) {
 }
 
 /**
- * Contiguous missing-file spans → {x1,x2} label pairs for red ReferenceArea
+ * Contiguous missing-file spans → {x1,x2} label pairs for gray ReferenceArea
  * bands. `missingKey` selects which field flags a gap (default `missingFile`),
  * `labelKey` which field supplies the x-axis category value (default `label`).
  */
@@ -772,7 +772,7 @@ const FLATLINE_MIN_BASELINE = 20;
 const FLATLINE_PRE_WINDOW = 4;
 
 // Detect sustained flat-zero stretches the series *fell into* from a substantial
-// level. Missing-file gaps are NaN (drawn as red bands elsewhere), so they break
+// level. Missing-file gaps are NaN (drawn as gray bands elsewhere), so they break
 // a run and are never treated as flatline. A series that was always zero / never
 // present, or one that just bottomed out from low single-digit traffic, is left
 // alone — we only flag a line that was carrying real volume and then dropped to a
@@ -1173,7 +1173,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         ensureDate(`${year}-${month}-${day}`).values[slotFor(hourRaw, minuteRaw)] += r.count_value ?? 0;
       }
       // Flag missing-file windows (no source TRJ uploaded) so they render as a
-      // red gap, matching the line chart's missing-file bands.
+      // gray gap, matching the line chart's missing-file bands.
       for (const isoKey of missingFileKeys) {
         const match = String(isoKey).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
         if (!match) continue;
@@ -2033,7 +2033,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     };
   }, [timeData]);
 
-  // ── Missing-file red bands (contiguous gaps) for the volume chart ──
+  // ── Missing-file gray bands (contiguous gaps) for the volume chart ──
   const missingFileSpans = useMemo(
     () => buildMissingFileSpans(volumeAnomalies.data),
     [volumeAnomalies.data],
@@ -2226,11 +2226,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const heatGradient = d
     ? "linear-gradient(to right, #0f3b2e, #16a34a, #eab308, #f97316, #ef4444)"
     : "linear-gradient(to right, #dcfce7, #22c55e, #eab308, #f97316, #dc2626)";
-  // Diagonal rose hatch for missing-file windows — distinct from the solid heat
-  // scale (whose high end is red) and consistent with the line chart's bands.
+  // Diagonal gray hatch for missing-file windows — neutral so it reads as
+  // "no file" rather than an error, and distinct from the heat scale (whose
+  // high end is red) and the red anomaly overlays. Consistent with the line
+  // chart's bands. Slate-400 (dark) / slate-500 (light) stay visible in both modes.
   const missingCellBg = d
-    ? "repeating-linear-gradient(45deg, rgba(244,63,94,0.6) 0, rgba(244,63,94,0.6) 2px, rgba(244,63,94,0.15) 2px, rgba(244,63,94,0.15) 4px)"
-    : "repeating-linear-gradient(45deg, rgba(225,29,72,0.55) 0, rgba(225,29,72,0.55) 2px, rgba(225,29,72,0.12) 2px, rgba(225,29,72,0.12) 4px)";
+    ? "repeating-linear-gradient(45deg, rgba(148,163,184,0.6) 0, rgba(148,163,184,0.6) 2px, rgba(148,163,184,0.15) 2px, rgba(148,163,184,0.15) 4px)"
+    : "repeating-linear-gradient(45deg, rgba(100,116,139,0.55) 0, rgba(100,116,139,0.55) 2px, rgba(100,116,139,0.12) 2px, rgba(100,116,139,0.12) 4px)";
 
   function heatBg(val, max = heatmap.max) {
     if (!val) return heatLow;
@@ -2239,7 +2241,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
   function coverageColor(slot) {
     if (!slot) return heatLow;
-    if (slot.status === "missing") return d ? "#ef4444" : "#dc2626";
+    if (slot.status === "missing") return d ? "#94a3b8" : "#64748b";
     if (slot.status === "empty") return d ? "#f59e0b" : "#d97706";
     return d ? "#22c55e" : "#16a34a";
   }
@@ -2766,7 +2768,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   <div className="flex items-center gap-1.5">
                     {missingFileKeys.size > 0 && (
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                        d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
+                        d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
                       }`}>
                         {missingFileKeys.size} missing file window{missingFileKeys.size === 1 ? "" : "s"}
                       </span>
@@ -2796,8 +2798,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         x1={span.x1}
                         x2={span.x2}
                         ifOverflow="extendDomain"
-                        fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
-                        stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                        fill={d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)"}
+                        stroke={d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)"}
                         strokeDasharray="4 3"
                       />
                     ))}
@@ -2825,7 +2827,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                           <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{data.label}</p>
                           {data.missingFile ? (
-                            <p style={{ color: d ? "#fb7185" : "#e11d48" }}>
+                            <p style={{ color: d ? "#94a3b8" : "#64748b" }}>
                               <strong>Missing file</strong> <span style={{ opacity: 0.75 }}>(no TRJ uploaded)</span>
                             </p>
                           ) : (
@@ -2992,7 +2994,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <div className="flex items-center gap-1.5">
                         {classMissingFileSpans.length > 0 && (
                           <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                            d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
+                            d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
                           }`}>
                             {classMissingFileSpans.length} missing file gap{classMissingFileSpans.length === 1 ? "" : "s"}
                           </span>
@@ -3027,8 +3029,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             x1={span.x1}
                             x2={span.x2}
                             ifOverflow="extendDomain"
-                            fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
-                            stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                            fill={d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)"}
+                            stroke={d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)"}
                             strokeDasharray="4 3"
                           />
                         ))}
@@ -3637,7 +3639,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
                     {intervalDistMissingSpans.length > 0 && (
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                        d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
+                        d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
                       }`}>
                         {intervalDistMissingSpans.length} missing file gap{intervalDistMissingSpans.length === 1 ? "" : "s"}
                       </span>
@@ -3653,8 +3655,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             x1={span.x1}
                             x2={span.x2}
                             ifOverflow="extendDomain"
-                            fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
-                            stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                            fill={d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)"}
+                            stroke={d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)"}
                             strokeDasharray="4 3"
                           />
                         ))}
@@ -3832,11 +3834,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                   <span
                                     className="w-2.5 h-2.5 rounded-sm shrink-0 border"
                                     style={{
-                                      background: d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)",
-                                      borderColor: d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)",
+                                      background: d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)",
+                                      borderColor: d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)",
                                     }}
                                   />
-                                  <span className={d ? "text-rose-300" : "text-rose-600"}>
+                                  <span className={d ? "text-slate-300" : "text-slate-600"}>
                                     {dayMissingSpans.length} missing file gap{dayMissingSpans.length === 1 ? "" : "s"}
                                   </span>
                                 </span>
@@ -3875,8 +3877,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                     x1={span.x1}
                                     x2={span.x2}
                                     ifOverflow="extendDomain"
-                                    fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
-                                    stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                                    fill={d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)"}
+                                    stroke={d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)"}
                                     strokeDasharray="4 3"
                                   />
                                 ))}
@@ -4009,7 +4011,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.empty.toLocaleString()} empty interval</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#ef4444" : "#dc2626" }} />
+                      <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: d ? "#94a3b8" : "#64748b" }} />
                       <span className={d ? "text-slate-300" : "text-slate-600"}>{coverageTimeline.missing.toLocaleString()} missing file</span>
                     </span>
                   </div>
