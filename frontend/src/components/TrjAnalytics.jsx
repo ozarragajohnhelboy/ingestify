@@ -82,6 +82,9 @@ const QUALITY_IMPACT_WEIGHTS = {
   "File Timestamp": { weight: 0.25, cap: 5, impact: "Low" },
   "Volume Drops/Spikes": { weight: 0.1, cap: 8, impact: "Review" },
   "Class Drops/Spikes": { weight: 0.08, cap: 6, impact: "Review" },
+  // A flatline is a sustained zero outage (hours of a direction not counted),
+  // so it weighs much heavier per occurrence than a single drop/spike.
+  "Flatlines": { weight: 1.5, cap: 12, impact: "High" },
 };
 
 function fmtHour(h) {
@@ -739,6 +742,63 @@ function detectSuddenEdges(points) {
     anomalies.push(candidate);
   }
   return anomalies;
+}
+
+// Consecutive zero intervals required before a flat run counts as a flatline.
+// directionTimeData is raw 15-min granularity, so 4 ≈ 1 hour — long enough to
+// rule out a brief legitimate zero, short enough to catch a real outage.
+const FLATLINE_MIN_RUN = 4;
+// The series must have been carrying at least this many counts/interval just
+// before it pinned to zero. This is what separates a real outage (e.g. a
+// direction abruptly dropping from ~35 to a sustained 0) from a genuinely
+// low-traffic stretch where single-digit counts and the odd 0 are normal — a
+// gradual overnight decline reaches 0 only after its pre-zero level is already
+// tiny, so it stays below this bar and is left alone.
+const FLATLINE_MIN_BASELINE = 20;
+// How many finite intervals before the run feed the pre-zero level estimate.
+const FLATLINE_PRE_WINDOW = 4;
+
+// Detect sustained flat-zero stretches the series *fell into* from a substantial
+// level. Missing-file gaps are NaN (drawn as red bands elsewhere), so they break
+// a run and are never treated as flatline. A series that was always zero / never
+// present, or one that just bottomed out from low single-digit traffic, is left
+// alone — we only flag a line that was carrying real volume and then dropped to a
+// hard zero and stayed there.
+function detectFlatlines(points) {
+  const segments = [];
+  let i = 0;
+  while (i < points.length) {
+    if (points[i].value !== 0) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < points.length && points[j + 1].value === 0) j++;
+    const runLen = j - i + 1;
+
+    // Average the finite counts immediately before the run, so one noisy reading
+    // can't fake (or hide) an outage. A gradual decline to 0 yields a small
+    // pre-level; an abrupt outage yields a large one.
+    const pre = [];
+    for (let k = i - 1; k >= 0 && pre.length < FLATLINE_PRE_WINDOW; k--) {
+      if (Number.isFinite(points[k].value)) pre.push(points[k].value);
+    }
+    const preLevel = pre.length ? pre.reduce((s, v) => s + v, 0) / pre.length : NaN;
+
+    if (runLen >= FLATLINE_MIN_RUN && Number.isFinite(preLevel) && preLevel >= FLATLINE_MIN_BASELINE) {
+      segments.push({
+        startIndex: points[i].index,
+        endIndex: points[j].index,
+        startLocal: i,
+        endLocal: j,
+        label: points[i].label,
+        length: runLen,
+        baseline: Math.max(preLevel, 0),
+      });
+    }
+    i = j + 1;
+  }
+  return segments;
 }
 
 function StatCard({ label, value, sub, d }) {
@@ -2003,7 +2063,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     // Series drawn on the chart: the aggregate "count" total plus each movement.
     const seriesKeys = ["count", ...movements];
     if (directionTimeData.length < 3) {
-      return { anomalies: [], changeSegments: [], data: directionTimeData };
+      return { anomalies: [], changeSegments: [], flatSegments: [], data: directionTimeData };
     }
     const chartData = directionTimeData.map((point) => {
       if (point.missingFile) return { ...point };
@@ -2012,6 +2072,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       return output;
     });
     const anomalies = [];
+    const flatlines = [];
     for (const key of seriesKeys) {
       const points = chartData.map((point, index) => ({
         index,
@@ -2032,16 +2093,53 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           localNoise: Number(anomaly.localNoise.toFixed(2)),
         })),
       );
+      flatlines.push(
+        ...detectFlatlines(points).map((flat) => ({
+          ...flat,
+          series: key,
+          direction: key === "count" ? null : key,
+          baseline: Math.round(flat.baseline),
+        })),
+      );
+    }
+    // Flatlines surface in the same review list / red overlay as sudden edges,
+    // tagged type "flatline" so the UI can label them distinctly. `index` mirrors
+    // an edge anomaly's so existing visibility filtering / sorting just works.
+    for (const flat of flatlines) {
+      anomalies.push({
+        type: "flatline",
+        series: flat.series,
+        direction: flat.direction,
+        index: flat.startIndex,
+        label: flat.label,
+        baseline: flat.baseline,
+        nextLevel: 0,
+        change: -flat.baseline,
+        absChange: flat.baseline,
+        pctChange: 100,
+        length: flat.length,
+      });
     }
     anomalies.sort((a, b) => a.index - b.index || String(a.series).localeCompare(String(b.series)));
     const changeSegments = anomalies
-      .filter((anomaly) => anomaly.index > 0)
+      .filter((anomaly) => anomaly.type !== "flatline" && anomaly.index > 0)
       .map((anomaly, idx) => ({ ...anomaly, key: `${anomaly.series}SuddenChange${idx}` }));
     for (const segment of changeSegments) {
       chartData[segment.index - 1][segment.key] = chartData[segment.index - 1][segment.series];
       chartData[segment.index][segment.key] = chartData[segment.index][segment.series];
     }
-    return { anomalies, changeSegments, data: chartData };
+    // A flat run gets a red line at 0 spanning its whole length (not just the
+    // entry edge), so the sustained outage reads as red across the chart.
+    const flatSegments = flatlines.map((flat, idx) => ({
+      ...flat,
+      key: `${flat.series}Flatline${idx}`,
+    }));
+    for (const segment of flatSegments) {
+      for (let i = segment.startIndex; i <= segment.endIndex; i++) {
+        if (chartData[i] && !chartData[i].missingFile) chartData[i][segment.key] = 0;
+      }
+    }
+    return { anomalies, changeSegments, flatSegments, data: chartData };
   }, [directionTimeData, movements]);
 
   // The Volume Over Time chart always uses the combined series (aggregate
@@ -2049,9 +2147,18 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const volumeChart = directionAnomalies;
   const volumeChartSpans = directionMissingFileSpans;
   // Series currently visible on the chart: "All" (aggregate count) plus each
-  // toggled-on direction. Anomalies/segments are filtered to these.
+  // toggled-on direction. The red chart overlays are scoped to these (so a
+  // direction's flat-zero line only draws once that direction is toggled on).
   const visibleVolumeSeries = new Set([...(showAllVolume ? ["count"] : []), ...visibleDirections]);
-  const visibleVolumeAnomalies = volumeChart.anomalies.filter((a) => visibleVolumeSeries.has(a.series));
+  // The Sudden Change Review list is broader than the chart: a direction can
+  // flatline (a sustained outage) while the aggregate "All" line stays healthy
+  // because the other direction keeps counting, so that outage never shows on the
+  // All line. List every direction's flatline whenever "All" is shown — even for
+  // directions not individually toggled on — so it isn't silently missed. Sudden
+  // drops/spikes stay scoped to the visible series.
+  const visibleVolumeAnomalies = volumeChart.anomalies.filter(
+    (a) => visibleVolumeSeries.has(a.series) || (a.type === "flatline" && showAllVolume),
+  );
 
   const card = d ? "rounded-xl border bg-slate-800/50 border-slate-700/50" : "rounded-xl border bg-white border-slate-200";
   const accentColor = d ? "#38bdf8" : "#3b82f6";
@@ -2097,6 +2204,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     ]),
     { label: "Volume Drops/Spikes", count: volumeAnomalies.anomalies.length, color: d ? "#ef4444" : "#dc2626" },
     { label: "Class Drops/Spikes", count: classAnomalies.anomalies.length, color: d ? "#f97316" : "#ea580c" },
+    { label: "Flatlines", count: directionAnomalies.anomalies.filter((a) => a.type === "flatline").length, color: d ? "#f43f5e" : "#e11d48" },
   ];
   const displayedTotalIssues = qualityIssueBreakdown.reduce((sum, issue) => sum + (Number(issue.count) || 0), 0);
   const weightedQualityBreakdown = qualityIssueBreakdown.map((issue) => {
@@ -2722,6 +2830,23 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         legendType="none"
                       />
                     ))}
+                    {(volumeChart.flatSegments || [])
+                      .filter((segment) => visibleVolumeSeries.has(segment.series))
+                      .map((segment) => (
+                      <Line
+                        key={segment.key}
+                        type="linear"
+                        dataKey={segment.key}
+                        stroke="#ef4444"
+                        strokeWidth={4}
+                        fill="none"
+                        dot={false}
+                        activeDot={false}
+                        connectNulls
+                        isAnimationActive={false}
+                        legendType="none"
+                      />
+                    ))}
                     <Brush
                       dataKey="label"
                       height={22}
@@ -2743,15 +2868,25 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           <span className="w-2 h-2 rounded-full bg-red-500" />
                           {anomaly.direction && <span className="font-semibold">{anomaly.direction}</span>}
                           <span className="font-medium">{anomaly.label}</span>
-                          <span className={`uppercase text-[9px] font-bold ${anomaly.type === "drop" ? "text-red-400" : "text-orange-400"}`}>
+                          <span className={`uppercase text-[9px] font-bold ${
+                            anomaly.type === "flatline" ? "text-red-500" : anomaly.type === "drop" ? "text-red-400" : "text-orange-400"
+                          }`}>
                             {anomaly.type}
                           </span>
-                          <span className={d ? "text-slate-400" : "text-slate-500"}>
-                            local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
-                          </span>
-                          <span className="ml-auto font-semibold text-red-400">
-                            {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
-                          </span>
+                          {anomaly.type === "flatline" ? (
+                            <span className={d ? "text-slate-400" : "text-slate-500"}>
+                              flat at 0 from {anomaly.baseline.toLocaleString()} · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
+                            </span>
+                          ) : (
+                            <>
+                              <span className={d ? "text-slate-400" : "text-slate-500"}>
+                                local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
+                              </span>
+                              <span className="ml-auto font-semibold text-red-400">
+                                {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
+                              </span>
+                            </>
+                          )}
                         </div>
                       ))}
                     </div>
