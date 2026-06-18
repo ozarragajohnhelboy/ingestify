@@ -656,20 +656,24 @@ function buildHeatmapTimeColumns(sortedTs, missingFileKeys, includeDate) {
   return columns.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
 }
 
-/** Contiguous missing-file spans → {x1,x2} label pairs for red ReferenceArea bands. */
-function buildMissingFileSpans(data) {
+/**
+ * Contiguous missing-file spans → {x1,x2} label pairs for red ReferenceArea
+ * bands. `missingKey` selects which field flags a gap (default `missingFile`),
+ * `labelKey` which field supplies the x-axis category value (default `label`).
+ */
+function buildMissingFileSpans(data, labelKey = "label", missingKey = "missingFile") {
   const spans = [];
   let start = null;
   for (let i = 0; i < data.length; i++) {
-    const miss = Boolean(data[i].missingFile);
+    const miss = Boolean(data[i][missingKey]);
     if (miss && start === null) start = i;
     if (!miss && start !== null) {
-      spans.push({ x1: data[start > 0 ? start - 1 : start].label, x2: data[i].label });
+      spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[i][labelKey] });
       start = null;
     }
   }
   if (start !== null) {
-    spans.push({ x1: data[start > 0 ? start - 1 : start].label, x2: data[data.length - 1].label });
+    spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[data.length - 1][labelKey] });
   }
   return spans;
 }
@@ -817,6 +821,17 @@ function ChartTip({ active, payload, label, d }) {
   if (!active || !payload?.length) return null;
   const visiblePayload = payload.filter((p) => !String(p.dataKey || "").includes("SuddenChange"));
   if (!visiblePayload.length) return null;
+  // Missing-file slot (no source TRJ uploaded) — mirror the volume chart tooltip.
+  if (payload[0]?.payload?.missingFile) {
+    return (
+      <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+        <p className={`font-semibold mb-0.5 max-w-[200px] truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
+        <p style={{ color: d ? "#fb7185" : "#e11d48" }}>
+          <strong>Missing file</strong> <span style={{ opacity: 0.75 }}>(no TRJ uploaded)</span>
+        </p>
+      </div>
+    );
+  }
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 max-w-[200px] truncate ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
@@ -1531,13 +1546,18 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
       }
       const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
-      const firstDay = String(sorted[0]?.[0] || "").slice(0, 10);
-      const lastDay = String(sorted.at(-1)?.[0] || "").slice(0, 10);
+      if (!sorted.length) return [];
+      // Fill the gaps so missing-file windows (null) stay distinct from real
+      // zeros, mirroring the Volume Over Time chart.
+      const filled = fillMissingQuarterHours(sorted, missingFileKeys);
+      const firstDay = String(filled[0]?.[0] || "").slice(0, 10);
+      const lastDay = String(filled.at(-1)?.[0] || "").slice(0, 10);
       const includeDate = firstDay !== lastDay;
-      return sorted.map(([ts, count]) => ({
+      return filled.map(([ts, count]) => ({
         hour: fmtIntervalLabel(ts, includeDate),
         hourNum: ts,
         count,
+        missingFile: count === null && missingFileKeys.has(ts),
       }));
     }
 
@@ -1552,7 +1572,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count }));
-  }, [rows, kind, timeMode]);
+  }, [rows, kind, timeMode, missingFileKeys]);
 
   // ── Per-Day Peak-Hour Statistics (ALG "STATISTICS" block) ──────────
   // One entry per calendar day. For each of four periods — the AM/PM
@@ -1589,6 +1609,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         day = {
           slots: { TOTAL: new Array(96).fill(0) },
           present: new Array(96).fill(false),
+          missing: new Array(96).fill(false),
           bounds: new Set(),
         };
         days.set(m[1], day);
@@ -1602,6 +1623,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         day.slots[bound][slot] += value;
         day.bounds.add(bound);
       }
+    }
+
+    // Flag missing-file windows (no source TRJ uploaded) on each day's slot
+    // grid so the chart can mark them — distinct from a present-but-empty zero.
+    // Class files are stored at −1h, so shift to display time before bucketing.
+    for (const key of missingFileKeys) {
+      const ms = parseIntervalMs(key);
+      if (!Number.isFinite(ms)) continue;
+      const dt = new Date(ms + (kind === "class" ? 60 * 60 * 1000 : 0));
+      const dayKey = dt.toISOString().slice(0, 10);
+      const day = days.get(dayKey);
+      if (!day) continue; // only mark gaps inside days that have data
+      const slot = dt.getUTCHours() * 4 + Math.floor(dt.getUTCMinutes() / 15);
+      if (slot >= 0 && slot <= 95) day.missing[slot] = true;
     }
 
     // Volume, peak 60-min window, and PHF for one column over [startSlot, endSlot).
@@ -1648,21 +1683,36 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         // lands on the tallest stretch instead of a single clock-hour bar
         // that a rolling peak (e.g. 4:30 PM) can never line up with.
         const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
-        const amTotal = byKey.amPeriod.cols.TOTAL;
-        const pmTotal = byKey.pmPeriod.cols.TOTAL;
-        const amStart = amTotal?.peakStart ?? null;
-        const pmStart = pmTotal?.peakStart ?? null;
+        // Each of the four stats blocks highlights its own 60-min peak window
+        // (4 contiguous bars). The half-day period peaks and the 7–9 / 4–6
+        // rush peaks can coincide, so a slot may belong to two windows at once.
+        const winStart = {
+          amPeriod: byKey.amPeriod.cols.TOTAL?.peakStart ?? null,
+          pmPeriod: byKey.pmPeriod.cols.TOTAL?.peakStart ?? null,
+          amPeak: byKey.amPeak.cols.TOTAL?.peakStart ?? null,
+          pmPeak: byKey.pmPeak.cols.TOTAL?.peakStart ?? null,
+        };
         const inWindow = (slot, start) => start != null && slot >= start && slot < start + 4;
+        const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
         const intervals = [];
         for (let s = 0; s < 96; s++) {
           intervals.push({
             label: fmtClock(s * 15),
             total: day.slots.TOTAL[s],
-            peak: inWindow(s, amStart) ? "am" : inWindow(s, pmStart) ? "pm" : null,
+            wins: WIN_KEYS.filter((k) => inWindow(s, winStart[k])),
+            missingFile: day.missing[s],
           });
         }
-        const amPeak = amStart != null ? { hour: amTotal.peakHour, vol: amTotal.peakVolume } : null;
-        const pmPeak = pmStart != null ? { hour: pmTotal.peakHour, vol: pmTotal.peakVolume } : null;
+        const peakOf = (blk) => {
+          const t = blk.cols.TOTAL;
+          return t?.peakStart != null ? { hour: t.peakHour, vol: t.peakVolume } : null;
+        };
+        const peaks = {
+          amPeriod: peakOf(byKey.amPeriod),
+          pmPeriod: peakOf(byKey.pmPeriod),
+          amPeak: peakOf(byKey.amPeak),
+          pmPeak: peakOf(byKey.pmPeak),
+        };
 
         const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
         const [y, mo, dd] = dayKey.split("-").map(Number);
@@ -1672,9 +1722,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         });
         // Compact tab label, e.g. "10/12 Sun".
         const shortLabel = `${mo}/${dd} ${dateObj.toLocaleDateString("en-US", { weekday: "short" })}`;
-        return { dayKey, label, shortLabel, cols, blocks, intervals, amPeak, pmPeak, dailyTotal };
+        const missingCount = day.missing.reduce((a, v) => a + (v ? 1 : 0), 0);
+        return { dayKey, label, shortLabel, cols, blocks, intervals, peaks, dailyTotal, missingCount };
       });
-  }, [rows, kind]);
+  }, [rows, kind, missingFileKeys]);
 
   // ── Traffic Summary Metrics (Details) ──────────────────────────────
   const summaryMetrics = useMemo(() => {
@@ -1997,6 +2048,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const directionMissingFileSpans = useMemo(
     () => buildMissingFileSpans(directionTimeData),
     [directionTimeData],
+  );
+  // Interval Distribution bar chart keys its x-axis on `hour`, not `label`.
+  const intervalDistMissingSpans = useMemo(
+    () => (timeMode === "raw" ? buildMissingFileSpans(hourlyVolumeData, "hour") : []),
+    [hourlyVolumeData, timeMode],
   );
 
   // ── Styles ─────────────────────────────────────────────────────────
@@ -3580,11 +3636,31 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
                 {/* Hourly Distribution */}
                 <div className={`${card} p-4 w-full lg:w-[87%] flex flex-col`}>
-                  <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
+                    {intervalDistMissingSpans.length > 0 && (
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                        d ? "bg-rose-900/30 border-rose-600/50 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700"
+                      }`}>
+                        {intervalDistMissingSpans.length} missing file gap{intervalDistMissingSpans.length === 1 ? "" : "s"}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                        {intervalDistMissingSpans.map((span, i) => (
+                          <ReferenceArea
+                            key={`interval-missing-${i}`}
+                            x1={span.x1}
+                            x2={span.x2}
+                            ifOverflow="extendDomain"
+                            fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
+                            stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                            strokeDasharray="4 3"
+                          />
+                        ))}
                         <XAxis
                           dataKey="hour"
                           tick={{ fill: axisColor, fontSize: 9 }}
@@ -3640,11 +3716,22 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   {dailyStatistics.filter((day) => day.dayKey === activeDayKey).map((day) => {
                     const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
                     const fmtP = (v) => (v == null ? "—" : v.toFixed(3));
+                    // Neutral blue baseline; one distinct color per stats block
+                    // so its highlighted 60-min window stands out in the chart,
+                    // the legend, and the table dot. Where two windows overlap
+                    // (a half's period peak == its rush peak) the bar is filled
+                    // with the rush-peak color and outlined in the period color.
                     const barBase = d ? "#38bdf8" : "#3b82f6";
-                    const barAm = d ? "#fbbf24" : "#d97706";
-                    const barPm = d ? "#fb923c" : "#ea580c";
+                    const winColor = {
+                      amPeriod: d ? "#fbbf24" : "#d97706", // amber
+                      pmPeriod: d ? "#fb923c" : "#ea580c", // orange
+                      amPeak: d ? "#34d399" : "#059669", // emerald
+                      pmPeak: d ? "#c084fc" : "#9333ea", // violet
+                    };
                     // Active slot range highlighted from the stats table hover.
                     const range = statHover?.dayKey === day.dayKey ? statHover : null;
+                    // Red bands over missing-file windows (no source TRJ uploaded).
+                    const dayMissingSpans = buildMissingFileSpans(day.intervals);
                     return (
                       <div key={day.dayKey} className="flex flex-col lg:flex-row gap-4">
                         {/* Statistics — 25% (matches Top 10 Peak Intervals) */}
@@ -3668,7 +3755,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 </tr>
                               </thead>
                               {day.blocks.map((blk) => {
-                                const accent = blk.key === "amPeriod" || blk.key === "amPeak" ? barAm : barPm;
+                                const accent = winColor[blk.key];
                                 // Highlight the actual 60-min peak window (the
                                 // "Peak Hour" the table shows), not the whole
                                 // period definition. Fall back to the full
@@ -3742,25 +3829,60 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
                               Volume by 15-min &amp; Peak Hours
                             </p>
-                            <div className="flex items-center gap-3 text-[10px]">
-                              <span className="inline-flex items-center gap-1">
-                                <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: barAm }} />
-                                <span className={d ? "text-slate-300" : "text-slate-600"}>
-                                  AM peak {day.amPeak ? `${day.amPeak.hour} · ${day.amPeak.vol.toLocaleString()}` : "—"}
+                            <div className="flex items-center justify-end gap-x-3 gap-y-1 text-[10px] flex-wrap">
+                              {dayMissingSpans.length > 0 && (
+                                <span className="inline-flex items-center gap-1">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-sm shrink-0 border"
+                                    style={{
+                                      background: d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)",
+                                      borderColor: d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)",
+                                    }}
+                                  />
+                                  <span className={d ? "text-rose-300" : "text-rose-600"}>
+                                    {dayMissingSpans.length} missing file gap{dayMissingSpans.length === 1 ? "" : "s"}
+                                  </span>
                                 </span>
-                              </span>
-                              <span className="inline-flex items-center gap-1">
-                                <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: barPm }} />
-                                <span className={d ? "text-slate-300" : "text-slate-600"}>
-                                  PM peak {day.pmPeak ? `${day.pmPeak.hour} · ${day.pmPeak.vol.toLocaleString()}` : "—"}
+                              )}
+                              {[
+                                ["amPeriod", "AM period"],
+                                ["amPeak", "AM peak"],
+                                ["pmPeriod", "PM period"],
+                                ["pmPeak", "PM peak"],
+                              ].map(([k, lbl]) => (
+                                <span key={k} className="inline-flex items-center gap-1">
+                                  <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: winColor[k] }} />
+                                  <span className={d ? "text-slate-300" : "text-slate-600"}>
+                                    {lbl} {day.peaks[k] ? `${day.peaks[k].hour} · ${day.peaks[k].vol.toLocaleString()}` : "—"}
+                                  </span>
                                 </span>
-                              </span>
+                              ))}
+                              {day.intervals.some((it) => it.wins.length > 1) && (
+                                <span className="inline-flex items-center gap-1">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-sm shrink-0"
+                                    style={{ backgroundColor: winColor.amPeak, outline: `2px solid ${winColor.amPeriod}`, outlineOffset: -1 }}
+                                  />
+                                  <span className={d ? "text-slate-400" : "text-slate-500"}>= both (peak in period)</span>
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
                             <ResponsiveContainer width="100%" height="100%">
                               <BarChart data={day.intervals} margin={{ top: 4, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
                                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                                {dayMissingSpans.map((span, i) => (
+                                  <ReferenceArea
+                                    key={`stat-missing-${i}`}
+                                    x1={span.x1}
+                                    x2={span.x2}
+                                    ifOverflow="extendDomain"
+                                    fill={d ? "rgba(244,63,94,0.20)" : "rgba(225,29,72,0.14)"}
+                                    stroke={d ? "rgba(244,63,94,0.65)" : "rgba(225,29,72,0.55)"}
+                                    strokeDasharray="4 3"
+                                  />
+                                ))}
                                 <XAxis
                                   dataKey="label"
                                   tick={{ fill: axisColor, fontSize: 9 }}
@@ -3782,12 +3904,29 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 >
                                   {day.intervals.map((it, i) => {
                                     const inRange = !range || (i >= range.start && i < range.end);
-                                    const base = it.peak === "am" ? barAm : it.peak === "pm" ? barPm : barBase;
+                                    // A slot can fall in two windows (a half's
+                                    // period peak == its rush peak). Fill with
+                                    // the more specific rush-peak color and
+                                    // outline in the period color so the overlap
+                                    // stays visible; otherwise just fill.
+                                    const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
+                                    const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
+                                    // While hovering a block, paint its window in
+                                    // that block's own color (drop the overlap
+                                    // outline) so the highlight matches the row.
+                                    const hovered = range && inRange;
+                                    const fill = hovered
+                                      ? winColor[range.key]
+                                      : it.wins.length ? winColor[peakWin ?? periodWin] : barBase;
+                                    const stroke = hovered ? undefined : (peakWin && periodWin ? winColor[periodWin] : undefined);
                                     return (
                                       <Cell
                                         key={i}
-                                        fill={base}
+                                        fill={fill}
+                                        stroke={stroke}
+                                        strokeWidth={stroke ? 2 : undefined}
                                         fillOpacity={inRange ? 1 : 0.15}
+                                        strokeOpacity={inRange ? 1 : 0.15}
                                         style={{ transition: "fill-opacity 150ms ease" }}
                                       />
                                     );
