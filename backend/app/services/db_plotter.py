@@ -547,7 +547,7 @@ def _upsert_location_meta(conn: Any, proj_id: str, location_number: str, detail_
 def _delete_tbl_job_trans_for_trans(conn: Any, trans_id: str) -> int:
     """Remove interval rows (and linked trans_object rows) before replacing CSV data on re-upload."""
     conn.execute(
-        text("DELETE FROM trans_object WHERE trans_id = CAST(:trans_id AS uuid)"),
+        text("DELETE FROM tbl_trans_object WHERE trans_id = CAST(:trans_id AS uuid)"),
         {"trans_id": trans_id},
     )
     result = conn.execute(
@@ -573,7 +573,7 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
         return
     conn.execute(
         text("""
-            INSERT INTO trans_object (
+            INSERT INTO tbl_trans_object (
                 trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
             ) VALUES (
                 CAST(:trans_object_id AS uuid),
@@ -600,7 +600,7 @@ def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
         return 0
 
     copy_sql = (
-        "COPY trans_object "
+        "COPY tbl_trans_object "
         "(trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )

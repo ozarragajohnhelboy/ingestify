@@ -707,7 +707,7 @@ def find_existing_source_by_filename(
 
 def delete_tbl_job_trans_for_dim(db: Session, dim: DimJobTrans) -> int:
     db.execute(
-        text("DELETE FROM trans_object WHERE trans_id = CAST(:tid AS uuid)"),
+        text("DELETE FROM tbl_trans_object WHERE trans_id = CAST(:tid AS uuid)"),
         {"tid": str(dim.trans_id)},
     )
     deleted = (

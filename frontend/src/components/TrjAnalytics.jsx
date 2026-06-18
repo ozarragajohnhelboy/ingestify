@@ -3534,7 +3534,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Peak Hours + Distribution side by side */}
               <div className="flex flex-col lg:flex-row gap-4">
                 {/* Peak Hours Analysis */}
-                <div className={`${card} p-4 w-full lg:w-[13%]`}>
+                <div className={`${card} p-4 w-full lg:w-[20%]`}>
                   <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
                   <div className="space-y-2">
                     {peakHoursData.slice(0, 10).map((item, idx) => (
@@ -3556,7 +3556,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
 
                 {/* Hourly Distribution */}
-                <div className={`${card} p-4 w-full lg:w-[87%] flex flex-col`}>
+                <div className={`${card} p-4 w-full lg:w-[80%] flex flex-col`}>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
                     {intervalDistMissingSpans.length > 0 && (
