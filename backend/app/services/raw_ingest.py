@@ -467,6 +467,7 @@ def ingest_trj_file(
     run: DimJobTrans,
     source: dict,
     local_path: str | Path,
+    loc_id=None,
 ) -> DimJobTrans:
     object_name = source.get("object_name")
     capture_date = _parse_start_datetime_from_object_name(object_name)
@@ -484,7 +485,7 @@ def ingest_trj_file(
         payload={"trajectory_count": len(rows)},
         sync_project_from_source=False,
     )
-    job_trans_store.insert_trj_transactions(db, dim=dim, rows=rows)
+    job_trans_store.insert_trj_transactions(db, dim=dim, rows=rows, loc_id=loc_id)
     return dim
 
 
@@ -494,6 +495,7 @@ def ingest_trj_bytes(
     run: DimJobTrans,
     source: dict,
     content: bytes,
+    loc_id=None,
 ) -> DimJobTrans:
     object_name = source.get("object_name")
     capture_date = _parse_start_datetime_from_object_name(object_name)
@@ -512,5 +514,5 @@ def ingest_trj_bytes(
         payload={"trajectory_count": len(rows)},
         sync_project_from_source=False,
     )
-    job_trans_store.insert_trj_transactions(db, dim=dim, rows=rows)
+    job_trans_store.insert_trj_transactions(db, dim=dim, rows=rows, loc_id=loc_id)
     return dim
