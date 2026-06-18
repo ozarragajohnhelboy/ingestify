@@ -149,6 +149,96 @@ const SLOT_FLOW = {
   ET: { dir: "west", kind: "out" },
 };
 
+export function normalizeLocIndex(raw) {
+  const token = String(raw || "").trim();
+  if (!token) return "";
+  if (/^\d+$/.test(token)) return String(parseInt(token, 10)).padStart(3, "0");
+  return token;
+}
+
+/** Stable key per dim_loc row (prefer loc_id over loc_index). */
+export function locationRowKey(loc) {
+  const id = String(loc?.loc_id || "").trim();
+  if (id) return id;
+  return normalizeLocIndex(loc?.loc_index);
+}
+
+/** Location indexes referenced in manual-count flow filenames (e.g. …-001-…). */
+export function extractLocIndexesFromFiles(files) {
+  const indexes = new Set();
+  for (const file of files || []) {
+    if (!isFlowCompareFile(file)) continue;
+    const base = locationLabel(file.file_name);
+    for (const m of base.matchAll(/-(\d{1,3})(?=\(|$|-)/g)) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > 0) indexes.add(String(n).padStart(3, "0"));
+    }
+  }
+  return [...indexes].sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+}
+
+/** Keep every API row; add file-only indexes missing from dim_loc. */
+export function mergeProjectLocations(apiLocations, fileIndexes) {
+  const rows = Array.isArray(apiLocations) ? [...apiLocations] : [];
+  const covered = new Set(
+    rows.map((loc) => normalizeLocIndex(loc?.loc_index)).filter(Boolean),
+  );
+  for (const idx of fileIndexes || []) {
+    const norm = normalizeLocIndex(idx);
+    if (!norm || covered.has(norm)) continue;
+    rows.push({
+      loc_index: norm,
+      loc_city: null,
+      loc_county: null,
+      loc_street_ns: null,
+      loc_street_ew: null,
+    });
+    covered.add(norm);
+  }
+  return rows.sort((a, b) => {
+    const ai = parseInt(normalizeLocIndex(a?.loc_index), 10) || 0;
+    const bi = parseInt(normalizeLocIndex(b?.loc_index), 10) || 0;
+    if (ai !== bi) return ai - bi;
+    return String(a?.loc_index || "").localeCompare(String(b?.loc_index || ""));
+  });
+}
+
+/** Bounding box around all geocoded project locations (All locations scope). */
+export function boundsFromCoords(coords, paddingRatio = 0.1) {
+  const points = (Array.isArray(coords) ? coords : []).filter(
+    (c) => c && Number.isFinite(c.lat) && Number.isFinite(c.lng),
+  );
+  if (!points.length) return null;
+  let north = points[0].lat;
+  let south = points[0].lat;
+  let east = points[0].lng;
+  let west = points[0].lng;
+  for (const { lat, lng } of points) {
+    north = Math.max(north, lat);
+    south = Math.min(south, lat);
+    east = Math.max(east, lng);
+    west = Math.min(west, lng);
+  }
+  const minPad = 0.0025;
+  const latPad = Math.max((north - south) * paddingRatio, minPad);
+  const lngPad = Math.max((east - west) * paddingRatio, minPad);
+  return {
+    north: north + latPad,
+    south: south - latPad,
+    east: east + lngPad,
+    west: west - lngPad,
+  };
+}
+
+export function isPointInBounds(lat, lng, bounds) {
+  if (!bounds) return true;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return lat <= bounds.north && lat >= bounds.south && lng <= bounds.east && lng >= bounds.west;
+}
+
+export const OUT_OF_SCOPE_PIN_MESSAGE =
+  "This area is not covered by the project location list.";
+
 export function firstStreetSegment(value) {
   const text = String(value || "").trim();
   if (!text) return "";

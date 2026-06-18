@@ -7,6 +7,12 @@ import {
   formatLocationAddress,
   buildGeocodeQuery,
   firstStreetSegment,
+  extractLocIndexesFromFiles,
+  mergeProjectLocations,
+  locationRowKey,
+  normalizeLocIndex,
+  boundsFromCoords,
+  isPointInBounds,
   inferPeriodFromRange,
   nextPinCode,
   recyclePinCode,
@@ -89,6 +95,32 @@ describe("flowCompareCore", () => {
       loc_city: "Houston",
       loc_county: "Harris County",
     })).toBe("Eastex Freeway Feeder Rd and Rankin Rd/North Main, Houston, Harris County");
+  });
+
+  it("builds location scope bounds from geocoded coords", () => {
+    const bounds = boundsFromCoords([
+      { lat: 29.76, lng: -95.36 },
+      { lat: 29.78, lng: -95.34 },
+    ]);
+    expect(bounds).not.toBeNull();
+    expect(isPointInBounds(29.77, -95.35, bounds)).toBe(true);
+    expect(isPointInBounds(30.5, -95.35, bounds)).toBe(false);
+    expect(isPointInBounds(29.77, -95.35, null)).toBe(true);
+  });
+
+  it("keeps every dim_loc row and merges file-only location indexes", () => {
+    const api = [
+      { loc_id: "a1", loc_index: "001", loc_street_ns: "A St", loc_street_ew: "B St" },
+      { loc_id: "a2", loc_index: "001", loc_street_ns: "C St", loc_street_ew: "D St" },
+      { loc_id: "a3", loc_index: "002", loc_street_ns: "E St", loc_street_ew: "F St" },
+    ];
+    expect(mergeProjectLocations(api, ["003"])).toHaveLength(4);
+    expect(locationRowKey(api[0])).toBe("a1");
+    expect(locationRowKey(api[1])).toBe("a2");
+    expect(extractLocIndexesFromFiles([
+      { file_name: "26-470119-001-Class 1.csv" },
+      { file_name: "26-470119-002-Class 1.csv" },
+    ])).toEqual(["001", "002"]);
   });
 
   it("reuses deleted pin codes before allocating new ones", () => {

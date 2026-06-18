@@ -13,6 +13,8 @@ import {
   recyclePinCode,
   resolveFileForPin,
   takeNextPinCode,
+  extractLocIndexesFromFiles,
+  isPointInBounds,
 } from "../lib/flowCompareCore.js";
 
 /**
@@ -649,10 +651,16 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
   const [nodeKeys, setNodeKeys] = useState([]);
   const [pinNameEdits, setPinNameEdits] = useState({});
   const releasedPinCodesRef = useRef([]);
+  const mapPinsRef = useRef([]);
+  const locationScopeBoundsRef = useRef(null);
 
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [mapSessionKey, setMapSessionKey] = useState(0);
+
+  useEffect(() => {
+    mapPinsRef.current = mapPins;
+  }, [mapPins]);
 
   // Derived: true as soon as any pin has matched a file (no separate setState needed)
   const populated = nodeKeys.length > 0;
@@ -662,7 +670,26 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     return files.find((file) => file.file_name === fileKey) || null;
   }, [files, selectedType]);
 
+  const toggleNodeSelection = useCallback((key, on) => {
+    setSelectedKeys((prev) => {
+      if (on) return prev.includes(key) ? prev : [...prev, key];
+      return prev.filter((k) => k !== key);
+    });
+  }, []);
+
+  const clearPinFlowData = useCallback((pinId) => {
+    setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setNodeSlots((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setNodeKeys((prev) => prev.filter((key) => key !== pinId));
+    toggleNodeSelection(pinId, false);
+  }, [toggleNodeSelection]);
+
   const applyPinData = useCallback((pinId, name) => {
+    const pin = mapPinsRef.current.find((p) => p.id === pinId);
+    if (pin?.inScope === false) {
+      clearPinFlowData(pinId);
+      return;
+    }
     if (fromMin == null || toMin == null) return;
     const file = fileForPinName(name);
     if (!file) {
@@ -689,28 +716,40 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     setNodeSlots((prev) => ({ ...prev, [pinId]: slots }));
     setCells((prev) => ({ ...prev, [pinId]: cellData }));
     setNodeKeys((prev) => (prev.includes(pinId) ? prev : [...prev, pinId]));
-  }, [fileForPinName, fromMin, toMin]);
-
-  const toggleNodeSelection = useCallback((key, on) => {
-    setSelectedKeys((prev) => {
-      if (on) return prev.includes(key) ? prev : [...prev, key];
-      return prev.filter((k) => k !== key);
-    });
-  }, []);
+  }, [clearPinFlowData, fileForPinName, fromMin, toMin]);
 
   const syncReleasedPinCodes = useCallback((codes) => {
     releasedPinCodesRef.current = codes;
   }, []);
 
-  const handleAddPin = useCallback((lat, lng) => {
+  const handleAddPin = useCallback((lat, lng, { inScope = true } = {}) => {
     const id = newMapPinId();
     setLabels((prevLabels) => {
       const { code, remaining } = takeNextPinCode(prevLabels, releasedPinCodesRef.current);
       syncReleasedPinCodes(remaining);
-      setMapPins((prev) => [...prev, { id, lat, lng }]);
+      setMapPins((prev) => [...prev, { id, lat, lng, inScope: inScope !== false }]);
       return { ...prevLabels, [id]: code };
     });
   }, [syncReleasedPinCodes]);
+
+  const handleScopeBoundsUpdated = useCallback((bounds) => {
+    locationScopeBoundsRef.current = bounds;
+    setMapPins((prev) => {
+      let changed = false;
+      const next = prev.map((pin) => {
+        const inScope = !bounds || isPointInBounds(pin.lat, pin.lng, bounds);
+        if (pin.inScope !== inScope) changed = true;
+        return pin.inScope === inScope ? pin : { ...pin, inScope };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  useEffect(() => {
+    mapPins.forEach((pin) => {
+      if (pin.inScope === false) clearPinFlowData(pin.id);
+    });
+  }, [mapPins, clearPinFlowData]);
 
   const handleRemovePin = useCallback((pinId) => {
     const code = labels[pinId];
@@ -740,6 +779,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     setNodeKeys([]); setSelectedKeys([]);
     setPinNameEdits({});
     syncReleasedPinCodes([]);
+    locationScopeBoundsRef.current = null;
     setShowClearConfirm(false);
     setActivePeriods(["AM"]);
     setFromMin(null);
@@ -787,6 +827,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
       .map((f) => ({ key: f.file_name, label: locationLabel(f.file_name), ref: f }));
   }, [files, selectedType]);
 
+  const fileLocIndexes = useMemo(() => extractLocIndexesFromFiles(files), [files]);
+
   const pinMatchName = useCallback((pinId) => {
     const edited = pinNameEdits[pinId];
     if (edited != null && String(edited).trim() !== "") return String(edited).trim();
@@ -826,6 +868,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
   useEffect(() => {
     if (fromMin == null || toMin == null || !mapPins.length) return;
     mapPins.forEach((pin) => {
+      if (pin.inScope === false) return;
       const name = (labels[pin.id] || "").trim();
       if (name) applyPinData(pin.id, name);
     });
@@ -834,6 +877,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
   useEffect(() => {
     if (!selectedType || !mapPins.length) return;
     mapPins.forEach((pin) => {
+      if (pin.inScope === false) return;
       const name = (labels[pin.id] || "").trim();
       if (name) applyPinData(pin.id, name);
     });
@@ -1029,12 +1073,14 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
               selectedKeys={selectedKeys}
               toggleNodeSelection={toggleNodeSelection}
               onAddPin={handleAddPin}
+              onScopeBoundsUpdated={handleScopeBoundsUpdated}
               onRemovePin={handleRemovePin}
               onPinNameChange={handlePinNameChange}
               iteratePairs={iteratePairs}
               onRequestClear={() => setShowClearConfirm(true)}
               canClear={mapPins.length > 0}
               projectId={projectId}
+              fileLocIndexes={fileLocIndexes}
               theme={theme}
               d={d}
             />

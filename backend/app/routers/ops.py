@@ -429,6 +429,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
 
 
 class ProjectLocationRow(BaseModel):
+    loc_id: str
     loc_index: str
     loc_city: str | None = None
     loc_county: str | None = None
@@ -518,6 +519,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
             text(
                 """
                 SELECT
+                  l.loc_id::text AS loc_id,
                   COALESCE(NULLIF(BTRIM(l.loc_index), ''), NULLIF(BTRIM(l.payload->>'location_index'), '')) AS loc_index,
                   l.loc_city,
                   l.loc_county,
@@ -529,22 +531,18 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
                     NULLIF(BTRIM(l.loc_index), '') IS NOT NULL
                     OR NULLIF(BTRIM(l.payload->>'location_index'), '') IS NOT NULL
                   )
-                ORDER BY loc_index ASC NULLS LAST, l.created_at ASC NULLS LAST
+                ORDER BY loc_index ASC NULLS LAST, l.created_at ASC NULLS LAST, l.loc_id ASC
                 """
             ),
             {"proj_id": project_row[0]},
         ).fetchall()
 
     locations: list[ProjectLocationRow] = []
-    seen: set[str] = set()
-    for loc_index, loc_city, loc_county, loc_street_ns, loc_street_ew in rows:
+    for loc_id, loc_index, loc_city, loc_county, loc_street_ns, loc_street_ew in rows:
         index_text = str(loc_index or "").strip()
-        if not index_text:
+        loc_id_text = str(loc_id or "").strip()
+        if not index_text or not loc_id_text:
             continue
-        key = index_text.lower()
-        if key in seen:
-            continue
-        seen.add(key)
         address_label, geocode_query = _format_dim_loc_address(
             loc_index=index_text,
             loc_city=str(loc_city) if loc_city is not None else None,
@@ -554,6 +552,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
         )
         locations.append(
             ProjectLocationRow(
+                loc_id=loc_id_text,
                 loc_index=index_text,
                 loc_city=str(loc_city).strip() if loc_city else None,
                 loc_county=str(loc_county).strip() if loc_county else None,

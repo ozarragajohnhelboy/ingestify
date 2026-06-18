@@ -191,7 +191,7 @@ def test_trj_file_validation_counts_use_trans_object_join() -> None:
     files = _trj_files_for_run(conn, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 
     assert files[0]["row_count"] == 1
-    assert "LEFT JOIN trans_object o ON o.trans_object_id = t.trans_object_id" in conn.sql
+    assert "LEFT JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id" in conn.sql
     assert "COUNT(DISTINCT t.id) AS row_count" in conn.sql
     assert "o.movement" in conn.sql
 
@@ -218,6 +218,6 @@ def test_trj_analytics_rows_use_trans_object_values() -> None:
     assert by_file["file-trans"][0]["movement"] == "ST"
     assert by_file["file-trans"][0]["types"] == ["FHWA1"]
     assert by_file["file-trans"][0]["count_value"] == 2
-    assert "JOIN trans_object o ON o.trans_object_id = t.trans_object_id" in conn.sql
+    assert "JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id" in conn.sql
     assert "t.interval_start" in conn.sql
     assert "o.types" in conn.sql

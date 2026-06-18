@@ -211,7 +211,7 @@ _SPEED_ROWS_SQL = text(
       t.speed
     FROM dim_job_trans d
     JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-    JOIN trans_object o ON o.trans_object_id = t.trans_object_id
+    JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id
     WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
       AND d.trans_type = 'source_file'
       AND d.source = 'trj'

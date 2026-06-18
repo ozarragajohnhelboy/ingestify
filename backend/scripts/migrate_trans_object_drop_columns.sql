@@ -1,4 +1,4 @@
--- Phase 3: drop legacy movement/count columns from tbl_job_trans (data lives in trans_object).
+-- Phase 3: drop legacy movement/count columns from tbl_job_trans (data lives in tbl_trans_object).
 -- Prerequisite: all tbl_job_trans rows linked via trans_object_id (backfill complete).
 --
 -- Run: python scripts/run_migrate_trans_object_drop_columns.py
