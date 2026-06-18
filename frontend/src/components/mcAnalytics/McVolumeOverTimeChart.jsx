@@ -9,6 +9,8 @@ import { buildGapSpans, chartYAxisDomain } from "./utils.js";
 import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels } from "./McChartPrimitives.jsx";
 
 const MAX_INTERVALS_PER_VIEW = 12;
+const SUDDEN_RISE_COLOR = "#E15759";
+const SUDDEN_DROP_COLOR = "#4E79A7";
 
 export default function McVolumeOverTimeChart({
   d,
@@ -30,23 +32,7 @@ export default function McVolumeOverTimeChart({
     return () => window.clearTimeout(timer);
   }, [volumeAnomalies.anomalies, volumeAnomalies.data]);
 
-  const anomalyDot = (props) => {
-    const { cx, cy, payload } = props;
-    if (cx == null || cy == null || !payload?.isAnomaly) return null;
-    const anomaly = volumeAnomalies.anomalies.find((a) => a.index === payload.__index || a.label === payload.label);
-    const isSpike = anomaly?.type === "spike";
-    return (
-      <circle
-        cx={cx}
-        cy={cy}
-        r={6}
-        fill={isSpike ? "#f97316" : "#ef4444"}
-        stroke={d ? "#1e293b" : "#fff"}
-        strokeWidth={2}
-        style={{ pointerEvents: "none" }}
-      />
-    );
-  };
+  const anomalyDot = () => null;
 
   const anomalyTip = (props) => {
     if (!props.active || !props.payload?.length) return null;
@@ -60,8 +46,19 @@ export default function McVolumeOverTimeChart({
           : <p style={{ color: Number(pd.count) < 0 ? (d ? "#f87171" : "#dc2626") : accentColor }}><strong>{Number(pd.count).toLocaleString()}</strong> vehicles</p>
         }
         {anomaly && (
-          <p className={`mt-1 text-[10px] font-semibold ${anomaly.type === "spike" ? "text-orange-500" : "text-red-500"}`}>
-            ⚠ {anomaly.type === "spike" ? "Spike" : "Drop"}: {anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → {anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()} ({anomaly.pctChange > 0 ? "+" : ""}{anomaly.pctChange}%)
+          <p
+            className="mt-1 text-[10px] font-semibold"
+            style={{
+              color: anomaly.type === "flatline"
+                ? "#ef4444"
+                : anomaly.type === "spike"
+                  ? SUDDEN_RISE_COLOR
+                  : SUDDEN_DROP_COLOR,
+            }}
+          >
+            ⚠ {anomaly.type === "flatline"
+              ? `Flatline: flat at 0 from ${anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} · ${anomaly.length} interval${anomaly.length === 1 ? "" : "s"}`
+              : `${anomaly.type === "spike" ? "Spike" : "Drop"}: ${anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → ${anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()} (${anomaly.pctChange > 0 ? "+" : ""}${anomaly.pctChange}%)`}
           </p>
         )}
       </div>
@@ -114,15 +111,29 @@ export default function McVolumeOverTimeChart({
       key={segment.key}
       type="monotone"
       dataKey={segment.key}
-      stroke="#ef4444"
+      stroke={`url(#${segment.type === "spike" ? "mcSuddenRiseGrad" : "mcSuddenDropGrad"})`}
       strokeWidth={4}
       fill="none"
       dot={false}
       activeDot={false}
       connectNulls={false}
-      isAnimationActive
-      animationDuration={500}
-      animationBegin={650}
+      isAnimationActive={false}
+      legendType="none"
+    />
+  ));
+
+  const flatlineOverlays = (volumeAnomalies.flatSegments || []).map((segment) => (
+    <Line
+      key={segment.key}
+      type="linear"
+      dataKey={segment.key}
+      stroke="#ef4444"
+      strokeWidth={4}
+      fill="none"
+      dot={false}
+      activeDot={false}
+      connectNulls
+      isAnimationActive={false}
       legendType="none"
     />
   ));
@@ -153,6 +164,14 @@ export default function McVolumeOverTimeChart({
                 <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
                 <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
               </linearGradient>
+              <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#F08A8B" />
+                <stop offset="100%" stopColor={SUDDEN_RISE_COLOR} />
+              </linearGradient>
+              <linearGradient id="mcSuddenDropGrad" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#7D9AC0" />
+                <stop offset="100%" stopColor={SUDDEN_DROP_COLOR} />
+              </linearGradient>
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
             <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
@@ -167,7 +186,7 @@ export default function McVolumeOverTimeChart({
               strokeWidth={2}
               fill="url(#mcAreaGrad)"
               dot={anomalyDot}
-              activeDot={{ r: 4 }}
+              activeDot={false}
               connectNulls={false}
               isAnimationActive
               animationDuration={900}
@@ -176,6 +195,7 @@ export default function McVolumeOverTimeChart({
               <LabelList dataKey="count" content={TopLabel} />
             </Area>
             {suddenChangeLines}
+            {flatlineOverlays}
           </AreaChart>
         ))}
         <GapLegendBar count={nullPts.length} d={d} />
@@ -186,6 +206,16 @@ export default function McVolumeOverTimeChart({
       <>
         {scrollChart(() => (
           <LineChart data={chartData} margin={chartMargin}>
+            <defs>
+              <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#F08A8B" />
+                <stop offset="100%" stopColor={SUDDEN_RISE_COLOR} />
+              </linearGradient>
+              <linearGradient id="mcSuddenDropGrad" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#7D9AC0" />
+                <stop offset="100%" stopColor={SUDDEN_DROP_COLOR} />
+              </linearGradient>
+            </defs>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
             <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
             <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
@@ -198,7 +228,7 @@ export default function McVolumeOverTimeChart({
               stroke={accentStroke}
               strokeWidth={2}
               dot={anomalyDot}
-              activeDot={{ r: 4 }}
+              activeDot={false}
               connectNulls={false}
               isAnimationActive
               animationDuration={900}
@@ -207,6 +237,7 @@ export default function McVolumeOverTimeChart({
               <LabelList dataKey="count" content={TopLabel} />
             </Line>
             {suddenChangeLines}
+            {flatlineOverlays}
           </LineChart>
         ))}
         <GapLegendBar count={nullPts.length} d={d} />
@@ -226,7 +257,12 @@ export default function McVolumeOverTimeChart({
         <div className="flex items-center gap-2 flex-wrap">
           {showAnomalyReview && volumeAnomalies.anomalies.length > 0 && (
             <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${d ? "bg-amber-900/30 border-amber-600/50 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-700"}`}>
-              {volumeAnomalies.anomalies.length} sudden change{volumeAnomalies.anomalies.length === 1 ? "" : "s"}
+              {volumeAnomalies.anomalies.length} anomal{volumeAnomalies.anomalies.length === 1 ? "y" : "ies"}
+              {(volumeAnomalies.flatlines?.length || 0) > 0 && (
+                <span className={d ? "text-red-300" : "text-red-600"}>
+                  {" "}· {volumeAnomalies.flatlines.length} flatline{volumeAnomalies.flatlines.length === 1 ? "" : "s"}
+                </span>
+              )}
             </span>
           )}
           {showChartTypeOptions && (
@@ -249,22 +285,48 @@ export default function McVolumeOverTimeChart({
                 }`}
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${anomaly.type === "spike" ? "bg-orange-500" : "bg-red-500"}`} />
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: anomaly.type === "flatline"
+                        ? "#ef4444"
+                        : anomaly.type === "spike"
+                          ? SUDDEN_RISE_COLOR
+                          : SUDDEN_DROP_COLOR,
+                    }}
+                  />
                   <span className={`font-semibold truncate ${d ? "text-slate-200" : "text-slate-800"}`}>{anomaly.label}</span>
-                  <span className={`ml-auto text-[10px] px-1.5 py-0.5 rounded font-bold uppercase ${
-                    anomaly.type === "spike"
-                      ? d ? "bg-orange-500/20 text-orange-300" : "bg-orange-100 text-orange-700"
-                      : d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-700"
-                  }`}>
+                  <span
+                    className={`ml-auto text-[10px] px-1.5 py-0.5 rounded font-bold uppercase ${d ? "text-slate-100" : "text-slate-900"}`}
+                    style={{
+                      backgroundImage: anomaly.type === "flatline"
+                        ? undefined
+                        : anomaly.type === "spike"
+                          ? "linear-gradient(135deg, #F08A8B 0%, #E15759 100%)"
+                          : "linear-gradient(135deg, #7D9AC0 0%, #4E79A7 100%)",
+                      backgroundColor: anomaly.type === "flatline" ? (d ? "rgba(239,68,68,0.2)" : "#fee2e2") : undefined,
+                    }}
+                  >
                     {anomaly.type}
                   </span>
                 </div>
-                <div className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                  {anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → {anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()}
-                </div>
-                <div className={`font-bold tabular-nums ${anomaly.type === "spike" ? "text-orange-500" : "text-red-500"}`}>
-                  {anomaly.change > 0 ? "+" : ""}{anomaly.pctChange}%
-                </div>
+                {anomaly.type === "flatline" ? (
+                  <div className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                    flat at 0 from {anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
+                  </div>
+                ) : (
+                  <>
+                    <div className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                      {anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → {anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()}
+                    </div>
+                    <div
+                      className="font-bold tabular-nums"
+                      style={{ color: anomaly.type === "spike" ? SUDDEN_RISE_COLOR : SUDDEN_DROP_COLOR }}
+                    >
+                      {anomaly.change > 0 ? "+" : ""}{anomaly.pctChange}%
+                    </div>
+                  </>
+                )}
               </div>
             ))}
           </div>

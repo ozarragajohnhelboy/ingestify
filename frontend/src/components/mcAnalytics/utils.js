@@ -477,6 +477,50 @@ function suddenThresholdFor(baseline, type) {
   return type === "spike" ? { abs: 135, pct: 0.3 } : { abs: 105, pct: 0.22 };
 }
 
+const FLATLINE_MIN_BASELINE = 20;
+const FLATLINE_PRE_WINDOW = 4;
+
+/** Minimum consecutive zero intervals (~1 hour at 15-min granularity). */
+function flatlineMinRun(intervalMinutes = 15) {
+  return Math.max(2, Math.ceil(60 / Math.max(Number(intervalMinutes) || 15, 1)));
+}
+
+/** Detect sustained flat-zero stretches after substantial volume (TRJ approach). */
+export function detectFlatlines(points, intervalMinutes = 15) {
+  const minRun = flatlineMinRun(intervalMinutes);
+  const segments = [];
+  let i = 0;
+  while (i < points.length) {
+    if (points[i].value !== 0) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < points.length && points[j + 1].value === 0) j++;
+    const runLen = j - i + 1;
+
+    const pre = [];
+    for (let k = i - 1; k >= 0 && pre.length < FLATLINE_PRE_WINDOW; k--) {
+      if (Number.isFinite(points[k].value)) pre.push(points[k].value);
+    }
+    const preLevel = pre.length ? pre.reduce((sum, value) => sum + value, 0) / pre.length : NaN;
+
+    if (runLen >= minRun && Number.isFinite(preLevel) && preLevel >= FLATLINE_MIN_BASELINE) {
+      segments.push({
+        startIndex: points[i].index,
+        endIndex: points[j].index,
+        startLocal: i,
+        endLocal: j,
+        label: points[i].label,
+        length: runLen,
+        baseline: Math.max(preLevel, 0),
+      });
+    }
+    i = j + 1;
+  }
+  return segments;
+}
+
 /** Interval-to-interval sudden spike/drop detector (same approach as TRJ charts). */
 export function detectSuddenEdges(points) {
   const anomalies = [];
@@ -524,13 +568,15 @@ export function detectSuddenEdges(points) {
   return anomalies;
 }
 
-export function detectSuddenShifts(series) {
+export function detectSuddenShifts(series, intervalMinutes = 15) {
   if (!Array.isArray(series) || series.length < 3) {
     return {
       rises: [],
       drops: [],
+      flatlines: [],
       anomalies: [],
       changeSegments: [],
+      flatSegments: [],
       data: Array.isArray(series) ? series : [],
     };
   }
@@ -541,7 +587,7 @@ export function detectSuddenShifts(series) {
     value: row.count == null ? NaN : Number(row.count),
   }));
 
-  const anomalies = detectSuddenEdges(points).map((anomaly) => ({
+  const edgeAnomalies = detectSuddenEdges(points).map((anomaly) => ({
     ...anomaly,
     baseline: Math.round(anomaly.baseline),
     nextLevel: Math.round(anomaly.nextLevel),
@@ -551,17 +597,44 @@ export function detectSuddenShifts(series) {
     localNoise: Number(anomaly.localNoise.toFixed(2)),
   }));
 
-  const rises = anomalies.filter((item) => item.type === "spike");
-  const drops = anomalies.filter((item) => item.type === "drop");
-  const changeSegments = anomalies
+  const flatlineRuns = detectFlatlines(points, intervalMinutes).map((flat) => ({
+    ...flat,
+    baseline: Math.round(flat.baseline),
+  }));
+
+  const flatlineAnomalies = flatlineRuns.map((flat) => ({
+    type: "flatline",
+    index: flat.startIndex,
+    label: flat.label,
+    baseline: flat.baseline,
+    nextLevel: 0,
+    change: -flat.baseline,
+    absChange: flat.baseline,
+    pctChange: 100,
+    length: flat.length,
+    endIndex: flat.endIndex,
+  }));
+
+  const anomalies = [...edgeAnomalies, ...flatlineAnomalies]
+    .sort((a, b) => a.index - b.index);
+
+  const rises = edgeAnomalies.filter((item) => item.type === "spike");
+  const drops = edgeAnomalies.filter((item) => item.type === "drop");
+  const changeSegments = edgeAnomalies
     .filter((anomaly) => anomaly.index > 0)
     .map((anomaly, idx) => ({ ...anomaly, key: `suddenChange${idx}` }));
+  const flatSegments = flatlineRuns.map((flat, idx) => ({
+    ...flat,
+    key: `flatline${idx}`,
+  }));
 
   return {
     rises,
     drops,
+    flatlines: flatlineAnomalies,
     anomalies,
     changeSegments,
+    flatSegments,
     data: series.map((row, i) => {
       const anomaly = anomalies.find((item) => item.index === i);
       const output = {
@@ -571,10 +644,15 @@ export function detectSuddenShifts(series) {
         isMissing: row.count == null,
       };
       for (const segment of changeSegments) {
-        const windowStart = Math.max(0, segment.index - 3);
-        const windowEnd = Math.min(series.length - 1, segment.index + 1);
-        if (i >= windowStart && i <= windowEnd) {
+        const start = Math.max(0, segment.index - 1);
+        const end = Math.min(series.length - 2, segment.index + 1);
+        if (i >= start && i <= end) {
           output[segment.key] = row.count;
+        }
+      }
+      for (const segment of flatSegments) {
+        if (i >= segment.startIndex && i <= segment.endIndex && row.count != null) {
+          output[segment.key] = 0;
         }
       }
       return output;

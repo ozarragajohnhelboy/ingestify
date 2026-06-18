@@ -24,6 +24,7 @@ const QUALITY_CATEGORIES = [
   { key: "negative_values", label: "Negative Values" },
   { key: "sudden_rise", label: "Sudden Rise" },
   { key: "sudden_drop", label: "Sudden Drop" },
+  { key: "flatlines", label: "Flatlines" },
   { key: "duplicate_timestamps", label: "Duplicate Timestamps" },
 ];
 
@@ -141,6 +142,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
   const rowDetails = extractRowQualityDetails(rawRows);
   const suddenRiseCount = suddenShiftMetrics.rises.length;
   const suddenDropCount = suddenShiftMetrics.drops.length;
+  const flatlineCount = suddenShiftMetrics.flatlines?.length || 0;
 
   const emptyBreakdown = QUALITY_CATEGORIES.map((spec) => ({
     key: spec.key,
@@ -149,6 +151,8 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
       ? suddenRiseCount
       : spec.key === "sudden_drop"
         ? suddenDropCount
+        : spec.key === "flatlines"
+          ? flatlineCount
         : 0,
   }));
 
@@ -161,13 +165,15 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     duplicateTimestamps: rowDetails.duplicateTimestamps,
     suddenRiseCount,
     suddenDropCount,
+    flatlineCount,
     suddenRiseRows: suddenShiftMetrics.rises,
     suddenDropRows: suddenShiftMetrics.drops,
+    flatlineRows: suddenShiftMetrics.flatlines || [],
     issueBreakdown: emptyBreakdown,
-    totalIssues: suddenRiseCount + suddenDropCount,
+    totalIssues: suddenRiseCount + suddenDropCount + flatlineCount,
     totalRows: rawRows.length,
-    qualityScore: computeQualityScore(suddenRiseCount + suddenDropCount, rawRows.length),
-    validationStatus: deriveValidationStatus(report, suddenRiseCount + suddenDropCount),
+    qualityScore: computeQualityScore(suddenRiseCount + suddenDropCount + flatlineCount, rawRows.length),
+    validationStatus: deriveValidationStatus(report, suddenRiseCount + suddenDropCount + flatlineCount),
   };
 
   if (!report || typeof report !== "object") {
@@ -216,6 +222,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     negative_values: negativeValueCount,
     sudden_rise: suddenRiseCount,
     sudden_drop: suddenDropCount,
+    flatlines: flatlineCount,
     duplicate_timestamps: duplicateCount,
   };
 
@@ -226,7 +233,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
 
   const issueBreakdown = QUALITY_CATEGORIES.map((spec) => {
     const backendItem = backendByKey.get(spec.key);
-    const count = spec.key === "sudden_rise" || spec.key === "sudden_drop"
+    const count = spec.key === "sudden_rise" || spec.key === "sudden_drop" || spec.key === "flatlines"
       ? countByKey[spec.key]
       : Number(backendItem?.count ?? countByKey[spec.key]) || 0;
     return {
@@ -537,7 +544,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     );
   }, [baseRows, intervalMinutes, timeSpanBounds]);
 
-  const suddenShiftMetrics = useMemo(() => detectSuddenShifts(preAnomalyTimeData), [preAnomalyTimeData]);
+  const suddenShiftMetrics = useMemo(
+    () => detectSuddenShifts(preAnomalyTimeData, intervalMinutes),
+    [preAnomalyTimeData, intervalMinutes],
+  );
 
   const timeSeriesIncludeDate = useMemo(() => {
     if (preAnomalyTimeData.length < 2) return false;
@@ -548,7 +558,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
 
   const anomalyTimeKeys = useMemo(() => {
     const keys = new Set();
-    for (const item of [...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops]) {
+    for (const item of [...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops, ...(suddenShiftMetrics.flatlines || [])]) {
       const point = preAnomalyTimeData[item.index];
       const ms = bucketTimeKey(point?.ts, intervalMinutes);
       if (ms != null) keys.add(ms);
@@ -558,7 +568,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
 
   const anomalyLabels = useMemo(() => {
     const labels = new Set();
-    for (const item of [...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops]) {
+    for (const item of [...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops, ...(suddenShiftMetrics.flatlines || [])]) {
       if (item?.label) labels.add(item.label);
       const point = preAnomalyTimeData[item.index];
       if (point?.label) labels.add(point.label);

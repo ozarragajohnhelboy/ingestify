@@ -5,14 +5,29 @@ const CATEGORY_COLORS = {
   missing_timestamps: { light: "#64748b", dark: "#94a3b8" },
   missing_data: { light: "#64748b", dark: "#94a3b8" },
   negative_values: { light: "#db2777", dark: "#ec4899" },
-  sudden_rise: { light: "#059669", dark: "#34d399" },
-  sudden_drop: { light: "#7c3aed", dark: "#a78bfa" },
+  sudden_rise: { light: "#E15759", dark: "#E15759" },
+  sudden_drop: { light: "#48CAE4", dark: "#48CAE4" },
+  flatlines: { light: "#e11d48", dark: "#f43f5e" },
   duplicate_timestamps: { light: "#0891b2", dark: "#22d3ee" },
 };
 
 function categoryColor(key, d) {
   const palette = CATEGORY_COLORS[key] || { light: "#64748b", dark: "#94a3b8" };
   return d ? palette.dark : palette.light;
+}
+
+function issueGradientFill(key, d, fallbackColor) {
+  if (key === "sudden_rise") {
+    return d
+      ? "linear-gradient(135deg, rgba(240,138,139,0.95) 0%, rgba(225,87,89,0.95) 100%)"
+      : "linear-gradient(135deg, #F08A8B 0%, #E15759 100%)";
+  }
+  if (key === "sudden_drop") {
+    return d
+      ? "linear-gradient(135deg, rgba(125,154,192,0.95) 0%, rgba(78,121,167,0.95) 100%)"
+      : "linear-gradient(135deg, #7D9AC0 0%, #4E79A7 100%)";
+  }
+  return fallbackColor;
 }
 
 function issueChipCls(count, d, tone = "default") {
@@ -209,15 +224,46 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
       <>
         <span className={`font-mono font-medium pr-3 truncate ${dark ? "text-slate-200" : "text-slate-700"}`}>{row.label}</span>
         <span className="w-20 text-center">
-          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${issueChipCls(1, dark)}`}>
+          <span
+            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${dark ? "text-slate-100" : "text-slate-900"}`}
+            style={{
+              borderColor: row.type === "spike" ? "#E15759" : "#4E79A7",
+              backgroundImage: row.type === "spike"
+                ? "linear-gradient(135deg, #F08A8B 0%, #E15759 100%)"
+                : "linear-gradient(135deg, #7D9AC0 0%, #4E79A7 100%)",
+            }}
+          >
             {row.type === "spike" ? "↑ Rise" : "↓ Drop"}
           </span>
         </span>
         <span className={`w-24 text-right font-mono font-semibold tabular-nums ${dark ? "text-slate-100" : "text-slate-800"}`}>
           {row.value.toLocaleString()}
         </span>
-        <span className={`w-20 text-right font-bold tabular-nums ${dark ? "text-red-400" : "text-red-600"}`}>
+        <span
+          className="w-20 text-right font-bold tabular-nums"
+          style={{ color: row.type === "spike" ? "#E15759" : "#4E79A7" }}
+        >
           {row.pctChange > 0 ? "+" : ""}{row.pctChange}%
+        </span>
+      </>
+    ),
+  };
+
+  const flatlineColumns = {
+    template: "1fr auto auto",
+    headers: [
+      { key: "period", label: "Period", className: "" },
+      { key: "baseline", label: "From", className: "w-24 text-right" },
+      { key: "length", label: "Duration", className: "w-24 text-right" },
+    ],
+    cells: (row, dark) => (
+      <>
+        <span className={`font-mono font-medium pr-3 truncate ${dark ? "text-slate-200" : "text-slate-700"}`}>{row.label}</span>
+        <span className={`w-24 text-right font-mono font-semibold tabular-nums ${dark ? "text-slate-100" : "text-slate-800"}`}>
+          {row.baseline?.toLocaleString?.() ?? row.baseline}
+        </span>
+        <span className={`w-24 text-right font-semibold tabular-nums ${dark ? "text-red-400" : "text-red-600"}`}>
+          {row.length} interval{row.length === 1 ? "" : "s"}
         </span>
       </>
     ),
@@ -259,6 +305,12 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
       title: "Sudden Drop",
       rows: dataQuality.suddenDropRows || suddenShiftMetrics.drops,
       columns: suddenColumns,
+    },
+    {
+      key: "flatlines",
+      title: "Flatlines",
+      rows: dataQuality.flatlineRows || suddenShiftMetrics.flatlines || [],
+      columns: flatlineColumns,
     },
     {
       key: "duplicate_timestamps",
@@ -386,7 +438,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
                       className="absolute inset-y-0 left-0 rounded-lg transition-all duration-500 ease-out"
                       style={{
                         width: `${issue.count > 0 ? Math.max(barPct, 4) : 0}%`,
-                        backgroundColor: color,
+                        background: issueGradientFill(issue.key, d, color),
                         opacity: issue.count > 0 ? 0.85 : 0,
                       }}
                     />
