@@ -153,7 +153,7 @@ function fmtPct(value) {
 }
 
 // Factory for a Recharts <LabelList content> renderer that prints each bar's
-// share of the chart total (as a %) centered just above the bar. Returns null
+// count and share of the chart total centered just above the bar. Returns null
 // for zero/empty bars so the chart stays clean.
 function makePctLabel(total, fill) {
   return function PctLabel({ x, y, width, value }) {
@@ -161,16 +161,18 @@ function makePctLabel(total, fill) {
     if (!total || !Number.isFinite(n) || n <= 0) return null;
     const pct = (n / total) * 100;
     if (pct < 0.05) return null;
+    const cx = Number(x) + Number(width) / 2;
     return (
       <text
-        x={Number(x) + Number(width) / 2}
-        y={Number(y) - 4}
+        x={cx}
+        y={Number(y) - 16}
         fill={fill}
         fontSize={9}
         fontWeight={700}
         textAnchor="middle"
       >
-        {pct.toFixed(1)}%
+        <tspan x={cx}>{n.toLocaleString()}</tspan>
+        <tspan x={cx} dy={10}>{pct.toFixed(1)}%</tspan>
       </text>
     );
   };
@@ -1498,13 +1500,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         if (!r.interval_start) continue;
         byTs.set(r.interval_start, (byTs.get(r.interval_start) ?? 0) + (r.count_value ?? 0));
       }
-      const sortedKeys = [...byTs.keys()].sort();
-      const firstDay = String(sortedKeys[0] || "").slice(0, 10);
-      const lastDay = String(sortedKeys.at(-1) || "").slice(0, 10);
-      const includeDate = firstDay !== lastDay;
       return [...byTs.entries()]
         .map(([ts, count]) => ({
-          hour: fmtIntervalLabel(ts, includeDate),
+          hour: fmtIntervalLabel(ts, true),
           hourNum: ts,
           count,
         }))
@@ -3265,7 +3263,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <div className={`${card} p-4`}>
                   <p className={secTitle}>Class Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
-                    <BarChart data={classData} margin={{ top: 18, right: 4, bottom: 0, left: -10 }}>
+                    <BarChart data={classData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis
                         dataKey="label"
@@ -3371,7 +3369,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <div className={`${card} p-4`}>
                   <p className={secTitle}>Movement Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
-                    <BarChart data={movementDistribution} margin={{ top: 18, right: 4, bottom: 0, left: -10 }}>
+                    <BarChart data={movementDistribution} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} angle={-45} textAnchor="end" height={54} interval={0} />
                       <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
@@ -3391,7 +3389,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <div className={`${card} p-4`}>
                 <p className={secTitle}>{timeMode === "raw" ? "Date Distribution" : "Day of Week Distribution"}</p>
                 <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={dayOfWeekData} margin={{ top: 18, right: 4, bottom: 0, left: -10 }}>
+                  <BarChart data={dayOfWeekData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
                       dataKey="short"
@@ -3420,7 +3418,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <div className={`${card} p-4 ${movementDistribution.length > 1 ? "lg:col-span-2" : ""}`}>
                 <p className={secTitle}>Time of Day Distribution</p>
                 <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={hourOfDayDistribution} margin={{ top: 18, right: 4, bottom: 0, left: -10 }}>
+                  <BarChart data={hourOfDayDistribution} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
                       dataKey="label"
@@ -3558,68 +3556,56 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
               {/* Peak Hours + Distribution side by side */}
               <div className="flex flex-col lg:flex-row gap-4">
-              {/* Peak Hours Analysis */}
-              <div className={`${card} p-4 w-full lg:w-1/4`}>
-                <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
-                <div className="space-y-2">
-                  {peakHoursData.slice(0, 10).map((item, idx) => {
-                    const maxCount = peakHoursData[0]?.count || 1;
-                    const pct = (item.count / maxCount) * 100;
-                    return (
-                      <div key={idx} className="flex items-center gap-2">
-                        <div className={`text-[11px] font-semibold w-7 text-right ${d ? "text-slate-400" : "text-slate-500"}`}>
+                {/* Peak Hours Analysis */}
+                <div className={`${card} p-4 w-full lg:w-[13%]`}>
+                  <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
+                  <div className="space-y-2">
+                    {peakHoursData.slice(0, 10).map((item, idx) => (
+                      <div key={idx} className="grid grid-cols-[2rem_minmax(0,1fr)] items-start gap-2">
+                        <div className={`text-[11px] font-semibold text-right pt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
                           #{idx + 1}
                         </div>
-                        <div className={`text-[11px] font-medium whitespace-nowrap ${timeMode === "raw" ? "w-[88px]" : "w-12"} ${d ? "text-slate-300" : "text-slate-700"}`}>
-                          {item.hour}
-                        </div>
-                        <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
-                          <div
-                            className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate"
-                            style={{
-                              width: `${pct}%`,
-                              backgroundColor: d ? "#3b82f6" : "#2563eb",
-                              animationDelay: `${idx * 55}ms`,
-                            }}
-                          />
-                          <div className={`absolute inset-0 flex items-center px-1.5 text-[10px] font-semibold whitespace-nowrap ${d ? "text-slate-200" : "text-slate-800"}`}>
+                        <div className="min-w-0">
+                          <div className={`text-[11px] font-medium leading-tight ${d ? "text-slate-300" : "text-slate-700"}`}>
+                            {item.hour}
+                          </div>
+                          <div className={`mt-0.5 text-[11px] font-semibold tabular-nums ${d ? "text-slate-100" : "text-slate-900"}`}>
                             {item.count.toLocaleString()} vehicles
                           </div>
                         </div>
                       </div>
-                    );
-                  })}
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              {/* Hourly Distribution */}
-              <div className={`${card} p-4 w-full lg:w-3/4 flex flex-col`}>
-                <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
-                <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                      <XAxis
-                        dataKey="hour"
-                        tick={{ fill: axisColor, fontSize: 9 }}
-                        tickLine={false}
-                        axisLine={false}
-                        angle={timeMode === "raw" ? -90 : 0}
-                        textAnchor={timeMode === "raw" ? "end" : "middle"}
-                        height={timeMode === "raw" ? 70 : 30}
-                        interval={timeMode === "raw" ? "preserveStartEnd" : 1}
-                      />
-                      <YAxis
-                        tick={{ fill: axisColor, fontSize: 10 }}
-                        tickLine={false}
-                        axisLine={false}
-                      />
-                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-                      <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                {/* Hourly Distribution */}
+                <div className={`${card} p-4 w-full lg:w-[87%] flex flex-col`}>
+                  <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
+                  <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                        <XAxis
+                          dataKey="hour"
+                          tick={{ fill: axisColor, fontSize: 9 }}
+                          tickLine={false}
+                          axisLine={false}
+                          angle={timeMode === "raw" ? -90 : 0}
+                          textAnchor={timeMode === "raw" ? "end" : "middle"}
+                          height={timeMode === "raw" ? 70 : 30}
+                          interval={timeMode === "raw" ? "preserveStartEnd" : 1}
+                        />
+                        <YAxis
+                          tick={{ fill: axisColor, fontSize: 10 }}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                        <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
                 </div>
-              </div>
               </div>
 
               {/* ── Statistics per Day ──────────────────────────────── */}
