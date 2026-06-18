@@ -16,9 +16,4 @@ describe("featureFlags", () => {
   it("derives post-upload minimal UI from DB check / data visual flags", () => {
     expect(typeof BT_POST_UPLOAD_MINIMAL_UI_ENABLED).toBe("boolean");
   });
-
-  it("exports BT analytics explorer flag", async () => {
-    const { BT_ANALYTICS_EXPLORER_ENABLED } = await import("./featureFlags.js");
-    expect(typeof BT_ANALYTICS_EXPLORER_ENABLED).toBe("boolean");
-  });
 });

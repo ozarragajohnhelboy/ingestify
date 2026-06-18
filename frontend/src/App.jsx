@@ -10,14 +10,12 @@ import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
-import BtAnalyticsExplorer from "./components/BtAnalyticsExplorer.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import {
-  BT_ANALYTICS_EXPLORER_ENABLED,
   DATA_ANALYTICS_EXPLORER_ENABLED,
   METROCOUNT_ANALYTICS_ENABLED,
   TRJ_ANALYTICS_ENABLED,
@@ -816,8 +814,6 @@ export default function App() {
               </>
             ) : u.isTrjUpload ? (
               <>Select the GCS folder that contains the TRJ files.</>
-            ) : u.isBtUpload && u.btViewMode === "explorer" ? (
-              <>Search processed BT uploads from the database by project ID.</>
             ) : (
               <>
                 Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
@@ -825,35 +821,7 @@ export default function App() {
             )}
           </p>
 
-          {u.isBtUpload && BT_ANALYTICS_EXPLORER_ENABLED ? (
-            <div className={`mb-5 flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
-              {[
-                { id: "upload", label: "Upload files" },
-                { id: "explorer", label: "View processed data" },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => u.onBtViewModeChange(tab.id)}
-                  className={`flex-1 text-xs sm:text-sm font-semibold py-2.5 px-3 transition-colors ${
-                    u.btViewMode === tab.id
-                      ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
-                      : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          {u.showBtAnalyticsExplorer ? (
-            <BtAnalyticsExplorer
-              d={u.d}
-              theme={u.theme}
-              initialProjectId={u.projectId}
-            />
-          ) : !u.isMetrocountUpload || !u.postUploadMinimalUi ? <div className="space-y-5">
+          {!u.isMetrocountUpload || !u.postUploadMinimalUi ? <div className="space-y-5">
             {u.isTrjUpload && (
               <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
                 <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -2043,7 +2011,7 @@ export default function App() {
           )}
         </section>
 
-        {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen || u.showBtAnalyticsExplorer)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
+        {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <div className="flex items-center justify-between gap-3">
               <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
