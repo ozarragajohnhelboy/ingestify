@@ -52,6 +52,55 @@ export const PERIOD_DEFAULTS = {
   PM: { from: 16 * 60, to: 18 * 60 },
 };
 
+export const FLOW_COMPARE_PERIOD_OPTIONS = [
+  { id: "AM", label: "AM" },
+  { id: "NOON", label: "Noon" },
+  { id: "PM", label: "PM" },
+  { id: "WHOLE_DAY", label: "Whole day" },
+];
+
+export function nearestAvailableTime(target, availableTimes) {
+  if (!availableTimes?.length) return target;
+  return availableTimes.reduce(
+    (best, x) => (Math.abs(x - target) < Math.abs(best - target) ? x : best),
+    availableTimes[0],
+  );
+}
+
+/** Period preset windows overlapped by a user From–To range (manual time pick). */
+export function activePeriodsForRange(fromMin, toMin, availableTimes = []) {
+  if (!Number.isFinite(fromMin) || !Number.isFinite(toMin)) return ["AM"];
+  if (availableTimes.length >= 2) {
+    const minT = availableTimes[0];
+    const maxT = availableTimes[availableTimes.length - 1];
+    if (fromMin === minT && toMin === maxT) return ["WHOLE_DAY"];
+  }
+  const start = Math.min(fromMin, toMin);
+  const end = Math.max(fromMin, toMin);
+  const overlapping = Object.entries(PERIOD_DEFAULTS)
+    .filter(([, { from, to }]) => start <= to && end >= from)
+    .map(([key]) => key);
+  return overlapping.length ? overlapping : ["AM"];
+}
+
+/** @deprecated Use activePeriodsForRange — kept for tests expecting a single closest preset. */
+export function inferPeriodFromRange(fromMin, toMin, availableTimes = []) {
+  const active = activePeriodsForRange(fromMin, toMin, availableTimes);
+  if (active.includes("WHOLE_DAY")) return "WHOLE_DAY";
+  if (active.length === 1) return active[0];
+  let best = active[0];
+  let bestScore = Infinity;
+  for (const key of active) {
+    const range = PERIOD_DEFAULTS[key];
+    const score = Math.abs(fromMin - range.from) + Math.abs(toMin - range.to);
+    if (score < bestScore) {
+      bestScore = score;
+      best = key;
+    }
+  }
+  return best;
+}
+
 const PEDS_MOVEMENT_RE = /^[NSEW][NSEW]B$/i;
 
 /** Types excluded from the Flow Comparison type picker. */
@@ -99,6 +148,167 @@ const SLOT_FLOW = {
   EL: { dir: "west", kind: "in" },
   ET: { dir: "west", kind: "out" },
 };
+
+export function normalizeLocIndex(raw) {
+  const token = String(raw || "").trim();
+  if (!token) return "";
+  if (/^\d+$/.test(token)) return String(parseInt(token, 10)).padStart(3, "0");
+  return token;
+}
+
+/** Stable key per dim_loc row (prefer loc_id over loc_index). */
+export function locationRowKey(loc) {
+  const id = String(loc?.loc_id || "").trim();
+  if (id) return id;
+  return normalizeLocIndex(loc?.loc_index);
+}
+
+/** Location indexes referenced in manual-count flow filenames (e.g. …-001-…). */
+export function extractLocIndexesFromFiles(files) {
+  const indexes = new Set();
+  for (const file of files || []) {
+    if (!isFlowCompareFile(file)) continue;
+    const base = locationLabel(file.file_name);
+    for (const m of base.matchAll(/-(\d{1,3})(?=\(|$|-)/g)) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > 0) indexes.add(String(n).padStart(3, "0"));
+    }
+  }
+  return [...indexes].sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+}
+
+/** Keep every API row; add file-only indexes missing from dim_loc. */
+export function mergeProjectLocations(apiLocations, fileIndexes) {
+  const rows = Array.isArray(apiLocations) ? [...apiLocations] : [];
+  const covered = new Set(
+    rows.map((loc) => normalizeLocIndex(loc?.loc_index)).filter(Boolean),
+  );
+  for (const idx of fileIndexes || []) {
+    const norm = normalizeLocIndex(idx);
+    if (!norm || covered.has(norm)) continue;
+    rows.push({
+      loc_index: norm,
+      loc_city: null,
+      loc_county: null,
+      loc_street_ns: null,
+      loc_street_ew: null,
+    });
+    covered.add(norm);
+  }
+  return rows.sort((a, b) => {
+    const ai = parseInt(normalizeLocIndex(a?.loc_index), 10) || 0;
+    const bi = parseInt(normalizeLocIndex(b?.loc_index), 10) || 0;
+    if (ai !== bi) return ai - bi;
+    return String(a?.loc_index || "").localeCompare(String(b?.loc_index || ""));
+  });
+}
+
+/** Bounding box around all geocoded project locations (All locations scope). */
+export function boundsFromCoords(coords, paddingRatio = 0.1) {
+  const points = (Array.isArray(coords) ? coords : []).filter(
+    (c) => c && Number.isFinite(c.lat) && Number.isFinite(c.lng),
+  );
+  if (!points.length) return null;
+  let north = points[0].lat;
+  let south = points[0].lat;
+  let east = points[0].lng;
+  let west = points[0].lng;
+  for (const { lat, lng } of points) {
+    north = Math.max(north, lat);
+    south = Math.min(south, lat);
+    east = Math.max(east, lng);
+    west = Math.min(west, lng);
+  }
+  const minPad = 0.0025;
+  const latPad = Math.max((north - south) * paddingRatio, minPad);
+  const lngPad = Math.max((east - west) * paddingRatio, minPad);
+  return {
+    north: north + latPad,
+    south: south - latPad,
+    east: east + lngPad,
+    west: west - lngPad,
+  };
+}
+
+export function isPointInBounds(lat, lng, bounds) {
+  if (!bounds) return true;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return lat <= bounds.north && lat >= bounds.south && lng <= bounds.east && lng >= bounds.west;
+}
+
+export const OUT_OF_SCOPE_PIN_MESSAGE =
+  "This area is not covered by the project location list.";
+
+export function firstStreetSegment(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if ((text.match(/\//g) || []).length >= 2) {
+    return text.split("/")[0].trim();
+  }
+  return text;
+}
+
+export function formatLocationAddress(loc) {
+  const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  const city = String(loc?.loc_city || loc?.city || "").trim();
+  const county = String(loc?.loc_county || loc?.county || "").trim();
+  const locIndex = String(loc?.loc_index || "").trim();
+  let street = "";
+  if (ns && ew) street = `${ns} & ${ew}`;
+  else if (ns || ew) street = ns || ew;
+  const parts = [street, city, county].filter(Boolean);
+  if (parts.length) return parts.join(", ");
+  return locIndex ? `Loc ${locIndex}` : "";
+}
+
+/** Intersection query for Google geocoding (NS × EW streets). */
+export function buildGeocodeQuery(loc) {
+  const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  const city = String(loc?.loc_city || loc?.city || "").trim();
+  const county = String(loc?.loc_county || loc?.county || "").trim();
+  let street = "";
+  if (ns && ew) street = `${ns} and ${ew}`;
+  else if (ns || ew) street = ns || ew;
+  const parts = [street, city, county].filter(Boolean);
+  if (parts.length) return parts.join(", ");
+  const locIndex = String(loc?.loc_index || "").trim();
+  return locIndex ? `Loc ${locIndex}` : "";
+}
+
+/** Full location token for display, e.g. 26-450017-001 */
+export function buildLocationDisplayId(projectId, locIndex) {
+  const pid = String(projectId || "").trim();
+  const idx = String(locIndex || "").trim();
+  if (pid && idx) return `${pid}-${idx}`;
+  return idx || pid || "—";
+}
+
+/** Short label for the project location dropdown. */
+export function locationDropdownLabel(projectId, loc) {
+  const id = buildLocationDisplayId(projectId, loc?.loc_index);
+  const ns = firstStreetSegment(loc?.loc_street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew);
+  let streets = "";
+  if (ns && ew) streets = `${ns} & ${ew}`;
+  else streets = ns || ew;
+  const city = String(loc?.loc_city || "").trim();
+  const detail = [streets, city].filter(Boolean).join(", ");
+  const text = detail ? `${id} — ${detail}` : id;
+  return text.length > 72 ? `${text.slice(0, 71)}…` : text;
+}
+
+export function summarizeProjectLocations(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  if (!rows.length) return "";
+  if (rows.length === 1) {
+    return rows[0].address_label || formatLocationAddress(rows[0]);
+  }
+  const indexes = rows.map((row) => row.loc_index).filter(Boolean).join(", ");
+  const first = rows[0].address_label || formatLocationAddress(rows[0]);
+  return indexes ? `${rows.length} locations (${indexes}) · ${first}` : first;
+}
 
 export const DEFAULT_MAP_CENTER = { lat: -41.2865, lng: 174.7762 };
 export const MAX_NEIGHBOR_DISTANCE_M = 1200;

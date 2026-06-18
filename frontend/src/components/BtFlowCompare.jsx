@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap from "./BtFlowCompareMap.jsx";
 import {
+  activePeriodsForRange,
   detectFlowType,
   findCardinalNeighborPairs,
+  FLOW_COMPARE_PERIOD_OPTIONS,
   FLOW_COMPARE_SKIP_TYPES,
   locationLabel,
+  nearestAvailableTime,
   newMapPinId,
+  PERIOD_DEFAULTS,
   recyclePinCode,
   resolveFileForPin,
   takeNextPinCode,
+  extractLocIndexesFromFiles,
+  isPointInBounds,
 } from "../lib/flowCompareCore.js";
 
 /**
@@ -79,12 +85,6 @@ function edgeComparePairs(edgeA, edgeB) {
 
 const H_COMPARE_PAIRS = edgeComparePairs("right", "left");
 const V_COMPARE_PAIRS = edgeComparePairs("bottom", "top");
-
-const PERIOD_DEFAULTS = {
-  AM:   { from: 6  * 60, to: 9  * 60 },
-  NOON: { from: 11 * 60, to: 13 * 60 },
-  PM:   { from: 16 * 60, to: 18 * 60 },
-};
 
 const PEDS_MOVEMENT_RE = /^[NSEW][NSEW]B$/i;
 
@@ -641,7 +641,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
   }, [files]);
 
   const [selectedType, setSelectedType] = useState(null);
-  const [period, setPeriod] = useState("AM");
+  const [activePeriods, setActivePeriods] = useState(["AM"]);
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
   const [cells, setCells] = useState({});
@@ -651,10 +651,16 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
   const [nodeKeys, setNodeKeys] = useState([]);
   const [pinNameEdits, setPinNameEdits] = useState({});
   const releasedPinCodesRef = useRef([]);
+  const mapPinsRef = useRef([]);
+  const locationScopeBoundsRef = useRef(null);
 
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [mapSessionKey, setMapSessionKey] = useState(0);
+
+  useEffect(() => {
+    mapPinsRef.current = mapPins;
+  }, [mapPins]);
 
   // Derived: true as soon as any pin has matched a file (no separate setState needed)
   const populated = nodeKeys.length > 0;
@@ -664,7 +670,26 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     return files.find((file) => file.file_name === fileKey) || null;
   }, [files, selectedType]);
 
+  const toggleNodeSelection = useCallback((key, on) => {
+    setSelectedKeys((prev) => {
+      if (on) return prev.includes(key) ? prev : [...prev, key];
+      return prev.filter((k) => k !== key);
+    });
+  }, []);
+
+  const clearPinFlowData = useCallback((pinId) => {
+    setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setNodeSlots((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setNodeKeys((prev) => prev.filter((key) => key !== pinId));
+    toggleNodeSelection(pinId, false);
+  }, [toggleNodeSelection]);
+
   const applyPinData = useCallback((pinId, name) => {
+    const pin = mapPinsRef.current.find((p) => p.id === pinId);
+    if (pin?.inScope === false) {
+      clearPinFlowData(pinId);
+      return;
+    }
     if (fromMin == null || toMin == null) return;
     const file = fileForPinName(name);
     if (!file) {
@@ -691,28 +716,40 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     setNodeSlots((prev) => ({ ...prev, [pinId]: slots }));
     setCells((prev) => ({ ...prev, [pinId]: cellData }));
     setNodeKeys((prev) => (prev.includes(pinId) ? prev : [...prev, pinId]));
-  }, [fileForPinName, fromMin, toMin]);
-
-  const toggleNodeSelection = useCallback((key, on) => {
-    setSelectedKeys((prev) => {
-      if (on) return prev.includes(key) ? prev : [...prev, key];
-      return prev.filter((k) => k !== key);
-    });
-  }, []);
+  }, [clearPinFlowData, fileForPinName, fromMin, toMin]);
 
   const syncReleasedPinCodes = useCallback((codes) => {
     releasedPinCodesRef.current = codes;
   }, []);
 
-  const handleAddPin = useCallback((lat, lng) => {
+  const handleAddPin = useCallback((lat, lng, { inScope = true } = {}) => {
     const id = newMapPinId();
     setLabels((prevLabels) => {
       const { code, remaining } = takeNextPinCode(prevLabels, releasedPinCodesRef.current);
       syncReleasedPinCodes(remaining);
-      setMapPins((prev) => [...prev, { id, lat, lng }]);
+      setMapPins((prev) => [...prev, { id, lat, lng, inScope: inScope !== false }]);
       return { ...prevLabels, [id]: code };
     });
   }, [syncReleasedPinCodes]);
+
+  const handleScopeBoundsUpdated = useCallback((bounds) => {
+    locationScopeBoundsRef.current = bounds;
+    setMapPins((prev) => {
+      let changed = false;
+      const next = prev.map((pin) => {
+        const inScope = !bounds || isPointInBounds(pin.lat, pin.lng, bounds);
+        if (pin.inScope !== inScope) changed = true;
+        return pin.inScope === inScope ? pin : { ...pin, inScope };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  useEffect(() => {
+    mapPins.forEach((pin) => {
+      if (pin.inScope === false) clearPinFlowData(pin.id);
+    });
+  }, [mapPins, clearPinFlowData]);
 
   const handleRemovePin = useCallback((pinId) => {
     const code = labels[pinId];
@@ -742,17 +779,46 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     setNodeKeys([]); setSelectedKeys([]);
     setPinNameEdits({});
     syncReleasedPinCodes([]);
+    locationScopeBoundsRef.current = null;
     setShowClearConfirm(false);
+    setActivePeriods(["AM"]);
+    setFromMin(null);
+    setToMin(null);
   }, [open, types, syncReleasedPinCodes]);
 
-  useEffect(() => {
+  const applyPeriodPreset = useCallback((nextPeriod) => {
+    setActivePeriods([nextPeriod]);
     if (!availableTimes.length) return;
-    const want = PERIOD_DEFAULTS[period] || PERIOD_DEFAULTS.AM;
-    const nearest = (t) =>
-      availableTimes.reduce((b, x) => (Math.abs(x - t) < Math.abs(b - t) ? x : b), availableTimes[0]);
-    setFromMin(nearest(want.from));
-    setToMin(nearest(want.to));
-  }, [period, availableTimes]);
+    if (nextPeriod === "WHOLE_DAY") {
+      setFromMin(availableTimes[0]);
+      setToMin(availableTimes[availableTimes.length - 1]);
+      return;
+    }
+    const want = PERIOD_DEFAULTS[nextPeriod] || PERIOD_DEFAULTS.AM;
+    setFromMin(nearestAvailableTime(want.from, availableTimes));
+    setToMin(nearestAvailableTime(want.to, availableTimes));
+  }, [availableTimes]);
+
+  useEffect(() => {
+    if (!availableTimes.length || fromMin != null) return;
+    applyPeriodPreset("AM");
+  }, [availableTimes, fromMin, applyPeriodPreset]);
+
+  const syncActivePeriodsFromRange = useCallback((from, to) => {
+    setActivePeriods(activePeriodsForRange(from, to, availableTimes));
+  }, [availableTimes]);
+
+  const handleFromMinChange = useCallback((value) => {
+    const nextFrom = Number(value);
+    setFromMin(nextFrom);
+    syncActivePeriodsFromRange(nextFrom, toMin ?? nextFrom);
+  }, [syncActivePeriodsFromRange, toMin]);
+
+  const handleToMinChange = useCallback((value) => {
+    const nextTo = Number(value);
+    setToMin(nextTo);
+    syncActivePeriodsFromRange(fromMin ?? nextTo, nextTo);
+  }, [syncActivePeriodsFromRange, fromMin]);
 
   const nodes = useMemo(() => {
     if (!selectedType) return [];
@@ -760,6 +826,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
       .filter((f) => isFlowCompareFile(f) && detectFlowType(f.file_name) === selectedType)
       .map((f) => ({ key: f.file_name, label: locationLabel(f.file_name), ref: f }));
   }, [files, selectedType]);
+
+  const fileLocIndexes = useMemo(() => extractLocIndexesFromFiles(files), [files]);
 
   const pinMatchName = useCallback((pinId) => {
     const edited = pinNameEdits[pinId];
@@ -800,6 +868,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
   useEffect(() => {
     if (fromMin == null || toMin == null || !mapPins.length) return;
     mapPins.forEach((pin) => {
+      if (pin.inScope === false) return;
       const name = (labels[pin.id] || "").trim();
       if (name) applyPinData(pin.id, name);
     });
@@ -808,6 +877,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
   useEffect(() => {
     if (!selectedType || !mapPins.length) return;
     mapPins.forEach((pin) => {
+      if (pin.inScope === false) return;
       const name = (labels[pin.id] || "").trim();
       if (name) applyPinData(pin.id, name);
     });
@@ -947,13 +1017,13 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
           <div className="flex flex-col gap-1">
             <span className={`text-[11px] font-semibold ${theme.textSub}`}>Period</span>
             <div className={`flex overflow-hidden rounded-lg border ${d ? "border-[#1e3052]" : "border-slate-300"}`}>
-              {["AM", "NOON", "PM"].map((p) => (
-                <button key={p} type="button" onClick={() => setPeriod(p)}
+              {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => (
+                <button key={p.id} type="button" onClick={() => applyPeriodPreset(p.id)}
                   className={`px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    period === p ? "bg-blue-600 text-white"
+                    activePeriods.includes(p.id) ? "bg-blue-600 text-white"
                       : d ? "text-slate-300 hover:bg-[#1e3052]/60" : "text-slate-600 hover:bg-slate-100"
                   }`}>
-                  {p}
+                  {p.label}
                 </button>
               ))}
             </div>
@@ -961,14 +1031,14 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
 
           <label className="flex flex-col gap-1">
             <span className={`text-[11px] font-semibold ${theme.textSub}`}>From</span>
-            <select className={selectCls} value={fromMin ?? ""} onChange={(e) => setFromMin(Number(e.target.value))}>
+            <select className={selectCls} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
               {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
             </select>
           </label>
 
           <label className="flex flex-col gap-1">
             <span className={`text-[11px] font-semibold ${theme.textSub}`}>To</span>
-            <select className={selectCls} value={toMin ?? ""} onChange={(e) => setToMin(Number(e.target.value))}>
+            <select className={selectCls} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
               {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
             </select>
           </label>
@@ -1003,11 +1073,14 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
               selectedKeys={selectedKeys}
               toggleNodeSelection={toggleNodeSelection}
               onAddPin={handleAddPin}
+              onScopeBoundsUpdated={handleScopeBoundsUpdated}
               onRemovePin={handleRemovePin}
               onPinNameChange={handlePinNameChange}
               iteratePairs={iteratePairs}
               onRequestClear={() => setShowClearConfirm(true)}
               canClear={mapPins.length > 0}
+              projectId={projectId}
+              fileLocIndexes={fileLocIndexes}
               theme={theme}
               d={d}
             />

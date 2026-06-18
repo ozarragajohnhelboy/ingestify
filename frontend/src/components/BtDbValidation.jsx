@@ -23,7 +23,7 @@ const ISSUE_SECTIONS = [
     key: "negative_count_cells",
     label: "Negative count cells",
     detail: (item) =>
-      `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}" (must be zero or greater)`,
+      `${linePrefix(item)}${item.time} · ${item.column} = "${item.value}" (saved to database)`,
   },
   {
     key: "invalid_numeric_cells",
