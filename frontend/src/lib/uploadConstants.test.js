@@ -34,11 +34,13 @@ describe("metrocountUploadScopeKey", () => {
 describe("metrocount display helpers", () => {
   it("detects location-only group", () => {
     expect(isMetrocountLocationOnlyGroup("", true)).toBe(true);
+    expect(isMetrocountLocationOnlyGroup("", false)).toBe(true);
     expect(isMetrocountLocationOnlyGroup("26-430064")).toBe(false);
   });
 
   it("labels location-only uploads", () => {
     expect(metrocountProjectDisplayLabel("", true)).toBe("Location only");
+    expect(metrocountProjectDisplayLabel("", false)).toBe("Location only");
     expect(metrocountProjectDisplayLabel("26-430064")).toBe("26-430064");
   });
 });

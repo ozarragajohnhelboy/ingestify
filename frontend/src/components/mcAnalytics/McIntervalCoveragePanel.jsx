@@ -47,10 +47,6 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
       label: `${coverageTimeline.present.toLocaleString()} with data`,
     },
     {
-      color: d ? "#f59e0b" : "#d97706",
-      label: `${coverageTimeline.empty.toLocaleString()} empty interval`,
-    },
-    {
       color: d ? "#94a3b8" : "#64748b",
       label: `${coverageTimeline.missingData.toLocaleString()} missing data`,
     },

@@ -45,6 +45,12 @@ describe("resolveGcsAppendPath", () => {
     expect(out[0].uploadPath).toBe("Cars/26-99234(1).csv");
     expect(out[1].uploadPath).toBe("Cars/26-99234(2).csv");
   });
+
+  it("accepts missing existing path list", () => {
+    const rows = [{ generatedPath: "Cars/26-99234.csv" }];
+    const out = applyGcsAppendPaths(rows, null);
+    expect(out[0].uploadPath).toBe("Cars/26-99234.csv");
+  });
 });
 
 describe("gcsUploadObjectName", () => {
