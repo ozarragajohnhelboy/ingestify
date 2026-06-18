@@ -16,7 +16,7 @@ const FLOW_COMPARE_HELP_LINES = [
   "Search an address, then click Go (or pick a suggestion) to move the map.",
   "Click the map to add pins — locations auto-number as 001, 002, 003…",
   "Select Period, From/To times, and Type (Cars, Bikes, etc.) to load flow values.",
-  "Hover a pin to see flow values and edit the file name if needed.",
+  "Click a pin to open its info panel; click the same pin again to close it. Multiple pins can stay open.",
   "Check two or more adjacent pins to open the Iterate panel (bottom-left).",
   "Colored badges between pins show match % · difference · reverse % (zoom in to see them).",
 ];
@@ -72,10 +72,9 @@ const MAP_OPTIONS = {
   fullscreenControl: true,
 };
 
-const PIN_W = 28;
-const PIN_H = 36;
+const PIN_W = 40;
+const PIN_H = 52;
 const POPUP_W = 260;
-const POPUP_EST_H = 240;
 // Offset: container is POPUP_W wide, centered; pin tip (bottom of SVG) at lat/lng
 function getPinOffset() {
   return { x: -(POPUP_W / 2), y: -PIN_H };
@@ -117,13 +116,14 @@ function PinMarker({
   checked,
   onCheckedChange,
   onRemove,
+  isOpen,
+  onToggleOpen,
   onInteractionStart,
   onInteractionEnd,
   theme,
   d,
   zIndex,
 }) {
-  const [hovered, setHovered] = useState(false);
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
 
   useEffect(() => {
@@ -149,11 +149,16 @@ function PinMarker({
 
   const shortLabel = String(displayName || pinCode || "").slice(0, 28);
 
+  const handlePinToggle = (e) => {
+    stopMapClick(e);
+    onToggleOpen?.();
+  };
+
   return (
     <OverlayView
       position={{ lat: pin.lat, lng: pin.lng }}
       mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
-      zIndex={hovered ? zIndex + 500 : zIndex}
+      zIndex={isOpen ? zIndex + 500 : zIndex}
       getPixelPositionOffset={getPinOffset}
     >
       <div
@@ -164,25 +169,8 @@ function PinMarker({
           overflow: "visible",
           pointerEvents: "auto",
         }}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
       >
-        {hovered && (
-          <div
-            aria-hidden
-            style={{
-              position: "absolute",
-              bottom: 0,
-              left: "50%",
-              transform: "translateX(-50%)",
-              width: POPUP_W,
-              height: POPUP_EST_H + PIN_H + 16,
-              zIndex: 5,
-            }}
-          />
-        )}
-
-        {hovered && (
+        {isOpen && (
           <div
             style={{
               position: "absolute",
@@ -262,7 +250,7 @@ function PinMarker({
                     : "text-red-500 hover:bg-red-50 hover:text-red-700"
                 }`}
               >
-                ✕
+                Remove pin
               </button>
             </div>
 
@@ -329,32 +317,22 @@ function PinMarker({
           }}
           onMouseDown={startPinInteraction}
           onMouseUp={endPinInteraction}
-          onClick={stopMapClick}
+          onClick={handlePinToggle}
+          role="button"
+          tabIndex={0}
+          aria-expanded={isOpen}
+          aria-label={isOpen ? "Close pin info" : "Open pin info"}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              handlePinToggle(e);
+            }
+          }}
         >
-          {hovered && (
-            <button
-              type="button"
-              title="Remove pin"
-              onMouseDown={stopMapClick}
-              onClick={(e) => {
-                stopMapClick(e);
-                onRemove();
-              }}
-              style={{
-                position: "absolute",
-                right: -10,
-                top: -6,
-                zIndex: 40,
-              }}
-              className="flex h-5 w-5 items-center justify-center rounded-full bg-red-600 text-[13px] font-bold leading-none text-white shadow-md ring-2 ring-white hover:bg-red-500"
-            >
-              ×
-            </button>
-          )}
           <PinSVG fillColor={pinColor} />
         </div>
 
-        {!hovered && shortLabel && (
+        {!isOpen && shortLabel && (
           <div
             style={{
               position: "absolute",
@@ -363,6 +341,15 @@ function PinMarker({
               transform: "translateX(-50%)",
               maxWidth: POPUP_W,
               cursor: "pointer",
+            }}
+            onClick={handlePinToggle}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                handlePinToggle(e);
+              }
             }}
             className={`truncate rounded px-2 py-0.5 text-[10px] font-bold leading-snug shadow-sm ${
               d ? "bg-[#0a1525]/95 text-yellow-200 ring-1 ring-yellow-600/40" : "bg-yellow-50/95 text-yellow-900 ring-1 ring-yellow-300"
@@ -683,6 +670,7 @@ export default function BtFlowCompareMap({
   const suppressMapClickRef = useRef(false);
   const pinInteractionRef = useRef(false);
   const mapListenersRef = useRef([]);
+  const [openPinIds, setOpenPinIds] = useState(() => new Set());
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "";
 
   const { isLoaded, loadError } = useJsApiLoader({
@@ -804,6 +792,19 @@ export default function BtFlowCompareMap({
   }, [map, triggerMapResize]);
 
   useEffect(() => {
+    const validIds = new Set(pins.map((p) => p.id));
+    setOpenPinIds((prev) => {
+      let changed = false;
+      const next = new Set();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [pins]);
+
+  useEffect(() => {
     if (!map || !pins.length) return;
     refreshOverlays(map);
   }, [map, pins, refreshOverlays]);
@@ -815,8 +816,23 @@ export default function BtFlowCompareMap({
   }, []);
 
   const removePin = useCallback((pinId) => {
+    setOpenPinIds((prev) => {
+      if (!prev.has(pinId)) return prev;
+      const next = new Set(prev);
+      next.delete(pinId);
+      return next;
+    });
     onRemovePin?.(pinId);
   }, [onRemovePin]);
+
+  const togglePinOpen = useCallback((pinId) => {
+    setOpenPinIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(pinId)) next.delete(pinId);
+      else next.add(pinId);
+      return next;
+    });
+  }, []);
 
   if (!apiKey) {
     return (
@@ -890,6 +906,8 @@ export default function BtFlowCompareMap({
                 }}
                 checked={selectedKeys.includes(pin.id)}
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
+                isOpen={openPinIds.has(pin.id)}
+                onToggleOpen={() => togglePinOpen(pin.id)}
                 onRemove={() => removePin(pin.id)}
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}
