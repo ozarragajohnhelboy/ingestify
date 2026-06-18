@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { fmtTs } from "./utils.js";
 
 const CATEGORY_COLORS = {
-  missing_timestamps: { light: "#dc2626", dark: "#ef4444" },
-  missing_data: { light: "#d97706", dark: "#f59e0b" },
+  missing_timestamps: { light: "#64748b", dark: "#94a3b8" },
+  missing_data: { light: "#64748b", dark: "#94a3b8" },
   negative_values: { light: "#db2777", dark: "#ec4899" },
   sudden_rise: { light: "#059669", dark: "#34d399" },
   sudden_drop: { light: "#7c3aed", dark: "#a78bfa" },
@@ -18,6 +19,9 @@ function issueChipCls(count, d, tone = "default") {
   if (count > 0) {
     if (tone === "warning") {
       return d ? "bg-amber-500/15 text-amber-300 border-amber-700/40" : "bg-amber-50 text-amber-700 border-amber-200";
+    }
+    if (tone === "missing") {
+      return d ? "bg-slate-500/15 text-slate-300 border-slate-600/40" : "bg-slate-100 text-slate-600 border-slate-200";
     }
     return d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200";
   }
@@ -111,22 +115,12 @@ function MetricTile({ d, label, value, accent, sub }) {
   );
 }
 
-function IssueDetailTable({ d, card, title, count, rows, columns, categoryKey }) {
+function IssueDetailTable({ d, card, count, rows, columns, categoryKey }) {
   if (count === 0) return null;
-  const chipCls = issueChipCls(count, d);
   const accent = categoryColor(categoryKey, d);
 
   return (
-    <div className={`${card} overflow-hidden`} style={{ borderLeft: `4px solid ${accent}` }}>
-      <div className={`flex items-center justify-between px-4 py-3 border-b ${d ? "border-slate-700/50 bg-slate-800/60" : "border-slate-200 bg-slate-50"}`}>
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: accent }} />
-          <span className={`text-sm font-bold truncate ${d ? "text-slate-200" : "text-slate-800"}`}>{title}</span>
-        </div>
-        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${chipCls}`}>
-          {count.toLocaleString()} issue{count === 1 ? "" : "s"}
-        </span>
-      </div>
+    <div className={`${card} overflow-hidden rounded-lg border ${d ? "border-slate-700/50" : "border-slate-200"}`} style={{ borderLeft: `4px solid ${accent}` }}>
       <div
         className={`grid text-[10px] font-bold uppercase tracking-wider px-4 py-2 border-b ${d ? "border-slate-700/40 text-slate-500 bg-slate-800/40" : "border-slate-100 text-slate-400 bg-slate-50/80"}`}
         style={{ gridTemplateColumns: columns.template }}
@@ -168,6 +162,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
   const totalIssues = dataQuality.totalIssues || 0;
   const validationStatus = dataQuality.validationStatus || "PASSED";
   const qualityScore = dataQuality.qualityScore ?? (totalIssues === 0 ? 100 : 0);
+  const [expandedKey, setExpandedKey] = useState(null);
 
   const categoriesWithIssues = breakdown.filter((item) => item.count > 0).length;
   const issueRate = totalRows > 0 ? ((totalIssues / totalRows) * 100).toFixed(1) : "0.0";
@@ -191,7 +186,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
         </span>
         <div className="w-28 flex justify-end">
           {row.badge ? (
-            <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border truncate max-w-full ${issueChipCls(1, dark)}`}>
+            <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border truncate max-w-full ${issueChipCls(1, dark, row.badge.label?.toLowerCase().includes("missing") ? "missing" : "default")}`}>
               {row.badge.label}
             </span>
           ) : (
@@ -278,6 +273,8 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
     },
   ];
 
+  const detailByKey = Object.fromEntries(detailSections.map((section) => [section.key, section]));
+
   return (
     <div className="space-y-4">
       <ValidationBanner
@@ -322,7 +319,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           <div>
             <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>Issue Breakdown</p>
             <p className={`text-[11px] mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
-              Bar length represents each category's share of all issues.
+              Click a category with issues to expand row-level details below it.
             </p>
           </div>
           {totalIssues > 0 && (
@@ -337,76 +334,87 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
             const barPct = totalIssues > 0 ? (issue.count / totalIssues) * 100 : 0;
             const sharePct = totalIssues > 0 ? ((issue.count / totalIssues) * 100).toFixed(0) : "0";
             const color = categoryColor(issue.key, d);
-            const chipCls = issueChipCls(issue.count, d);
+            const chipCls = issueChipCls(
+              issue.count,
+              d,
+              issue.key === "missing_timestamps" || issue.key === "missing_data" ? "missing" : "default",
+            );
+            const section = detailByKey[issue.key];
+            const isExpanded = expandedKey === issue.key;
+            const hasDetails = issue.count > 0;
 
             return (
-              <div key={issue.key} className="group">
-                <div className="flex items-center justify-between gap-3 mb-1">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                    <span
-                      className={`text-[12px] font-semibold truncate ${d ? "text-slate-200" : "text-slate-700"}`}
-                      title={issue.label}
-                    >
-                      {issue.label}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {totalIssues > 0 && issue.count > 0 && (
-                      <span className={`text-[10px] font-medium tabular-nums ${d ? "text-slate-500" : "text-slate-400"}`}>
-                        {sharePct}% of issues
-                      </span>
-                    )}
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums ${chipCls}`}>
-                      {issue.count > 0
-                        ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
-                        : "None"}
-                    </span>
-                  </div>
-                </div>
+              <div key={issue.key}>
                 <div
-                  className="relative h-6 rounded-lg overflow-hidden"
-                  style={{ backgroundColor: d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)" }}
+                  className={`group ${hasDetails ? "cursor-pointer" : ""}`}
+                  onClick={hasDetails ? () => setExpandedKey(isExpanded ? null : issue.key) : undefined}
+                  onKeyDown={hasDetails ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpandedKey(isExpanded ? null : issue.key); } } : undefined}
+                  role={hasDetails ? "button" : undefined}
+                  tabIndex={hasDetails ? 0 : undefined}
                 >
-                  <div
-                    className="absolute inset-y-0 left-0 rounded-lg transition-all duration-500 ease-out"
-                    style={{
-                      width: `${issue.count > 0 ? Math.max(barPct, 4) : 0}%`,
-                      backgroundColor: color,
-                      opacity: issue.count > 0 ? 0.85 : 0,
-                    }}
-                  />
-                  {issue.count > 0 && barPct >= 18 && (
-                    <div className={`absolute inset-y-0 left-0 flex items-center px-2.5 text-[11px] font-semibold text-white drop-shadow-sm`}>
-                      {issue.count.toLocaleString()}
+                  <div className="flex items-center justify-between gap-3 mb-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {hasDetails && (
+                        <span className={`text-[10px] transition-transform shrink-0 ${isExpanded ? "rotate-90" : ""} ${d ? "text-slate-500" : "text-slate-400"}`}>▶</span>
+                      )}
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                      <span
+                        className={`text-[12px] font-semibold truncate ${d ? "text-slate-200" : "text-slate-700"}`}
+                        title={issue.label}
+                      >
+                        {issue.label}
+                      </span>
                     </div>
-                  )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {totalIssues > 0 && issue.count > 0 && (
+                        <span className={`text-[10px] font-medium tabular-nums ${d ? "text-slate-500" : "text-slate-400"}`}>
+                          {sharePct}% of issues
+                        </span>
+                      )}
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums ${chipCls}`}>
+                        {issue.count > 0
+                          ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? "" : "s"}`
+                          : "None"}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className="relative h-6 rounded-lg overflow-hidden"
+                    style={{ backgroundColor: d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)" }}
+                  >
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-lg transition-all duration-500 ease-out"
+                      style={{
+                        width: `${issue.count > 0 ? Math.max(barPct, 4) : 0}%`,
+                        backgroundColor: color,
+                        opacity: issue.count > 0 ? 0.85 : 0,
+                      }}
+                    />
+                    {issue.count > 0 && barPct >= 18 && (
+                      <div className="absolute inset-y-0 left-0 flex items-center px-2.5 text-[11px] font-semibold text-white drop-shadow-sm">
+                        {issue.count.toLocaleString()}
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                {hasDetails && isExpanded && section && (
+                  <div className="mt-2 ml-4">
+                    <IssueDetailTable
+                      d={d}
+                      card={card}
+                      categoryKey={section.key}
+                      count={issue.count}
+                      rows={section.rows}
+                      columns={section.columns}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       </div>
-
-      {totalIssues > 0 && (
-        <div className="space-y-3">
-          <p className={`text-xs font-bold uppercase tracking-wider px-1 ${d ? "text-slate-400" : "text-slate-500"}`}>
-            Issue Details
-          </p>
-          {detailSections.map((section) => (
-            <IssueDetailTable
-              key={section.key}
-              d={d}
-              card={card}
-              title={section.title}
-              categoryKey={section.key}
-              count={breakdown.find((item) => item.key === section.key)?.count || 0}
-              rows={section.rows}
-              columns={section.columns}
-            />
-          ))}
-        </div>
-      )}
 
       {totalIssues === 0 && (
         <div className={`${card} px-4 py-12 text-center`}>

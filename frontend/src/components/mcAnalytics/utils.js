@@ -316,8 +316,54 @@ export function fillTimeSeriesGaps(points, intervalMinutes, { includeDate = fals
   return filled;
 }
 
-export const CHART_NEGATIVE_FILL = { light: "rgba(219,39,119,0.75)", dark: "rgba(236,72,153,0.85)" };
-export const CHART_NULL_FILL = { light: "rgba(220,38,38,0.55)", dark: "rgba(239,68,68,0.65)" };
+export const CHART_MISSING_FILL = { light: "rgba(148,163,184,0.55)", dark: "rgba(148,163,184,0.65)" };
+export const CHART_NEGATIVE_FILL = { light: "rgba(220,38,38,0.55)", dark: "rgba(239,68,68,0.65)" };
+/** @deprecated use CHART_MISSING_FILL */
+export const CHART_NULL_FILL = CHART_MISSING_FILL;
+
+export const HEAT_MISSING_STYLE = {
+  light: {
+    border: "#64748b",
+    text: "#64748b",
+    bg: "rgba(148,163,184,0.35)",
+    stripe: "rgba(148,163,184,0.35)",
+    stripeAlt: "rgba(148,163,184,0.12)",
+  },
+  dark: {
+    border: "#94a3b8",
+    text: "#94a3b8",
+    bg: "rgba(148,163,184,0.25)",
+    stripe: "rgba(148,163,184,0.35)",
+    stripeAlt: "rgba(148,163,184,0.08)",
+  },
+};
+
+export const HEAT_NEGATIVE_STYLE = {
+  light: {
+    border: "#dc2626",
+    text: "#dc2626",
+    bg: "rgba(220,38,38,0.2)",
+    stripe: "rgba(220,38,38,0.2)",
+    stripeAlt: "rgba(220,38,38,0.03)",
+  },
+  dark: {
+    border: "#ef4444",
+    text: "#f87171",
+    bg: "rgba(239,68,68,0.3)",
+    stripe: "rgba(239,68,68,0.3)",
+    stripeAlt: "rgba(239,68,68,0.05)",
+  },
+};
+
+export function missingStripeBackground(dark) {
+  const s = HEAT_MISSING_STYLE[dark ? "dark" : "light"];
+  return `repeating-linear-gradient(45deg, ${s.stripe} 0px, ${s.stripe} 3px, ${s.stripeAlt} 3px, ${s.stripeAlt} 6px)`;
+}
+
+export function negativeStripeBackground(dark) {
+  const s = HEAT_NEGATIVE_STYLE[dark ? "dark" : "light"];
+  return `repeating-linear-gradient(45deg, ${s.stripe} 0px, ${s.stripe} 3px, ${s.stripeAlt} 3px, ${s.stripeAlt} 6px)`;
+}
 
 export function isNullChartValue(value) {
   return value == null;
@@ -357,18 +403,27 @@ export function chartYAxisDomain(data, dataKey) {
 }
 
 export function chartBarFill({ isNull, isNegative, color, d }) {
-  if (isNull) return d ? CHART_NULL_FILL.dark : CHART_NULL_FILL.light;
+  if (isNull) return d ? CHART_MISSING_FILL.dark : CHART_MISSING_FILL.light;
   if (isNegative) return d ? CHART_NEGATIVE_FILL.dark : CHART_NEGATIVE_FILL.light;
   return color;
 }
 
-export function chartBarStroke(isNull, d) {
-  if (!isNull) return {};
-  return {
-    stroke: d ? "#ef4444" : "#dc2626",
-    strokeWidth: 2,
-    strokeDasharray: "4 3",
-  };
+export function chartBarStroke(isNull, isNegative, d) {
+  if (isNull) {
+    return {
+      stroke: d ? "#94a3b8" : "#64748b",
+      strokeWidth: 2,
+      strokeDasharray: "4 3",
+    };
+  }
+  if (isNegative) {
+    return {
+      stroke: d ? "#ef4444" : "#dc2626",
+      strokeWidth: 2,
+      strokeDasharray: "4 3",
+    };
+  }
+  return {};
 }
 
 /** Green (low) → red (high); pink/magenta for negative values. */
@@ -406,102 +461,124 @@ export function hasDirectionTokenInFileName(fileName) {
   return /^[NSEW]B?\d*$/.test(token);
 }
 
-export function detectSuddenShifts(series) {
-  const WINDOW = 4;
-  const Z_THRESHOLD = 3.0;
-  const MIN_BASELINE = 10;
-  const MIN_ABS_CHANGE = 10;
+function median(values) {
+  const nums = values.filter((value) => Number.isFinite(value));
+  if (!nums.length) return 0;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
 
-  if (!Array.isArray(series) || series.length < WINDOW + 1) {
+function suddenThresholdFor(baseline, type) {
+  if (baseline <= 50) return { abs: 35, pct: 0.7 };
+  if (baseline <= 100) return { abs: 50, pct: 0.5 };
+  if (baseline <= 200) return type === "spike" ? { abs: 75, pct: 0.45 } : { abs: 55, pct: 0.35 };
+  if (baseline <= 350) return type === "spike" ? { abs: 105, pct: 0.36 } : { abs: 80, pct: 0.28 };
+  return type === "spike" ? { abs: 135, pct: 0.3 } : { abs: 105, pct: 0.22 };
+}
+
+/** Interval-to-interval sudden spike/drop detector (same approach as TRJ charts). */
+export function detectSuddenEdges(points) {
+  const anomalies = [];
+  for (let index = 1; index < points.length; index++) {
+    const previous = points[index - 1]?.value;
+    const current = points[index]?.value;
+    if (!Number.isFinite(previous) || !Number.isFinite(current)) continue;
+
+    const diff = current - previous;
+    const absChange = Math.abs(diff);
+    const baseline = Math.max(previous, 0);
+    const pctChange = absChange / Math.max(baseline, 10);
+    const type = diff > 0 ? "spike" : "drop";
+    const surroundingDeltas = [];
+    for (let i = Math.max(1, index - 6); i <= Math.min(points.length - 1, index + 6); i++) {
+      if (i === index) continue;
+      const delta = Math.abs(points[i].value - points[i - 1].value);
+      if (Number.isFinite(delta)) surroundingDeltas.push(delta);
+    }
+    const localNoise = median(surroundingDeltas);
+    const threshold = suddenThresholdFor(baseline, type);
+    const jumpThreshold = Math.max(threshold.abs, localNoise * 2.75);
+    if (absChange < jumpThreshold || pctChange < threshold.pct) continue;
+
+    const candidate = {
+      index: points[index].index,
+      localIndex: index,
+      label: points[index].label,
+      type,
+      value: current,
+      baseline,
+      nextLevel: current,
+      change: diff,
+      absChange,
+      pctChange,
+      localNoise,
+    };
+    const last = anomalies.at(-1);
+    if (last && candidate.localIndex - last.localIndex <= 2 && candidate.type === last.type) {
+      if (candidate.absChange > last.absChange) anomalies[anomalies.length - 1] = candidate;
+      continue;
+    }
+    anomalies.push(candidate);
+  }
+  return anomalies;
+}
+
+export function detectSuddenShifts(series) {
+  if (!Array.isArray(series) || series.length < 3) {
     return {
       rises: [],
       drops: [],
       anomalies: [],
+      changeSegments: [],
       data: Array.isArray(series) ? series : [],
-      thresholds: {},
     };
   }
 
-  const rises = [];
-  const drops = [];
-  const anomalies = [];
+  const points = series.map((row, index) => ({
+    index,
+    label: row.label,
+    value: row.count == null ? NaN : Number(row.count),
+  }));
 
-  for (let i = WINDOW; i < series.length; i++) {
-    const curr = Number(series[i].count);
-    if (!Number.isFinite(curr)) continue;
+  const anomalies = detectSuddenEdges(points).map((anomaly) => ({
+    ...anomaly,
+    baseline: Math.round(anomaly.baseline),
+    nextLevel: Math.round(anomaly.nextLevel),
+    change: Math.round(anomaly.change),
+    absChange: Math.round(anomaly.absChange),
+    pctChange: Math.round(anomaly.pctChange * 100),
+    localNoise: Number(anomaly.localNoise.toFixed(2)),
+  }));
 
-    const history = [];
-    for (let j = i - WINDOW; j < i; j++) {
-      const val = Number(series[j].count);
-      if (Number.isFinite(val) && val !== null) {
-        history.push(val);
-      }
-    }
-
-    // Require a full rolling window of prior numeric points.
-    if (history.length < WINDOW) continue;
-
-    const mean = history.reduce((a, b) => a + b, 0) / history.length;
-    if (mean < MIN_BASELINE) continue;
-
-    const variance = history.reduce((sum, v) => sum + Math.pow(v - mean, 2), 0) / history.length;
-    const stdDev = Math.sqrt(variance);
-    const safeStdDev = Math.max(stdDev, mean * 0.15);
-    const zScore = (curr - mean) / safeStdDev;
-    const absChange = Math.abs(curr - mean);
-    const pctChange = ((curr - mean) / mean) * 100;
-    const practicalThreshold = Math.max(MIN_ABS_CHANGE, mean * 0.30);
-
-    const isRise = zScore >= Z_THRESHOLD && absChange >= practicalThreshold;
-    const isDrop = zScore <= -Z_THRESHOLD && absChange >= practicalThreshold;
-
-    if (isRise) {
-      const item = {
-        index: i,
-        label: series[i].label,
-        type: "spike",
-        value: curr,
-        baseline: Math.round(mean),
-        stdDev: Math.round(stdDev),
-        zScore: Number(zScore.toFixed(2)),
-        change: Math.round(curr - mean),
-        pctChange: Math.round(pctChange),
-      };
-      rises.push(item);
-      anomalies.push(item);
-    }
-
-    if (isDrop) {
-      const item = {
-        index: i,
-        label: series[i].label,
-        type: "drop",
-        value: curr,
-        baseline: Math.round(mean),
-        stdDev: Math.round(stdDev),
-        zScore: Number(zScore.toFixed(2)),
-        change: Math.round(curr - mean),
-        pctChange: Math.round(pctChange),
-      };
-      drops.push(item);
-      anomalies.push(item);
-    }
-  }
+  const rises = anomalies.filter((item) => item.type === "spike");
+  const drops = anomalies.filter((item) => item.type === "drop");
+  const changeSegments = anomalies
+    .filter((anomaly) => anomaly.index > 0)
+    .map((anomaly, idx) => ({ ...anomaly, key: `suddenChange${idx}` }));
 
   return {
     rises,
     drops,
     anomalies,
-    data: series.map((row, i) => ({
-      ...row,
-      isAnomaly: anomalies.some((a) => a.index === i),
-    })),
-    thresholds: {
-      window: WINDOW,
-      zThreshold: Z_THRESHOLD,
-      minBaseline: MIN_BASELINE,
-      minAbsChange: MIN_ABS_CHANGE,
-    },
+    changeSegments,
+    data: series.map((row, i) => {
+      const anomaly = anomalies.find((item) => item.index === i);
+      const output = {
+        ...row,
+        isAnomaly: Boolean(anomaly),
+        anomalyType: anomaly?.type || null,
+        isMissing: row.count == null,
+      };
+      for (const segment of changeSegments) {
+        const windowStart = Math.max(0, segment.index - 3);
+        const windowEnd = Math.min(series.length - 1, segment.index + 1);
+        if (i >= windowStart && i <= windowEnd) {
+          output[segment.key] = row.count;
+        }
+      }
+      return output;
+    }),
   };
 }
 

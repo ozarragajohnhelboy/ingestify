@@ -95,5 +95,5 @@ export const DEFAULT_CHART_TYPES = {
   classDistribution:  "bar",
   dayOfWeek:          "bar",
   classInterval:      "stackedBar",
-  dirComparison:      "area",
+  dirComparison:      "line",
 };

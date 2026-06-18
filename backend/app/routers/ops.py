@@ -426,3 +426,50 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
         metrocount=metrocount,
         bt=bt,
     )
+
+
+class McRawFileResponse(BaseModel):
+    trans_id: str
+    file_name: str
+    raw_text: str
+
+
+@router.get("/metrocount/raw-file/{trans_id}", response_model=McRawFileResponse)
+def get_metrocount_raw_file(trans_id: str) -> McRawFileResponse:
+    """Return original MetroCount source text from dim_job_trans.payload (raw_text or result.raw_text)."""
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Database is not configured.")
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT
+                  d.trans_id::text,
+                  d.file_name,
+                  COALESCE(
+                    NULLIF(d.payload->>'raw_text', ''),
+                    NULLIF(d.payload->'result'->>'raw_text', ''),
+                    NULLIF(d.payload->'result'->'meta'->>'raw_text', '')
+                  ) AS raw_text
+                FROM dim_job_trans d
+                WHERE d.trans_id = CAST(:trans_id AS uuid)
+                  AND d.source IN ('mc', 'mc_txt', 'mc_txt_api')
+                LIMIT 1
+                """
+            ),
+            {"trans_id": trans_id},
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="MetroCount source file not found.")
+    raw_text = row[2]
+    if not raw_text:
+        raise HTTPException(
+            status_code=404,
+            detail="Raw source text is not stored in dim_job_trans.payload for this file.",
+        )
+    return McRawFileResponse(
+        trans_id=str(row[0]),
+        file_name=str(row[1] or "metrocount.txt"),
+        raw_text=str(raw_text),
+    )

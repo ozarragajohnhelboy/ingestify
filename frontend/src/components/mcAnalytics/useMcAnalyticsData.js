@@ -663,27 +663,67 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     [classData]
   );
 
-  const classIntervalSeries = useMemo(() => {
-    if (kind !== "class") return { data: [], keys: [] };
-    const byHour = Array.from({ length: 24 }, () => new Array(13).fill(0));
+  const hourOfDayDistribution = useMemo(() => {
+    const byHour = new Array(24).fill(0);
     for (const r of rows) {
-      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
-      if (!(n >= 1 && n <= 13)) continue;
       if (!r.interval_start) continue;
       const hour = new Date(r.interval_start).getUTCHours();
-      byHour[hour][n - 1] += r.count_value ?? 0;
+      byHour[hour] += r.count_value ?? 0;
     }
-    const keys = Array.from({ length: 13 }, (_, idx) => `FHWA${idx + 1}`);
-    const data = byHour.map((arr, hour) => {
-      const row = { label: fmtHour(hour), hourNum: hour };
-      for (let i = 0; i < 13; i++) row[`FHWA${i + 1}`] = arr[i];
-      return row;
-    });
-    const filteredData = showAnomaliesOnly
-      ? data.filter((row) => keys.some((key) => Number(row[key]) > 0))
-      : data;
-    return { data: filteredData, keys };
-  }, [rows, kind, showAnomaliesOnly]);
+    return byHour.map((count, h) => ({ label: fmtHour(h), hour: fmtHour(h), count }));
+  }, [rows]);
+
+  const directionDistribution = useMemo(() => {
+    if (kind !== "class") return [];
+    const totals = new Map();
+    for (const r of rows) {
+      const dir = mcClassDirectionFromRow(r);
+      if (dir == null) continue;
+      totals.set(dir, (totals.get(dir) ?? 0) + (r.count_value ?? 0));
+    }
+    const palette = { 1: "#d97706", 2: "#7c3aed" };
+    return [...totals.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([dir, count]) => ({
+        label: `Dir ${dir}`,
+        fullLabel: `Direction ${dir}`,
+        count,
+        fill: palette[dir] || "#64748b",
+      }));
+  }, [rows, kind]);
+
+  const classTypeHourHeatmap = useMemo(() => {
+    if (kind !== "class") return null;
+    const cells = Array.from({ length: 13 }, () =>
+      Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false })),
+    );
+    for (const r of rows) {
+      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
+      if (!(n >= 1 && n <= 13) || !r.interval_start) continue;
+      const hour = new Date(r.interval_start).getUTCHours();
+      const classIdx = n - 1;
+      if (r.count_value == null) {
+        cells[classIdx][hour].hasNull = true;
+      } else {
+        cells[classIdx][hour].sum += Number(r.count_value) || 0;
+        cells[classIdx][hour].hasData = true;
+      }
+    }
+    const grid = cells.map((classRow) =>
+      classRow.map((cell) => {
+        if (cell.hasData) return cell.sum;
+        if (cell.hasNull) return null;
+        return undefined;
+      }),
+    );
+    const numericValues = grid.flat().filter((v) => v != null && Number.isFinite(v));
+    const max = Math.max(...numericValues.map((v) => (v > 0 ? v : 0)), 1);
+    const min = Math.min(...numericValues.map((v) => (v < 0 ? v : 0)), 0);
+    const activeClasses = Array.from({ length: 13 }, (_, classIdx) =>
+      cells[classIdx].some((cell) => cell.hasData || cell.hasNull),
+    );
+    return { grid, cells, max, min, activeClasses };
+  }, [rows, kind]);
 
   const heatmap = useMemo(() => {
     const cells = Array.from({ length: 24 }, () =>
@@ -858,8 +898,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     showAnomaliesOnly, setShowAnomaliesOnly,
     activeFile, kind, rawRows, fileHasDirectionToken,
     movements, movementFilterOptions, lanes, hideLaneFilter, directions, availableDates,
-    rows, stats, timeData, classData, classTotalCount, classIntervalSeries,
-    heatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
+    rows, stats, timeData, classData, classTotalCount,
+    heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
+    hourOfDayDistribution, directionDistribution,
     detailInsights, suddenShiftMetrics, dataQuality, volumeAnomalies,
     noData,
   };

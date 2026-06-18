@@ -35,9 +35,9 @@ export default function McAnalytics({ analyticsRows, d }) {
     activeFile, kind,
     movementFilterOptions, lanes, hideLaneFilter, availableDates,
     rows, stats,
-    classData, classTotalCount, classIntervalSeries,
-    heatmap, directionComparisonData, dayOfWeekData,
-    peakHoursData, hourlyVolumeData,
+    classData, classTotalCount,
+    heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData,
+    peakHoursData, hourlyVolumeData, hourOfDayDistribution, directionDistribution,
     detailInsights, suddenShiftMetrics, dataQuality, volumeAnomalies,
     noData,
   } = data;
@@ -161,9 +161,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               volumeAnomalies={volumeAnomalies}
               heatmap={heatmap}
-              classIntervalSeries={classIntervalSeries}
               renderSingleSeries={renderSingleSeries}
-              renderMultiSeries={renderMultiSeries}
             />
           )}
 
@@ -179,6 +177,9 @@ export default function McAnalytics({ analyticsRows, d }) {
               classTotalCount={classTotalCount}
               hourlyVolumeData={hourlyVolumeData}
               dayOfWeekData={dayOfWeekData}
+              hourOfDayDistribution={hourOfDayDistribution}
+              directionDistribution={directionDistribution}
+              classTypeHourHeatmap={classTypeHourHeatmap}
               renderSingleSeries={renderSingleSeries}
             />
           )}

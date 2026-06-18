@@ -9,3 +9,8 @@ export async function fetchUnifiedAnalytics(payload) {
   const { data } = await api.post("/ops/analytics-search", payload, { timeout: 120000 });
   return data;
 }
+
+export async function fetchMcRawFile(transId) {
+  const { data } = await api.get(`/ops/metrocount/raw-file/${encodeURIComponent(transId)}`);
+  return data;
+}

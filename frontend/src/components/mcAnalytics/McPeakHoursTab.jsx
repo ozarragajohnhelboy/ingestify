@@ -1,12 +1,42 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import { fmtHour } from "./utils.js";
 import { Clock3, Moon, TrendingUp, TrendingDown, BarChart2 } from "lucide-react";
 
 const AM_PEAK = { bar: "bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.45)]", label: "text-amber-500 dark:text-amber-400", legend: "bg-amber-500" };
 const PM_PEAK = { bar: "bg-violet-500 shadow-[0_0_8px_rgba(139,92,246,0.45)]", label: "text-violet-600 dark:text-violet-400", legend: "bg-violet-500" };
 
+const PEAK_MODES = {
+  halfday: {
+    label: "Half-day",
+    hint: "AM 12am–11am · PM 12pm–11pm",
+    am: { start: 0, end: 11 },
+    pm: { start: 12, end: 23 },
+  },
+  rush: {
+    label: "Rush hour",
+    hint: "AM 7am–9am · PM 4pm–6pm",
+    am: { start: 7, end: 9 },
+    pm: { start: 16, end: 18 },
+  },
+};
+
+function findPeakInRange(chartData, startHour, endHour) {
+  let peak = { count: 0, hourNum: null, hour: null };
+  for (const item of chartData) {
+    const hourNum = item.hourNum;
+    if (hourNum == null || hourNum < startHour || hourNum > endHour) continue;
+    const count = Number(item.count) || 0;
+    if (count > peak.count) {
+      peak = { count, hourNum, hour: item.hour || fmtHour(hourNum) };
+    }
+  }
+  return peak;
+}
+
 export default function McPeakHoursTab({ d, theme, peakHoursData, hourlyVolumeData, detailInsights }) {
   const { card, secTitle } = theme;
+  const [peakMode, setPeakMode] = useState("halfday");
+  const mode = PEAK_MODES[peakMode];
 
   const top10 = peakHoursData.slice(0, 10);
   const total = top10.reduce((s, r) => s + (Number(r.count) || 0), 0);
@@ -17,18 +47,10 @@ export default function McPeakHoursTab({ d, theme, peakHoursData, hourlyVolumeDa
 
   const maxCount = Math.max(...chartData.map((item) => Number(item.count) || 0), 0);
 
-  let amPeak = { count: 0, hour: null, chartHourNum: null };
-  let pmPeak = { count: 0, hour: null, chartHourNum: null };
-
-  for (const item of peakHoursData) {
-    const count = Number(item.count) || 0;
-    const startMin = item.windowStartMin ?? (item.hourNum * 60);
-    if (startMin < 12 * 60 && count > amPeak.count) {
-      amPeak = { count, hour: item.hour, chartHourNum: item.chartHourNum ?? item.hourNum };
-    } else if (startMin >= 12 * 60 && count > pmPeak.count) {
-      pmPeak = { count, hour: item.hour, chartHourNum: item.chartHourNum ?? item.hourNum };
-    }
-  }
+  const { amPeak, pmPeak } = useMemo(() => ({
+    amPeak: findPeakInRange(chartData, mode.am.start, mode.am.end),
+    pmPeak: findPeakInRange(chartData, mode.pm.start, mode.pm.end),
+  }), [chartData, mode]);
 
   const rankColor = (i) => {
     if (i === 0) return { bg: "#EEEDFE", color: "#3C3489" };
@@ -97,6 +119,14 @@ export default function McPeakHoursTab({ d, theme, peakHoursData, hourlyVolumeDa
 
   const thClass = `pb-2 text-[10px] font-bold uppercase tracking-wider ${mutedLabel}`;
   const rowBorder = d ? "border-slate-700/40" : "border-slate-100";
+
+  const isInPeakWindow = (hourNum) => {
+    if (hourNum == null) return { am: false, pm: false };
+    return {
+      am: hourNum >= mode.am.start && hourNum <= mode.am.end,
+      pm: hourNum >= mode.pm.start && hourNum <= mode.pm.end,
+    };
+  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -174,7 +204,27 @@ export default function McPeakHoursTab({ d, theme, peakHoursData, hourlyVolumeDa
               <BarChart2 size={16} className={d ? "text-indigo-400" : "text-indigo-500"} />
               24-Hour Volume Distribution
             </p>
-            <div className="flex gap-4 flex-wrap">
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className={`flex p-0.5 rounded-lg border ${d ? "bg-slate-800/80 border-slate-700" : "bg-slate-100 border-slate-200"}`}>
+                {Object.entries(PEAK_MODES).map(([key, cfg]) => {
+                  const active = peakMode === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setPeakMode(key)}
+                      title={cfg.hint}
+                      className={`px-2.5 py-1.5 text-[10px] font-bold rounded-md transition-all ${
+                        active
+                          ? d ? "bg-slate-700 text-white shadow-sm" : "bg-white text-slate-800 shadow-sm"
+                          : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                      }`}
+                    >
+                      {cfg.label}
+                    </button>
+                  );
+                })}
+              </div>
               <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-amber-600 dark:text-amber-400">
                 <span className={`w-2.5 h-2.5 rounded-sm ${AM_PEAK.legend}`} /> AM Peak
                 {amPeak.hour ? `: ${amPeak.hour}` : ""}
@@ -185,6 +235,7 @@ export default function McPeakHoursTab({ d, theme, peakHoursData, hourlyVolumeDa
               </span>
             </div>
           </div>
+          <p className={`text-[10px] mb-3 ${mutedLabel}`}>{mode.hint}</p>
 
           <div className="flex-1 flex w-full relative min-h-[240px]">
             <div className="absolute inset-y-0 left-0 w-8 flex flex-col justify-between items-end pb-8 pointer-events-none z-0">
@@ -210,9 +261,10 @@ export default function McPeakHoursTab({ d, theme, peakHoursData, hourlyVolumeDa
               {chartData.map((item) => {
                 const count = Number(item.count) || 0;
                 const heightPct = maxCount > 0 ? Math.max((count / maxCount) * 100, count > 0 ? 2 : 0) : 0;
+                const windows = isInPeakWindow(item.hourNum);
 
-                const isAmPeak = item.hourNum === amPeak.chartHourNum && amPeak.count > 0;
-                const isPmPeak = item.hourNum === pmPeak.chartHourNum && pmPeak.count > 0;
+                const isAmPeak = item.hourNum === amPeak.hourNum && amPeak.count > 0;
+                const isPmPeak = item.hourNum === pmPeak.hourNum && pmPeak.count > 0;
 
                 let barColor = d ? "bg-slate-700/60" : "bg-slate-200";
                 let labelColor = d ? "text-slate-400" : "text-slate-500";
@@ -222,6 +274,10 @@ export default function McPeakHoursTab({ d, theme, peakHoursData, hourlyVolumeDa
                 } else if (isPmPeak) {
                   barColor = PM_PEAK.bar;
                   labelColor = PM_PEAK.label;
+                } else if (windows.am) {
+                  barColor = d ? "bg-amber-500/25" : "bg-amber-200/80";
+                } else if (windows.pm) {
+                  barColor = d ? "bg-violet-500/25" : "bg-violet-200/80";
                 }
 
                 return (

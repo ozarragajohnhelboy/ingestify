@@ -27,6 +27,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       const resolvedKind = String(file.kind || "").toLowerCase();
       return {
         id: `mc-${file.trans_id || index}`,
+        transId: file.trans_id || null,
         fileName: file.file_name || `Metrocount file ${index + 1}`,
         kind: resolvedKind === "class" || resolvedKind === "volume"
           ? resolvedKind.toUpperCase()

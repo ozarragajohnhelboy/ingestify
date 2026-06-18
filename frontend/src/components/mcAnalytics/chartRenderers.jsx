@@ -57,7 +57,7 @@ export function createChartRenderers(theme) {
         <Cell
           key={i}
           fill={chartBarFill({ isNull, isNegative, color, d })}
-          {...chartBarStroke(isNull, d)}
+          {...chartBarStroke(isNull, isNegative, d)}
         />
       );
     });
@@ -100,9 +100,9 @@ export function createChartRenderers(theme) {
                 {pieData.map((entry, i) => (
                   <Cell key={i}
                     fill={entry._isMissing
-                      ? (d ? "#ef4444" : "#dc2626")
+                      ? (d ? "#94a3b8" : "#64748b")
                       : entry._isNegative
-                        ? (d ? "#ec4899" : "#db2777")
+                        ? (d ? "#ef4444" : "#dc2626")
                         : palette[i % palette.length]}
                     fillOpacity={entry._isMissing ? 0.75 : 1}
                     stroke={entry._isMissing ? (d ? "#7f1d1d" : "#991b1b") : entry._isNegative ? (d ? "#9d174d" : "#9d174d") : "none"}
@@ -148,7 +148,7 @@ export function createChartRenderers(theme) {
                   <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                     <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{row?.[labelKey]}</p>
                     {row?._isNull
-                      ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap - shown as 0)</span></p>
+                      ? <p style={{ color: d ? "#94a3b8" : "#64748b" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
                       : <p style={{ color: color }}><strong>{Number(row?.[dataKey]).toLocaleString()}</strong> {name}</p>
                     }
                   </div>
