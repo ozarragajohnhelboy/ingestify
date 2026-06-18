@@ -939,31 +939,143 @@ export function fillMissingQuarterHours(sortedEntries, missingFileKeys) {
 export function coverageSlotColor(slot, d) {
   const heatLow = d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)";
   if (!slot) return heatLow;
-  if (slot.status === "missing") return d ? "#ef4444" : "#dc2626";
+  if (slot.status === "missing_timestamp") return d ? "#ef4444" : "#dc2626";
+  if (slot.status === "missing_data") return d ? "#94a3b8" : "#64748b";
   if (slot.status === "empty") return d ? "#f59e0b" : "#d97706";
   return d ? "#22c55e" : "#16a34a";
 }
 
-/**
- * 15-minute interval coverage timeline (present / empty / missing), aligned with TRJ analytics.
- */
-export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(), { days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] } = {}) {
+const COVERAGE_STATUS_LABELS = {
+  present: "Present",
+  empty: "Empty interval",
+  missing_data: "Missing data",
+  missing_timestamp: "Missing timestamp",
+};
+
+/** Human-readable hover text for one interval-coverage cell. */
+export function formatCoverageSlotTooltip(slot, dayLabel, slotIndexMinutes = 0, slotMinutes = 15) {
+  const startClock = fmtClock(slotIndexMinutes);
+  const endClock = fmtClock(slotIndexMinutes + slotMinutes);
+  const header = `${dayLabel} · ${startClock} – ${endClock}`;
+
+  if (!slot) {
+    return {
+      title: header,
+      status: "Outside collection window",
+      detail: "No intervals are tracked for this time on this day.",
+    };
+  }
+
+  const statusLabel = COVERAGE_STATUS_LABELS[slot.status] || slot.status;
+  const intervalLine = slot.ts ? `Interval: ${fmtTs(slot.ts)} UTC` : null;
+
+  if (slot.status === "present") {
+    return {
+      title: header,
+      status: statusLabel,
+      detail: `Total count: ${Number(slot.count).toLocaleString()} vehicles in this ${slotMinutes}-minute window.`,
+      meta: intervalLine,
+    };
+  }
+  if (slot.status === "empty") {
+    return {
+      title: header,
+      status: statusLabel,
+      detail: "Timestamp is recorded with a zero count — not a file gap or missing row.",
+      meta: intervalLine,
+    };
+  }
+  if (slot.status === "missing_data") {
+    return {
+      title: header,
+      status: statusLabel,
+      detail: "A row exists for this timestamp but count_value is null. Re-upload or fix the saved row.",
+      meta: intervalLine,
+    };
+  }
+  if (slot.status === "missing_timestamp") {
+    return {
+      title: header,
+      status: statusLabel,
+      detail: "This window is expected in the file range but no timestamp was found in the source upload.",
+      meta: intervalLine,
+    };
+  }
+
+  return {
+    title: header,
+    status: statusLabel,
+    detail: slot.count != null ? `Count: ${Number(slot.count).toLocaleString()}` : null,
+    meta: intervalLine,
+  };
+}
+
+function aggregateCoverageByTimestamp(rows) {
   const byTs = new Map();
   for (const r of rows) {
     if (!r.interval_start) continue;
     const ms = parseIntervalMs(r.interval_start);
     if (!Number.isFinite(ms)) continue;
     const ts = intervalIsoFromMs(ms);
-    byTs.set(ts, (byTs.get(ts) ?? 0) + (r.count_value ?? 0));
+    const entry = byTs.get(ts) || { sum: 0, hasNull: false };
+    if (r.count_value == null) {
+      entry.hasNull = true;
+    } else {
+      const numeric = Number(r.count_value);
+      if (Number.isFinite(numeric)) entry.sum += numeric;
+    }
+    byTs.set(ts, entry);
   }
-  const sorted = [...byTs.entries()].sort(([a], [b]) => a.localeCompare(b));
-  if (sorted.length < 2) return null;
-  const filled = fillMissingQuarterHours(sorted, missingFileKeys);
+  return byTs;
+}
+
+function fillCoverageTimeline(byTs, missingFileKeys = new Set()) {
+  const sortedTs = [...byTs.keys()].sort((a, b) => a.localeCompare(b));
+  if (sortedTs.length < 2) return null;
+
+  const startMs = parseIntervalMs(sortedTs[0]);
+  const endMs = parseIntervalMs(sortedTs.at(-1));
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+
+  const filled = [];
+  for (let ms = startMs; ms <= endMs; ms += 15 * 60 * 1000) {
+    const ts = intervalIsoFromMs(ms);
+    const entry = byTs.get(ts);
+    if (entry) {
+      if (entry.hasNull) {
+        filled.push({ ts, status: "missing_data", count: null });
+      } else if (entry.sum === 0) {
+        filled.push({ ts, status: "empty", count: 0 });
+      } else {
+        filled.push({ ts, status: "present", count: entry.sum });
+      }
+      continue;
+    }
+    if (missingFileKeys?.has(ts)) {
+      filled.push({ ts, status: "missing_timestamp", count: null });
+    } else {
+      filled.push({ ts, status: "empty", count: 0 });
+    }
+  }
+  return filled;
+}
+
+/**
+ * 15-minute interval coverage timeline (present / empty / missing data / missing timestamp).
+ */
+export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(), { days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] } = {}) {
+  const byTs = aggregateCoverageByTimestamp(rows);
+  const filled = fillCoverageTimeline(byTs, missingFileKeys);
+  if (!filled?.length) return null;
+
   const byDay = new Map();
   let present = 0;
   let empty = 0;
-  let missing = 0;
-  for (const [ts, count] of filled) {
+  let missingData = 0;
+  let missingTimestamp = 0;
+
+  for (const slotEntry of filled) {
+    const { ts, status, count } = slotEntry;
     const match = String(ts).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
     if (!match) continue;
     const [, year, month, day, hourRaw, minuteRaw] = match;
@@ -976,30 +1088,43 @@ export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(
         slots: new Array(96).fill(null),
         present: 0,
         empty: 0,
-        missing: 0,
+        missingData: 0,
+        missingTimestamp: 0,
         volume: 0,
       });
     }
     const bucket = byDay.get(dayKey);
-    const slot = Math.min(95, Number(hourRaw) * 4 + Math.floor(Number(minuteRaw) / 15));
-    let status;
-    if (count === null) { status = "missing"; missing++; bucket.missing++; }
-    else if (count === 0) { status = "empty"; empty++; bucket.empty++; }
-    else { status = "present"; present++; bucket.present++; bucket.volume += count; }
-    bucket.slots[slot] = { status, count, ts };
+    const slotIndex = Math.min(95, Number(hourRaw) * 4 + Math.floor(Number(minuteRaw) / 15));
+    if (status === "present") {
+      present++;
+      bucket.present++;
+      bucket.volume += count;
+    } else if (status === "empty") {
+      empty++;
+      bucket.empty++;
+    } else if (status === "missing_data") {
+      missingData++;
+      bucket.missingData++;
+    } else if (status === "missing_timestamp") {
+      missingTimestamp++;
+      bucket.missingTimestamp++;
+    }
+    bucket.slots[slotIndex] = { status, count, ts };
   }
+
   const rowsOut = [...byDay.values()]
     .sort((a, b) => a.key.localeCompare(b.key))
     .map((dayRow) => {
-      const tracked = dayRow.present + dayRow.empty + dayRow.missing;
+      const tracked = dayRow.present + dayRow.empty + dayRow.missingData + dayRow.missingTimestamp;
       return { ...dayRow, coverage: tracked ? Math.round((dayRow.present / tracked) * 100) : 0 };
     });
-  const tracked = present + empty + missing;
+  const tracked = present + empty + missingData + missingTimestamp;
   return {
     rows: rowsOut,
     present,
     empty,
-    missing,
+    missingData,
+    missingTimestamp,
     coverage: tracked ? Math.round((present / tracked) * 100) : 0,
   };
 }
