@@ -16,7 +16,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models.generator import DimJobTrans, DimProj, DimZone, JobTrans
+from app.models.generator import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
 from app.services.project_identity import parse_project_code
 from app.services.trans_object_store import insert_trans_object_mappings
 
@@ -469,6 +469,43 @@ def ensure_mc_loc_id_for_file(
         return None, loc_index
 
 
+def ensure_trj_loc_id(
+    db: Session,
+    *,
+    project_ref: str | UUID | None,
+    location_index: str,
+) -> UUID | None:
+    """Ensure the TRJ location index exists in dim_loc and return its loc_id."""
+    project = ensure_project(db, project_ref)
+    location_index = str(location_index or "").strip()
+    if not project or not location_index:
+        return None
+
+    stmt = (
+        select(DimLoc)
+        .where(DimLoc.proj_id == project.proj_id)
+        .where(func.lower(DimLoc.loc_index) == location_index.lower())
+        .order_by(DimLoc.created_at.asc())
+        .limit(1)
+    )
+    existing = db.scalars(stmt).first()
+    if existing:
+        return existing.loc_id
+
+    row = DimLoc(
+        proj_id=project.proj_id,
+        loc_index=location_index,
+        loc_city=None,
+        loc_county=None,
+        loc_street_ns=None,
+        loc_street_ew=None,
+        payload=None,
+    )
+    db.add(row)
+    db.flush()
+    return row.loc_id
+
+
 def create_dim_job_trans(
     db: Session,
     *,
@@ -746,11 +783,11 @@ def find_source_dim_for_run(db: Session, *, run_trans_id: UUID) -> DimJobTrans |
     return db.scalars(stmt).first()
 
 
-def _trj_row_mapping(*, dim: DimJobTrans, row: dict) -> dict:
+def _trj_row_mapping(*, dim: DimJobTrans, row: dict, loc_id: UUID | None = None) -> dict:
     return {
         "id": uuid.uuid4(),
         "trans_id": dim.trans_id,
-        "loc_id": None,
+        "loc_id": loc_id,
         "created_by": dim.created_by,
         "zone_index": row.get("zone_index"),
         "trajectory_index": row.get("trajectory_index"),
@@ -772,8 +809,8 @@ def _trj_row_mapping(*, dim: DimJobTrans, row: dict) -> dict:
     }
 
 
-def _trj_bulk_mappings(*, dim: DimJobTrans, rows: list[dict]) -> list[dict]:
-    return [_trj_row_mapping(dim=dim, row=row) for row in rows]
+def _trj_bulk_mappings(*, dim: DimJobTrans, rows: list[dict], loc_id: UUID | None = None) -> list[dict]:
+    return [_trj_row_mapping(dim=dim, row=row, loc_id=loc_id) for row in rows]
 
 
 def _trj_tbl_job_trans_mappings(mappings: list[dict]) -> list[dict]:
@@ -815,7 +852,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
                 [
                     str(row["id"]),
                     str(row["trans_id"]),
-                    "",
+                    str(row["loc_id"]) if row.get("loc_id") else "",
                     row.get("created_by") or "",
                     row.get("zone_index") if row.get("zone_index") is not None else "",
                     row.get("trajectory_index") if row.get("trajectory_index") is not None else "",
@@ -860,10 +897,11 @@ def insert_trj_transactions(
     *,
     dim: DimJobTrans,
     rows: list[dict],
+    loc_id: UUID | None = None,
 ) -> int:
     if not rows:
         return 0
-    mappings = _trj_bulk_mappings(dim=dim, rows=rows)
+    mappings = _trj_bulk_mappings(dim=dim, rows=rows, loc_id=loc_id)
     insert_trans_object_mappings(db, mappings)
     inserted = _insert_trj_with_copy(db, mappings)
     if inserted == len(mappings):
@@ -875,12 +913,12 @@ def insert_trj_transactions(
 def insert_trj_transaction_groups(
     db: Session,
     *,
-    row_groups: list[tuple[DimJobTrans, list[dict]]],
+    row_groups: list[tuple[DimJobTrans, list[dict], UUID | None]],
 ) -> int:
     mappings: list[dict] = []
-    for dim, rows in row_groups:
+    for dim, rows, loc_id in row_groups:
         if rows:
-            mappings.extend(_trj_bulk_mappings(dim=dim, rows=rows))
+            mappings.extend(_trj_bulk_mappings(dim=dim, rows=rows, loc_id=loc_id))
     if not mappings:
         return 0
 

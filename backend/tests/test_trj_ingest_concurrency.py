@@ -22,8 +22,8 @@ def test_trj_ingest_pool_limits_active_workers_and_refills_queue() -> None:
     started: list[int] = []
     progress: list[dict[str, int]] = []
 
-    def fake_ingest_blob(*, index, blob, run_trans_id, cancel_check):
-        del run_trans_id, cancel_check
+    def fake_ingest_blob(*, index, blob, run_trans_id, loc_id=None, cancel_check):
+        del run_trans_id, loc_id, cancel_check
         nonlocal active, max_active
         with lock:
             active += 1
@@ -69,8 +69,8 @@ def test_trj_ingest_pool_limits_active_workers_and_refills_queue() -> None:
 def test_trj_ingest_pool_records_failed_files_as_skipped() -> None:
     blobs = [_Blob("ok-1.trj"), _Blob("bad.trj"), _Blob("ok-2.trj")]
 
-    def fake_ingest_blob(*, index, blob, run_trans_id, cancel_check):
-        del run_trans_id, cancel_check
+    def fake_ingest_blob(*, index, blob, run_trans_id, loc_id=None, cancel_check):
+        del run_trans_id, loc_id, cancel_check
         if blob.name == "bad.trj":
             raise ValueError("cannot decode")
         return _TrjFileIngestResult(
