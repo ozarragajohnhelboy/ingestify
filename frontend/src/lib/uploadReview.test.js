@@ -53,6 +53,19 @@ describe("filterUploadItemsForReview", () => {
     expect(skipped[0]).toMatch(/a.csv/);
   });
 
+  it("includes overwrite when explicitly selected", () => {
+    const diff = { new_files: [], overwrites: [{ object_name: "a.csv" }] };
+    const { tasks } = filterUploadItemsForReview(rows, diff, new Set(["a.csv"]), { appendMode: false });
+    expect(tasks.map((r) => r.generatedPath)).toEqual(["a.csv", "b.csv"]);
+  });
+
+  it("includes new files from diff", () => {
+    const diff = { new_files: ["a.csv"], overwrites: [] };
+    const { tasks, skipped } = filterUploadItemsForReview(rows, diff, new Set());
+    expect(tasks.map((r) => r.generatedPath)).toEqual(["a.csv", "b.csv"]);
+    expect(skipped).toHaveLength(0);
+  });
+
   it("includes overwrite in append mode", () => {
     const diff = { new_files: [], overwrites: [{ object_name: "a.csv" }] };
     const { tasks } = filterUploadItemsForReview(rows, diff, new Set(), { appendMode: true });

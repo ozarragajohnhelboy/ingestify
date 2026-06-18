@@ -941,13 +941,11 @@ export function coverageSlotColor(slot, d) {
   if (!slot) return heatLow;
   if (slot.status === "missing_timestamp") return d ? "#ef4444" : "#dc2626";
   if (slot.status === "missing_data") return d ? "#94a3b8" : "#64748b";
-  if (slot.status === "empty") return d ? "#f59e0b" : "#d97706";
   return d ? "#22c55e" : "#16a34a";
 }
 
 const COVERAGE_STATUS_LABELS = {
-  present: "Present",
-  empty: "Empty interval",
+  present: "With data",
   missing_data: "Missing data",
   missing_timestamp: "Missing timestamp",
 };
@@ -970,18 +968,13 @@ export function formatCoverageSlotTooltip(slot, dayLabel, slotIndexMinutes = 0, 
   const intervalLine = slot.ts ? `Interval: ${fmtTs(slot.ts)} UTC` : null;
 
   if (slot.status === "present") {
+    const count = Number(slot.count) || 0;
     return {
       title: header,
       status: statusLabel,
-      detail: `Total count: ${Number(slot.count).toLocaleString()} vehicles in this ${slotMinutes}-minute window.`,
-      meta: intervalLine,
-    };
-  }
-  if (slot.status === "empty") {
-    return {
-      title: header,
-      status: statusLabel,
-      detail: "Timestamp is recorded with a zero count — not a file gap or missing row.",
+      detail: count === 0
+        ? `Count is 0 — interval is recorded in the file/database (not a gap).`
+        : `Total count: ${count.toLocaleString()} vehicles in this ${slotMinutes}-minute window.`,
       meta: intervalLine,
     };
   }
@@ -1044,8 +1037,6 @@ function fillCoverageTimeline(byTs, missingFileKeys = new Set()) {
     if (entry) {
       if (entry.hasNull) {
         filled.push({ ts, status: "missing_data", count: null });
-      } else if (entry.sum === 0) {
-        filled.push({ ts, status: "empty", count: 0 });
       } else {
         filled.push({ ts, status: "present", count: entry.sum });
       }
@@ -1054,14 +1045,14 @@ function fillCoverageTimeline(byTs, missingFileKeys = new Set()) {
     if (missingFileKeys?.has(ts)) {
       filled.push({ ts, status: "missing_timestamp", count: null });
     } else {
-      filled.push({ ts, status: "empty", count: 0 });
+      filled.push({ ts, status: "present", count: 0 });
     }
   }
   return filled;
 }
 
 /**
- * 15-minute interval coverage timeline (present / empty / missing data / missing timestamp).
+ * 15-minute interval coverage timeline (with data / missing data / missing timestamp).
  */
 export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(), { days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] } = {}) {
   const byTs = aggregateCoverageByTimestamp(rows);
@@ -1070,7 +1061,6 @@ export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(
 
   const byDay = new Map();
   let present = 0;
-  let empty = 0;
   let missingData = 0;
   let missingTimestamp = 0;
 
@@ -1087,7 +1077,6 @@ export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(
         label: `${days[date.getUTCDay()]} ${Number(month)}/${Number(day)}`,
         slots: new Array(96).fill(null),
         present: 0,
-        empty: 0,
         missingData: 0,
         missingTimestamp: 0,
         volume: 0,
@@ -1098,10 +1087,7 @@ export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(
     if (status === "present") {
       present++;
       bucket.present++;
-      bucket.volume += count;
-    } else if (status === "empty") {
-      empty++;
-      bucket.empty++;
+      bucket.volume += count || 0;
     } else if (status === "missing_data") {
       missingData++;
       bucket.missingData++;
@@ -1115,14 +1101,13 @@ export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(
   const rowsOut = [...byDay.values()]
     .sort((a, b) => a.key.localeCompare(b.key))
     .map((dayRow) => {
-      const tracked = dayRow.present + dayRow.empty + dayRow.missingData + dayRow.missingTimestamp;
+      const tracked = dayRow.present + dayRow.missingData + dayRow.missingTimestamp;
       return { ...dayRow, coverage: tracked ? Math.round((dayRow.present / tracked) * 100) : 0 };
     });
-  const tracked = present + empty + missingData + missingTimestamp;
+  const tracked = present + missingData + missingTimestamp;
   return {
     rows: rowsOut,
     present,
-    empty,
     missingData,
     missingTimestamp,
     coverage: tracked ? Math.round((present / tracked) * 100) : 0,
