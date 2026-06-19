@@ -1,6 +1,4 @@
 import { useState, useMemo, useRef, useEffect, lazy, Suspense } from "react";
-import { fetchProjectLocations } from "../api/ops.js";
-import { normalizeLocIndex } from "../lib/flowCompareCore.js";
 import {
   buildPeakStatsTable,
   formatIntervalClock12,
@@ -723,13 +721,6 @@ function formatIntervalTime(label) {
   return (label || "").split(" ")[1] || label || "";
 }
 
-function locIndexFromFileName(fileName) {
-  const base = String(fileName || "").replace(/\.[^.]+$/, "").trim();
-  const m = base.match(/-(\d{3})(?=\(|$|-)/) || base.match(/-(\d{1,3})$/);
-  if (!m) return "";
-  return String(parseInt(m[1], 10)).padStart(3, "0");
-}
-
 function formatPeakCell(value) {
   if (value == null) return "";
   return String(value);
@@ -741,7 +732,7 @@ function formatApproachPct(value) {
 }
 
 /** Data-Totals grid for Peak Times by Stat (AM / Noon / PM). */
-function PeakStatsTable({ table, nsStreet, ewStreet, periodLabel, theme, d }) {
+function PeakStatsTable({ table, periodLabel, theme, d }) {
   if (!table?.groups?.length) {
     return (
       <p className={`text-sm py-6 text-center ${theme.textSub}`}>
@@ -760,109 +751,111 @@ function PeakStatsTable({ table, nsStreet, ewStreet, periodLabel, theme, d }) {
   const border = d ? "border-[#1e3052]" : "border-slate-300";
   const headBg = d ? "bg-[#0d2847] text-slate-100" : "bg-sky-100 text-slate-900";
   const subHeadBg = d ? "bg-[#122d52] text-slate-200" : "bg-sky-50 text-slate-800";
-  const periodBg = d ? "bg-[#1e3a5f] text-white" : "bg-slate-800 text-white";
   const dataText = d ? "text-blue-300" : "text-blue-700";
   const nbCols = table.groups.reduce((n, g) => n + g.movements.length, 0);
-  const nsSpan = table.groups
-    .filter((g) => g.id === "NB" || g.id === "SB")
-    .reduce((n, g) => n + g.movements.length, 0);
-  const ewSpan = nbCols - nsSpan;
+  const cellPad = "px-1 py-1";
+  const headPad = "px-1 py-1.5";
+  const timePct = 7;
+  const totalPct = 6;
+  const movementPct = nbCols > 0 ? (100 - timePct - totalPct) / nbCols : 0;
+  const cellBase = `border ${border} ${cellPad} align-middle`;
+  const headBase = `border ${border} ${headPad} align-middle`;
 
   return (
-    <div className="overflow-x-auto">
-      <p className={`mb-2 text-center text-sm font-bold ${d ? "text-red-400" : "text-red-600"}`}>
-        Data - Totals
-      </p>
-      <table className={`w-full min-w-[720px] border-collapse text-center text-xs ${theme.text}`}>
+    <div className="w-full overflow-x-auto">
+      <table className={`table-fixed w-full border-collapse text-center text-xs ${theme.text}`}>
+        <colgroup>
+          <col style={{ width: `${timePct}%` }} />
+          {table.groups.flatMap((group) =>
+            group.movements.map((m) => (
+              <col key={m.code} style={{ width: `${movementPct}%` }} />
+            ))
+          )}
+          <col style={{ width: `${totalPct}%` }} />
+        </colgroup>
         <thead>
           <tr className={headBg}>
-            <th className={`border px-2 py-1.5 ${border}`} rowSpan={3}>NS/EW Streets</th>
-            <th className={`border px-2 py-1.5 ${border}`} rowSpan={3} />
-            {nsSpan > 0 ? (
-              <th className={`border px-2 py-1.5 ${border}`} colSpan={nsSpan}>{nsStreet}</th>
-            ) : null}
-            {ewSpan > 0 ? (
-              <th className={`border px-2 py-1.5 ${border}`} colSpan={ewSpan}>{ewStreet}</th>
-            ) : null}
-            <th className={`border px-2 py-1.5 ${border}`} rowSpan={3}>TOTAL</th>
-          </tr>
-          <tr className={subHeadBg}>
+            <th className={`${headBase} whitespace-nowrap`} rowSpan={2}>
+              Time
+            </th>
             {table.groups.map((group) => (
-              <th key={group.id} className={`border px-1 py-1 ${border}`} colSpan={group.movements.length}>
+              <th
+                key={group.id}
+                className={`${headBase} text-[10px] leading-tight font-semibold`}
+                colSpan={group.movements.length}
+              >
                 {group.label}
               </th>
             ))}
+            <th className={`${headBase} whitespace-nowrap`} rowSpan={2}>
+              TOTAL
+            </th>
           </tr>
           <tr className={subHeadBg}>
             {table.groups.map((group) => (
               group.movements.map((m) => (
-                <th key={m.code} className={`border px-1 py-0.5 font-semibold ${border}`}>
-                  <div>{m.code}</div>
-                  <div className="text-[10px] font-normal opacity-80">{m.sub}</div>
+                <th key={m.code} className={`${headBase} font-semibold whitespace-nowrap`}>
+                  {m.code}
                 </th>
               ))
             ))}
           </tr>
         </thead>
         <tbody>
-          {table.intervalRows.map((row, rowIdx) => (
+          {table.intervalRows.map((row) => (
             <tr key={row.index} className={d ? "bg-[#081020]" : "bg-white"}>
-              {rowIdx === 0 ? (
-                <td
-                  className={`border px-2 py-2 font-bold ${border} ${periodBg}`}
-                  rowSpan={table.intervalRows.length}
-                >
-                  {periodLabel}
-                </td>
-              ) : null}
-              <td className={`border px-2 py-1 text-left font-mono ${border} ${theme.textSub}`}>
+              <td className={`${cellBase} text-center font-mono whitespace-nowrap ${theme.textSub}`}>
                 {formatIntervalClock12(row.label)}
               </td>
               {table.groups.map((group) => (
                 group.movements.map((m) => (
-                  <td key={m.code} className={`border px-1 py-1 font-mono tabular-nums ${border} ${dataText}`}>
+                  <td key={m.code} className={`${cellBase} font-mono tabular-nums ${dataText}`}>
                     {formatPeakCell(row.cells[m.code])}
                   </td>
                 ))
               ))}
-              <td className={`border px-1 py-1 font-mono font-semibold tabular-nums ${border} ${dataText}`}>
+              <td className={`${cellBase} font-mono font-semibold tabular-nums ${dataText}`}>
                 {row.rowTotal}
               </td>
             </tr>
           ))}
           <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
-            <td className={`border px-2 py-1.5 font-bold ${border}`} colSpan={2}>TOTAL VOLUMES</td>
+            <td className={`${headBase} text-left text-[10px] font-bold leading-tight whitespace-normal`}>
+              TOTAL VOLUMES
+            </td>
             {table.groups.map((group) => (
               group.movements.map((m) => (
-                <td key={`tot-${m.code}`} className={`border px-1 py-1 font-mono font-semibold tabular-nums ${border}`}>
+                <td key={`tot-${m.code}`} className={`${cellBase} font-mono font-semibold tabular-nums`}>
                   {formatPeakCell(table.columnTotals[m.code])}
                 </td>
               ))
             ))}
-            <td className={`border px-1 py-1 font-mono font-bold tabular-nums ${border}`}>
+            <td className={`${cellBase} font-mono font-bold tabular-nums`}>
               {table.grandTotal}
             </td>
           </tr>
           <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
-            <td className={`border px-2 py-1.5 font-bold ${border}`} colSpan={2}>APPROACH %&apos;s</td>
+            <td className={`${headBase} text-left text-[10px] font-bold leading-tight whitespace-normal`}>
+              APPROACH %&apos;s
+            </td>
             {table.groups.map((group) => (
               group.movements.map((m) => (
-                <td key={`pct-${m.code}`} className={`border px-1 py-1 font-mono tabular-nums ${border}`}>
+                <td key={`pct-${m.code}`} className={`${cellBase} font-mono tabular-nums text-[10px]`}>
                   {formatApproachPct(table.approachPcts[m.code])}
                 </td>
               ))
             ))}
-            <td className={`border px-1 py-1 ${border}`} />
+            <td className={`${cellBase}`} />
           </tr>
           <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
-            <td className={`border px-2 py-1.5 font-bold ${border}`} colSpan={2}>PEAK HR</td>
+            <td className={`${headBase} text-left text-[10px] font-bold whitespace-nowrap`}>PEAK HR</td>
             <td
-              className={`border px-2 py-1.5 font-semibold ${border} ${d ? "text-red-400" : "text-red-600"}`}
+              className={`${headBase} font-semibold text-[11px] ${d ? "text-red-400" : "text-red-600"}`}
               colSpan={nbCols}
             >
               {table.peakHour.label}
             </td>
-            <td className={`border px-1 py-1 font-mono font-bold tabular-nums ${border}`}>
+            <td className={`${cellBase} font-mono font-bold tabular-nums`}>
               {table.peakHour.volume}
             </td>
           </tr>
@@ -1080,7 +1073,6 @@ export function BtDataVisualPanel({
   const [highlightedIntervalIdx, setHighlightedIntervalIdx] = useState(null);
   const [flowCompareOpen, setFlowCompareOpen] = useState(false);
   const [peakPeriod, setPeakPeriod] = useState("AM");
-  const [projectLocations, setProjectLocations] = useState([]);
 
   // Reset all selections when result changes
   useEffect(() => {
@@ -1093,24 +1085,6 @@ export function BtDataVisualPanel({
     setHighlightedIntervalIdx(null);
     setPeakPeriod("AM");
   }, [result]);
-
-  useEffect(() => {
-    if (!projectId) {
-      setProjectLocations([]);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        const payload = await fetchProjectLocations(projectId);
-        if (cancelled) return;
-        setProjectLocations(Array.isArray(payload?.locations) ? payload.locations : []);
-      } catch {
-        if (!cancelled) setProjectLocations([]);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [projectId]);
 
   useEffect(() => {
     setHighlightedIntervalIdx(null);
@@ -1168,16 +1142,6 @@ export function BtDataVisualPanel({
     if (!file || visualType !== "peak") return null;
     return buildPeakStatsTable(file, peakPeriod);
   }, [file, visualType, peakPeriod]);
-
-  const peakStreetHeaders = useMemo(() => {
-    const locIdx = locIndexFromFileName(file?.file_name);
-    const loc = projectLocations.find(
-      (row) => normalizeLocIndex(row?.loc_index) === normalizeLocIndex(locIdx)
-    );
-    const nsStreet = String(loc?.loc_street_ns || loc?.street_ns || "").trim() || "—";
-    const ewStreet = String(loc?.loc_street_ew || loc?.street_ew || "").trim() || "—";
-    return { nsStreet, ewStreet };
-  }, [file?.file_name, projectLocations]);
 
   const peakPeriodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === peakPeriod)?.label || peakPeriod;
 
@@ -1536,14 +1500,12 @@ export function BtDataVisualPanel({
           {/* Peak times — Data-Totals table */}
           {visualType === "peak" && file && (
             <div
-              className={`w-full overflow-hidden rounded-xl border p-3 ${
+              className={`w-full overflow-hidden rounded-xl border p-0 ${
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
               <PeakStatsTable
                 table={peakStatsTable}
-                nsStreet={peakStreetHeaders.nsStreet}
-                ewStreet={peakStreetHeaders.ewStreet}
                 periodLabel={peakPeriodLabel}
                 theme={theme}
                 d={d}
