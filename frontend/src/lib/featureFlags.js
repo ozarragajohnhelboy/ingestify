@@ -22,7 +22,7 @@ export const TRJ_ANALYTICS_ENABLED = true;
 export const TRJ_INGEST_TIMINGS_ENABLED = false;
 
 /** Metrocount Analytics */
-export const METROCOUNT_ANALYTICS_ENABLED =  false;
+export const METROCOUNT_ANALYTICS_ENABLED =  true;
 /** Metrocount analytics chart type selector options (false = default chart types only). */
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
