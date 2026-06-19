@@ -1,5 +1,5 @@
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LabelList } from "recharts";
-import { ChartTypeDropdown, GapBadge, ClassTip } from "./McChartPrimitives.jsx";
+import { ChartTypeDropdown, GapBadge, ClassTip, instantTooltipProps } from "./McChartPrimitives.jsx";
 import McClassHourHeatmap from "./McClassHourHeatmap.jsx";
 
 function DirectionBarTip({ active, payload, d }) {
@@ -100,7 +100,7 @@ export default function McDistributionTab({
                 <CartesianGrid strokeDasharray="3 3" stroke={d ? "#334155" : "#e2e8f0"} vertical={false} />
                 <XAxis dataKey="label" tick={{ fill: d ? "#94a3b8" : "#64748b", fontSize: 11, fontWeight: 600 }} tickLine={false} axisLine={false} />
                 <YAxis tick={{ fill: d ? "#64748b" : "#94a3b8", fontSize: 10 }} tickLine={false} axisLine={false} width={48} />
-                <Tooltip content={(props) => <DirectionBarTip {...props} d={d} />} cursor={{ fill: d ? "rgba(148,163,184,0.12)" : "rgba(100,116,139,0.08)" }} />
+                <Tooltip {...instantTooltipProps} content={(props) => <DirectionBarTip {...props} d={d} />} cursor={{ fill: d ? "rgba(148,163,184,0.12)" : "rgba(100,116,139,0.08)" }} />
                 <Bar dataKey="count" radius={[4, 4, 0, 0]} maxBarSize={72}>
                   {directionDistribution.map((entry) => (
                     <Cell key={entry.label} fill={entry.fill} />

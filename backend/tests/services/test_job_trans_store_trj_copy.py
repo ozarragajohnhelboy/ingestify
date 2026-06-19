@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
@@ -106,15 +107,30 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert "types" not in cursor.sql
     assert "movement" not in cursor.sql
     assert "count_value" not in cursor.sql
+    assert "speed" not in cursor.sql
     assert "trans_object_id" in cursor.sql
-    assert len(row) == 17
+    assert len(row) == 16
     assert row[1] == str(trans_id)
     assert row[2] == ""
     assert row[3] == "tester"
-    assert row[9] == "42.5"
-    assert row[14] == "2026-01-02T03:04:05"
-    assert row[15] == '{"keep": "value"}'
-    assert row[16] == str(trans_object_id)
+    assert row[9] == "2"
+    assert row[13] == "2026-01-02T03:04:05"
+    assert row[14] == '{"keep": "value"}'
+    assert row[15] == str(trans_object_id)
+
+
+def test_insert_trj_with_copy_writes_speed_to_trans_object() -> None:
+    db = _BulkDb()
+    dim = SimpleNamespace(trans_id=uuid.uuid4(), created_by="tester")
+    job_trans_store.insert_trj_transactions(
+        db,
+        dim=dim,
+        rows=[{"speed": 42.5, "types": ["FHWA1"], "movement": "ST"}],
+    )
+    statement = db.execute_calls[0][0]
+    assert "speed" in statement
+    trans_object_rows = db.execute_calls[0][1]
+    assert trans_object_rows[0]["speed"] == 42.5
 
 
 def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() -> None:
@@ -146,6 +162,7 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     assert "count_value" not in mappings[0]
     assert "types" not in mappings[0]
     assert "movement" not in mappings[0]
+    assert "speed" not in mappings[0]
     assert "entry_name" not in mappings[0]
     assert "exit_name" not in mappings[0]
     assert mappings[0]["payload"] == '{"custom": "kept"}'
@@ -154,6 +171,71 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     assert trans_object_rows[0]["trans_id"] == str(dim.trans_id)
     assert trans_object_rows[0]["trans_object_id"] == str(mappings[0]["trans_object_id"])
     assert trans_object_rows[0]["types"] == "FHWA1"
+    assert trans_object_rows[0]["speed"] is None
+
+
+def test_insert_trj_transactions_cleans_json_string_payload_duplicates() -> None:
+    dim = SimpleNamespace(trans_id=uuid.uuid4(), created_by="tester")
+    db = _BulkDb()
+    raw_payload = {
+        "confs": [95.83984375],
+        "end_frame": 19974,
+        "entry_idx": 0,
+        "entry_name": "N",
+        "exit_idx": 1,
+        "exit_name": "S",
+        "has_wrong_bbox": False,
+        "lane_idx": -1,
+        "speed": 43.58142149833052,
+        "start_frame": 19955,
+        "tracklets": [[19955, 201, 232, 136, 81]],
+        "types": ["FHWA2"],
+        "wheelbase": 0,
+        "wheels": [[19955, 257, 285, 20, 27]],
+    }
+
+    inserted = job_trans_store.insert_trj_transactions(
+        db,
+        dim=dim,
+        rows=[
+            {
+                "start_frame": 19955,
+                "end_frame": 19974,
+                "entry_name": "N",
+                "exit_name": "S",
+                "types": '["FHWA2"]',
+                "speed": 43.58142149833052,
+                "lane": -1,
+                "track_points_count": 1,
+                "wheel_records_count": 1,
+                "confidence_values": "[95.83984375]",
+                "movement": "ST",
+                "payload": json.dumps(raw_payload),
+            }
+        ],
+    )
+
+    assert inserted == 1
+    stored_payload = json.loads(db.bulk_calls[0][1][0]["payload"])
+    for key in (
+        "confs",
+        "end_frame",
+        "entry_name",
+        "exit_name",
+        "lane_idx",
+        "speed",
+        "start_frame",
+        "types",
+    ):
+        assert key not in stored_payload
+    assert stored_payload == {
+        "entry_idx": 0,
+        "exit_idx": 1,
+        "has_wrong_bbox": False,
+        "tracklets": [[19955, 201, 232, 136, 81]],
+        "wheelbase": 0,
+        "wheels": [[19955, 257, 285, 20, 27]],
+    }
 
 
 def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> None:
@@ -178,7 +260,7 @@ def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> N
     assert rows[0][2] == str(loc_id)
     assert rows[1][2] == str(loc_id)
     trans_object_rows = list(csv.reader(io.StringIO(db.raw_conn.cursor_obj.data)))
-    assert [row[0] for row in trans_object_rows] == [rows[0][16], rows[1][16]]
+    assert [row[0] for row in trans_object_rows] == [rows[0][15], rows[1][15]]
     assert [row[1] for row in trans_object_rows] == [rows[0][1], rows[1][1]]
     assert [row[4] for row in trans_object_rows] == ["ST", "NT"]
 

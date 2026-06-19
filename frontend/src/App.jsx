@@ -26,7 +26,11 @@ import {
   isMetrocountLocationOnlyGroup,
   metrocountProjectDisplayLabel,
 } from "./lib/uploadConstants.js";
-import { parseProjectInput, sanitizeProjectIdInput } from "./lib/uploadClassification.js";
+import {
+  parseProjectInput,
+  sanitizeDecimalLocationIdInput,
+  sanitizeProjectIdInput,
+} from "./lib/uploadClassification.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
 import { ensureValidAuth, fetchAdUser } from "./api/ad.js";
 import { useAuthRefresh } from "./hooks/useAuthRefresh.js";
@@ -1021,8 +1025,10 @@ export default function App() {
                   <input
                     type="text"
                     value={u.locationId}
-                    onChange={(e) => u.setLocationId(e.target.value)}
+                    onChange={(e) => u.setLocationId(sanitizeDecimalLocationIdInput(e.target.value))}
                     placeholder="e.g. 360050 or 001"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     className={`${u.inputCls} ${
                       u.loading ? "cursor-not-allowed opacity-60" : ""
                     }`}
@@ -1031,8 +1037,7 @@ export default function App() {
                   />
                   {u.locationId.trim() && !u.locationIdValid && (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                      Use one folder name only. Do not include slashes, <span className="font-mono">.</span>, or{" "}
-                      <span className="font-mono">..</span>.
+                      Use decimal digits only, for example <span className="font-mono">001</span>.
                     </p>
                   )}
                 </div>
@@ -1806,7 +1811,7 @@ export default function App() {
                 </div>
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Process stays disabled until Project ID is valid (digits only, e.g. 26-360050) and Location / Custom ID is set.
+                    Process stays disabled until Project ID is valid and Location / Custom ID contains digits only.
                   </p>
                 )}
                 {u.isTrjUpload && u.destinationReady && !u.trjSourceReady && (

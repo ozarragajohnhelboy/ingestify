@@ -452,11 +452,34 @@ class DimJobTrans(Base):
         self._payload_set("row_count", value)
 
 
+class DimVehicleType(Base):
+    __tablename__ = "dim_vehicle_type"
+    __table_args__ = (
+        Index("idx_dim_vehicle_type_source_system", "source_system"),
+        Index("idx_dim_vehicle_type_manual_count_folder", "manual_count_folder"),
+    )
+
+    vehicle_type_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    type_code: Mapped[str] = mapped_column(nullable=False, unique=True)
+    display_name: Mapped[str] = mapped_column(Text, nullable=False)
+    source_system: Mapped[str] = mapped_column(nullable=False)
+    category: Mapped[str | None] = mapped_column(nullable=True)
+    fhwa_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    manual_count_folder: Mapped[str | None] = mapped_column(nullable=True)
+    legacy_codes: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    trans_objects: Mapped[list["TransObject"]] = relationship(back_populates="vehicle_type")
+
+
 class TransObject(Base):
     __tablename__ = "tbl_trans_object"
     __table_args__ = (
         Index("idx_tbl_trans_object_trans_id", "trans_id"),
         Index("idx_tbl_trans_object_movement", "movement"),
+        Index("idx_tbl_trans_object_vehicle_type_id", "vehicle_type_id"),
     )
 
     trans_object_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -465,8 +488,15 @@ class TransObject(Base):
     exit_name: Mapped[str | None] = mapped_column(nullable=True)
     movement: Mapped[str | None] = mapped_column(nullable=True)
     types: Mapped[str | None] = mapped_column(Text, nullable=True)
+    vehicle_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("dim_vehicle_type.vehicle_type_id", ondelete="SET NULL"),
+        nullable=True,
+    )
     count_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    speed: Mapped[float | None] = mapped_column(Float, nullable=True)
 
+    vehicle_type: Mapped["DimVehicleType | None"] = relationship(back_populates="trans_objects")
     transactions: Mapped[list["JobTrans"]] = relationship(back_populates="trans_object")
 
 
@@ -495,7 +525,6 @@ class JobTrans(Base):
     sequence_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     start_frame: Mapped[int | None] = mapped_column(Integer, nullable=True)
     end_frame: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    speed: Mapped[float | None] = mapped_column(Float, nullable=True)
     lane: Mapped[int | None] = mapped_column(Integer, nullable=True)
     track_points_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     wheel_records_count: Mapped[int | None] = mapped_column(Integer, nullable=True)

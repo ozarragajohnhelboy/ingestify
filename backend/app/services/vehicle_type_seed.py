@@ -34,11 +34,67 @@ def ensure_vehicle_type_schema(conn: Any) -> None:
         """)
     )
     conn.execute(
-        text("""
-            ALTER TABLE tbl_job_trans
+        text(
+            """
+            ALTER TABLE tbl_trans_object
+            ADD COLUMN IF NOT EXISTS speed DOUBLE PRECISION
+            """
+        )
+    )
+    conn.execute(
+        text(
+            """
+            ALTER TABLE tbl_trans_object
             ADD COLUMN IF NOT EXISTS vehicle_type_id UUID
-            REFERENCES dim_vehicle_type(vehicle_type_id) ON DELETE SET NULL
-        """)
+            """
+        )
+    )
+    conn.execute(
+        text(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE conname = 'fk_tbl_trans_object_vehicle_type_id'
+                ) THEN
+                    ALTER TABLE tbl_trans_object
+                        ADD CONSTRAINT fk_tbl_trans_object_vehicle_type_id
+                        FOREIGN KEY (vehicle_type_id)
+                        REFERENCES dim_vehicle_type(vehicle_type_id)
+                        ON DELETE SET NULL
+                        NOT VALID;
+                END IF;
+            END $$;
+            """
+        )
+    )
+    conn.execute(
+        text(
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE conname = 'fk_tbl_trans_object_vehicle_type_id'
+                      AND NOT convalidated
+                ) THEN
+                    ALTER TABLE tbl_trans_object
+                    VALIDATE CONSTRAINT fk_tbl_trans_object_vehicle_type_id;
+                END IF;
+            END $$;
+            """
+        )
+    )
+    conn.execute(
+        text(
+            """
+            CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_vehicle_type_id
+            ON tbl_trans_object (vehicle_type_id)
+            """
+        )
     )
 
 

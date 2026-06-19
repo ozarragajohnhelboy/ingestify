@@ -1,5 +1,5 @@
 """
-Resolve dim_vehicle_type for tbl_job_trans rows (ALG attach_vehicle_type parity).
+Resolve dim_vehicle_type for tbl_trans_object rows (ALG attach_vehicle_type parity).
 Uses an in-memory cache per plot batch to avoid thousands of DB round-trips.
 """
 from __future__ import annotations

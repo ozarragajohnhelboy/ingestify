@@ -4,7 +4,7 @@ import {
   CartesianGrid, Tooltip,
   XAxis, YAxis, ZAxis,
 } from "recharts";
-import { chartScrollClass } from "./McChartPrimitives.jsx";
+import { chartScrollClass, instantTooltipProps } from "./McChartPrimitives.jsx";
 import {
   chartValueExtents,
   chartYAxisDomain,
@@ -106,7 +106,7 @@ export function BubbleChart({ data, labelKey, valueKey, color, d, height = 240 }
           interval={Math.max(0, Math.floor(data.length / 10))} />
         <YAxis type="number" dataKey="y" domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
         <ZAxis type="number" dataKey="z" range={[20, 900]} />
-        <Tooltip cursor={{ strokeDasharray: "3 3" }} content={(props) => {
+        <Tooltip {...instantTooltipProps} cursor={{ strokeDasharray: "3 3" }} content={(props) => {
           if (!props.active || !props.payload?.length) return null;
           const pt = props.payload[0].payload;
           return (

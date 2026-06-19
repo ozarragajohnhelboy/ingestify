@@ -28,6 +28,27 @@ const TWO_TUBE_ROW_RE = /^\d{2}\s+\d{2}\s+2\s+\d{4}\s+\d+\s+\d+\s*$/;
 const TWO_TUBE_ROW_ZERO_RE = /^\d{2}\s+\d{2}\s+0\s+\d{4}\s+\d+\s*$/;
 const TWO_TUBE_DATA_ROW_RE = /^\d{2}\s+\d{2}\s+[02]\s+\d{4}\s+\d+(?:\s+\d+)?\s*$/;
 const MC_BULK_MAX_FILES_PER_REQUEST = 24;
+
+function normalizeUploadFileName(name) {
+  return String(name || "").trim().toLowerCase();
+}
+
+function acceptedRowByFileName(acceptedRows) {
+  return new Map(
+    (acceptedRows || []).map((row) => [normalizeUploadFileName(row.file_name), row]),
+  );
+}
+
+function metrocountJobIncompleteError(status) {
+  const terminalStatus = String(status?.status || "").toLowerCase();
+  if (terminalStatus === "completed") return null;
+  return {
+    summary: terminalStatus === "failed"
+      ? "MetroCount job failed."
+      : "MetroCount job did not complete.",
+    technical: status?.error || `Job ended with status: ${terminalStatus || "unknown"}.`,
+  };
+}
 const MC_BULK_GROUP_CONCURRENCY = 3;
 const MC_PROGRESS_HOLD_PCT = 97;
 const MC_PROGRESS_FINAL_TICK_MS = 40;
@@ -717,12 +738,12 @@ export async function uploadMetrocountQueue({
           const enqueue = await processMetrocountBulkAsync(files, projectRef, requestId, task.movementOverride);
           for (const item of task.items) markItemReading(item, 85);
           const acceptedRows = Array.isArray(enqueue?.files) ? enqueue.files : [];
-          const byFileName = new Map(acceptedRows.map((row) => [String(row.file_name || ""), row]));
+          const byFileName = acceptedRowByFileName(acceptedRows);
 
           const queuedJobs = [];
           for (const item of task.items) {
             const fileName = item.fileName || item.file.name;
-            const accepted = byFileName.get(fileName);
+            const accepted = byFileName.get(normalizeUploadFileName(fileName));
             if (!accepted) {
               errorItems.push({
                 path: fileName,
@@ -768,12 +789,13 @@ export async function uploadMetrocountQueue({
                     },
                   },
                 );
-                if (String(status?.status || "").toLowerCase() === "failed") {
+                const incomplete = metrocountJobIncompleteError(status);
+                if (incomplete) {
                   errorItems.push({
                     path: item.fileName || item.file.name,
                     projectId: displayProjectId,
-                    summary: "MetroCount job failed.",
-                    technical: status?.error || "Async job reported failure.",
+                    summary: incomplete.summary,
+                    technical: incomplete.technical,
                     kind: String(item.predictedKind || "").toLowerCase(),
                     source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
                   });
@@ -849,12 +871,13 @@ export async function uploadMetrocountQueue({
                     },
                   },
                 );
-                if (String(status?.status || "").toLowerCase() === "failed") {
+                const incomplete = metrocountJobIncompleteError(status);
+                if (incomplete) {
                   errorItems.push({
                     path: item.fileName || item.file.name,
                     projectId: displayProjectId,
-                    summary: "MetroCount job failed.",
-                    technical: status?.error || "Async job reported failure.",
+                    summary: incomplete.summary,
+                    technical: incomplete.technical,
                     kind: String(item.predictedKind || "").toLowerCase(),
                     source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
                   });

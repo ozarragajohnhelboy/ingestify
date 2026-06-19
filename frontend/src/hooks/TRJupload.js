@@ -9,7 +9,7 @@ import {
 } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
-import { buildDestinationPrefix, isSafePathSegment, parseProjectInput } from "../lib/uploadClassification.js";
+import { buildDestinationPrefix, isDecimalLocationIdInput, parseProjectInput } from "../lib/uploadClassification.js";
 
 const EMPTY_TRJ_DETECTION = {
   status: "idle",
@@ -108,7 +108,7 @@ export function useTrjUpload({
     [projectPathSegments, locationId]
   );
   const projectIdValid = Boolean(projectPathSegments);
-  const locationIdValid = isSafePathSegment(locationId);
+  const locationIdValid = isDecimalLocationIdInput(locationId);
   const destinationReady = projectIdValid && locationIdValid;
   const trjSourceReady = trjSourcePrefixes.length > 0;
   const trjSourcePrefix = trjSourcePrefixes[0] || "";

@@ -25,3 +25,15 @@ def sql_coalesce_exit_name(*, o: str = "o") -> str:
 
 def sql_coalesce_types(*, o: str = "o") -> str:
     return f"{o}.types"
+
+
+def sql_coalesce_speed(*, o: str = "o", t: str = "t") -> str:
+    return f"{o}.speed"
+
+
+def sql_speed(*, o: str = "o") -> str:
+    return f"{o}.speed"
+
+
+def sql_vehicle_type_id(*, o: str = "o") -> str:
+    return f"{o}.vehicle_type_id"
