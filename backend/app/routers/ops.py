@@ -41,6 +41,7 @@ class AnalyticsSearchRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
     include_all_locations: bool = False
+    include_all_direction_files: bool = False
 
 
 class AnalyticsSearchResponse(BaseModel):
@@ -50,15 +51,6 @@ class AnalyticsSearchResponse(BaseModel):
     available_sources: list[str]
     metrocount: dict[str, Any]
     trj: dict[str, Any]
-    bt: dict[str, Any]
-
-
-class BtAnalyticsSearchRequest(BaseModel):
-    project_id: str = Field(..., min_length=1)
-
-
-class BtAnalyticsSearchResponse(BaseModel):
-    project_id: str
     bt: dict[str, Any]
 
 
@@ -119,7 +111,11 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
             SELECT l.loc_id, l.loc_index
             FROM dim_loc l
             WHERE l.proj_id = :proj_id
-              AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+              AND (
+                LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                OR LOWER(COALESCE(l.payload->>'location_index', '')) = LOWER(:location_id)
+              )
+            ORDER BY l.created_at ASC NULLS LAST, l.loc_id ASC
             LIMIT 1
             """
         ),
@@ -132,23 +128,6 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
         )
 
     return project_row[0], str(project_row[1]), location_row[0], str(location_row[1])
-
-
-def _resolve_project(conn: Any, *, project_id: str) -> tuple[Any, str]:
-    project_row = conn.execute(
-        text(
-            """
-            SELECT p.proj_id, p.project_code
-            FROM dim_proj p
-            WHERE LOWER(COALESCE(p.project_code, '')) = LOWER(:project_id)
-            LIMIT 1
-            """
-        ),
-        {"project_id": project_id},
-    ).fetchone()
-    if not project_row:
-        raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found in dim_proj.")
-    return project_row[0], str(project_row[1])
 
 
 def _normalize_source(value: Any) -> str:
@@ -205,6 +184,7 @@ def _metrocount_dashboard_payload(
     loc_id: Any,
     loc_index: str,
     include_all_locations: bool = False,
+    include_all_direction_files: bool = False,
 ) -> dict[str, Any]:
     engine = get_engine()
     if engine is None:
@@ -217,6 +197,10 @@ def _metrocount_dashboard_payload(
                   d.trans_id::text,
                   d.file_name,
                   d.created_at,
+                  COALESCE(
+                    d.payload->'validation_report',
+                    d.payload->'result'->'validation_report'
+                  ) AS validation_report,
                   COALESCE(
                     NULLIF(d.payload->>'loc_index', ''),
                     (
@@ -255,13 +239,13 @@ def _metrocount_dashboard_payload(
                 "loc_id": loc_id,
                 "loc_index": loc_index,
                 "include_all_locations": include_all_locations,
-                "row_limit": 500 if include_all_locations else 6,
+                "row_limit": 2000 if include_all_locations else (500 if include_all_direction_files else 6),
             },
         ).fetchall()
 
         files: list[dict[str, Any]] = []
         latest_by_loc_and_kind: set[tuple[str, str]] = set()
-        for trans_id, file_name, created_at, resolved_loc_index in rows:
+        for trans_id, file_name, created_at, validation_report, resolved_loc_index in rows:
             db_rows = _mc_rows_for_trans(conn, trans_id=str(trans_id))
             if not db_rows:
                 continue
@@ -271,7 +255,7 @@ def _metrocount_dashboard_payload(
                 or extract_mc_loc_index_from_filename(str(file_name or ""))
                 or ""
             )
-            if include_all_locations:
+            if include_all_locations and not include_all_direction_files:
                 dedupe_key = (file_loc_index.lower(), kind)
                 if dedupe_key in latest_by_loc_and_kind:
                     continue
@@ -283,6 +267,7 @@ def _metrocount_dashboard_payload(
                     "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
                     "loc_index": file_loc_index,
                     "kind": kind,
+                    "validation_report": validation_report if isinstance(validation_report, dict) else None,
                     "rows": db_rows,
                 }
             )
@@ -292,36 +277,6 @@ def _metrocount_dashboard_payload(
         "source": "mc",
         "include_all_locations": include_all_locations,
     }
-
-
-def _bt_dashboard_payload_for_project(*, project_code: str, proj_id: Any) -> dict[str, Any]:
-    engine = get_engine()
-    if engine is None:
-        return {"ok": False, "files": [], "error": "Database is not configured."}
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text(
-                """
-                SELECT DISTINCT
-                  COALESCE(d.payload->>'object_name', d.file_name) AS object_name
-                FROM dim_job_trans d
-                WHERE d.proj_id = :proj_id
-                  AND d.source = 'csv'
-                  AND d.trans_type = 'source_file'
-                ORDER BY object_name
-                LIMIT 100
-                """
-            ),
-            {"proj_id": proj_id},
-        ).fetchall()
-    object_names = [str(row[0]) for row in rows if row and row[0]]
-    if not object_names:
-        return {"ok": False, "files": [], "error": "No matching BT uploads found for this project."}
-    return get_data_visual_series(
-        project_code=project_code,
-        destination_prefix="",
-        object_names=object_names,
-    )
 
 
 def _bt_dashboard_payload(*, project_code: str, proj_id: Any, loc_id: Any, loc_index: str) -> dict[str, Any]:
@@ -424,6 +379,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
     project_id = str(body.project_id or "").strip()
     location_id = str(body.location_id or "").strip()
     include_all_locations = bool(body.include_all_locations)
+    include_all_direction_files = bool(body.include_all_direction_files)
     engine = get_engine()
     if engine is None:
         raise HTTPException(status_code=500, detail="Database is not configured.")
@@ -451,6 +407,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
                 loc_id=loc_id,
                 loc_index=loc_index,
                 include_all_locations=include_all_locations,
+                include_all_direction_files=include_all_direction_files,
             )
         except Exception as exc:
             metrocount = {"ok": False, "files": [], "error": f"Metrocount analytics lookup failed: {exc}"}
@@ -476,19 +433,186 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
     )
 
 
-@router.post("/bt-analytics-search", response_model=BtAnalyticsSearchResponse)
-def search_bt_analytics_dashboard(body: BtAnalyticsSearchRequest) -> BtAnalyticsSearchResponse:
-    project_id = str(body.project_id or "").strip()
+class ProjectLocationRow(BaseModel):
+    loc_id: str
+    loc_index: str
+    loc_city: str | None = None
+    loc_county: str | None = None
+    loc_street_ns: str | None = None
+    loc_street_ew: str | None = None
+    address_label: str
+    geocode_query: str
+
+
+class ProjectLocationsResponse(BaseModel):
+    project_id: str
+    locations: list[ProjectLocationRow]
+
+
+def _first_street_segment(value: str | None) -> str:
+    """Normalize slash-separated street aliases from dim_loc.
+
+    - Two or more ``/`` characters: use only the first segment.
+    - Exactly one ``/``: keep the full value (both names as one).
+    """
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if text.count("/") >= 2:
+        return text.split("/")[0].strip()
+    return text
+
+
+def _format_dim_loc_address(
+    *,
+    loc_index: str,
+    loc_city: str | None,
+    loc_county: str | None,
+    loc_street_ns: str | None,
+    loc_street_ew: str | None,
+) -> tuple[str, str]:
+    """Return (display label, geocoder query) for a dim_loc row."""
+    ns = _first_street_segment(loc_street_ns)
+    ew = _first_street_segment(loc_street_ew)
+    city = (loc_city or "").strip()
+    county = (loc_county or "").strip()
+    street = ""
+    geocode_street = ""
+    if ns and ew:
+        street = f"{ns} & {ew}"
+        geocode_street = f"{ns} and {ew}"
+    elif ns or ew:
+        street = ns or ew
+        geocode_street = street
+    label_parts = [p for p in [street, city, county] if p]
+    if label_parts:
+        label = ", ".join(label_parts)
+        geocode_parts = [p for p in [geocode_street or street, city, county] if p]
+        geocode = ", ".join(geocode_parts)
+    else:
+        label = f"Loc {loc_index}" if loc_index else "Unknown location"
+        geocode = label
+    return label, geocode
+
+
+@router.get("/project-locations", response_model=ProjectLocationsResponse)
+def list_project_locations(project_id: str) -> ProjectLocationsResponse:
+    project_code = str(project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+
     engine = get_engine()
     if engine is None:
         raise HTTPException(status_code=500, detail="Database is not configured.")
 
     with engine.connect() as conn:
-        proj_id, project_code = _resolve_project(conn, project_id=project_id)
+        project_row = conn.execute(
+            text(
+                """
+                SELECT p.proj_id, p.project_code
+                FROM dim_proj p
+                WHERE LOWER(COALESCE(p.project_code, '')) = LOWER(:project_id)
+                LIMIT 1
+                """
+            ),
+            {"project_id": project_code},
+        ).fetchone()
+        if not project_row:
+            raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found in dim_proj.")
 
-    try:
-        bt = _bt_dashboard_payload_for_project(project_code=project_code, proj_id=proj_id)
-    except Exception as exc:
-        bt = {"ok": False, "files": [], "error": f"BT analytics lookup failed: {exc}"}
+        rows = conn.execute(
+            text(
+                """
+                SELECT
+                  l.loc_id::text AS loc_id,
+                  COALESCE(NULLIF(BTRIM(l.loc_index), ''), NULLIF(BTRIM(l.payload->>'location_index'), '')) AS loc_index,
+                  l.loc_city,
+                  l.loc_county,
+                  l.loc_street_ns,
+                  l.loc_street_ew
+                FROM dim_loc l
+                WHERE l.proj_id = :proj_id
+                  AND (
+                    NULLIF(BTRIM(l.loc_index), '') IS NOT NULL
+                    OR NULLIF(BTRIM(l.payload->>'location_index'), '') IS NOT NULL
+                  )
+                ORDER BY loc_index ASC NULLS LAST, l.created_at ASC NULLS LAST, l.loc_id ASC
+                """
+            ),
+            {"proj_id": project_row[0]},
+        ).fetchall()
 
-    return BtAnalyticsSearchResponse(project_id=project_code, bt=bt)
+    locations: list[ProjectLocationRow] = []
+    for loc_id, loc_index, loc_city, loc_county, loc_street_ns, loc_street_ew in rows:
+        index_text = str(loc_index or "").strip()
+        loc_id_text = str(loc_id or "").strip()
+        if not index_text or not loc_id_text:
+            continue
+        address_label, geocode_query = _format_dim_loc_address(
+            loc_index=index_text,
+            loc_city=str(loc_city) if loc_city is not None else None,
+            loc_county=str(loc_county) if loc_county is not None else None,
+            loc_street_ns=str(loc_street_ns) if loc_street_ns is not None else None,
+            loc_street_ew=str(loc_street_ew) if loc_street_ew is not None else None,
+        )
+        locations.append(
+            ProjectLocationRow(
+                loc_id=loc_id_text,
+                loc_index=index_text,
+                loc_city=str(loc_city).strip() if loc_city else None,
+                loc_county=str(loc_county).strip() if loc_county else None,
+                loc_street_ns=str(loc_street_ns).strip() if loc_street_ns else None,
+                loc_street_ew=str(loc_street_ew).strip() if loc_street_ew else None,
+                address_label=address_label,
+                geocode_query=geocode_query,
+            )
+        )
+
+    return ProjectLocationsResponse(project_id=str(project_row[1]), locations=locations)
+
+
+class McRawFileResponse(BaseModel):
+    trans_id: str
+    file_name: str
+    raw_text: str
+
+
+@router.get("/metrocount/raw-file/{trans_id}", response_model=McRawFileResponse)
+def get_metrocount_raw_file(trans_id: str) -> McRawFileResponse:
+    """Return original MetroCount source text from dim_job_trans.payload (raw_text or result.raw_text)."""
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Database is not configured.")
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT
+                  d.trans_id::text,
+                  d.file_name,
+                  COALESCE(
+                    NULLIF(d.payload->>'raw_text', ''),
+                    NULLIF(d.payload->'result'->>'raw_text', ''),
+                    NULLIF(d.payload->'result'->'meta'->>'raw_text', '')
+                  ) AS raw_text
+                FROM dim_job_trans d
+                WHERE d.trans_id = CAST(:trans_id AS uuid)
+                  AND d.source IN ('mc', 'mc_txt', 'mc_txt_api')
+                LIMIT 1
+                """
+            ),
+            {"trans_id": trans_id},
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="MetroCount source file not found.")
+    raw_text = row[2]
+    if not raw_text:
+        raise HTTPException(
+            status_code=404,
+            detail="Raw source text is not stored in dim_job_trans.payload for this file.",
+        )
+    return McRawFileResponse(
+        trans_id=str(row[0]),
+        file_name=str(row[1] or "metrocount.txt"),
+        raw_text=str(raw_text),
+    )

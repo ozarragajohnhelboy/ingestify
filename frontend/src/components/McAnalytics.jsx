@@ -6,7 +6,7 @@ import McFilterBar from "./mcAnalytics/McFilterBar.jsx";
 import McOverviewTab from "./mcAnalytics/McOverviewTab.jsx";
 import McDistributionTab from "./mcAnalytics/McDistributionTab.jsx";
 import McComparisonTab from "./mcAnalytics/McComparisonTab.jsx";
-import McDetailsTab from "./mcAnalytics/McDetailsTab.jsx";
+import McPeakHoursTab from "./mcAnalytics/McPeakHoursTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
 import { MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED } from "../lib/featureFlags.js";
 
@@ -33,12 +33,12 @@ export default function McAnalytics({ analyticsRows, d }) {
     setShowAnomaliesOnly,
     chartTypes, setChartType,
     activeFile, kind,
-    movementFilterOptions, lanes, availableDates,
+    movementFilterOptions, lanes, hideLaneFilter, availableDates,
     rows, stats,
-    classData, classTotalCount, classIntervalSeries,
-    heatmap, directionComparisonData, dayOfWeekData,
-    peakHoursData, hourlyVolumeData,
-    detailInsights, suddenShiftMetrics, dataQuality, volumeAnomalies,
+    classData, classTotalCount,
+    heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData,
+    peakHoursData, hourlyVolumeData, hourOfDayDistribution, directionDistribution,
+    detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, coverageTimeline, volumeAnomalies,
     noData,
   } = data;
 
@@ -75,7 +75,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     { id: "overview", label: "Overview" },
     { id: "distribution", label: "Distribution" },
     ...(kind === "class" && direction === "all" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
-    { id: "details", label: "Details" },
+    { id: "peakhours", label: "Peak Hours" },
     { id: "quality", label: "Data Quality", badge: dataQuality.totalIssues > 0 ? dataQuality.totalIssues : null },
   ];
 
@@ -89,6 +89,7 @@ export default function McAnalytics({ analyticsRows, d }) {
         kind={kind}
         movementFilterOptions={movementFilterOptions}
         lanes={lanes}
+        hideLaneFilter={hideLaneFilter}
         availableDates={availableDates}
         movement={movement}
         setMovement={setMovement}
@@ -160,9 +161,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
               volumeAnomalies={volumeAnomalies}
               heatmap={heatmap}
-              classIntervalSeries={classIntervalSeries}
               renderSingleSeries={renderSingleSeries}
-              renderMultiSeries={renderMultiSeries}
             />
           )}
 
@@ -178,6 +177,9 @@ export default function McAnalytics({ analyticsRows, d }) {
               classTotalCount={classTotalCount}
               hourlyVolumeData={hourlyVolumeData}
               dayOfWeekData={dayOfWeekData}
+              hourOfDayDistribution={hourOfDayDistribution}
+              directionDistribution={directionDistribution}
+              classTypeHourHeatmap={classTypeHourHeatmap}
               renderSingleSeries={renderSingleSeries}
             />
           )}
@@ -194,12 +196,16 @@ export default function McAnalytics({ analyticsRows, d }) {
             />
           )}
 
-          {chartTab === "details" && (
-            <McDetailsTab
+          {chartTab === "peakhours" && (
+            <McPeakHoursTab
               d={d}
               theme={theme}
+              kind={kind}
+              rows={rows}
+              minIntervalMinutes={minIntervalMinutes}
               peakHoursData={peakHoursData}
               detailInsights={detailInsights}
+              dailyStatistics={dailyStatistics}
             />
           )}
 
@@ -209,6 +215,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               theme={theme}
               dataQuality={dataQuality}
               suddenShiftMetrics={suddenShiftMetrics}
+              coverageTimeline={coverageTimeline}
             />
           )}
         </>

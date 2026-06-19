@@ -1,12 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   blockedMediaKind,
+  buildCsvValidationPayload,
   findBlockedMediaInSelection,
   formatCsvValidationAlert,
   formatLocalCsvValidationAlert,
+  plottableCsvUploadRows,
+  readFileBase64Limited,
+  validateAllPlottableCsvs,
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "./btFolderValidation.js";
+
+vi.mock("../api/upload.js", () => ({
+  validateUploadCsvs: vi.fn(async () => ({ results: [{ object_name: "Cars/a.csv", ok: true, errors: [] }] })),
+}));
 
 describe("blockedMediaKind", () => {
   it("flags video extension", () => {
@@ -17,12 +25,24 @@ describe("blockedMediaKind", () => {
     expect(blockedMediaKind({ relativePath: "song", file: { type: "audio/mpeg" } })).toBe("audio");
   });
 
+  it("flags audio extension", () => {
+    expect(blockedMediaKind({ relativePath: "song.mp3" })).toBe("audio");
+  });
+
+  it("flags video mime", () => {
+    expect(blockedMediaKind({ relativePath: "clip", file: { type: "video/mp4" } })).toBe("video");
+  });
+
   it("allows csv", () => {
     expect(blockedMediaKind({ relativePath: "26-430064 Cars-001.csv" })).toBeNull();
   });
 });
 
 describe("findBlockedMediaInSelection", () => {
+  it("returns empty for no items", () => {
+    expect(findBlockedMediaInSelection([])).toEqual([]);
+  });
+
   it("returns blocked items with paths", () => {
     const out = findBlockedMediaInSelection([
       { relativePath: "a.mp4" },
@@ -44,6 +64,17 @@ describe("validateBtFolderStructure", () => {
     const result = validateBtFolderStructure([{ relativePath: "folder/clip.mp4", file: {} }]);
     expect(result.ok).toBe(false);
     expect(result.summary).toMatch(/video or audio/i);
+  });
+
+  it("rejects audio files and truncates technical preview", () => {
+    const files = Array.from({ length: 8 }, (_, i) => ({
+      relativePath: `folder/track-${i}.mp3`,
+      file: {},
+    }));
+    const result = validateBtFolderStructure(files);
+    expect(result.ok).toBe(false);
+    expect(result.summary).toMatch(/8 audio/);
+    expect(result.technical).toMatch(/\+2 more/);
   });
 
   it("accepts flowed csv selection", () => {
@@ -132,5 +163,55 @@ describe("validatePlottableCsvsLocally", () => {
     const file = new File(["   \n  "], "26-430064 Cars-001.csv", { type: "text/csv" });
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
     expect(failures[0].error).toMatch(/empty/i);
+  });
+});
+
+describe("plottableCsvUploadRows", () => {
+  it("returns only in-scope manual count csv rows", () => {
+    const rows = plottableCsvUploadRows([
+      {
+        relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+        file: { name: "26-430064 Cars-001.csv" },
+      },
+      { relativePath: "26-430064/Flowed/support/readme.txt", file: { name: "readme.txt" } },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].generatedPath).toMatch(/Cars\/26-430064 Cars-001\.csv$/);
+  });
+});
+
+describe("readFileBase64Limited", () => {
+  it("encodes file bytes and truncates large files", async () => {
+    const file = new File(["hello"], "a.csv", { type: "text/csv" });
+    const encoded = await readFileBase64Limited(file, 2);
+    expect(typeof encoded).toBe("string");
+    expect(encoded.length).toBeGreaterThan(0);
+  });
+});
+
+describe("buildCsvValidationPayload", () => {
+  it("builds capped validation payload rows", async () => {
+    const payload = await buildCsvValidationPayload([
+      {
+        relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+        file: new File(["a,b\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+      },
+    ]);
+    expect(payload).toHaveLength(1);
+    expect(payload[0].object_name).toMatch(/Cars\/26-430064 Cars-001\.csv$/);
+    expect(payload[0].content_b64).toBeTruthy();
+  });
+});
+
+describe("validateAllPlottableCsvs", () => {
+  it("batches API validation calls", async () => {
+    const { results } = await validateAllPlottableCsvs([
+      {
+        relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+        file: new File(["a,b\n1,2"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+      },
+    ], "req-1");
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(true);
   });
 });

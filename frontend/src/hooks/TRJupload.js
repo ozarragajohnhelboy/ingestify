@@ -333,7 +333,7 @@ export function useTrjUpload({
     const controller = new AbortController();
     setTrjBrowse((prev) => ({ ...prev, status: "loading", message: "Loading folders..." }));
     const request = trjSearchQuery
-      ? searchTrjFolders(trjSearchQuery, controller.signal)
+      ? searchTrjFolders(trjSearchQuery, trjBrowsePrefix, controller.signal)
       : browseGcs(trjBrowsePrefix, controller.signal, false);
     request
       .then((data) => {
@@ -494,6 +494,16 @@ export function useTrjUpload({
   };
 
   const onConfirmTrjFolderSelection = () => {
+    if (trjSourcePrefixes.length) {
+      setTrjSourcePrefixes([]);
+      setTrjPendingFolderPrefixes([]);
+      setProjectId("");
+      setLocationId("");
+      setTrjDetection(EMPTY_TRJ_DETECTION);
+      resetUploadSession();
+      return;
+    }
+
     const selected = trjPendingFolderPrefixes.length
       ? trjPendingFolderPrefixes
       : [trjCurrentFolderPrefix].filter(Boolean);

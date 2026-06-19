@@ -89,12 +89,17 @@ def _parse_interval(value: Any) -> datetime | None:
     return dt
 
 
-def _combined_project_location(project_code: str, location_id: str, run_payload: dict) -> str:
+def _combined_project_location(
+    project_code: str,
+    location_id: str,
+    run_payload: dict,
+    run_location_id: str | None = None,
+) -> str:
     """Build the '25-360203-002'-style Project ID & Loc label."""
     extra = run_payload.get("extra_params") if isinstance(run_payload, dict) else None
     extra = extra if isinstance(extra, dict) else {}
     project_code = (project_code or extra.get("project_id") or "").strip()
-    location_id = (location_id or extra.get("location_id") or "").strip()
+    location_id = (location_id or run_location_id or extra.get("location_id") or "").strip()
     base = get_project_base(project_code) or project_code
     loc = f"{int(location_id):03d}" if location_id.isdigit() else location_id
     if base and loc:
@@ -211,7 +216,7 @@ _SPEED_ROWS_SQL = text(
       t.speed
     FROM dim_job_trans d
     JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-    JOIN trans_object o ON o.trans_object_id = t.trans_object_id
+    JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id
     WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
       AND d.trans_type = 'source_file'
       AND d.source = 'trj'
@@ -229,7 +234,12 @@ def build_trj_volume_report(
     """Return (filename, content, media_type) for the latest run's volume totals (single .xlsx)."""
     with _open_run(project_code, location_id, run_trans_id) as (conn, run):
         analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
-    combined_id = _combined_project_location(project_code, location_id, run.get("payload") or {})
+    combined_id = _combined_project_location(
+        project_code,
+        location_id,
+        run.get("payload") or {},
+        run.get("location_id"),
+    )
 
     # Pivot all files of the run combined: (interval, movement) -> summed count.
     grid: dict[datetime, dict[str, int]] = {}
@@ -284,7 +294,12 @@ def build_trj_class_report(
     """Return (filename, content, media_type) for the FHWA class breakdown (multi-tab .xlsx)."""
     with _open_run(project_code, location_id, run_trans_id) as (conn, run):
         analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
-    combined_id = _combined_project_location(project_code, location_id, run.get("payload") or {})
+    combined_id = _combined_project_location(
+        project_code,
+        location_id,
+        run.get("payload") or {},
+        run.get("location_id"),
+    )
 
     # Pivot: movement -> interval -> {fhwa class number -> summed count}.
     grid: dict[str, dict[datetime, dict[int, int]]] = {}
@@ -365,7 +380,12 @@ def build_trj_speed_report(
     ws = _create_speed_sheet(wb, sheet_number)
 
     with _open_run(project_code, location_id, run_trans_id) as (conn, run):
-        combined_id = _combined_project_location(project_code, location_id, run.get("payload") or {})
+        combined_id = _combined_project_location(
+            project_code,
+            location_id,
+            run.get("payload") or {},
+            run.get("location_id"),
+        )
         result = conn.execution_options(stream_results=True).execute(
             _SPEED_ROWS_SQL, {"run_trans_id": run["trans_id"]}
         )

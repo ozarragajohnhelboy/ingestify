@@ -944,6 +944,253 @@ function tableForKind(kind, tableRows) {
     : buildVolumeTableForFile(tableRows);
 }
 
+function locationKeyFromRow(row, report) {
+  return String(row?.__exportLocation ?? row?.loc_index ?? report?.locId ?? "").trim() || "Unknown";
+}
+
+function buildDirectionMap(sourceRows) {
+  const byDir = new Map();
+  for (const row of sourceRows) {
+    const key = String(row?.__exportDirection || "").trim().toUpperCase();
+    if (!key) continue;
+    if (!byDir.has(key)) byDir.set(key, []);
+    byDir.get(key).push(row);
+  }
+  return byDir;
+}
+
+function effectiveKindRows(rows, targetKind) {
+  const kindRows = rows.filter((row) => rowKind(row) === targetKind);
+  if (targetKind === "volume" && kindRows.length === 0) {
+    return deriveVolumeFromClassRows(rows.filter((row) => rowKind(row) === "class"));
+  }
+  return kindRows;
+}
+
+function rowsForExportKind(rows, exportKind, targetKind = null) {
+  if (exportKind === "all") return effectiveKindRows(rows, targetKind);
+  return resolveKindRows(rows, exportKind);
+}
+
+function directionKeysFromRows(sourceRows) {
+  return sortDirectionKeys([...buildDirectionMap(sourceRows).keys()]);
+}
+
+function totalsTableForKind(kindFilteredRows, movementCols, kind) {
+  return kind === "class"
+    ? buildClassTable(kindFilteredRows)
+    : buildVolumeTotalsTable(kindFilteredRows, movementCols);
+}
+
+/** Project grand total: all locations, chronological by timestamp. */
+function buildProjectGrandTotalTable(rows, kind) {
+  const sorted = [...rows].sort((a, b) => {
+    const diff = +new Date(a.interval_start || 0) - +new Date(b.interval_start || 0);
+    if (diff !== 0) return diff;
+    const locDiff = locationKeyFromRow(a).localeCompare(locationKeyFromRow(b));
+    if (locDiff !== 0) return locDiff;
+    return String(a.__exportDirection || a.movement || "").localeCompare(String(b.__exportDirection || b.movement || ""));
+  });
+
+  if (kind === "class") {
+    const byTimeLoc = new Map();
+    const colTotals = new Array(13).fill(0);
+    let grandTotal = 0;
+
+    for (const row of sorted) {
+      const ts = String(row?.interval_start || "");
+      const timeKey = toDisplayTime(ts);
+      if (!timeKey) continue;
+      const loc = locationKeyFromRow(row);
+      const mapKey = `${ts}|${loc}`;
+      if (!byTimeLoc.has(mapKey)) {
+        byTimeLoc.set(mapKey, { sortTs: ts, displayTime: timeKey, location: loc, counts: new Array(13).fill(0), total: 0 });
+      }
+      const entry = byTimeLoc.get(mapKey);
+      const count = Number(row?.count_value) || 0;
+      const fhwaIndex = parseFhwaIndex(row);
+      if (fhwaIndex && fhwaIndex >= 1 && fhwaIndex <= 13) {
+        entry.counts[fhwaIndex - 1] += count;
+        colTotals[fhwaIndex - 1] += count;
+      }
+      entry.total += count;
+      grandTotal += count;
+    }
+
+    const headers = ["TIME", "Location", ...Array.from({ length: 13 }, (_, i) => `FHWA${i + 1}`), "TOTAL"];
+    const dataRows = [...byTimeLoc.values()]
+      .sort((a, b) => {
+        const diff = +new Date(a.sortTs || 0) - +new Date(b.sortTs || 0);
+        if (diff !== 0) return diff;
+        return String(a.location || "").localeCompare(String(b.location || ""));
+      })
+      .map((entry) => [
+      entry.displayTime,
+      entry.location,
+      ...entry.counts,
+      entry.total,
+    ]);
+    return { headers, dataRows, totalRow: ["Total", "ALL", ...colTotals, grandTotal] };
+  }
+
+  const movementLabels = sortMovementCols(sorted.map((row) => movementColForRow(row)));
+  const labels = movementLabels.length ? movementLabels : ["Count"];
+  const colTotals = Object.fromEntries(labels.map((label) => [label, 0]));
+  let grandTotal = 0;
+  const byTimeLoc = new Map();
+
+  for (const row of sorted) {
+    const ts = String(row?.interval_start || "");
+    const timeKey = toDisplayTime(ts);
+    if (!timeKey) continue;
+    const loc = locationKeyFromRow(row);
+    const mapKey = `${ts}|${loc}`;
+    if (!byTimeLoc.has(mapKey)) {
+      byTimeLoc.set(mapKey, { sortTs: ts, displayTime: timeKey, location: loc, byDir: Object.create(null), total: 0 });
+    }
+    const entry = byTimeLoc.get(mapKey);
+    const count = Number(row?.count_value) || 0;
+    const dirLabel = movementColForRow(row);
+    const targetLabel = labels.includes(dirLabel) ? dirLabel : labels[0];
+    entry.byDir[targetLabel] = (entry.byDir[targetLabel] || 0) + count;
+    colTotals[targetLabel] += count;
+    entry.total += count;
+    grandTotal += count;
+  }
+
+  const headers = ["TIME", "Location", ...labels, "Total"];
+  const dataRows = [...byTimeLoc.values()]
+    .sort((a, b) => {
+      const diff = +new Date(a.sortTs || 0) - +new Date(b.sortTs || 0);
+      if (diff !== 0) return diff;
+      return String(a.location || "").localeCompare(String(b.location || ""));
+    })
+    .map((entry) => [
+    entry.displayTime,
+    entry.location,
+    ...labels.map((label) => entry.byDir[label] || 0),
+    entry.total,
+  ]);
+  return {
+    headers,
+    dataRows,
+    totalRow: ["Total", "ALL", ...labels.map((label) => colTotals[label] || 0), grandTotal],
+  };
+}
+
+/**
+ * Per-direction worksheets + one totals sheet (same layout as all-directions scope).
+ * Optional locationKey prefixes sheet names for all-locations nesting.
+ */
+function buildDirectionBreakdownSheets({
+  rows,
+  kind,
+  metadata,
+  locationKey = null,
+  totalsLabel = "Totals",
+  kindSuffix = "",
+}) {
+  const sheets = [];
+  const byDirection = buildDirectionMap(rows);
+  const directionKeys = sortDirectionKeys([...byDirection.keys()]);
+  const movementCols = directionKeys.map((k) => boundTokenToMovementCol(k));
+  const locPrefix = locationKey ? `${sanitizeSheetName(locationKey)}_` : "";
+
+  if (!rows.length) return sheets;
+
+  if (directionKeys.length >= 1) {
+    for (const key of directionKeys) {
+      const dr = byDirection.get(key) || [];
+      const movementCol = boundTokenToMovementCol(key);
+      const table = kind === "class"
+        ? buildClassTable(dr)
+        : buildVolumeTableSingleDirection(dr, movementCol);
+      sheets.push({
+        name: sanitizeSheetName(`${locPrefix}${key}${kindSuffix}`),
+        aoa: tableToSheetAoa(metadata, table),
+      });
+    }
+    sheets.push({
+      name: sanitizeSheetName(`${locPrefix}${totalsLabel}${kindSuffix}`),
+      aoa: tableToSheetAoa(metadata, totalsTableForKind(rows, movementCols, kind)),
+    });
+    return sheets;
+  }
+
+  sheets.push({
+    name: sanitizeSheetName(`${locPrefix}${totalsLabel}${kindSuffix}`),
+    aoa: tableToSheetAoa(metadata, tableForKind(kind, rows)),
+  });
+  return sheets;
+}
+
+function buildAllLocationsExportSheets(rows, report, exportKind) {
+  const byLocation = new Map();
+  for (const row of rows) {
+    const locationKey = locationKeyFromRow(row, report);
+    if (!byLocation.has(locationKey)) byLocation.set(locationKey, []);
+    byLocation.get(locationKey).push(row);
+  }
+  const locationKeys = [...byLocation.keys()].sort((a, b) => a.localeCompare(b));
+  const sheets = [];
+
+  const targetKinds = exportKind === "all" ? ["class", "volume"] : [exportKind];
+
+  for (const targetKind of targetKinds) {
+    const projectKindRows = rowsForExportKind(rows, exportKind, targetKind);
+    if (!projectKindRows.length) continue;
+
+    const kindSuffix = exportKind === "all" ? `_${targetKind.toUpperCase()}` : "";
+    const projectTotalsLabel = exportKind === "all" ? "Totals" : "Totals";
+
+    for (const locationKey of locationKeys) {
+      const locationRows = rowsForExportKind(byLocation.get(locationKey) || [], exportKind, targetKind);
+      if (!locationRows.length) continue;
+      sheets.push(...buildDirectionBreakdownSheets({
+        rows: locationRows,
+        kind: targetKind,
+        metadata: buildProjectMetadata(report, locationKey),
+        locationKey,
+        totalsLabel: "Totals",
+        kindSuffix,
+      }));
+    }
+
+    sheets.push({
+      name: sanitizeSheetName(exportKind === "all" ? `${projectTotalsLabel}_${targetKind.toUpperCase()}` : projectTotalsLabel),
+      aoa: tableToSheetAoa(
+        buildProjectMetadata(report, "ALL"),
+        buildProjectGrandTotalTable(projectKindRows, targetKind),
+      ),
+    });
+  }
+
+  return sheets;
+}
+
+function buildAllDirectionsExportSheets(rows, report, exportKind, metadata) {
+  const sheets = [];
+  const targetKinds = exportKind === "all" ? ["class", "volume"] : [exportKind];
+
+  for (const targetKind of targetKinds) {
+    const kindFilteredRows = rowsForExportKind(rows, exportKind, targetKind);
+    if (!kindFilteredRows.length) continue;
+
+    const kindSuffix = exportKind === "all" ? `_${targetKind.toUpperCase()}` : "";
+    const totalsLabel = exportKind === "all" ? "Totals" : "Totals";
+
+    sheets.push(...buildDirectionBreakdownSheets({
+      rows: kindFilteredRows,
+      kind: targetKind,
+      metadata,
+      totalsLabel,
+      kindSuffix,
+    }));
+  }
+
+  return sheets;
+}
+
 function buildStructuredExport(inputRows, report) {
   const kind     = String(report?.kind || "volume").toLowerCase();
   const rows     = Array.isArray(inputRows) ? inputRows : [];
@@ -952,140 +1199,16 @@ function buildStructuredExport(inputRows, report) {
   const exportAllLocations  = !!report?.exportAllLocations;
   const exportKind          = String(report?.exportKind || kind).toLowerCase();
 
-  // ── All-locations scope ────────────────────────────────────
+  // ── All-locations scope (nested: loc → direction → loc total → project total) ──
   if (exportAllLocations) {
-    const byLocation = new Map();
-    for (const row of rows) {
-      const locationKey = String(
-        row?.__exportLocation ?? row?.loc_index ?? report?.locId ?? "",
-      ).trim() || "Unknown";
-      if (!byLocation.has(locationKey)) byLocation.set(locationKey, []);
-      byLocation.get(locationKey).push(row);
-    }
-    const locationKeys = [...byLocation.keys()].sort((a, b) => a.localeCompare(b));
-
-    if (exportKind === "all") {
-      const sheets = [];
-      for (const targetKind of ["class", "volume"]) {
-        const kindRows = rows.filter((row) => rowKind(row) === targetKind);
-        // For volume, also try deriving from class rows if native volume is absent
-        const effectiveKindRows = (targetKind === "volume" && kindRows.length === 0)
-          ? deriveVolumeFromClassRows(rows.filter((row) => rowKind(row) === "class"))
-          : kindRows;
-        if (!effectiveKindRows.length) continue;
-
-        const byKindLocation = new Map();
-        for (const row of effectiveKindRows) {
-          const locationKey = String(
-            row?.__exportLocation ?? row?.loc_index ?? report?.locId ?? "",
-          ).trim() || "Unknown";
-          if (!byKindLocation.has(locationKey)) byKindLocation.set(locationKey, []);
-          byKindLocation.get(locationKey).push(row);
-        }
-        for (const locationKey of [...byKindLocation.keys()].sort((a, b) => a.localeCompare(b))) {
-          const lr = byKindLocation.get(locationKey) || [];
-          sheets.push({
-            name: sanitizeSheetName(`${locationKey}_${targetKind.toUpperCase()}`),
-            aoa:  tableToSheetAoa(buildProjectMetadata(report, locationKey), tableForKind(targetKind, lr)),
-          });
-        }
-        sheets.push({
-          name: sanitizeSheetName(`Totals_${targetKind.toUpperCase()}`),
-          aoa:  tableToSheetAoa(buildProjectMetadata(report, "ALL"), tableForKind(targetKind, effectiveKindRows)),
-        });
-      }
-      if (sheets.length) return { useMultiSheet: true, sheets };
-    }
-
-    if (locationKeys.length > 1) {
-      const sheets = locationKeys.map((locationKey) => {
-        const lr           = resolveKindRows(byLocation.get(locationKey) || [], exportKind);
-        const locationTable = tableForKind(exportKind === "all" ? kind : exportKind, lr);
-        return {
-          name: sanitizeSheetName(locationKey),
-          aoa:  tableToSheetAoa(buildProjectMetadata(report, locationKey), locationTable),
-        };
-      });
-      const allLr      = resolveKindRows(rows, exportKind);
-      const totalsTable = tableForKind(exportKind === "all" ? kind : exportKind, allLr);
-      sheets.push({
-        name: "Totals",
-        aoa:  tableToSheetAoa(buildProjectMetadata(report, "ALL"), totalsTable),
-      });
-      return { useMultiSheet: true, sheets };
-    }
+    const sheets = buildAllLocationsExportSheets(rows, report, exportKind);
+    if (sheets.length) return { useMultiSheet: true, sheets };
   }
 
   // ── All-directions scope ────────────────────────────────────
   if (exportAllDirections) {
-    // Build per-direction maps; for volume exports, use derived rows if needed
-    const buildDirectionMap = (sourceRows) => {
-      const byDir = new Map();
-      for (const row of sourceRows) {
-        const key = String(row?.__exportDirection || "").trim().toUpperCase();
-        if (!key) continue;
-        if (!byDir.has(key)) byDir.set(key, []);
-        byDir.get(key).push(row);
-      }
-      return byDir;
-    };
-
-    if (exportKind === "all") {
-      const sheets = [];
-      for (const targetKind of ["class", "volume"]) {
-        const kindRows = rows.filter((row) => rowKind(row) === targetKind);
-        const effectiveKindRows = (targetKind === "volume" && kindRows.length === 0)
-          ? deriveVolumeFromClassRows(rows.filter((row) => rowKind(row) === "class"))
-          : kindRows;
-        if (!effectiveKindRows.length) continue;
-
-        const byKindDir    = buildDirectionMap(effectiveKindRows);
-        const keys         = sortDirectionKeys([...byKindDir.keys()]);
-        const movementCols = keys.map((k) => boundTokenToMovementCol(k));
-
-        for (const key of keys) {
-          const dr          = byKindDir.get(key) || [];
-          const movementCol = boundTokenToMovementCol(key);
-          const t = targetKind === "class"
-            ? buildClassTable(dr)
-            : buildVolumeTableSingleDirection(dr, movementCol);
-          sheets.push({
-            name: sanitizeSheetName(`${key}_${targetKind.toUpperCase()}`),
-            aoa:  tableToSheetAoa(metadata, t),
-          });
-        }
-        const totalsTable = targetKind === "class"
-          ? buildClassTable(effectiveKindRows)
-          : buildVolumeTotalsTable(effectiveKindRows, movementCols);
-        sheets.push({
-          name: sanitizeSheetName(`Totals_${targetKind.toUpperCase()}`),
-          aoa:  tableToSheetAoa(metadata, totalsTable),
-        });
-      }
-      if (sheets.length) return { useMultiSheet: true, sheets };
-    }
-
-    // Single kind (class or volume)
-    const kindFilteredRows = resolveKindRows(rows, exportKind);
-    const byDirection      = buildDirectionMap(kindFilteredRows);
-    const directionKeys    = sortDirectionKeys([...byDirection.keys()]);
-
-    if (directionKeys.length > 1) {
-      const movementCols = directionKeys.map((k) => boundTokenToMovementCol(k));
-      const sheets       = directionKeys.map((key) => {
-        const dr          = byDirection.get(key) || [];
-        const movementCol = boundTokenToMovementCol(key);
-        const t = exportKind === "class"
-          ? buildClassTable(dr)
-          : buildVolumeTableSingleDirection(dr, movementCol);
-        return { name: sanitizeSheetName(key), aoa: tableToSheetAoa(metadata, t) };
-      });
-      const totalsTable = exportKind === "class"
-        ? buildClassTable(kindFilteredRows)
-        : buildVolumeTotalsTable(kindFilteredRows, movementCols);
-      sheets.push({ name: "Totals", aoa: tableToSheetAoa(metadata, totalsTable) });
-      return { useMultiSheet: true, sheets };
-    }
+    const sheets = buildAllDirectionsExportSheets(rows, report, exportKind, metadata);
+    if (sheets.length) return { useMultiSheet: true, sheets };
   }
 
   // ── Single-file fallback ────────────────────────────────────

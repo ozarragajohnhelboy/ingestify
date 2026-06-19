@@ -1,5 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MANUAL_COUNT_FOLDERS } from "../lib/uploadConstants.js";
+import BtFlowCompareMap from "./BtFlowCompareMap.jsx";
+import {
+  activePeriodsForRange,
+  detectFlowType,
+  findCardinalNeighborPairs,
+  FLOW_COMPARE_PERIOD_OPTIONS,
+  FLOW_COMPARE_SKIP_TYPES,
+  locationLabel,
+  nearestAvailableTime,
+  newMapPinId,
+  PERIOD_DEFAULTS,
+  recyclePinCode,
+  resolveFileForPin,
+  takeNextPinCode,
+  extractLocIndexesFromFiles,
+  isPointInBounds,
+} from "../lib/flowCompareCore.js";
 
 /**
  * Flow Comparison — drag-and-drop intersection grid (Excel All Flow layout).
@@ -70,17 +86,6 @@ function edgeComparePairs(edgeA, edgeB) {
 const H_COMPARE_PAIRS = edgeComparePairs("right", "left");
 const V_COMPARE_PAIRS = edgeComparePairs("bottom", "top");
 
-const PERIOD_DEFAULTS = {
-  AM:   { from: 6  * 60, to: 9  * 60 },
-  NOON: { from: 11 * 60, to: 13 * 60 },
-  PM:   { from: 16 * 60, to: 18 * 60 },
-};
-
-const PEDS_TYPE = "Peds";
-const FLOW_TYPE_TOKENS = [...MANUAL_COUNT_FOLDERS]
-  .filter((t) => t !== PEDS_TYPE)
-  .sort((a, b) => b.length - a.length);
-const START_GRID_COLS = 4;
 const PEDS_MOVEMENT_RE = /^[NSEW][NSEW]B$/i;
 
 const NODE_W = 275;
@@ -113,14 +118,6 @@ function spreadPairCenters(c1, c2, w1, w2, gap = 10) {
 }
 
 /* ─── helpers ───────────────────────────────────────────────────────── */
-function detectFlowType(fileName) {
-  const name = String(fileName || "").toLowerCase();
-  for (const token of FLOW_TYPE_TOKENS) {
-    if (name.includes(token.toLowerCase())) return token;
-  }
-  return "Other";
-}
-
 /** Peds CSV uses NEB/NWB/… columns — excluded from All Flow. */
 function isPedsMovementFile(file) {
   const movements = file?.movements || [];
@@ -139,10 +136,6 @@ function isFlowCompareFile(file) {
   return true;
 }
 
-function locationLabel(fileName) {
-  return String(fileName || "").replace(/\.[^.]+$/, "").trim() || "—";
-}
-
 function intervalMinutes(label) {
   const m = String(label || "").match(/(\d{1,2}):(\d{2})/);
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
@@ -157,7 +150,7 @@ function minutesToHHMM(mins) {
 }
 
 function parseCount(raw) {
-  if (raw === "" || raw == null) return 0;
+  if (raw === "null" || raw === "" || raw == null) return null;
   const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
@@ -208,12 +201,21 @@ function movementTotals(file, fromMin, toMin) {
     const key = String(mv || "").trim().toUpperCase();
     if (!key) continue;
     let sum = 0;
+    let hasNull = false;
     const values = file?.series?.[mv]?.values || [];
     intervals.forEach((iv, i) => {
       const mins = intervalMinutes(iv);
-      if (mins != null && mins >= fromMin && mins <= toMin) sum += Number(values[i]) || 0;
+      if (mins != null && mins >= fromMin && mins <= toMin) {
+        const v = values[i];
+        if (v === null) {
+          hasNull = true;
+          return;
+        }
+        if (v === undefined) return;
+        sum += Number(v);
+      }
     });
-    totals[key] = sum;
+    totals[key] = hasNull ? null : sum;
   }
   return totals;
 }
@@ -251,7 +253,12 @@ const SLOT_FLOW = {
 
 function sumMovements(totals, movements) {
   let sum = 0;
-  for (const mv of movements) sum += totals[mv] ?? 0;
+  for (const mv of movements) {
+    if (!Object.prototype.hasOwnProperty.call(totals, mv)) continue;
+    const t = totals[mv];
+    if (t === null) return null;
+    sum += t;
+  }
   return sum;
 }
 
@@ -276,7 +283,8 @@ function startSlotValues(file, fromMin, toMin) {
   const totals = movementTotals(file, fromMin, toMin);
   const values = {};
   for (const slotKey of FLOW_SLOT_ORDER) {
-    values[slotKey] = String(flowValueForSlot(totals, slotKey));
+    const v = flowValueForSlot(totals, slotKey);
+    values[slotKey] = v === null ? "null" : String(v);
   }
   return values;
 }
@@ -334,7 +342,8 @@ function intervalSlotValues(file, idx) {
   const counts = {};
   for (const mv of file?.movements || []) {
     const key = String(mv).trim().toUpperCase();
-    counts[key] = Number(file?.series?.[mv]?.values?.[idx]) || 0;
+    const raw = file?.series?.[mv]?.values?.[idx];
+    counts[key] = raw === null ? null : Number(raw ?? 0);
   }
   const vals = {};
   for (const sk of FLOW_SLOT_ORDER) {
@@ -389,7 +398,7 @@ function scaleSlotInRows(rows, slot, side, target) {
 }
 
 function parseCountOrNull(raw) {
-  if (raw === "" || raw == null) return null;
+  if (raw === "null" || raw === "" || raw == null) return null;
   const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
@@ -450,20 +459,27 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
         </thead>
         <tbody>
           {rows.map((r) => {
-            const a = r.aVals[slotA] ?? 0;
-            const b = r.bVals[slotB] ?? 0;
-            const dif = b - a;
-            totalDif += dif; totalA += a; totalB += b;
-            const difCls = dif === 0
+            const a = r.aVals[slotA];
+            const b = r.bVals[slotB];
+            const dif = a == null || b == null ? null : b - a;
+            if (dif != null) {
+              totalDif += dif;
+              totalA += a;
+              totalB += b;
+            }
+            const difCls = dif == null
               ? (d ? "text-slate-500" : "text-slate-400")
-              : dif > 0 ? "text-emerald-500" : "text-red-400";
+              : dif === 0
+                ? (d ? "text-slate-500" : "text-slate-400")
+                : dif > 0 ? "text-emerald-500" : "text-red-400";
+            const fmt = (v) => (v == null ? "null" : v);
             return (
               <tr key={r.label} className={d ? "hover:bg-[#0d1a2e]/60" : "hover:bg-slate-50"}>
                 <td className={tdTime}>{minutesToHHMM(intervalMinutes(r.label))}</td>
-                <td className={`${tdCls} ${difCls}`}>{dif}</td>
-                <td className={`${tdCls} ${difCls}`}>{dif}</td>
-                <td className={tdCls}>{a}</td>
-                <td className={tdCls}>{b}</td>
+                <td className={`${tdCls} ${difCls}`}>{fmt(dif)}</td>
+                <td className={`${tdCls} ${difCls}`}>{fmt(dif)}</td>
+                <td className={tdCls}>{fmt(a)}</td>
+                <td className={tdCls}>{fmt(b)}</td>
               </tr>
             );
           })}
@@ -565,10 +581,10 @@ function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
           </span>
           <div className="min-w-0 flex-1">
             <h2 id="flow-clear-confirm-title" className={`text-base font-bold ${theme.text}`}>
-              Clear all flow data?
+              Clear all pins?
             </h2>
             <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
-              This will empty all values in the grid and reset your Iterate selections. This cannot be undone.
+              This removes every pin from the map. Period, type, and time settings stay as they are. The next pin will start again at 001.
             </p>
           </div>
         </div>
@@ -599,149 +615,6 @@ function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
   );
 }
 
-/* ─── Zoom control (Excel-style − slider +) ─────────────────────────── */
-function FlowZoomControl({ zoom, onZoomChange, d }) {
-  const pct = Math.round(zoom * 100);
-  const border = d ? "border-[#1e3052] bg-[#0d1a2e]/95" : "border-slate-200 bg-white/95";
-  const btn = d
-    ? "text-slate-300 hover:bg-[#1e3052] disabled:text-slate-600"
-    : "text-slate-600 hover:bg-slate-100 disabled:text-slate-300";
-  const label = d ? "text-slate-400" : "text-slate-500";
-
-  return (
-    <div
-      className={`pointer-events-auto flex items-center gap-1 rounded-lg border px-1.5 py-1 shadow-md backdrop-blur-sm ${border}`}
-      onMouseDown={(e) => e.stopPropagation()}
-    >
-      <button
-        type="button"
-        aria-label="Zoom out"
-        disabled={zoom <= ZOOM_MIN}
-        onClick={() => onZoomChange(clampZoom(zoom - ZOOM_BTN_STEP))}
-        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-base font-bold leading-none transition-colors disabled:cursor-not-allowed ${btn}`}
-      >
-        −
-      </button>
-      <input
-        type="range"
-        min={ZOOM_MIN * 100}
-        max={ZOOM_MAX * 100}
-        step={1}
-        value={pct}
-        onChange={(e) => onZoomChange(clampZoom(Number(e.target.value) / 100))}
-        aria-label="Zoom level"
-        className={`h-1.5 w-28 cursor-pointer appearance-none rounded-full accent-blue-600 ${
-          d ? "bg-[#1e3052]" : "bg-slate-200"
-        }`}
-      />
-      <button
-        type="button"
-        aria-label="Zoom in"
-        disabled={zoom >= ZOOM_MAX}
-        onClick={() => onZoomChange(clampZoom(zoom + ZOOM_BTN_STEP))}
-        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-base font-bold leading-none transition-colors disabled:cursor-not-allowed ${btn}`}
-      >
-        +
-      </button>
-      <span className={`w-9 shrink-0 text-right font-mono text-[11px] tabular-nums ${label}`}>
-        {pct}%
-      </span>
-    </div>
-  );
-}
-
-/* ─── FlowNode ──────────────────────────────────────────────────────── */
-function FlowNode({
-  label, values, visibleSlots, onLabelChange, onChange, theme, d, isDragging,
-  checked, onCheckedChange, onMouseDown,
-}) {
-  const inputCls = `w-14 rounded border text-center text-[13px] font-mono tabular-nums py-1 focus:outline-none focus:ring-1 ${theme.input} ${theme.inputFocus}`;
-  const slotSet = new Set(visibleSlots);
-  const labelRef = useRef(null);
-
-  useEffect(() => {
-    const el = labelRef.current;
-    if (el && document.activeElement !== el) el.textContent = label;
-  }, [label]);
-
-  const labelCls = `absolute flex items-center justify-center overflow-hidden rounded-lg border-2 px-1 text-center text-[12px] font-bold leading-tight break-words outline-none focus:ring-2 ${theme.inputFocus} ${
-    d
-      ? "bg-[#1d1733] border-violet-800/60 text-violet-200"
-      : "bg-violet-100 border-violet-300 text-violet-800"
-  }`;
-
-  return (
-    <div
-      data-flow-node
-      onMouseDown={onMouseDown}
-      style={{
-        width: NODE_W,
-        height: NODE_H,
-        cursor: isDragging ? "grabbing" : "grab",
-        userSelect: "none",
-        opacity: isDragging ? 0.35 : 1,
-      }}
-      className={`relative overflow-hidden rounded-xl border shadow-sm transition-shadow ${
-        checked
-          ? "ring-2 ring-yellow-400/90 shadow-[0_0_0_3px_rgba(250,204,21,0.4),0_4px_16px_rgba(250,204,21,0.3)]"
-          : ""
-      } ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"}`}
-    >
-      <label
-        className="absolute right-2 top-2 z-20 flex cursor-pointer items-center justify-center"
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
-        title="Include in Iterate"
-      >
-        <input
-          type="checkbox"
-          checked={checked}
-          onChange={(e) => onCheckedChange(e.target.checked)}
-          className="h-4 w-4 cursor-pointer rounded border-slate-400 accent-yellow-500"
-          aria-label={`Include ${label} in Iterate`}
-        />
-      </label>
-
-      {/* Center — intersection ID (full-size box, wrapped + centered text) */}
-      <div
-        ref={labelRef}
-        role="textbox"
-        contentEditable
-        suppressContentEditableWarning
-        onInput={(e) => onLabelChange(e.currentTarget.innerText)}
-        onMouseDown={(e) => e.stopPropagation()}
-        title="Click to edit location name"
-        className={labelCls}
-        style={{ left: "30%", top: "30%", width: "40%", height: "40%" }}
-      />
-
-      {/* 8 fixed slots — absolute positions match Excel 5×5 block */}
-      {FLOW_SLOT_ORDER.map((mvKey) => {
-        if (!slotSet.has(mvKey)) return null;
-        const layout = SLOT_LAYOUT[mvKey];
-        const { x, y } = slotPixel(mvKey);
-        return (
-          <div
-            key={mvKey}
-            className="absolute"
-            style={{ left: x, top: y, transform: "translate(-50%, -50%)" }}
-          >
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              value={values?.[mvKey] ?? ""}
-              onChange={(e) => onChange(mvKey, onlyDigits(e.target.value))}
-              onMouseDown={(e) => e.stopPropagation()}
-              className={inputCls}
-              aria-label={`${label} ${layout.label}`}
-            />
-          </div>
-        );
-      })}
-    </div>
-  );
-}
 
 /* ─── Modal ─────────────────────────────────────────────────────────── */
 export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d }) {
@@ -761,33 +634,41 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     const set = new Set();
     for (const f of files) {
       if (!isFlowCompareFile(f)) continue;
-      set.add(detectFlowType(f.file_name));
+      const t = detectFlowType(f.file_name);
+      if (t && !FLOW_COMPARE_SKIP_TYPES.has(t)) set.add(t);
     }
     return [...set].sort();
   }, [files]);
 
   const [selectedType, setSelectedType] = useState(null);
-  const [period, setPeriod] = useState("AM");
+  const [activePeriods, setActivePeriods] = useState(["AM"]);
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
   const [cells, setCells] = useState({});
   const [labels, setLabels] = useState({});
-  const [positions, setPositions] = useState({});
+  const [mapPins, setMapPins] = useState([]);
   const [nodeSlots, setNodeSlots] = useState({}); // { [key]: string[] }
   const [nodeKeys, setNodeKeys] = useState([]);
-  const [populated, setPopulated] = useState(false);
+  const [pinNameEdits, setPinNameEdits] = useState({});
+  const releasedPinCodesRef = useRef([]);
+  const mapPinsRef = useRef([]);
+  const locationScopeBoundsRef = useRef(null);
 
-  const dragRef = useRef(null);
-  const panRef = useRef(null);
-  const layoutRef = useRef({ cellW: NODE_W + MIN_H_GAP, cellH: NODE_H + MIN_V_GAP });
-  const scrollRef = useRef(null);
-  const zoomRef = useRef(1);
-  const [dragState, setDragState] = useState(null);
-  const [zoom, setZoom] = useState(1);
-  const [isPanning, setIsPanning] = useState(false);
-  const [iterateView, setIterateView] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [mapSessionKey, setMapSessionKey] = useState(0);
+
+  useEffect(() => {
+    mapPinsRef.current = mapPins;
+  }, [mapPins]);
+
+  // Derived: true as soon as any pin has matched a file (no separate setState needed)
+  const populated = nodeKeys.length > 0;
+
+  const fileForPinName = useCallback((name) => {
+    const fileKey = resolveFileForPin(name, selectedType, files);
+    return files.find((file) => file.file_name === fileKey) || null;
+  }, [files, selectedType]);
 
   const toggleNodeSelection = useCallback((key, on) => {
     setSelectedKeys((prev) => {
@@ -796,26 +677,148 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     });
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    setSelectedType((p) => (p && types.includes(p) ? p : types[0] ?? null));
-    setCells({}); setLabels({}); setPositions({}); setNodeSlots({});
-    setNodeKeys([]); setPopulated(false); setIterateView(false); setSelectedKeys([]);
-    setShowClearConfirm(false);
-    dragRef.current = null; setDragState(null);
-    panRef.current = null; setIsPanning(false);
-    zoomRef.current = 1;
-    setZoom(1);
-  }, [open, types]);
+  const clearPinFlowData = useCallback((pinId) => {
+    setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setNodeSlots((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setNodeKeys((prev) => prev.filter((key) => key !== pinId));
+    toggleNodeSelection(pinId, false);
+  }, [toggleNodeSelection]);
+
+  const applyPinData = useCallback((pinId, name) => {
+    const pin = mapPinsRef.current.find((p) => p.id === pinId);
+    if (pin?.inScope === false) {
+      clearPinFlowData(pinId);
+      return;
+    }
+    if (fromMin == null || toMin == null) return;
+    const file = fileForPinName(name);
+    if (!file) {
+      setNodeSlots((prev) => {
+        const next = { ...prev };
+        delete next[pinId];
+        return next;
+      });
+      setCells((prev) => {
+        const next = { ...prev };
+        delete next[pinId];
+        return next;
+      });
+      setNodeKeys((prev) => prev.filter((key) => key !== pinId));
+      return;
+    }
+    const slots = visibleSlotsForFile(file);
+    const computed = startSlotValues(file, fromMin, toMin);
+    const cellData = emptyCells(slots);
+    slots.forEach((slotKey) => {
+      const v = computed[slotKey];
+      cellData[slotKey] = v === "null" ? "null" : String(v ?? "0");
+    });
+    setNodeSlots((prev) => ({ ...prev, [pinId]: slots }));
+    setCells((prev) => ({ ...prev, [pinId]: cellData }));
+    setNodeKeys((prev) => (prev.includes(pinId) ? prev : [...prev, pinId]));
+  }, [clearPinFlowData, fileForPinName, fromMin, toMin]);
+
+  const syncReleasedPinCodes = useCallback((codes) => {
+    releasedPinCodesRef.current = codes;
+  }, []);
+
+  const handleAddPin = useCallback((lat, lng, { inScope = true } = {}) => {
+    const id = newMapPinId();
+    setLabels((prevLabels) => {
+      const { code, remaining } = takeNextPinCode(prevLabels, releasedPinCodesRef.current);
+      syncReleasedPinCodes(remaining);
+      setMapPins((prev) => [...prev, { id, lat, lng, inScope: inScope !== false }]);
+      return { ...prevLabels, [id]: code };
+    });
+  }, [syncReleasedPinCodes]);
+
+  const handleScopeBoundsUpdated = useCallback((bounds) => {
+    locationScopeBoundsRef.current = bounds;
+    setMapPins((prev) => {
+      let changed = false;
+      const next = prev.map((pin) => {
+        const inScope = !bounds || isPointInBounds(pin.lat, pin.lng, bounds);
+        if (pin.inScope !== inScope) changed = true;
+        return pin.inScope === inScope ? pin : { ...pin, inScope };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
 
   useEffect(() => {
+    mapPins.forEach((pin) => {
+      if (pin.inScope === false) clearPinFlowData(pin.id);
+    });
+  }, [mapPins, clearPinFlowData]);
+
+  const handleRemovePin = useCallback((pinId) => {
+    const code = labels[pinId];
+    if (code) {
+      syncReleasedPinCodes(recyclePinCode(releasedPinCodesRef.current, code));
+    }
+    setMapPins((prev) => prev.filter((pin) => pin.id !== pinId));
+    setCells((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setNodeSlots((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setNodeKeys((prev) => prev.filter((key) => key !== pinId));
+    setLabels((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setPinNameEdits((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    toggleNodeSelection(pinId, false);
+  }, [labels, syncReleasedPinCodes, toggleNodeSelection]);
+
+  const handlePinNameChange = useCallback((pinId, name, commit = false) => {
+    setPinNameEdits((prev) => ({ ...prev, [pinId]: name }));
+    if (commit) applyPinData(pinId, name.trim());
+  }, [applyPinData]);
+
+  useEffect(() => {
+    if (!open) return;
+    setMapSessionKey((k) => k + 1);
+    setSelectedType((p) => (p && types.includes(p) ? p : types[0] ?? null));
+    setCells({}); setLabels({}); setMapPins([]);
+    setNodeSlots({});
+    setNodeKeys([]); setSelectedKeys([]);
+    setPinNameEdits({});
+    syncReleasedPinCodes([]);
+    locationScopeBoundsRef.current = null;
+    setShowClearConfirm(false);
+    setActivePeriods(["AM"]);
+    setFromMin(null);
+    setToMin(null);
+  }, [open, types, syncReleasedPinCodes]);
+
+  const applyPeriodPreset = useCallback((nextPeriod) => {
+    setActivePeriods([nextPeriod]);
     if (!availableTimes.length) return;
-    const want = PERIOD_DEFAULTS[period] || PERIOD_DEFAULTS.AM;
-    const nearest = (t) =>
-      availableTimes.reduce((b, x) => (Math.abs(x - t) < Math.abs(b - t) ? x : b), availableTimes[0]);
-    setFromMin(nearest(want.from));
-    setToMin(nearest(want.to));
-  }, [period, availableTimes]);
+    if (nextPeriod === "WHOLE_DAY") {
+      setFromMin(availableTimes[0]);
+      setToMin(availableTimes[availableTimes.length - 1]);
+      return;
+    }
+    const want = PERIOD_DEFAULTS[nextPeriod] || PERIOD_DEFAULTS.AM;
+    setFromMin(nearestAvailableTime(want.from, availableTimes));
+    setToMin(nearestAvailableTime(want.to, availableTimes));
+  }, [availableTimes]);
+
+  useEffect(() => {
+    if (!availableTimes.length || fromMin != null) return;
+    applyPeriodPreset("AM");
+  }, [availableTimes, fromMin, applyPeriodPreset]);
+
+  const syncActivePeriodsFromRange = useCallback((from, to) => {
+    setActivePeriods(activePeriodsForRange(from, to, availableTimes));
+  }, [availableTimes]);
+
+  const handleFromMinChange = useCallback((value) => {
+    const nextFrom = Number(value);
+    setFromMin(nextFrom);
+    syncActivePeriodsFromRange(nextFrom, toMin ?? nextFrom);
+  }, [syncActivePeriodsFromRange, toMin]);
+
+  const handleToMinChange = useCallback((value) => {
+    const nextTo = Number(value);
+    setToMin(nextTo);
+    syncActivePeriodsFromRange(fromMin ?? nextTo, nextTo);
+  }, [syncActivePeriodsFromRange, fromMin]);
 
   const nodes = useMemo(() => {
     if (!selectedType) return [];
@@ -824,56 +827,68 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
       .map((f) => ({ key: f.file_name, label: locationLabel(f.file_name), ref: f }));
   }, [files, selectedType]);
 
+  const fileLocIndexes = useMemo(() => extractLocIndexesFromFiles(files), [files]);
+
+  const pinMatchName = useCallback((pinId) => {
+    const edited = pinNameEdits[pinId];
+    if (edited != null && String(edited).trim() !== "") return String(edited).trim();
+    return String(labels[pinId] || "").trim();
+  }, [pinNameEdits, labels]);
+
   const reloadCellValues = useCallback((from, to) => {
     if (from == null || to == null) return;
     setCells((prev) => {
       const nc = { ...prev };
       nodeKeys.forEach((key) => {
-        const file = files.find((f) => f.file_name === key);
+        const pinName = pinMatchName(key);
+        const file = fileForPinName(pinName);
         const slots = nodeSlots[key] || [];
         if (!file) return;
         const computed = startSlotValues(file, from, to);
         const cellData = emptyCells(slots);
-        slots.forEach((k) => { cellData[k] = computed[k] ?? "0"; });
+        slots.forEach((slotKey) => {
+      const v = computed[slotKey];
+      cellData[slotKey] = v === "null" ? "null" : String(v ?? "0");
+    });
         nc[key] = cellData;
       });
       return nc;
     });
-  }, [nodeKeys, nodeSlots, files]);
+  }, [nodeKeys, nodeSlots, pinMatchName, fileForPinName]);
 
-  const loadFromCsv = () => {
-    if (fromMin == null || toMin == null) return;
-    const cols = START_GRID_COLS;
-    const nc = {}, nl = {}, np = {}, ns = {};
-    nodes.forEach((node, i) => {
-      const slots = visibleSlotsForFile(node.ref);
-      const computed = startSlotValues(node.ref, fromMin, toMin);
-      const cellData = emptyCells(slots);
-      slots.forEach((k) => { cellData[k] = computed[k] ?? "0"; });
-      nc[node.key] = cellData;
-      nl[node.key] = labels[node.key] ?? node.label;
-      np[node.key] = { col: i % cols, row: Math.floor(i / cols) };
-      ns[node.key] = slots;
+  const handleTypeChange = useCallback((nextType) => {
+    setSelectedType(nextType);
+    setCells({});
+    setNodeSlots({});
+    setNodeKeys([]);
+    setPinNameEdits({});
+  }, []);
+
+  // Load pin values once time window is ready or when pins / codes change
+  useEffect(() => {
+    if (fromMin == null || toMin == null || !mapPins.length) return;
+    mapPins.forEach((pin) => {
+      if (pin.inScope === false) return;
+      const name = (labels[pin.id] || "").trim();
+      if (name) applyPinData(pin.id, name);
     });
-    setCells(nc); setLabels(nl); setPositions(np); setNodeSlots(ns);
-    setNodeKeys(nodes.map((n) => n.key));
-    setPopulated(true);
-  };
+  }, [fromMin, toMin, mapPins, labels, applyPinData]);
+
+  useEffect(() => {
+    if (!selectedType || !mapPins.length) return;
+    mapPins.forEach((pin) => {
+      if (pin.inScope === false) return;
+      const name = (labels[pin.id] || "").trim();
+      if (name) applyPinData(pin.id, name);
+    });
+    // Re-apply slot data when vehicle type changes; pin lat/lng stay fixed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedType]);
 
   useEffect(() => {
     if (!populated || fromMin == null || toMin == null || !nodeKeys.length) return;
     reloadCellValues(fromMin, toMin);
   }, [fromMin, toMin, populated, nodeKeys.length, reloadCellValues]);
-
-  const handleStart = () => {
-    if (!populated) loadFromCsv();
-    setIterateView(false);
-  };
-
-  const handleIterate = () => {
-    if (!populated) loadFromCsv();
-    setIterateView(true);
-  };
 
   const buildSectionRows = useCallback((fileA, fileB, keyA, keyB, sectionDefs) => {
     return sectionDefs.map((sec) => ({
@@ -891,337 +906,83 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     }));
   }, [fromMin, toMin, cells]);
 
-  const clearAll = () => {
-    setCells((prev) => {
-      const next = {};
-      nodeKeys.forEach((k) => { next[k] = emptyCells(nodeSlots[k] || []); });
-      return next;
-    });
-    setIterateView(false);
+  const clearPinsOnly = () => {
+    setMapPins([]);
+    setCells({});
+    setNodeSlots({});
+    setNodeKeys([]);
+    setLabels({});
+    setPinNameEdits({});
     setSelectedKeys([]);
+    syncReleasedPinCodes([]);
   };
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
 
-  const nodeFileMap = useMemo(() => {
-    const m = {};
-    nodes.forEach((n) => { m[n.key] = n; });
-    return m;
-  }, [nodes]);
+  const pinFileMap = useMemo(() => {
+    const map = {};
+    mapPins.forEach((pin) => {
+      const file = fileForPinName(pinMatchName(pin.id));
+      if (file) map[pin.id] = file;
+    });
+    return map;
+  }, [mapPins, pinMatchName, fileForPinName]);
+
+  const pinDisplayNames = useMemo(() => {
+    const map = {};
+    mapPins.forEach((pin) => {
+      if (pinNameEdits[pin.id] != null && pinNameEdits[pin.id] !== "") {
+        map[pin.id] = pinNameEdits[pin.id];
+        return;
+      }
+      const file = pinFileMap[pin.id];
+      map[pin.id] = file
+        ? locationLabel(file.file_name)
+        : (labels[pin.id] || "");
+    });
+    return map;
+  }, [mapPins, pinFileMap, labels, pinNameEdits]);
 
   const iteratePairs = useMemo(() => {
-    if (!populated || fromMin == null || toMin == null || selectedSet.size === 0) return [];
-    const posMap = {};
-    nodeKeys.forEach((k) => {
-      const p = positions[k];
-      if (p) posMap[`${p.col}_${p.row}`] = k;
-    });
+    if (!populated || fromMin == null || toMin == null || selectedSet.size < 2) return [];
+    const { horizontal, vertical } = findCardinalNeighborPairs(mapPins);
     const pairs = [];
     const seen = new Set();
-    nodeKeys.forEach((k) => {
-      if (!selectedSet.has(k)) return;
-      const p = positions[k];
-      if (!p) return;
-      const rightKey = posMap[`${p.col + 1}_${p.row}`];
-      if (rightKey && selectedSet.has(rightKey) && !seen.has(`h_${k}_${rightKey}`)) {
-        seen.add(`h_${k}_${rightKey}`);
-        const fileA = nodeFileMap[k]?.ref;
-        const fileB = nodeFileMap[rightKey]?.ref;
-        if (fileA && fileB) {
-          pairs.push({
-            labelA: labels[k] ?? k,
-            labelB: labels[rightKey] ?? rightKey,
-            sections: buildSectionRows(fileA, fileB, k, rightKey, H_ITER_SECTIONS),
-          });
-        }
-      }
-      const belowKey = posMap[`${p.col}_${p.row + 1}`];
-      if (belowKey && selectedSet.has(belowKey) && !seen.has(`v_${k}_${belowKey}`)) {
-        seen.add(`v_${k}_${belowKey}`);
-        const fileA = nodeFileMap[k]?.ref;
-        const fileB = nodeFileMap[belowKey]?.ref;
-        if (fileA && fileB) {
-          pairs.push({
-            labelA: labels[k] ?? k,
-            labelB: labels[belowKey] ?? belowKey,
-            sections: buildSectionRows(fileA, fileB, k, belowKey, V_ITER_SECTIONS),
-          });
-        }
+
+    horizontal.forEach(({ west, east }) => {
+      if (!selectedSet.has(west.id) || !selectedSet.has(east.id)) return;
+      const pairKey = `h_${west.id}_${east.id}`;
+      if (seen.has(pairKey)) return;
+      seen.add(pairKey);
+      const fileA = pinFileMap[west.id];
+      const fileB = pinFileMap[east.id];
+      if (fileA && fileB) {
+        pairs.push({
+          labelA: pinDisplayNames[west.id] || pinMatchName(west.id) || west.id,
+          labelB: pinDisplayNames[east.id] || pinMatchName(east.id) || east.id,
+          sections: buildSectionRows(fileA, fileB, west.id, east.id, H_ITER_SECTIONS),
+        });
       }
     });
+
+    vertical.forEach(({ north, south }) => {
+      if (!selectedSet.has(north.id) || !selectedSet.has(south.id)) return;
+      const pairKey = `v_${north.id}_${south.id}`;
+      if (seen.has(pairKey)) return;
+      seen.add(pairKey);
+      const fileA = pinFileMap[north.id];
+      const fileB = pinFileMap[south.id];
+      if (fileA && fileB) {
+        pairs.push({
+          labelA: pinDisplayNames[north.id] || pinMatchName(north.id) || north.id,
+          labelB: pinDisplayNames[south.id] || pinMatchName(south.id) || south.id,
+          sections: buildSectionRows(fileA, fileB, north.id, south.id, V_ITER_SECTIONS),
+        });
+      }
+    });
+
     return pairs;
-  }, [populated, nodeKeys, positions, nodeFileMap, labels, fromMin, toMin, buildSectionRows, selectedSet]);
-
-  const updateCell = (k, mv, val) =>
-    setCells((p) => ({ ...p, [k]: { ...(p[k] || {}), [mv]: val } }));
-  const updateLabel = (k, val) => setLabels((p) => ({ ...p, [k]: val }));
-
-  const applyZoom = useCallback((next, anchor) => {
-    const el = scrollRef.current;
-    const prev = zoomRef.current;
-    const clamped = clampZoom(next);
-    if (clamped === prev) return;
-    const ratio = clamped / prev;
-    zoomRef.current = clamped;
-    setZoom(clamped);
-    if (!el) return;
-    requestAnimationFrame(() => {
-      if (anchor?.clientX != null) {
-        const rect = el.getBoundingClientRect();
-        const cursorX = anchor.clientX - rect.left + el.scrollLeft;
-        const cursorY = anchor.clientY - rect.top + el.scrollTop;
-        el.scrollLeft = cursorX * ratio - (anchor.clientX - rect.left);
-        el.scrollTop = cursorY * ratio - (anchor.clientY - rect.top);
-      } else {
-        const viewCX = el.scrollLeft + el.clientWidth / 2;
-        const viewCY = el.scrollTop + el.clientHeight / 2;
-        el.scrollLeft = viewCX * ratio - el.clientWidth / 2;
-        el.scrollTop = viewCY * ratio - el.clientHeight / 2;
-      }
-    });
-  }, []);
-
-  const startPan = useCallback((e) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    panRef.current = {
-      startMX: e.clientX,
-      startMY: e.clientY,
-      startScrollL: el.scrollLeft,
-      startScrollT: el.scrollTop,
-    };
-    setIsPanning(true);
-  }, []);
-
-  const handlePanMouseDownCapture = useCallback((e) => {
-    if (e.button !== 0) return;
-    if (e.target.closest("[data-flow-node], input, select, textarea, button, a")) return;
-
-    e.preventDefault();
-    e.stopPropagation();
-    startPan(e);
-  }, [startPan]);
-
-  const handleMouseDown = useCallback((key, e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const { col, row } = positions[key] || { col: 0, row: 0 };
-    dragRef.current = { key, startMX: e.clientX, startMY: e.clientY, startCol: col, startRow: row, snapCol: col, snapRow: row };
-    setDragState({ key, startCol: col, startRow: row, dx: 0, dy: 0, snapCol: col, snapRow: row });
-  }, [positions]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onMove = (e) => {
-      if (panRef.current) {
-        const el = scrollRef.current;
-        if (!el) return;
-        const { startMX, startMY, startScrollL, startScrollT } = panRef.current;
-        el.scrollLeft = startScrollL - (e.clientX - startMX);
-        el.scrollTop = startScrollT - (e.clientY - startMY);
-        return;
-      }
-      if (!dragRef.current) return;
-      const { cellW, cellH } = layoutRef.current;
-      const scale = zoomRef.current;
-      const { startMX, startMY, startCol, startRow } = dragRef.current;
-      const dx = e.clientX - startMX;
-      const dy = e.clientY - startMY;
-      const snapCol = Math.max(0, startCol + Math.round(dx / scale / cellW));
-      const snapRow = Math.max(0, startRow + Math.round(dy / scale / cellH));
-      dragRef.current.snapCol = snapCol;
-      dragRef.current.snapRow = snapRow;
-      setDragState({ key: dragRef.current.key, startCol, startRow, dx, dy, snapCol, snapRow });
-    };
-    const onUp = () => {
-      if (panRef.current) {
-        panRef.current = null;
-        setIsPanning(false);
-        return;
-      }
-      if (!dragRef.current) { setDragState(null); return; }
-      const { key, snapCol, snapRow } = dragRef.current;
-      dragRef.current = null;
-      setDragState(null);
-      setPositions((prev) => {
-        const swapKey = Object.keys(prev).find(
-          (k) => k !== key && prev[k].col === snapCol && prev[k].row === snapRow
-        );
-        const next = { ...prev, [key]: { col: snapCol, row: snapRow } };
-        if (swapKey) next[swapKey] = { col: prev[key].col, row: prev[key].row };
-        return next;
-      });
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [open]);
-
-  const panCursor = isPanning ? "cursor-grabbing" : "";
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !open) return;
-    const onWheel = (e) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const prev = zoomRef.current;
-      const next = clampZoom(prev + (e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP));
-      if (next === prev) return;
-      applyZoom(next, { clientX: e.clientX, clientY: e.clientY });
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [open, applyZoom]);
-
-  const layout = useMemo(() => {
-    const draggingKey = dragState?.key;
-    const posMap = {};
-    nodeKeys.forEach((k) => {
-      const p = positions[k];
-      if (p) posMap[`${p.col}_${p.row}`] = k;
-    });
-
-    const horizontalTexts = [];
-    const verticalEdges = [];
-
-    nodeKeys.forEach((k) => {
-      if (k === draggingKey) return;
-      const p = positions[k];
-      if (!p) return;
-      const slotsA = nodeSlots[k] || [];
-      const valsA = cells[k] || {};
-
-      const rightKey = posMap[`${p.col + 1}_${p.row}`];
-      if (rightKey && rightKey !== draggingKey) {
-        const slotsB = nodeSlots[rightKey] || [];
-        const valsB = cells[rightKey] || {};
-        H_COMPARE_PAIRS.forEach(({ aKey, bKey }) => {
-          if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) return;
-          const cmp = flowCompare(valsA[aKey], valsB[bKey]);
-          if (cmp.text) horizontalTexts.push(cmp.text);
-        });
-      }
-
-      const belowKey = posMap[`${p.col}_${p.row + 1}`];
-      if (belowKey && belowKey !== draggingKey) {
-        const slotsB = nodeSlots[belowKey] || [];
-        const valsB = cells[belowKey] || {};
-        const items = [];
-        V_COMPARE_PAIRS.forEach(({ aKey, bKey }) => {
-          if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) return;
-          const cmp = flowCompare(valsA[aKey], valsB[bKey]);
-          if (cmp.text) items.push({ aKey, bKey, cmp });
-        });
-        if (items.length) verticalEdges.push({ nodeKey: k, col: p.col, row: p.row, items });
-      }
-    });
-
-    let hGap = MIN_H_GAP;
-    for (const text of horizontalTexts) {
-      hGap = Math.max(hGap, estimateBadgeWidth(text) + 32);
-    }
-
-    let vGap = MIN_V_GAP;
-    for (const edge of verticalEdges) {
-      if (edge.items.length >= 2) {
-        const w0 = estimateBadgeWidth(edge.items[0].cmp.text);
-        const w1 = estimateBadgeWidth(edge.items[1].cmp.text);
-        const x0 = slotPixel(edge.items[0].aKey).x;
-        const x1 = slotPixel(edge.items[1].aKey).x;
-        const [cx0, cx1] = spreadPairCenters(x0, x1, w0, w1);
-        const span = Math.max(cx0 + w0 / 2, cx1 + w1 / 2) - Math.min(cx0 - w0 / 2, cx1 - w1 / 2);
-        hGap = Math.max(hGap, span + 24);
-      } else if (edge.items.length === 1) {
-        const w = estimateBadgeWidth(edge.items[0].cmp.text);
-        hGap = Math.max(hGap, w + 24);
-      }
-    }
-
-    const cellW = NODE_W + hGap;
-    const cellH = NODE_H + vGap;
-    const badges = [];
-
-    const tryBadge = (id, x, y, cmp) => {
-      if (cmp.text) badges.push({ id, x, y, result: cmp });
-    };
-
-    nodeKeys.forEach((k) => {
-      if (k === draggingKey) return;
-      const p = positions[k];
-      if (!p) return;
-      const slotsA = nodeSlots[k] || [];
-      const valsA = cells[k] || {};
-
-      const rightKey = posMap[`${p.col + 1}_${p.row}`];
-      if (rightKey && rightKey !== draggingKey) {
-        const slotsB = nodeSlots[rightKey] || [];
-        const valsB = cells[rightKey] || {};
-        H_COMPARE_PAIRS.forEach(({ aKey, bKey }) => {
-          if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) return;
-          const cmp = flowCompare(valsA[aKey], valsB[bKey]);
-          const { y } = slotPixel(aKey);
-          tryBadge(
-            `h_${k}_${aKey}_${bKey}`,
-            p.col * cellW + NODE_W + hGap / 2,
-            p.row * cellH + y,
-            cmp
-          );
-        });
-      }
-
-      const belowKey = posMap[`${p.col}_${p.row + 1}`];
-      if (belowKey && belowKey !== draggingKey) {
-        const slotsB = nodeSlots[belowKey] || [];
-        const valsB = cells[belowKey] || {};
-        const edgeItems = [];
-        V_COMPARE_PAIRS.forEach(({ aKey, bKey }) => {
-          if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) return;
-          const cmp = flowCompare(valsA[aKey], valsB[bKey]);
-          if (cmp.text) edgeItems.push({ aKey, bKey, cmp });
-        });
-
-        let xCenters = edgeItems.map((item) => slotPixel(item.aKey).x);
-        if (edgeItems.length === 2) {
-          const w0 = estimateBadgeWidth(edgeItems[0].cmp.text);
-          const w1 = estimateBadgeWidth(edgeItems[1].cmp.text);
-          xCenters = spreadPairCenters(xCenters[0], xCenters[1], w0, w1);
-        }
-
-        edgeItems.forEach((item, i) => {
-          const aPos = slotPixel(item.aKey);
-          const bPos = slotPixel(item.bKey);
-          const yTop = p.row * cellH + aPos.y;
-          const yBottom = (p.row + 1) * cellH + bPos.y;
-          tryBadge(
-            `v_${k}_${item.aKey}_${item.bKey}`,
-            p.col * cellW + xCenters[i],
-            (yTop + yBottom) / 2,
-            item.cmp
-          );
-        });
-      }
-    });
-
-    return { badges, cellW, cellH };
-  }, [nodeKeys, positions, cells, nodeSlots, dragState?.key]);
-
-  layoutRef.current = { cellW: layout.cellW, cellH: layout.cellH };
-
-  const canvasSize = useMemo(() => {
-    let mc = 0, mr = 0;
-    nodeKeys.forEach((k) => {
-      const p = positions[k];
-      if (p) { mc = Math.max(mc, p.col); mr = Math.max(mr, p.row); }
-    });
-    return {
-      w: (mc + 1) * layout.cellW + PAD * 2,
-      h: (mr + 1) * layout.cellH + PAD * 2,
-    };
-  }, [nodeKeys, positions, layout.cellW, layout.cellH]);
+  }, [populated, mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildSectionRows, selectedSet]);
 
   if (!open) return null;
 
@@ -1256,13 +1017,13 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
           <div className="flex flex-col gap-1">
             <span className={`text-[11px] font-semibold ${theme.textSub}`}>Period</span>
             <div className={`flex overflow-hidden rounded-lg border ${d ? "border-[#1e3052]" : "border-slate-300"}`}>
-              {["AM", "NOON", "PM"].map((p) => (
-                <button key={p} type="button" onClick={() => setPeriod(p)}
+              {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => (
+                <button key={p.id} type="button" onClick={() => applyPeriodPreset(p.id)}
                   className={`px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    period === p ? "bg-blue-600 text-white"
+                    activePeriods.includes(p.id) ? "bg-blue-600 text-white"
                       : d ? "text-slate-300 hover:bg-[#1e3052]/60" : "text-slate-600 hover:bg-slate-100"
                   }`}>
-                  {p}
+                  {p.label}
                 </button>
               ))}
             </div>
@@ -1270,14 +1031,14 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
 
           <label className="flex flex-col gap-1">
             <span className={`text-[11px] font-semibold ${theme.textSub}`}>From</span>
-            <select className={selectCls} value={fromMin ?? ""} onChange={(e) => setFromMin(Number(e.target.value))}>
+            <select className={selectCls} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
               {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
             </select>
           </label>
 
           <label className="flex flex-col gap-1">
             <span className={`text-[11px] font-semibold ${theme.textSub}`}>To</span>
-            <select className={selectCls} value={toMin ?? ""} onChange={(e) => setToMin(Number(e.target.value))}>
+            <select className={selectCls} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
               {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
             </select>
           </label>
@@ -1285,192 +1046,44 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
           <label className="flex flex-col gap-1">
             <span className={`text-[11px] font-semibold ${theme.textSub}`}>Type</span>
             <select className={selectCls} value={selectedType ?? ""}
-              onChange={(e) => { setSelectedType(e.target.value); setPopulated(false); setCells({}); }}>
+              onChange={(e) => handleTypeChange(e.target.value)}>
               {types.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
           </label>
-
-          <div className="ml-auto flex items-end gap-2">
-            <button
-              type="button"
-              onClick={handleStart}
-              disabled={!nodes.length || fromMin == null}
-              className={`rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                populated && !iterateView ? theme.btn : btnGhost
-              }`}
-            >
-              Start
-            </button>
-            <button
-              type="button"
-              onClick={handleIterate}
-              disabled={!populated || fromMin == null || selectedKeys.length === 0}
-              title={selectedKeys.length === 0 ? "Check at least one location to Iterate" : undefined}
-              className={`rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                populated && iterateView ? theme.btn : btnGhost
-              }`}
-            >
-              Iterate
-            </button>
-            <button type="button" onClick={() => setShowClearConfirm(true)} disabled={!nodeKeys.length}
-              className={`rounded-lg border px-4 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${btnGhost}`}>
-              Clear
-            </button>
-          </div>
         </div>
 
-        <div className={`flex flex-wrap items-center gap-4 px-5 py-2 text-[11px] ${theme.textSub}`}>
-          {iterateView ? (
-            <>
-              <span className="flex items-center gap-1.5">
-                <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> positive
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="inline-block h-2.5 w-2.5 rounded-sm bg-red-400" /> negative
-              </span>
-            </>
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {!nodes.length ? (
+            <p className={`px-5 py-5 text-sm ${theme.textSub}`}>
+              No locations found for the selected type. Upload manual-count CSVs and run DB Check first.
+            </p>
           ) : (
-            <>
-              <span className="flex items-center gap-1.5">
-                <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-emerald-700" : "bg-emerald-300"}`} /> match
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-amber-700" : "bg-amber-300"}`} /> ≤5% off
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className={`inline-block h-2.5 w-2.5 rounded-sm ${d ? "bg-red-700" : "bg-red-300"}`} /> mismatch
-              </span>
-            </>
-          )}
-          {!iterateView && (
-            <span className={`ml-auto ${theme.textMuted}`}>
-              Left-drag empty area to pan · Ctrl + scroll to zoom
-            </span>
-          )}
-        </div>
-
-        <div className="relative isolate flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div
-            ref={scrollRef}
-            onMouseDownCapture={!iterateView ? handlePanMouseDownCapture : undefined}
-            className={`min-h-0 flex-1 overflow-auto overscroll-contain px-5 py-5 ${
-              !iterateView && populated ? panCursor : ""
-            } ${isPanning ? "select-none" : ""}`}
-          >
-            {!nodes.length ? (
-              <p className={`text-sm ${theme.textSub}`}>
-                No locations found for the selected type. Upload manual-count CSVs and run DB Check first.
-              </p>
-            ) : !populated ? (
-              <p className={`text-sm ${theme.textSub}`}>
-                Press <span className={`font-semibold ${theme.text}`}>Start</span> or{" "}
-                <span className={`font-semibold ${theme.text}`}>Iterate</span> to load{" "}
-                {nodes.length} location{nodes.length !== 1 ? "s" : ""} for{" "}
-                <span className={`font-semibold ${theme.text}`}>{selectedType}</span>{" "}
-                between {fromMin != null ? minutesToHHMM(fromMin) : "—"} and{" "}
-                {toMin != null ? minutesToHHMM(toMin) : "—"}.
-              </p>
-            ) : iterateView ? (
-              <IterateView
-                iteratePairs={iteratePairs}
-                hasSelection={selectedKeys.length > 0}
-                theme={theme}
-                d={d}
-              />
-            ) : (
-              <div
-                style={{
-                  width: canvasSize.w * zoom,
-                  height: canvasSize.h * zoom,
-                  minWidth: zoom < 1 ? "100%" : undefined,
-                }}
-              >
-                <div
-                  style={{
-                    position: "relative",
-                    width: canvasSize.w,
-                    height: canvasSize.h,
-                    transform: `scale(${zoom})`,
-                    transformOrigin: "0 0",
-                  }}
-                >
-                  {dragState && (
-                    <div
-                      style={{
-                        position: "absolute",
-                        left: PAD + dragState.snapCol * layout.cellW,
-                        top: PAD + dragState.snapRow * layout.cellH,
-                        width: NODE_W,
-                        height: NODE_H,
-                        border: `2px dashed ${d ? "#6366f1" : "#818cf8"}`,
-                        borderRadius: 12,
-                        opacity: 0.55,
-                        pointerEvents: "none",
-                      }}
-                    />
-                  )}
-
-                  {nodeKeys.map((key) => {
-                    const pos = positions[key] || { col: 0, row: 0 };
-                    const isDragging = dragState?.key === key;
-                    const left = isDragging
-                      ? PAD + dragState.startCol * layout.cellW + dragState.dx / zoom
-                      : PAD + pos.col * layout.cellW;
-                    const top = isDragging
-                      ? PAD + dragState.startRow * layout.cellH + dragState.dy / zoom
-                      : PAD + pos.row * layout.cellH;
-                    return (
-                      <div
-                        key={key}
-                        style={{
-                          position: "absolute", left, top,
-                          zIndex: isDragging ? 50 : 1,
-                          transition: isDragging ? "none" : "left 0.12s, top 0.12s",
-                        }}
-                      >
-                        <FlowNode
-                          label={labels[key] ?? key}
-                          values={cells[key] || emptyCells(nodeSlots[key] || [])}
-                          visibleSlots={nodeSlots[key] || []}
-                          onLabelChange={(v) => updateLabel(key, v)}
-                          onChange={(mv, val) => updateCell(key, mv, val)}
-                          theme={theme}
-                          d={d}
-                          isDragging={isDragging}
-                          checked={selectedSet.has(key)}
-                          onCheckedChange={(on) => toggleNodeSelection(key, on)}
-                          onMouseDown={(e) => handleMouseDown(key, e)}
-                        />
-                      </div>
-                    );
-                  })}
-
-                  {layout.badges.map((badge) => (
-                    <div
-                      key={badge.id}
-                      style={{
-                        position: "absolute",
-                        left: PAD + badge.x,
-                        top: PAD + badge.y,
-                        transform: "translate(-50%, -50%)",
-                        zIndex: 10,
-                        pointerEvents: "none",
-                      }}
-                    >
-                      <span className={`whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold shadow-sm ${badgeCls(badge.result.tone, d)}`}>
-                        {badge.result.text}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {populated && nodes.length > 0 && !iterateView && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-end p-4">
-              <FlowZoomControl zoom={zoom} onZoomChange={applyZoom} d={d} />
-            </div>
+            <BtFlowCompareMap
+              key={mapSessionKey}
+              pins={mapPins}
+              setPins={setMapPins}
+              cells={cells}
+              nodeSlots={nodeSlots}
+              labels={labels}
+              pinDisplayNames={pinDisplayNames}
+              setLabels={setLabels}
+              setCells={setCells}
+              setNodeSlots={setNodeSlots}
+              setNodeKeys={setNodeKeys}
+              selectedKeys={selectedKeys}
+              toggleNodeSelection={toggleNodeSelection}
+              onAddPin={handleAddPin}
+              onScopeBoundsUpdated={handleScopeBoundsUpdated}
+              onRemovePin={handleRemovePin}
+              onPinNameChange={handlePinNameChange}
+              iteratePairs={iteratePairs}
+              onRequestClear={() => setShowClearConfirm(true)}
+              canClear={mapPins.length > 0}
+              projectId={projectId}
+              fileLocIndexes={fileLocIndexes}
+              theme={theme}
+              d={d}
+            />
           )}
         </div>
       </div>
@@ -1482,7 +1095,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
           onCancel={() => setShowClearConfirm(false)}
           onConfirm={() => {
             setShowClearConfirm(false);
-            clearAll();
+            clearPinsOnly();
           }}
         />
       )}

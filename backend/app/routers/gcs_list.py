@@ -50,7 +50,8 @@ class GcsBrowseResponse(BaseModel):
 class GcsFolderSearchResponse(BaseModel):
     bucket: str
     query: str
-    folders: list[str] = Field(description="Matching project-level prefixes ending with /")
+    prefix: str = Field(default="", description="Listing prefix that was searched")
+    folders: list[str] = Field(description="Matching prefixes ending with /")
     folder_trj_summary: dict[str, TrjFolderSummary] = Field(default_factory=dict)
 
 
@@ -94,6 +95,17 @@ def _matches_folder_query(prefix: str, query: str) -> bool:
     if not q:
         return False
     return q in prefix.lower() or q in _folder_label(prefix).lower()
+
+
+def _matches_child_folder_query(parent_prefix: str, child_prefix: str, query: str) -> bool:
+    q = query.strip().lower()
+    if not q:
+        return False
+
+    parent = _with_trailing_slash(parent_prefix)
+    child = _with_trailing_slash(child_prefix)
+    relative = child[len(parent):] if parent and child.startswith(parent) else child
+    return q in relative.lower() or q in _folder_label(child).lower()
 
 
 def _child_prefixes(
@@ -156,6 +168,23 @@ def _trj_summaries_for_child_folders(
     }
 
 
+def _search_child_folders(
+    client,
+    bucket_name: str,
+    prefix: str,
+    query: str,
+    *,
+    max_results: int = 2000,
+) -> list[str]:
+    return sorted(
+        {
+            _with_trailing_slash(folder)
+            for folder in _child_prefixes(client, bucket_name, prefix, max_results=max_results)
+            if _matches_child_folder_query(prefix, folder, query)
+        }
+    )
+
+
 @router.get("/browse", response_model=GcsBrowseResponse)
 @limiter.limit(_RL_GCS_BROWSE)
 def browse_bucket(
@@ -214,9 +243,16 @@ def browse_bucket(
 def search_trj_folders(
     request: Request,
     query: str = Query(..., min_length=1, max_length=256),
+    prefix: str | None = Query(
+        None,
+        description="When provided, search only direct child folders under this prefix.",
+    ),
+    max_results: int = Query(2000, ge=1, le=5000),
 ) -> GcsFolderSearchResponse:
     """
     Search project-level TRJ folders across the bucket layouts used by the source data.
+
+    When ``prefix`` is provided, search is scoped to direct child folders of that prefix.
 
     Indexed levels:
     - ALG Improvements (DO NOT DELETE)/<project>/
@@ -230,9 +266,22 @@ def search_trj_folders(
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
     moved_from = _normalize_moved_from_prefix(settings)
+    norm_prefix = _normalize_prefix(prefix or "", "/") if prefix is not None else ""
+
+    if prefix is not None and ".." in norm_prefix.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid prefix")
 
     try:
         client = get_gcs_client()
+        if prefix is not None:
+            return GcsFolderSearchResponse(
+                bucket=bucket_name,
+                query=q,
+                prefix=norm_prefix,
+                folders=_search_child_folders(client, bucket_name, norm_prefix, q, max_results=max_results),
+                folder_trj_summary={},
+            )
+
         candidates: list[str] = []
 
         candidates.extend(_child_prefixes(client, bucket_name, "ALG Improvements (DO NOT DELETE)/"))
@@ -252,6 +301,7 @@ def search_trj_folders(
         return GcsFolderSearchResponse(
             bucket=bucket_name,
             query=q,
+            prefix="",
             folders=matches,
             folder_trj_summary={},
         )

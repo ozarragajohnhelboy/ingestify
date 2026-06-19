@@ -56,7 +56,6 @@ import {
   metrocountUploadScopeKey,
 } from "../lib/uploadConstants.js";
 import {
-  BT_ANALYTICS_EXPLORER_ENABLED,
   BT_DB_CHECK_ENABLED,
   BT_DATA_VISUAL_ENABLED,
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
@@ -132,7 +131,6 @@ export function useBtUpload(shell = {}) {
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
-  const [btViewMode, setBtViewMode] = useState("upload");
   /** False when backend CSV content validation failed for the current selection. */
   const [csvValidationOk, setCsvValidationOk] = useState(true);
   const [csvValidating, setCsvValidating] = useState(false);
@@ -520,20 +518,16 @@ export function useBtUpload(shell = {}) {
   const showBtDbValidationTab =
     BT_DB_CHECK_ENABLED &&
     isBtUpload &&
-    btViewMode === "upload" &&
     postUploadMinimalUi &&
     plottableUploadedCsvs.length > 0 &&
     Boolean(destinationPrefix);
   const showBtDataVisualTab =
     BT_DATA_VISUAL_ENABLED &&
     isBtUpload &&
-    btViewMode === "upload" &&
     postUploadMinimalUi &&
     plottableUploadedCsvs.length > 0 &&
     Boolean(destinationPrefix);
   const showDbValidationTab = showBtDbValidationTab;
-  const showBtAnalyticsExplorer =
-    BT_ANALYTICS_EXPLORER_ENABLED && isBtUpload && btViewMode === "explorer";
 
   const hasActiveSession = useMemo(() => {
     if (loading || csvValidating || dbValidationLoading) return true;
@@ -756,8 +750,7 @@ export function useBtUpload(shell = {}) {
     if (next) {
       // Close DB Check when opening Data Visual
       setDbValidationOpen(false);
-      const dbCheckPassed = !dbValidationLoading && dbValidationHasIssues === false;
-      if (dbCheckPassed && !dataVisualLoading && !dataVisualResult) {
+      if (!dataVisualLoading && !dataVisualResult) {
         void runDataVisual();
       }
     }
@@ -766,7 +759,7 @@ export function useBtUpload(shell = {}) {
   const onCloseDataVisual = () => setDataVisualOpen(false);
 
   const onRefreshDataVisual = () => {
-    if (dataVisualLoading || dbValidationLoading || dbValidationHasIssues !== false) return;
+    if (dataVisualLoading) return;
     void runDataVisual();
   };
 
@@ -862,18 +855,9 @@ export function useBtUpload(shell = {}) {
     };
   }, [isMetrocountUpload, metrocountBuckets, metrocountBucketSignatures]);
 
-  const onBtViewModeChange = (mode) => {
-    setBtViewMode(mode);
-    if (mode === "explorer") {
-      setDbValidationOpen(false);
-      setDataVisualOpen(false);
-    }
-  };
-
   const onSwitchUploadTab = (tabId) => {
     if (tabId === activeUploadTab) return;
     setActiveUploadTab(tabId);
-    setBtViewMode("upload");
     setFolderLabel("");
     setFileItems([]);
     setPostUploadMinimalUi(false);
@@ -2036,9 +2020,6 @@ export function useBtUpload(shell = {}) {
     btFilePickValid,
     filesMissingProjectCode,
     postUploadMinimalUi,
-    btViewMode,
-    onBtViewModeChange,
-    showBtAnalyticsExplorer,
     hasActiveSession,
     bannerAlert,
     csvValidationOk,

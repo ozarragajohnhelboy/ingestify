@@ -16,6 +16,10 @@ def test_extract_mc_loc_index_from_filename() -> None:
 
     assert extract_mc_loc_index_from_filename("000123.txt") == "123"
     assert extract_mc_loc_index_from_filename("00004785_EB.prn") == "4785"
+    assert extract_mc_loc_index_from_filename("123 NB.txt") == "123"
+    assert extract_mc_loc_index_from_filename("123 SB.txt") == "123"
+    assert extract_mc_loc_index_from_filename("123_NB.txt") == "123"
+    assert extract_mc_loc_index_from_filename("123_SB.txt") == "123"
 
 
 def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
@@ -78,10 +82,12 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert parsed is not None
     assert parsed["kind"] == "class"
     rows = normalize_mc_txt_rows(parsed)
-    assert len(rows) == 2
+    assert len(rows) == 26
     assert rows[0]["movement"] == "NT"
     assert rows[0]["types"] == ["FHWA1"]
     assert rows[0]["count_value"] == 1
+    assert rows[1]["types"] == ["FHWA2"]
+    assert rows[1]["count_value"] == 0
     assert rows[0]["entry_name"] == "S"
     assert rows[0]["exit_name"] == "N"
     assert rows[0]["lane"] == 1
@@ -92,6 +98,27 @@ def test_detects_class_and_normalizes_rows(tmp_path) -> None:
     assert parsed["header_lines_raw"][0].startswith("*BEGIN")
     assert parsed.get("footer_lines_raw") == []
     assert isinstance(parsed.get("raw_text"), str)
+
+
+def test_class_all_zero_interval_normalizes_zero_count_rows(tmp_path) -> None:
+    path = tmp_path / "class-all-zero.txt"
+    counts = " ".join(["0000"] * 13)
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN",
+                f"250504 0100 1 {counts}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    rows = normalize_mc_txt_rows(parsed)
+    assert len(rows) == 13
+    assert all(row["count_value"] == 0 for row in rows)
+    assert all(row["interval_start"] == parsed["rows"][0]["interval_start"] for row in rows)
 
 
 def test_build_process_result_returns_auto_classified_payload(tmp_path) -> None:

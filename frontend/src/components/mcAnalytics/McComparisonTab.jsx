@@ -20,7 +20,7 @@ export default function McComparisonTab({
             <ChartTypeDropdown chartKey="dirComparison" value={chartTypes.dirComparison} onChange={(v) => setChartType("dirComparison", v)} d={d} />
           )}
         </div>
-        {renderMultiSeries(chartTypes.dirComparison, directionComparisonData, ["dir1", "dir2"], ["Direction 1", "Direction 2"], [d ? "#f59e0b" : "#d97706", d ? "#8b5cf6" : "#7c3aed"], 260)}
+        {renderMultiSeries(chartTypes.dirComparison, directionComparisonData, ["dir1", "dir2"], ["Direction 1", "Direction 2"], [d ? "#f59e0b" : "#d97706", d ? "#8b5cf6" : "#7c3aed"], 260, "label", { showDataLabels: false })}
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className={`${card} px-4 py-3`}>

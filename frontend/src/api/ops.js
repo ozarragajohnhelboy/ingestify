@@ -10,7 +10,15 @@ export async function fetchUnifiedAnalytics(payload) {
   return data;
 }
 
-export async function fetchBtAnalytics(payload) {
-  const { data } = await api.post("/ops/bt-analytics-search", payload, { timeout: 120000 });
+export async function fetchProjectLocations(projectId) {
+  const { data } = await api.get("/ops/project-locations", {
+    params: { project_id: projectId },
+    timeout: 60000,
+  });
+  return data;
+}
+
+export async function fetchMcRawFile(transId) {
+  const { data } = await api.get(`/ops/metrocount/raw-file/${encodeURIComponent(transId)}`);
   return data;
 }

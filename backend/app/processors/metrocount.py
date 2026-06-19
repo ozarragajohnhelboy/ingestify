@@ -1443,8 +1443,6 @@ def normalize_mc_txt_rows(
             direction_str = str(direction)
             for class_idx, count_val in enumerate(row.get("class_counts") or [], start=1):
                 count = int(count_val or 0)
-                if count == 0:
-                    continue
                 entry_name, exit_name = _entry_exit_from_movement(
                     movement, fallback_entry=direction_str, fallback_exit=direction_str
                 )
@@ -2177,6 +2175,7 @@ def build_mc_process_result(
         "source_file": parsed.get("source_file") or Path(path).name,
         "site_name": parsed.get("site_name") or Path(path).stem,
         "row_count": len(rows),
+        "raw_text": parsed.get("raw_text"),
         "meta": {k: v for k, v in parsed.items() if k != "rows"},
         "rows": rows,
     }

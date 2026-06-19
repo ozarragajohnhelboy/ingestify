@@ -1,0 +1,691 @@
+export const FLOW_SLOT_ORDER = ["NL", "NT", "WL", "WT", "EL", "ET", "SL", "ST"];
+
+export const SLOT_LAYOUT = {
+  NL: { row: 0, col: 1, label: "NL" },
+  NT: { row: 0, col: 3, label: "NT" },
+  WL: { row: 1, col: 0, label: "WL" },
+  WT: { row: 2, col: 0, label: "WT" },
+  EL: { row: 1, col: 4, label: "EL" },
+  ET: { row: 2, col: 4, label: "ET" },
+  SL: { row: 4, col: 1, label: "SL" },
+  ST: { row: 4, col: 3, label: "ST" },
+};
+
+const GRID_ROWS = 5;
+const GRID_MAX = GRID_ROWS - 1;
+
+function slotsOnEdge(edge) {
+  return Object.entries(SLOT_LAYOUT).filter(([, layout]) => {
+    if (edge === "right") return layout.col === GRID_MAX;
+    if (edge === "left") return layout.col === 0;
+    if (edge === "top") return layout.row === 0;
+    if (edge === "bottom") return layout.row === GRID_MAX;
+    return false;
+  });
+}
+
+function edgeComparePairs(edgeA, edgeB) {
+  const aSlots = slotsOnEdge(edgeA);
+  const bSlots = slotsOnEdge(edgeB);
+  const pairs = [];
+  if (edgeA === "right" && edgeB === "left") {
+    for (const [aKey, aLayout] of aSlots) {
+      const match = bSlots.find(([, bLayout]) => bLayout.row === aLayout.row);
+      if (match) pairs.push({ aKey, bKey: match[0] });
+    }
+  }
+  if (edgeA === "bottom" && edgeB === "top") {
+    for (const [aKey, aLayout] of aSlots) {
+      const match = bSlots.find(([, bLayout]) => bLayout.col === aLayout.col);
+      if (match) pairs.push({ aKey, bKey: match[0] });
+    }
+  }
+  return pairs;
+}
+
+export const H_COMPARE_PAIRS = edgeComparePairs("right", "left");
+export const V_COMPARE_PAIRS = edgeComparePairs("bottom", "top");
+
+export const PERIOD_DEFAULTS = {
+  AM: { from: 6 * 60, to: 9 * 60 },
+  NOON: { from: 11 * 60, to: 13 * 60 },
+  PM: { from: 16 * 60, to: 18 * 60 },
+};
+
+export const FLOW_COMPARE_PERIOD_OPTIONS = [
+  { id: "AM", label: "AM" },
+  { id: "NOON", label: "Noon" },
+  { id: "PM", label: "PM" },
+  { id: "WHOLE_DAY", label: "Whole day" },
+];
+
+export function nearestAvailableTime(target, availableTimes) {
+  if (!availableTimes?.length) return target;
+  return availableTimes.reduce(
+    (best, x) => (Math.abs(x - target) < Math.abs(best - target) ? x : best),
+    availableTimes[0],
+  );
+}
+
+/** Period preset windows overlapped by a user From–To range (manual time pick). */
+export function activePeriodsForRange(fromMin, toMin, availableTimes = []) {
+  if (!Number.isFinite(fromMin) || !Number.isFinite(toMin)) return ["AM"];
+  if (availableTimes.length >= 2) {
+    const minT = availableTimes[0];
+    const maxT = availableTimes[availableTimes.length - 1];
+    if (fromMin === minT && toMin === maxT) return ["WHOLE_DAY"];
+  }
+  const start = Math.min(fromMin, toMin);
+  const end = Math.max(fromMin, toMin);
+  const overlapping = Object.entries(PERIOD_DEFAULTS)
+    .filter(([, { from, to }]) => start <= to && end >= from)
+    .map(([key]) => key);
+  return overlapping.length ? overlapping : ["AM"];
+}
+
+/** @deprecated Use activePeriodsForRange — kept for tests expecting a single closest preset. */
+export function inferPeriodFromRange(fromMin, toMin, availableTimes = []) {
+  const active = activePeriodsForRange(fromMin, toMin, availableTimes);
+  if (active.includes("WHOLE_DAY")) return "WHOLE_DAY";
+  if (active.length === 1) return active[0];
+  let best = active[0];
+  let bestScore = Infinity;
+  for (const key of active) {
+    const range = PERIOD_DEFAULTS[key];
+    const score = Math.abs(fromMin - range.from) + Math.abs(toMin - range.to);
+    if (score < bestScore) {
+      bestScore = score;
+      best = key;
+    }
+  }
+  return best;
+}
+
+const PEDS_MOVEMENT_RE = /^[NSEW][NSEW]B$/i;
+
+/** Types excluded from the Flow Comparison type picker. */
+export const FLOW_COMPARE_SKIP_TYPES = new Set(["Others", "Peds", "Totals"]);
+
+const FLOW_TYPE_RULES = [
+  { type: "TTST", pattern: /\bttst\b/ },
+  { type: "Duals", pattern: /\bduals?\b/ },
+  { type: "Trucks", pattern: /\b(?:trucks?|ht)\b/ },
+  { type: "Buses", pattern: /\bbus(?:es)?\b/ },
+  { type: "Peds", pattern: /\b(?:peds?|pedestrian)\b/ },
+  { type: "Bikes", pattern: /\bbikes?\b/ },
+  { type: "Cars", pattern: /\bcars?\b/ },
+  { type: "Totals", pattern: /\btotals?\b/ },
+  { type: "RTOR", pattern: /\brtor\b/ },
+  { type: "C-E-scooter", pattern: /\bc[\s-]?e[\s-]?scooter\b/ },
+  { type: "C-scooter", pattern: /\bc[\s-]?scooter\b/ },
+  { type: "E-scooter", pattern: /\be[\s-]?scooter\b/ },
+  { type: "Scooter", pattern: /\bscooter\b/ },
+  { type: "Golf-cart", pattern: /\bgolf[\s-]?cart\b/ },
+  { type: "Others", pattern: /\bothers?\b/ },
+];
+
+const IN_FLOW_MOVEMENTS = {
+  north: ["NL", "NT", "NR", "NU", "NL2", "NT2", "NR2", "NU2"],
+  south: ["SL", "ST", "SR", "SU", "SL2", "ST2", "SR2", "SU2"],
+  east: ["EL", "ET", "ER", "EU", "EL2", "ET2", "ER2", "EU2"],
+  west: ["WL", "WT", "WR", "WU", "WL2", "WT2", "WR2", "WU2"],
+};
+
+const OUT_FLOW_MOVEMENTS = {
+  north: ["WL", "ST", "ER", "NU", "W2L2", "S2T2", "E2R2", "N2U2"],
+  south: ["EL", "NT", "WR", "SU", "E2L2", "N2T2", "W2R2", "S2U2"],
+  east: ["NL", "WT", "SR", "EU", "N2L2", "W2T2", "S2R2", "E2U2"],
+  west: ["SL", "ET", "NR", "WU", "S2L2", "E2T2", "N2R2", "W2U2"],
+};
+
+const SLOT_FLOW = {
+  NL: { dir: "south", kind: "in" },
+  NT: { dir: "south", kind: "out" },
+  SL: { dir: "north", kind: "out" },
+  ST: { dir: "north", kind: "in" },
+  WL: { dir: "east", kind: "out" },
+  WT: { dir: "east", kind: "in" },
+  EL: { dir: "west", kind: "in" },
+  ET: { dir: "west", kind: "out" },
+};
+
+export function normalizeLocIndex(raw) {
+  const token = String(raw || "").trim();
+  if (!token) return "";
+  if (/^\d+$/.test(token)) return String(parseInt(token, 10)).padStart(3, "0");
+  return token;
+}
+
+/** Stable key per dim_loc row (prefer loc_id over loc_index). */
+export function locationRowKey(loc) {
+  const id = String(loc?.loc_id || "").trim();
+  if (id) return id;
+  return normalizeLocIndex(loc?.loc_index);
+}
+
+/** Location indexes referenced in manual-count flow filenames (e.g. …-001-…). */
+export function extractLocIndexesFromFiles(files) {
+  const indexes = new Set();
+  for (const file of files || []) {
+    if (!isFlowCompareFile(file)) continue;
+    const base = locationLabel(file.file_name);
+    for (const m of base.matchAll(/-(\d{1,3})(?=\(|$|-)/g)) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > 0) indexes.add(String(n).padStart(3, "0"));
+    }
+  }
+  return [...indexes].sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+}
+
+/** Keep every API row; add file-only indexes missing from dim_loc. */
+export function mergeProjectLocations(apiLocations, fileIndexes) {
+  const rows = Array.isArray(apiLocations) ? [...apiLocations] : [];
+  const covered = new Set(
+    rows.map((loc) => normalizeLocIndex(loc?.loc_index)).filter(Boolean),
+  );
+  for (const idx of fileIndexes || []) {
+    const norm = normalizeLocIndex(idx);
+    if (!norm || covered.has(norm)) continue;
+    rows.push({
+      loc_index: norm,
+      loc_city: null,
+      loc_county: null,
+      loc_street_ns: null,
+      loc_street_ew: null,
+    });
+    covered.add(norm);
+  }
+  return rows.sort((a, b) => {
+    const ai = parseInt(normalizeLocIndex(a?.loc_index), 10) || 0;
+    const bi = parseInt(normalizeLocIndex(b?.loc_index), 10) || 0;
+    if (ai !== bi) return ai - bi;
+    return String(a?.loc_index || "").localeCompare(String(b?.loc_index || ""));
+  });
+}
+
+/** Bounding box around all geocoded project locations (All locations scope). */
+export function boundsFromCoords(coords, paddingRatio = 0.1) {
+  const points = (Array.isArray(coords) ? coords : []).filter(
+    (c) => c && Number.isFinite(c.lat) && Number.isFinite(c.lng),
+  );
+  if (!points.length) return null;
+  let north = points[0].lat;
+  let south = points[0].lat;
+  let east = points[0].lng;
+  let west = points[0].lng;
+  for (const { lat, lng } of points) {
+    north = Math.max(north, lat);
+    south = Math.min(south, lat);
+    east = Math.max(east, lng);
+    west = Math.min(west, lng);
+  }
+  const minPad = 0.0025;
+  const latPad = Math.max((north - south) * paddingRatio, minPad);
+  const lngPad = Math.max((east - west) * paddingRatio, minPad);
+  return {
+    north: north + latPad,
+    south: south - latPad,
+    east: east + lngPad,
+    west: west - lngPad,
+  };
+}
+
+export function isPointInBounds(lat, lng, bounds) {
+  if (!bounds) return true;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return lat <= bounds.north && lat >= bounds.south && lng <= bounds.east && lng >= bounds.west;
+}
+
+export const OUT_OF_SCOPE_PIN_MESSAGE =
+  "This area is not covered by the project location list.";
+
+export function firstStreetSegment(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if ((text.match(/\//g) || []).length >= 2) {
+    return text.split("/")[0].trim();
+  }
+  return text;
+}
+
+export function formatLocationAddress(loc) {
+  const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  const city = String(loc?.loc_city || loc?.city || "").trim();
+  const county = String(loc?.loc_county || loc?.county || "").trim();
+  const locIndex = String(loc?.loc_index || "").trim();
+  let street = "";
+  if (ns && ew) street = `${ns} & ${ew}`;
+  else if (ns || ew) street = ns || ew;
+  const parts = [street, city, county].filter(Boolean);
+  if (parts.length) return parts.join(", ");
+  return locIndex ? `Loc ${locIndex}` : "";
+}
+
+/** Intersection query for Google geocoding (NS × EW streets). */
+export function buildGeocodeQuery(loc) {
+  const ns = firstStreetSegment(loc?.loc_street_ns || loc?.street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew || loc?.street_ew);
+  const city = String(loc?.loc_city || loc?.city || "").trim();
+  const county = String(loc?.loc_county || loc?.county || "").trim();
+  let street = "";
+  if (ns && ew) street = `${ns} and ${ew}`;
+  else if (ns || ew) street = ns || ew;
+  const parts = [street, city, county].filter(Boolean);
+  if (parts.length) return parts.join(", ");
+  const locIndex = String(loc?.loc_index || "").trim();
+  return locIndex ? `Loc ${locIndex}` : "";
+}
+
+/** Full location token for display, e.g. 26-450017-001 */
+export function buildLocationDisplayId(projectId, locIndex) {
+  const pid = String(projectId || "").trim();
+  const idx = String(locIndex || "").trim();
+  if (pid && idx) return `${pid}-${idx}`;
+  return idx || pid || "—";
+}
+
+/** Short label for the project location dropdown. */
+export function locationDropdownLabel(projectId, loc) {
+  const id = buildLocationDisplayId(projectId, loc?.loc_index);
+  const ns = firstStreetSegment(loc?.loc_street_ns);
+  const ew = firstStreetSegment(loc?.loc_street_ew);
+  let streets = "";
+  if (ns && ew) streets = `${ns} & ${ew}`;
+  else streets = ns || ew;
+  const city = String(loc?.loc_city || "").trim();
+  const detail = [streets, city].filter(Boolean).join(", ");
+  const text = detail ? `${id} — ${detail}` : id;
+  return text.length > 72 ? `${text.slice(0, 71)}…` : text;
+}
+
+export function summarizeProjectLocations(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  if (!rows.length) return "";
+  if (rows.length === 1) {
+    return rows[0].address_label || formatLocationAddress(rows[0]);
+  }
+  const indexes = rows.map((row) => row.loc_index).filter(Boolean).join(", ");
+  const first = rows[0].address_label || formatLocationAddress(rows[0]);
+  return indexes ? `${rows.length} locations (${indexes}) · ${first}` : first;
+}
+
+export const DEFAULT_MAP_CENTER = { lat: -41.2865, lng: 174.7762 };
+export const MAX_NEIGHBOR_DISTANCE_M = 1200;
+
+export function detectFlowType(fileName) {
+  const searchable = String(fileName || "").toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const classMatch = searchable.match(/\bclass\s+(\d{1,2})\b/);
+  if (classMatch) {
+    const n = parseInt(classMatch[1], 10);
+    if (n >= 1 && n <= 13) return `Class ${n}`;
+  }
+  const match = FLOW_TYPE_RULES.find((rule) => rule.pattern.test(searchable));
+  return match?.type ?? null;
+}
+
+/** Next auto pin code: 001, 002, … (highest used + 1) */
+export function nextPinCode(existingLabels) {
+  const used = Object.values(existingLabels || {})
+    .map((s) => parseInt(String(s).trim(), 10))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  const next = used.length ? Math.max(...used) + 1 : 1;
+  return String(next).padStart(3, "0");
+}
+
+/** Prefer lowest recycled code, otherwise next sequential code. */
+export function takeNextPinCode(existingLabels, releasedCodes = []) {
+  const sortedReleased = [...releasedCodes]
+    .map((c) => String(c).trim())
+    .filter(Boolean)
+    .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  if (sortedReleased.length > 0) {
+    return { code: sortedReleased[0], remaining: sortedReleased.slice(1) };
+  }
+  return { code: nextPinCode(existingLabels), remaining: [] };
+}
+
+/** Return a deleted pin code to the pool (sorted, deduped). */
+export function recyclePinCode(releasedCodes, code) {
+  const token = String(code || "").trim();
+  if (!token) return releasedCodes;
+  const normalized = String(parseInt(token, 10)).padStart(3, "0");
+  if (!Number.isFinite(parseInt(normalized, 10)) || parseInt(normalized, 10) <= 0) {
+    return releasedCodes;
+  }
+  const next = [...releasedCodes, normalized]
+    .filter((c, i, arr) => arr.indexOf(c) === i)
+    .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  return next;
+}
+
+function isPedsMovementFile(file) {
+  const movements = file?.movements || [];
+  if (!movements.length) return false;
+  return movements.every((m) => PEDS_MOVEMENT_RE.test(String(m || "").trim()));
+}
+
+function isPedsFileName(fileName) {
+  const name = String(fileName || "").toLowerCase();
+  return /\bpeds?\b/.test(name) || name.includes("pedestrian");
+}
+
+export function isFlowCompareFile(file) {
+  if (isPedsMovementFile(file)) return false;
+  if (isPedsFileName(file?.file_name)) return false;
+  return true;
+}
+
+export function locationLabel(fileName) {
+  return String(fileName || "").replace(/\.[^.]+$/, "").trim() || "—";
+}
+
+export function fileMatchesPinName(fileName, pinName) {
+  const token = String(pinName || "").trim().toLowerCase();
+  if (!token) return false;
+  const base = locationLabel(fileName).toLowerCase();
+  return (
+    base.includes(`-${token}(`)
+    || base.includes(`-${token}-`)
+    || base.endsWith(`-${token}`)
+    || new RegExp(`(^|[^0-9])${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^0-9]|$)`).test(base)
+  );
+}
+
+export function resolveFileForPin(name, selectedType, files) {
+  const token = String(name || "").trim();
+  if (!token || !selectedType) return null;
+  const match = files.find(
+    (file) =>
+      isFlowCompareFile(file)
+      && detectFlowType(file.file_name) === selectedType
+      && fileMatchesPinName(file.file_name, token),
+  );
+  return match?.file_name || null;
+}
+
+export function intervalMinutes(label) {
+  const m = String(label || "").match(/(\d{1,2}):(\d{2})/);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+
+export function minutesToHHMM(mins) {
+  const h = Math.floor(mins / 60);
+  const mm = mins % 60;
+  const ampm = h >= 12 ? "pm" : "am";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(mm).padStart(2, "0")} ${ampm}`;
+}
+
+function parseCount(raw) {
+  if (raw === "null" || raw === "" || raw == null) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function pctLeg(delta, base) {
+  if (base === 0) return delta === 0 ? 0 : delta > 0 ? 100 : -100;
+  return Math.round((100 * delta) / base);
+}
+
+export function flowCompare(aRaw, bRaw) {
+  const a = parseCount(aRaw);
+  const b = parseCount(bRaw);
+  if (a === null || b === null) return { text: "", tone: "none" };
+
+  const absDiff = Math.abs(a - b);
+  const pct1 = pctLeg(b - a, a);
+  const pct2 = pctLeg(a - b, b);
+  const tone = absDiff === 0 ? "match" : Math.abs(pct1) <= 5 ? "near" : "off";
+  return { text: `${pct1}% | ${absDiff} | ${pct2}%`, tone };
+}
+
+function movementTotals(file, fromMin, toMin) {
+  const totals = {};
+  const intervals = file?.intervals || [];
+  for (const mv of file?.movements || []) {
+    const key = String(mv || "").trim().toUpperCase();
+    if (!key) continue;
+    let sum = 0;
+    let hasNull = false;
+    const values = file?.series?.[mv]?.values || [];
+    intervals.forEach((iv, i) => {
+      const mins = intervalMinutes(iv);
+      if (mins != null && mins >= fromMin && mins <= toMin) {
+        const v = values[i];
+        if (v === null) {
+          hasNull = true;
+          return;
+        }
+        if (v === undefined) return;
+        sum += Number(v);
+      }
+    });
+    totals[key] = hasNull ? null : sum;
+  }
+  return totals;
+}
+
+function sumMovements(totals, movements) {
+  let sum = 0;
+  for (const mv of movements) {
+    if (!Object.prototype.hasOwnProperty.call(totals, mv)) continue;
+    const t = totals[mv];
+    if (t === null) return null;
+    sum += t;
+  }
+  return sum;
+}
+
+function getInFlow(totals, direction) {
+  return sumMovements(totals, IN_FLOW_MOVEMENTS[direction] || []);
+}
+
+function getOutFlow(totals, direction) {
+  return sumMovements(totals, OUT_FLOW_MOVEMENTS[direction] || []);
+}
+
+function flowValueForSlot(totals, slotKey) {
+  const spec = SLOT_FLOW[slotKey];
+  if (!spec) return 0;
+  return spec.kind === "in"
+    ? getInFlow(totals, spec.dir)
+    : getOutFlow(totals, spec.dir);
+}
+
+export function startSlotValues(file, fromMin, toMin) {
+  const totals = movementTotals(file, fromMin, toMin);
+  const values = {};
+  for (const slotKey of FLOW_SLOT_ORDER) {
+    const v = flowValueForSlot(totals, slotKey);
+    values[slotKey] = v === null ? "null" : String(v);
+  }
+  return values;
+}
+
+function movementsForSlot(slotKey) {
+  const spec = SLOT_FLOW[slotKey];
+  if (!spec) return [];
+  return spec.kind === "in"
+    ? IN_FLOW_MOVEMENTS[spec.dir]
+    : OUT_FLOW_MOVEMENTS[spec.dir];
+}
+
+export function visibleSlotsForFile(file) {
+  const present = new Set((file?.movements || []).map((m) => String(m).trim().toUpperCase()));
+  return FLOW_SLOT_ORDER.filter((k) =>
+    movementsForSlot(k).some((mv) => present.has(mv)),
+  );
+}
+
+export function emptyCells(slots) {
+  const c = {};
+  slots.forEach((k) => { c[k] = ""; });
+  return c;
+}
+
+export function slotVisible(slots, key) {
+  return !slots?.length || slots.includes(key);
+}
+
+export function newMapPinId() {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `pin-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+export function haversineMeters(a, b) {
+  const R = 6371000;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const h = Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+export function bearingDeg(a, b) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const toDeg = (rad) => (rad * 180) / Math.PI;
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+function findBestCardinalNeighbor(from, others, direction) {
+  let best = null;
+  let bestDist = Infinity;
+  for (const other of others) {
+    if (other.id === from.id) continue;
+    const dist = haversineMeters(from, other);
+    if (dist > MAX_NEIGHBOR_DISTANCE_M) continue;
+    const br = bearingDeg(from, other);
+    const isMatch =
+      (direction === "east" && br >= 45 && br < 135)
+      || (direction === "south" && br >= 135 && br < 225)
+      || (direction === "west" && br >= 225 && br < 315)
+      || (direction === "north" && (br >= 315 || br < 45));
+    if (isMatch && dist < bestDist) {
+      best = other;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+export function findCardinalNeighborPairs(pins) {
+  const horizontal = [];
+  const vertical = [];
+  const seenH = new Set();
+  const seenV = new Set();
+
+  for (const pin of pins) {
+    const east = findBestCardinalNeighbor(pin, pins, "east");
+    if (east) {
+      const key = `${pin.id}|${east.id}`;
+      if (!seenH.has(key)) {
+        seenH.add(key);
+        horizontal.push({ west: pin, east });
+      }
+    }
+    const south = findBestCardinalNeighbor(pin, pins, "south");
+    if (south) {
+      const key = `${pin.id}|${south.id}`;
+      if (!seenV.has(key)) {
+        seenV.add(key);
+        vertical.push({ north: pin, south });
+      }
+    }
+  }
+
+  return { horizontal, vertical };
+}
+
+export function computeMapComparisonBadges(pins, cells, nodeSlots) {
+  const badges = [];
+  const { horizontal, vertical } = findCardinalNeighborPairs(pins);
+
+  for (const { west, east } of horizontal) {
+    const slotsA = nodeSlots[west.id] || [];
+    const slotsB = nodeSlots[east.id] || [];
+    const valsA = cells[west.id] || {};
+    const valsB = cells[east.id] || {};
+    H_COMPARE_PAIRS.forEach(({ aKey, bKey }) => {
+      if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) return;
+      const cmp = flowCompare(valsA[aKey], valsB[bKey]);
+      if (!cmp.text) return;
+      badges.push({
+        id: `h-${west.id}-${east.id}-${aKey}-${bKey}`,
+        lat: (west.lat + east.lat) / 2,
+        lng: (west.lng + east.lng) / 2,
+        cmp,
+      });
+    });
+  }
+
+  for (const { north, south } of vertical) {
+    const slotsA = nodeSlots[north.id] || [];
+    const slotsB = nodeSlots[south.id] || [];
+    const valsA = cells[north.id] || {};
+    const valsB = cells[south.id] || {};
+    V_COMPARE_PAIRS.forEach(({ aKey, bKey }) => {
+      if (!slotVisible(slotsA, aKey) || !slotVisible(slotsB, bKey)) return;
+      const cmp = flowCompare(valsA[aKey], valsB[bKey]);
+      if (!cmp.text) return;
+      badges.push({
+        id: `v-${north.id}-${south.id}-${aKey}-${bKey}`,
+        lat: (north.lat + south.lat) / 2,
+        lng: (north.lng + south.lng) / 2,
+        cmp,
+      });
+    });
+  }
+
+  // Stack index for badges sharing the same map position (avoids overlapping text)
+  const groups = new Map();
+  for (const badge of badges) {
+    const key = `${badge.lat.toFixed(6)}|${badge.lng.toFixed(6)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(badge);
+  }
+  const stacked = [];
+  for (const group of groups.values()) {
+    group.forEach((badge, stackIndex) => {
+      stacked.push({ ...badge, stackIndex, stackCount: group.length });
+    });
+  }
+  return stacked;
+}
+
+export function comparisonBadgeStyle(tone, d) {
+  if (tone === "match") {
+    return d
+      ? { background: "#065f46", color: "#ecfdf5", border: "2px solid #34d399" }
+      : { background: "#ffffff", color: "#065f46", border: "2px solid #6ee7b7" };
+  }
+  if (tone === "near") {
+    return d
+      ? { background: "#92400e", color: "#fffbeb", border: "2px solid #fbbf24" }
+      : { background: "#ffffff", color: "#92400e", border: "2px solid #fcd34d" };
+  }
+  if (tone === "off") {
+    return d
+      ? { background: "#991b1b", color: "#fef2f2", border: "2px solid #f87171" }
+      : { background: "#ffffff", color: "#991b1b", border: "2px solid #fca5a5" };
+  }
+  return d
+    ? { background: "#1e293b", color: "#f1f5f9", border: "2px solid #64748b" }
+    : { background: "#ffffff", color: "#1e293b", border: "2px solid #cbd5e1" };
+}
+
+export function comparisonToneClass(tone, d) {
+  if (tone === "match") return d ? "bg-emerald-800/90 text-emerald-100 border-emerald-600/60" : "bg-emerald-100 text-emerald-900 border-emerald-300";
+  if (tone === "near") return d ? "bg-amber-800/90 text-amber-100 border-amber-600/60" : "bg-amber-100 text-amber-900 border-amber-300";
+  if (tone === "off") return d ? "bg-red-800/90 text-red-100 border-red-600/60" : "bg-red-100 text-red-900 border-red-300";
+  return d ? "bg-slate-800 text-slate-200 border-slate-600" : "bg-slate-100 text-slate-800 border-slate-300";
+}

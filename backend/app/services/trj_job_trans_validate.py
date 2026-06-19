@@ -234,6 +234,19 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
                 )
               )
               AND (
+                EXISTS (
+                  SELECT 1
+                  FROM dim_job_trans f
+                  JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                  JOIN dim_loc l ON l.loc_id = t.loc_id
+                  WHERE f.parent_trans_id = d.trans_id
+                    AND f.trans_type = 'source_file'
+                    AND f.source = 'trj'
+                    AND l.proj_id = p.proj_id
+                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                  LIMIT 1
+                )
+                OR
                 d.payload->'extra_params'->>'location_id' = :location_id
                 OR POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(d.payload->>'source_prefix', ''), '\\', '/'))) > 0
                 OR EXISTS (
@@ -266,17 +279,50 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
                 WHERE p.project_code = :project_code
                   AND f.trans_type = 'source_file'
                   AND f.source = 'trj'
-                  AND POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                  AND (
+                    POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                    OR EXISTS (
+                      SELECT 1
+                      FROM tbl_job_trans t
+                      JOIN dim_loc l ON l.loc_id = t.loc_id
+                      WHERE t.trans_id = f.trans_id
+                        AND l.proj_id = p.proj_id
+                        AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                      LIMIT 1
+                    )
+                  )
                 GROUP BY d.trans_id, d.created_at, d.payload
                 ORDER BY MAX(f.created_at) DESC, d.created_at DESC
                 LIMIT 1
                 """
             ),
-            {"project_code": project_code, "path_fragment": path_fragment},
+            {"project_code": project_code, "location_id": location_id, "path_fragment": path_fragment},
         ).fetchone()
     if not row:
         return None
     return {"trans_id": row[0], "created_at": row[1], "payload": row[2] or {}}
+
+
+def _trj_location_index_for_run(conn: Any, run_trans_id: str) -> str | None:
+    row = conn.execute(
+        text(
+            """
+            SELECT l.loc_index
+            FROM dim_job_trans f
+            JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+            JOIN dim_loc l ON l.loc_id = t.loc_id
+            WHERE f.parent_trans_id = CAST(:run_trans_id AS uuid)
+              AND f.trans_type = 'source_file'
+              AND f.source = 'trj'
+              AND NULLIF(BTRIM(COALESCE(l.loc_index, '')), '') IS NOT NULL
+            GROUP BY l.loc_index
+            ORDER BY COUNT(*) DESC, l.loc_index
+            LIMIT 1
+            """
+        ),
+        {"run_trans_id": run_trans_id},
+    ).fetchone()
+    return str(row[0]) if row and row[0] is not None else None
 
 
 def _trj_run_by_trans_id(conn: Any, *, run_trans_id: str) -> dict[str, Any] | None:
@@ -298,7 +344,12 @@ def _trj_run_by_trans_id(conn: Any, *, run_trans_id: str) -> dict[str, Any] | No
     ).fetchone()
     if not row:
         return None
-    return {"trans_id": row[0], "created_at": row[1], "payload": row[2] or {}}
+    return {
+        "trans_id": row[0],
+        "created_at": row[1],
+        "payload": row[2] or {},
+        "location_id": _trj_location_index_for_run(conn, row[0]),
+    }
 
 
 def _trj_files_for_run(conn: Any, run_trans_id: str) -> list[dict[str, Any]]:
@@ -337,7 +388,7 @@ def _trj_files_for_run(conn: Any, run_trans_id: str) -> list[dict[str, Any]]:
               COUNT(DISTINCT t.interval_start) FILTER (WHERE t.interval_start IS NOT NULL) AS interval_count
             FROM dim_job_trans d
             LEFT JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            LEFT JOIN trans_object o ON o.trans_object_id = t.trans_object_id
+            LEFT JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -402,7 +453,7 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
               AVG(t.speed) FILTER (WHERE t.speed IS NOT NULL) AS speed_value
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            JOIN trans_object o ON o.trans_object_id = t.trans_object_id
+            JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -620,7 +671,7 @@ def validate_latest_trj_job_trans(
     return {
         "ok": files_with_issues == 0 and run_issue_total == 0 and bool(files),
         "project_code": project_code,
-        "location_id": location_id,
+        "location_id": run.get("location_id") or location_id,
         "run_trans_id": run["trans_id"],
         "run_created_at": run["created_at"],
         "files_checked": len(files),

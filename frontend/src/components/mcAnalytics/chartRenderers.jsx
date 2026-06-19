@@ -30,15 +30,18 @@ import { MatrixChart, BubbleChart, InlineHeatmap, MatrixMultiChart, MultiHeatmap
 export function createChartRenderers(theme) {
   const { d, accentColor, axisColor, gridColor, palette } = theme;
   // €€ Generic single-series renderer €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
-  function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null) {
+  function renderSingleSeries(chartType, data, dataKey, name, color, height = 240, labelKey = "label", tip = null, allBarLabels = false) {
     const TipComp = tip ?? ((props) => <ChartTip {...props} d={d} />);
-    const labeledMargin = chartMarginWithLabels();
+    const labeledMargin = allBarLabels
+      ? chartMarginWithLabels({ top: 22 })
+      : chartMarginWithLabels();
     const nullCount = data.filter((r) => isNullChartValue(r[dataKey])).length;
     const negativeCount = data.filter((r) => isNegativeChartValue(r[dataKey])).length;
     const valueExtents = chartValueExtents(data, dataKey);
     const yDomain = chartYAxisDomain(data, dataKey);
     const nullDisplayValue = nullBarDisplayValue(valueExtents.absMax);
-    const TopLabel = createTopValueLabel(d, data.length);
+    const labelOpts = allBarLabels ? { everyBar: true, showZero: true } : {};
+    const TopLabel = createTopValueLabel(d, data.length, labelOpts);
     const RightLabel = createRightValueLabel(d, data.length);
     const TopLabelSkipNull = (props) => (
       isNullChartValue(data[props.index]?.[dataKey]) ? null : TopLabel(props)
@@ -54,7 +57,7 @@ export function createChartRenderers(theme) {
         <Cell
           key={i}
           fill={chartBarFill({ isNull, isNegative, color, d })}
-          {...chartBarStroke(isNull, d)}
+          {...chartBarStroke(isNull, isNegative, d)}
         />
       );
     });
@@ -97,9 +100,9 @@ export function createChartRenderers(theme) {
                 {pieData.map((entry, i) => (
                   <Cell key={i}
                     fill={entry._isMissing
-                      ? (d ? "#ef4444" : "#dc2626")
+                      ? (d ? "#94a3b8" : "#64748b")
                       : entry._isNegative
-                        ? (d ? "#ec4899" : "#db2777")
+                        ? (d ? "#ef4444" : "#dc2626")
                         : palette[i % palette.length]}
                     fillOpacity={entry._isMissing ? 0.75 : 1}
                     stroke={entry._isMissing ? (d ? "#7f1d1d" : "#991b1b") : entry._isNegative ? (d ? "#9d174d" : "#9d174d") : "none"}
@@ -145,7 +148,7 @@ export function createChartRenderers(theme) {
                   <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
                     <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{row?.[labelKey]}</p>
                     {row?._isNull
-                      ? <p style={{ color: "#ef4444" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap - shown as 0)</span></p>
+                      ? <p style={{ color: d ? "#94a3b8" : "#64748b" }}><strong>No data</strong> <span style={{ opacity: 0.7 }}>(missing / gap)</span></p>
                       : <p style={{ color: color }}><strong>{Number(row?.[dataKey]).toLocaleString()}</strong> {name}</p>
                     }
                   </div>
@@ -489,10 +492,11 @@ export function createChartRenderers(theme) {
     return chartYAxisDomain(flat, "value");
   }
 
-  function renderMultiSeries(chartType, data, seriesKeys, seriesNames, colors, height = 260, labelKey = "label") {
+  function renderMultiSeries(chartType, data, seriesKeys, seriesNames, colors, height = 260, labelKey = "label", opts = {}) {
     const labeledMargin = chartMarginWithLabels();
     const commonMargin = { top: 4, right: 4, bottom: 0, left: -10 };
     const TopLabel = createTopValueLabel(d, data.length);
+    const showDataLabels = opts.showDataLabels !== false;
     const yDomain = multiSeriesYDomain(data, seriesKeys);
     const xInterval = xAxisInterval(data.length);
     const xAxisHeight = data.length > 12 ? 52 : 28;
@@ -560,7 +564,7 @@ export function createChartRenderers(theme) {
     if (chartType === "stackedBar" || chartType === "bar") {
       const stackId = chartType === "stackedBar" ? "s" : undefined;
       return scrollChart(() => (
-        <BarChart data={data} margin={chartType === "bar" ? labeledMargin : { ...commonMargin, bottom: 0 }}>
+        <BarChart data={data} margin={labeledMargin}>
           <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
           <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
           <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
@@ -568,7 +572,7 @@ export function createChartRenderers(theme) {
           <Legend wrapperStyle={{ fontSize: 10 }} />
           {seriesKeys.map((key, i) => (
             <Bar key={key} dataKey={key} stackId={stackId} name={seriesNames[i] ?? key} fill={colors[i % colors.length]}>
-              {chartType === "bar" && seriesKeys.length === 1 ? (
+              {chartType === "bar" && showDataLabels ? (
                 <LabelList dataKey={key} content={TopLabel} />
               ) : null}
             </Bar>
@@ -590,7 +594,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           {scrollChart(() => (
-            <AreaChart data={data} margin={{ ...commonMargin, bottom: 0 }}>
+            <AreaChart data={data} margin={labeledMargin}>
               <defs>
                 {seriesKeys.map((key, i) => (
                   <linearGradient key={key} id={`multiAreaGrad_${key}`} x1="0" y1="0" x2="0" y2="1">
@@ -614,7 +618,9 @@ export function createChartRenderers(theme) {
               {seriesKeys.map((key, i) => (
                 <Area key={key} type="monotone" dataKey={key} stackId={stackId}
                   name={seriesNames[i] ?? key} stroke={colors[i % colors.length]} strokeWidth={1.5}
-                  fill={`url(#multiAreaGrad_${key})`} dot={false} connectNulls={false} />
+                  fill={`url(#multiAreaGrad_${key})`} dot={false} connectNulls={false}>
+                  {showDataLabels ? <LabelList dataKey={key} content={TopLabel} /> : null}
+                </Area>
               ))}
             </AreaChart>
           ))}
@@ -643,7 +649,7 @@ export function createChartRenderers(theme) {
       return (
         <>
           {scrollChart(() => (
-            <LineChart data={data} margin={{ ...commonMargin, bottom: 0 }}>
+            <LineChart data={data} margin={labeledMargin}>
               <defs>
                 <GapGradientDef id={lineMultiGapId} d={d} />
               </defs>
@@ -661,7 +667,7 @@ export function createChartRenderers(theme) {
               {seriesKeys.map((key, i) => (
                 <Line key={key} type="monotone" dataKey={key} name={seriesNames[i] ?? key}
                   stroke={colors[i % colors.length]} strokeWidth={1.5} dot={{ r: 2 }} connectNulls={false}>
-                  {i === 0 ? <LabelList dataKey={key} content={TopLabel} /> : null}
+                  {showDataLabels ? <LabelList dataKey={key} content={TopLabel} /> : null}
                 </Line>
               ))}
             </LineChart>

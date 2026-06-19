@@ -71,6 +71,83 @@ export function fmtHour(h) {
   return h < 12 ? `${h}am` : `${h - 12}pm`;
 }
 
+/** Format minutes-from-midnight (UTC) as compact clock label, e.g. 7:15am. */
+export function fmtMinuteOfDay(minutes) {
+  const total = ((minutes % (24 * 60)) + (24 * 60)) % (24 * 60);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (m === 0) return fmtHour(h);
+  const period = h < 12 ? "am" : "pm";
+  const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
+  return `${h12}:${String(m).padStart(2, "0")}${period}`;
+}
+
+/** Format a time-of-day window, e.g. 7:15am–8:00am. */
+export function fmtWindowRange(startMin, endMin) {
+  return `${fmtMinuteOfDay(startMin)}–${fmtMinuteOfDay(endMin)}`;
+}
+
+/**
+ * Peak-hour entries sorted by count descending.
+ * Hourly native data uses clock-hour totals; sub-hour raw data uses sliding 1-hour windows.
+ */
+export function computePeakHourEntries(rows, nativeIntervalMinutes = 60) {
+  if (nativeIntervalMinutes >= 60) {
+    const byHour = new Array(24).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      byHour[new Date(r.interval_start).getUTCHours()] += r.count_value ?? 0;
+    }
+    return byHour
+      .map((count, hourNum) => ({
+        hour: fmtHour(hourNum),
+        hourNum,
+        count,
+        windowStartMin: hourNum * 60,
+        windowEndMin: (hourNum + 1) * 60,
+        chartHourNum: hourNum,
+      }))
+      .sort((a, b) => b.count - a.count);
+  }
+
+  const bucketMinutes = nativeIntervalMinutes;
+  const bucketsPerHour = 60 / bucketMinutes;
+  if (!Number.isInteger(bucketsPerHour) || bucketsPerHour <= 0) {
+    return computePeakHourEntries(rows, 60);
+  }
+
+  const totalBuckets = 24 * bucketsPerHour;
+  const byBucket = new Array(totalBuckets).fill(0);
+  for (const r of rows) {
+    if (!r.interval_start) continue;
+    const dt = new Date(r.interval_start);
+    const mins = dt.getUTCHours() * 60 + dt.getUTCMinutes();
+    const idx = Math.floor(mins / bucketMinutes);
+    if (idx >= 0 && idx < totalBuckets) {
+      byBucket[idx] += r.count_value ?? 0;
+    }
+  }
+
+  const windows = [];
+  for (let i = 0; i <= totalBuckets - bucketsPerHour; i += 1) {
+    let count = 0;
+    for (let j = 0; j < bucketsPerHour; j += 1) {
+      count += byBucket[i + j];
+    }
+    const windowStartMin = i * bucketMinutes;
+    const windowEndMin = windowStartMin + 60;
+    windows.push({
+      hour: fmtWindowRange(windowStartMin, windowEndMin),
+      hourNum: Math.floor(windowStartMin / 60),
+      count,
+      windowStartMin,
+      windowEndMin,
+      chartHourNum: Math.floor(windowStartMin / 60),
+    });
+  }
+  return windows.sort((a, b) => b.count - a.count);
+}
+
 /** Format interval_start for chart axes — always UTC, never local timezone. */
 export function fmtIntervalLabel(iso, { includeDate = false, intervalMinutes = 60 } = {}) {
   if (!iso) return "—";
@@ -239,8 +316,54 @@ export function fillTimeSeriesGaps(points, intervalMinutes, { includeDate = fals
   return filled;
 }
 
-export const CHART_NEGATIVE_FILL = { light: "rgba(219,39,119,0.75)", dark: "rgba(236,72,153,0.85)" };
-export const CHART_NULL_FILL = { light: "rgba(220,38,38,0.55)", dark: "rgba(239,68,68,0.65)" };
+export const CHART_MISSING_FILL = { light: "rgba(148,163,184,0.55)", dark: "rgba(148,163,184,0.65)" };
+export const CHART_NEGATIVE_FILL = { light: "rgba(220,38,38,0.55)", dark: "rgba(239,68,68,0.65)" };
+/** @deprecated use CHART_MISSING_FILL */
+export const CHART_NULL_FILL = CHART_MISSING_FILL;
+
+export const HEAT_MISSING_STYLE = {
+  light: {
+    border: "#64748b",
+    text: "#64748b",
+    bg: "rgba(148,163,184,0.35)",
+    stripe: "rgba(148,163,184,0.35)",
+    stripeAlt: "rgba(148,163,184,0.12)",
+  },
+  dark: {
+    border: "#94a3b8",
+    text: "#94a3b8",
+    bg: "rgba(148,163,184,0.25)",
+    stripe: "rgba(148,163,184,0.35)",
+    stripeAlt: "rgba(148,163,184,0.08)",
+  },
+};
+
+export const HEAT_NEGATIVE_STYLE = {
+  light: {
+    border: "#dc2626",
+    text: "#dc2626",
+    bg: "rgba(220,38,38,0.2)",
+    stripe: "rgba(220,38,38,0.2)",
+    stripeAlt: "rgba(220,38,38,0.03)",
+  },
+  dark: {
+    border: "#ef4444",
+    text: "#f87171",
+    bg: "rgba(239,68,68,0.3)",
+    stripe: "rgba(239,68,68,0.3)",
+    stripeAlt: "rgba(239,68,68,0.05)",
+  },
+};
+
+export function missingStripeBackground(dark) {
+  const s = HEAT_MISSING_STYLE[dark ? "dark" : "light"];
+  return `repeating-linear-gradient(45deg, ${s.stripe} 0px, ${s.stripe} 3px, ${s.stripeAlt} 3px, ${s.stripeAlt} 6px)`;
+}
+
+export function negativeStripeBackground(dark) {
+  const s = HEAT_NEGATIVE_STYLE[dark ? "dark" : "light"];
+  return `repeating-linear-gradient(45deg, ${s.stripe} 0px, ${s.stripe} 3px, ${s.stripeAlt} 3px, ${s.stripeAlt} 6px)`;
+}
 
 export function isNullChartValue(value) {
   return value == null;
@@ -280,18 +403,27 @@ export function chartYAxisDomain(data, dataKey) {
 }
 
 export function chartBarFill({ isNull, isNegative, color, d }) {
-  if (isNull) return d ? CHART_NULL_FILL.dark : CHART_NULL_FILL.light;
+  if (isNull) return d ? CHART_MISSING_FILL.dark : CHART_MISSING_FILL.light;
   if (isNegative) return d ? CHART_NEGATIVE_FILL.dark : CHART_NEGATIVE_FILL.light;
   return color;
 }
 
-export function chartBarStroke(isNull, d) {
-  if (!isNull) return {};
-  return {
-    stroke: d ? "#ef4444" : "#dc2626",
-    strokeWidth: 2,
-    strokeDasharray: "4 3",
-  };
+export function chartBarStroke(isNull, isNegative, d) {
+  if (isNull) {
+    return {
+      stroke: d ? "#94a3b8" : "#64748b",
+      strokeWidth: 2,
+      strokeDasharray: "4 3",
+    };
+  }
+  if (isNegative) {
+    return {
+      stroke: d ? "#ef4444" : "#dc2626",
+      strokeWidth: 2,
+      strokeDasharray: "4 3",
+    };
+  }
+  return {};
 }
 
 /** Green (low) → red (high); pink/magenta for negative values. */
@@ -329,102 +461,202 @@ export function hasDirectionTokenInFileName(fileName) {
   return /^[NSEW]B?\d*$/.test(token);
 }
 
-export function detectSuddenShifts(series) {
-  const WINDOW = 4;
-  const Z_THRESHOLD = 3.0;
-  const MIN_BASELINE = 10;
-  const MIN_ABS_CHANGE = 10;
+function median(values) {
+  const nums = values.filter((value) => Number.isFinite(value));
+  if (!nums.length) return 0;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
 
-  if (!Array.isArray(series) || series.length < WINDOW + 1) {
+function suddenThresholdFor(baseline, type) {
+  if (baseline <= 50) return { abs: 35, pct: 0.7 };
+  if (baseline <= 100) return { abs: 50, pct: 0.5 };
+  if (baseline <= 200) return type === "spike" ? { abs: 75, pct: 0.45 } : { abs: 55, pct: 0.35 };
+  if (baseline <= 350) return type === "spike" ? { abs: 105, pct: 0.36 } : { abs: 80, pct: 0.28 };
+  return type === "spike" ? { abs: 135, pct: 0.3 } : { abs: 105, pct: 0.22 };
+}
+
+const FLATLINE_MIN_BASELINE = 20;
+const FLATLINE_PRE_WINDOW = 4;
+
+/** Minimum consecutive zero intervals (~1 hour at 15-min granularity). */
+function flatlineMinRun(intervalMinutes = 15) {
+  return Math.max(2, Math.ceil(60 / Math.max(Number(intervalMinutes) || 15, 1)));
+}
+
+/** Detect sustained flat-zero stretches after substantial volume (TRJ approach). */
+export function detectFlatlines(points, intervalMinutes = 15) {
+  const minRun = flatlineMinRun(intervalMinutes);
+  const segments = [];
+  let i = 0;
+  while (i < points.length) {
+    if (points[i].value !== 0) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < points.length && points[j + 1].value === 0) j++;
+    const runLen = j - i + 1;
+
+    const pre = [];
+    for (let k = i - 1; k >= 0 && pre.length < FLATLINE_PRE_WINDOW; k--) {
+      if (Number.isFinite(points[k].value)) pre.push(points[k].value);
+    }
+    const preLevel = pre.length ? pre.reduce((sum, value) => sum + value, 0) / pre.length : NaN;
+
+    if (runLen >= minRun && Number.isFinite(preLevel) && preLevel >= FLATLINE_MIN_BASELINE) {
+      segments.push({
+        startIndex: points[i].index,
+        endIndex: points[j].index,
+        startLocal: i,
+        endLocal: j,
+        label: points[i].label,
+        length: runLen,
+        baseline: Math.max(preLevel, 0),
+      });
+    }
+    i = j + 1;
+  }
+  return segments;
+}
+
+/** Interval-to-interval sudden spike/drop detector (same approach as TRJ charts). */
+export function detectSuddenEdges(points) {
+  const anomalies = [];
+  for (let index = 1; index < points.length; index++) {
+    const previous = points[index - 1]?.value;
+    const current = points[index]?.value;
+    if (!Number.isFinite(previous) || !Number.isFinite(current)) continue;
+
+    const diff = current - previous;
+    const absChange = Math.abs(diff);
+    const baseline = Math.max(previous, 0);
+    const pctChange = absChange / Math.max(baseline, 10);
+    const type = diff > 0 ? "spike" : "drop";
+    const surroundingDeltas = [];
+    for (let i = Math.max(1, index - 6); i <= Math.min(points.length - 1, index + 6); i++) {
+      if (i === index) continue;
+      const delta = Math.abs(points[i].value - points[i - 1].value);
+      if (Number.isFinite(delta)) surroundingDeltas.push(delta);
+    }
+    const localNoise = median(surroundingDeltas);
+    const threshold = suddenThresholdFor(baseline, type);
+    const jumpThreshold = Math.max(threshold.abs, localNoise * 2.75);
+    if (absChange < jumpThreshold || pctChange < threshold.pct) continue;
+
+    const candidate = {
+      index: points[index].index,
+      localIndex: index,
+      label: points[index].label,
+      type,
+      value: current,
+      baseline,
+      nextLevel: current,
+      change: diff,
+      absChange,
+      pctChange,
+      localNoise,
+    };
+    const last = anomalies.at(-1);
+    if (last && candidate.localIndex - last.localIndex <= 2 && candidate.type === last.type) {
+      if (candidate.absChange > last.absChange) anomalies[anomalies.length - 1] = candidate;
+      continue;
+    }
+    anomalies.push(candidate);
+  }
+  return anomalies;
+}
+
+export function detectSuddenShifts(series, intervalMinutes = 15) {
+  if (!Array.isArray(series) || series.length < 3) {
     return {
       rises: [],
       drops: [],
+      flatlines: [],
       anomalies: [],
+      changeSegments: [],
+      flatSegments: [],
       data: Array.isArray(series) ? series : [],
-      thresholds: {},
     };
   }
 
-  const rises = [];
-  const drops = [];
-  const anomalies = [];
+  const points = series.map((row, index) => ({
+    index,
+    label: row.label,
+    value: row.count == null ? NaN : Number(row.count),
+  }));
 
-  for (let i = WINDOW; i < series.length; i++) {
-    const curr = Number(series[i].count);
-    if (!Number.isFinite(curr)) continue;
+  const edgeAnomalies = detectSuddenEdges(points).map((anomaly) => ({
+    ...anomaly,
+    baseline: Math.round(anomaly.baseline),
+    nextLevel: Math.round(anomaly.nextLevel),
+    change: Math.round(anomaly.change),
+    absChange: Math.round(anomaly.absChange),
+    pctChange: Math.round(anomaly.pctChange * 100),
+    localNoise: Number(anomaly.localNoise.toFixed(2)),
+  }));
 
-    const history = [];
-    for (let j = i - WINDOW; j < i; j++) {
-      const val = Number(series[j].count);
-      if (Number.isFinite(val) && val !== null) {
-        history.push(val);
-      }
-    }
+  const flatlineRuns = detectFlatlines(points, intervalMinutes).map((flat) => ({
+    ...flat,
+    baseline: Math.round(flat.baseline),
+  }));
 
-    // Require a full rolling window of prior numeric points.
-    if (history.length < WINDOW) continue;
+  const flatlineAnomalies = flatlineRuns.map((flat) => ({
+    type: "flatline",
+    index: flat.startIndex,
+    label: flat.label,
+    baseline: flat.baseline,
+    nextLevel: 0,
+    change: -flat.baseline,
+    absChange: flat.baseline,
+    pctChange: 100,
+    length: flat.length,
+    endIndex: flat.endIndex,
+  }));
 
-    const mean = history.reduce((a, b) => a + b, 0) / history.length;
-    if (mean < MIN_BASELINE) continue;
+  const anomalies = [...edgeAnomalies, ...flatlineAnomalies]
+    .sort((a, b) => a.index - b.index);
 
-    const variance = history.reduce((sum, v) => sum + Math.pow(v - mean, 2), 0) / history.length;
-    const stdDev = Math.sqrt(variance);
-    const safeStdDev = Math.max(stdDev, mean * 0.15);
-    const zScore = (curr - mean) / safeStdDev;
-    const absChange = Math.abs(curr - mean);
-    const pctChange = ((curr - mean) / mean) * 100;
-    const practicalThreshold = Math.max(MIN_ABS_CHANGE, mean * 0.30);
-
-    const isRise = zScore >= Z_THRESHOLD && absChange >= practicalThreshold;
-    const isDrop = zScore <= -Z_THRESHOLD && absChange >= practicalThreshold;
-
-    if (isRise) {
-      const item = {
-        index: i,
-        label: series[i].label,
-        type: "spike",
-        value: curr,
-        baseline: Math.round(mean),
-        stdDev: Math.round(stdDev),
-        zScore: Number(zScore.toFixed(2)),
-        change: Math.round(curr - mean),
-        pctChange: Math.round(pctChange),
-      };
-      rises.push(item);
-      anomalies.push(item);
-    }
-
-    if (isDrop) {
-      const item = {
-        index: i,
-        label: series[i].label,
-        type: "drop",
-        value: curr,
-        baseline: Math.round(mean),
-        stdDev: Math.round(stdDev),
-        zScore: Number(zScore.toFixed(2)),
-        change: Math.round(curr - mean),
-        pctChange: Math.round(pctChange),
-      };
-      drops.push(item);
-      anomalies.push(item);
-    }
-  }
+  const rises = edgeAnomalies.filter((item) => item.type === "spike");
+  const drops = edgeAnomalies.filter((item) => item.type === "drop");
+  const changeSegments = edgeAnomalies
+    .filter((anomaly) => anomaly.index > 0)
+    .map((anomaly, idx) => ({ ...anomaly, key: `suddenChange${idx}` }));
+  const flatSegments = flatlineRuns.map((flat, idx) => ({
+    ...flat,
+    key: `flatline${idx}`,
+  }));
 
   return {
     rises,
     drops,
+    flatlines: flatlineAnomalies,
     anomalies,
-    data: series.map((row, i) => ({
-      ...row,
-      isAnomaly: anomalies.some((a) => a.index === i),
-    })),
-    thresholds: {
-      window: WINDOW,
-      zThreshold: Z_THRESHOLD,
-      minBaseline: MIN_BASELINE,
-      minAbsChange: MIN_ABS_CHANGE,
-    },
+    changeSegments,
+    flatSegments,
+    data: series.map((row, i) => {
+      const anomaly = anomalies.find((item) => item.index === i);
+      const output = {
+        ...row,
+        isAnomaly: Boolean(anomaly),
+        anomalyType: anomaly?.type || null,
+        isMissing: row.count == null,
+      };
+      for (const segment of changeSegments) {
+        const start = Math.max(0, segment.index - 1);
+        const end = Math.min(series.length - 1, segment.index);
+        if (i >= start && i <= end) {
+          output[segment.key] = row.count;
+        }
+      }
+      for (const segment of flatSegments) {
+        if (i >= segment.startIndex && i <= segment.endIndex && row.count != null) {
+          output[segment.key] = 0;
+        }
+      }
+      return output;
+    }),
   };
 }
 
@@ -464,4 +696,454 @@ export function buildWaterfallData(data) {
     running += val;
     return { ...row, base, value: val, total: running, isNeg: val < 0 };
   });
+}
+
+/** 12-hour clock label from minutes-from-midnight, e.g. 7:00 AM */
+export function fmtClock(minutes) {
+  const normalized = ((minutes % 1440) + 1440) % 1440;
+  const hour = Math.floor(normalized / 60);
+  const minute = normalized % 60;
+  const suffix = hour < 12 ? "AM" : "PM";
+  const hour12 = hour % 12 || 12;
+  return `${hour12}:${String(minute).padStart(2, "0")} ${suffix}`;
+}
+
+/** Contiguous missing-file spans for ReferenceArea bands on interval charts. */
+export function buildMissingFileSpans(data, labelKey = "label", missingKey = "missingFile") {
+  const spans = [];
+  let start = null;
+  for (let i = 0; i < data.length; i++) {
+    const miss = Boolean(data[i][missingKey]);
+    if (miss && start === null) start = i;
+    if (!miss && start !== null) {
+      spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[i][labelKey] });
+      start = null;
+    }
+  }
+  if (start !== null) {
+    spans.push({ x1: data[start > 0 ? start - 1 : start][labelKey], x2: data[data.length - 1][labelKey] });
+  }
+  return spans;
+}
+
+/**
+ * Per-day AM/PM period statistics aligned to UTC survey-day buckets (same as volume charts).
+ * Movement columns use MC labels: NT, ST, ET, WT.
+ */
+export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
+  const slotMinutes = intervalMinutes >= 60 ? 60 : 15;
+  const slotsPerDay = 1440 / slotMinutes;
+  const windowSlots = slotMinutes >= 60 ? 1 : 4;
+
+  const BOUND_OF = { N: "NT", S: "ST", E: "ET", W: "WT" };
+  const ALL_BOUNDS = ["NT", "ST", "ET", "WT"];
+  const PERIODS = [
+    { key: "amPeriod", label: "AM Period", note: "12 AM – 12 PM", start: 0, end: 720 },
+    { key: "pmPeriod", label: "PM Period", note: "12 PM – 12 AM", start: 720, end: 1440 },
+    { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 420, end: 540 },
+    { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 960, end: 1080 },
+  ];
+
+  const slotIso = (dayKey, slot) => {
+    const dayStartMs = Date.parse(`${dayKey}T00:00:00.000Z`);
+    return new Date(dayStartMs + slot * slotMinutes * 60_000).toISOString();
+  };
+
+  const days = new Map();
+  for (const r of rows) {
+    if (!r.interval_start) continue;
+    const dt = new Date(r.interval_start);
+    if (Number.isNaN(dt.getTime())) continue;
+
+    const dayKey = new Date(utcSurveyDayAnchorMs(r.interval_start)).toISOString().slice(0, 10);
+    const dayStartMs = utcSurveyDayAnchorMs(r.interval_start);
+    const minutesFromStart = (dt.getTime() - dayStartMs) / 60_000;
+    const slot = Math.floor(minutesFromStart / slotMinutes);
+    if (slot < 0 || slot >= slotsPerDay) continue;
+
+    let day = days.get(dayKey);
+    if (!day) {
+      day = {
+        slots: { TOTAL: new Array(slotsPerDay).fill(0) },
+        present: new Array(slotsPerDay).fill(false),
+        missing: new Array(slotsPerDay).fill(false),
+        bounds: new Set(),
+        labels: new Array(slotsPerDay).fill(null),
+        isos: new Array(slotsPerDay).fill(null),
+      };
+      days.set(dayKey, day);
+    }
+
+    const bucketIso = chartIntervalBucketKey(r.interval_start, slotMinutes);
+    day.present[slot] = true;
+    day.slots.TOTAL[slot] += r.count_value ?? 0;
+    day.labels[slot] = fmtIntervalLabel(bucketIso, { intervalMinutes: slotMinutes });
+    day.isos[slot] = bucketIso;
+
+    const bound = BOUND_OF[String(r.movement || "").trim().toUpperCase()[0]];
+    if (bound) {
+      if (!day.slots[bound]) day.slots[bound] = new Array(slotsPerDay).fill(0);
+      day.slots[bound][slot] += r.count_value ?? 0;
+      day.bounds.add(bound);
+    }
+  }
+
+  const computeCol = (arr, startSlot, endSlot, labels, isos) => {
+    let volume = 0;
+    for (let s = startSlot; s < endSlot; s++) volume += arr[s];
+    let bestSum = -1;
+    let bestStart = -1;
+    for (let s = startSlot; s + windowSlots <= endSlot; s++) {
+      let sum = 0;
+      for (let w = 0; w < windowSlots; w++) sum += arr[s + w];
+      if (sum > bestSum) { bestSum = sum; bestStart = s; }
+    }
+    if (bestStart < 0 || bestSum <= 0) {
+      return { volume, peakHour: null, peakVolume: bestStart < 0 ? null : 0, peakStart: null, phf: null };
+    }
+    const peakSlice = arr.slice(bestStart, bestStart + windowSlots);
+    const peakMax = Math.max(...peakSlice);
+    const peakLabel = labels[bestStart]
+      || (isos[bestStart] ? fmtIntervalLabel(isos[bestStart], { intervalMinutes: slotMinutes }) : null);
+    return {
+      volume,
+      peakHour: peakLabel,
+      peakVolume: bestSum,
+      peakStart: bestStart,
+      phf: windowSlots > 1 && peakMax > 0
+        ? Number((bestSum / (windowSlots * peakMax)).toFixed(3))
+        : null,
+    };
+  };
+
+  const startSlotOf = (minutes) => minutes / slotMinutes;
+  const endSlotOf = (minutes) => minutes / slotMinutes;
+
+  return [...days.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dayKey, day]) => {
+      const dirs = ALL_BOUNDS.filter((b) => day.bounds.has(b));
+      const cols = [...dirs, "TOTAL"];
+      const blocks = PERIODS.map((p) => {
+        const startSlot = startSlotOf(p.start);
+        const endSlot = endSlotOf(p.end);
+        let covered = false;
+        for (let s = startSlot; s < endSlot && !covered; s++) covered = day.present[s];
+        const colData = {};
+        for (const c of cols) {
+          colData[c] = covered
+            ? computeCol(day.slots[c], startSlot, endSlot, day.labels, day.isos)
+            : null;
+        }
+        return { key: p.key, label: p.label, note: p.note, covered, cols: colData, startSlot, endSlot };
+      });
+
+      const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
+      const winStart = {
+        amPeriod: byKey.amPeriod.cols.TOTAL?.peakStart ?? null,
+        pmPeriod: byKey.pmPeriod.cols.TOTAL?.peakStart ?? null,
+        amPeak: byKey.amPeak.cols.TOTAL?.peakStart ?? null,
+        pmPeak: byKey.pmPeak.cols.TOTAL?.peakStart ?? null,
+      };
+      const inWindow = (slot, start) => start != null && slot >= start && slot < start + windowSlots;
+      const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
+      const intervals = [];
+      for (let s = 0; s < slotsPerDay; s++) {
+        const iso = day.isos[s] || slotIso(dayKey, s);
+        intervals.push({
+          label: day.labels[s] || fmtIntervalLabel(iso, { intervalMinutes: slotMinutes }),
+          total: day.slots.TOTAL[s],
+          wins: WIN_KEYS.filter((k) => inWindow(s, winStart[k])),
+          missingFile: day.missing[s],
+        });
+      }
+      const peakOf = (blk) => {
+        const t = blk.cols.TOTAL;
+        return t?.peakStart != null ? { hour: t.peakHour, vol: t.peakVolume } : null;
+      };
+      const peaks = {
+        amPeriod: peakOf(byKey.amPeriod),
+        pmPeriod: peakOf(byKey.pmPeriod),
+        amPeak: peakOf(byKey.amPeak),
+        pmPeak: peakOf(byKey.pmPeak),
+      };
+
+      const dailyTotal = day.slots.TOTAL.reduce((a, v) => a + v, 0);
+      const [y, mo, dd] = dayKey.split("-").map(Number);
+      const dateObj = new Date(Date.UTC(y, mo - 1, dd, 12));
+      const label = dateObj.toLocaleDateString("en-US", {
+        weekday: "short", month: "short", day: "numeric", year: "numeric",
+      });
+      const shortLabel = `${mo}/${dd} ${dateObj.toLocaleDateString("en-US", { weekday: "short" })}`;
+      const missingCount = day.missing.reduce((a, v) => a + (v ? 1 : 0), 0);
+      return {
+        dayKey,
+        label,
+        shortLabel,
+        cols,
+        blocks,
+        intervals,
+        peaks,
+        dailyTotal,
+        missingCount,
+        slotMinutes,
+        windowSlots,
+      };
+    });
+}
+
+function parseIntervalMs(ts) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return NaN;
+  const [, year, month, day, hour, minute, second = "0"] = match;
+  return Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second));
+}
+
+function intervalIsoFromMs(ms) {
+  return new Date(ms).toISOString().slice(0, 19);
+}
+
+/** Parse backend validation interval label ("MM/DD/YYYY HH:MM") into a 15-min bucket ISO key. */
+export function validationIntervalIso(label) {
+  const match = String(label || "").match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/);
+  if (!match) return null;
+  const [, month, day, year, hour, minute] = match;
+  const ms = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
+  return Number.isFinite(ms) ? intervalIsoFromMs(ms) : null;
+}
+
+export function fillMissingQuarterHours(sortedEntries, missingFileKeys) {
+  if (sortedEntries.length < 2) return sortedEntries;
+  const normalizedEntries = sortedEntries
+    .map(([ts, count]) => {
+      const ms = parseIntervalMs(ts);
+      return Number.isFinite(ms) ? [intervalIsoFromMs(ms), count] : [ts, count];
+    })
+    .sort(([a], [b]) => String(a).localeCompare(String(b)));
+  const startMs = parseIntervalMs(normalizedEntries[0][0]);
+  const endMs = parseIntervalMs(normalizedEntries.at(-1)[0]);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return sortedEntries;
+
+  const byTs = new Map(normalizedEntries);
+  const filled = [];
+  for (let ms = startMs; ms <= endMs; ms += 15 * 60 * 1000) {
+    const ts = intervalIsoFromMs(ms);
+    const count = byTs.has(ts)
+      ? byTs.get(ts)
+      : (missingFileKeys?.has(ts) ? null : 0);
+    filled.push([ts, count]);
+  }
+  return filled;
+}
+
+export function coverageSlotColor(slot, d) {
+  const heatLow = d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)";
+  if (!slot) return heatLow;
+  if (slot.status === "missing_timestamp") return d ? "#ef4444" : "#dc2626";
+  if (slot.status === "missing_data") return d ? "#94a3b8" : "#64748b";
+  return d ? "#22c55e" : "#16a34a";
+}
+
+const COVERAGE_STATUS_LABELS = {
+  present: "With data",
+  missing_data: "Missing data",
+  missing_timestamp: "Missing timestamp",
+};
+
+/** Human-readable hover text for one interval-coverage cell. */
+export function formatCoverageSlotTooltip(slot, dayLabel, slotIndexMinutes = 0, slotMinutes = 15) {
+  const startClock = fmtClock(slotIndexMinutes);
+  const endClock = fmtClock(slotIndexMinutes + slotMinutes);
+  const header = `${dayLabel} · ${startClock} – ${endClock}`;
+
+  if (!slot) {
+    return {
+      title: header,
+      status: "Outside collection window",
+      detail: "No intervals are tracked for this time on this day.",
+    };
+  }
+
+  const statusLabel = COVERAGE_STATUS_LABELS[slot.status] || slot.status;
+  const intervalLine = slot.ts ? `Interval: ${fmtTs(slot.ts)} UTC` : null;
+
+  if (slot.status === "present") {
+    const count = Number(slot.count) || 0;
+    return {
+      title: header,
+      status: statusLabel,
+      detail: count === 0
+        ? `Count is 0 — interval is recorded in the file/database (not a gap).`
+        : `Total count: ${count.toLocaleString()} vehicles in this ${slotMinutes}-minute window.`,
+      meta: intervalLine,
+    };
+  }
+  if (slot.status === "missing_data") {
+    return {
+      title: header,
+      status: statusLabel,
+      detail: "A row exists for this timestamp but count_value is null. Re-upload or fix the saved row.",
+      meta: intervalLine,
+    };
+  }
+  if (slot.status === "missing_timestamp") {
+    return {
+      title: header,
+      status: statusLabel,
+      detail: "This window is expected in the file range but no timestamp was found in the source upload.",
+      meta: intervalLine,
+    };
+  }
+
+  return {
+    title: header,
+    status: statusLabel,
+    detail: slot.count != null ? `Count: ${Number(slot.count).toLocaleString()}` : null,
+    meta: intervalLine,
+  };
+}
+
+function aggregateCoverageByTimestamp(rows) {
+  const byTs = new Map();
+  for (const r of rows) {
+    if (!r.interval_start) continue;
+    const ms = parseIntervalMs(r.interval_start);
+    if (!Number.isFinite(ms)) continue;
+    const ts = intervalIsoFromMs(ms);
+    const entry = byTs.get(ts) || { sum: 0, hasNull: false };
+    if (r.count_value == null) {
+      entry.hasNull = true;
+    } else {
+      const numeric = Number(r.count_value);
+      if (Number.isFinite(numeric)) entry.sum += numeric;
+    }
+    byTs.set(ts, entry);
+  }
+  return byTs;
+}
+
+function fillCoverageTimeline(byTs, missingFileKeys = new Set()) {
+  const sortedTs = [...byTs.keys()].sort((a, b) => a.localeCompare(b));
+  if (sortedTs.length < 2) return null;
+
+  const startMs = parseIntervalMs(sortedTs[0]);
+  const endMs = parseIntervalMs(sortedTs.at(-1));
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+
+  const filled = [];
+  for (let ms = startMs; ms <= endMs; ms += 15 * 60 * 1000) {
+    const ts = intervalIsoFromMs(ms);
+    const entry = byTs.get(ts);
+    if (entry) {
+      if (entry.hasNull) {
+        filled.push({ ts, status: "missing_data", count: null });
+      } else {
+        filled.push({ ts, status: "present", count: entry.sum });
+      }
+      continue;
+    }
+    if (missingFileKeys?.has(ts)) {
+      filled.push({ ts, status: "missing_timestamp", count: null });
+    } else {
+      filled.push({ ts, status: "present", count: 0 });
+    }
+  }
+  return filled;
+}
+
+/**
+ * 15-minute interval coverage timeline (with data / missing data / missing timestamp).
+ */
+export function computeIntervalCoverageTimeline(rows, missingFileKeys = new Set(), { days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] } = {}) {
+  const byTs = aggregateCoverageByTimestamp(rows);
+  const filled = fillCoverageTimeline(byTs, missingFileKeys);
+  if (!filled?.length) return null;
+
+  const byDay = new Map();
+  let present = 0;
+  let missingData = 0;
+  let missingTimestamp = 0;
+
+  for (const slotEntry of filled) {
+    const { ts, status, count } = slotEntry;
+    const match = String(ts).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+    if (!match) continue;
+    const [, year, month, day, hourRaw, minuteRaw] = match;
+    const dayKey = `${year}-${month}-${day}`;
+    if (!byDay.has(dayKey)) {
+      const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+      byDay.set(dayKey, {
+        key: dayKey,
+        label: `${days[date.getUTCDay()]} ${Number(month)}/${Number(day)}`,
+        slots: new Array(96).fill(null),
+        present: 0,
+        missingData: 0,
+        missingTimestamp: 0,
+        volume: 0,
+      });
+    }
+    const bucket = byDay.get(dayKey);
+    const slotIndex = Math.min(95, Number(hourRaw) * 4 + Math.floor(Number(minuteRaw) / 15));
+    if (status === "present") {
+      present++;
+      bucket.present++;
+      bucket.volume += count || 0;
+    } else if (status === "missing_data") {
+      missingData++;
+      bucket.missingData++;
+    } else if (status === "missing_timestamp") {
+      missingTimestamp++;
+      bucket.missingTimestamp++;
+    }
+    bucket.slots[slotIndex] = { status, count, ts };
+  }
+
+  const rowsOut = [...byDay.values()]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((dayRow) => {
+      const tracked = dayRow.present + dayRow.missingData + dayRow.missingTimestamp;
+      return { ...dayRow, coverage: tracked ? Math.round((dayRow.present / tracked) * 100) : 0 };
+    });
+  const tracked = present + missingData + missingTimestamp;
+  return {
+    rows: rowsOut,
+    present,
+    missingData,
+    missingTimestamp,
+    coverage: tracked ? Math.round((present / tracked) * 100) : 0,
+  };
+}
+
+export function buildMissingIntervalKeys(validationReport) {
+  const keys = new Set();
+  if (!validationReport || typeof validationReport !== "object") return keys;
+  const details = validationReport.details && typeof validationReport.details === "object"
+    ? validationReport.details
+    : {};
+  const labels = [];
+  if (Array.isArray(details.missing_interval_timestamps)) {
+    labels.push(...details.missing_interval_timestamps);
+  }
+  if (Array.isArray(details.gap_ranges)) {
+    for (const gap of details.gap_ranges) {
+      if (gap?.start) labels.push(gap.start);
+      if (gap?.interval) labels.push(gap.interval);
+    }
+  }
+  const messages = Array.isArray(validationReport.messages) ? validationReport.messages : [];
+  for (const item of messages) {
+    const msg = String(item?.message || "").trim();
+    if (!/^missing \d+ hourly/i.test(msg)) continue;
+    const afterColon = msg.split(":", 2)[1] || "";
+    const cleaned = afterColon.replace(/\(\+\d+ more\)\s*$/i, "").trim();
+    for (const part of cleaned.split(",")) {
+      const label = part.trim();
+      if (label) labels.push(label);
+    }
+  }
+  for (const label of labels) {
+    const iso = validationIntervalIso(label);
+    if (iso) keys.add(iso);
+  }
+  return keys;
 }

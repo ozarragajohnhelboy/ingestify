@@ -60,7 +60,7 @@ def _run_batch(engine, last_id: str) -> tuple[int, str]:
         conn.execute(
             text(
                 """
-                INSERT INTO trans_object
+                INSERT INTO tbl_trans_object
                     (trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value)
                 SELECT obj_id, trans_id, entry_name, exit_name, movement, types, count_value
                 FROM _bf
@@ -124,13 +124,13 @@ def main() -> None:
         linked = conn.execute(
             text("SELECT COUNT(*) FROM tbl_job_trans WHERE trans_object_id IS NOT NULL")
         ).scalar()
-        obj_rows = conn.execute(text("SELECT COUNT(*) FROM trans_object")).scalar()
+        obj_rows = conn.execute(text("SELECT COUNT(*) FROM tbl_trans_object")).scalar()
         pending = conn.execute(
             text("SELECT COUNT(*) FROM tbl_job_trans WHERE trans_object_id IS NULL")
         ).scalar()
 
     print(f"tbl_job_trans linked : {linked:,}")
-    print(f"trans_object rows    : {obj_rows:,}")
+    print(f"tbl_trans_object rows    : {obj_rows:,}")
     print(f"Still pending        : {pending:,}")
     print()
     print("Columns NOT dropped — run Phase 3 separately when ready.")

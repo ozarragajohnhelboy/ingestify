@@ -11,6 +11,7 @@ Parsing lives in alg_parity.py; entry/exit mapping in job_trans_store.py.
 from __future__ import annotations
 
 import csv
+import hashlib
 import importlib.util
 import io
 import json
@@ -149,6 +150,35 @@ def _warn_dim_loc_schema_once() -> None:
 _dim_loc_schema_warned = False
 
 
+def _canonical_location_index(location_index: str | None) -> str | None:
+    """Single normalized loc_index form (001-style) for dim_loc insert/lookup."""
+    if not location_index:
+        return None
+    raw = str(location_index).strip()
+    if not raw:
+        return None
+    return parse_location_index(raw) or raw
+
+
+def _dim_loc_index_lock_keys(proj_id: str, location_index: str) -> tuple[int, int]:
+    digest = hashlib.sha256(f"{proj_id}:{location_index}".encode("utf-8")).digest()
+
+    def _signed_int32(raw: bytes) -> int:
+        value = int.from_bytes(raw, byteorder="big", signed=False)
+        return value - 2**32 if value >= 2**31 else value
+
+    return _signed_int32(digest[:4]), _signed_int32(digest[4:8])
+
+
+def _acquire_dim_loc_index_lock(conn: Any, *, proj_id: str, location_index: str) -> None:
+    """Serialize dim_loc ensure for the same project + location index (MetroCount bulk races)."""
+    key1, key2 = _dim_loc_index_lock_keys(proj_id, location_index)
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(:key1, :key2)"),
+        {"key1": key1, "key2": key2},
+    )
+
+
 def _location_index_lookup_values(location_index: str | None) -> list[str]:
     """Normalized forms used when matching CSV filenames to dim_loc."""
     if not location_index:
@@ -174,13 +204,15 @@ def _location_index_lookup_values(location_index: str | None) -> list[str]:
 
 def _find_loc_id_by_index(conn: Any, proj_id: str, location_index: str) -> str | None:
     """Match loc_index column or payload->>'location_index' (001, 1, etc.)."""
+    order_clause = "ORDER BY created_at ASC NULLS LAST, loc_id ASC"
     for idx in _location_index_lookup_values(location_index):
         if _dim_loc_has("loc_index"):
             row = conn.execute(
-                text("""
+                text(f"""
                     SELECT loc_id::text FROM dim_loc
                     WHERE proj_id = CAST(:pid AS uuid)
                       AND loc_index = :idx
+                    {order_clause}
                     LIMIT 1
                 """),
                 {"pid": proj_id, "idx": idx},
@@ -190,10 +222,11 @@ def _find_loc_id_by_index(conn: Any, proj_id: str, location_index: str) -> str |
 
         if _dim_loc_has("payload"):
             row = conn.execute(
-                text("""
+                text(f"""
                     SELECT loc_id::text FROM dim_loc
                     WHERE proj_id = CAST(:pid AS uuid)
                       AND payload->>'location_index' = :idx
+                    {order_clause}
                     LIMIT 1
                 """),
                 {"pid": proj_id, "idx": idx},
@@ -246,14 +279,21 @@ def _ensure_dim_loc_location_index(
     county: str | None = None,
     source_file: str | None = None,
     dim_payload: dict[str, Any] | None = None,
+    dedupe_by_index_only: bool = False,
 ) -> str | None:
     """Return dim_loc.loc_id; insert or backfill location index when the column exists."""
+    canonical_index = _canonical_location_index(location_index)
+    if not canonical_index:
+        return None
+
+    _acquire_dim_loc_index_lock(conn, proj_id=proj_id, location_index=canonical_index)
+
     has_street_values = bool((ns or "").strip() or (ew or "").strip())
-    loc_id = _find_loc_id_by_index(conn, proj_id, location_index)
+    loc_id = _find_loc_id_by_index(conn, proj_id, canonical_index)
 
     if loc_id:
         sets, params = _dim_loc_update_sets(
-            location_index=location_index,
+            location_index=canonical_index,
             ns=ns,
             ew=ew,
             city=city,
@@ -270,10 +310,11 @@ def _ensure_dim_loc_location_index(
 
     # MetroCount rows often do not include NS/EW streets. Avoid collapsing all
     # blank-street rows to one dim_loc record when location_index columns are absent.
-    loc_id = _find_loc_id_by_source_file(conn, proj_id, source_file)
+    # MetroCount NB/SB/EB/WB files share one loc_index — never dedupe by source_file alone.
+    loc_id = None if dedupe_by_index_only else _find_loc_id_by_source_file(conn, proj_id, source_file)
     if loc_id:
         sets, params = _dim_loc_update_sets(
-            location_index=location_index,
+            location_index=canonical_index,
             ns=ns,
             ew=ew,
             city=city,
@@ -291,7 +332,26 @@ def _ensure_dim_loc_location_index(
     loc_id = _find_loc_id_by_streets(conn, proj_id, ns, ew) if has_street_values else None
     if loc_id:
         sets, params = _dim_loc_update_sets(
-            location_index=location_index,
+            location_index=canonical_index,
+            ns=ns,
+            ew=ew,
+            city=city,
+            source_file=source_file,
+            county=county,
+            dim_payload=dim_payload,
+        )
+        params["loc_id"] = loc_id
+        conn.execute(
+            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),
+            params,
+        )
+        return loc_id
+
+    # Re-check after lock in case a concurrent MetroCount upload just inserted this index.
+    loc_id = _find_loc_id_by_index(conn, proj_id, canonical_index)
+    if loc_id:
+        sets, params = _dim_loc_update_sets(
+            location_index=canonical_index,
             ns=ns,
             ew=ew,
             city=city,
@@ -326,15 +386,15 @@ def _ensure_dim_loc_location_index(
     if _dim_loc_has("loc_index"):
         cols.append("loc_index")
         vals.append(":idx")
-        params["idx"] = location_index
+        params["idx"] = canonical_index
     if _dim_loc_has("payload"):
         cols.append("payload")
         vals.append("CAST(:payload AS jsonb)")
-        payload_body = dim_payload or {
-            "location_index": location_index,
-            "source": "locations_list",
-            "source_file": source_file,
-        }
+        payload_body = dict(dim_payload or {})
+        payload_body.setdefault("location_index", canonical_index)
+        payload_body.setdefault("source", "locations_list")
+        if source_file:
+            payload_body.setdefault("source_file", source_file)
         params["payload"] = json.dumps(payload_body, default=str)
 
     conn.execute(
@@ -376,15 +436,18 @@ def ensure_dim_loc_for_metrocount(
         dim_payload["source_file"] = source_file
     if site_name:
         dim_payload["site_name"] = site_name
+    canonical_index = _canonical_location_index(location_index) or location_index
+    dim_payload["location_index"] = canonical_index
     return _ensure_dim_loc_location_index(
         conn,
         proj_id=proj_id,
-        location_index=location_index,
+        location_index=canonical_index,
         ns="",
         ew="",
         city=None,
         source_file=source_file,
         dim_payload=dim_payload,
+        dedupe_by_index_only=True,
     )
 
 
@@ -484,7 +547,7 @@ def _upsert_location_meta(conn: Any, proj_id: str, location_number: str, detail_
 def _delete_tbl_job_trans_for_trans(conn: Any, trans_id: str) -> int:
     """Remove interval rows (and linked trans_object rows) before replacing CSV data on re-upload."""
     conn.execute(
-        text("DELETE FROM trans_object WHERE trans_id = CAST(:trans_id AS uuid)"),
+        text("DELETE FROM tbl_trans_object WHERE trans_id = CAST(:trans_id AS uuid)"),
         {"trans_id": trans_id},
     )
     result = conn.execute(
@@ -501,7 +564,7 @@ def _ensure_trans_object_ids(batch: list[dict[str, Any]]) -> None:
 
 
 def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
-    """Insert movement/count rows into trans_object before tbl_job_trans (dual-write phase)."""
+    """Insert movement/count rows into tbl_trans_object before tbl_job_trans (dual-write phase)."""
     if not batch:
         return
     _ensure_trans_object_ids(batch)
@@ -510,7 +573,7 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
         return
     conn.execute(
         text("""
-            INSERT INTO trans_object (
+            INSERT INTO tbl_trans_object (
                 trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
             ) VALUES (
                 CAST(:trans_object_id AS uuid),
@@ -527,7 +590,7 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
 
 
 def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
-    """Fast path: PostgreSQL COPY for trans_object rows."""
+    """Fast path: PostgreSQL COPY for tbl_trans_object rows."""
     if not batch:
         return 0
     raw_conn = getattr(conn, "connection", None)
@@ -537,7 +600,7 @@ def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
         return 0
 
     copy_sql = (
-        "COPY trans_object "
+        "COPY tbl_trans_object "
         "(trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
@@ -850,6 +913,7 @@ def plot_locations_list(
                     county=fields.get("loc_county"),
                     source_file=filename,
                     dim_payload=dim_payload,
+                    dedupe_by_index_only=True,
                 )
                 dim_loc_rows += 1
 

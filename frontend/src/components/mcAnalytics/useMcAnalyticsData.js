@@ -7,11 +7,15 @@ import {
 } from "./constants.js";
 import {
   chartIntervalBucketKey,
+  computePeakHourEntries,
   detectSuddenShifts,
   expandTimeSeriesToIntervalGrid,
   fmtHour,
   fmtIntervalLabel,
   bucketTimeKey,
+  computeMcDailyStatistics,
+  computeIntervalCoverageTimeline,
+  buildMissingIntervalKeys,
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
@@ -23,6 +27,7 @@ const QUALITY_CATEGORIES = [
   { key: "negative_values", label: "Negative Values" },
   { key: "sudden_rise", label: "Sudden Rise" },
   { key: "sudden_drop", label: "Sudden Drop" },
+  { key: "flatlines", label: "Flatlines" },
   { key: "duplicate_timestamps", label: "Duplicate Timestamps" },
 ];
 
@@ -46,7 +51,7 @@ function deriveValidationStatus(report, totalIssues) {
   return "WARNING";
 }
 
-function extractRowQualityDetails(rawRows) {
+function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") {
   const missingTimestampRows = [];
   const nullValueRows = [];
   const nonNumericalValueRows = [];
@@ -65,7 +70,17 @@ function extractRowQualityDetails(rawRows) {
       continue;
     }
 
-    const key = `${ts}|${row.movement ?? ""}|${row.lane ?? ""}`;
+    const versionScope = String(
+      activeTransId
+      || row?.__sourceTransId
+      || row?.source_trans_id
+      || row?.run_trans_id
+      || "active-trans",
+    );
+    const duplicateScope = kind === "class"
+      ? `${ts}|${String(mcClassDirectionFromRow(row) ?? "")}`
+      : `${ts}`;
+    const key = `${versionScope}|${duplicateScope}`;
     if (seenKeys.has(key)) {
       duplicateTimestamps.push({
         timestamp: ts,
@@ -136,10 +151,17 @@ function buildMissingDataRows(details, rowDetails) {
   ];
 }
 
-function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRows = []) {
-  const rowDetails = extractRowQualityDetails(rawRows);
+function buildDataQualityFromValidationReport(
+  report,
+  suddenShiftMetrics,
+  rawRows = [],
+  kind = "volume",
+  activeTransId = "",
+) {
+  const rowDetails = extractRowQualityDetails(rawRows, kind, activeTransId);
   const suddenRiseCount = suddenShiftMetrics.rises.length;
   const suddenDropCount = suddenShiftMetrics.drops.length;
+  const flatlineCount = suddenShiftMetrics.flatlines?.length || 0;
 
   const emptyBreakdown = QUALITY_CATEGORIES.map((spec) => ({
     key: spec.key,
@@ -148,6 +170,8 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
       ? suddenRiseCount
       : spec.key === "sudden_drop"
         ? suddenDropCount
+        : spec.key === "flatlines"
+          ? flatlineCount
         : 0,
   }));
 
@@ -160,16 +184,19 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     duplicateTimestamps: rowDetails.duplicateTimestamps,
     suddenRiseCount,
     suddenDropCount,
+    flatlineCount,
     suddenRiseRows: suddenShiftMetrics.rises,
     suddenDropRows: suddenShiftMetrics.drops,
+    flatlineRows: suddenShiftMetrics.flatlines || [],
     issueBreakdown: emptyBreakdown,
-    totalIssues: suddenRiseCount + suddenDropCount,
+    totalIssues: suddenRiseCount + suddenDropCount + flatlineCount,
     totalRows: rawRows.length,
-    qualityScore: computeQualityScore(suddenRiseCount + suddenDropCount, rawRows.length),
-    validationStatus: deriveValidationStatus(report, suddenRiseCount + suddenDropCount),
+    qualityScore: computeQualityScore(suddenRiseCount + suddenDropCount + flatlineCount, rawRows.length),
+    validationStatus: deriveValidationStatus(report, suddenRiseCount + suddenDropCount + flatlineCount),
   };
 
   if (!report || typeof report !== "object") {
+    const duplicateFallbackCount = kind === "class" ? 0 : rowDetails.duplicateTimestamps.length;
     fallback.issueBreakdown = emptyBreakdown.map((item) => ({
       ...item,
       count: item.key === "missing_timestamps"
@@ -180,11 +207,12 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
           : item.key === "negative_values"
             ? rowDetails.negativeValueRows.length
           : item.key === "duplicate_timestamps"
-            ? rowDetails.duplicateTimestamps.length
+            ? duplicateFallbackCount
             : item.count,
     }));
     fallback.missingTimestamps = fallback.issueBreakdown.find((item) => item.key === "missing_timestamps")?.count || 0;
     fallback.missingDataRows = buildMissingDataRows({}, rowDetails);
+    fallback.duplicateTimestamps = kind === "class" ? [] : rowDetails.duplicateTimestamps;
     fallback.totalIssues = fallback.issueBreakdown.reduce((sum, item) => sum + item.count, 0);
     fallback.qualityScore = computeQualityScore(fallback.totalIssues, fallback.totalRows);
     fallback.validationStatus = deriveValidationStatus(report, fallback.totalIssues);
@@ -199,7 +227,11 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     : parseMissingIntervalsFromMessages(messages);
 
   const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
-  const duplicateCount = Number(details.duplicate_timestamp_count) || rowDetails.duplicateTimestamps.length;
+  const reportDuplicateCount = Number(details.duplicate_timestamp_count);
+  const hasReportDuplicateCount = Number.isFinite(reportDuplicateCount);
+  const duplicateCount = hasReportDuplicateCount
+    ? reportDuplicateCount
+    : (kind === "class" ? 0 : rowDetails.duplicateTimestamps.length);
   const missingTimestampCount = Number(details.missing_timestamp_count) || rowDetails.missingTimestampRows.length;
   const missingDataCount = Number(details.missing_data_count) || (
     (Number(details.missing_interval_count) || missingIntervalTimestamps.length)
@@ -215,6 +247,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     negative_values: negativeValueCount,
     sudden_rise: suddenRiseCount,
     sudden_drop: suddenDropCount,
+    flatlines: flatlineCount,
     duplicate_timestamps: duplicateCount,
   };
 
@@ -225,7 +258,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
 
   const issueBreakdown = QUALITY_CATEGORIES.map((spec) => {
     const backendItem = backendByKey.get(spec.key);
-    const count = spec.key === "sudden_rise" || spec.key === "sudden_drop"
+    const count = spec.key === "sudden_rise" || spec.key === "sudden_drop" || spec.key === "flatlines"
       ? countByKey[spec.key]
       : Number(backendItem?.count ?? countByKey[spec.key]) || 0;
     return {
@@ -248,7 +281,7 @@ function buildDataQualityFromValidationReport(report, suddenShiftMetrics, rawRow
     missingDataRows,
     negativeValueRows: rowDetails.negativeValueRows,
     gapRanges,
-    duplicateTimestamps: rowDetails.duplicateTimestamps,
+    duplicateTimestamps: hasReportDuplicateCount ? [] : (kind === "class" ? [] : rowDetails.duplicateTimestamps),
     issueBreakdown,
     totalIssues,
     qualityScore: computeQualityScore(totalIssues, fallback.totalRows),
@@ -402,11 +435,24 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
     [analyticsRows, fileId],
   );
+  const activeTransId = String(
+    activeFile?.transId
+    || activeFile?.source_trans_id
+    || activeFile?.run_trans_id
+    || "",
+  ).trim();
   const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
-  const rawRows = useMemo(
+  const normalizedRows = useMemo(
     () => normalizeMcAnalyticsRows(activeFile?.rows ?? []),
     [activeFile],
   );
+  const rawRows = useMemo(() => {
+    if (!activeTransId) return normalizedRows;
+    return normalizedRows.filter((row) => {
+      const rowTransId = String(row?.__sourceTransId || row?.source_trans_id || row?.run_trans_id || "").trim();
+      return !rowTransId || rowTransId === activeTransId;
+    });
+  }, [activeTransId, normalizedRows]);
   const fileHasDirectionToken = useMemo(
     () => hasDirectionTokenInFileName(activeFile?.fileName),
     [activeFile?.fileName],
@@ -420,6 +466,26 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
     [rawRows],
   );
+  const hideLaneFilter = useMemo(() => {
+    if (fileHasDirectionToken) return false;
+    if (movements.length <= 1) return false;
+    if (lanes.length <= 1) return false;
+
+    // If every movement maps to exactly one lane (and no movement has multiple lanes),
+    // lane is effectively just a direction proxy and should not be exposed as a filter.
+    const lanesByMovement = new Map();
+    for (const row of rawRows) {
+      const movementKey = String(row?.movement || "").trim();
+      const laneValue = row?.lane;
+      if (!movementKey || laneValue == null) continue;
+      if (!lanesByMovement.has(movementKey)) lanesByMovement.set(movementKey, new Set());
+      lanesByMovement.get(movementKey).add(String(laneValue));
+    }
+    if (!lanesByMovement.size) return false;
+    const hasPerMovementLaneSubdivision = [...lanesByMovement.values()].some((laneSet) => laneSet.size > 1);
+    if (hasPerMovementLaneSubdivision) return false;
+    return lanesByMovement.size >= 2;
+  }, [fileHasDirectionToken, movements, lanes, rawRows]);
   const directions = useMemo(
     () => kind === "class"
       ? [...new Set(rawRows.map((r) => mcClassDirectionFromRow(r)).filter((v) => v != null))].sort((a, b) => a - b)
@@ -450,6 +516,11 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     const allowed = nearestAllowedIntervalMinutes(timeInterval, minIntervalMinutes);
     if (allowed !== timeInterval) setTimeInterval(allowed);
   }, [timeInterval, minIntervalMinutes]);
+
+  useEffect(() => {
+    if (!hideLaneFilter) return;
+    if (lane !== "all") setLane("all");
+  }, [hideLaneFilter, lane]);
 
   const intervalMinutes = useMemo(() => parseIntervalMinutes(timeInterval), [timeInterval]);
 
@@ -511,7 +582,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     );
   }, [baseRows, intervalMinutes, timeSpanBounds]);
 
-  const suddenShiftMetrics = useMemo(() => detectSuddenShifts(preAnomalyTimeData), [preAnomalyTimeData]);
+  const suddenShiftMetrics = useMemo(
+    () => detectSuddenShifts(preAnomalyTimeData, intervalMinutes),
+    [preAnomalyTimeData, intervalMinutes],
+  );
 
   const timeSeriesIncludeDate = useMemo(() => {
     if (preAnomalyTimeData.length < 2) return false;
@@ -522,7 +596,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
 
   const anomalyTimeKeys = useMemo(() => {
     const keys = new Set();
-    for (const item of [...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops]) {
+    for (const item of [...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops, ...(suddenShiftMetrics.flatlines || [])]) {
       const point = preAnomalyTimeData[item.index];
       const ms = bucketTimeKey(point?.ts, intervalMinutes);
       if (ms != null) keys.add(ms);
@@ -532,7 +606,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
 
   const anomalyLabels = useMemo(() => {
     const labels = new Set();
-    for (const item of [...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops]) {
+    for (const item of [...suddenShiftMetrics.rises, ...suddenShiftMetrics.drops, ...(suddenShiftMetrics.flatlines || [])]) {
       if (item?.label) labels.add(item.label);
       const point = preAnomalyTimeData[item.index];
       if (point?.label) labels.add(point.label);
@@ -574,17 +648,12 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
           ? fmt(first, { month: "short", day: "numeric", year: "numeric" })
           : `${fmt(first, { month: "short", day: "numeric" })} - ${fmt(last, { month: "short", day: "numeric", year: "numeric" })}`
         : "—";
-    const byHour = new Array(24).fill(0);
-    for (const r of rows) {
-      if (!r.interval_start) continue;
-      const hour = new Date(r.interval_start).getUTCHours();
-      byHour[hour] += r.count_value ?? 0;
-    }
-    const peakHourIdx = byHour.indexOf(Math.max(...byHour));
-    const peakCount = byHour[peakHourIdx];
-    const peakLabel = peakCount > 0 ? fmtHour(peakHourIdx) : "—";
+    const peakEntries = computePeakHourEntries(rows, minIntervalMinutes);
+    const topPeak = peakEntries[0];
+    const peakCount = topPeak?.count ?? 0;
+    const peakLabel = peakCount > 0 ? topPeak.hour : "—";
     return { total, avg, peakLabel, peakCount, dateRange };
-  }, [rows, intervalMinutes]);
+  }, [rows, intervalMinutes, minIntervalMinutes]);
 
   const timeData = useMemo(() => {
     const byTs = new Map();
@@ -642,42 +711,98 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     [classData]
   );
 
-  const classIntervalSeries = useMemo(() => {
-    if (kind !== "class") return { data: [], keys: [] };
-    const byHour = Array.from({ length: 24 }, () => new Array(13).fill(0));
+  const hourOfDayDistribution = useMemo(() => {
+    const byHour = new Array(24).fill(0);
     for (const r of rows) {
-      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
-      if (!(n >= 1 && n <= 13)) continue;
       if (!r.interval_start) continue;
       const hour = new Date(r.interval_start).getUTCHours();
-      byHour[hour][n - 1] += r.count_value ?? 0;
+      byHour[hour] += r.count_value ?? 0;
     }
-    const keys = Array.from({ length: 13 }, (_, idx) => `FHWA${idx + 1}`);
-    const data = byHour.map((arr, hour) => {
-      const row = { label: fmtHour(hour), hourNum: hour };
-      for (let i = 0; i < 13; i++) row[`FHWA${i + 1}`] = arr[i];
-      return row;
-    });
-    const filteredData = showAnomaliesOnly
-      ? data.filter((row) => keys.some((key) => Number(row[key]) > 0))
-      : data;
-    return { data: filteredData, keys };
-  }, [rows, kind, showAnomaliesOnly]);
+    return byHour.map((count, h) => ({ label: fmtHour(h), hour: fmtHour(h), count }));
+  }, [rows]);
+
+  const directionDistribution = useMemo(() => {
+    if (kind !== "class") return [];
+    const totals = new Map();
+    for (const r of rows) {
+      const dir = mcClassDirectionFromRow(r);
+      if (dir == null) continue;
+      totals.set(dir, (totals.get(dir) ?? 0) + (r.count_value ?? 0));
+    }
+    const palette = { 1: "#d97706", 2: "#7c3aed" };
+    return [...totals.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([dir, count]) => ({
+        label: `Dir ${dir}`,
+        fullLabel: `Direction ${dir}`,
+        count,
+        fill: palette[dir] || "#64748b",
+      }));
+  }, [rows, kind]);
+
+  const classTypeHourHeatmap = useMemo(() => {
+    if (kind !== "class") return null;
+    const cells = Array.from({ length: 13 }, () =>
+      Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false })),
+    );
+    for (const r of rows) {
+      const n = parseInt((r.types?.[0] ?? "").replace("FHWA", ""), 10);
+      if (!(n >= 1 && n <= 13) || !r.interval_start) continue;
+      const hour = new Date(r.interval_start).getUTCHours();
+      const classIdx = n - 1;
+      if (r.count_value == null) {
+        cells[classIdx][hour].hasNull = true;
+      } else {
+        cells[classIdx][hour].sum += Number(r.count_value) || 0;
+        cells[classIdx][hour].hasData = true;
+      }
+    }
+    const grid = cells.map((classRow) =>
+      classRow.map((cell) => {
+        if (cell.hasData) return cell.sum;
+        if (cell.hasNull) return null;
+        return undefined;
+      }),
+    );
+    const numericValues = grid.flat().filter((v) => v != null && Number.isFinite(v));
+    const max = Math.max(...numericValues.map((v) => (v > 0 ? v : 0)), 1);
+    const min = Math.min(...numericValues.map((v) => (v < 0 ? v : 0)), 0);
+    const activeClasses = Array.from({ length: 13 }, (_, classIdx) =>
+      cells[classIdx].some((cell) => cell.hasData || cell.hasNull),
+    );
+    return { grid, cells, max, min, activeClasses };
+  }, [rows, kind]);
 
   const heatmap = useMemo(() => {
-    const grid = Array.from({ length: 24 }, () => new Array(7).fill(0));
+    const cells = Array.from({ length: 24 }, () =>
+      Array.from({ length: 7 }, () => ({ sum: 0, hasData: false, hasNull: false })),
+    );
     for (const r of rows) {
       if (!r.interval_start) continue;
       const dt = new Date(r.interval_start);
-      grid[dt.getUTCHours()][dt.getUTCDay()] += r.count_value ?? 0;
+      const h = dt.getUTCHours();
+      const dow = dt.getUTCDay();
+      if (r.count_value == null) {
+        cells[h][dow].hasNull = true;
+      } else {
+        cells[h][dow].sum += Number(r.count_value) || 0;
+        cells[h][dow].hasData = true;
+      }
     }
-    const flat = grid.flat();
-    const max = Math.max(...flat.map((v) => (v > 0 ? v : 0)), 1);
-    const min = Math.min(...flat.map((v) => (v < 0 ? v : 0)), 0);
-    const activeDays = Array.from({ length: 7 }, (_, dow) =>
-      grid.some((hourRow) => hourRow[dow] !== 0)
+    const grid = cells.map((hourRow) =>
+      hourRow.map((cell) => {
+        if (cell.hasData) return cell.sum;
+        if (cell.hasNull) return null;
+        return undefined;
+      }),
     );
-    return { grid, max, min, activeDays };
+    const numericValues = grid.flat().filter((v) => v != null && Number.isFinite(v));
+    const max = Math.max(...numericValues.map((v) => (v > 0 ? v : 0)), 1);
+    const min = Math.min(...numericValues.map((v) => (v < 0 ? v : 0)), 0);
+    const activeDays = Array.from({ length: 7 }, (_, dow) =>
+      cells.some((hourRow) => hourRow[dow].hasData || hourRow[dow].hasNull),
+    );
+    return { grid, cells, max, min, activeDays };
   }, [rows]);
 
   const directionComparisonData = useMemo(() => {
@@ -728,14 +853,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     return showAnomaliesOnly ? mapped.filter((item) => item.count != null && item.count !== 0) : mapped;
   }, [rows, showAnomaliesOnly]);
 
-  const peakHoursData = useMemo(() => {
-    const byHour = new Array(24).fill(0);
-    for (const r of rows) {
-      if (!r.interval_start) continue;
-      byHour[new Date(r.interval_start).getUTCHours()] += r.count_value ?? 0;
-    }
-    return byHour.map((count, h) => ({ hour: fmtHour(h), hourNum: h, count })).sort((a, b) => b.count - a.count);
-  }, [rows]);
+  const peakHoursData = useMemo(
+    () => computePeakHourEntries(rows, minIntervalMinutes),
+    [rows, minIntervalMinutes],
+  );
 
   const hourlyVolumeData = useMemo(() => {
     const byHour = Array.from({ length: 24 }, () => ({ sum: 0, hasData: false, hasNull: false }));
@@ -784,13 +905,74 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     return { busiest3h, quietest3h, largestRise, largestDrop, activeHours };
   }, [hourlyVolumeData]);
 
+  const summaryMetrics = useMemo(() => {
+    const byTs = new Map();
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      const key = chartIntervalBucketKey(r.interval_start, intervalMinutes);
+      byTs.set(key, (byTs.get(key) ?? 0) + (r.count_value ?? 0));
+    }
+    const entries = [...byTs.entries()];
+    const total = entries.reduce((sum, [, count]) => sum + count, 0);
+    const dayCount = new Set(entries.map(([ts]) => String(ts).slice(0, 10))).size;
+    const dailyAvg = dayCount ? Math.round(total / dayCount) : 0;
+
+    const byHourOfDay = new Array(24).fill(0);
+    for (const r of rows) {
+      if (!r.interval_start) continue;
+      let hour = new Date(r.interval_start).getUTCHours();
+      if (kind === "class") hour = (hour + 1) % 24;
+      byHourOfDay[hour] += r.count_value ?? 0;
+    }
+    let amPeak = { hour: null, count: 0 };
+    let pmPeak = { hour: null, count: 0 };
+    byHourOfDay.forEach((count, hour) => {
+      if (hour < 12) {
+        if (count > amPeak.count) amPeak = { hour, count };
+      } else if (count > pmPeak.count) {
+        pmPeak = { hour, count };
+      }
+    });
+
+    const byClockHour = new Map();
+    for (const [ts, count] of entries) {
+      const match = String(ts).match(/^(\d{4}-\d{2}-\d{2}T\d{2})/);
+      if (!match) continue;
+      if (!byClockHour.has(match[1])) byClockHour.set(match[1], { sum: 0, peak15: 0 });
+      const bucket = byClockHour.get(match[1]);
+      bucket.sum += count;
+      bucket.peak15 = Math.max(bucket.peak15, count);
+    }
+    let peakHourBucket = null;
+    for (const bucket of byClockHour.values()) {
+      if (!peakHourBucket || bucket.sum > peakHourBucket.sum) peakHourBucket = bucket;
+    }
+    const phf = peakHourBucket && peakHourBucket.peak15 > 0
+      ? Number((peakHourBucket.sum / (4 * peakHourBucket.peak15)).toFixed(2))
+      : null;
+
+    return { total, dayCount, dailyAvg, amPeak, pmPeak, phf, peakHourVolume: peakHourBucket?.sum ?? 0 };
+  }, [rows, kind, intervalMinutes]);
+
+  const dailyStatistics = useMemo(
+    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes }),
+    [rows, minIntervalMinutes],
+  );
+
   const dataQuality = useMemo(() => {
     return buildDataQualityFromValidationReport(
       activeFile?.validation_report,
       suddenShiftMetrics,
       rawRows,
+      kind,
+      activeTransId,
     );
-  }, [activeFile?.validation_report, suddenShiftMetrics, rawRows]);
+  }, [activeFile?.validation_report, suddenShiftMetrics, rawRows, kind, activeTransId]);
+
+  const coverageTimeline = useMemo(() => {
+    const missingKeys = buildMissingIntervalKeys(activeFile?.validation_report);
+    return computeIntervalCoverageTimeline(rawRows, missingKeys, { days: DAYS });
+  }, [rawRows, activeFile?.validation_report]);
 
   const volumeAnomalies = useMemo(() => {
     if (!showAnomaliesOnly) return suddenShiftMetrics;
@@ -824,10 +1006,11 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     volumeRange, setVolumeRange,
     showAnomaliesOnly, setShowAnomaliesOnly,
     activeFile, kind, rawRows, fileHasDirectionToken,
-    movements, movementFilterOptions, lanes, directions, availableDates,
-    rows, stats, timeData, classData, classTotalCount, classIntervalSeries,
-    heatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
-    detailInsights, suddenShiftMetrics, dataQuality, volumeAnomalies,
+    movements, movementFilterOptions, lanes, hideLaneFilter, directions, availableDates,
+    rows, stats, timeData, classData, classTotalCount,
+    heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
+    hourOfDayDistribution, directionDistribution,
+    detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, coverageTimeline, volumeAnomalies,
     noData,
   };
 }

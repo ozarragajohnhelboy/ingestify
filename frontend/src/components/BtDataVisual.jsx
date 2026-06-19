@@ -1,14 +1,8 @@
-import { useState, useMemo, useRef, useEffect } from "react";
-import { BtFlowCompareModal } from "./BtFlowCompare.jsx";
+import { useState, useMemo, useRef, useEffect, lazy, Suspense } from "react";
 
-export const DATA_VIS_DB_CHECK_BLOCK_MESSAGE =
-  "Please check DB Check first. There is a problem with your data.";
-
-export const DATA_VIS_DB_CHECK_WAIT_MESSAGE =
-  "Please wait while DB Check finishes.";
-
-export const DATA_VIS_DB_CHECK_PENDING_MESSAGE =
-  "Please complete DB Check first.";
+const BtFlowCompareModal = lazy(() =>
+  import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal }))
+);
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -170,9 +164,18 @@ function computeCenteredMA(values, before = 2, after = 2) {
   return values.map((_, i) => {
     const start = Math.max(0, i - before);
     const end = Math.min(values.length - 1, i + after);
-    const slice = values.slice(start, end + 1);
-    return Math.round(slice.reduce((a, b) => a + b, 0) / slice.length);
+    const slice = values.slice(start, end + 1).filter((v) => v != null);
+    if (!slice.length) return null;
+    return Math.round(slice.reduce((a, b) => a + Number(b), 0) / slice.length);
   });
+}
+
+function chartCountLabel(v) {
+  return v == null ? "null" : String(v);
+}
+
+function numericChartValues(values) {
+  return (values || []).filter((v) => v != null).map(Number);
 }
 
 const SUDDEN_DROP_PCT = 40;
@@ -184,8 +187,9 @@ function detectSuddenDropCandidates(intervals, values, maValues) {
 
   return intervals
     .map((label, i) => {
-      const actual = values[i] ?? 0;
-      const runningAvg = maValues[i] ?? 0;
+      const actual = values[i];
+      const runningAvg = maValues[i];
+      if (actual == null || runningAvg == null) return null;
       if (runningAvg < SUDDEN_DROP_MIN_RUNNING_AVG) return null;
 
       const pctBelow = Math.round(((runningAvg - actual) / runningAvg) * 100);
@@ -286,6 +290,21 @@ function useChartWidth(intervalCount, mode = "bar") {
   return { containerRef, chartW, needsScroll };
 }
 
+function splitChartSegments(values) {
+  const segments = [];
+  let current = [];
+  (values || []).forEach((v, i) => {
+    if (v == null) {
+      if (current.length) segments.push(current);
+      current = [];
+    } else {
+      current.push({ i, v: Number(v) });
+    }
+  });
+  if (current.length) segments.push(current);
+  return segments;
+}
+
 function LineChart({ intervals, values, maValues, showRunningAvg, highlightIndex, onHighlightIndex, theme, d }) {
   const n = intervals?.length || 0;
   const { containerRef, chartW, needsScroll } = useChartWidth(n, "line");
@@ -309,17 +328,16 @@ function LineChart({ intervals, values, maValues, showRunningAvg, highlightIndex
   const innerW = chartW - PAD.left - PAD.right;
   const slotW = innerW / Math.max(n, 1);
   const maxVal = Math.max(
-    ...values,
-    ...(showRunningAvg && maValues ? maValues : []),
-    1
+    ...numericChartValues(values),
+    ...(showRunningAvg && maValues ? numericChartValues(maValues) : []),
+    1,
   );
   const range = maxVal || 1;
 
   const xOf = (i) => PAD.left + (i / Math.max(n - 1, 1)) * innerW;
   const yOf = (v) => PAD.top + INNER_H - (v / range) * INNER_H;
-
-  const actualPts = values.map((v, i) => `${xOf(i)},${yOf(v)}`).join(" ");
-  const maPts = (maValues || []).map((v, i) => `${xOf(i)},${yOf(v)}`).join(" ");
+  const actualSegments = splitChartSegments(values);
+  const maSegments = showRunningAvg && maValues?.length ? splitChartSegments(maValues) : [];
 
   const yTickCount = 5;
   const yTicks = Array.from({ length: yTickCount + 1 }, (_, i) => {
@@ -398,27 +416,62 @@ function LineChart({ intervals, values, maValues, showRunningAvg, highlightIndex
             />
           </>
         ) : null}
-        <polygon
-          points={[
-            `${xOf(0)},${PAD.top + INNER_H}`,
-            ...values.map((v, i) => `${xOf(i)},${yOf(v)}`),
-            `${xOf(n - 1)},${PAD.top + INNER_H}`,
-          ].join(" ")}
-          fill={d ? "rgba(99,102,241,0.07)" : "rgba(99,102,241,0.06)"}
-        />
-        {/* Running average — dashed amber */}
-        {showMa ? (
-          <polyline points={maPts} fill="none" stroke={maColor}
-            strokeWidth="3" strokeDasharray="6 3"
-            strokeLinejoin="round" strokeLinecap="round" />
-        ) : null}
-        {/* Actual count — solid indigo */}
-        <polyline points={actualPts} fill="none" stroke={lineColor}
-          strokeWidth="3.5" strokeLinejoin="round" strokeLinecap="round" />
+        {actualSegments.map((segment, segIdx) => (
+          <polygon
+            key={`fill-${segIdx}`}
+            points={[
+              `${xOf(segment[0].i)},${PAD.top + INNER_H}`,
+              ...segment.map(({ i, v }) => `${xOf(i)},${yOf(v)}`),
+              `${xOf(segment[segment.length - 1].i)},${PAD.top + INNER_H}`,
+            ].join(" ")}
+            fill={d ? "rgba(99,102,241,0.07)" : "rgba(99,102,241,0.06)"}
+          />
+        ))}
+        {showMa
+          ? maSegments.map((segment, segIdx) => (
+            <polyline
+              key={`ma-${segIdx}`}
+              points={segment.map(({ i, v }) => `${xOf(i)},${yOf(v)}`).join(" ")}
+              fill="none"
+              stroke={maColor}
+              strokeWidth="3"
+              strokeDasharray="6 3"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          ))
+          : null}
+        {actualSegments.map((segment, segIdx) => (
+          <polyline
+            key={`line-${segIdx}`}
+            points={segment.map(({ i, v }) => `${xOf(i)},${yOf(v)}`).join(" ")}
+            fill="none"
+            stroke={lineColor}
+            strokeWidth="3.5"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        ))}
         {n <= 50 && values.map((v, i) => {
+          if (v == null) {
+            return (
+              <text
+                key={`null-${i}`}
+                x={xOf(i)}
+                y={PAD.top + INNER_H - 8}
+                textAnchor="middle"
+                fontSize={FONT_AXIS_X}
+                fill={d ? "#94a3b8" : "#64748b"}
+                fontFamily="monospace"
+                fontStyle="italic"
+              >
+                null
+              </text>
+            );
+          }
           const isHi = hiValid && hi === i;
           return (
-            <circle key={`nd-${i}`} cx={xOf(i)} cy={yOf(v)}
+            <circle key={`nd-${i}`} cx={xOf(i)} cy={yOf(Number(v))}
               r={isHi ? 8 : 4}
               fill={isHi ? highlightColor : dotFill}
               stroke={isHi ? (d ? "#fff" : "#92400e") : lineColor}
@@ -431,7 +484,7 @@ function LineChart({ intervals, values, maValues, showRunningAvg, highlightIndex
             width={slotW} height={INNER_H} fill="transparent"
             className="cursor-pointer"
             onClick={() => onHighlightIndex?.(hi === i ? null : i)}>
-            <title>{`${intervals[i]}  →  count: ${v}${showMa && maValues ? `  |  avg: ${maValues[i]}` : ""}`}</title>
+            <title>{`${intervals[i]}  →  count: ${chartCountLabel(v)}${showMa && maValues ? `  |  avg: ${chartCountLabel(maValues[i])}` : ""}`}</title>
           </rect>
         ))}
       </svg>
@@ -464,7 +517,7 @@ function IntervalBarChart({ intervals, values, highlightIndex, onHighlightIndex,
   const innerW = chartW - PAD.left - PAD.right;
   const slotW = innerW / Math.max(n, 1);
   const barW = Math.min(34, Math.max(8, slotW * 0.65));
-  const maxVal = Math.max(...values, 1);
+  const maxVal = Math.max(...numericChartValues(values), 1);
   const range = maxVal || 1;
 
   const yOf = (v) => PAD.top + INNER_H - (v / range) * INNER_H;
@@ -588,7 +641,23 @@ function IntervalBarChart({ intervals, values, highlightIndex, onHighlightIndex,
         ) : null}
 
         {values.map((v, i) => {
-          const h = (v / range) * INNER_H;
+          if (v == null) {
+            return (
+              <text
+                key={`null-${i}`}
+                x={barCenterX(i)}
+                y={PAD.top + INNER_H - 10}
+                textAnchor="middle"
+                fontSize={FONT_AXIS_Y}
+                fill={d ? "#94a3b8" : "#64748b"}
+                fontFamily="monospace"
+                fontStyle="italic"
+              >
+                null
+              </text>
+            );
+          }
+          const h = (Number(v) / range) * INNER_H;
           const y = PAD.top + INNER_H - h;
           const labelY = Math.max(PAD.top + 14, y - 6);
           const isHi = hiValid && hi === i;
@@ -598,14 +667,14 @@ function IntervalBarChart({ intervals, values, highlightIndex, onHighlightIndex,
                 x={barX(i)}
                 y={y}
                 width={barW}
-                height={Math.max(h, v > 0 ? 1 : 0)}
+                height={Math.max(h, Number(v) > 0 ? 1 : 0)}
                 rx="3"
                 fill={isHi ? highlightBarColor : barColor}
                 opacity={isHi ? 1 : 0.92}
                 stroke={isHi ? (d ? "#fff" : "#92400e") : "none"}
                 strokeWidth={isHi ? 1.5 : 0}
               >
-                <title>{`${intervals[i]} → count: ${v}`}</title>
+                <title>{`${intervals[i]} → count: ${chartCountLabel(v)}`}</title>
               </rect>
               {showValueLabels ? (
                 <text
@@ -635,7 +704,7 @@ function IntervalBarChart({ intervals, values, highlightIndex, onHighlightIndex,
             className="cursor-pointer"
             onClick={() => onHighlightIndex?.(hi === i ? null : i)}
           >
-            <title>{`${intervals[i]} → count: ${v}`}</title>
+            <title>{`${intervals[i]} → count: ${chartCountLabel(v)}`}</title>
           </rect>
         ))}
       </svg>
@@ -650,11 +719,12 @@ function formatIntervalTime(label) {
 /** Bar chart: count on left (Y), time on bottom (X). Highest bar(s) = peak time (orange). */
 function PeakHoursBarChart({ intervals, values, theme, d }) {
   const peakIndices = useMemo(() => {
-    const maxVal = Math.max(...values, 0);
+    const numeric = (values || []).filter((v) => v != null).map(Number);
+    const maxVal = Math.max(...numeric, 0);
     if (maxVal <= 0) return new Set();
     const peaks = new Set();
     values.forEach((v, i) => {
-      if (v === maxVal) peaks.add(i);
+      if (v != null && Number(v) === maxVal) peaks.add(i);
     });
     return peaks;
   }, [values]);
@@ -673,7 +743,7 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
   const innerW = chartW - PAD.left - PAD.right;
   const slotW = innerW / Math.max(n, 1);
   const barW = Math.min(34, Math.max(8, slotW * 0.65));
-  const maxVal = Math.max(...values, 1);
+  const maxVal = Math.max(...numericChartValues(values), 1);
   const range = maxVal || 1;
 
   const yOf = (v) => PAD.top + INNER_H - (v / range) * INNER_H;
@@ -764,7 +834,23 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
         />
 
         {values.map((v, i) => {
-          const h = (v / range) * INNER_H;
+          if (v == null) {
+            return (
+              <text
+                key={`null-${i}`}
+                x={barX(i) + barW / 2}
+                y={PAD.top + INNER_H - 10}
+                textAnchor="middle"
+                fontSize={FONT_AXIS_X}
+                fill={d ? "#94a3b8" : "#64748b"}
+                fontFamily="monospace"
+                fontStyle="italic"
+              >
+                null
+              </text>
+            );
+          }
+          const h = (Number(v) / range) * INNER_H;
           const y = PAD.top + INNER_H - h;
           const isPeak = peakIndices.has(i);
           return (
@@ -773,13 +859,13 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
               x={barX(i)}
               y={y}
               width={barW}
-              height={Math.max(h, v > 0 ? 1 : 0)}
+              height={Math.max(h, Number(v) > 0 ? 1 : 0)}
               rx="3"
               fill={isPeak ? barOrange : barBlue}
               opacity={isPeak ? 1 : 0.92}
             >
               <title>
-                {`${intervals[i]} → count: ${v}${isPeak ? " (peak time)" : ""}`}
+                {`${intervals[i]} → count: ${chartCountLabel(v)}${isPeak ? " (peak time)" : ""}`}
               </title>
             </rect>
           );
@@ -792,7 +878,10 @@ function PeakHoursBarChart({ intervals, values, theme, d }) {
 const HEAT_GREEN = { r: 34, g: 197, b: 94 };
 const HEAT_RED = { r: 220, g: 38, b: 38 };
 
-function heatCellColor(value, maxVal) {
+const HEAT_MISSING_BG = { dark: "#334155", light: "#e2e8f0" };
+
+function heatCellColor(value, maxVal, d) {
+  if (value == null) return d ? HEAT_MISSING_BG.dark : HEAT_MISSING_BG.light;
   const t = maxVal > 0 ? Math.min(1, value / maxVal) : 0;
   const r = Math.round(HEAT_GREEN.r + (HEAT_RED.r - HEAT_GREEN.r) * t);
   const g = Math.round(HEAT_GREEN.g + (HEAT_RED.g - HEAT_GREEN.g) * t);
@@ -800,7 +889,8 @@ function heatCellColor(value, maxVal) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-function heatCellTextColor(value, maxVal) {
+function heatCellTextColor(value, maxVal, d) {
+  if (value == null) return d ? "#cbd5e1" : "#64748b";
   const t = maxVal > 0 ? value / maxVal : 0;
   return t >= 0.45 ? "#ffffff" : "#0f172a";
 }
@@ -813,7 +903,10 @@ function HeatMapGrid({ intervals, movements, series, theme, d }) {
   const matrix = useMemo(
     () =>
       intervals.map((_, rowIdx) =>
-        movements.map((mv) => series?.[mv]?.values?.[rowIdx] ?? 0)
+        movements.map((mv) => {
+          const v = series?.[mv]?.values?.[rowIdx];
+          return v == null ? null : v;
+        })
       ),
     [intervals, movements, series]
   );
@@ -822,7 +915,7 @@ function HeatMapGrid({ intervals, movements, series, theme, d }) {
     let m = 0;
     matrix.forEach((row) => {
       row.forEach((v) => {
-        if (v > m) m = v;
+        if (v != null && v > m) m = v;
       });
     });
     return m;
@@ -887,19 +980,21 @@ function HeatMapGrid({ intervals, movements, series, theme, d }) {
               </td>
               {movements.map((mv, colIdx) => {
                 const v = matrix[rowIdx][colIdx];
+                const isMissing = v == null;
                 return (
                   <td
                     key={`${label}-${mv}`}
                     className="px-1.5 py-1 text-center font-mono tabular-nums border"
                     style={{
-                      backgroundColor: heatCellColor(v, maxVal),
-                      color: heatCellTextColor(v, maxVal),
+                      backgroundColor: heatCellColor(v, maxVal, d),
+                      color: heatCellTextColor(v, maxVal, d),
                       borderColor: borderClr,
                       minWidth: 44,
+                      fontStyle: isMissing ? "italic" : "normal",
                     }}
-                    title={`${label} · ${mv} → ${v}`}
+                    title={`${label} · ${mv} → ${isMissing ? "missing" : v}`}
                   >
-                    {v}
+                    {isMissing ? "missing" : v}
                   </td>
                 );
               })}
@@ -920,23 +1015,30 @@ function HeatMapLegend({ maxVal, theme, d }) {
         <span className="flex items-center gap-1.5">
           <span
             className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
-            style={{ backgroundColor: heatCellColor(0, sampleMax) }}
+            style={{ backgroundColor: heatCellColor(0, sampleMax, d) }}
           />
           <span className={d ? "text-emerald-400" : "text-emerald-600"}>Low (Green)</span>
         </span>
         <span className="flex items-center gap-1.5">
           <span
             className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
-            style={{ backgroundColor: heatCellColor(Math.max(1, Math.round(sampleMax * 0.15)), sampleMax) }}
+            style={{ backgroundColor: heatCellColor(Math.max(1, Math.round(sampleMax * 0.15)), sampleMax, d) }}
           />
           <span className={theme.textSub}>Mid</span>
         </span>
         <span className="flex items-center gap-1.5">
           <span
             className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
-            style={{ backgroundColor: heatCellColor(sampleMax, sampleMax) }}
+            style={{ backgroundColor: heatCellColor(sampleMax, sampleMax, d) }}
           />
           <span className={d ? "text-red-400" : "text-red-600"}>High (Red)</span>
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span
+            className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
+            style={{ backgroundColor: heatCellColor(null, sampleMax, d) }}
+          />
+          <span className={theme.textSub}>Missing (blank)</span>
         </span>
       </div>
       <div className="flex items-center gap-2 flex-1 max-w-xs">
@@ -944,10 +1046,11 @@ function HeatMapLegend({ maxVal, theme, d }) {
         <div
           className="h-2 flex-1 rounded-full border border-slate-400/20"
           style={{
-            background: `linear-gradient(to right, ${heatCellColor(0, sampleMax)}, ${heatCellColor(
+            background: `linear-gradient(to right, ${heatCellColor(0, sampleMax, d)}, ${heatCellColor(
               Math.round(sampleMax * 0.35),
-              sampleMax
-            )}, ${heatCellColor(sampleMax, sampleMax)})`,
+              sampleMax,
+              d,
+            )}, ${heatCellColor(sampleMax, sampleMax, d)})`,
           }}
         />
         <span className={`text-[10px] tabular-nums ${theme.textMuted}`}>{maxVal}</span>
@@ -958,11 +1061,12 @@ function HeatMapLegend({ maxVal, theme, d }) {
 
 function PeakHoursSummary({ intervals, values, theme, d }) {
   const peaks = useMemo(() => {
-    const maxVal = Math.max(...values, 0);
+    const numeric = (values || []).filter((v) => v != null).map(Number);
+    const maxVal = Math.max(...numeric, 0);
     if (maxVal <= 0) return [];
     return intervals
       .map((label, i) => ({ label, time: formatIntervalTime(label), value: values[i] }))
-      .filter((row) => row.value === maxVal);
+      .filter((row) => row.value != null && Number(row.value) === maxVal);
   }, [intervals, values]);
 
   if (peaks.length === 0) {
@@ -1007,21 +1111,11 @@ export function BtDataVisualPanel({
   result,
   loading,
   error,
-  dbCheckLoading,
-  dbCheckHasIssues,
   onClose,
   onRecheck,
   theme,
   d,
 }) {
-  const blockedByDbCheck = dbCheckLoading || dbCheckHasIssues !== false;
-
-  const blockMessage = dbCheckLoading
-    ? DATA_VIS_DB_CHECK_WAIT_MESSAGE
-    : dbCheckHasIssues === true
-      ? DATA_VIS_DB_CHECK_BLOCK_MESSAGE
-      : DATA_VIS_DB_CHECK_PENDING_MESSAGE;
-
   const files = result?.files || [];
   const [selectedFile, setSelectedFile] = useState(0);
   const [selectedMovement, setSelectedMovement] = useState(null);
@@ -1084,23 +1178,23 @@ export function BtDataVisualPanel({
   );
 
   const peakHourCount = useMemo(() => {
-    const maxVal = Math.max(...values, 0);
+    const numeric = values.filter((v) => v != null).map(Number);
+    const maxVal = Math.max(...numeric, 0);
     if (maxVal <= 0) return 0;
-    return values.filter((v) => v === maxVal).length;
+    return values.filter((v) => v != null && Number(v) === maxVal).length;
   }, [values]);
 
   const heatMapMaxVal = useMemo(() => {
     if (!file?.series || !movements.length) return 0;
     let m = 0;
-    const ivCount = file.intervals?.length || 0;
-    for (let i = 0; i < ivCount; i += 1) {
+    for (let i = fStart; i <= fEnd; i += 1) {
       movements.forEach((mv) => {
-        const v = file.series?.[mv]?.values?.[i] ?? 0;
-        if (v > m) m = v;
+        const v = file.series?.[mv]?.values?.[i];
+        if (v != null && v > m) m = v;
       });
     }
     return m;
-  }, [file, movements]);
+  }, [file, movements, fStart, fEnd]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -1113,7 +1207,7 @@ export function BtDataVisualPanel({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
-          {!blockedByDbCheck && files.length > 0 ? (
+          {files.length > 0 ? (
             <button
               onClick={() => setFlowCompareOpen(true)}
               className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
@@ -1125,21 +1219,19 @@ export function BtDataVisualPanel({
               Flow Compare
             </button>
           ) : null}
-          {!blockedByDbCheck ? (
-            <button
-              onClick={onRecheck}
-              disabled={loading}
-              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-                loading
-                  ? theme.btnDisabled
-                  : d
-                  ? "border-[#1e3052] text-blue-400 hover:bg-[#1e3052]/60"
-                  : "border-slate-300 text-blue-700 hover:bg-slate-100"
-              }`}
-            >
-              {loading ? "Loading…" : "Refresh"}
-            </button>
-          ) : null}
+          <button
+            onClick={onRecheck}
+            disabled={loading}
+            className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+              loading
+                ? theme.btnDisabled
+                : d
+                ? "border-[#1e3052] text-blue-400 hover:bg-[#1e3052]/60"
+                : "border-slate-300 text-blue-700 hover:bg-slate-100"
+            }`}
+          >
+            {loading ? "Loading…" : "Refresh"}
+          </button>
           <button
             onClick={onClose}
             className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
@@ -1164,20 +1256,8 @@ export function BtDataVisualPanel({
         </span>
       </div>
 
-      {blockedByDbCheck ? (
-        <div
-          className={`rounded-xl border px-4 py-4 text-sm leading-relaxed ${
-            d
-              ? "bg-amber-950/30 border-amber-700/50 text-amber-200"
-              : "bg-amber-50 border-amber-300 text-amber-900"
-          }`}
-        >
-          {blockMessage}
-        </div>
-      ) : null}
-
       {/* Loading */}
-      {!blockedByDbCheck && loading && (
+      {loading && (
         <div className={`flex items-center gap-3 text-sm ${theme.textSub}`}>
           <svg
             className="w-4 h-4 animate-spin flex-shrink-0"
@@ -1203,7 +1283,7 @@ export function BtDataVisualPanel({
       )}
 
       {/* Error */}
-      {!blockedByDbCheck && !loading && error && (
+      {!loading && error && (
         <div
           className={`text-sm px-3 py-2.5 rounded-lg border ${
             d
@@ -1216,14 +1296,14 @@ export function BtDataVisualPanel({
       )}
 
       {/* No data */}
-      {!blockedByDbCheck && !loading && !error && files.length === 0 && (
+      {!loading && !error && files.length === 0 && (
         <p className={`text-sm ${theme.textSub}`}>
           No chart data found in the database for the uploaded files yet.
         </p>
       )}
 
       {/* Chart area */}
-      {!blockedByDbCheck && !loading && !error && files.length > 0 && (
+      {!loading && !error && files.length > 0 && (
         <div className="flex w-full flex-col gap-4 items-start">
           <div className="flex w-full flex-wrap items-end gap-3">
             {/* File dropdown */}
@@ -1283,8 +1363,8 @@ export function BtDataVisualPanel({
               />
             ) : null}
 
-            {/* Time filter — From (non-heatmap only) */}
-            {visualType !== "heatmap" && timeOptions.length > 1 ? (
+            {/* Time filter — From */}
+            {timeOptions.length > 1 ? (
               <ScrollableSelect
                 label="From"
                 value={fromIdx ?? 0}
@@ -1301,8 +1381,8 @@ export function BtDataVisualPanel({
               />
             ) : null}
 
-            {/* Time filter — To (non-heatmap only) */}
-            {visualType !== "heatmap" && timeOptions.length > 1 ? (
+            {/* Time filter — To */}
+            {timeOptions.length > 1 ? (
               <ScrollableSelect
                 label="To"
                 value={toIdx ?? timeOptions.length - 1}
@@ -1559,14 +1639,18 @@ export function BtDataVisualPanel({
         </div>
       )}
 
-      <BtFlowCompareModal
-        open={flowCompareOpen}
-        onClose={() => setFlowCompareOpen(false)}
-        result={result}
-        projectId={projectId}
-        theme={theme}
-        d={d}
-      />
+      {flowCompareOpen ? (
+        <Suspense fallback={null}>
+          <BtFlowCompareModal
+            open
+            onClose={() => setFlowCompareOpen(false)}
+            result={result}
+            projectId={projectId}
+            theme={theme}
+            d={d}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

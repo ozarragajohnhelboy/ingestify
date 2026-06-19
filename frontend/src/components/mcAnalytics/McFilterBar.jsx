@@ -1,9 +1,10 @@
-﻿import React, { useState } from "react";
+﻿import React, { useEffect, useState } from "react";
 import { ALL_FHWA_CLASSES } from "./constants.js";
 import { fmtHour } from "./utils.js";
 import { exportMcData } from "./exportUtils.js";
+import { exportMcRawFileBatch, resolveMcTransId } from "./rawFileExport.js";
 import { MC_ANALYTICS_EXPORT_FORMATS } from "../../lib/featureFlags.js";
-import { fetchUnifiedAnalytics } from "../../api/ops.js";
+import { fetchUnifiedAnalytics, fetchMcRawFile } from "../../api/ops.js";
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -59,7 +60,7 @@ const FORMAT_META = {
 function ExportFormatIcon({ format, active, d }) {
   const col = active ? "#3b82f6" : d ? "#94a3b8" : "#64748b";
   const c = {
-    width: 15, height: 15, viewBox: "0 0 24 24", fill: "none",
+    width: 18, height: 18, viewBox: "0 0 24 24", fill: "none",
     stroke: col, strokeWidth: "1.75", strokeLinecap: "round", strokeLinejoin: "round",
   };
   if (format === "csv") return (
@@ -126,16 +127,84 @@ function inferMcFileKind(file) {
   return hasClassTypes ? "class" : "volume";
 }
 
+function normalizeLocationKey(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return raw.toLowerCase();
+  return String(Number.parseInt(digits, 10));
+}
+
+function movementToDirectionToken(movement) {
+  const token = String(movement || "").trim().toUpperCase();
+  if (!token) return "";
+  if (token.startsWith("N")) return "NB";
+  if (token.startsWith("S")) return "SB";
+  if (token.startsWith("E")) return "EB";
+  if (token.startsWith("W")) return "WB";
+  return token;
+}
+
+function fileDirectionToken(file) {
+  const fromName = parseDirectionFileMeta(file?.file_name || file?.fileName)?.direction || "";
+  if (fromName) return fromName;
+  const rows = Array.isArray(file?.rows) ? file.rows : [];
+  const rowTokens = [...new Set(rows.map((row) => movementToDirectionToken(row?.movement)).filter(Boolean))];
+  return rowTokens.length === 1 ? rowTokens[0] : "";
+}
+
+function buildRawDownloadName(file, { locationLabel, directionLabel, fileFormat }) {
+  const base = String(file?.file_name || file?.fileName || "metrocount").replace(/\.(txt|prn)$/i, "");
+  const ext = fileFormat === "prn" ? ".prn" : ".txt";
+  const parts = [base];
+  if (locationLabel) parts.unshift(String(locationLabel).trim());
+  if (directionLabel) parts.push(String(directionLabel).trim());
+  return `${parts.filter(Boolean).join("_")}${ext}`.replace(/\.(txt|prn)\.(txt|prn)$/i, ext);
+}
+
+function pickLatestFiles(files, keyFn) {
+  const latest = new Map();
+  for (const file of files) {
+    const mapKey = keyFn(file);
+    const current = latest.get(mapKey);
+    const currentKey = `${current?.created_at || ""}|${current?.trans_id || ""}`;
+    const nextKey = `${file?.created_at || ""}|${file?.trans_id || ""}`;
+    if (!current || compareVersionKey(nextKey, currentKey) > 0) {
+      latest.set(mapKey, file);
+    }
+  }
+  return [...latest.values()];
+}
+
 function fileMatchesExportKind(file, selectedKind) {
   if (selectedKind === "all") return true;
   return inferMcFileKind(file) === selectedKind;
+}
+
+function formatUploadCreatedAt(value) {
+  if (!value) return "Unknown upload time";
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return String(value);
+  const date = dt.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  const time = dt.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZone: "UTC",
+  });
+  return `${date} ${time} UTC`;
 }
 
 // ─── Sub-components ────────────────────────────────────────────────────────────
 
 function FilterPanel({ d, title, badge, children }) {
   return (
-    <div className={`p-4 rounded-xl border space-y-3 h-full ${
+    <div className={`p-2.5 rounded-lg border space-y-2 h-full ${
       d ? "bg-slate-800/40 border-slate-700/60" : "bg-slate-50 border-slate-200"
     }`}>
       <div className={`flex items-center justify-between pb-1.5 border-b ${
@@ -145,7 +214,7 @@ function FilterPanel({ d, title, badge, children }) {
           {title}
         </span>
         {badge && (
-          <span className={`text-[9px] font-mono font-semibold ${d ? "text-blue-400" : "text-blue-500"}`}>
+          <span className={`text-[10px] font-mono font-semibold ${d ? "text-blue-400" : "text-blue-500"}`}>
             {badge}
           </span>
         )}
@@ -155,11 +224,10 @@ function FilterPanel({ d, title, badge, children }) {
   );
 }
 
-/** Reusable section label inside the export panel */
 function ExportLabel({ d, children }) {
   return (
-    <span className={`block text-[9px] font-bold uppercase tracking-wider mb-1.5 ${
-      d ? "text-slate-500" : "text-slate-400"
+    <span className={`block text-[10px] font-bold uppercase tracking-widest ${
+      d ? "text-slate-400" : "text-slate-500"
     }`}>
       {children}
     </span>
@@ -176,6 +244,7 @@ export default function McFilterBar({
   kind,
   movementFilterOptions,
   lanes,
+  hideLaneFilter = false,
   availableDates,
   movement,
   setMovement,
@@ -229,18 +298,54 @@ export default function McFilterBar({
 
   // ── Export state ────────────────────────────────────────────────────────────
   const [exportFormat,     setExportFormat]     = useState(exportFormats[0]?.value || "csv");
-  const [includeMetadata,  setIncludeMetadata]  = useState(false);
-  const [includeStats,     setIncludeStats]     = useState(true);
-  const [appendTimestamp,  setAppendTimestamp]  = useState(false);
   const [customFileName,   setCustomFileName]   = useState("");
   const [exportScope,      setExportScope]      = useState("current");
-  const [exportKindChoice, setExportKindChoice] = useState("active");
+  const [exportKindChoice, setExportKindChoice] = useState("volume");
+  const [exportFileLayout, setExportFileLayout] = useState("single");
   const [exportLoading,    setExportLoading]    = useState(false);
+  const [rawExportLoading, setRawExportLoading]  = useState(false);
+  const [rawExportFormat,  setRawExportFormat]   = useState("txt");
+
+  const resolvedTransId = resolveMcTransId(activeFile);
+  const fileOptions = analyticsRows.map((row) => ({
+    id: row.id,
+    fileName: String(row.fileName || "Unnamed file"),
+    createdAt: row.createdAt || row.created_at || null,
+    versionTag: String(row.run_trans_id || row.id || "").slice(0, 8),
+  }));
+  const latestByFileName = new Map();
+  for (const option of fileOptions) {
+    const current = latestByFileName.get(option.fileName);
+    const currentKey = `${current?.createdAt || ""}|${current?.id || ""}`;
+    const nextKey = `${option.createdAt || ""}|${option.id || ""}`;
+    if (!current || compareVersionKey(nextKey, currentKey) > 0) {
+      latestByFileName.set(option.fileName, option);
+    }
+  }
+  const fileNameChoices = [...latestByFileName.values()].sort((a, b) => a.fileName.localeCompare(b.fileName));
+  const activeFileName = String(activeFile?.fileName || fileNameChoices[0]?.fileName || "");
+  const activeFileVersions = fileOptions
+    .filter((option) => option.fileName === activeFileName)
+    .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`));
+  const hasUploadVersions = activeFileVersions.length > 1;
+  const defaultRawExt = String(activeFile?.fileName || "").match(/\.(txt|prn)$/i)?.[1]?.toLowerCase();
 
   const activeFileDirection  = parseDirectionFileMeta(activeFile?.fileName);
-  const resolvedExportKind   = exportKindChoice === "active"
-    ? String(kind || "volume").toLowerCase()
-    : exportKindChoice;
+  const detectedReportType   = inferMcFileKind(activeFile) || String(kind || "volume").toLowerCase();
+  const isCurrentFileScope   = exportScope === "current";
+  const resolvedExportKind   = isCurrentFileScope ? detectedReportType : exportKindChoice;
+
+  useEffect(() => {
+    if (defaultRawExt === "txt" || defaultRawExt === "prn") {
+      setRawExportFormat(defaultRawExt);
+    }
+  }, [activeFile?.fileName, defaultRawExt]);
+
+  useEffect(() => {
+    if (isCurrentFileScope) {
+      setExportKindChoice(detectedReportType === "class" ? "class" : "volume");
+    }
+  }, [isCurrentFileScope, detectedReportType]);
   const useDirectionScope    = exportScope === "location_directions";
   const useAllLocationsScope = exportScope === "project_locations";
   const useMultiSheetExport  = useDirectionScope || useAllLocationsScope;
@@ -257,7 +362,7 @@ export default function McFilterBar({
   // ── Active filter count badge ───────────────────────────────────────────────
   const activeFilterCount = [
     movement !== "all",
-    lane !== "all",
+    !hideLaneFilter && lane !== "all",
     classType !== "all",
     dateFilter !== "all",
     selectedDays.length < 7,
@@ -315,6 +420,7 @@ export default function McFilterBar({
       const filenameInput  = customFileName.trim();
       const projectId      = String(activeFile?.projectId || "").trim();
       const locationId     = String(activeFile?.locIndex  || "").trim();
+      const locationKey    = normalizeLocationKey(locationId);
       const requestedKind  =
         resolvedExportKind === "all" ? "all"
         : resolvedExportKind === "class" ? "class"
@@ -330,13 +436,18 @@ export default function McFilterBar({
         }
         const payload = await fetchUnifiedAnalytics({
           project_id: projectId, location_id: locationId, include_all_locations: false,
+          include_all_direction_files: true,
         });
         const sourceFiles    = Array.isArray(payload?.metrocount?.files) ? payload.metrocount.files : [];
         const locationFiles  = sourceFiles
-          .filter((file) => String(file?.loc_index || "").trim().toLowerCase() === locationId.toLowerCase())
           .filter((file) => {
-            // When exporting volume, also accept class files so that volume can be
-            // derived from them downstream via deriveVolumeFromClassRows.
+            const fileLocs = [
+              file?.loc_index,
+              parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey,
+            ];
+            return fileLocs.some((candidate) => normalizeLocationKey(candidate) === locationKey);
+          })
+          .filter((file) => {
             if (requestedKind === "all") return true;
             if (requestedKind === "volume") {
               return inferMcFileKind(file) === "volume" || inferMcFileKind(file) === "class";
@@ -345,7 +456,7 @@ export default function McFilterBar({
           });
         const byDirectionAndKind = new Map();
         for (const file of locationFiles) {
-          const directionKey = String(parseDirectionFileMeta(file?.file_name || file?.fileName)?.direction || "DIR").toUpperCase();
+          const directionKey = String(fileDirectionToken(file) || `DIR-${file?.trans_id || file?.file_name || file?.fileName || ""}`).toUpperCase();
           const kindKey      = inferMcFileKind(file);
           const mapKey       = `${kindKey}|${directionKey}`;
           const current      = byDirectionAndKind.get(mapKey);
@@ -357,11 +468,11 @@ export default function McFilterBar({
         }
         exportRows = [...byDirectionAndKind.values()].flatMap((file) => {
           const fileRows      = Array.isArray(file?.rows) ? file.rows : [];
-          const fileDirection = parseDirectionFileMeta(file?.file_name || file?.fileName)?.direction || "";
+          const fileDirection = fileDirectionToken(file);
           const fileKind      = inferMcFileKind(file);
           return fileRows.map((row) => ({
             ...row,
-            __exportDirection: fileDirection || activeFileDirection?.direction || "",
+            __exportDirection: fileDirection || movementToDirectionToken(row?.movement) || activeFileDirection?.direction || "",
             __exportKind: fileKind,
           }));
         });
@@ -374,54 +485,229 @@ export default function McFilterBar({
         }
         const payload = await fetchUnifiedAnalytics({
           project_id: projectId, location_id: locationId, include_all_locations: true,
+          include_all_direction_files: true,
         });
         const sourceFiles   = Array.isArray(payload?.metrocount?.files) ? payload.metrocount.files : [];
         const matchingFiles = sourceFiles.filter((file) => {
-          // When exporting volume, also accept class files so that volume can be
-          // derived from them downstream via deriveVolumeFromClassRows.
           if (requestedKind === "all") return true;
           if (requestedKind === "volume") {
             return inferMcFileKind(file) === "volume" || inferMcFileKind(file) === "class";
           }
           return fileMatchesExportKind(file, requestedKind);
         });
-        exportRows = matchingFiles.flatMap((file) => {
+        const latestByLocationDirectionAndKind = new Map();
+        for (const file of matchingFiles) {
+          const locLabel = String(file?.loc_index || "").trim()
+            || parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey
+            || "Unknown";
+          const direction = fileDirectionToken(file) || "DIR";
+          const kindKey = inferMcFileKind(file);
+          const mapKey = `${normalizeLocationKey(locLabel)}|${direction}|${kindKey}`;
+          const current = latestByLocationDirectionAndKind.get(mapKey);
+          const currentKey = `${current?.created_at || ""}|${current?.trans_id || ""}`;
+          const nextKey = `${file?.created_at || ""}|${file?.trans_id || ""}`;
+          if (!current || compareVersionKey(nextKey, currentKey) > 0) {
+            latestByLocationDirectionAndKind.set(mapKey, file);
+          }
+        }
+        exportRows = [...latestByLocationDirectionAndKind.values()].flatMap((file) => {
           const fileRows      = Array.isArray(file?.rows) ? file.rows : [];
-          const locationLabel = String(file?.loc_index || "").trim() || "Unknown";
+          const locationLabel = String(file?.loc_index || "").trim()
+            || parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey
+            || "Unknown";
+          const directionLabel = fileDirectionToken(file);
           const fileKind      = inferMcFileKind(file);
           return fileRows.map((row) => ({
             ...row,
             __exportLocation: locationLabel,
+            __exportDirection: directionLabel || movementToDirectionToken(row?.movement) || "",
             __exportKind: fileKind,
           }));
         });
         reportExportAllLocations = true;
       }
 
-      await exportMcData(exportRows.length ? exportRows : rows, {
-        format:          selectedFormat,
-        includeMetadata,
-        includeStats,
-        fileName:        filenameInput || defaultFileBaseName || "metrocount-export",
-        appendTimestamp,
-        stats,
-        report: {
-          fileName:           filenameInput || defaultFileBaseName || "metrocount-export",
-          projectId:          projectId || "",
-          locId:              activeFile?.locIndex ?? "",
-          kind:               requestedKind === "all" ? String(kind || "volume").toLowerCase() : requestedKind,
-          exportKind:         requestedKind,
+      const exportBase = filenameInput || defaultFileBaseName || "metrocount-export";
+      const baseReport = {
+        fileName: exportBase,
+        projectId: projectId || "",
+        locId: activeFile?.locIndex ?? "",
+        kind: requestedKind === "all" ? String(kind || "volume").toLowerCase() : requestedKind,
+        exportKind: requestedKind,
+        exportAllDirections: reportExportAllDirections,
+        exportAllLocations: reportExportAllLocations,
+        dataQuality,
+        rootSelector: "#mc-analytics-report",
+      };
+
+      const runExport = async (scopeRows, reportOverrides = {}, nameOverride = exportBase) => {
+        await exportMcData(scopeRows.length ? scopeRows : rows, {
+          format: selectedFormat,
+          includeMetadata: false,
+          includeStats: false,
+          fileName: nameOverride,
+          appendTimestamp: false,
+          stats,
+          report: { ...baseReport, ...reportOverrides, fileName: nameOverride },
+        });
+      };
+
+      if (exportFileLayout === "per_location" && reportExportAllLocations) {
+        const byLocation = new Map();
+        for (const row of exportRows) {
+          const loc = String(row?.__exportLocation || "").trim() || "Unknown";
+          if (!byLocation.has(loc)) byLocation.set(loc, []);
+          byLocation.get(loc).push(row);
+        }
+        const locationKeys = [...byLocation.keys()].sort((a, b) => a.localeCompare(b));
+        if (!locationKeys.length) {
+          throw new Error("No location data found to export.");
+        }
+        for (const locKey of locationKeys) {
+          const locRows = byLocation.get(locKey) || [];
+          await runExport(locRows, {
+            exportAllLocations: false,
+            exportAllDirections: true,
+            locId: locKey,
+          }, `${exportBase}_${locKey}`);
+        }
+      } else {
+        await runExport(exportRows, {
           exportAllDirections: reportExportAllDirections,
-          exportAllLocations:  reportExportAllLocations,
-          dataQuality,
-          rootSelector:       "#mc-analytics-report",
-        },
-      });
+          exportAllLocations: reportExportAllLocations,
+        });
+      }
     } catch (err) {
       const message = err?.response?.data?.detail || err?.message || "Export failed.";
       window.alert(message);
     } finally {
       setExportLoading(false);
+    }
+  };
+
+  const handleRawExport = async () => {
+    setRawExportLoading(true);
+    try {
+      const projectId = String(activeFile?.projectId || "").trim();
+      const locationId = String(activeFile?.locIndex || "").trim();
+      const locationKey = normalizeLocationKey(locationId);
+      const requestedKind =
+        resolvedExportKind === "all" ? "all"
+        : resolvedExportKind === "class" ? "class"
+        : "volume";
+
+      let targets = [];
+
+      if (exportScope === "current") {
+        if (!resolvedTransId) {
+          throw new Error("No source file ID available for raw export.");
+        }
+        targets = [{
+          trans_id: resolvedTransId,
+          file_name: activeFile?.fileName,
+          downloadName: buildRawDownloadName(
+            { file_name: activeFile?.fileName },
+            { fileFormat: rawExportFormat },
+          ),
+        }];
+      } else if (useDirectionScope) {
+        if (!projectId || !locationId) {
+          throw new Error("Project ID and Location ID are required to export all directions for this location.");
+        }
+        const payload = await fetchUnifiedAnalytics({
+          project_id: projectId,
+          location_id: locationId,
+          include_all_locations: false,
+          include_all_direction_files: true,
+        });
+        const sourceFiles = Array.isArray(payload?.metrocount?.files) ? payload.metrocount.files : [];
+        const locationFiles = sourceFiles
+          .filter((file) => {
+            const fileLocs = [
+              file?.loc_index,
+              parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey,
+            ];
+            return fileLocs.some((candidate) => normalizeLocationKey(candidate) === locationKey);
+          })
+          .filter((file) => {
+            if (requestedKind === "all") return true;
+            if (requestedKind === "volume") {
+              return inferMcFileKind(file) === "volume" || inferMcFileKind(file) === "class";
+            }
+            return fileMatchesExportKind(file, requestedKind);
+          });
+        const latestFiles = pickLatestFiles(locationFiles, (file) => {
+          const directionKey = String(fileDirectionToken(file) || `DIR-${file?.trans_id || file?.file_name || ""}`).toUpperCase();
+          const kindKey = inferMcFileKind(file);
+          return `${kindKey}|${directionKey}`;
+        });
+        targets = latestFiles.map((file) => {
+          const directionLabel = fileDirectionToken(file) || "";
+          return {
+            ...file,
+            downloadName: buildRawDownloadName(file, {
+              locationLabel: locationId,
+              directionLabel,
+              fileFormat: rawExportFormat,
+            }),
+          };
+        });
+      } else if (useAllLocationsScope) {
+        if (!projectId || !locationId) {
+          throw new Error("Project ID and Location ID are required to include all project locations.");
+        }
+        const payload = await fetchUnifiedAnalytics({
+          project_id: projectId,
+          location_id: locationId,
+          include_all_locations: true,
+          include_all_direction_files: true,
+        });
+        const sourceFiles = Array.isArray(payload?.metrocount?.files) ? payload.metrocount.files : [];
+        const matchingFiles = sourceFiles.filter((file) => {
+          if (requestedKind === "all") return true;
+          if (requestedKind === "volume") {
+            return inferMcFileKind(file) === "volume" || inferMcFileKind(file) === "class";
+          }
+          return fileMatchesExportKind(file, requestedKind);
+        });
+        const latestFiles = pickLatestFiles(matchingFiles, (file) => {
+          const locLabel = String(file?.loc_index || "").trim()
+            || parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey
+            || "Unknown";
+          const direction = fileDirectionToken(file) || "DIR";
+          const kindKey = inferMcFileKind(file);
+          return `${normalizeLocationKey(locLabel)}|${direction}|${kindKey}`;
+        });
+        targets = latestFiles.map((file) => {
+          const locationLabel = String(file?.loc_index || "").trim()
+            || parseDirectionFileMeta(file?.file_name || file?.fileName)?.baseKey
+            || "Unknown";
+          const directionLabel = fileDirectionToken(file) || "";
+          return {
+            ...file,
+            downloadName: buildRawDownloadName(file, {
+              locationLabel,
+              directionLabel,
+              fileFormat: rawExportFormat,
+            }),
+          };
+        });
+      }
+
+      const exported = await exportMcRawFileBatch({
+        targets,
+        fileFormat: rawExportFormat,
+        fetchRawFile: fetchMcRawFile,
+      });
+
+      if (exported > 1) {
+        window.alert(`Downloaded ${exported} raw source file${exported === 1 ? "" : "s"}.`);
+      }
+    } catch (err) {
+      const message = err?.response?.data?.detail || err?.message || "Raw file export failed.";
+      window.alert(message);
+    } finally {
+      setRawExportLoading(false);
     }
   };
 
@@ -442,25 +728,18 @@ export default function McFilterBar({
     {
       id:   "current",
       name: "Current file only",
-      hint: "Default — active file in view",
+      hint: "Export only the active file in view",
     },
     {
       id:   "location_directions",
       name: "All directions for this location",
-      hint: "Fetches NB / SB / EB / WB files for this location ID",
+      hint: "Fetches NB, SB, EB, WB files for this location",
     },
     {
       id:   "project_locations",
       name: "All locations for this project",
-      hint: "Fetches every location ID in the project",
+      hint: "Fetches every location ID within the project",
     },
-  ];
-
-  // ── Option toggles config ───────────────────────────────────────────────────
-  const OPTION_TOGGLES = [
-    { label: "Include metadata header",      state: includeMetadata, setter: setIncludeMetadata },
-    { label: "Include summary statistics",   state: includeStats,    setter: setIncludeStats    },
-    { label: "Append timestamp to filename", state: appendTimestamp,  setter: setAppendTimestamp },
   ];
 
   return (
@@ -484,29 +763,54 @@ export default function McFilterBar({
               </span>
             </div>
           ) : analyticsRows.length > 1 ? (
-            <div className="flex flex-col min-w-0">
-              <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">File</label>
-              <select
-                value={activeFile?.id ?? ""}
-                onChange={(e) => {
-                  setFileId(e.target.value);
-                  setMovement("all"); setLane("all"); setClassType("all");
-                  setDirection("all"); setDateFilter("all");
-                }}
-                className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-36 ${
-                  d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
-                    : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
-                }`}
-              >
-                {analyticsRows.map((f) => {
-                  const sameNameCount = analyticsRows.filter((row) => row.fileName === f.fileName).length;
-                  const versionTag    = String(f.run_trans_id || f.id || "").slice(0, 8);
-                  const label         = sameNameCount > 1 && versionTag
-                    ? `${f.fileName} (${versionTag})`
-                    : f.fileName;
-                  return <option key={f.id} value={f.id}>{label}</option>;
-                })}
-              </select>
+            <div className="flex items-end gap-2.5 min-w-0">
+              <div className="flex flex-col min-w-0">
+                <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">File</label>
+                <select
+                  value={activeFileName}
+                  onChange={(e) => {
+                    const selectedName = e.target.value;
+                    const firstVersion = fileOptions
+                      .filter((option) => option.fileName === selectedName)
+                      .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`))[0];
+                    if (!firstVersion) return;
+                    setFileId(firstVersion.id);
+                    setMovement("all"); setLane("all"); setClassType("all");
+                    setDirection("all"); setDateFilter("all");
+                  }}
+                  className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-40 ${
+                    d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
+                      : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
+                  }`}
+                >
+                  {fileNameChoices.map((option) => (
+                    <option key={option.fileName} value={option.fileName}>{option.fileName}</option>
+                  ))}
+                </select>
+              </div>
+              {hasUploadVersions && (
+                <div className="flex flex-col min-w-0">
+                  <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">Uploaded At</label>
+                  <select
+                    value={activeFile?.id ?? ""}
+                    onChange={(e) => {
+                      setFileId(e.target.value);
+                      setMovement("all"); setLane("all"); setClassType("all");
+                      setDirection("all"); setDateFilter("all");
+                    }}
+                    className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-52 ${
+                      d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
+                        : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
+                    }`}
+                  >
+                    {activeFileVersions.map((version) => (
+                      <option key={version.id} value={version.id}>
+                        {formatUploadCreatedAt(version.createdAt)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           ) : null}
 
@@ -596,7 +900,7 @@ export default function McFilterBar({
           )}
 
           {/* ── Lane ── */}
-          {lanes.length > 1 && (
+          {!hideLaneFilter && lanes.length > 1 && (
             <div className="flex flex-col gap-0.5">
               <span className="text-[9px] font-bold uppercase tracking-widest text-slate-400">Lane</span>
               <div className="flex items-center gap-0.5">
@@ -724,30 +1028,30 @@ export default function McFilterBar({
         }`}>
 
           {/* Panel header */}
-          <div className={`flex items-center border-b px-5 py-3 ${
+          <div className={`flex items-center border-b px-3 py-2 ${
             d ? "border-slate-800 bg-slate-900/80" : "border-slate-200 bg-slate-50"
           }`}>
-            <span className={`text-[11px] font-bold uppercase tracking-wider ${
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${
               advPanel === "export"
                 ? d ? "text-emerald-400" : "text-emerald-600"
                 : d ? "text-blue-400"   : "text-blue-600"
             }`}>
-              {advPanel === "export" ? "Export & Output" : "Analysis Filters"}
+              {advPanel === "export" ? "Export Configuration" : "Data Filters"}
             </span>
             <div className="flex-1" />
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2">
               <span className={`text-[10px] font-mono ${d ? "text-slate-500" : "text-slate-400"}`}>
-                {rows.length.toLocaleString()} rows · {(stats.total ?? 0).toLocaleString()} vehicles
+                {rows.length.toLocaleString()} rows
               </span>
               {advPanel === "filters" && (
                 <button
                   onClick={onResetFilters}
-                  className={`text-[10px] px-2.5 py-1 rounded border font-semibold transition-colors ${
-                    d ? "border-slate-700 text-slate-400 hover:text-red-400 hover:border-red-800/60"
-                      : "border-slate-300 text-slate-500 hover:text-red-600 hover:border-red-300"
+                  className={`text-[9px] px-2 py-0.5 rounded border font-semibold transition-colors ${
+                    d ? "border-slate-700 text-slate-400 hover:text-red-400"
+                      : "border-slate-300 text-slate-500 hover:text-red-600"
                   }`}
                 >
-                  ↺ Reset All
+                  Reset
                 </button>
               )}
             </div>
@@ -755,11 +1059,10 @@ export default function McFilterBar({
 
           {/* ── FILTERS PANEL ──────────────────────────────────────────── */}
           {advPanel === "filters" && (
-            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 auto-rows-fr items-stretch">
-
+            <div className="p-3 grid grid-cols-1 md:grid-cols-3 gap-3">
               {/* Hour Range */}
-              <FilterPanel d={d} title="Hour Range" badge={`${fmtHour(hourRange.start)} – ${fmtHour(hourRange.end)}`}>
-                <div className="flex flex-col gap-1.5">
+              <FilterPanel d={d} title="Hour Range" badge={`${fmtHour(hourRange.start)}–${fmtHour(hourRange.end)}`}>
+                <div className="flex flex-wrap gap-1">
                   {PEAK_PRESETS.map((p) => {
                     const active = !showCustomHourRange && hourRange.start === p.start && hourRange.end === p.end;
                     return (
@@ -767,47 +1070,35 @@ export default function McFilterBar({
                         key={p.value}
                         onClick={() => applyPeak(p)}
                         title={p.hint}
-                        className={`text-[10px] px-3 py-2 rounded-lg border font-semibold text-left transition-all ${
+                        className={`text-[10px] px-2.5 py-1 rounded border font-semibold transition-all ${
                           active
                             ? "bg-blue-600 border-blue-500 text-white"
-                            : d ? "border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-500"
-                                : "border-slate-300 text-slate-500 hover:text-slate-700 hover:border-slate-400"
+                            : d ? "border-slate-700 text-slate-400 hover:text-slate-200"
+                                : "border-slate-300 text-slate-500 hover:text-slate-700"
                         }`}
                       >
-                        <span className="block font-bold">{p.label}</span>
-                        <span className={`block text-[9px] mt-0.5 font-normal ${
-                          active ? "text-blue-100" : d ? "text-slate-500" : "text-slate-400"
-                        }`}>
-                          {p.hint}
-                        </span>
+                        {p.label}
                       </button>
                     );
                   })}
                   <button
                     type="button"
                     onClick={() => setShowCustomHourRange((v) => !v)}
-                    className={`text-[10px] px-3 py-2 rounded-lg border font-semibold text-left transition-all ${
+                    className={`text-[10px] px-2.5 py-1 rounded border font-semibold transition-all ${
                       showCustomHourRange || !isPresetHourRange
                         ? "bg-blue-600 border-blue-500 text-white"
-                        : d ? "border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-500"
-                            : "border-slate-300 text-slate-500 hover:text-slate-700 hover:border-slate-400"
+                        : d ? "border-slate-700 text-slate-400 hover:text-slate-200"
+                            : "border-slate-300 text-slate-500 hover:text-slate-700"
                     }`}
                   >
-                    <span className="block font-bold">Custom Range</span>
-                    <span className={`block text-[9px] mt-0.5 font-normal ${
-                      showCustomHourRange || !isPresetHourRange
-                        ? "text-blue-100"
-                        : d ? "text-slate-500" : "text-slate-400"
-                    }`}>
-                      Choose your own start and end hour
-                    </span>
+                    Custom
                   </button>
                 </div>
                 {(showCustomHourRange || !isPresetHourRange) && (
-                  <div className={`mt-3 pt-3 border-t space-y-2 ${d ? "border-slate-700" : "border-slate-200"}`}>
+                  <div className={`mt-2 pt-2 border-t space-y-1.5 ${d ? "border-slate-700/60" : "border-slate-200"}`}>
                     {[{ label: "From", key: "start" }, { label: "To", key: "end" }].map(({ label, key }) => (
                       <div key={key} className="flex items-center gap-2">
-                        <span className={`text-[9px] w-8 text-right font-semibold shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
+                        <span className={`text-[10px] w-8 font-semibold shrink-0 ${d ? "text-slate-500" : "text-slate-400"}`}>
                           {label}
                         </span>
                         <input
@@ -817,9 +1108,9 @@ export default function McFilterBar({
                             if (key === "start" && v <= hourRange.end) setHourRange({ ...hourRange, start: v });
                             if (key === "end"   && v >= hourRange.start) setHourRange({ ...hourRange, end: v });
                           }}
-                          className="flex-1 h-1 rounded appearance-none cursor-pointer accent-blue-500"
+                          className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer accent-blue-500 bg-slate-200 dark:bg-slate-700"
                         />
-                        <span className={`text-[9px] w-10 font-mono font-semibold shrink-0 ${d ? "text-slate-300" : "text-slate-600"}`}>
+                        <span className={`text-[10px] w-10 font-mono font-semibold shrink-0 text-right ${d ? "text-slate-300" : "text-slate-600"}`}>
                           {fmtHour(hourRange[key])}
                         </span>
                       </div>
@@ -828,9 +1119,8 @@ export default function McFilterBar({
                 )}
               </FilterPanel>
 
-              {/* Day of Week */}
               <FilterPanel d={d} title="Day of Week" badge={`${selectedDays.length}/7`}>
-                <div className="flex gap-1.5 mb-2.5">
+                <div className="flex gap-1.5 mb-2">
                   {[
                     { label: "Weekdays", days: [1, 2, 3, 4, 5]       },
                     { label: "Weekend",  days: [0, 6]                 },
@@ -843,7 +1133,7 @@ export default function McFilterBar({
                       <button
                         key={label}
                         onClick={() => setSelectedDays?.(days)}
-                        className={`text-[9px] flex-1 px-1.5 py-1 rounded-md border font-bold transition-all ${
+                        className={`text-[10px] flex-1 py-1 rounded-md border font-bold transition-all ${
                           active
                             ? "bg-blue-600 border-blue-500 text-white"
                             : d ? "border-slate-700 text-slate-400 hover:text-slate-200"
@@ -855,7 +1145,7 @@ export default function McFilterBar({
                     );
                   })}
                 </div>
-                <div className="flex gap-0.5">
+                <div className="flex gap-1">
                   {DAYS_OF_WEEK.map((day) => {
                     const active = selectedDays.includes(day.value);
                     return (
@@ -863,7 +1153,7 @@ export default function McFilterBar({
                         key={day.value}
                         onClick={() => toggleDay(day.value)}
                         title={day.full}
-                        className={`flex-1 h-8 rounded-lg border text-[9px] font-bold transition-all ${
+                        className={`flex-1 h-8 rounded border text-[10px] font-bold transition-all ${
                           active
                             ? "bg-blue-600 border-blue-500 text-white"
                             : d ? "bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200"
@@ -885,12 +1175,12 @@ export default function McFilterBar({
                     { label: "To",   value: dateRangeEnd,   setter: setDateRangeEnd   },
                   ].map(({ label, value, setter }) => (
                     <div key={label} className="flex items-center gap-2">
-                      <span className={`text-[9px] w-6 font-bold ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</span>
+                      <span className={`text-[10px] w-8 font-bold ${d ? "text-slate-500" : "text-slate-400"}`}>{label}</span>
                       <input
                         type="date"
                         value={value}
                         onChange={(e) => setter?.(e.target.value)}
-                        className={`flex-1 text-[11px] rounded-md border px-2 py-1 font-mono outline-none ${
+                        className={`flex-1 text-[11px] rounded flex h-7 border px-2 font-mono outline-none transition-colors ${
                           d ? "bg-slate-800 border-slate-700 text-slate-200 focus:border-blue-500"
                             : "bg-white border-slate-300 text-slate-700 focus:border-blue-500"
                         }`}
@@ -901,101 +1191,127 @@ export default function McFilterBar({
                 {(dateRangeStart || dateRangeEnd) && (
                   <button
                     onClick={() => { setDateRangeStart?.(""); setDateRangeEnd?.(""); }}
-                    className={`mt-2 w-full text-[9px] py-1 rounded border font-semibold transition-colors ${
-                      d ? "border-slate-700 text-slate-500 hover:text-red-400 hover:border-red-800/60"
-                        : "border-slate-200 text-slate-400 hover:text-red-500 hover:border-red-300"
+                    className={`mt-2 w-full text-[10px] py-1 rounded border font-semibold transition-colors ${
+                      d ? "border-slate-700 text-slate-400 hover:bg-red-500/10 hover:text-red-400 hover:border-red-500/30"
+                        : "border-slate-200 text-slate-500 hover:bg-red-50 hover:text-red-600 hover:border-red-200"
                     }`}
                   >
-                    Clear date range
+                    Clear Dates
                   </button>
                 )}
               </FilterPanel>
             </div>
           )}
 
-          {/* ── EXPORT PANEL ───────────────────────────────────────────── */}
+          {/* ── EXPORT PANEL (MODERNIZED UX) ───────────────────────────── */}
           {advPanel === "export" && (
-            <div className="p-5">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
-
-                {/* ════════════════════════════════
-                    LEFT COL — Format · Filename · Options
-                ════════════════════════════════ */}
+            <div className={`p-4 ${d ? "bg-slate-900/50" : "bg-slate-50/50"}`}>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                
+                {/* Column 1: Scope & Type */}
                 <div className="flex flex-col gap-5">
-
-                  {/* Format — either locked CSV badge or selectable cards */}
+                  
+                  {/* Export Scope */}
                   <div>
-                    <ExportLabel d={d}>Format</ExportLabel>
-
-                    {isCsvOnlyMode ? (
-                      /* CSV-only locked state */
-                      <div className={`flex items-center gap-2.5 px-3 py-2.5 rounded-lg border ${
-                        d ? "bg-slate-800/60 border-slate-700" : "bg-slate-50 border-slate-200"
-                      }`}>
-                        <ExportFormatIcon format="csv" active={false} d={d} />
-                        <div className="flex-1 min-w-0">
-                          <span className={`block text-[11px] font-semibold ${d ? "text-slate-200" : "text-slate-700"}`}>
-                            CSV
-                          </span>
-                          <span className={`block text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-                            {FORMAT_META.csv.desc}
-                          </span>
-                        </div>
-                        <span className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border shrink-0 ${
-                          d ? "bg-slate-700 border-slate-600 text-slate-400"
-                            : "bg-slate-100 border-slate-300 text-slate-500"
-                        }`}>
-                          Only
-                        </span>
-                      </div>
-                    ) : (
-                      /* Multi-format selectable cards */
-                      <>
-                        <div className="grid grid-cols-5 gap-1.5">
-                          {exportFormats.map((fmt) => {
-                            const active = exportFormat === fmt.value;
-                            return (
-                              <button
-                                key={fmt.value}
-                                onClick={() => setExportFormat(fmt.value)}
-                                title={FORMAT_META[fmt.value]?.desc}
-                                className={`flex flex-col items-center gap-1.5 py-2.5 px-1 rounded-lg border transition-all ${
-                                  active
-                                    ? d
-                                      ? "border-blue-500 bg-blue-600/10"
-                                      : "border-blue-400 bg-blue-50"
-                                    : d
-                                      ? "border-slate-700 hover:border-slate-600 hover:bg-slate-800/60"
-                                      : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"
-                                }`}
-                              >
-                                <ExportFormatIcon format={fmt.value} active={active} d={d} />
-                                <span className={`text-[9px] font-bold uppercase tracking-wider ${
-                                  active
-                                    ? "text-blue-500"
-                                    : d ? "text-slate-400" : "text-slate-500"
-                                }`}>
-                                  {fmt.label}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {/* Live format description */}
-                        <p className={`mt-2 text-[10px] leading-relaxed px-2.5 py-1.5 rounded-md ${
-                          d ? "bg-slate-800/60 text-slate-400 border border-slate-700/60"
-                            : "bg-slate-50 text-slate-500 border border-slate-200"
-                        }`}>
-                          {FORMAT_META[exportFormat]?.desc ?? ""}
-                        </p>
-                      </>
-                    )}
+                    <ExportLabel d={d}>Data Scope</ExportLabel>
+                    <div className="flex flex-col gap-2 mt-2">
+                      {SCOPE_OPTIONS.map((opt) => {
+                        const active = exportScope === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            onClick={() => setExportScope(opt.id)}
+                            className={`relative flex items-start gap-3 p-3 rounded-xl border text-left transition-all overflow-hidden ${
+                              active
+                                ? d ? "border-blue-500 bg-blue-500/10 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.3)]" 
+                                    : "border-blue-500 bg-blue-50 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.3)]"
+                                : d ? "border-slate-700 bg-slate-800/40 hover:bg-slate-800 hover:border-slate-600" 
+                                    : "border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300"
+                            }`}
+                          >
+                            <div className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                              active ? "border-blue-500" : d ? "border-slate-500" : "border-slate-300"
+                            }`}>
+                              {active && <div className="w-2 h-2 rounded-full bg-blue-500" />}
+                            </div>
+                            <div className="flex flex-col">
+                              <span className={`text-[12px] font-bold ${active ? "text-blue-600 dark:text-blue-400" : d ? "text-slate-200" : "text-slate-700"}`}>
+                                {opt.name}
+                              </span>
+                              <span className={`text-[10px] mt-0.5 ${active ? (d ? "text-blue-300/80" : "text-blue-700/70") : d ? "text-slate-400" : "text-slate-500"}`}>
+                                {opt.hint}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  {/* Filename */}
+                  {/* Report Type */}
+                  <div>
+                    <ExportLabel d={d}>Report Data Type</ExportLabel>
+                    <div className="relative mt-2">
+                      <select
+                        value={isCurrentFileScope ? detectedReportType : exportKindChoice}
+                        onChange={(e) => setExportKindChoice(e.target.value)}
+                        disabled={isCurrentFileScope}
+                        className={`appearance-none w-full text-[11px] rounded-lg border pl-3 pr-8 py-2.5 font-semibold outline-none transition-colors focus:ring-2 focus:ring-blue-500/50 ${
+                          d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
+                        } ${isCurrentFileScope ? "opacity-60 cursor-not-allowed" : ""}`}
+                      >
+                        <option value="class">Class only</option>
+                        <option value="volume">Volume only</option>
+                        <option value="all">Both class and volume</option>
+                      </select>
+                      <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                        <svg className={`w-3.5 h-3.5 ${d ? "text-slate-500" : "text-slate-400"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                        </svg>
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+
+                {/* Column 2: Format & Action */}
+                <div className="flex flex-col gap-5">
+                  
+                  {/* Format Selector */}
+                  {!isCsvOnlyMode && (
+                    <div>
+                      <ExportLabel d={d}>2. Output Format</ExportLabel>
+                      <div className="grid grid-cols-5 gap-2 mt-2">
+                        {exportFormats.map((fmt) => {
+                          const active = exportFormat === fmt.value;
+                          return (
+                            <button
+                              key={fmt.value}
+                              onClick={() => setExportFormat(fmt.value)}
+                              title={FORMAT_META[fmt.value]?.desc}
+                              className={`flex flex-col items-center justify-center gap-1.5 py-2.5 px-1 rounded-xl border transition-all ${
+                                active
+                                  ? d ? "border-blue-500 bg-blue-500/15 text-blue-400 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.3)]"
+                                      : "border-blue-500 bg-blue-50 text-blue-600 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.2)]"
+                                  : d ? "border-slate-700 bg-slate-800/40 hover:bg-slate-800 hover:border-slate-600 text-slate-400 hover:text-slate-200"
+                                      : "border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-500 hover:text-slate-700"
+                              }`}
+                            >
+                              <ExportFormatIcon format={fmt.value} active={active} d={d} />
+                              <span className={`text-[9px] font-bold uppercase tracking-wider ${active ? "text-inherit" : ""}`}>
+                                {fmt.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Filename Input */}
                   <div>
                     <ExportLabel d={d}>Filename</ExportLabel>
-                    <div className={`flex items-center rounded-md border overflow-hidden ${
+                    <div className={`flex items-center mt-2 rounded-lg border overflow-hidden transition-all focus-within:ring-2 focus-within:ring-blue-500/50 focus-within:border-blue-500 ${
                       d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-300"
                     }`}>
                       <input
@@ -1003,162 +1319,129 @@ export default function McFilterBar({
                         placeholder={defaultFileBaseName || "metrocount-export"}
                         value={customFileName}
                         onChange={(e) => setCustomFileName(e.target.value)}
-                        className={`w-full text-[11px] px-2.5 py-1.5 outline-none font-mono border-0 bg-transparent ${
-                          d ? "text-slate-200 placeholder:text-slate-600"
-                            : "text-slate-700 placeholder:text-slate-400"
+                        className={`w-full text-[11px] px-3 py-2.5 outline-none font-mono font-medium border-0 bg-transparent ${
+                          d ? "text-slate-200 placeholder:text-slate-600" : "text-slate-700 placeholder:text-slate-400"
                         }`}
                       />
-                      <span className={`text-[10px] px-2.5 py-1.5 font-mono border-l shrink-0 ${
-                        d ? "border-slate-700 text-slate-500 bg-slate-900/50"
-                          : "border-slate-200 text-slate-400 bg-slate-50"
+                      <span className={`text-[11px] px-3 py-2.5 font-mono font-bold border-l shrink-0 ${
+                        d ? "border-slate-700 bg-slate-800 text-slate-400" : "border-slate-200 bg-slate-50 text-slate-500"
                       }`}>
                         {exportFileExtension}
                       </span>
                     </div>
-                    <p className={`mt-1 text-[10px] ${d ? "text-slate-600" : "text-slate-400"}`}>
-                      Leave blank to use the source filename.
-                    </p>
                   </div>
 
-                  {/* Options toggles */}
-                  <div>
-                    <ExportLabel d={d}>Options</ExportLabel>
-                    <div className={`flex flex-col divide-y rounded-lg border overflow-hidden ${
-                      d ? "border-slate-700 divide-slate-700/80"
-                        : "border-slate-200 divide-slate-100"
-                    }`}>
-                      {OPTION_TOGGLES.map(({ label, state, setter }) => (
-                        <label
-                          key={label}
-                          className={`flex items-center justify-between gap-3 px-3 py-2 cursor-pointer select-none ${
-                            d ? "hover:bg-slate-800/60" : "hover:bg-slate-50"
-                          }`}
-                        >
-                          <span className={`text-[11px] ${d ? "text-slate-300" : "text-slate-600"}`}>
-                            {label}
-                          </span>
-                          {/* Toggle switch */}
-                          <div
-                            onClick={() => setter(!state)}
-                            className={`relative w-7 h-4 rounded-full flex-shrink-0 transition-colors cursor-pointer ${
-                              state
-                                ? "bg-blue-600"
-                                : d ? "bg-slate-700" : "bg-slate-300"
-                            }`}
-                          >
-                            <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white shadow transition-all ${
-                              state ? "left-3.5" : "left-0.5"
-                            }`} />
-                          </div>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* ════════════════════════════════
-                    RIGHT COL — Scope · Kind · Run
-                ════════════════════════════════ */}
-                <div className="flex flex-col gap-5">
-
-                  {/* Export scope */}
-                  <div>
-                    <ExportLabel d={d}>Export scope</ExportLabel>
-                    <div className="flex flex-col gap-1.5">
-                      {SCOPE_OPTIONS.map((opt) => {
-                        const active = exportScope === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            onClick={() => setExportScope(opt.id)}
-                            className={`w-full flex items-start gap-2.5 px-3 py-2.5 rounded-lg border text-left transition-all ${
-                              active
-                                ? d
-                                  ? "border-blue-500 bg-blue-600/10"
-                                  : "border-blue-400 bg-blue-50"
-                                : d
-                                  ? "border-slate-700 hover:border-slate-600 hover:bg-slate-800/60"
-                                  : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"
-                            }`}
-                          >
-                            {/* Custom radio indicator */}
-                            <span className={`mt-0.5 w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors ${
-                              active
-                                ? "border-blue-500 bg-blue-600"
-                                : d ? "border-slate-600" : "border-slate-400"
-                            }`}>
-                              {active && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                              )}
-                            </span>
-                            <span className="flex flex-col gap-0.5">
-                              <span className={`text-[11px] font-semibold leading-snug ${
+                  {/* Workbook Layout Segment (Only for Multi-Location) */}
+                  {useAllLocationsScope && (
+                    <div>
+                      <ExportLabel d={d}>Workbook Layout</ExportLabel>
+                      <div className={`flex p-0.5 mt-2 rounded-lg border ${
+                        d ? "bg-slate-800/80 border-slate-700" : "bg-slate-100 border-slate-200"
+                      }`}>
+                        {[
+                          { id: "single", name: "One Master File" },
+                          { id: "per_location", name: "File Per Location" },
+                        ].map((opt) => {
+                          const active = exportFileLayout === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              onClick={() => setExportFileLayout(opt.id)}
+                              className={`flex-1 text-[11px] py-2 rounded-md font-bold transition-all ${
                                 active
-                                  ? "text-blue-500"
-                                  : d ? "text-slate-200" : "text-slate-700"
-                              }`}>
-                                {opt.name}
-                              </span>
-                              <span className={`text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-                                {opt.hint}
-                              </span>
-                            </span>
-                          </button>
-                        );
-                      })}
+                                  ? d ? "bg-slate-700 text-white shadow-sm" : "bg-white text-slate-800 shadow-sm"
+                                  : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                              }`}
+                            >
+                              {opt.name}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
-                  {/* File kind */}
-                  <div>
-                    <ExportLabel d={d}>File kind</ExportLabel>
-                    <select
-                      value={exportKindChoice}
-                      onChange={(e) => setExportKindChoice(e.target.value)}
-                      disabled={exportScope === "current"}
-                      className={`w-full text-[11px] rounded-md border px-2.5 py-1.5 font-medium outline-none transition-opacity ${
-                        d ? "bg-slate-800 border-slate-700 text-slate-100"
-                          : "bg-white border-slate-300 text-slate-800"
-                      } ${exportScope === "current" ? "opacity-40 cursor-not-allowed" : ""}`}
-                    >
-                      <option value="active">Current file kind ({String(kind || "volume").toUpperCase()})</option>
-                      <option value="class">Class files only</option>
-                      <option value="volume">Volume files only</option>
-                      <option value="all">Both class and volume</option>
-                    </select>
-                    <p className={`mt-1 text-[10px] ${d ? "text-slate-600" : "text-slate-400"}`}>
-                      {exportScope === "current"
-                        ? "Kind filter only applies for multi-file exports."
-                        : "Choose which MetroCount kind to include."}
-                    </p>
-                  </div>
-
-                  {/* Run export — pinned to bottom of right col */}
-                  <div className="mt-auto pt-1">
+                  {/* Run Export Button */}
+                  <div className="mt-auto pt-2 space-y-2">
                     <button
                       onClick={handleExport}
-                      disabled={exportLoading}
-                      className={`w-full py-2.5 rounded-lg font-bold text-[12px] flex items-center justify-center gap-2 transition-all ${
+                      disabled={exportLoading || rawExportLoading}
+                      className={`w-full py-3 rounded-xl font-bold text-[12px] shadow-sm flex items-center justify-center gap-2 transition-all ${
                         exportLoading
-                          ? d
-                            ? "bg-slate-700 text-slate-500 cursor-not-allowed"
-                            : "bg-slate-200 text-slate-400 cursor-not-allowed"
-                          : "bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white shadow-sm"
+                          ? d ? "bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700" 
+                              : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
+                          : "bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white shadow-emerald-500/20 hover:shadow-emerald-500/40"
                       }`}
                     >
                       {exportLoading ? (
                         <>
-                          <span className="w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
-                          Generating…
+                          <span className="w-4 h-4 rounded-full border-[2.5px] border-current border-t-transparent animate-spin" />
+                          Generating Export…
                         </>
                       ) : (
                         <>
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                             <polyline points="7 10 12 15 17 10"/>
                             <line x1="12" y1="15" x2="12" y2="3"/>
                           </svg>
-                          Run export
+                          Export Data
+                        </>
+                      )}
+                    </button>
+
+                    <div>
+                      <ExportLabel d={d}>Raw Source Format</ExportLabel>
+                      <div className={`flex p-0.5 mt-2 rounded-lg border ${
+                        d ? "bg-slate-800/80 border-slate-700" : "bg-slate-100 border-slate-200"
+                      }`}>
+                        {[
+                          { id: "txt", name: ".txt" },
+                          { id: "prn", name: ".prn" },
+                        ].map((opt) => {
+                          const active = rawExportFormat === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setRawExportFormat(opt.id)}
+                              className={`flex-1 text-[11px] py-2 rounded-md font-bold transition-all ${
+                                active
+                                  ? d ? "bg-slate-700 text-white shadow-sm" : "bg-white text-slate-800 shadow-sm"
+                                  : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                              }`}
+                            >
+                              {opt.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={handleRawExport}
+                      disabled={rawExportLoading || exportLoading}
+                      title="Download original source from dim_job_trans.payload.raw_text"
+                      className={`w-full py-2.5 rounded-xl font-bold text-[11px] flex items-center justify-center gap-2 transition-all border ${
+                        rawExportLoading
+                          ? d ? "bg-slate-800 text-slate-500 cursor-not-allowed border-slate-700"
+                              : "bg-slate-100 text-slate-400 cursor-not-allowed border-slate-200"
+                          : d ? "bg-slate-800/60 border-slate-600 text-slate-200 hover:bg-slate-700 hover:border-slate-500"
+                              : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50 hover:border-slate-400"
+                      }`}
+                    >
+                      {rawExportLoading ? (
+                        <>
+                          <span className="w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+                          Fetching Raw File…
+                        </>
+                      ) : (
+                        <>
+                          <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                            <polyline points="14 2 14 8 20 8"/>
+                          </svg>
+                          Export Raw Source (.txt / .prn)
                         </>
                       )}
                     </button>

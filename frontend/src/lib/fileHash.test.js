@@ -44,4 +44,10 @@ describe("sha256HexOfFiles", () => {
     expect(hashes).toHaveLength(2);
     expect(hashes.every((h) => typeof h === "string" && h.length === 64)).toBe(true);
   });
+
+  it("returns empty string when an entry fails to hash", async () => {
+    const badFile = { arrayBuffer: () => Promise.reject(new Error("read failed")) };
+    const hashes = await sha256HexOfFiles([badFile]);
+    expect(hashes).toEqual([""]);
+  });
 });

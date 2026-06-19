@@ -3,7 +3,7 @@ ALG-Middleware-Suite parity helpers for CSV → tbl_job_trans and Locations List
 
 Logic is ported from:
   - raw-middleware/backend/app/services/csv_ingest.py
-  - raw-middleware/backend/app/services/job_trans_store.py (insert_csv_transactions)
+  - raw-middleware/backend/app/services/job_trans_store.py (legacy CSV insert; replaced by db_plotter + trans_object)
   - raw-middleware/backend/app/processors/tmc_coversheet_parser.py
 """
 from __future__ import annotations
@@ -225,18 +225,18 @@ def classify_count_cell(raw: Any) -> str:
     except ValueError:
         return "invalid"
 
-    if val < 0:
-        return "negative"
     if val != int(val):
         return "decimal"
     if _DECIMAL_COUNT_RE.fullmatch(text):
         return "decimal"
+    if val < 0:
+        return "negative"
     return "integer"
 
 
 def parse_plottable_int(value: str) -> int | None:
-    """Return a non-negative whole-number count for DB insert, or None if not plottable."""
-    if classify_count_cell(value) != "integer":
+    """Return a whole-number count for DB insert (negative allowed), or None if not plottable."""
+    if classify_count_cell(value) not in ("integer", "negative"):
         return None
     return int(float(count_cell_text(value)))
 
@@ -514,14 +514,20 @@ def iter_csv_count_rows_from_bytes(
     *,
     object_name: str = "",
 ) -> list[dict]:
-    """One output row per TIME interval × movement column (NL, NT, ST, …); integers only."""
+    """One output row per TIME interval × movement column (NL, NT, ST, …)."""
     rows: list[dict] = []
 
     for line_no, time_str, interval_start, movement, source_cell, source_row, headers in iter_manual_count_csv_cells(
         file_bytes
     ):
-        count_value = parse_plottable_int(source_cell)
-        if count_value is None:
+        kind = classify_count_cell(source_cell)
+        if kind == "empty":
+            count_value = None
+        elif kind in ("integer", "negative"):
+            count_value = parse_plottable_int(source_cell)
+            if count_value is None:
+                continue
+        else:
             continue
 
         entry_name, exit_name = movement_entry_exit(movement)
