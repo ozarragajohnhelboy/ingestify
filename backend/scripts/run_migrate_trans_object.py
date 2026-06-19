@@ -21,7 +21,8 @@ STATEMENTS = [
         exit_name VARCHAR,
         movement VARCHAR,
         types TEXT,
-        count_value INTEGER
+        count_value INTEGER,
+        speed DOUBLE PRECISION
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_trans_id ON tbl_trans_object (trans_id)",

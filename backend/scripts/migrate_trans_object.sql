@@ -10,7 +10,9 @@ CREATE TABLE IF NOT EXISTS tbl_trans_object (
     exit_name VARCHAR,
     movement VARCHAR,
     types TEXT,
-    count_value INTEGER
+    vehicle_type_id UUID REFERENCES dim_vehicle_type (vehicle_type_id) ON DELETE SET NULL,
+    count_value INTEGER,
+    speed DOUBLE PRECISION
 );
 
 CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_trans_id
@@ -18,6 +20,9 @@ CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_trans_id
 
 CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_movement
     ON tbl_trans_object (movement);
+
+CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_vehicle_type_id
+    ON tbl_trans_object (vehicle_type_id);
 
 ALTER TABLE tbl_job_trans
     ADD COLUMN IF NOT EXISTS trans_object_id UUID;

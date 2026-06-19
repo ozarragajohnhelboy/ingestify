@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.models.generator import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
 from app.services.project_identity import parse_project_code
 from app.services.trans_object_store import insert_trans_object_mappings
+from app.services.vehicle_type_lookup import VehicleTypeResolver
 
 
 def _now() -> datetime:
@@ -73,7 +74,15 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
 _TRJ_BULK_INSERT_CHUNK_SIZE = 1000
 _TRJ_COPY_INSERT_CHUNK_SIZE = 5000
 _MC_COPY_INSERT_CHUNK_SIZE = 5000
-_TRJ_TRANS_OBJECT_FIELDS = {"entry_name", "exit_name", "types", "movement", "count_value"}
+_TRJ_TRANS_OBJECT_FIELDS = {
+    "entry_name",
+    "exit_name",
+    "types",
+    "movement",
+    "count_value",
+    "vehicle_type_id",
+    "speed",
+}
 _MC_TRANS_OBJECT_FIELDS = _TRJ_TRANS_OBJECT_FIELDS
 
 # ── Manual-count CSV: movement → compass entry/exit (db_plotter via apply_csv_entry_exit_for_row) ──
@@ -783,7 +792,36 @@ def find_source_dim_for_run(db: Session, *, run_trans_id: UUID) -> DimJobTrans |
     return db.scalars(stmt).first()
 
 
-def _trj_row_mapping(*, dim: DimJobTrans, row: dict, loc_id: UUID | None = None) -> dict:
+def _resolve_vehicle_type_fields(
+    db: Session,
+    row: dict,
+    *,
+    object_name: str | None,
+    resolver: VehicleTypeResolver | None = None,
+) -> tuple[str | None, str | None]:
+    active = resolver
+    if active is None:
+        active = VehicleTypeResolver(db)
+        active.set_default_from_object_name(object_name or "")
+    row_types, vehicle_type_id = active.resolve(row, object_name=object_name)
+    types_value = _text_storage_value(row_types if row_types is not None else row.get("types"))
+    return types_value, str(vehicle_type_id) if vehicle_type_id else None
+
+
+def _trj_row_mapping(
+    *,
+    db: Session,
+    dim: DimJobTrans,
+    row: dict,
+    loc_id: UUID | None = None,
+    resolver: VehicleTypeResolver | None = None,
+) -> dict:
+    types_value, vehicle_type_id = _resolve_vehicle_type_fields(
+        db,
+        row,
+        object_name=getattr(dim, "file_name", None),
+        resolver=resolver,
+    )
     return {
         "id": uuid.uuid4(),
         "trans_id": dim.trans_id,
@@ -796,7 +834,8 @@ def _trj_row_mapping(*, dim: DimJobTrans, row: dict, loc_id: UUID | None = None)
         "end_frame": row.get("end_frame"),
         "entry_name": row.get("entry_name"),
         "exit_name": row.get("exit_name"),
-        "types": _text_storage_value(row.get("types")),
+        "types": types_value,
+        "vehicle_type_id": vehicle_type_id,
         "speed": row.get("speed"),
         "lane": row.get("lane"),
         "track_points_count": row.get("track_points_count"),
@@ -809,8 +848,19 @@ def _trj_row_mapping(*, dim: DimJobTrans, row: dict, loc_id: UUID | None = None)
     }
 
 
-def _trj_bulk_mappings(*, dim: DimJobTrans, rows: list[dict], loc_id: UUID | None = None) -> list[dict]:
-    return [_trj_row_mapping(dim=dim, row=row, loc_id=loc_id) for row in rows]
+def _trj_bulk_mappings(
+    *,
+    db: Session,
+    dim: DimJobTrans,
+    rows: list[dict],
+    loc_id: UUID | None = None,
+) -> list[dict]:
+    resolver = VehicleTypeResolver(db)
+    resolver.set_default_from_object_name(getattr(dim, "file_name", None) or "")
+    return [
+        _trj_row_mapping(db=db, dim=dim, row=row, loc_id=loc_id, resolver=resolver)
+        for row in rows
+    ]
 
 
 def _trj_tbl_job_trans_mappings(mappings: list[dict]) -> list[dict]:
@@ -839,7 +889,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
     copy_sql = (
         "COPY tbl_job_trans "
         "(id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
-        "speed, lane, track_points_count, wheel_records_count, confidence_values, interval_start, payload, trans_object_id) "
+        "lane, track_points_count, wheel_records_count, confidence_values, interval_start, payload, trans_object_id) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -859,7 +909,6 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
                     row.get("sequence_index") if row.get("sequence_index") is not None else "",
                     row.get("start_frame") if row.get("start_frame") is not None else "",
                     row.get("end_frame") if row.get("end_frame") is not None else "",
-                    row.get("speed") if row.get("speed") is not None else "",
                     row.get("lane") if row.get("lane") is not None else "",
                     row.get("track_points_count") if row.get("track_points_count") is not None else "",
                     row.get("wheel_records_count") if row.get("wheel_records_count") is not None else "",
@@ -901,7 +950,7 @@ def insert_trj_transactions(
 ) -> int:
     if not rows:
         return 0
-    mappings = _trj_bulk_mappings(dim=dim, rows=rows, loc_id=loc_id)
+    mappings = _trj_bulk_mappings(db=db, dim=dim, rows=rows, loc_id=loc_id)
     insert_trans_object_mappings(db, mappings)
     inserted = _insert_trj_with_copy(db, mappings)
     if inserted == len(mappings):
@@ -918,7 +967,7 @@ def insert_trj_transaction_groups(
     mappings: list[dict] = []
     for dim, rows, loc_id in row_groups:
         if rows:
-            mappings.extend(_trj_bulk_mappings(dim=dim, rows=rows, loc_id=loc_id))
+            mappings.extend(_trj_bulk_mappings(db=db, dim=dim, rows=rows, loc_id=loc_id))
     if not mappings:
         return 0
 
@@ -940,7 +989,21 @@ def insert_mc_txt_transactions(
     return insert_mc_txt_transactions_bulk(db, row_groups=[(dim, rows, loc_id)])
 
 
-def _mc_row_mapping(*, dim: DimJobTrans, row: dict, sequence_index: int, loc_id: UUID | None = None) -> dict:
+def _mc_row_mapping(
+    *,
+    db: Session,
+    dim: DimJobTrans,
+    row: dict,
+    sequence_index: int,
+    loc_id: UUID | None = None,
+    resolver: VehicleTypeResolver | None = None,
+) -> dict:
+    types_value, vehicle_type_id = _resolve_vehicle_type_fields(
+        db,
+        row,
+        object_name=getattr(dim, "file_name", None),
+        resolver=resolver,
+    )
     return {
         "id": uuid.uuid4(),
         "trans_id": dim.trans_id,
@@ -951,18 +1014,33 @@ def _mc_row_mapping(*, dim: DimJobTrans, row: dict, sequence_index: int, loc_id:
         "movement": row.get("movement"),
         "entry_name": row.get("entry_name"),
         "exit_name": row.get("exit_name"),
-        "types": _text_storage_value(row.get("types")),
+        "types": types_value,
+        "vehicle_type_id": vehicle_type_id,
         "lane": row.get("lane"),
         "count_value": row.get("count_value"),
         "payload": _text_storage_value(_clean_job_payload(row.get("payload"))),
     }
 
 
-def _mc_bulk_mappings(row_groups: list[tuple[DimJobTrans, list[dict], UUID | None]]) -> list[dict]:
+def _mc_bulk_mappings(
+    db: Session,
+    row_groups: list[tuple[DimJobTrans, list[dict], UUID | None]],
+) -> list[dict]:
     mappings: list[dict] = []
     for dim, rows, loc_id in row_groups:
+        resolver = VehicleTypeResolver(db)
+        resolver.set_default_from_object_name(getattr(dim, "file_name", None) or "")
         for idx, row in enumerate(rows):
-            mappings.append(_mc_row_mapping(dim=dim, row=row, sequence_index=idx, loc_id=loc_id))
+            mappings.append(
+                _mc_row_mapping(
+                    db=db,
+                    dim=dim,
+                    row=row,
+                    sequence_index=idx,
+                    loc_id=loc_id,
+                    resolver=resolver,
+                )
+            )
     return mappings
 
 
@@ -1045,7 +1123,7 @@ def insert_mc_txt_transactions_bulk(
             dim, rows = group
             loc_id, _ = ensure_mc_loc_id_for_file(db, dim=dim, filename=dim.file_name or dim.object_name)
             normalized_groups.append((dim, rows, loc_id))
-    mappings = _mc_bulk_mappings(normalized_groups)
+    mappings = _mc_bulk_mappings(db, normalized_groups)
     if not mappings:
         return 0
 
