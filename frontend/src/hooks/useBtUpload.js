@@ -131,6 +131,7 @@ export function useBtUpload(shell = {}) {
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
+  const [metrocountNetworkIssueActive, setMetrocountNetworkIssueActive] = useState(false);
   /** False when backend CSV content validation failed for the current selection. */
   const [csvValidationOk, setCsvValidationOk] = useState(true);
   const [csvValidating, setCsvValidating] = useState(false);
@@ -772,9 +773,27 @@ export function useBtUpload(shell = {}) {
     setRetryQueue([]);
     setClientHint("");
     setUploadProgress(null);
+    setMetrocountNetworkIssueActive(false);
     resetDbValidation();
     resetDataVisual();
   };
+
+  useEffect(() => {
+    const onOffline = () => {
+      if (activeUploadTab === "metrocount" && loading) {
+        setMetrocountNetworkIssueActive(true);
+      }
+    };
+    const onOnline = () => {
+      setMetrocountNetworkIssueActive(false);
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [activeUploadTab, loading]);
 
   useEffect(() => {
     if (!isMetrocountUpload) {
@@ -867,6 +886,7 @@ export function useBtUpload(shell = {}) {
     setUploadReviewDiff(null);
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
+    setMetrocountNetworkIssueActive(false);
     setCsvValidationOk(true);
     setCsvValidating(false);
     csvValidationGen.current += 1;
@@ -1163,6 +1183,7 @@ export function useBtUpload(shell = {}) {
     setShowConfirmModal(false);
     setConfirmModalKind(null);
     setUploadReviewDiff(null);
+    setMetrocountNetworkIssueActive(false);
     resetUploadSession();
   };
 
@@ -1565,11 +1586,13 @@ export function useBtUpload(shell = {}) {
             setFileItems: (updater) => updateMetrocountBucketItems(bucket.id, updater),
             setFolderLabel,
             keepLoading: i < uploadBuckets.length - 1,
+            onNetworkIssueChange: setMetrocountNetworkIssueActive,
           });
         }
       } finally {
         setLoading(false);
         setUploadProgress(null);
+        setMetrocountNetworkIssueActive(false);
       }
       resetMetrocountBucketsState();
       return;
@@ -2046,6 +2069,7 @@ export function useBtUpload(shell = {}) {
     onRefreshDataVisual,
     loading,
     uploadProgress,
+    metrocountNetworkIssueActive,
     canUpload,
     canRetryFailed,
     // pre-upload completeness check modal

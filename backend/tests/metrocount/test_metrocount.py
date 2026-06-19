@@ -498,6 +498,29 @@ def test_two_tube_prn_preupload_passes_header_only_without_data_rows(tmp_path) -
     assert errors == []
 
 
+def test_volume_txt_preupload_ignores_missing_mc_header(tmp_path) -> None:
+    path = tmp_path / "70001NB.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "Event List Report",
+                "Site: [70001.VOL] TEST RD",
+                "Survey Duration: 00:00 Tuesday, November 18, 2025 to 00:00 Wednesday, November 19, 2025",
+                "Input A: 1 - North bound - Lane= 1",
+                "Input B: 2 - South bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2025-11-18,00:00,10,5",
+                "2025-11-18,01:00,12,6",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="70001NB.txt")
+    assert kind == "volume"
+    assert "Missing MetroCount Traffic Executive header" not in errors
+
+
 def test_two_tube_prn_end_time_semantics_offsets_first_row_by_interval(tmp_path) -> None:
     path = tmp_path / "040_offset.prn"
     path.write_text(

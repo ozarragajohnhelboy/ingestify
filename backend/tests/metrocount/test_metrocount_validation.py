@@ -98,6 +98,7 @@ def test_validate_volume_upload_allows_missing_optional_metadata(tmp_path) -> No
 def test_validate_filename_numeric_rule() -> None:
     assert validate_mc_filename("00004785.txt") is None
     assert validate_mc_filename("00004785.prn") is None
+    assert validate_mc_filename("403186NB.prn") is None
     assert validate_mc_filename("00038275 E.txt") is None
     assert validate_mc_filename("00038275 W.txt") is None
     assert validate_mc_filename("metrocount.txt") is not None
