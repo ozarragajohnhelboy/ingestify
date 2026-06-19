@@ -12,6 +12,14 @@ describe("friendlyUploadFailure", () => {
     expect(out.summary).toMatch(/network/i);
   });
 
+  it("maps 5-minute network timeout to retry guidance", () => {
+    const out = friendlyUploadFailure("Network connection unavailable for 5 minutes.", {
+      code: "NETWORK_RETRY_TIMEOUT",
+    });
+    expect(out.summary).toMatch(/5 minutes/i);
+    expect(out.summary).toMatch(/retry/i);
+  });
+
   it("uses API validation detail on 400", () => {
     const out = friendlyUploadFailure("Request failed", {
       response: { status: 400, data: { detail: { message: "File is empty." } } },

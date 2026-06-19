@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildPeakStatsTable,
+  buildPeakBoundSeries,
   computePeakHourWindow,
   filterIntervalIndexesByPeriod,
 } from "./peakStatsTable.js";
@@ -64,5 +65,15 @@ describe("peakStatsTable", () => {
       { rowTotal: 5 },
     ];
     expect(computePeakHourWindow(rows).volume).toBe(200);
+  });
+
+  it("builds per-bound interval series for line graph", () => {
+    const table = buildPeakStatsTable(sampleFile, "AM");
+    const chart = buildPeakBoundSeries(table);
+    expect(chart.intervals.length).toBe(12);
+    expect(chart.bounds.map((b) => b.id)).toEqual(["NB", "SB", "TOTAL"]);
+    expect(chart.bounds[0].values[6]).toBe(18);
+    expect(chart.bounds[1].values[6]).toBe(9);
+    expect(chart.bounds[2].values[6]).toBe(27);
   });
 });

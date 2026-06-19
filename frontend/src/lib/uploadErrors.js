@@ -64,6 +64,16 @@ export function friendlyUploadFailure(rawMessage, err) {
   }
 
   if (
+    code === "NETWORK_RETRY_TIMEOUT" ||
+    msg.includes("unavailable for 5 minutes")
+  ) {
+    return {
+      summary: "No network connection for 5 minutes. Use Retry when your connection is back.",
+      technical: raw,
+    };
+  }
+
+  if (
     code === "ECONNABORTED" ||
     msg.includes("network error") ||
     msg.includes("failed to fetch") ||

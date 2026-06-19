@@ -108,6 +108,13 @@ describe("flowCompareCore", () => {
     expect(isPointInBounds(29.77, -95.35, null)).toBe(true);
   });
 
+  it("uses a generous minimum pad for a single geocoded location", () => {
+    const bounds = boundsFromCoords([{ lat: 29.77, lng: -95.35 }]);
+    expect(isPointInBounds(29.779, -95.35, bounds)).toBe(true);
+    expect(isPointInBounds(29.758, -95.35, bounds)).toBe(true);
+    expect(isPointInBounds(29.755, -95.35, bounds)).toBe(false);
+  });
+
   it("keeps every dim_loc row and merges file-only location indexes", () => {
     const api = [
       { loc_id: "a1", loc_index: "001", loc_street_ns: "A St", loc_street_ew: "B St" },
