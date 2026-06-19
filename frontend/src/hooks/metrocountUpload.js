@@ -76,6 +76,10 @@ function isLikelyNetworkError(err) {
   );
 }
 
+function isRetryAbortError(err) {
+  return String(err?.code || "") === "MC_RETRY_ABORT";
+}
+
 function createMetrocountPhaseState() {
   return { reading: 0, parsing: 0, writing: 0 };
 }
@@ -577,7 +581,15 @@ export async function uploadMetrocountQueue({
   setFolderLabel,
   keepLoading = false,
   onNetworkIssueChange = null,
+  shouldAbort = null,
 }) {
+  const throwIfAborted = () => {
+    if (typeof shouldAbort === "function" && shouldAbort()) {
+      const abortErr = new Error("MetroCount upload retry requested.");
+      abortErr.code = "MC_RETRY_ABORT";
+      throw abortErr;
+    }
+  };
   const setNetworkIssue = (active) => {
     if (typeof onNetworkIssueChange === "function") {
       onNetworkIssueChange(Boolean(active));
@@ -592,7 +604,7 @@ export async function uploadMetrocountQueue({
 
   if (!metrocountPlan.tasks.length) {
     finishLoading();
-    return;
+    return { aborted: false };
   }
   const trimmedProjectId = projectId.trim();
   if (!projectIdNotApplicable && !parseProjectInput(trimmedProjectId)) {
@@ -600,7 +612,7 @@ export async function uploadMetrocountQueue({
       summary: "Enter a valid Project ID (YY-NNNNNN), or check Project ID not applicable.",
     });
     finishLoading();
-    return;
+    return { aborted: false };
   }
   const projectRef = resolveMetrocountProjectRef(projectId, projectIdNotApplicable);
   const missingMovement = metrocountPlan.tasks.filter(
@@ -617,7 +629,7 @@ export async function uploadMetrocountQueue({
         : `Missing selection for: ${preview}.`,
     });
     finishLoading();
-    return;
+    return { aborted: false };
   }
   const requestId = newRequestId();
   setLoading(true);
@@ -704,6 +716,7 @@ export async function uploadMetrocountQueue({
       : null,
   );
   try {
+    throwIfAborted();
     const uploaded = [];
     const errorItems = [];
     const dbRows = [];
@@ -750,6 +763,7 @@ export async function uploadMetrocountQueue({
     let cursor = 0;
     const workers = Array.from({ length: Math.min(MC_BULK_GROUP_CONCURRENCY, groupTasks.length) }, async () => {
       while (true) {
+        throwIfAborted();
         const at = cursor;
         cursor += 1;
         if (at >= groupTasks.length) return;
@@ -757,6 +771,7 @@ export async function uploadMetrocountQueue({
         const task = groupTasks[at];
         const files = task.items.map((item) => item.file);
         try {
+          throwIfAborted();
           for (const item of task.items) markItemReading(item, 20);
           const enqueue = await processMetrocountBulkAsync(files, projectRef, requestId, task.movementOverride);
           setNetworkIssue(false);
@@ -799,6 +814,7 @@ export async function uploadMetrocountQueue({
           await Promise.all(
             queuedJobs.map(async ({ item, jobId }) => {
               try {
+                throwIfAborted();
                 const status = await waitForJob(
                   jobId,
                   requestId,
@@ -807,6 +823,7 @@ export async function uploadMetrocountQueue({
                   {
                     resilient: true,
                     forcePolling: true,
+                    shouldAbort,
                     onUpdate: (payload) => {
                       setNetworkIssue(false);
                       updateItemFromJob(item, payload);
@@ -848,6 +865,7 @@ export async function uploadMetrocountQueue({
                   rows: Array.isArray(row.rows) ? row.rows : [],
                 });
               } catch (jobErr) {
+                if (isRetryAbortError(jobErr)) throw jobErr;
                 if (isLikelyNetworkError(jobErr)) setNetworkIssue(true);
                 const { summary, technical } = friendlyTopLevelApiError(jobErr, requestId);
                 errorItems.push({
@@ -864,10 +882,12 @@ export async function uploadMetrocountQueue({
             })
           );
         } catch (batchErr) {
+          if (isRetryAbortError(batchErr)) throw batchErr;
           if (isLikelyNetworkError(batchErr)) setNetworkIssue(true);
           // Fallback isolation for better operator visibility: enqueue one file per request.
           for (const item of task.items) {
             try {
+              throwIfAborted();
               markItemReading(item, 20);
               const single = await processMetrocountBulkAsync([item.file], projectRef, requestId, task.movementOverride);
               setNetworkIssue(false);
@@ -893,6 +913,7 @@ export async function uploadMetrocountQueue({
                   {
                     resilient: true,
                     forcePolling: true,
+                    shouldAbort,
                     onUpdate: (payload) => {
                       setNetworkIssue(false);
                       updateItemFromJob(item, payload);
@@ -937,6 +958,7 @@ export async function uploadMetrocountQueue({
                 markItemDone(item);
               }
             } catch (singleErr) {
+              if (isRetryAbortError(singleErr)) throw singleErr;
               if (isLikelyNetworkError(singleErr)) setNetworkIssue(true);
               const parsedErr = singleErr || batchErr;
               const { summary, technical } = friendlyTopLevelApiError(parsedErr, requestId);
@@ -956,6 +978,7 @@ export async function uploadMetrocountQueue({
     });
 
     await Promise.all(workers);
+    throwIfAborted();
     await animateMetrocountProgressToFull(totalBytes, setUploadProgress);
 
     // Keep deterministic UI rows.
@@ -981,10 +1004,15 @@ export async function uploadMetrocountQueue({
       setFileItems([]);
       setFolderLabel("");
     }
+    return { aborted: false };
   } catch (err) {
+    if (isRetryAbortError(err)) {
+      return { aborted: true };
+    }
     if (isLikelyNetworkError(err)) setNetworkIssue(true);
     const { summary, technical } = friendlyTopLevelApiError(err, requestId);
     setBannerAlert({ summary, technical });
+    return { aborted: false };
   } finally {
     finishLoading();
   }

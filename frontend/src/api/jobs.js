@@ -86,6 +86,11 @@ export async function waitForJob(jobId, requestId, timeoutMs = 600000, pollInter
 
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
+    if (typeof options.shouldAbort === "function" && options.shouldAbort()) {
+      const abortErr = new Error("MetroCount upload retry requested.");
+      abortErr.code = "MC_RETRY_ABORT";
+      throw abortErr;
+    }
     try {
       const { data } = await api.get(`/jobs/${jobId}`, {
         headers: correlationHeaders(requestId),
