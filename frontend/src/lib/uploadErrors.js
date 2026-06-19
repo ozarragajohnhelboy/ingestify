@@ -176,3 +176,17 @@ export function friendlyTopLevelApiError(err, requestId) {
     technical: `request id: ${requestId}`,
   };
 }
+
+/**
+ * Whether a failed upload row can be retried (job wait timeout or network drop).
+ * @param {{ summary?: string; technical?: string; error?: string }} item
+ */
+export function isRetryableUploadTimeoutError(item) {
+  const technical = String(item?.technical || item?.error || "").toLowerCase();
+  const summary = String(item?.summary || "").toLowerCase();
+  if (technical.includes("timed out waiting for job")) return true;
+  if (summary.includes("took too long and timed out")) return true;
+  if (summary.includes("network connection dropped") || summary.includes("network issue")) return true;
+  if (technical.includes("sse disconnected") || technical.includes("network error")) return true;
+  return false;
+}

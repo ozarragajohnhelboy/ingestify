@@ -61,7 +61,7 @@ export default function McDistributionTab({
         {kind === "class" && (
           <div className={`${card} p-4`}>
             <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-              <p className={secTitle + " mb-0"}>Class Distribution</p>
+              <p className={secTitle + " mb-0"}>Class</p>
               {showChartTypeOptions && (
                 <ChartTypeDropdown chartKey="classDistribution" value={chartTypes.classDistribution} onChange={(v) => setChartType("classDistribution", v)} d={d} />
               )}
@@ -74,7 +74,7 @@ export default function McDistributionTab({
           <div className={`${card} p-4 lg:col-span-2`}>
             <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
               <div className="flex items-center gap-2">
-                <p className={secTitle + " mb-0"}>Hourly Distribution (24-Hour)</p>
+                <p className={secTitle + " mb-0"}>Hourly (24-Hour)</p>
                 <GapBadge count={hourlyVolumeData.filter((r) => r.count == null).length} d={d} />
               </div>
               {showChartTypeOptions && (
@@ -87,14 +87,14 @@ export default function McDistributionTab({
 
         <div className={`${card} p-4 ${kind === "volume" ? "lg:col-span-1" : ""}`}>
           <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-            <p className={secTitle + " mb-0"}>Time of Day Distribution</p>
+            <p className={secTitle + " mb-0"}>Time of Day</p>
           </div>
           {renderSingleSeries("bar", hourOfDayDistribution, "count", "vehicles", d ? "#38bdf8" : "#0ea5e9", 220, "label")}
         </div>
 
         {hasDirectionChart ? (
           <div className={`${card} p-4`}>
-            <p className={secTitle}>Direction Distribution</p>
+            <p className={secTitle}>Direction</p>
             <ResponsiveContainer width="100%" height={260}>
               <BarChart data={directionDistribution} margin={{ top: 22, right: 8, bottom: 4, left: -6 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={d ? "#334155" : "#e2e8f0"} vertical={false} />
@@ -114,7 +114,7 @@ export default function McDistributionTab({
 
         <div className={`${card} p-4 ${!hasDirectionChart && kind === "class" ? "" : !hasDirectionChart ? "lg:col-span-1" : ""}`}>
           <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-            <p className={secTitle + " mb-0"}>Day of Week Distribution</p>
+            <p className={secTitle + " mb-0"}>Day of Week</p>
             {showChartTypeOptions && (
               <ChartTypeDropdown chartKey="dayOfWeek" value={chartTypes.dayOfWeek} onChange={(v) => setChartType("dayOfWeek", v)} d={d} />
             )}
@@ -124,7 +124,7 @@ export default function McDistributionTab({
 
         {kind === "class" && !hasDirectionChart && (
           <div className={`${card} p-4 flex items-center justify-center min-h-[240px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-            <p className="text-xs text-center px-4">Single direction in this file — direction distribution is shown when both directions are present.</p>
+            <p className="text-xs text-center px-4">Single direction in this file — direction breakdown is shown when both directions are present.</p>
           </div>
         )}
       </div>

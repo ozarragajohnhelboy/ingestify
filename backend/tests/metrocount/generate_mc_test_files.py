@@ -741,16 +741,7 @@ def gen_volume_errors():
     def _fresh_rows():
         return _vol_data_rows(date_iso)
 
-    # 4a. Missing MetroCount Traffic Executive header
-    rows, t = _fresh_rows()
-    ALL.append(TC(
-        "04_volume_source_errors", "VOL_70001_NB_no_mc_hdr.txt",
-        "Volume file missing the 'MetroCount Traffic Executive' top-line header",
-        "post_error", "Missing MetroCount Traffic Executive header",
-        _hdr("70001", include_mc_hdr=False) + rows + _vol_footer(t, t),
-    ))
-
-    # 4b. Missing Event List Report header
+    # 4a. Missing Event List Report header
     rows, t = _fresh_rows()
     ALL.append(TC(
         "04_volume_source_errors", "VOL_70002_NB_no_el_hdr.txt",

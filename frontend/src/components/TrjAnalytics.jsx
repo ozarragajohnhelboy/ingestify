@@ -2917,7 +2917,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     }} />
                     {showAllVolume && (
                       <Area
-                        type="monotone"
+                        type="linear"
                         dataKey="count"
                         name="vehicles"
                         stroke={accentStroke}
@@ -2931,7 +2931,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       visibleDirections.has(dir) ? (
                         <Line
                           key={dir}
-                          type="monotone"
+                          type="linear"
                           dataKey={dir}
                           name={dir}
                           stroke={overviewVolumeDirectionColor(movements.indexOf(dir) + 1)}

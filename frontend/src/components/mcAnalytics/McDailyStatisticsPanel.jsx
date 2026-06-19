@@ -260,21 +260,32 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                       {chartIntervals.map((it, i) => {
                         const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
                         const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
-                        const fill = it.highlighted
-                          ? winColor[range.key]
-                          : it.wins.length ? winColor[peakWin ?? periodWin] : barBase;
-                        const stroke = it.highlighted ? undefined : (peakWin && periodWin ? winColor[periodWin] : undefined);
+                        const inRange = Boolean(range && it.inPrimaryRange);
+                        const emphasizePeak = inRange && peakWin && (
+                          range.key === peakWin
+                          || (range.key === periodWin && peakWin.startsWith(range.key.slice(0, 2)))
+                        );
+                        const fill = emphasizePeak
+                          ? winColor[peakWin]
+                          : inRange
+                            ? winColor[range.key]
+                            : it.wins.length
+                              ? winColor[peakWin ?? periodWin]
+                              : barBase;
+                        const stroke = emphasizePeak
+                          ? (d ? "#f8fafc" : "#0f172a")
+                          : (peakWin && periodWin && !inRange ? winColor[periodWin] : undefined);
                         const fillOpacity = !range
                           ? 1
                           : it.inPrimaryRange
-                            ? 1
+                            ? (emphasizePeak ? 1 : 0.82)
                             : 0.15;
                         return (
                           <Cell
                             key={i}
                             fill={fill}
                             stroke={stroke}
-                            strokeWidth={stroke ? 2 : undefined}
+                            strokeWidth={emphasizePeak ? 2.5 : (stroke ? 2 : undefined)}
                             fillOpacity={fillOpacity}
                             strokeOpacity={fillOpacity}
                           />
