@@ -3,6 +3,7 @@ import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
 } from "recharts";
 import { chartIntervalBucketKey, fmtHour, fmtIntervalLabel } from "./utils.js";
+import { instantTooltipProps } from "./McChartPrimitives.jsx";
 import { Clock3, Moon, TrendingUp, TrendingDown } from "lucide-react";
 import McDailyStatisticsPanel from "./McDailyStatisticsPanel.jsx";
 
@@ -190,6 +191,7 @@ export default function McPeakHoursTab({
 
           <div className={`${card} flex flex-col p-4 border rounded-xl w-full lg:w-[80%]`} data-mc-chart-export="Class Counts per Time Interval">
             <div className="flex flex-col gap-3">
+              <p className={secTitle}>Class Type by Time Interval</p>
               <p className={`text-[10px] ${mutedLabel}`}>
                 Default view shows all class counts per {classChartModel.slotMinutes >= 60 ? "hour" : "15-min interval"}.
               </p>
@@ -242,7 +244,7 @@ export default function McPeakHoursTab({
                       domain={[0, chartMaxY]}
                       allowDecimals={false}
                     />
-                    <Tooltip isAnimationActive={false} animationDuration={0} content={classTooltip} />
+                    <Tooltip {...instantTooltipProps} content={classTooltip} />
                     {focusedClassPeak && focusedClassPeak.peakCount > 0 && (
                       <ReferenceLine
                         x={focusedClassPeak.peakLabel}
@@ -262,6 +264,7 @@ export default function McPeakHoursTab({
                     {classChartModel.series.map((series) => {
                       const hasFocus = Boolean(focusedClassKey);
                       const focused = focusedClassKey === series.key;
+                      const focusedLabelFill = d ? "#e2e8f0" : "#334155";
                       return (
                         <Line
                           key={series.key}
@@ -293,6 +296,22 @@ export default function McPeakHoursTab({
                                   {numeric.toLocaleString()}
                                 </text>
                               </g>
+                            );
+                          } : false}
+                          label={focused ? ({ x, y, value }) => {
+                            const numeric = Number(value);
+                            if (!Number.isFinite(numeric) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+                            return (
+                              <text
+                                x={(x || 0) + 4}
+                                y={(y || 0) - 6}
+                                textAnchor="middle"
+                                fontSize={9}
+                                fontWeight={700}
+                                fill={focusedLabelFill}
+                              >
+                                {numeric.toLocaleString()}
+                              </text>
                             );
                           } : false}
                           activeDot={focused ? { r: 5, strokeWidth: 2 } : false}

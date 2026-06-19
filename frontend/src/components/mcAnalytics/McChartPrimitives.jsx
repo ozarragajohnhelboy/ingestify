@@ -35,6 +35,12 @@ export function GapLegendBar({ count, d }) {
   );
 }
 
+/** Recharts tooltip props for instant hover (no fade/slide delay). */
+export const instantTooltipProps = {
+  isAnimationActive: false,
+  animationDuration: 0,
+};
+
 export function ChartTypeDropdown({ chartKey, value, onChange, d }) {
   const options = CHART_OPTIONS[chartKey] ?? [];
   return (

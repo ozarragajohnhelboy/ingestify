@@ -35,6 +35,8 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
   if (!coverageTimeline) return null;
 
   const coveragePct = coverageTimeline.coverage;
+  const slotMinutes = coverageTimeline.slotMinutes ?? 15;
+  const slotsPerDay = coverageTimeline.slotsPerDay ?? Math.round(1440 / slotMinutes);
   const coverageTone = coveragePct >= 95
     ? (d ? "text-green-400" : "text-green-600")
     : coveragePct >= 80
@@ -61,6 +63,9 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
       <div className="flex items-center justify-between mb-3">
         <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>
           Interval Coverage
+          <span className={`ml-2 font-medium normal-case tracking-normal ${d ? "text-slate-500" : "text-slate-400"}`}>
+            ({slotMinutes >= 60 ? "hourly" : "15-min"} · {slotsPerDay}/day)
+          </span>
         </p>
         <span className={`text-[11px] font-semibold ${coverageTone}`}>
           {coveragePct}% covered
@@ -86,7 +91,7 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
               </div>
               <div className="flex gap-[2px] flex-1 min-w-0">
                 {day.slots.map((slot, i) => {
-                  const tooltip = formatCoverageSlotTooltip(slot, day.label, i * 15);
+                  const tooltip = formatCoverageSlotTooltip(slot, day.label, i * slotMinutes, slotMinutes);
                   return (
                     <div
                       key={i}

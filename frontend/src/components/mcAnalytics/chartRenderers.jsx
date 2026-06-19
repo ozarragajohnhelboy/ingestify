@@ -24,7 +24,7 @@ import {
   isNullChartValue,
   nullBarDisplayValue,
 } from "./utils.js";
-import { ChartTip, GapGradientDef, GapLegendBar, McScrollableChart, xAxisInterval, createTopValueLabel, createRightValueLabel, chartMarginWithLabels, formatChartValue } from "./McChartPrimitives.jsx";
+import { ChartTip, GapGradientDef, GapLegendBar, McScrollableChart, xAxisInterval, createTopValueLabel, createRightValueLabel, chartMarginWithLabels, formatChartValue, instantTooltipProps } from "./McChartPrimitives.jsx";
 import { MatrixChart, BubbleChart, InlineHeatmap, MatrixMultiChart, MultiHeatmap, TreemapContent } from "./McAltCharts.jsx";
 
 export function createChartRenderers(theme) {
@@ -76,7 +76,7 @@ export function createChartRenderers(theme) {
               [dataKey]: Math.max(Math.abs(raw), 0.001),
             };
           }),
-        ...(nullCount > 0 ? [{ [labelKey]: `ðŸ”´ DATABASE GAPS`, [dataKey]: nullCount, _isMissing: true }] : []),
+        ...(nullCount > 0 ? [{ [labelKey]: "Database gaps", [dataKey]: nullCount, _isMissing: true }] : []),
       ];
       const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent, value, payload }) => {
         if (percent < 0.04) return null;
@@ -109,7 +109,7 @@ export function createChartRenderers(theme) {
                     strokeWidth={entry._isMissing || entry._isNegative ? 2 : 0} />
                 ))}
               </Pie>
-              <Tooltip formatter={(v, n, props) => {
+              <Tooltip {...instantTooltipProps} formatter={(v, n, props) => {
                 if (props.payload?._isMissing) return [`${v} gap(s) / missing data points`, "Database Gaps"];
                 const raw = props.payload?._rawValue ?? v;
                 return [Number(raw).toLocaleString(), name];
@@ -141,7 +141,7 @@ export function createChartRenderers(theme) {
               <PolarAngleAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} />
               <PolarRadiusAxis tick={{ fill: axisColor, fontSize: 8 }} />
               <Radar name={name} dataKey={dataKey} stroke={color} fill={color} fillOpacity={0.3} />
-              <Tooltip content={(props) => {
+              <Tooltip {...instantTooltipProps} content={(props) => {
                 if (!props.active || !props.payload?.length) return null;
                 const row = props.payload[0]?.payload;
                 return (
@@ -182,7 +182,7 @@ export function createChartRenderers(theme) {
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} horizontal={false} />
               <XAxis type="number" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
               <YAxis type="category" dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={36} />
-              <Tooltip content={(props) => {
+              <Tooltip {...instantTooltipProps} content={(props) => {
                 if (!props.active || !props.payload?.length) return null;
                 const origRow = data.find((r) => r[labelKey] === props.label);
                 const rawValue = origRow?.[dataKey];
@@ -208,9 +208,9 @@ export function createChartRenderers(theme) {
             <div className="flex flex-wrap items-center justify-center gap-3 mt-2 p-2 rounded-lg"
               style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,38,0.2)"}` }}>
               {hasNullBars && (
-                <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
-                  <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
-                  Red bars = missing / null data
+                <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-600"}`}>
+                  <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed" style={{ backgroundColor: d ? "rgba(148,163,184,0.35)" : "rgba(100,116,139,0.25)", borderColor: d ? "#94a3b8" : "#64748b" }} />
+                  Dashed bars = missing / null data
                 </span>
               )}
               {hasNegativeBars && (
@@ -244,7 +244,7 @@ export function createChartRenderers(theme) {
         <ResponsiveContainer width="100%" height={height}>
           <Treemap data={treemapData} dataKey="size" nameKey="name" aspectRatio={4 / 3}
             content={<TreemapContent d={d} palette={palette} />}>
-            <Tooltip formatter={(v, _n, props) => {
+            <Tooltip {...instantTooltipProps} formatter={(v, _n, props) => {
               const raw = props?.payload?.rawValue ?? v;
               return [Number(raw).toLocaleString(), name];
             }} contentStyle={{ background: d ? "#0f172a" : "#fff", border: `1px solid ${d ? "#334155" : "#e2e8f0"}`, borderRadius: 8, fontSize: 11 }} />
@@ -274,7 +274,7 @@ export function createChartRenderers(theme) {
                 interval={Math.floor(data.length / 8)} />
               <YAxis type="number" dataKey="y" domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
               <ZAxis range={[30, 30]} />
-              <Tooltip cursor={{ strokeDasharray: "3 3" }} content={(props) => {
+              <Tooltip {...instantTooltipProps} cursor={{ strokeDasharray: "3 3" }} content={(props) => {
                 if (!props.active || !props.payload?.length) return null;
                 const pt = props.payload[0].payload;
                 return (
@@ -310,7 +310,7 @@ export function createChartRenderers(theme) {
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} angle={-45} textAnchor="end" height={60} />
               <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-              <Tooltip content={(props) => {
+              <Tooltip {...instantTooltipProps} content={(props) => {
                 if (!props.active || !props.payload?.length) return null;
                 const row = props.payload[0]?.payload;
                 return (
@@ -376,12 +376,13 @@ export function createChartRenderers(theme) {
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
               <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-              <Tooltip content={TipComp} />
+              <Tooltip {...instantTooltipProps} content={TipComp} />
               {gapSpans.map((span, i) => (
                 <ReferenceArea key={i} x1={span.x1} x2={span.x2}
-                  fill={`url(#${gapGradId})`}
-                  stroke={d ? "rgba(239,68,68,0.7)" : "rgba(220,38,38,0.6)"}
-                  strokeWidth={1.5} strokeDasharray="4 3" />
+                  fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
+                  stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
+                  strokeWidth={2}
+                  strokeDasharray="4 3" />
               ))}
               <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
                 fill={`url(#${gradId})`} dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false}>
@@ -407,12 +408,13 @@ export function createChartRenderers(theme) {
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
               <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-              <Tooltip content={TipComp} />
+              <Tooltip {...instantTooltipProps} content={TipComp} />
               {gapSpans.map((span, i) => (
                 <ReferenceArea key={i} x1={span.x1} x2={span.x2}
-                  fill={`url(#${lineGapGradId})`}
-                  stroke={d ? "rgba(239,68,68,0.7)" : "rgba(220,38,38,0.6)"}
-                  strokeWidth={1.5} strokeDasharray="4 3" />
+                  fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
+                  stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
+                  strokeWidth={2}
+                  strokeDasharray="4 3" />
               ))}
               <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
                 dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false}>
@@ -442,7 +444,7 @@ export function createChartRenderers(theme) {
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
             <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
             <YAxis domain={barYDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-            <Tooltip content={(props) => {
+            <Tooltip {...instantTooltipProps} content={(props) => {
               if (!props.active || !props.payload?.length) return null;
               const origRow = data.find((r) => r[labelKey] === props.label);
               const rawValue = origRow?.[dataKey];
@@ -468,10 +470,10 @@ export function createChartRenderers(theme) {
           <div className="flex flex-wrap items-center justify-center gap-3 mt-2 p-2 rounded-lg"
             style={{ backgroundColor: d ? "rgba(239,68,68,0.08)" : "rgba(220,38,38,0.06)", border: `1px solid ${d ? "rgba(239,68,68,0.25)" : "rgba(220,38,68,0.2)"}` }}>
             {hasNullBars && (
-              <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-red-400" : "text-red-600"}`}>
+              <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-600"}`}>
                 <span className="inline-block w-4 h-4 rounded-sm border-2 border-dashed"
-                  style={{ backgroundColor: d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)", borderColor: d ? "#ef4444" : "#dc2626" }} />
-                Red bars = missing / null data
+                  style={{ backgroundColor: d ? "rgba(148,163,184,0.35)" : "rgba(100,116,139,0.25)", borderColor: d ? "#94a3b8" : "#64748b" }} />
+                Dashed bars = missing / null data
               </span>
             )}
             {hasNegativeBars && (
@@ -533,7 +535,7 @@ export function createChartRenderers(theme) {
                 stroke={colors[i % colors.length]} fill={colors[i % colors.length]} fillOpacity={0.2} />
             ))}
             <Legend wrapperStyle={{ fontSize: 10 }} />
-            <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+            <Tooltip {...instantTooltipProps} content={(props) => <ChartTip {...props} d={d} />} />
           </RadarChart>
         </ResponsiveContainer>
       );
@@ -549,7 +551,7 @@ export function createChartRenderers(theme) {
               interval={Math.floor(data.length / 8)} />
             <YAxis type="number" dataKey="y" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
             <ZAxis range={[30, 30]} />
-            <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+            <Tooltip {...instantTooltipProps} content={(props) => <ChartTip {...props} d={d} />} />
             {seriesKeys.map((key, i) => (
               <Scatter key={key} name={seriesNames[i] ?? key}
                 data={data.map((row, idx) => ({ x: idx, y: Number(row[key]) || 0, label: row[labelKey] }))}
@@ -568,7 +570,7 @@ export function createChartRenderers(theme) {
           <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
           <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
           <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-          <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+          <Tooltip {...instantTooltipProps} content={(props) => <ChartTip {...props} d={d} />} />
           <Legend wrapperStyle={{ fontSize: 10 }} />
           {seriesKeys.map((key, i) => (
             <Bar key={key} dataKey={key} stackId={stackId} name={seriesNames[i] ?? key} fill={colors[i % colors.length]}>
@@ -607,13 +609,14 @@ export function createChartRenderers(theme) {
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
               <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-              <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+              <Tooltip {...instantTooltipProps} content={(props) => <ChartTip {...props} d={d} />} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {gapSpans.map((span, i) => (
                 <ReferenceArea key={i} x1={span.x1} x2={span.x2}
-                  fill={`url(#${multiGapGradId})`}
-                  stroke={d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)"}
-                  strokeWidth={1.5} strokeDasharray="4 3" />
+                  fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
+                  stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
+                  strokeWidth={2}
+                  strokeDasharray="4 3" />
               ))}
               {seriesKeys.map((key, i) => (
                 <Area key={key} type="monotone" dataKey={key} stackId={stackId}
@@ -656,13 +659,14 @@ export function createChartRenderers(theme) {
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
               <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-              <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+              <Tooltip {...instantTooltipProps} content={(props) => <ChartTip {...props} d={d} />} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {gapSpans.map((span, i) => (
                 <ReferenceArea key={i} x1={span.x1} x2={span.x2}
-                  fill={`url(#${lineMultiGapId})`}
-                  stroke={d ? "rgba(239,68,68,0.65)" : "rgba(220,38,38,0.55)"}
-                  strokeWidth={1.5} strokeDasharray="4 3" />
+                  fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
+                  stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
+                  strokeWidth={2}
+                  strokeDasharray="4 3" />
               ))}
               {seriesKeys.map((key, i) => (
                 <Line key={key} type="monotone" dataKey={key} name={seriesNames[i] ?? key}
