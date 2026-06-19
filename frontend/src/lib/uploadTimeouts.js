@@ -4,13 +4,13 @@
  */
 
 /** How long the UI polls/waits for each MetroCount async DB-save job. */
-const METROCOUNT_JOB_WAIT_TIMEOUT_MS_DEFAULT = 300_000; 
+const METROCOUNT_JOB_WAIT_TIMEOUT_MS_DEFAULT = 60_000; 
 
 /**
  * After a network issue or upload error, show a countdown for this long before
  * offering the manual in-upload retry button.
  */
-const METROCOUNT_NETWORK_WAIT_TIMEOUT_MS_DEFAULT = 300_000; 
+const METROCOUNT_NETWORK_WAIT_TIMEOUT_MS_DEFAULT = 60_000; 
 
 export const METROCOUNT_JOB_WAIT_TIMEOUT_MS = METROCOUNT_JOB_WAIT_TIMEOUT_MS_DEFAULT;
 export const METROCOUNT_NETWORK_WAIT_TIMEOUT_MS = METROCOUNT_NETWORK_WAIT_TIMEOUT_MS_DEFAULT;
