@@ -41,6 +41,7 @@ from sqlalchemy import text
 
 from app.db import get_engine
 from app.services.alg_parity import floor_to_15_min, get_project_base
+from app.services.bt_trans_object_read import sql_coalesce_speed
 from app.services.trj_job_trans_validate import (
     _latest_trj_run,
     _trj_analytics_rows_for_run,
@@ -204,7 +205,7 @@ def _create_speed_sheet(wb: openpyxl.Workbook, sheet_number: int) -> Any:
 
 # One row per trajectory for the latest run: object class, entry/exit, lane, frames, speed.
 _SPEED_ROWS_SQL = text(
-    """
+    f"""
     SELECT
       d.capture_date,
       o.types,
@@ -213,7 +214,7 @@ _SPEED_ROWS_SQL = text(
       t.lane,
       t.start_frame,
       t.end_frame,
-      t.speed
+      {sql_coalesce_speed()} AS speed
     FROM dim_job_trans d
     JOIN tbl_job_trans t ON t.trans_id = d.trans_id
     JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id

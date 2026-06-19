@@ -574,7 +574,7 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
     conn.execute(
         text("""
             INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
+                trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
             ) VALUES (
                 CAST(:trans_object_id AS uuid),
                 CAST(:trans_id AS uuid),
@@ -582,7 +582,9 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
                 :exit_name,
                 :movement,
                 :types,
-                :count_value
+                CAST(:vehicle_type_id AS uuid),
+                :count_value,
+                :speed
             )
         """),
         batch,
@@ -601,7 +603,7 @@ def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
 
     copy_sql = (
         "COPY tbl_trans_object "
-        "(trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value) "
+        "(trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
     inserted = 0
@@ -618,7 +620,9 @@ def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
                     row.get("exit_name") or "",
                     row.get("movement") or "",
                     row.get("types") or "",
+                    str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else "",
                     row.get("count_value") if row.get("count_value") is not None else "",
+                    row.get("speed") if row.get("speed") is not None else "",
                 ]
             )
         buffer.seek(0)
@@ -717,7 +721,7 @@ def _insert_tbl_job_trans_batch(
     conn.execute(
         text("""
             INSERT INTO tbl_job_trans (
-                id, trans_id, loc_id, vehicle_type_id, sequence_index,
+                id, trans_id, loc_id, sequence_index,
                 start_frame, end_frame,
                 interval_start, payload, created_by,
                 trans_object_id
@@ -725,7 +729,6 @@ def _insert_tbl_job_trans_batch(
                 gen_random_uuid(),
                 CAST(:trans_id AS uuid),
                 CAST(:loc_id AS uuid),
-                CAST(:vehicle_type_id AS uuid),
                 :seq_idx,
                 :start_frame,
                 :end_frame,
@@ -751,7 +754,7 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
 
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, vehicle_type_id, created_by, sequence_index, "
+        "(id, trans_id, loc_id, created_by, sequence_index, "
         "start_frame, end_frame, interval_start, payload, trans_object_id) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
@@ -767,7 +770,6 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
                     str(uuid.uuid4()),
                     str(row["trans_id"]),
                     str(row["loc_id"]) if row.get("loc_id") else "",
-                    str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else "",
                     row.get("created_by") or "",
                     row.get("seq_idx"),
                     row.get("start_frame") if row.get("start_frame") is not None else "",

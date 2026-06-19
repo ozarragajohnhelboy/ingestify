@@ -1,4 +1,11 @@
 import { useState, useMemo, useRef, useEffect, lazy, Suspense } from "react";
+import { fetchProjectLocations } from "../api/ops.js";
+import { normalizeLocIndex } from "../lib/flowCompareCore.js";
+import {
+  buildPeakStatsTable,
+  formatIntervalClock12,
+  PEAK_STATS_PERIOD_OPTIONS,
+} from "../lib/peakStatsTable.js";
 
 const BtFlowCompareModal = lazy(() =>
   import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal }))
@@ -716,161 +723,151 @@ function formatIntervalTime(label) {
   return (label || "").split(" ")[1] || label || "";
 }
 
-/** Bar chart: count on left (Y), time on bottom (X). Highest bar(s) = peak time (orange). */
-function PeakHoursBarChart({ intervals, values, theme, d }) {
-  const peakIndices = useMemo(() => {
-    const numeric = (values || []).filter((v) => v != null).map(Number);
-    const maxVal = Math.max(...numeric, 0);
-    if (maxVal <= 0) return new Set();
-    const peaks = new Set();
-    values.forEach((v, i) => {
-      if (v != null && Number(v) === maxVal) peaks.add(i);
-    });
-    return peaks;
-  }, [values]);
+function locIndexFromFileName(fileName) {
+  const base = String(fileName || "").replace(/\.[^.]+$/, "").trim();
+  const m = base.match(/-(\d{3})(?=\(|$|-)/) || base.match(/-(\d{1,3})$/);
+  if (!m) return "";
+  return String(parseInt(m[1], 10)).padStart(3, "0");
+}
 
-  const n = intervals?.length || 0;
-  const { containerRef, chartW, needsScroll } = useChartWidth(n, "bar");
+function formatPeakCell(value) {
+  if (value == null) return "";
+  return String(value);
+}
 
-  if (!intervals || intervals.length === 0) {
+function formatApproachPct(value) {
+  if (value == null || !Number.isFinite(value)) return "";
+  return `${value.toFixed(2)}%`;
+}
+
+/** Data-Totals grid for Peak Times by Stat (AM / Noon / PM). */
+function PeakStatsTable({ table, nsStreet, ewStreet, periodLabel, theme, d }) {
+  if (!table?.groups?.length) {
     return (
-      <p className={`text-sm text-center py-8 ${theme.textSub}`}>
-        No interval data available.
+      <p className={`text-sm py-6 text-center ${theme.textSub}`}>
+        No turning-movement columns found in this file.
+      </p>
+    );
+  }
+  if (!table.intervalRows.length) {
+    return (
+      <p className={`text-sm py-6 text-center ${theme.textSub}`}>
+        No {periodLabel} intervals in this file.
       </p>
     );
   }
 
-  const innerW = chartW - PAD.left - PAD.right;
-  const slotW = innerW / Math.max(n, 1);
-  const barW = Math.min(34, Math.max(8, slotW * 0.65));
-  const maxVal = Math.max(...numericChartValues(values), 1);
-  const range = maxVal || 1;
-
-  const yOf = (v) => PAD.top + INNER_H - (v / range) * INNER_H;
-  const barX = (i) => PAD.left + i * slotW + (slotW - barW) / 2;
-
-  const yTickCount = 5;
-  const yTicks = Array.from({ length: yTickCount + 1 }, (_, i) => {
-    const val = Math.round((maxVal / yTickCount) * i);
-    return { val, y: yOf(val) };
-  });
-
-  const barBlue = d ? "#3b82f6" : "#2563eb";
-  const barOrange = d ? "#f97316" : "#ea580c";
-  const gridColor = d ? "#1e3052" : "#e2e8f0";
-  const axisColor = d ? "#475569" : "#94a3b8";
-  const textColor = d ? "#94a3b8" : "#64748b";
+  const border = d ? "border-[#1e3052]" : "border-slate-300";
+  const headBg = d ? "bg-[#0d2847] text-slate-100" : "bg-sky-100 text-slate-900";
+  const subHeadBg = d ? "bg-[#122d52] text-slate-200" : "bg-sky-50 text-slate-800";
+  const periodBg = d ? "bg-[#1e3a5f] text-white" : "bg-slate-800 text-white";
+  const dataText = d ? "text-blue-300" : "text-blue-700";
+  const nbCols = table.groups.reduce((n, g) => n + g.movements.length, 0);
+  const nsSpan = table.groups
+    .filter((g) => g.id === "NB" || g.id === "SB")
+    .reduce((n, g) => n + g.movements.length, 0);
+  const ewSpan = nbCols - nsSpan;
 
   return (
-    <div
-      ref={containerRef}
-      className={`w-full ${needsScroll ? "overflow-x-auto" : ""}`}
-      style={{ minHeight: CHART_H }}
-    >
-      <svg
-        viewBox={`0 0 ${chartW} ${CHART_H}`}
-        className="block h-auto"
-        style={{ width: `${chartW}px`, height: `${CHART_H}px` }}
-        preserveAspectRatio="xMidYMid meet"
-        role="img"
-        aria-label="Peak times bar chart"
-      >
-        {yTicks.map(({ val, y }) => (
-          <line
-            key={val}
-            x1={PAD.left}
-            y1={y}
-            x2={chartW - PAD.right}
-            y2={y}
-            stroke={gridColor}
-            strokeWidth="0.75"
-            strokeDasharray={val === 0 ? "none" : "3 3"}
-          />
-        ))}
-
-        {yTicks.map(({ val, y }) => (
-          <text
-            key={`yl-${val}`}
-            x={PAD.left - 8}
-            y={y + 4}
-            textAnchor="end"
-            fontSize={FONT_AXIS_Y}
-            fill={textColor}
-            fontFamily="monospace"
-          >
-            {val}
-          </text>
-        ))}
-
-        {intervals.map((label, i) => (
-          <text
-            key={`xl-${i}`}
-            x={barX(i) + barW / 2}
-            y={PAD.top + INNER_H + 20}
-            textAnchor="middle"
-            fontSize={FONT_AXIS_X}
-            fill={textColor}
-            fontFamily="monospace"
-          >
-            {formatIntervalTime(label)}
-          </text>
-        ))}
-
-        <line
-          x1={PAD.left}
-          y1={PAD.top}
-          x2={PAD.left}
-          y2={PAD.top + INNER_H}
-          stroke={axisColor}
-          strokeWidth="1"
-        />
-        <line
-          x1={PAD.left}
-          y1={PAD.top + INNER_H}
-          x2={chartW - PAD.right}
-          y2={PAD.top + INNER_H}
-          stroke={axisColor}
-          strokeWidth="1"
-        />
-
-        {values.map((v, i) => {
-          if (v == null) {
-            return (
-              <text
-                key={`null-${i}`}
-                x={barX(i) + barW / 2}
-                y={PAD.top + INNER_H - 10}
-                textAnchor="middle"
-                fontSize={FONT_AXIS_X}
-                fill={d ? "#94a3b8" : "#64748b"}
-                fontFamily="monospace"
-                fontStyle="italic"
-              >
-                null
-              </text>
-            );
-          }
-          const h = (Number(v) / range) * INNER_H;
-          const y = PAD.top + INNER_H - h;
-          const isPeak = peakIndices.has(i);
-          return (
-            <rect
-              key={`bar-${i}`}
-              x={barX(i)}
-              y={y}
-              width={barW}
-              height={Math.max(h, Number(v) > 0 ? 1 : 0)}
-              rx="3"
-              fill={isPeak ? barOrange : barBlue}
-              opacity={isPeak ? 1 : 0.92}
+    <div className="overflow-x-auto">
+      <p className={`mb-2 text-center text-sm font-bold ${d ? "text-red-400" : "text-red-600"}`}>
+        Data - Totals
+      </p>
+      <table className={`w-full min-w-[720px] border-collapse text-center text-xs ${theme.text}`}>
+        <thead>
+          <tr className={headBg}>
+            <th className={`border px-2 py-1.5 ${border}`} rowSpan={3}>NS/EW Streets</th>
+            <th className={`border px-2 py-1.5 ${border}`} rowSpan={3} />
+            {nsSpan > 0 ? (
+              <th className={`border px-2 py-1.5 ${border}`} colSpan={nsSpan}>{nsStreet}</th>
+            ) : null}
+            {ewSpan > 0 ? (
+              <th className={`border px-2 py-1.5 ${border}`} colSpan={ewSpan}>{ewStreet}</th>
+            ) : null}
+            <th className={`border px-2 py-1.5 ${border}`} rowSpan={3}>TOTAL</th>
+          </tr>
+          <tr className={subHeadBg}>
+            {table.groups.map((group) => (
+              <th key={group.id} className={`border px-1 py-1 ${border}`} colSpan={group.movements.length}>
+                {group.label}
+              </th>
+            ))}
+          </tr>
+          <tr className={subHeadBg}>
+            {table.groups.map((group) => (
+              group.movements.map((m) => (
+                <th key={m.code} className={`border px-1 py-0.5 font-semibold ${border}`}>
+                  <div>{m.code}</div>
+                  <div className="text-[10px] font-normal opacity-80">{m.sub}</div>
+                </th>
+              ))
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {table.intervalRows.map((row, rowIdx) => (
+            <tr key={row.index} className={d ? "bg-[#081020]" : "bg-white"}>
+              {rowIdx === 0 ? (
+                <td
+                  className={`border px-2 py-2 font-bold ${border} ${periodBg}`}
+                  rowSpan={table.intervalRows.length}
+                >
+                  {periodLabel}
+                </td>
+              ) : null}
+              <td className={`border px-2 py-1 text-left font-mono ${border} ${theme.textSub}`}>
+                {formatIntervalClock12(row.label)}
+              </td>
+              {table.groups.map((group) => (
+                group.movements.map((m) => (
+                  <td key={m.code} className={`border px-1 py-1 font-mono tabular-nums ${border} ${dataText}`}>
+                    {formatPeakCell(row.cells[m.code])}
+                  </td>
+                ))
+              ))}
+              <td className={`border px-1 py-1 font-mono font-semibold tabular-nums ${border} ${dataText}`}>
+                {row.rowTotal}
+              </td>
+            </tr>
+          ))}
+          <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
+            <td className={`border px-2 py-1.5 font-bold ${border}`} colSpan={2}>TOTAL VOLUMES</td>
+            {table.groups.map((group) => (
+              group.movements.map((m) => (
+                <td key={`tot-${m.code}`} className={`border px-1 py-1 font-mono font-semibold tabular-nums ${border}`}>
+                  {formatPeakCell(table.columnTotals[m.code])}
+                </td>
+              ))
+            ))}
+            <td className={`border px-1 py-1 font-mono font-bold tabular-nums ${border}`}>
+              {table.grandTotal}
+            </td>
+          </tr>
+          <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
+            <td className={`border px-2 py-1.5 font-bold ${border}`} colSpan={2}>APPROACH %&apos;s</td>
+            {table.groups.map((group) => (
+              group.movements.map((m) => (
+                <td key={`pct-${m.code}`} className={`border px-1 py-1 font-mono tabular-nums ${border}`}>
+                  {formatApproachPct(table.approachPcts[m.code])}
+                </td>
+              ))
+            ))}
+            <td className={`border px-1 py-1 ${border}`} />
+          </tr>
+          <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
+            <td className={`border px-2 py-1.5 font-bold ${border}`} colSpan={2}>PEAK HR</td>
+            <td
+              className={`border px-2 py-1.5 font-semibold ${border} ${d ? "text-red-400" : "text-red-600"}`}
+              colSpan={nbCols}
             >
-              <title>
-                {`${intervals[i]} → count: ${chartCountLabel(v)}${isPeak ? " (peak time)" : ""}`}
-              </title>
-            </rect>
-          );
-        })}
-      </svg>
+              {table.peakHour.label}
+            </td>
+            <td className={`border px-1 py-1 font-mono font-bold tabular-nums ${border}`}>
+              {table.peakHour.volume}
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -1059,49 +1056,6 @@ function HeatMapLegend({ maxVal, theme, d }) {
   );
 }
 
-function PeakHoursSummary({ intervals, values, theme, d }) {
-  const peaks = useMemo(() => {
-    const numeric = (values || []).filter((v) => v != null).map(Number);
-    const maxVal = Math.max(...numeric, 0);
-    if (maxVal <= 0) return [];
-    return intervals
-      .map((label, i) => ({ label, time: formatIntervalTime(label), value: values[i] }))
-      .filter((row) => row.value != null && Number(row.value) === maxVal);
-  }, [intervals, values]);
-
-  if (peaks.length === 0) {
-    return (
-      <p className={`text-xs mt-1 ${theme.textSub}`}>
-        No peak time — all interval counts are zero.
-      </p>
-    );
-  }
-
-  const peakVal = peaks[0].value;
-
-  return (
-    <div className="mt-3">
-      <p className={`text-xs font-semibold mb-1.5 ${d ? "text-orange-400" : "text-orange-600"}`}>
-        Peak time{peaks.length !== 1 ? "s" : ""} ({peakVal} vehicles / 15 min)
-      </p>
-      <ul className="flex flex-wrap gap-2">
-        {peaks.map((p) => (
-          <li
-            key={p.label}
-            className={`text-xs font-mono px-2.5 py-1 rounded-lg border ${
-              d
-                ? "bg-orange-950/40 border-orange-700/50 text-orange-200"
-                : "bg-orange-50 border-orange-200 text-orange-800"
-            }`}
-          >
-            {p.time}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 /* ------------------------------------------------------------------ */
 /* Main panel                                                           */
 /* ------------------------------------------------------------------ */
@@ -1125,6 +1079,8 @@ export function BtDataVisualPanel({
   const [showRunningAvg, setShowRunningAvg] = useState(true);
   const [highlightedIntervalIdx, setHighlightedIntervalIdx] = useState(null);
   const [flowCompareOpen, setFlowCompareOpen] = useState(false);
+  const [peakPeriod, setPeakPeriod] = useState("AM");
+  const [projectLocations, setProjectLocations] = useState([]);
 
   // Reset all selections when result changes
   useEffect(() => {
@@ -1135,7 +1091,26 @@ export function BtDataVisualPanel({
     setToIdx(null);
     setShowRunningAvg(true);
     setHighlightedIntervalIdx(null);
+    setPeakPeriod("AM");
   }, [result]);
+
+  useEffect(() => {
+    if (!projectId) {
+      setProjectLocations([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const payload = await fetchProjectLocations(projectId);
+        if (cancelled) return;
+        setProjectLocations(Array.isArray(payload?.locations) ? payload.locations : []);
+      } catch {
+        if (!cancelled) setProjectLocations([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [projectId]);
 
   useEffect(() => {
     setHighlightedIntervalIdx(null);
@@ -1177,13 +1152,6 @@ export function BtDataVisualPanel({
     [allIntervals]
   );
 
-  const peakHourCount = useMemo(() => {
-    const numeric = values.filter((v) => v != null).map(Number);
-    const maxVal = Math.max(...numeric, 0);
-    if (maxVal <= 0) return 0;
-    return values.filter((v) => v != null && Number(v) === maxVal).length;
-  }, [values]);
-
   const heatMapMaxVal = useMemo(() => {
     if (!file?.series || !movements.length) return 0;
     let m = 0;
@@ -1195,6 +1163,23 @@ export function BtDataVisualPanel({
     }
     return m;
   }, [file, movements, fStart, fEnd]);
+
+  const peakStatsTable = useMemo(() => {
+    if (!file || visualType !== "peak") return null;
+    return buildPeakStatsTable(file, peakPeriod);
+  }, [file, visualType, peakPeriod]);
+
+  const peakStreetHeaders = useMemo(() => {
+    const locIdx = locIndexFromFileName(file?.file_name);
+    const loc = projectLocations.find(
+      (row) => normalizeLocIndex(row?.loc_index) === normalizeLocIndex(locIdx)
+    );
+    const nsStreet = String(loc?.loc_street_ns || loc?.street_ns || "").trim() || "—";
+    const ewStreet = String(loc?.loc_street_ew || loc?.street_ew || "").trim() || "—";
+    return { nsStreet, ewStreet };
+  }, [file?.file_name, projectLocations]);
+
+  const peakPeriodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === peakPeriod)?.label || peakPeriod;
 
   return (
     <div className="flex flex-col gap-5">
@@ -1345,8 +1330,8 @@ export function BtDataVisualPanel({
               className="w-full max-w-xs min-w-[180px] sm:w-auto"
             />
 
-            {/* Direction — hidden for heat map */}
-            {visualType !== "heatmap" && movements.length > 0 ? (
+            {/* Direction — hidden for heat map and peak table */}
+            {visualType !== "heatmap" && visualType !== "peak" && movements.length > 0 ? (
               <ScrollableSelect
                 label="Direction"
                 value={activeMovement || ""}
@@ -1363,8 +1348,22 @@ export function BtDataVisualPanel({
               />
             ) : null}
 
+            {/* Time period — peak table only */}
+            {visualType === "peak" ? (
+              <ScrollableSelect
+                label="Time"
+                value={peakPeriod}
+                maxVisible={10}
+                options={PEAK_STATS_PERIOD_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
+                onChange={(val) => setPeakPeriod(val)}
+                d={d}
+                theme={theme}
+                className="w-full max-w-[100px] sm:w-auto"
+              />
+            ) : null}
+
             {/* Time filter — From */}
-            {timeOptions.length > 1 ? (
+            {visualType !== "peak" && timeOptions.length > 1 ? (
               <ScrollableSelect
                 label="From"
                 value={fromIdx ?? 0}
@@ -1382,7 +1381,7 @@ export function BtDataVisualPanel({
             ) : null}
 
             {/* Time filter — To */}
-            {timeOptions.length > 1 ? (
+            {visualType !== "peak" && timeOptions.length > 1 ? (
               <ScrollableSelect
                 label="To"
                 value={toIdx ?? timeOptions.length - 1}
@@ -1433,7 +1432,7 @@ export function BtDataVisualPanel({
           </div>
 
           {/* Chart title */}
-          {file && (visualType === "heatmap" ? movements.length > 0 : activeMovement) && (
+          {file && (visualType === "heatmap" ? movements.length > 0 : visualType === "peak" || activeMovement) && (
             <div className="flex w-full items-center justify-between gap-2">
               <p className={`text-xs font-semibold ${theme.text}`}>
                 {visualType === "heatmap" ? (
@@ -1441,6 +1440,16 @@ export function BtDataVisualPanel({
                     {file.file_name}
                     <span className={`ml-2 font-normal ${theme.textSub}`}>
                       ({allIntervals.length} intervals × {movements.length} directions)
+                    </span>
+                  </>
+                ) : visualType === "peak" ? (
+                  <>
+                    {file.file_name}
+                    <span className={`ml-2 font-normal ${theme.textSub}`}>
+                      ({peakPeriodLabel}
+                      {peakStatsTable?.intervalRows?.length
+                        ? ` · ${peakStatsTable.intervalRows.length} interval${peakStatsTable.intervalRows.length !== 1 ? "s" : ""}`
+                        : ""})
                     </span>
                   </>
                 ) : (
@@ -1455,17 +1464,6 @@ export function BtDataVisualPanel({
                   </>
                 )}
               </p>
-              {visualType === "peak" && peakHourCount > 0 ? (
-                <span
-                  className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
-                    d
-                      ? "bg-orange-900/40 text-orange-300 border border-orange-700/40"
-                      : "bg-orange-100 text-orange-700 border border-orange-300"
-                  }`}
-                >
-                  {peakHourCount} peak time{peakHourCount !== 1 ? "s" : ""}
-                </span>
-              ) : null}
               {(visualType === "line" || visualType === "bar") && suddenDropCandidates.length > 0 ? (
                 <span
                   className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
@@ -1535,16 +1533,18 @@ export function BtDataVisualPanel({
             </div>
           )}
 
-          {/* Peak times bar chart */}
-          {visualType === "peak" && activeMovement && intervals.length > 0 && (
+          {/* Peak times — Data-Totals table */}
+          {visualType === "peak" && file && (
             <div
-              className={`w-full rounded-xl border p-3 pt-4 ${
+              className={`w-full overflow-hidden rounded-xl border p-3 ${
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
-              <PeakHoursBarChart
-                intervals={intervals}
-                values={values}
+              <PeakStatsTable
+                table={peakStatsTable}
+                nsStreet={peakStreetHeaders.nsStreet}
+                ewStreet={peakStreetHeaders.ewStreet}
+                periodLabel={peakPeriodLabel}
                 theme={theme}
                 d={d}
               />
@@ -1601,33 +1601,6 @@ export function BtDataVisualPanel({
                   candidates={suddenDropCandidates}
                   selectedIndex={highlightedIntervalIdx}
                   onSelectIndex={setHighlightedIntervalIdx}
-                  theme={theme}
-                  d={d}
-                />
-              ) : null}
-            </>
-          ) : visualType === "peak" ? (
-            <>
-              <div className="flex flex-wrap gap-4 text-sm">
-                <span className="flex items-center gap-1.5">
-                  <span
-                    className="inline-block w-3.5 h-3.5 rounded-sm"
-                    style={{ backgroundColor: d ? "#3b82f6" : "#2563eb" }}
-                  />
-                  <span className={theme.textSub}>Count / interval</span>
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span
-                    className="inline-block w-3.5 h-3.5 rounded-sm"
-                    style={{ backgroundColor: d ? "#f97316" : "#ea580c" }}
-                  />
-                  <span className={d ? "text-orange-400" : "text-orange-600"}>Peak time</span>
-                </span>
-              </div>
-              {activeMovement ? (
-                <PeakHoursSummary
-                  intervals={intervals}
-                  values={values}
                   theme={theme}
                   d={d}
                 />

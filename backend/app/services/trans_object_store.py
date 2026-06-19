@@ -122,7 +122,11 @@ def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str
                 "exit_name": row.get("exit_name"),
                 "movement": row.get("movement"),
                 "types": _types_storage_value(row.get("types")),
+                "vehicle_type_id": (
+                    str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else None
+                ),
                 "count_value": row.get("count_value"),
+                "speed": row.get("speed"),
             }
         )
     return mappings
@@ -137,7 +141,7 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
 
     copy_sql = (
         "COPY tbl_trans_object "
-        "(trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value) "
+        "(trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -155,7 +159,9 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
                     row.get("exit_name") or "",
                     row.get("movement") or "",
                     row.get("types") or "",
+                    row.get("vehicle_type_id") or "",
                     row.get("count_value") if row.get("count_value") is not None else "",
+                    row.get("speed") if row.get("speed") is not None else "",
                 ]
             )
         buffer.seek(0)
@@ -215,7 +221,7 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
+                trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
             ) VALUES (
                 CAST(:trans_object_id AS uuid),
                 CAST(:trans_id AS uuid),
@@ -223,7 +229,9 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
                 :exit_name,
                 :movement,
                 :types,
-                :count_value
+                CAST(:vehicle_type_id AS uuid),
+                :count_value,
+                :speed
             )
             """
         )
@@ -231,7 +239,7 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, entry_name, exit_name, movement, types, count_value
+                trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
             ) VALUES (
                 :trans_object_id,
                 :trans_id,
@@ -239,7 +247,9 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
                 :exit_name,
                 :movement,
                 :types,
-                :count_value
+                :vehicle_type_id,
+                :count_value,
+                :speed
             )
             """
         )

@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import get_engine
 from app.services.alg_parity import floor_to_15_min
+from app.services.bt_trans_object_read import sql_coalesce_speed
 from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
 
 _INTERVAL_STEP = timedelta(minutes=15)
@@ -441,7 +442,7 @@ def _interval_times_for_run(conn: Any, run_trans_id: str) -> list[datetime]:
 def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[dict[str, Any]]]:
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT
               d.trans_id::text,
               t.interval_start,
@@ -450,7 +451,7 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
               o.exit_name,
               o.types,
               SUM(COALESCE(o.count_value, 0)) AS count_value,
-              AVG(t.speed) FILTER (WHERE t.speed IS NOT NULL) AS speed_value
+              AVG({sql_coalesce_speed()}) FILTER (WHERE {sql_coalesce_speed()} IS NOT NULL) AS speed_value
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
             JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id
