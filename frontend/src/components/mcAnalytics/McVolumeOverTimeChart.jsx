@@ -7,7 +7,7 @@ import {
 } from "recharts";
 import { buildGapSpans, chartYAxisDomain } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
-import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
+import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
 
 const MAX_INTERVALS_PER_VIEW = 12;
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
