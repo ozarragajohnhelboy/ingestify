@@ -192,12 +192,13 @@ function fmtPct(value) {
 // Factory for a Recharts <LabelList content> renderer that prints each bar's
 // count and share of the chart total centered just above the bar. Returns null
 // for zero/empty bars so the chart stays clean.
-function makePctLabel(total, fill) {
+function makePctLabel(total, fill, minPct = 0.05) {
   return function PctLabel({ x, y, width, value }) {
     const n = Number(value);
     if (!total || !Number.isFinite(n) || n <= 0) return null;
     const pct = (n / total) * 100;
-    if (pct < 0.05) return null;
+    if (pct < minPct) return null;
+    const pctLabel = pct < 0.1 ? "<0.1%" : `${pct.toFixed(1)}%`;
     const cx = Number(x) + Number(width) / 2;
     return (
       <text
@@ -209,7 +210,7 @@ function makePctLabel(total, fill) {
         textAnchor="middle"
       >
         <tspan x={cx}>{n.toLocaleString()}</tspan>
-        <tspan x={cx} dy={10}>{pct.toFixed(1)}%</tspan>
+        <tspan x={cx} dy={10}>{pctLabel}</tspan>
       </text>
     );
   };
@@ -1179,16 +1180,31 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       .map(([lane, count]) => ({ label: `L${lane}`, count }));
   }, [rows]);
 
+  // Movement Distribution always shows every direction so the chart doesn't
+  // vanish (or collapse to a single bar) when a DIR filter is active. It applies
+  // the other filters (lane/class/traffic-dir) but ignores `movement`; the
+  // selected direction stays bold while the others fade.
+  const rowsNoMovement = useMemo(
+    () =>
+      rawRows.filter((r) => {
+        if (lane !== "all" && String(r.lane) !== lane) return false;
+        if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
+        if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
+        return true;
+      }),
+    [rawRows, lane, classType, direction],
+  );
+
   const movementDistribution = useMemo(() => {
     const totals = new Map();
-    for (const r of rows) {
+    for (const r of rowsNoMovement) {
       if (!r.movement) continue;
       totals.set(r.movement, (totals.get(r.movement) ?? 0) + (r.count_value ?? 0));
     }
     return [...totals.entries()]
       .sort((a, b) => b[1] - a[1])
-      .map(([movement, count]) => ({ label: movement, count }));
-  }, [rows]);
+      .map(([m, count]) => ({ label: m, count, faded: movement !== "all" && m !== movement }));
+  }, [rowsNoMovement, movement]);
 
   // Total volume by hour-of-day (0–23), aggregated across all dates. Class
   // files carry a -1h offset, so add it back to match the other charts.
@@ -2877,7 +2893,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       tickLine={false}
                       axisLine={false}
                     />
-                    <Tooltip content={(props) => {
+                    <Tooltip isAnimationActive={false} content={(props) => {
                       if (!props.active || !props.payload?.length) return null;
                       const data = props.payload[0].payload;
                       // Drop the hidden red anomaly-overlay keys from the tooltip.
@@ -3170,7 +3186,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         axisLine={false}
                         label={{ value: "Volume", angle: -90, position: "insideLeft", offset: 18, fill: axisColor, fontSize: 10 }}
                       />
-                      <Tooltip content={(props) => {
+                      <Tooltip isAnimationActive={false} content={(props) => {
                         if (!props.active || !props.payload?.length) return null;
                         const bin = props.payload[0].payload?.label;
                         const isP85 = speedP85 && bin === speedP85.label;
@@ -3257,7 +3273,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         tickLine={false}
                         axisLine={false}
                       />
-                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                      <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                       <Bar dataKey="count" name="vehicles" fill={barColor} radius={[3, 3, 0, 0]}>
                         <LabelList
                           dataKey="count"
@@ -3274,7 +3290,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <div className={`${card} p-4`}>
                   <p className={secTitle}>Speed Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
-                    <BarChart data={speedVolumeData} margin={{ top: 4, right: 4, bottom: 0, left: -10 }}>
+                    <BarChart data={speedVolumeData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis
                         dataKey="label"
@@ -3287,8 +3303,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         interval={0}
                       />
                       <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
-                      <Bar dataKey="All" name="vehicles" fill={d ? "#22d3ee" : "#0891b2"} radius={[3, 3, 0, 0]} />
+                      <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
+                      <Bar dataKey="All" name="vehicles" fill={d ? "#22d3ee" : "#0891b2"} radius={[3, 3, 0, 0]}>
+                        <LabelList
+                          dataKey="All"
+                          content={makePctLabel(speedVolumeData.reduce((s, x) => s + x.All, 0), labelColor, 0)}
+                        />
+                      </Bar>
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -3315,7 +3336,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           <Cell key={entry.fullLabel} fill={entry.fill} />
                         ))}
                       </Pie>
-                      <Tooltip content={(props) => <ShareTip {...props} d={d} />} />
+                      <Tooltip isAnimationActive={false} content={(props) => <ShareTip {...props} d={d} />} />
                       <Legend wrapperStyle={{ fontSize: 11 }} iconType="circle" />
                     </PieChart>
                   </ResponsiveContainer>
@@ -3331,7 +3352,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={0} />
                       <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                      <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                       <Bar dataKey="count" name="vehicles" fill={d ? "#22d3ee" : "#0891b2"} radius={[3, 3, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
@@ -3339,7 +3360,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               )}
 
               {/* Movement Distribution */}
-              {movementDistribution.length > 1 && (
+              {movementDistribution.length > 0 && (
                 <div className={`${card} p-4`}>
                   <p className={secTitle}>Movement Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
@@ -3347,8 +3368,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                       <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} angle={-45} textAnchor="end" height={54} interval={0} />
                       <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
-                      <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                      <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                       <Bar dataKey="count" name="vehicles" fill={d ? "#a78bfa" : "#7c3aed"} radius={[3, 3, 0, 0]}>
+                        {movementDistribution.map((entry) => (
+                          <Cell key={entry.label} fillOpacity={entry.faded ? 0.25 : 1} />
+                        ))}
                         <LabelList
                           dataKey="count"
                           content={makePctLabel(movementDistribution.reduce((s, x) => s + x.count, 0), labelColor)}
@@ -3380,7 +3404,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       tickLine={false}
                       axisLine={false}
                     />
-                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                     <Bar dataKey="count" name="vehicles" fill={d ? "#10b981" : "#059669"} radius={[3, 3, 0, 0]}>
                       <LabelList
                         dataKey="count"
@@ -3392,7 +3416,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               </div>
 
               {/* Time of Day Distribution (24-hour volume profile) */}
-              <div className={`${card} p-4 ${movementDistribution.length > 1 ? "lg:col-span-2" : ""}`}>
+              <div className={`${card} p-4 ${movementDistribution.length > 0 ? "lg:col-span-2" : ""}`}>
                 <p className={secTitle}>Time of Day Distribution</p>
                 <ResponsiveContainer width="100%" height={240}>
                   <BarChart data={hourOfDayDistribution} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
@@ -3409,7 +3433,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       tickLine={false}
                       axisLine={false}
                     />
-                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                     <Bar dataKey="count" name="vehicles" fill={d ? "#f59e0b" : "#d97706"} radius={[3, 3, 0, 0]}>
                       <LabelList
                         dataKey="count"
@@ -3453,7 +3477,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       tickLine={false}
                       axisLine={false}
                     />
-                    <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                    <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                     <Area
                       type="monotone"
                       dataKey="dir1"
@@ -3534,7 +3558,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Peak Hours + Distribution side by side */}
               <div className="flex flex-col lg:flex-row gap-4">
                 {/* Peak Hours Analysis */}
-                <div className={`${card} p-4 w-full lg:w-[13%]`}>
+                <div className={`${card} p-4 w-full lg:w-[20%]`}>
                   <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
                   <div className="space-y-2">
                     {peakHoursData.slice(0, 10).map((item, idx) => (
@@ -3556,7 +3580,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
 
                 {/* Hourly Distribution */}
-                <div className={`${card} p-4 w-full lg:w-[87%] flex flex-col`}>
+                <div className={`${card} p-4 w-full lg:w-[80%] flex flex-col`}>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
                     {intervalDistMissingSpans.length > 0 && (
@@ -3597,7 +3621,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           tickLine={false}
                           axisLine={false}
                         />
-                        <Tooltip content={(props) => <ChartTip {...props} d={d} />} />
+                        <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                         <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
@@ -3814,6 +3838,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                 />
                                 <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
                                 <Tooltip
+                                  isAnimationActive={false}
                                   cursor={{ fill: d ? "rgba(148,163,184,0.1)" : "rgba(148,163,184,0.15)" }}
                                   content={(props) => <ChartTip {...props} d={d} />}
                                 />

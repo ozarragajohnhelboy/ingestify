@@ -57,6 +57,16 @@ export function sanitizeProjectIdInput(value) {
   return String(value ?? "").replace(/[^\d-]/g, "");
 }
 
+/** TRJ Location / Custom ID: decimal digits only, preserving leading zeroes. */
+export function isDecimalLocationIdInput(value) {
+  return /^\d+$/.test(String(value ?? "").trim());
+}
+
+/** Strip non-digits while typing in the TRJ Location / Custom ID field. */
+export function sanitizeDecimalLocationIdInput(value) {
+  return String(value ?? "").replace(/\D/g, "");
+}
+
 export function parseProjectInput(value) {
   const trimmed = value.trim();
   if (!isNumericProjectIdInput(trimmed)) return null;

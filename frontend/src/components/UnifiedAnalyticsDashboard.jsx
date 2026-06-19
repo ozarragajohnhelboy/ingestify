@@ -22,7 +22,8 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   const [result, setResult] = useState(null);
 
   const metrocountRows = useMemo(() => {
-    const files = Array.isArray(result?.metrocount?.files) ? result.metrocount.files : [];
+    const files = (Array.isArray(result?.metrocount?.files) ? result.metrocount.files : [])
+      .filter((file) => Array.isArray(file.rows) && file.rows.length > 0);
     return files.map((file, index) => {
       const rows = Array.isArray(file.rows) ? file.rows : [];
       const transId = file.trans_id || null;
@@ -188,7 +189,11 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
 
           {activeTab === "metrocount" && availableTabs.includes("metrocount") ? (
             metrocountRows.length > 0 ? (
-              <McAnalytics analyticsRows={metrocountRows} d={d} />
+              <McAnalytics
+                key={`${result?.project_id || "p"}-${result?.location_id || "l"}`}
+                analyticsRows={metrocountRows}
+                d={d}
+              />
             ) : (
               <p className={`text-sm ${theme.textSub}`}>No Metrocount DB rows found for this project/location.</p>
             )

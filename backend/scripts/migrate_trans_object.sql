@@ -15,10 +15,10 @@ CREATE TABLE IF NOT EXISTS tbl_trans_object (
     speed DOUBLE PRECISION
 );
 
-CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_trans_id
+CREATE INDEX IF NOT EXISTS idx_trans_object_trans_id
     ON tbl_trans_object (trans_id);
 
-CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_movement
+CREATE INDEX IF NOT EXISTS idx_trans_object_movement
     ON tbl_trans_object (movement);
 
 CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_vehicle_type_id

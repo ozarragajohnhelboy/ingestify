@@ -1,8 +1,8 @@
 import { useState } from "react";
 import {
-  BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ResponsiveContainer, LabelList,
+  BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ResponsiveContainer,
 } from "recharts";
-import { ChartTip } from "./McChartPrimitives.jsx";
+import { ChartTip, instantTooltipProps } from "./McChartPrimitives.jsx";
 import { buildMissingFileSpans } from "./utils.js";
 
 export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
@@ -52,26 +52,26 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
           amPeak: d ? "#f472b6" : "#be185d",
           pmPeak: d ? "#c084fc" : "#9333ea",
         };
-        const barCountLabel = ({ x, y, width, value }) => {
-          const numeric = Number(value);
-          if (!Number.isFinite(numeric) || numeric <= 0) return null;
-          return (
-            <text
-              x={x + width / 2}
-              y={y - 4}
-              textAnchor="middle"
-              fontSize={8}
-              fontWeight={700}
-              fill={d ? "#cbd5e1" : "#334155"}
-            >
-              {numeric.toLocaleString()}
-            </text>
-          );
-        };
         const pinnedRange = statPinned?.dayKey === day.dayKey ? statPinned : null;
         const hoverRange = statHover?.dayKey === day.dayKey ? statHover : null;
         const range = pinnedRange || hoverRange || null;
         const dayMissingSpans = buildMissingFileSpans(day.intervals);
+        const isIndexInRange = (idx, start, end) =>
+          Number.isInteger(idx)
+          && Number.isFinite(start)
+          && Number.isFinite(end)
+          && idx >= start
+          && idx < end;
+        const chartIntervals = day.intervals.map((it, i) => {
+          const slotIndex = Number.isInteger(it.slot) ? it.slot : i;
+          const inPrimaryRange = range && isIndexInRange(slotIndex, range.primaryStart, range.primaryEnd);
+          return {
+            ...it,
+            slotIndex,
+            inPrimaryRange,
+            highlighted: Boolean(inPrimaryRange),
+          };
+        });
 
         return (
           <div key={day.dayKey} className="flex flex-col lg:flex-row gap-4">
@@ -96,9 +96,8 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                   </thead>
                   {day.blocks.map((blk) => {
                     const accent = winColor[blk.key];
-                    const peakStart = blk.covered ? blk.cols.TOTAL?.peakStart ?? null : null;
-                    const hStart = peakStart != null ? peakStart : blk.startSlot;
-                    const hEnd = peakStart != null ? peakStart + day.windowSlots : blk.endSlot;
+                    const primaryStart = blk.startSlot;
+                    const primaryEnd = blk.endSlot;
                     const blkActive = range && range.key === blk.key;
                     return (
                       <tbody
@@ -108,8 +107,8 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                           setStatHover({
                             dayKey: day.dayKey,
                             key: blk.key,
-                            start: hStart,
-                            end: hEnd,
+                            primaryStart,
+                            primaryEnd,
                           })
                         }
                         onMouseLeave={() => {
@@ -119,11 +118,16 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                           if (!blk.covered) return;
                           setStatPinned((prev) => {
                             if (prev?.dayKey === day.dayKey && prev?.key === blk.key) return null;
-                            return { dayKey: day.dayKey, key: blk.key, start: hStart, end: hEnd };
+                            return {
+                              dayKey: day.dayKey,
+                              key: blk.key,
+                              primaryStart,
+                              primaryEnd,
+                            };
                           });
                           setStatHover(null);
                         }}
-                        className={`transition-colors duration-150 ${
+                        className={`${
                           blk.covered ? "cursor-pointer" : ""
                         } ${blkActive ? (d ? "bg-slate-700/40" : "bg-slate-100") : ""}`}
                       >
@@ -220,7 +224,7 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
               </div>
               <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={day.intervals} margin={{ top: 4, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
+                  <BarChart data={chartIntervals} margin={{ top: 18, right: 4, bottom: 0, left: -10 }} barCategoryGap={1}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     {dayMissingSpans.map((span, i) => (
                       <ReferenceArea
@@ -243,6 +247,7 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                     />
                     <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
                     <Tooltip
+                      {...instantTooltipProps}
                       cursor={{ fill: d ? "rgba(148,163,184,0.1)" : "rgba(148,163,184,0.15)" }}
                       content={(props) => <ChartTip {...props} d={d} />}
                     />
@@ -252,25 +257,26 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                       radius={[1, 1, 0, 0]}
                       activeBar={{ stroke: d ? "#e2e8f0" : "#334155", strokeWidth: 1.5 }}
                     >
-                      <LabelList dataKey="total" content={barCountLabel} />
-                      {day.intervals.map((it, i) => {
-                        const inRange = !range || (i >= range.start && i < range.end);
+                      {chartIntervals.map((it, i) => {
                         const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
                         const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
-                        const hovered = range && inRange;
-                        const fill = hovered
+                        const fill = it.highlighted
                           ? winColor[range.key]
                           : it.wins.length ? winColor[peakWin ?? periodWin] : barBase;
-                        const stroke = hovered ? undefined : (peakWin && periodWin ? winColor[periodWin] : undefined);
+                        const stroke = it.highlighted ? undefined : (peakWin && periodWin ? winColor[periodWin] : undefined);
+                        const fillOpacity = !range
+                          ? 1
+                          : it.inPrimaryRange
+                            ? 1
+                            : 0.15;
                         return (
                           <Cell
                             key={i}
                             fill={fill}
                             stroke={stroke}
                             strokeWidth={stroke ? 2 : undefined}
-                            fillOpacity={inRange ? 1 : 0.15}
-                            strokeOpacity={inRange ? 1 : 0.15}
-                            style={{ transition: "fill-opacity 150ms ease" }}
+                            fillOpacity={fillOpacity}
+                            strokeOpacity={fillOpacity}
                           />
                         );
                       })}

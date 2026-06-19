@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { fmtTs } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
+import McIntervalCoveragePanel from "./McIntervalCoveragePanel.jsx";
 
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
@@ -147,7 +148,7 @@ function IssueDetailTable({ d, card, count, rows, columns, categoryKey }) {
           <span key={header.key} className={header.className}>{header.label}</span>
         ))}
       </div>
-      <div className={`overflow-y-auto ${d ? "mc-chart-scroll mc-chart-scroll--dark" : "mc-chart-scroll mc-chart-scroll--light"}`} style={{ maxHeight: "calc(6 * 2.25rem)" }}>
+      <div className={`overflow-y-auto ${d ? "mc-chart-scroll mc-chart-scroll--dark" : "mc-chart-scroll mc-chart-scroll--light"}`} style={{ maxHeight: "min(480px, 70vh)" }}>
         {rows.length === 0 ? (
           <div className={`px-4 py-6 text-center text-xs ${d ? "text-slate-500" : "text-slate-400"}`}>
             Count reported by validation — no row-level detail available.
@@ -164,16 +165,11 @@ function IssueDetailTable({ d, card, count, rows, columns, categoryKey }) {
           ))
         )}
       </div>
-      {rows.length > 0 && rows.length < count && (
-        <div className={`px-4 py-2 text-[10px] border-t ${d ? "border-slate-700/40 text-slate-500 bg-slate-800/30" : "border-slate-100 text-slate-400 bg-slate-50/50"}`}>
-          Showing {rows.length.toLocaleString()} of {count.toLocaleString()} — expand in source data for full list.
-        </div>
-      )}
     </div>
   );
 }
 
-export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMetrics }) {
+export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMetrics, coverageTimeline }) {
   const { card } = theme;
   const breakdown = dataQuality.issueBreakdown || [];
   const totalRows = dataQuality.totalRows || 0;
@@ -368,6 +364,8 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           sub="issues ÷ total rows"
         />
       </div>
+
+      <McIntervalCoveragePanel d={d} theme={theme} coverageTimeline={coverageTimeline} />
 
       <div className={`${card} p-4 sm:p-5`} data-mc-chart-export="Issue Breakdown">
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 mb-4">

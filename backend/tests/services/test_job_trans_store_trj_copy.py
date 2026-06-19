@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
@@ -171,6 +172,70 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     assert trans_object_rows[0]["trans_object_id"] == str(mappings[0]["trans_object_id"])
     assert trans_object_rows[0]["types"] == "FHWA1"
     assert trans_object_rows[0]["speed"] is None
+
+
+def test_insert_trj_transactions_cleans_json_string_payload_duplicates() -> None:
+    dim = SimpleNamespace(trans_id=uuid.uuid4(), created_by="tester")
+    db = _BulkDb()
+    raw_payload = {
+        "confs": [95.83984375],
+        "end_frame": 19974,
+        "entry_idx": 0,
+        "entry_name": "N",
+        "exit_idx": 1,
+        "exit_name": "S",
+        "has_wrong_bbox": False,
+        "lane_idx": -1,
+        "speed": 43.58142149833052,
+        "start_frame": 19955,
+        "tracklets": [[19955, 201, 232, 136, 81]],
+        "types": ["FHWA2"],
+        "wheelbase": 0,
+        "wheels": [[19955, 257, 285, 20, 27]],
+    }
+
+    inserted = job_trans_store.insert_trj_transactions(
+        db,
+        dim=dim,
+        rows=[
+            {
+                "start_frame": 19955,
+                "end_frame": 19974,
+                "entry_name": "N",
+                "exit_name": "S",
+                "types": '["FHWA2"]',
+                "speed": 43.58142149833052,
+                "lane": -1,
+                "track_points_count": 1,
+                "wheel_records_count": 1,
+                "confidence_values": "[95.83984375]",
+                "movement": "ST",
+                "payload": json.dumps(raw_payload),
+            }
+        ],
+    )
+
+    assert inserted == 1
+    stored_payload = json.loads(db.bulk_calls[0][1][0]["payload"])
+    for key in (
+        "confs",
+        "end_frame",
+        "entry_name",
+        "exit_name",
+        "lane_idx",
+        "speed",
+        "start_frame",
+        "types",
+    ):
+        assert key not in stored_payload
+    assert stored_payload == {
+        "entry_idx": 0,
+        "exit_idx": 1,
+        "has_wrong_bbox": False,
+        "tracklets": [[19955, 201, 232, 136, 81]],
+        "wheelbase": 0,
+        "wheels": [[19955, 257, 285, 20, 27]],
+    }
 
 
 def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> None:

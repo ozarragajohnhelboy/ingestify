@@ -186,14 +186,26 @@ def apply_csv_entry_exit_for_row(
                 exit_name = tmc_mapping["exit_name"]
     return entry_name, exit_name, movement
 
-def _clean_payload(payload: dict | None, duplicate_keys: set[str]) -> dict | None:
+def _clean_payload(payload: Any | None, duplicate_keys: set[str]) -> Any | None:
+    if isinstance(payload, str):
+        raw = payload.strip()
+        if not raw:
+            return None
+        try:
+            decoded = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return payload
+        if not isinstance(decoded, dict):
+            return payload
+        payload = decoded
+
     if not isinstance(payload, dict):
         return payload
     cleaned = {key: value for key, value in payload.items() if key not in duplicate_keys}
     return cleaned or None
 
 
-def _clean_dim_payload(payload: dict | None) -> dict | None:
+def _clean_dim_payload(payload: dict | None) -> Any | None:
     return _clean_payload(
         payload,
         {
@@ -210,7 +222,7 @@ def _clean_dim_payload(payload: dict | None) -> dict | None:
     )
 
 
-def _clean_job_payload(payload: dict | None) -> dict | None:
+def _clean_job_payload(payload: Any | None) -> Any | None:
     return _clean_payload(payload, _JOB_TRANS_COLUMN_PAYLOAD_KEYS)
 
 

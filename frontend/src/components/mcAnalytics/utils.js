@@ -805,14 +805,22 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
     const peakMax = Math.max(...peakSlice);
     const peakLabel = labels[bestStart]
       || (isos[bestStart] ? fmtIntervalLabel(isos[bestStart], { intervalMinutes: slotMinutes }) : null);
+    const phf = (() => {
+      if (!(peakMax > 0)) return null;
+      // PHF = V / (4 * V15). For hourly-only files (60-min slots), estimate
+      // V15 as an even split across quarter-hours so PHF stays non-empty.
+      const peak15 = slotMinutes >= 60
+        ? (bestSum / 4)
+        : peakMax;
+      if (!(peak15 > 0)) return null;
+      return Number((bestSum / (4 * peak15)).toFixed(3));
+    })();
     return {
       volume,
       peakHour: peakLabel,
       peakVolume: bestSum,
       peakStart: bestStart,
-      phf: windowSlots > 1 && peakMax > 0
-        ? Number((bestSum / (windowSlots * peakMax)).toFixed(3))
-        : null,
+      phf,
     };
   };
 
@@ -842,18 +850,25 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
       const winStart = {
         amPeriod: byKey.amPeriod.cols.TOTAL?.peakStart ?? null,
         pmPeriod: byKey.pmPeriod.cols.TOTAL?.peakStart ?? null,
-        amPeak: byKey.amPeak.cols.TOTAL?.peakStart ?? null,
-        pmPeak: byKey.pmPeak.cols.TOTAL?.peakStart ?? null,
       };
       const inWindow = (slot, start) => start != null && slot >= start && slot < start + windowSlots;
+      const inFixedBlock = (slot, blockKey) => {
+        const blk = byKey[blockKey];
+        return blk ? slot >= blk.startSlot && slot < blk.endSlot : false;
+      };
       const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
+      const slotInWin = (slot, key) => {
+        if (key === "amPeak" || key === "pmPeak") return inFixedBlock(slot, key);
+        return inWindow(slot, winStart[key]);
+      };
       const intervals = [];
       for (let s = 0; s < slotsPerDay; s++) {
         const iso = day.isos[s] || slotIso(dayKey, s);
         intervals.push({
+          slot: s,
           label: day.labels[s] || fmtIntervalLabel(iso, { intervalMinutes: slotMinutes }),
           total: day.slots.TOTAL[s],
-          wins: WIN_KEYS.filter((k) => inWindow(s, winStart[k])),
+          wins: WIN_KEYS.filter((k) => slotInWin(s, k)),
           missingFile: day.missing[s],
         });
       }
@@ -890,4 +905,380 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
         windowSlots,
       };
     });
+}
+
+function parseIntervalMs(ts) {
+  const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return NaN;
+  const [, year, month, day, hour, minute, second = "0"] = match;
+  return Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second));
+}
+
+function intervalIsoFromMs(ms) {
+  return new Date(ms).toISOString().slice(0, 19);
+}
+
+/** Parse backend validation interval label into an ISO interval_start key. */
+export function validationIntervalIso(label, dateKeys = []) {
+  const text = String(label || "").trim();
+  if (!text) return null;
+
+  const fullMatch = text.match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/);
+  if (fullMatch) {
+    const [, month, day, year, hour, minute] = fullMatch;
+    const ms = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
+    return Number.isFinite(ms) ? intervalIsoFromMs(ms) : null;
+  }
+
+  const clockMatch = text.match(/^(\d{1,2}):(\d{2})$/);
+  if (!clockMatch || !dateKeys.length) return null;
+  const hour = Number(clockMatch[1]);
+  const minute = Number(clockMatch[2]);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+  return dateKeys.map((dayKey) => {
+    const [year, month, day] = String(dayKey).split("-");
+    const ms = Date.UTC(Number(year), Number(month) - 1, Number(day), hour, minute);
+    return Number.isFinite(ms) ? intervalIsoFromMs(ms) : null;
+  }).filter(Boolean);
+}
+
+export function coverageSlotMinutesFromRows(rows) {
+  const timestamps = (rows || [])
+    .map((row) => row?.interval_start)
+    .filter(Boolean)
+    .sort();
+  if (timestamps.length < 2) {
+    const payloadInterval = Number(rows?.[0]?.payload?.source_headers?.interval_minutes);
+    if (Number.isFinite(payloadInterval) && payloadInterval > 0) {
+      return payloadInterval >= 60 ? 60 : 15;
+    }
+    return 60;
+  }
+  let minDiff = Infinity;
+  for (let i = 1; i < timestamps.length; i += 1) {
+    const diff = (+new Date(timestamps[i]) - +new Date(timestamps[i - 1])) / 60_000;
+    if (diff > 0) minDiff = Math.min(minDiff, diff);
+  }
+  const rounded = minDiff === Infinity ? 60 : Math.max(1, Math.round(minDiff));
+  return rounded >= 60 ? 60 : 15;
+}
+
+function coverageDateKeysFromRows(rows) {
+  const keys = new Set();
+  for (const row of rows || []) {
+    const match = String(row?.interval_start || "").match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) keys.add(match[1]);
+  }
+  return [...keys].sort();
+}
+
+export function fillMissingQuarterHours(sortedEntries, missingFileKeys) {
+  if (sortedEntries.length < 2) return sortedEntries;
+  const normalizedEntries = sortedEntries
+    .map(([ts, count]) => {
+      const ms = parseIntervalMs(ts);
+      return Number.isFinite(ms) ? [intervalIsoFromMs(ms), count] : [ts, count];
+    })
+    .sort(([a], [b]) => String(a).localeCompare(String(b)));
+  const startMs = parseIntervalMs(normalizedEntries[0][0]);
+  const endMs = parseIntervalMs(normalizedEntries.at(-1)[0]);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return sortedEntries;
+
+  const byTs = new Map(normalizedEntries);
+  const filled = [];
+  for (let ms = startMs; ms <= endMs; ms += 15 * 60 * 1000) {
+    const ts = intervalIsoFromMs(ms);
+    const count = byTs.has(ts)
+      ? byTs.get(ts)
+      : (missingFileKeys?.has(ts) ? null : 0);
+    filled.push([ts, count]);
+  }
+  return filled;
+}
+
+export function coverageSlotColor(slot, d) {
+  const heatLow = d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)";
+  if (!slot) return heatLow;
+  if (slot.status === "missing_timestamp") return d ? "#ef4444" : "#dc2626";
+  if (slot.status === "missing_data") return d ? "#94a3b8" : "#64748b";
+  return d ? "#22c55e" : "#16a34a";
+}
+
+const COVERAGE_STATUS_LABELS = {
+  present: "With data",
+  missing_data: "Missing data",
+  missing_timestamp: "Missing timestamp",
+};
+
+/** Human-readable hover text for one interval-coverage cell. */
+export function formatCoverageSlotTooltip(slot, dayLabel, slotIndexMinutes = 0, slotMinutes = 15) {
+  const startClock = fmtClock(slotIndexMinutes);
+  const endClock = fmtClock(slotIndexMinutes + slotMinutes);
+  const header = `${dayLabel} · ${startClock} – ${endClock}`;
+
+  if (!slot) {
+    return {
+      title: header,
+      status: "Outside collection window",
+      detail: "No intervals are tracked for this time on this day.",
+    };
+  }
+
+  const statusLabel = COVERAGE_STATUS_LABELS[slot.status] || slot.status;
+  const intervalLine = slot.ts ? `Interval: ${fmtTs(slot.ts)} UTC` : null;
+
+  if (slot.status === "present") {
+    const count = Number(slot.count) || 0;
+    return {
+      title: header,
+      status: statusLabel,
+      detail: count === 0
+        ? `Count is 0 — interval is recorded in the file/database (not a gap).`
+        : `Total count: ${count.toLocaleString()} vehicles in this ${slotMinutes}-minute window.`,
+      meta: intervalLine,
+    };
+  }
+  if (slot.status === "missing_data") {
+    return {
+      title: header,
+      status: statusLabel,
+      detail: "A row exists for this timestamp but count_value is null. Re-upload or fix the saved row.",
+      meta: intervalLine,
+    };
+  }
+  if (slot.status === "missing_timestamp") {
+    return {
+      title: header,
+      status: statusLabel,
+      detail: "This window is expected in the file range but no timestamp was found in the source upload.",
+      meta: intervalLine,
+    };
+  }
+
+  return {
+    title: header,
+    status: statusLabel,
+    detail: slot.count != null ? `Count: ${Number(slot.count).toLocaleString()}` : null,
+    meta: intervalLine,
+  };
+}
+
+function aggregateCoverageByTimestamp(rows) {
+  const byTs = new Map();
+  for (const r of rows) {
+    if (!r.interval_start) continue;
+    const ms = parseIntervalMs(r.interval_start);
+    if (!Number.isFinite(ms)) continue;
+    const ts = intervalIsoFromMs(ms);
+    const entry = byTs.get(ts) || { sum: 0, hasNull: false };
+    if (r.count_value == null) {
+      entry.hasNull = true;
+    } else {
+      const numeric = Number(r.count_value);
+      if (Number.isFinite(numeric)) entry.sum += numeric;
+    }
+    byTs.set(ts, entry);
+  }
+  return byTs;
+}
+
+function fillCoverageTimeline(byTs, missingFileKeys = new Set(), slotMinutes = 15) {
+  const sortedTs = [...byTs.keys()].sort((a, b) => a.localeCompare(b));
+  if (sortedTs.length < 2) return null;
+
+  const stepMs = slotMinutes * 60 * 1000;
+  const startMs = parseIntervalMs(sortedTs[0]);
+  const endMs = parseIntervalMs(sortedTs.at(-1));
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+
+  const filled = [];
+  for (let ms = startMs; ms <= endMs; ms += stepMs) {
+    const ts = intervalIsoFromMs(ms);
+    const entry = byTs.get(ts);
+    if (entry) {
+      if (entry.hasNull) {
+        filled.push({ ts, status: "missing_data", count: null });
+      } else {
+        filled.push({ ts, status: "present", count: entry.sum });
+      }
+      continue;
+    }
+    filled.push({
+      ts,
+      status: "missing_timestamp",
+      count: null,
+      validated: Boolean(missingFileKeys?.has(ts)),
+    });
+  }
+  return filled;
+}
+
+/**
+ * Interval coverage timeline aligned to native file interval (15-min or hourly).
+ */
+export function computeIntervalCoverageTimeline(
+  rows,
+  missingFileKeys = new Set(),
+  { days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], slotMinutes: slotMinutesOverride } = {},
+) {
+  const slotMinutes = slotMinutesOverride ?? coverageSlotMinutesFromRows(rows);
+  const slotsPerDay = Math.max(1, Math.round(1440 / slotMinutes));
+  const byTs = aggregateCoverageByTimestamp(rows);
+  const filled = fillCoverageTimeline(byTs, missingFileKeys, slotMinutes);
+  if (!filled?.length) return null;
+
+  const byDay = new Map();
+  let present = 0;
+  let missingData = 0;
+  let missingTimestamp = 0;
+
+  for (const slotEntry of filled) {
+    const { ts, status, count } = slotEntry;
+    const match = String(ts).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+    if (!match) continue;
+    const [, year, month, day, hourRaw, minuteRaw] = match;
+    const dayKey = `${year}-${month}-${day}`;
+    if (!byDay.has(dayKey)) {
+      const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+      byDay.set(dayKey, {
+        key: dayKey,
+        label: `${days[date.getUTCDay()]} ${Number(month)}/${Number(day)}`,
+        slots: new Array(slotsPerDay).fill(null),
+        present: 0,
+        missingData: 0,
+        missingTimestamp: 0,
+        volume: 0,
+      });
+    }
+    const bucket = byDay.get(dayKey);
+    const slotIndex = Math.min(
+      slotsPerDay - 1,
+      Math.floor((Number(hourRaw) * 60 + Number(minuteRaw)) / slotMinutes),
+    );
+    if (status === "present") {
+      present++;
+      bucket.present++;
+      bucket.volume += count || 0;
+    } else if (status === "missing_data") {
+      missingData++;
+      bucket.missingData++;
+    } else if (status === "missing_timestamp") {
+      missingTimestamp++;
+      bucket.missingTimestamp++;
+    }
+    bucket.slots[slotIndex] = { status, count, ts };
+  }
+
+  const rowsOut = [...byDay.values()]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((dayRow) => {
+      const tracked = dayRow.present + dayRow.missingData + dayRow.missingTimestamp;
+      return { ...dayRow, coverage: tracked ? Math.round((dayRow.present / tracked) * 100) : 0 };
+    });
+  const tracked = present + missingData + missingTimestamp;
+  return {
+    rows: rowsOut,
+    present,
+    missingData,
+    missingTimestamp,
+    coverage: tracked ? Math.round((present / tracked) * 100) : 0,
+    slotMinutes,
+    slotsPerDay,
+  };
+}
+
+export function buildMissingIntervalKeys(validationReport, rawRows = []) {
+  const keys = new Set();
+  if (!validationReport || typeof validationReport !== "object") return keys;
+  const dateKeys = coverageDateKeysFromRows(rawRows);
+  const details = validationReport.details && typeof validationReport.details === "object"
+    ? validationReport.details
+    : {};
+  const labels = [];
+  if (Array.isArray(details.missing_interval_timestamps)) {
+    labels.push(...details.missing_interval_timestamps);
+  }
+  if (Array.isArray(details.gap_ranges)) {
+    for (const gap of details.gap_ranges) {
+      if (gap?.start) labels.push(gap.start);
+      if (gap?.interval) labels.push(gap.interval);
+    }
+  }
+  const messages = Array.isArray(validationReport.messages) ? validationReport.messages : [];
+  for (const item of messages) {
+    const msg = String(item?.message || "").trim();
+    if (!/^missing \d+ hourly/i.test(msg)) continue;
+    const afterColon = msg.split(":", 2)[1] || "";
+    const cleaned = afterColon.replace(/\(\+\d+ more\)\s*$/i, "").trim();
+    for (const part of cleaned.split(",")) {
+      const label = part.trim();
+      if (label) labels.push(label);
+    }
+  }
+  for (const label of labels) {
+    const parsed = validationIntervalIso(label, dateKeys);
+    if (Array.isArray(parsed)) {
+      parsed.forEach((iso) => keys.add(iso));
+    } else if (parsed) {
+      keys.add(parsed);
+    }
+  }
+  return keys;
+}
+
+/** Expand validation missing labels into display rows for issue breakdown. */
+export function expandMissingIntervalDetailRows(labels, rawRows = [], gapRanges = []) {
+  const dateKeys = coverageDateKeysFromRows(rawRows);
+  const rows = [];
+  const seen = new Set();
+  const missingTimestamps = new Set();
+
+  const normalizeTimestampKey = (timestamp) => {
+    const match = String(timestamp || "").match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
+    return match ? match[1] : String(timestamp || "").trim();
+  };
+
+  const pushRow = (timestamp, badgeLabel) => {
+    const key = `${normalizeTimestampKey(timestamp)}|${badgeLabel}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    rows.push({
+      timestamp,
+      movement: null,
+      lane: null,
+      badge: { label: badgeLabel },
+    });
+  };
+
+  for (const label of labels || []) {
+    const text = String(label || "").trim();
+    if (!text) continue;
+    const parsed = validationIntervalIso(text, dateKeys);
+    if (Array.isArray(parsed)) {
+      parsed.forEach((iso) => {
+        missingTimestamps.add(normalizeTimestampKey(iso));
+        pushRow(iso, "Missing interval");
+      });
+    } else if (parsed) {
+      missingTimestamps.add(normalizeTimestampKey(parsed));
+      pushRow(parsed, "Missing interval");
+    } else {
+      pushRow(text, "Missing interval");
+    }
+  }
+
+  for (const gap of gapRanges || []) {
+    const start = String(gap?.start || "").trim();
+    const end = String(gap?.end || "").trim();
+    if (!start) continue;
+    const badgeLabel = end ? `Gap ${start}–${end}` : "Gap range";
+    const parsed = validationIntervalIso(start, dateKeys);
+    const candidates = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : [start]);
+    for (const timestamp of candidates) {
+      if (missingTimestamps.has(normalizeTimestampKey(timestamp))) continue;
+      pushRow(timestamp, badgeLabel);
+    }
+  }
+
+  return rows;
 }

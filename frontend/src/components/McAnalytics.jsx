@@ -9,6 +9,7 @@ import McComparisonTab from "./mcAnalytics/McComparisonTab.jsx";
 import McPeakHoursTab from "./mcAnalytics/McPeakHoursTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
 import { MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED } from "../lib/featureFlags.js";
+import { useEffect } from "react";
 
 export default function McAnalytics({ analyticsRows, d }) {
   const data = useMcAnalyticsData(analyticsRows, {
@@ -38,7 +39,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     classData, classTotalCount,
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData,
     peakHoursData, hourlyVolumeData, hourOfDayDistribution, directionDistribution,
-    detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, volumeAnomalies,
+    detailInsights, summaryMetrics, dailyStatistics, suddenShiftMetrics, dataQuality, coverageTimeline, volumeAnomalies,
     noData,
   } = data;
 
@@ -60,6 +61,13 @@ export default function McAnalytics({ analyticsRows, d }) {
     setShowAnomaliesOnly,
     setTimeInterval,
   });
+
+  useEffect(() => {
+    const comparisonAvailable = kind === "class" && direction === "all";
+    if (chartTab === "comparison" && !comparisonAvailable) {
+      setChartTab("overview");
+    }
+  }, [chartTab, kind, direction, setChartTab]);
 
   if (!analyticsRows.length) {
     return (
@@ -204,7 +212,6 @@ export default function McAnalytics({ analyticsRows, d }) {
               rows={rows}
               minIntervalMinutes={minIntervalMinutes}
               peakHoursData={peakHoursData}
-              hourlyVolumeData={hourlyVolumeData}
               detailInsights={detailInsights}
               dailyStatistics={dailyStatistics}
             />
@@ -216,6 +223,7 @@ export default function McAnalytics({ analyticsRows, d }) {
               theme={theme}
               dataQuality={dataQuality}
               suddenShiftMetrics={suddenShiftMetrics}
+              coverageTimeline={coverageTimeline}
             />
           )}
         </>
