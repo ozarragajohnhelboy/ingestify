@@ -9,6 +9,7 @@ import McComparisonTab from "./mcAnalytics/McComparisonTab.jsx";
 import McPeakHoursTab from "./mcAnalytics/McPeakHoursTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
 import { MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED } from "../lib/featureFlags.js";
+import { useEffect } from "react";
 
 export default function McAnalytics({ analyticsRows, d }) {
   const data = useMcAnalyticsData(analyticsRows, {
@@ -60,6 +61,13 @@ export default function McAnalytics({ analyticsRows, d }) {
     setShowAnomaliesOnly,
     setTimeInterval,
   });
+
+  useEffect(() => {
+    const comparisonAvailable = kind === "class" && direction === "all";
+    if (chartTab === "comparison" && !comparisonAvailable) {
+      setChartTab("overview");
+    }
+  }, [chartTab, kind, direction, setChartTab]);
 
   if (!analyticsRows.length) {
     return (

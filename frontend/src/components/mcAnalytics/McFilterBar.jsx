@@ -234,6 +234,17 @@ function ExportLabel({ d, children }) {
   );
 }
 
+// ─── Step badge used inside export panel ──────────────────────────────────────
+function StepBadge({ n, d }) {
+  return (
+    <span className={`inline-flex items-center justify-center w-[18px] h-[18px] rounded-full text-[9px] font-black shrink-0 tabular-nums select-none ${
+      d ? "bg-blue-500/20 text-blue-400" : "bg-blue-100 text-blue-600"
+    }`}>
+      {n}
+    </span>
+  );
+}
+
 // ─── Main component ────────────────────────────────────────────────────────────
 
 export default function McFilterBar({
@@ -346,6 +357,7 @@ export default function McFilterBar({
       setExportKindChoice(detectedReportType === "class" ? "class" : "volume");
     }
   }, [isCurrentFileScope, detectedReportType]);
+
   const useDirectionScope    = exportScope === "location_directions";
   const useAllLocationsScope = exportScope === "project_locations";
   const useMultiSheetExport  = useDirectionScope || useAllLocationsScope;
@@ -1028,7 +1040,7 @@ export default function McFilterBar({
         }`}>
 
           {/* Panel header */}
-          <div className={`flex items-center border-b px-3 py-2 ${
+          <div className={`flex items-center border-b px-4 py-2.5 ${
             d ? "border-slate-800 bg-slate-900/80" : "border-slate-200 bg-slate-50"
           }`}>
             <span className={`text-[10px] font-bold uppercase tracking-wider ${
@@ -1203,42 +1215,56 @@ export default function McFilterBar({
             </div>
           )}
 
-          {/* ── EXPORT PANEL (MODERNIZED UX) ───────────────────────────── */}
+          {/* ── EXPORT PANEL (REDESIGNED) ───────────────────────────────── */}
           {advPanel === "export" && (
-            <div className={`p-4 ${d ? "bg-slate-900/50" : "bg-slate-50/50"}`}>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                
-                {/* Column 1: Scope & Type */}
-                <div className="flex flex-col gap-5">
-                  
-                  {/* Export Scope */}
+            <div className={`p-5 ${d ? "bg-slate-900/40" : "bg-slate-50/60"}`}>
+              <div className="grid grid-cols-1 md:grid-cols-[1fr_1.5fr] gap-8">
+
+                {/* ═══ LEFT: Scope + Data Type ═══════════════════════════ */}
+                <div className="flex flex-col gap-6">
+
+                  {/* ① Data Scope */}
                   <div>
-                    <ExportLabel d={d}>Data Scope</ExportLabel>
-                    <div className="flex flex-col gap-2 mt-2">
+                    <div className="flex items-center gap-2 mb-3">
+                      <StepBadge n="1" d={d} />
+                      <ExportLabel d={d}>Data Scope</ExportLabel>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
                       {SCOPE_OPTIONS.map((opt) => {
                         const active = exportScope === opt.id;
                         return (
                           <button
                             key={opt.id}
                             onClick={() => setExportScope(opt.id)}
-                            className={`relative flex items-start gap-3 p-3 rounded-xl border text-left transition-all overflow-hidden ${
+                            className={`flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left transition-all ${
                               active
-                                ? d ? "border-blue-500 bg-blue-500/10 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.3)]" 
-                                    : "border-blue-500 bg-blue-50 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.3)]"
-                                : d ? "border-slate-700 bg-slate-800/40 hover:bg-slate-800 hover:border-slate-600" 
-                                    : "border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300"
+                                ? d
+                                  ? "border-blue-500/60 bg-blue-500/10 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.25)]"
+                                  : "border-blue-400 bg-blue-50 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.2)]"
+                                : d
+                                  ? "border-slate-700/70 bg-slate-800/30 hover:bg-slate-800/60 hover:border-slate-600"
+                                  : "border-slate-200 bg-white hover:bg-slate-50/80 hover:border-slate-300"
                             }`}
                           >
-                            <div className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
-                              active ? "border-blue-500" : d ? "border-slate-500" : "border-slate-300"
+                            {/* Radio dot */}
+                            <div className={`w-3.5 h-3.5 rounded-full border-[1.5px] flex items-center justify-center shrink-0 transition-colors ${
+                              active ? "border-blue-500" : d ? "border-slate-600" : "border-slate-300"
                             }`}>
-                              {active && <div className="w-2 h-2 rounded-full bg-blue-500" />}
+                              {active && <div className="w-1.5 h-1.5 rounded-full bg-blue-500" />}
                             </div>
-                            <div className="flex flex-col">
-                              <span className={`text-[12px] font-bold ${active ? "text-blue-600 dark:text-blue-400" : d ? "text-slate-200" : "text-slate-700"}`}>
+                            <div className="flex flex-col min-w-0">
+                              <span className={`text-[11px] font-semibold leading-tight ${
+                                active
+                                  ? d ? "text-blue-300" : "text-blue-700"
+                                  : d ? "text-slate-200" : "text-slate-700"
+                              }`}>
                                 {opt.name}
                               </span>
-                              <span className={`text-[10px] mt-0.5 ${active ? (d ? "text-blue-300/80" : "text-blue-700/70") : d ? "text-slate-400" : "text-slate-500"}`}>
+                              <span className={`text-[10px] mt-0.5 leading-tight ${
+                                active
+                                  ? d ? "text-blue-400/70" : "text-blue-600/60"
+                                  : d ? "text-slate-500" : "text-slate-400"
+                              }`}>
                                 {opt.hint}
                               </span>
                             </div>
@@ -1248,40 +1274,65 @@ export default function McFilterBar({
                     </div>
                   </div>
 
-                  {/* Report Type */}
+                  {/* ② Data Type */}
                   <div>
-                    <ExportLabel d={d}>Report Data Type</ExportLabel>
-                    <div className="relative mt-2">
-                      <select
-                        value={isCurrentFileScope ? detectedReportType : exportKindChoice}
-                        onChange={(e) => setExportKindChoice(e.target.value)}
-                        disabled={isCurrentFileScope}
-                        className={`appearance-none w-full text-[11px] rounded-lg border pl-3 pr-8 py-2.5 font-semibold outline-none transition-colors focus:ring-2 focus:ring-blue-500/50 ${
-                          d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
-                        } ${isCurrentFileScope ? "opacity-60 cursor-not-allowed" : ""}`}
-                      >
-                        <option value="class">Class only</option>
-                        <option value="volume">Volume only</option>
-                        <option value="all">Both class and volume</option>
-                      </select>
-                      <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
-                        <svg className={`w-3.5 h-3.5 ${d ? "text-slate-500" : "text-slate-400"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                        </svg>
-                      </div>
+                    <div className="flex items-center gap-2 mb-3">
+                      <StepBadge n="2" d={d} />
+                      <ExportLabel d={d}>Data Type</ExportLabel>
+                      {isCurrentFileScope && (
+                        <span className={`ml-auto text-[9px] font-semibold px-1.5 py-0.5 rounded-md ${
+                          d ? "bg-slate-700/80 text-slate-400" : "bg-slate-100 text-slate-500"
+                        }`}>
+                          auto-detected
+                        </span>
+                      )}
                     </div>
+                    <div className={`grid grid-cols-3 p-0.5 rounded-xl border ${
+                      d ? "bg-slate-800/80 border-slate-700/80" : "bg-slate-100 border-slate-200"
+                    }`}>
+                      {[
+                        { value: "volume", label: "Volume" },
+                        { value: "class",  label: "Class"  },
+                        { value: "all",    label: "Both"   },
+                      ].map((opt) => {
+                        const effective = isCurrentFileScope ? detectedReportType : exportKindChoice;
+                        const active    = effective === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            onClick={() => !isCurrentFileScope && setExportKindChoice(opt.value)}
+                            disabled={isCurrentFileScope}
+                            className={`py-2 rounded-[10px] text-[11px] font-bold transition-all ${
+                              active
+                                ? d ? "bg-slate-700 text-white shadow-sm" : "bg-white text-slate-800 shadow-sm"
+                                : d ? "text-slate-500 hover:text-slate-300" : "text-slate-400 hover:text-slate-600"
+                            } ${isCurrentFileScope ? "cursor-default pointer-events-none" : "cursor-pointer"}`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {isCurrentFileScope && (
+                      <p className={`mt-1.5 text-[9px] leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
+                        Inferred from active file. Switch scope to override.
+                      </p>
+                    )}
                   </div>
 
                 </div>
 
-                {/* Column 2: Format & Action */}
+                {/* ═══ RIGHT: Format + Filename + Actions ════════════════ */}
                 <div className="flex flex-col gap-5">
-                  
-                  {/* Format Selector */}
+
+                  {/* ③ Output Format */}
                   {!isCsvOnlyMode && (
                     <div>
-                      <ExportLabel d={d}>2. Output Format</ExportLabel>
-                      <div className="grid grid-cols-5 gap-2 mt-2">
+                      <div className="flex items-center gap-2 mb-3">
+                        <StepBadge n="3" d={d} />
+                        <ExportLabel d={d}>Output Format</ExportLabel>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1.5">
                         {exportFormats.map((fmt) => {
                           const active = exportFormat === fmt.value;
                           return (
@@ -1289,29 +1340,44 @@ export default function McFilterBar({
                               key={fmt.value}
                               onClick={() => setExportFormat(fmt.value)}
                               title={FORMAT_META[fmt.value]?.desc}
-                              className={`flex flex-col items-center justify-center gap-1.5 py-2.5 px-1 rounded-xl border transition-all ${
+                              className={`flex flex-col items-center justify-center gap-1.5 py-3 rounded-xl border transition-all ${
                                 active
-                                  ? d ? "border-blue-500 bg-blue-500/15 text-blue-400 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.3)]"
-                                      : "border-blue-500 bg-blue-50 text-blue-600 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.2)]"
-                                  : d ? "border-slate-700 bg-slate-800/40 hover:bg-slate-800 hover:border-slate-600 text-slate-400 hover:text-slate-200"
-                                      : "border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-500 hover:text-slate-700"
+                                  ? d
+                                    ? "border-blue-500/60 bg-blue-500/10 text-blue-400 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.25)]"
+                                    : "border-blue-400 bg-blue-50 text-blue-600 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.2)]"
+                                  : d
+                                    ? "border-slate-700/70 bg-slate-800/30 text-slate-400 hover:bg-slate-800 hover:border-slate-600 hover:text-slate-200"
+                                    : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:border-slate-300 hover:text-slate-700"
                               }`}
                             >
                               <ExportFormatIcon format={fmt.value} active={active} d={d} />
-                              <span className={`text-[9px] font-bold uppercase tracking-wider ${active ? "text-inherit" : ""}`}>
-                                {fmt.label}
-                              </span>
+                              <span className="text-[9px] font-bold uppercase tracking-wider">{fmt.label}</span>
+                              {/* Active indicator dot */}
+                              <div className={`w-1 h-1 rounded-full transition-opacity ${
+                                active
+                                  ? d ? "bg-blue-400 opacity-100" : "bg-blue-500 opacity-100"
+                                  : "opacity-0"
+                              }`} />
                             </button>
                           );
                         })}
                       </div>
+                      {/* Inline format description */}
+                      {FORMAT_META[exportFormat]?.desc && (
+                        <p className={`mt-2 text-[9px] leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
+                          {FORMAT_META[exportFormat].desc}
+                        </p>
+                      )}
                     </div>
                   )}
 
-                  {/* Filename Input */}
+                  {/* ④ Filename */}
                   <div>
-                    <ExportLabel d={d}>Filename</ExportLabel>
-                    <div className={`flex items-center mt-2 rounded-lg border overflow-hidden transition-all focus-within:ring-2 focus-within:ring-blue-500/50 focus-within:border-blue-500 ${
+                    <div className="flex items-center gap-2 mb-3">
+                      <StepBadge n={isCsvOnlyMode ? "3" : "4"} d={d} />
+                      <ExportLabel d={d}>Filename</ExportLabel>
+                    </div>
+                    <div className={`flex items-center rounded-xl border overflow-hidden transition-colors focus-within:ring-2 focus-within:ring-blue-500/40 focus-within:border-blue-500 ${
                       d ? "bg-slate-800 border-slate-700" : "bg-white border-slate-300"
                     }`}>
                       <input
@@ -1319,38 +1385,38 @@ export default function McFilterBar({
                         placeholder={defaultFileBaseName || "metrocount-export"}
                         value={customFileName}
                         onChange={(e) => setCustomFileName(e.target.value)}
-                        className={`w-full text-[11px] px-3 py-2.5 outline-none font-mono font-medium border-0 bg-transparent ${
+                        className={`flex-1 text-[11px] px-3 py-2.5 outline-none font-mono font-medium bg-transparent ${
                           d ? "text-slate-200 placeholder:text-slate-600" : "text-slate-700 placeholder:text-slate-400"
                         }`}
                       />
-                      <span className={`text-[11px] px-3 py-2.5 font-mono font-bold border-l shrink-0 ${
-                        d ? "border-slate-700 bg-slate-800 text-slate-400" : "border-slate-200 bg-slate-50 text-slate-500"
+                      <span className={`text-[11px] px-3 py-2.5 font-mono font-bold border-l shrink-0 select-none ${
+                        d ? "border-slate-700 bg-slate-800/80 text-slate-400" : "border-slate-200 bg-slate-50 text-slate-500"
                       }`}>
                         {exportFileExtension}
                       </span>
                     </div>
                   </div>
 
-                  {/* Workbook Layout Segment (Only for Multi-Location) */}
+                  {/* Workbook Layout — conditional on all-locations scope */}
                   {useAllLocationsScope && (
                     <div>
                       <ExportLabel d={d}>Workbook Layout</ExportLabel>
-                      <div className={`flex p-0.5 mt-2 rounded-lg border ${
-                        d ? "bg-slate-800/80 border-slate-700" : "bg-slate-100 border-slate-200"
+                      <div className={`grid grid-cols-2 p-0.5 mt-2.5 rounded-xl border ${
+                        d ? "bg-slate-800/80 border-slate-700/80" : "bg-slate-100 border-slate-200"
                       }`}>
                         {[
-                          { id: "single", name: "One Master File" },
-                          { id: "per_location", name: "File Per Location" },
+                          { id: "single",       name: "One master file"   },
+                          { id: "per_location", name: "File per location" },
                         ].map((opt) => {
                           const active = exportFileLayout === opt.id;
                           return (
                             <button
                               key={opt.id}
                               onClick={() => setExportFileLayout(opt.id)}
-                              className={`flex-1 text-[11px] py-2 rounded-md font-bold transition-all ${
+                              className={`py-2 rounded-[10px] text-[11px] font-bold transition-all ${
                                 active
                                   ? d ? "bg-slate-700 text-white shadow-sm" : "bg-white text-slate-800 shadow-sm"
-                                  : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                                  : d ? "text-slate-500 hover:text-slate-300" : "text-slate-400 hover:text-slate-700"
                               }`}
                             >
                               {opt.name}
@@ -1361,22 +1427,23 @@ export default function McFilterBar({
                     </div>
                   )}
 
-                  {/* Run Export Button */}
-                  <div className="mt-auto pt-2 space-y-2">
+                  {/* ─── Primary Action ──────────────────────────────────── */}
+                  <div className="mt-auto">
                     <button
                       onClick={handleExport}
                       disabled={exportLoading || rawExportLoading}
-                      className={`w-full py-3 rounded-xl font-bold text-[12px] shadow-sm flex items-center justify-center gap-2 transition-all ${
+                      className={`w-full py-3 rounded-xl font-bold text-[12px] flex items-center justify-center gap-2 transition-all ${
                         exportLoading
-                          ? d ? "bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700" 
-                              : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
-                          : "bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white shadow-emerald-500/20 hover:shadow-emerald-500/40"
+                          ? d
+                            ? "bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700/80"
+                            : "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
+                          : "bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white shadow-sm shadow-emerald-700/20 hover:shadow-md hover:shadow-emerald-600/25"
                       }`}
                     >
                       {exportLoading ? (
                         <>
                           <span className="w-4 h-4 rounded-full border-[2.5px] border-current border-t-transparent animate-spin" />
-                          Generating Export…
+                          Generating export…
                         </>
                       ) : (
                         <>
@@ -1390,61 +1457,70 @@ export default function McFilterBar({
                       )}
                     </button>
 
-                    <div>
-                      <ExportLabel d={d}>Raw Source Format</ExportLabel>
-                      <div className={`flex p-0.5 mt-2 rounded-lg border ${
-                        d ? "bg-slate-800/80 border-slate-700" : "bg-slate-100 border-slate-200"
-                      }`}>
-                        {[
-                          { id: "txt", name: ".txt" },
-                          { id: "prn", name: ".prn" },
-                        ].map((opt) => {
-                          const active = rawExportFormat === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setRawExportFormat(opt.id)}
-                              className={`flex-1 text-[11px] py-2 rounded-md font-bold transition-all ${
-                                active
-                                  ? d ? "bg-slate-700 text-white shadow-sm" : "bg-white text-slate-800 shadow-sm"
-                                  : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                              }`}
-                            >
-                              {opt.name}
-                            </button>
-                          );
-                        })}
+                    {/* ─── Secondary: Raw Source ─────────────────────────── */}
+                    <div className={`mt-4 pt-4 border-t ${d ? "border-slate-800" : "border-slate-200"}`}>
+                      <div className="flex items-center justify-between mb-2.5">
+                        <span className={`text-[10px] font-bold uppercase tracking-widest ${
+                          d ? "text-slate-500" : "text-slate-400"
+                        }`}>
+                          Raw Source File
+                        </span>
+                        {/* .txt / .prn toggle */}
+                        <div className={`flex p-0.5 rounded-lg border ${
+                          d ? "bg-slate-800 border-slate-700/80" : "bg-slate-100 border-slate-200"
+                        }`}>
+                          {[
+                            { id: "txt", label: ".txt" },
+                            { id: "prn", label: ".prn" },
+                          ].map((opt) => {
+                            const active = rawExportFormat === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setRawExportFormat(opt.id)}
+                                className={`text-[10px] px-2.5 py-0.5 rounded-md font-bold transition-all ${
+                                  active
+                                    ? d ? "bg-slate-600 text-white shadow-sm" : "bg-white text-slate-800 shadow-sm"
+                                    : d ? "text-slate-500 hover:text-slate-300" : "text-slate-400 hover:text-slate-700"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
-
-                    <button
-                      onClick={handleRawExport}
-                      disabled={rawExportLoading || exportLoading}
-                      title="Download original source from dim_job_trans.payload.raw_text"
-                      className={`w-full py-2.5 rounded-xl font-bold text-[11px] flex items-center justify-center gap-2 transition-all border ${
-                        rawExportLoading
-                          ? d ? "bg-slate-800 text-slate-500 cursor-not-allowed border-slate-700"
+                      <button
+                        onClick={handleRawExport}
+                        disabled={rawExportLoading || exportLoading}
+                        title="Download original source from dim_job_trans.payload.raw_text"
+                        className={`w-full py-2.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-2 transition-all border ${
+                          rawExportLoading
+                            ? d
+                              ? "bg-slate-800 text-slate-500 cursor-not-allowed border-slate-700/80"
                               : "bg-slate-100 text-slate-400 cursor-not-allowed border-slate-200"
-                          : d ? "bg-slate-800/60 border-slate-600 text-slate-200 hover:bg-slate-700 hover:border-slate-500"
-                              : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50 hover:border-slate-400"
-                      }`}
-                    >
-                      {rawExportLoading ? (
-                        <>
-                          <span className="w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
-                          Fetching Raw File…
-                        </>
-                      ) : (
-                        <>
-                          <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                            <polyline points="14 2 14 8 20 8"/>
-                          </svg>
-                          Export Raw Source (.txt / .prn)
-                        </>
-                      )}
-                    </button>
+                            : d
+                              ? "bg-slate-800/50 border-slate-700/80 text-slate-300 hover:bg-slate-700/70 hover:border-slate-600 hover:text-slate-100"
+                              : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50 hover:border-slate-400 hover:text-slate-800"
+                        }`}
+                      >
+                        {rawExportLoading ? (
+                          <>
+                            <span className="w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+                            Fetching…
+                          </>
+                        ) : (
+                          <>
+                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                              <polyline points="14 2 14 8 20 8"/>
+                            </svg>
+                            Download Original Source ({rawExportFormat.toUpperCase()})
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                 </div>

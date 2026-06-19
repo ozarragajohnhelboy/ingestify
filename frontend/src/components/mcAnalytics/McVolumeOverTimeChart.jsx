@@ -7,7 +7,7 @@ import {
 } from "recharts";
 import { buildGapSpans, chartYAxisDomain } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
-import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels } from "./McChartPrimitives.jsx";
+import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
 
 const MAX_INTERVALS_PER_VIEW = 12;
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
@@ -57,7 +57,7 @@ export default function McVolumeOverTimeChart({
             }}
           >
             ⚠ {anomaly.type === "flatline"
-              ? `Flatline: flat at 0 from ${anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} · ${anomaly.length} interval${anomaly.length === 1 ? "" : "s"}`
+              ? `Flatline: flat at 0 for ${anomaly.length} interval${anomaly.length === 1 ? "" : "s"}`
               : `${anomaly.type === "spike" ? "Spike" : "Drop"}: ${anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → ${anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()} (${anomaly.pctChange > 0 ? "+" : ""}${anomaly.pctChange}%)`}
           </p>
         )}
@@ -176,7 +176,7 @@ export default function McVolumeOverTimeChart({
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
             <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
             <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-            <Tooltip content={anomalyTip} />
+            <Tooltip {...instantTooltipProps} content={anomalyTip} />
             {gapReferenceAreas}
             <Area
               type="monotone"
@@ -219,7 +219,7 @@ export default function McVolumeOverTimeChart({
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
             <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
             <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-            <Tooltip content={anomalyTip} />
+            <Tooltip {...instantTooltipProps} content={anomalyTip} />
             {gapReferenceAreas}
             <Line
               type="monotone"
@@ -312,7 +312,7 @@ export default function McVolumeOverTimeChart({
                 </div>
                 {anomaly.type === "flatline" ? (
                   <div className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                    flat at 0 from {anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
+                    flat at 0 · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
                   </div>
                 ) : (
                   <>

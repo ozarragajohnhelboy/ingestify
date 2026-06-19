@@ -16,6 +16,7 @@ import {
   computeMcDailyStatistics,
   computeIntervalCoverageTimeline,
   buildMissingIntervalKeys,
+  expandMissingIntervalDetailRows,
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
@@ -124,18 +125,20 @@ function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") 
   };
 }
 
-function buildMissingDataRows(details, rowDetails) {
+function buildMissingDataRows(details, rowDetails, rawRows = []) {
   const missingIntervalTimestamps = Array.isArray(details.missing_interval_timestamps)
     ? details.missing_interval_timestamps.map((label) => String(label || "").trim()).filter(Boolean)
     : [];
+  const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
+
+  const intervalRows = expandMissingIntervalDetailRows(
+    missingIntervalTimestamps,
+    rawRows,
+    gapRanges,
+  );
 
   return [
-    ...missingIntervalTimestamps.map((label) => ({
-      timestamp: label,
-      movement: null,
-      lane: null,
-      badge: { label: "Missing interval" },
-    })),
+    ...intervalRows,
     ...rowDetails.nullValueRows.map((row) => ({
       timestamp: row.timestamp,
       movement: row.movement,
@@ -197,13 +200,13 @@ function buildDataQualityFromValidationReport(
 
   if (!report || typeof report !== "object") {
     const duplicateFallbackCount = kind === "class" ? 0 : rowDetails.duplicateTimestamps.length;
+    const missingDataRows = buildMissingDataRows({}, rowDetails, rawRows);
     fallback.issueBreakdown = emptyBreakdown.map((item) => ({
       ...item,
       count: item.key === "missing_timestamps"
         ? rowDetails.missingTimestampRows.length
         : item.key === "missing_data"
-          ? rowDetails.nullValueRows.length
-            + rowDetails.nonNumericalValueRows.length
+          ? missingDataRows.length
           : item.key === "negative_values"
             ? rowDetails.negativeValueRows.length
           : item.key === "duplicate_timestamps"
@@ -211,7 +214,7 @@ function buildDataQualityFromValidationReport(
             : item.count,
     }));
     fallback.missingTimestamps = fallback.issueBreakdown.find((item) => item.key === "missing_timestamps")?.count || 0;
-    fallback.missingDataRows = buildMissingDataRows({}, rowDetails);
+    fallback.missingDataRows = missingDataRows;
     fallback.duplicateTimestamps = kind === "class" ? [] : rowDetails.duplicateTimestamps;
     fallback.totalIssues = fallback.issueBreakdown.reduce((sum, item) => sum + item.count, 0);
     fallback.qualityScore = computeQualityScore(fallback.totalIssues, fallback.totalRows);
@@ -233,12 +236,12 @@ function buildDataQualityFromValidationReport(
     ? reportDuplicateCount
     : (kind === "class" ? 0 : rowDetails.duplicateTimestamps.length);
   const missingTimestampCount = Number(details.missing_timestamp_count) || rowDetails.missingTimestampRows.length;
-  const missingDataCount = Number(details.missing_data_count) || (
-    (Number(details.missing_interval_count) || missingIntervalTimestamps.length)
-    + (Number(details.time_gap_count) || gapRanges.length || parseGapCountFromMessages(messages))
-    + (Number(details.null_count_values) || rowDetails.nullValueRows.length)
-    + (Number(details.non_numeric_count_values) || rowDetails.nonNumericalValueRows.length)
+  const missingDataRows = buildMissingDataRows(
+    { ...details, missing_interval_timestamps: missingIntervalTimestamps, gap_ranges: gapRanges },
+    rowDetails,
+    rawRows,
   );
+  const missingDataCount = missingDataRows.length;
   const negativeValueCount = Number(details.negative_count_values) || rowDetails.negativeValueRows.length;
 
   const countByKey = {
@@ -260,7 +263,9 @@ function buildDataQualityFromValidationReport(
     const backendItem = backendByKey.get(spec.key);
     const count = spec.key === "sudden_rise" || spec.key === "sudden_drop" || spec.key === "flatlines"
       ? countByKey[spec.key]
-      : Number(backendItem?.count ?? countByKey[spec.key]) || 0;
+      : spec.key === "missing_data"
+        ? missingDataCount
+        : Number(backendItem?.count ?? countByKey[spec.key]) || 0;
     return {
       key: spec.key,
       label: String(backendItem?.label || spec.label),
@@ -269,10 +274,6 @@ function buildDataQualityFromValidationReport(
   });
 
   const totalIssues = issueBreakdown.reduce((sum, item) => sum + item.count, 0);
-  const missingDataRows = buildMissingDataRows(
-    { ...details, missing_interval_timestamps: missingIntervalTimestamps, gap_ranges: gapRanges },
-    rowDetails,
-  );
 
   return {
     ...fallback,
@@ -302,10 +303,6 @@ function parseMissingIntervalsFromMessages(messages) {
     }
   }
   return labels;
-}
-
-function parseGapCountFromMessages(messages) {
-  return messages.filter((item) => /^gap \d+min:/i.test(String(item?.message || "").trim())).length;
 }
 
 export function resetFilters(setters) {
@@ -866,17 +863,11 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       if (r.count_value == null) { byHour[hour].hasNull = true; }
       else { byHour[hour].sum += r.count_value; byHour[hour].hasData = true; }
     }
-    const anyHourHasRows = byHour.some((v) => v.hasData || v.hasNull);
-    if (anyHourHasRows && !showAnomaliesOnly) {
-      byHour.forEach((v) => {
-        if (!v.hasData && !v.hasNull) v.hasNull = true;
-      });
-    }
     const mapped = byHour.map((v, h) => ({
       hour: fmtHour(h),
       label: fmtHour(h),
       hourNum: h,
-      count: v.hasData ? v.sum : (v.hasNull ? null : 0),
+      count: v.hasNull ? null : (v.hasData ? v.sum : 0),
     }));
     if (showAnomaliesOnly) {
       return mapped.filter((item) => item.count != null && item.count !== 0);
@@ -970,9 +961,12 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [activeFile?.validation_report, suddenShiftMetrics, rawRows, kind, activeTransId]);
 
   const coverageTimeline = useMemo(() => {
-    const missingKeys = buildMissingIntervalKeys(activeFile?.validation_report);
-    return computeIntervalCoverageTimeline(rawRows, missingKeys, { days: DAYS });
-  }, [rawRows, activeFile?.validation_report]);
+    const missingKeys = buildMissingIntervalKeys(activeFile?.validation_report, rawRows);
+    return computeIntervalCoverageTimeline(rawRows, missingKeys, {
+      days: DAYS,
+      slotMinutes: minIntervalMinutes >= 60 ? 60 : 15,
+    });
+  }, [rawRows, activeFile?.validation_report, minIntervalMinutes]);
 
   const volumeAnomalies = useMemo(() => {
     if (!showAnomaliesOnly) return suddenShiftMetrics;
