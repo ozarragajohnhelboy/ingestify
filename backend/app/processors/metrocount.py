@@ -11,9 +11,6 @@ if TYPE_CHECKING:
 
 _KIND_CLASS = "class"
 _KIND_VOLUME = "volume"
-_PREUPLOAD_IGNORED_UPLOAD_ERRORS = {
-    "Missing MetroCount Traffic Executive header",
-}
 MC_DIM_JOB_TRANS_SOURCE = "mc"
 MC_DIM_JOB_TRANS_TYPE = "source_file"
 MC_DIM_JOB_TRANS_SOURCES = (MC_DIM_JOB_TRANS_SOURCE, "mc_txt", "mc_txt_api")
@@ -90,14 +87,15 @@ _CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:-?\d+\s+){12
 _CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:-?\d{4}\s+){12}-?\d{4})\s*$")
 _TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(-?\d+)\s+(-?\d+)\s*$")
 _TWO_TUBE_ROW_ZERO_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+0\s+(\d{4})\s+(-?\d+)\s*$")
+_TWO_TUBE_ROW_ONE_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+1\s+(\d{4})\s+(-?\d+)\s*$")
 _TWO_TUBE_DATA_ROW_RE = re.compile(
-    r"^(\d{2})\s+(\d{2})\s+([02])\s+(\d{4})\s+(-?\d+)(?:\s+(-?\d+))?\s*$"
+    r"^(\d{2})\s+(\d{2})\s+([012])\s+(\d{4})\s+(-?\d+)(?:\s+(-?\d+))?\s*$"
 )
 
 
 def _is_integer_count_token(token: str | None) -> bool:
     return bool(re.fullmatch(r"-?\d+", str(token or "").strip()))
-_TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+2\b")
+_TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+[12]\b")
 _TWO_TUBE_HEADER_LINE1_ALT_RE = re.compile(r"\b\d{2}\s+0000\s+\d{6}\b")
 _TWO_TUBE_HEADER_RANGE_RE = re.compile(
     r"\b(\d{4})\s+(\d{6})\s+(\d{4})\s+(\d{6})\s+(\d{4})\b"
@@ -108,6 +106,16 @@ _TWO_TUBE_HEADER_LINE2_ALT_RE = re.compile(r"^(?:\d{4}\s+){4,}\d{8}\s*$")
 _TWO_TUBE_QUOTED_SITE_NAME_RE = re.compile(r"^'([^']*)'")
 _TWO_TUBE_SITE_BOUND_RE = re.compile(r"\.([nesw]{2})\.", re.IGNORECASE)
 _TWO_TUBE_TOWARD_MOVEMENT = {"N": "NT", "S": "ST", "E": "ET", "W": "WT"}
+_PRN_SITE_BOUND_ABBREV = {
+    "NB": "NT",
+    "SB": "ST",
+    "EB": "ET",
+    "WB": "WT",
+    "NT": "NT",
+    "ST": "ST",
+    "ET": "ET",
+    "WT": "WT",
+}
 _EIGHT_DIGIT_TOKEN_RE = re.compile(r"\b([0-9]{8})\b")
 _DT_FORMATS = ["%H:%M %A, %B %d, %Y", "%H:%M %A, %b %d, %Y"]
 
@@ -159,10 +167,16 @@ def _parse_two_tube_row_line(line: str) -> tuple[str, str, str] | None:
         lane_mode = match.group(3)
         hhmm = match.group(4)
         lane_1 = match.group(5)
-        lane_2 = match.group(6) if lane_mode == "2" else "0"
-        if lane_mode == "2" and lane_2 is None:
-            return None
+        if lane_mode == "2":
+            lane_2 = match.group(6)
+            if lane_2 is None:
+                return None
+        else:
+            lane_2 = "0"
         return hhmm, lane_1, lane_2
+    match = _TWO_TUBE_ROW_ONE_RE.match(line.strip())
+    if match:
+        return match.group(3), match.group(4), "0"
     match = _TWO_TUBE_ROW_RE.match(line.strip())
     if match:
         return match.group(3), match.group(4), match.group(5)
@@ -385,20 +399,39 @@ def _two_tube_date_token_from_header(header_line: str) -> str | None:
     return None
 
 
+def _movement_from_prn_site_label(site_label: str | None) -> str | None:
+    """Resolve a single movement from PRN site labels like 186.NB.IA.PD or 040.ew.sa.pd."""
+    match = _TWO_TUBE_SITE_BOUND_RE.search(str(site_label or ""))
+    if not match:
+        return None
+    pair = match.group(1).upper()
+    if len(pair) != 2:
+        return None
+    if pair in _PRN_SITE_BOUND_ABBREV:
+        return _PRN_SITE_BOUND_ABBREV[pair]
+    if pair[0] in _TWO_TUBE_TOWARD_MOVEMENT and pair[1] in _TWO_TUBE_TOWARD_MOVEMENT:
+        return _TWO_TUBE_TOWARD_MOVEMENT.get(pair[0])
+    return None
+
+
 def _two_tube_lane_movements_from_site_label(
     site_label: str | None,
 ) -> tuple[str | None, str | None]:
     """Peek PRN site labels encode lane bounds as .XY. (e.g. .ew. -> ET lane 1, WT lane 2)."""
-    match = _TWO_TUBE_SITE_BOUND_RE.search(str(site_label or ""))
-    if not match:
-        return None, None
-    pair = match.group(1).upper()
-    if len(pair) != 2:
-        return None, None
-    return (
-        _TWO_TUBE_TOWARD_MOVEMENT.get(pair[0]),
-        _TWO_TUBE_TOWARD_MOVEMENT.get(pair[1]),
-    )
+    label = str(site_label or "")
+    match = _TWO_TUBE_SITE_BOUND_RE.search(label)
+    if match:
+        pair = match.group(1).upper()
+        if len(pair) == 2:
+            return (
+                _TWO_TUBE_TOWARD_MOVEMENT.get(pair[0]),
+                _TWO_TUBE_TOWARD_MOVEMENT.get(pair[1]),
+            )
+    bound_match = re.search(r"\.([NSEW])B\.", label, re.IGNORECASE)
+    if bound_match:
+        movement = _TWO_TUBE_TOWARD_MOVEMENT.get(bound_match.group(1).upper())
+        return movement, None
+    return None, None
 
 
 def _is_valid_two_tube_direction_token(token: str | None) -> bool:
@@ -556,7 +589,11 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
             break
 
     lane_1_movement, lane_2_movement = _two_tube_lane_movements_from_site_label(site_label)
-    movement = lane_1_movement or _movement_from_direction_token(direction_token)
+    movement = (
+        lane_1_movement
+        or _movement_from_direction_token(direction_token)
+        or _movement_from_prn_site_label(site_label)
+    )
     dir_entry, dir_exit = _entry_exit_from_direction_token(direction_token)
     entry_name, exit_name = _entry_exit_from_movement(
         movement,
@@ -823,7 +860,7 @@ def validate_mc_upload_file(path: str | Path, *, original_filename: str | None =
     if kind == _KIND_CLASS:
         _validate_class_file(path, non_empty, source_name, errors, warnings)
     else:
-        _validate_volume_file(path, non_empty, errors, warnings)
+        _validate_volume_file(path, non_empty, errors, warnings, source_filename=source_name)
 
     return errors, warnings, kind
 
@@ -860,10 +897,13 @@ def validate_mc_preupload_file(
         return deduped_errors, kind
 
     parsed = parse_mc_txt_file(path)
-    if kind == _KIND_VOLUME and _is_two_tube_volume_file(path, parsed=parsed):
+    if kind == _KIND_VOLUME and (
+        _is_two_tube_volume_file(path, parsed=parsed)
+        or _is_volume_prn_source(original_filename)
+    ):
         if not parsed:
             header_window = [line.strip() for line in non_empty[:20]]
-            if _looks_like_two_tube_header(header_window):
+            if _looks_like_two_tube_header(header_window) or _is_volume_prn_source(original_filename):
                 return deduped_errors, kind
             add_error("File could not be parsed for pre-upload validation")
             return deduped_errors, kind
@@ -881,8 +921,6 @@ def validate_mc_preupload_file(
             original_filename=original_filename,
         )
         for message in upload_errors:
-            if message in _PREUPLOAD_IGNORED_UPLOAD_ERRORS:
-                continue
             add_error(message)
 
         kind = detected_kind or kind
@@ -919,8 +957,6 @@ def validate_mc_preupload_file(
         original_filename=original_filename,
     )
     for message in upload_errors:
-        if message in _PREUPLOAD_IGNORED_UPLOAD_ERRORS:
-            continue
         add_error(message)
 
     kind = detected_kind or kind
@@ -954,7 +990,7 @@ def _collect_two_tube_raw_lane_errors(path: str | Path) -> list[str]:
     """Schema-blocking lane count issues on raw two-tube tokens."""
     errors: list[str] = []
     non_numeric = 0
-    candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+(?:0|2)\s+(\d{4})\s+(\S+)(?:\s+(\S+))?\s*$")
+    candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+(?:0|1|2)\s+(\d{4})\s+(\S+)(?:\s+(\S+))?\s*$")
     lines = _read_lines(path)
     for line in lines:
         stripped = line.strip()
@@ -963,7 +999,9 @@ def _collect_two_tube_raw_lane_errors(path: str | Path) -> list[str]:
         candidate = candidate_re.match(stripped)
         if not candidate:
             continue
-        for token in (candidate.group(4), (candidate.group(5) or "0")):
+        lane_mode = stripped.split()[2] if len(stripped.split()) > 2 else ""
+        lane_2_default = "0" if lane_mode in {"0", "1"} else (candidate.group(5) or "0")
+        for token in (candidate.group(4), lane_2_default):
             cleaned = str(token or "").strip()
             if not cleaned or not _is_integer_count_token(cleaned):
                 non_numeric += 1
@@ -1172,16 +1210,38 @@ def _validate_class_file(
             break
 
 
+def _is_volume_prn_source(source_filename: str | None) -> bool:
+    name = str(source_filename or "")
+    return Path(name).suffix.lower() == ".prn"
+
+
+def _validate_two_tube_volume_rows(
+    parsed_two_tube: dict[str, Any],
+    warnings: list[str],
+) -> None:
+    seen_times: set[datetime] = set()
+    for row in parsed_two_tube.get("rows", []):
+        ts = row.get("interval_start")
+        if not isinstance(ts, datetime):
+            warnings.append("Two-tube volume row has invalid timestamp")
+            continue
+        if ts in seen_times:
+            warnings.append(f"Duplicate timestamp (two-tube): {ts.isoformat()}")
+        seen_times.add(ts)
+
+
 def _validate_volume_file(
     path: str | Path,
     non_empty_lines: list[str],
     errors: list[str],
     warnings: list[str],
+    *,
+    source_filename: str | None = None,
 ) -> None:
     malformed_samples: list[str] = []
 
     if any(_is_two_tube_data_row(line) for line in non_empty_lines):
-        candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+(?:0|2)\s+(\d{4})\s+(\S+)(?:\s+(\S+))?\s*$")
+        candidate_re = re.compile(r"^(\d{2})\s+(\d{2})\s+(?:0|1|2)\s+(\d{4})\s+(\S+)(?:\s+(\S+))?\s*$")
         for line in non_empty_lines:
             if line.startswith("*"):
                 continue
@@ -1189,7 +1249,8 @@ def _validate_volume_file(
             strict = _parse_two_tube_row_line(line)
             if candidate and not strict:
                 lane1_token = candidate.group(4).strip()
-                lane2_token = (candidate.group(5) or "0").strip()
+                lane_mode = line.split()[2] if len(line.split()) > 2 else ""
+                lane2_token = "0" if lane_mode in {"0", "1"} else (candidate.group(5) or "0").strip()
                 if not _is_integer_count_token(lane1_token) or not _is_integer_count_token(lane2_token):
                     if len(malformed_samples) < 3:
                         malformed_samples.append(line)
@@ -1203,22 +1264,16 @@ def _validate_volume_file(
         if not parsed_two_tube:
             warnings.append("Unable to parse two-tube volume rows")
             return
-        header_range = parsed_two_tube.get("header_range")
-        detected_semantics = parsed_two_tube.get("detected_time_semantics")
-        seen_times: set[datetime] = set()
-        for row in parsed_two_tube.get("rows", []):
-            ts = row.get("interval_start")
-            if not isinstance(ts, datetime):
-                warnings.append("Two-tube volume row has invalid timestamp")
-                continue
-            if ts in seen_times:
-                warnings.append(f"Duplicate timestamp (two-tube): {ts.isoformat()}")
-            seen_times.add(ts)
+        _validate_two_tube_volume_rows(parsed_two_tube, warnings)
+        return
+
+    if _is_volume_prn_source(source_filename):
+        parsed_two_tube = parse_mc_volume_two_tube_file(path)
+        if parsed_two_tube:
+            _validate_two_tube_volume_rows(parsed_two_tube, warnings)
         return
 
     lower_text = "\n".join(non_empty_lines).lower()
-    if "metrocount traffic executive" not in lower_text:
-        errors.append("Missing MetroCount Traffic Executive header")
     if "event list report" not in lower_text:
         errors.append("Missing Event List Report header")
 
@@ -1341,37 +1396,57 @@ def _mc_filename_tokens(filename: str | None) -> list[str]:
 
 
 def extract_mc_movement_from_filename(filename: str | None) -> str | None:
+    stem = Path(filename or "").stem.strip().upper()
+    if not stem:
+        return None
+
     parts = _mc_filename_tokens(filename)
-    if len(parts) < 2:
-        return None
-    token = parts[1].strip().upper()
-    # Accept N/S/E/W with optional digit (e.g. E2) or trailing B for bound suffix (e.g. EB, NB1)
-    match = re.fullmatch(r"([NSEW])B?(\d+)?", token)
-    if not match:
-        return None
-    direction = match.group(1)
-    return {
-        "N": "NT",
-        "S": "ST",
-        "E": "ET",
-        "W": "WT",
-    }.get(direction)
+    if len(parts) >= 2:
+        token = parts[1].strip().upper()
+        match = re.fullmatch(r"([NSEW])B?(\d+)?", token)
+        if match:
+            direction = match.group(1)
+            return {
+                "N": "NT",
+                "S": "ST",
+                "E": "ET",
+                "W": "WT",
+            }.get(direction)
+
+    match = re.match(r"^(\d+)([NSEW])B?(\d+)?$", stem)
+    if match:
+        direction = match.group(2)
+        return {
+            "N": "NT",
+            "S": "ST",
+            "E": "ET",
+            "W": "WT",
+        }.get(direction)
+    return None
 
 
 def extract_mc_lane_from_filename(filename: str | None) -> int | None:
     parts = _mc_filename_tokens(filename)
-    if len(parts) < 2:
-        return None
-    token = parts[1].strip().upper()
-    # Accept N/S/E/W with optional B suffix, then a lane digit (e.g. E2, EB2)
-    match = re.fullmatch(r"[NSEW]B?(\d+)", token)
-    if not match:
-        return None
-    try:
-        lane = int(match.group(1))
-    except ValueError:
-        return None
-    return lane if lane > 0 else None
+    if len(parts) >= 2:
+        token = parts[1].strip().upper()
+        # Accept N/S/E/W with optional B suffix, then a lane digit (e.g. E2, EB2)
+        match = re.fullmatch(r"[NSEW]B?(\d+)", token)
+        if match:
+            try:
+                lane = int(match.group(1))
+            except ValueError:
+                return None
+            return lane if lane > 0 else None
+
+    stem = Path(filename or "").stem.strip().upper()
+    compact = re.search(r"[NSEW]B?(\d+)$", stem)
+    if compact:
+        try:
+            lane = int(compact.group(1))
+        except ValueError:
+            return None
+        return lane if lane > 0 else None
+    return None
 
 
 def _parse_class_movement_pair(class_movement_pair: str | None) -> tuple[str, str] | None:

@@ -12,7 +12,8 @@ import {
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { processMetrocountBulkAsync } from "../api/metrocount.js";
 import { waitForJob } from "../api/jobs.js";
-import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
+import { friendlyTopLevelApiError, isRetryableUploadTimeoutError } from "../lib/uploadErrors.js";
+import { METROCOUNT_JOB_WAIT_TIMEOUT_MS } from "../lib/uploadTimeouts.js";
 
 const CLASS_MOVEMENT_PAIR_OPTIONS = new Set(["NT/ST", "ST/NT", "ET/WT", "WT/ET"]);
 const VOLUME_MOVEMENT_OPTIONS = new Set(["NT", "ST", "ET", "WT"]);
@@ -53,8 +54,46 @@ const MC_BULK_GROUP_CONCURRENCY = 3;
 const MC_PROGRESS_HOLD_PCT = 97;
 const MC_PROGRESS_FINAL_TICK_MS = 40;
 const MC_PROGRESS_FINAL_PAUSE_MS = 140;
-const MC_JOB_WAIT_TIMEOUT_MS = 360000;
 const MC_JOB_POLL_INTERVAL_MS = 1000;
+
+function mergeMetrocountRetryResult(prev, batch) {
+  if (!prev) return batch;
+  const retriedPaths = new Set(
+    (batch.txtItems || []).map((item) => String(item.fileName || item.file?.name || "")),
+  );
+  const remainingErrors = (prev.errorItems || []).filter(
+    (item) => !retriedPaths.has(String(item.path || "")),
+  );
+  return {
+    ...prev,
+    uploaded: [...(prev.uploaded || []), ...(batch.uploaded || [])],
+    dbRows: [...(prev.dbRows || []), ...(batch.dbRows || [])],
+    errorItems: [...remainingErrors, ...(batch.errorItems || [])],
+    skipped: [...(prev.skipped || []), ...(batch.skipped || [])],
+    total_files: prev.total_files || batch.total_files || 0,
+    bucket: "database",
+  };
+}
+
+function buildMetrocountRetryQueue(txtItems, errorItems, projectId, projectIdNotApplicable) {
+  const failedPaths = new Set(
+    (errorItems || []).map((item) => String(item.path || "").toLowerCase()),
+  );
+  if (!failedPaths.size) return [];
+  return txtItems
+    .filter((item) => failedPaths.has(String(item.fileName || item.file?.name || "").toLowerCase()))
+    .map((item) => ({
+      ...item,
+      projectId,
+      projectIdNotApplicable,
+    }));
+}
+
+function shouldFlagMetrocountNetworkIssue(err, errorItem = null) {
+  if (isLikelyNetworkError(err)) return true;
+  if (errorItem && isRetryableUploadTimeoutError(errorItem)) return true;
+  return false;
+}
 
 function delay(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -582,6 +621,7 @@ export async function uploadMetrocountQueue({
   keepLoading = false,
   onNetworkIssueChange = null,
   shouldAbort = null,
+  isRetry = false,
 }) {
   const throwIfAborted = () => {
     if (typeof shouldAbort === "function" && shouldAbort()) {
@@ -635,7 +675,9 @@ export async function uploadMetrocountQueue({
   setLoading(true);
   setNetworkIssue(false);
   setBannerAlert(null);
-  setResult(null);
+  if (!isRetry) {
+    setResult(null);
+  }
   setRetryQueue([]);
   setUploadProgress(null);
   const txtItems = metrocountPlan.tasks;
@@ -818,7 +860,7 @@ export async function uploadMetrocountQueue({
                 const status = await waitForJob(
                   jobId,
                   requestId,
-                  MC_JOB_WAIT_TIMEOUT_MS,
+                  METROCOUNT_JOB_WAIT_TIMEOUT_MS,
                   MC_JOB_POLL_INTERVAL_MS,
                   {
                     resilient: true,
@@ -833,14 +875,16 @@ export async function uploadMetrocountQueue({
                 );
                 const incomplete = metrocountJobIncompleteError(status);
                 if (incomplete) {
-                  errorItems.push({
+                  const failedItem = {
                     path: item.fileName || item.file.name,
                     projectId: displayProjectId,
                     summary: incomplete.summary,
                     technical: incomplete.technical,
                     kind: String(item.predictedKind || "").toLowerCase(),
                     source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
-                  });
+                  };
+                  errorItems.push(failedItem);
+                  if (shouldFlagMetrocountNetworkIssue(null, failedItem)) setNetworkIssue(true);
                   return;
                 }
                 const row = status?.result || {};
@@ -866,16 +910,17 @@ export async function uploadMetrocountQueue({
                 });
               } catch (jobErr) {
                 if (isRetryAbortError(jobErr)) throw jobErr;
-                if (isLikelyNetworkError(jobErr)) setNetworkIssue(true);
                 const { summary, technical } = friendlyTopLevelApiError(jobErr, requestId);
-                errorItems.push({
+                const failedItem = {
                   path: item.fileName || item.file.name,
                   projectId: displayProjectId,
                   summary,
                   technical,
                   kind: String(item.predictedKind || "").toLowerCase(),
                   source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
-                });
+                };
+                if (shouldFlagMetrocountNetworkIssue(jobErr, failedItem)) setNetworkIssue(true);
+                errorItems.push(failedItem);
               } finally {
                 markItemDone(item);
               }
@@ -883,7 +928,7 @@ export async function uploadMetrocountQueue({
           );
         } catch (batchErr) {
           if (isRetryAbortError(batchErr)) throw batchErr;
-          if (isLikelyNetworkError(batchErr)) setNetworkIssue(true);
+          if (shouldFlagMetrocountNetworkIssue(batchErr)) setNetworkIssue(true);
           // Fallback isolation for better operator visibility: enqueue one file per request.
           for (const item of task.items) {
             try {
@@ -908,7 +953,7 @@ export async function uploadMetrocountQueue({
                 const status = await waitForJob(
                   accepted.job_id,
                   requestId,
-                  MC_JOB_WAIT_TIMEOUT_MS,
+                  METROCOUNT_JOB_WAIT_TIMEOUT_MS,
                   MC_JOB_POLL_INTERVAL_MS,
                   {
                     resilient: true,
@@ -923,14 +968,16 @@ export async function uploadMetrocountQueue({
                 );
                 const incomplete = metrocountJobIncompleteError(status);
                 if (incomplete) {
-                  errorItems.push({
+                  const failedItem = {
                     path: item.fileName || item.file.name,
                     projectId: displayProjectId,
                     summary: incomplete.summary,
                     technical: incomplete.technical,
                     kind: String(item.predictedKind || "").toLowerCase(),
                     source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
-                  });
+                  };
+                  errorItems.push(failedItem);
+                  if (shouldFlagMetrocountNetworkIssue(null, failedItem)) setNetworkIssue(true);
                   markItemDone(item);
                   continue;
                 }
@@ -959,17 +1006,18 @@ export async function uploadMetrocountQueue({
               }
             } catch (singleErr) {
               if (isRetryAbortError(singleErr)) throw singleErr;
-              if (isLikelyNetworkError(singleErr)) setNetworkIssue(true);
               const parsedErr = singleErr || batchErr;
               const { summary, technical } = friendlyTopLevelApiError(parsedErr, requestId);
-              errorItems.push({
+              const failedItem = {
                 path: item.fileName || item.file.name,
                 projectId: displayProjectId,
                 summary,
                 technical,
                 kind: String(item.predictedKind || "").toLowerCase(),
                 source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
-              });
+              };
+              if (shouldFlagMetrocountNetworkIssue(parsedErr, failedItem)) setNetworkIssue(true);
+              errorItems.push(failedItem);
               markItemDone(item);
             }
           }
@@ -986,20 +1034,21 @@ export async function uploadMetrocountQueue({
     dbRows.sort((a, b) => String(a.fileName).localeCompare(String(b.fileName)));
     errorItems.sort((a, b) => String(a.path).localeCompare(String(b.path)));
 
-    if (errorItems.length === txtItems.length) {
-      setRetryQueue(txtItems);
-    } else {
-      setRetryQueue([]);
-    }
-    setResult({
+    setRetryQueue(buildMetrocountRetryQueue(txtItems, errorItems, trimmedProjectId, projectIdNotApplicable));
+    const batchResult = {
       uploaded,
       skipped,
       errorItems,
       dbRows,
       total_files: txtItems.length,
       bucket: "database",
-    });
-    if (uploaded.length > 0 || dbRows.length > 0 || errorItems.length > 0) {
+    };
+    if (isRetry) {
+      setResult((prev) => mergeMetrocountRetryResult(prev, { ...batchResult, txtItems }));
+    } else {
+      setResult(batchResult);
+    }
+    if (!isRetry && (uploaded.length > 0 || dbRows.length > 0 || errorItems.length > 0)) {
       setPostUploadMinimalUi(true);
       setFileItems([]);
       setFolderLabel("");
@@ -1009,7 +1058,7 @@ export async function uploadMetrocountQueue({
     if (isRetryAbortError(err)) {
       return { aborted: true };
     }
-    if (isLikelyNetworkError(err)) setNetworkIssue(true);
+    if (shouldFlagMetrocountNetworkIssue(err)) setNetworkIssue(true);
     const { summary, technical } = friendlyTopLevelApiError(err, requestId);
     setBannerAlert({ summary, technical });
     return { aborted: false };
