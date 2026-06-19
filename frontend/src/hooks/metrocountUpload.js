@@ -60,6 +60,22 @@ function delay(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+function isLikelyNetworkError(err) {
+  if (!err) return false;
+  const status = Number(err?.response?.status || 0);
+  if (status > 0) return false;
+  const code = String(err?.code || "").toUpperCase();
+  const message = String(err?.message || "").toLowerCase();
+  if (code === "ERR_NETWORK" || code === "ECONNABORTED") return true;
+  return (
+    message.includes("network error")
+    || message.includes("failed to fetch")
+    || message.includes("load failed")
+    || message.includes("offline")
+    || message.includes("timeout")
+  );
+}
+
 function createMetrocountPhaseState() {
   return { reading: 0, parsing: 0, writing: 0 };
 }
@@ -560,7 +576,13 @@ export async function uploadMetrocountQueue({
   setFileItems,
   setFolderLabel,
   keepLoading = false,
+  onNetworkIssueChange = null,
 }) {
+  const setNetworkIssue = (active) => {
+    if (typeof onNetworkIssueChange === "function") {
+      onNetworkIssueChange(Boolean(active));
+    }
+  };
   const finishLoading = () => {
     if (!keepLoading) {
       setLoading(false);
@@ -599,6 +621,7 @@ export async function uploadMetrocountQueue({
   }
   const requestId = newRequestId();
   setLoading(true);
+  setNetworkIssue(false);
   setBannerAlert(null);
   setResult(null);
   setRetryQueue([]);
@@ -736,6 +759,7 @@ export async function uploadMetrocountQueue({
         try {
           for (const item of task.items) markItemReading(item, 20);
           const enqueue = await processMetrocountBulkAsync(files, projectRef, requestId, task.movementOverride);
+          setNetworkIssue(false);
           for (const item of task.items) markItemReading(item, 85);
           const acceptedRows = Array.isArray(enqueue?.files) ? enqueue.files : [];
           const byFileName = acceptedRowByFileName(acceptedRows);
@@ -784,6 +808,7 @@ export async function uploadMetrocountQueue({
                     resilient: true,
                     forcePolling: true,
                     onUpdate: (payload) => {
+                      setNetworkIssue(false);
                       updateItemFromJob(item, payload);
                       refreshProgress();
                     },
@@ -823,6 +848,7 @@ export async function uploadMetrocountQueue({
                   rows: Array.isArray(row.rows) ? row.rows : [],
                 });
               } catch (jobErr) {
+                if (isLikelyNetworkError(jobErr)) setNetworkIssue(true);
                 const { summary, technical } = friendlyTopLevelApiError(jobErr, requestId);
                 errorItems.push({
                   path: item.fileName || item.file.name,
@@ -838,11 +864,13 @@ export async function uploadMetrocountQueue({
             })
           );
         } catch (batchErr) {
+          if (isLikelyNetworkError(batchErr)) setNetworkIssue(true);
           // Fallback isolation for better operator visibility: enqueue one file per request.
           for (const item of task.items) {
             try {
               markItemReading(item, 20);
               const single = await processMetrocountBulkAsync([item.file], projectRef, requestId, task.movementOverride);
+              setNetworkIssue(false);
               markItemReading(item, 85);
               const accepted = Array.isArray(single?.files) ? single.files[0] : null;
               if (!accepted || accepted.status !== "queued" || !accepted.job_id) {
@@ -866,6 +894,7 @@ export async function uploadMetrocountQueue({
                     resilient: true,
                     forcePolling: true,
                     onUpdate: (payload) => {
+                      setNetworkIssue(false);
                       updateItemFromJob(item, payload);
                       refreshProgress();
                     },
@@ -908,6 +937,7 @@ export async function uploadMetrocountQueue({
                 markItemDone(item);
               }
             } catch (singleErr) {
+              if (isLikelyNetworkError(singleErr)) setNetworkIssue(true);
               const parsedErr = singleErr || batchErr;
               const { summary, technical } = friendlyTopLevelApiError(parsedErr, requestId);
               errorItems.push({
@@ -952,6 +982,7 @@ export async function uploadMetrocountQueue({
       setFolderLabel("");
     }
   } catch (err) {
+    if (isLikelyNetworkError(err)) setNetworkIssue(true);
     const { summary, technical } = friendlyTopLevelApiError(err, requestId);
     setBannerAlert({ summary, technical });
   } finally {

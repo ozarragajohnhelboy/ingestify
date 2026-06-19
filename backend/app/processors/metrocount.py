@@ -11,6 +11,9 @@ if TYPE_CHECKING:
 
 _KIND_CLASS = "class"
 _KIND_VOLUME = "volume"
+_PREUPLOAD_IGNORED_UPLOAD_ERRORS = {
+    "Missing MetroCount Traffic Executive header",
+}
 MC_DIM_JOB_TRANS_SOURCE = "mc"
 MC_DIM_JOB_TRANS_TYPE = "source_file"
 MC_DIM_JOB_TRANS_SOURCES = (MC_DIM_JOB_TRANS_SOURCE, "mc_txt", "mc_txt_api")
@@ -878,6 +881,8 @@ def validate_mc_preupload_file(
             original_filename=original_filename,
         )
         for message in upload_errors:
+            if message in _PREUPLOAD_IGNORED_UPLOAD_ERRORS:
+                continue
             add_error(message)
 
         kind = detected_kind or kind
@@ -914,6 +919,8 @@ def validate_mc_preupload_file(
         original_filename=original_filename,
     )
     for message in upload_errors:
+        if message in _PREUPLOAD_IGNORED_UPLOAD_ERRORS:
+            continue
         add_error(message)
 
     kind = detected_kind or kind
@@ -1310,10 +1317,10 @@ def extract_mc_site_id_from_filename(filename: str) -> str | None:
     stem = Path(filename or "").stem.strip()
     if not stem:
         return None
-    first_token = re.split(r"[\s_-]+", stem, maxsplit=1)[0]
-    if not first_token.isdigit():
+    match = re.match(r"^(\d+)", stem)
+    if not match:
         return None
-    return str(int(first_token))
+    return str(int(match.group(1)))
 
 
 def extract_mc_loc_index_from_filename(filename: str) -> str | None:

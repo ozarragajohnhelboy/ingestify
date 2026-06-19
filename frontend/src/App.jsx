@@ -1945,6 +1945,17 @@ export default function App() {
                         : ""
                     }`}
                   >
+                    {u.isMetrocountUpload && u.metrocountNetworkIssueActive && (
+                      <p
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                          u.d
+                            ? "border-amber-500/70 bg-amber-900/35 text-amber-100"
+                            : "border-amber-300 bg-amber-50 text-amber-800"
+                        }`}
+                      >
+                        Network issue detected. Upload will resume automatically when connection is restored.
+                      </p>
+                    )}
                     <div className={`flex justify-between text-xs font-medium ${u.theme.textSub}`}>
                       <span>{useSegmentedUploadProgress ? uploadProgressLabel : "Upload to DB"}</span>
                       <span className={`tabular-nums ${useSegmentedUploadProgress ? "mc-upload-progress__value" : "text-blue-400"}`}>
