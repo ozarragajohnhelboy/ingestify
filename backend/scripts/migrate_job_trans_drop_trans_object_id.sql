@@ -24,3 +24,19 @@ DROP INDEX IF EXISTS idx_tbl_job_trans_trans_object_id;
 
 ALTER TABLE tbl_job_trans
     DROP COLUMN IF EXISTS trans_object_id;
+
+-- Enforce 1:1 link: tbl_trans_object.trans_object_id = tbl_job_trans.id
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'fk_tbl_trans_object_job_trans_id'
+    ) THEN
+        ALTER TABLE tbl_trans_object
+            ADD CONSTRAINT fk_tbl_trans_object_job_trans_id
+            FOREIGN KEY (trans_object_id)
+            REFERENCES tbl_job_trans (id)
+            ON DELETE CASCADE;
+    END IF;
+END $$;

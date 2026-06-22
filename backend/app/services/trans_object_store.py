@@ -106,36 +106,28 @@ def _types_storage_value(value: Any) -> str | None:
 
 
 def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Build child object rows linked to tbl_job_trans.id via job_trans_id."""
+    """Build trans_object rows: own id PK, job_txn_id -> tbl_job_trans.id."""
     mappings: list[dict[str, Any]] = []
     for row in rows:
-        dim_trans_id = row.get("trans_id")
         row_id = row.get("id")
-        if dim_trans_id is None or row_id is None:
+        if row_id is None:
             continue
-
-        job_trans_id = str(row_id)
-        tokens = type_tokens(row.get("types")) or [None]
-        for token_index, token in enumerate(tokens):
-            trans_object_id = job_trans_id if token_index == 0 else str(uuid.uuid4())
-            if token_index == 0:
-                row["trans_object_id"] = trans_object_id
-            mappings.append(
-                {
-                    "trans_object_id": trans_object_id,
-                    "trans_id": str(dim_trans_id),
-                    "job_trans_id": job_trans_id,
-                    "entry_name": row.get("entry_name"),
-                    "exit_name": row.get("exit_name"),
-                    "movement": row.get("movement"),
-                    "types": _types_storage_value(token),
-                    "vehicle_type_id": (
-                        str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else None
-                    ),
-                    "count_value": row.get("count_value"),
-                    "speed": row.get("speed"),
-                }
-            )
+        job_txn_id = str(row_id)
+        mappings.append(
+            {
+                "id": str(uuid.uuid4()),
+                "job_txn_id": job_txn_id,
+                "entry_name": row.get("entry_name"),
+                "exit_name": row.get("exit_name"),
+                "movement": row.get("movement"),
+                "types": _types_storage_value(row.get("types")),
+                "vehicle_type_id": (
+                    str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else None
+                ),
+                "count_value": row.get("count_value"),
+                "speed": row.get("speed"),
+            }
+        )
     return mappings
 
 
@@ -148,7 +140,7 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
 
     copy_sql = (
         "COPY tbl_trans_object "
-        "(trans_object_id, trans_id, job_trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
+        "(id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -160,9 +152,8 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
         for row in chunk:
             writer.writerow(
                 [
-                    row["trans_object_id"],
-                    row["trans_id"],
-                    row["job_trans_id"],
+                    row["id"],
+                    row["job_txn_id"],
                     row.get("entry_name") or "",
                     row.get("exit_name") or "",
                     row.get("movement") or "",
@@ -229,11 +220,10 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, job_trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
             ) VALUES (
-                CAST(:trans_object_id AS uuid),
-                CAST(:trans_id AS uuid),
-                CAST(:job_trans_id AS uuid),
+                CAST(:id AS uuid),
+                CAST(:job_txn_id AS uuid),
                 :entry_name,
                 :exit_name,
                 :movement,
@@ -248,11 +238,10 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, job_trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
             ) VALUES (
-                :trans_object_id,
-                :trans_id,
-                :job_trans_id,
+                :id,
+                :job_txn_id,
                 :entry_name,
                 :exit_name,
                 :movement,

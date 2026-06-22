@@ -9,9 +9,7 @@ from app.services.bt_trans_object_read import (
 
 def test_bt_job_trans_object_join_aliases() -> None:
     assert "tbl_trans_object o" in BT_JOB_TRANS_OBJECT_JOIN
-    assert "o.trans_id = t.trans_id" in BT_JOB_TRANS_OBJECT_JOIN
-    assert "o.job_trans_id = t.id" in BT_JOB_TRANS_OBJECT_JOIN
-    assert "o.trans_object_id = t.id" in BT_JOB_TRANS_OBJECT_JOIN
+    assert "o.job_txn_id = t.id" in BT_JOB_TRANS_OBJECT_JOIN
 
 
 def test_sql_coalesce_reads_trans_object() -> None:

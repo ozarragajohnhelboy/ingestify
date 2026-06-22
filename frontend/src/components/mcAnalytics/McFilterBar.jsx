@@ -1278,7 +1278,7 @@ export default function McFilterBar({
                   <div>
                     <div className="flex items-center gap-2 mb-3">
                       <StepBadge n="2" d={d} />
-                      <ExportLabel d={d}>Data Type</ExportLabel>
+                      <ExportLabel d={d}>Report Type</ExportLabel>
                       {isCurrentFileScope && (
                         <span className={`ml-auto text-[9px] font-semibold px-1.5 py-0.5 rounded-md ${
                           d ? "bg-slate-700/80 text-slate-400" : "bg-slate-100 text-slate-500"

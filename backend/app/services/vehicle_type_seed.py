@@ -57,27 +57,44 @@ def ensure_vehicle_type_schema(conn: Any) -> None:
             """
         )
     )
-    conn.execute(
+    has_vehicle_type_fk = conn.execute(
         text(
             """
-            DO $$
-            BEGIN
-                IF NOT EXISTS (
-                    SELECT 1
-                    FROM pg_constraint
-                    WHERE conname = 'fk_tbl_trans_object_vehicle_type_id'
-                ) THEN
-                    ALTER TABLE tbl_trans_object
-                        ADD CONSTRAINT fk_tbl_trans_object_vehicle_type_id
-                        FOREIGN KEY (vehicle_type_id)
-                        REFERENCES dim_vehicle_type(vehicle_type_id)
-                        ON DELETE SET NULL
-                        NOT VALID;
-                END IF;
-            END $$;
+            SELECT 1
+            FROM pg_constraint con
+            JOIN pg_class rel ON rel.oid = con.conrelid
+            JOIN pg_attribute att
+              ON att.attrelid = rel.oid
+             AND att.attnum = ANY (con.conkey)
+            WHERE rel.relname = 'tbl_trans_object'
+              AND con.contype = 'f'
+              AND att.attname = 'vehicle_type_id'
+            LIMIT 1
             """
         )
-    )
+    ).scalar()
+    if not has_vehicle_type_fk:
+        conn.execute(
+            text(
+                """
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1
+                        FROM pg_constraint
+                        WHERE conname = 'fk_tbl_trans_object_vehicle_type_id'
+                    ) THEN
+                        ALTER TABLE tbl_trans_object
+                            ADD CONSTRAINT fk_tbl_trans_object_vehicle_type_id
+                            FOREIGN KEY (vehicle_type_id)
+                            REFERENCES dim_vehicle_type(vehicle_type_id)
+                            ON DELETE SET NULL
+                            NOT VALID;
+                    END IF;
+                END $$;
+                """
+            )
+        )
     conn.execute(
         text(
             """
@@ -90,7 +107,7 @@ def ensure_vehicle_type_schema(conn: Any) -> None:
                       AND NOT convalidated
                 ) THEN
                     ALTER TABLE tbl_trans_object
-                    VALIDATE CONSTRAINT fk_tbl_trans_object_vehicle_type_id;
+                        VALIDATE CONSTRAINT fk_tbl_trans_object_vehicle_type_id;
                 END IF;
             END $$;
             """

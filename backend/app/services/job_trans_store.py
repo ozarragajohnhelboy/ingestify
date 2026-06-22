@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.models.generator import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
 from app.services.project_identity import parse_project_code
+from app.services.metrocount_trans_object import insert_metrocount_trans_objects
 from app.services.trans_object_store import insert_trans_object_mappings
 from app.services.vehicle_type_lookup import VehicleTypeResolver
 
@@ -727,10 +728,7 @@ def find_existing_source_by_filename(
 
 
 def delete_tbl_job_trans_for_dim(db: Session, dim: DimJobTrans) -> int:
-    db.execute(
-        text("DELETE FROM tbl_trans_object WHERE trans_id = CAST(:tid AS uuid)"),
-        {"tid": str(dim.trans_id)},
-    )
+    """Delete fact rows for a dim header; tbl_trans_object cascades via job_txn_id FK."""
     deleted = (
         db.query(JobTrans)
         .filter(JobTrans.trans_id == dim.trans_id)
@@ -876,7 +874,7 @@ def _trj_bulk_mappings(
 
 
 def _trj_tbl_job_trans_mappings(mappings: list[dict]) -> list[dict]:
-    strip_keys = _TRJ_TRANS_OBJECT_FIELDS | {"trans_object_id"}
+    strip_keys = _TRJ_TRANS_OBJECT_FIELDS | {"job_txn_id"}
     return [
         {key: value for key, value in row.items() if key not in strip_keys}
         for row in mappings
@@ -1061,7 +1059,7 @@ def _mc_bulk_mappings(
 
 
 def _mc_tbl_job_trans_mappings(mappings: list[dict]) -> list[dict]:
-    strip_keys = _MC_TRANS_OBJECT_FIELDS | {"trans_object_id"}
+    strip_keys = _MC_TRANS_OBJECT_FIELDS | {"job_txn_id"}
     return [
         {key: value for key, value in row.items() if key not in strip_keys}
         for row in mappings
@@ -1145,9 +1143,9 @@ def insert_mc_txt_transactions_bulk(
 
     inserted = _insert_mc_with_copy(db, mappings)
     if inserted == len(mappings):
-        insert_trans_object_mappings(db, mappings)
+        insert_metrocount_trans_objects(db, mappings)
         return inserted
 
     inserted = _insert_mc_with_bulk_mappings(db, mappings)
-    insert_trans_object_mappings(db, mappings)
+    insert_metrocount_trans_objects(db, mappings)
     return inserted

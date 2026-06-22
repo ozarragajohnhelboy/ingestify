@@ -40,6 +40,7 @@ from app.services.alg_parity import (
     resolve_locations_list_project_code,
     resolve_manual_count_project_code,
 )
+from app.services.trans_object_store import insert_trans_object_mappings
 from app.services.vehicle_type_lookup import VehicleTypeResolver
 
 logger = logging.getLogger(__name__)
@@ -546,10 +547,6 @@ def _upsert_location_meta(conn: Any, proj_id: str, location_number: str, detail_
 
 def _delete_tbl_job_trans_for_trans(conn: Any, trans_id: str) -> int:
     """Remove interval rows (and linked trans_object rows) before replacing CSV data on re-upload."""
-    conn.execute(
-        text("DELETE FROM tbl_trans_object WHERE trans_id = CAST(:trans_id AS uuid)"),
-        {"trans_id": trans_id},
-    )
     result = conn.execute(
         text("DELETE FROM tbl_job_trans WHERE trans_id = CAST(:trans_id AS uuid)"),
         {"trans_id": trans_id},
@@ -561,9 +558,6 @@ def _ensure_row_ids(batch: list[dict[str, Any]]) -> None:
     for row in batch:
         if not row.get("id"):
             row["id"] = str(uuid.uuid4())
-        row_id = str(row["id"])
-        row.setdefault("trans_object_id", row_id)
-        row.setdefault("job_trans_id", row_id)
 
 
 def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
@@ -571,73 +565,7 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
     if not batch:
         return
     _ensure_row_ids(batch)
-    inserted = _copy_trans_object_csv_batch(conn, batch)
-    if inserted == len(batch):
-        return
-    conn.execute(
-        text("""
-            INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, job_trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
-            ) VALUES (
-                CAST(:trans_object_id AS uuid),
-                CAST(:trans_id AS uuid),
-                CAST(:job_trans_id AS uuid),
-                :entry_name,
-                :exit_name,
-                :movement,
-                :types,
-                CAST(:vehicle_type_id AS uuid),
-                :count_value,
-                :speed
-            )
-        """),
-        batch,
-    )
-
-
-def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
-    """Fast path: PostgreSQL COPY for tbl_trans_object rows."""
-    if not batch:
-        return 0
-    raw_conn = getattr(conn, "connection", None)
-    if raw_conn is not None:
-        raw_conn = raw_conn.connection
-    if raw_conn is None or not hasattr(raw_conn, "cursor"):
-        return 0
-
-    copy_sql = (
-        "COPY tbl_trans_object "
-        "(trans_object_id, trans_id, job_trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
-        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
-    )
-    inserted = 0
-    for start in range(0, len(batch), _BT_CSV_COPY_CHUNK_SIZE):
-        chunk = batch[start : start + _BT_CSV_COPY_CHUNK_SIZE]
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in chunk:
-            writer.writerow(
-                [
-                    str(row["trans_object_id"]),
-                    str(row["trans_id"]),
-                    str(row["job_trans_id"]),
-                    row.get("entry_name") or "",
-                    row.get("exit_name") or "",
-                    row.get("movement") or "",
-                    row.get("types") or "",
-                    str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else "",
-                    row.get("count_value") if row.get("count_value") is not None else "",
-                    row.get("speed") if row.get("speed") is not None else "",
-                ]
-            )
-        buffer.seek(0)
-        cursor = raw_conn.cursor()
-        try:
-            cursor.copy_expert(copy_sql, buffer)
-        finally:
-            cursor.close()
-        inserted += len(chunk)
-    return inserted
+    insert_trans_object_mappings(conn, batch)
 
 
 def _update_dim_job_trans_source(
