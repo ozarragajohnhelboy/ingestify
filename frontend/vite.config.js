@@ -1,5 +1,9 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
 /** Frontend libs gated for coverage (same idea as backend pytest --cov list). */
 const COVERAGE_INCLUDE = [
@@ -13,6 +17,11 @@ const COVERAGE_INCLUDE = [
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      "@": path.resolve(rootDir, "src"),
+    },
+  },
   server: {
     port: 5173,
     proxy: {
@@ -25,11 +34,11 @@ export default defineConfig({
   test: {
     environment: "node",
     setupFiles: ["./vitest.setup.js"],
-    include: ["src/**/*.test.js"],
+    include: ["tests/**/*.test.js"],
     coverage: {
       provider: "v8",
       include: COVERAGE_INCLUDE,
-      exclude: ["src/**/*.test.js"],
+      exclude: ["tests/**/*.test.js"],
       reportsDirectory: "./coverage",
       reporter: ["text", "json-summary", "json", "cobertura"],
       thresholds: {
