@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   fetchDataVisual,
   fetchUploadDiff,
@@ -76,6 +76,7 @@ import {
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
+import { METROCOUNT_NETWORK_WAIT_TIMEOUT_MS } from "../lib/uploadTimeouts.js";
 
 function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
   const incoming = String(uploadHash || "").trim().toLowerCase();
@@ -132,6 +133,12 @@ export function useBtUpload(shell = {}) {
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
+  const [metrocountNetworkIssueActive, setMetrocountNetworkIssueActive] = useState(false);
+  const [metrocountNetworkIssueSinceMs, setMetrocountNetworkIssueSinceMs] = useState(null);
+  const [metrocountNetworkRetryReady, setMetrocountNetworkRetryReady] = useState(false);
+  const [metrocountNetworkWaitRemainingMs, setMetrocountNetworkWaitRemainingMs] = useState(null);
+  const [metrocountRetryRequested, setMetrocountRetryRequested] = useState(false);
+  const metrocountAbortRequestedRef = useRef(false);
   /** False when backend CSV content validation failed for the current selection. */
   const [csvValidationOk, setCsvValidationOk] = useState(true);
   const [csvValidating, setCsvValidating] = useState(false);
@@ -773,9 +780,83 @@ export function useBtUpload(shell = {}) {
     setRetryQueue([]);
     setClientHint("");
     setUploadProgress(null);
+    setMetrocountNetworkIssueActive(false);
+    setMetrocountNetworkIssueSinceMs(null);
+    setMetrocountNetworkRetryReady(false);
+    setMetrocountRetryRequested(false);
+    metrocountAbortRequestedRef.current = false;
     resetDbValidation();
     resetDataVisual();
   };
+
+  const clearMetrocountNetworkIssue = useCallback(() => {
+    setMetrocountNetworkIssueActive(false);
+    setMetrocountNetworkIssueSinceMs(null);
+    setMetrocountNetworkRetryReady(false);
+    setMetrocountNetworkWaitRemainingMs(null);
+  }, []);
+
+  const activateMetrocountNetworkIssue = useCallback(() => {
+    if (!isMetrocountUpload || !loading) return;
+    const now = Date.now();
+    setMetrocountNetworkIssueActive(true);
+    setMetrocountNetworkIssueSinceMs((prev) => prev ?? now);
+    setMetrocountNetworkWaitRemainingMs(METROCOUNT_NETWORK_WAIT_TIMEOUT_MS);
+    setMetrocountNetworkRetryReady(false);
+  }, [isMetrocountUpload, loading]);
+
+  const handleMetrocountNetworkIssueChange = useCallback(
+    (active) => {
+      if (active) activateMetrocountNetworkIssue();
+      else clearMetrocountNetworkIssue();
+    },
+    [activateMetrocountNetworkIssue, clearMetrocountNetworkIssue],
+  );
+
+  useEffect(() => {
+    const onOffline = () => {
+      activateMetrocountNetworkIssue();
+    };
+    const onOnline = () => {
+      clearMetrocountNetworkIssue();
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [activateMetrocountNetworkIssue, clearMetrocountNetworkIssue]);
+
+  useEffect(() => {
+    if (!isMetrocountUpload || !loading || !metrocountNetworkIssueActive) {
+      return undefined;
+    }
+    const tick = () => {
+      setMetrocountNetworkIssueSinceMs((startedAt) => {
+        const base = startedAt ?? Date.now();
+        const remaining = Math.max(0, METROCOUNT_NETWORK_WAIT_TIMEOUT_MS - (Date.now() - base));
+        setMetrocountNetworkWaitRemainingMs(remaining);
+        setMetrocountNetworkRetryReady(remaining <= 0);
+        return base;
+      });
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [isMetrocountUpload, loading, metrocountNetworkIssueActive]);
+
+  useEffect(() => {
+    if (!isMetrocountUpload || !loading) return undefined;
+    const checkConnectivity = () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        activateMetrocountNetworkIssue();
+      }
+    };
+    checkConnectivity();
+    const timer = window.setInterval(checkConnectivity, 500);
+    return () => window.clearInterval(timer);
+  }, [isMetrocountUpload, loading, activateMetrocountNetworkIssue]);
 
   useEffect(() => {
     if (!isMetrocountUpload) {
@@ -868,6 +949,7 @@ export function useBtUpload(shell = {}) {
     setUploadReviewDiff(null);
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
+    setMetrocountNetworkIssueActive(false);
     setCsvValidationOk(true);
     setCsvValidating(false);
     csvValidationGen.current += 1;
@@ -1164,6 +1246,7 @@ export function useBtUpload(shell = {}) {
     setShowConfirmModal(false);
     setConfirmModalKind(null);
     setUploadReviewDiff(null);
+    setMetrocountNetworkIssueActive(false);
     resetUploadSession();
   };
 
@@ -1281,6 +1364,14 @@ export function useBtUpload(shell = {}) {
       void onPrepareMetrocountUpload();
     } else {
       void _runUpload();
+    }
+  };
+
+  const onRetryMetrocountAfterNetworkTimeout = () => {
+    if (!isMetrocountUpload || !metrocountNetworkRetryReady) return;
+    if (loading) {
+      setMetrocountRetryRequested(true);
+      metrocountAbortRequestedRef.current = true;
     }
   };
 
@@ -1548,12 +1639,18 @@ export function useBtUpload(shell = {}) {
       };
 
       const uploadBuckets = metrocountBuckets.filter((bucket) => bucket.items.length > 0);
+      let abortedForRetry = false;
+      metrocountAbortRequestedRef.current = false;
       try {
         for (let i = 0; i < uploadBuckets.length; i += 1) {
+          if (metrocountAbortRequestedRef.current) {
+            abortedForRetry = true;
+            break;
+          }
           const bucket = uploadBuckets[i];
           const plan = computeMetrocountPlan(bucket.items);
           if (!plan.tasks.length) continue;
-          await uploadMetrocountQueue({
+          const outcome = await uploadMetrocountQueue({
             metrocountPlan: plan,
             projectId: bucket.projectId,
             projectIdNotApplicable: bucket.projectIdNotApplicable,
@@ -1566,11 +1663,23 @@ export function useBtUpload(shell = {}) {
             setFileItems: (updater) => updateMetrocountBucketItems(bucket.id, updater),
             setFolderLabel,
             keepLoading: i < uploadBuckets.length - 1,
+            onNetworkIssueChange: handleMetrocountNetworkIssueChange,
+            shouldAbort: () => metrocountAbortRequestedRef.current,
           });
+          if (outcome?.aborted) {
+            abortedForRetry = true;
+            break;
+          }
         }
       } finally {
         setLoading(false);
         setUploadProgress(null);
+        setMetrocountNetworkIssueActive(false);
+        setMetrocountNetworkIssueSinceMs(null);
+        setMetrocountNetworkRetryReady(false);
+      }
+      if (abortedForRetry) {
+        return;
       }
       resetMetrocountBucketsState();
       return;
@@ -1771,8 +1880,78 @@ export function useBtUpload(shell = {}) {
     }
   };
 
+  useEffect(() => {
+    if (!isMetrocountUpload || !metrocountRetryRequested || loading) return;
+    setMetrocountRetryRequested(false);
+    metrocountAbortRequestedRef.current = false;
+    setMetrocountNetworkIssueActive(false);
+    setMetrocountNetworkIssueSinceMs(null);
+    setMetrocountNetworkRetryReady(false);
+    void onPrepareMetrocountUpload();
+  }, [isMetrocountUpload, metrocountRetryRequested, loading]);
+
   const onRetryFailed = async () => {
-    if (!retryQueue.length || !destinationReady || !destinationPrefix || loading) return;
+    if (!retryQueue.length || loading) return;
+
+    if (isMetrocountUpload) {
+      setLoading(true);
+      setBannerAlert(null);
+      clearMetrocountNetworkIssue();
+
+      const retryTotalBytes = retryQueue.reduce(
+        (sum, item) => sum + (Number(item.file?.size) || 0),
+        0,
+      );
+      if (retryTotalBytes > 0) {
+        setUploadProgress({
+          total: retryTotalBytes,
+          done: 0,
+          phases: { reading: 0, parsing: 0, writing: 0 },
+          activePhase: "reading",
+          activeLabel: "Reading data...",
+        });
+      }
+
+      const groups = new Map();
+      for (const item of retryQueue) {
+        const key = `${String(item.projectId || "").trim()}\0${item.projectIdNotApplicable ? "1" : "0"}`;
+        if (!groups.has(key)) {
+          groups.set(key, {
+            projectId: String(item.projectId || "").trim(),
+            projectIdNotApplicable: Boolean(item.projectIdNotApplicable),
+            items: [],
+          });
+        }
+        groups.get(key).items.push(item);
+      }
+
+      try {
+        for (const group of groups.values()) {
+          const plan = { tasks: group.items, skipped: [] };
+          await uploadMetrocountQueue({
+            metrocountPlan: plan,
+            projectId: group.projectId,
+            projectIdNotApplicable: group.projectIdNotApplicable,
+            setLoading,
+            setBannerAlert,
+            setResult,
+            setRetryQueue,
+            setUploadProgress,
+            setPostUploadMinimalUi,
+            setFileItems: () => {},
+            setFolderLabel: () => {},
+            isRetry: true,
+            onNetworkIssueChange: handleMetrocountNetworkIssueChange,
+          });
+        }
+      } finally {
+        setLoading(false);
+        setUploadProgress(null);
+      }
+      return;
+    }
+
+    if (!destinationReady || !destinationPrefix) return;
 
     const requestId = newRequestId();
     setLoading(true);
@@ -1910,8 +2089,9 @@ export function useBtUpload(shell = {}) {
         !csvValidating &&
         !busy &&
         (!isBtUpload || (!projectIdMajorityMismatch?.hasMismatch && btFilePickValid));
-  const canRetryFailed =
-    retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
+  const canRetryFailed = isMetrocountUpload
+    ? retryQueue.length > 0 && !busy
+    : retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
 
   return {
     d,
@@ -2055,6 +2235,10 @@ export function useBtUpload(shell = {}) {
     onRefreshDataVisual,
     loading,
     uploadProgress,
+    metrocountNetworkIssueActive,
+    metrocountNetworkRetryReady,
+    metrocountNetworkWaitRemainingMs,
+    onRetryMetrocountAfterNetworkTimeout,
     canUpload,
     canRetryFailed,
     // pre-upload completeness check modal

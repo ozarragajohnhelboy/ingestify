@@ -803,7 +803,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [rows]);
 
   const directionComparisonData = useMemo(() => {
-    if (kind !== "class" || direction !== "all") return [];
+    if (kind !== "class") return [];
     const byTs = new Map();
     for (const r of rows) {
       if (!r.interval_start) continue;

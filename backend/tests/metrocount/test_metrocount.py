@@ -498,6 +498,94 @@ def test_two_tube_prn_preupload_passes_header_only_without_data_rows(tmp_path) -
     assert errors == []
 
 
+def test_volume_txt_preupload_ignores_missing_mc_header(tmp_path) -> None:
+    path = tmp_path / "70001NB.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "Event List Report",
+                "Site: [70001.VOL] TEST RD",
+                "Survey Duration: 00:00 Tuesday, November 18, 2025 to 00:00 Wednesday, November 19, 2025",
+                "Input A: 1 - North bound - Lane= 1",
+                "Input B: 2 - South bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2025-11-18,00:00,10,5",
+                "2025-11-18,01:00,12,6",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="70001NB.txt")
+    assert kind == "volume"
+    assert "Missing MetroCount Traffic Executive header" not in errors
+
+
+def test_volume_prn_upload_skips_volume_txt_header_validation(tmp_path) -> None:
+    path = tmp_path / "upload.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "Site: [70001.VOL] TEST RD",
+                "Survey Duration: 00:00 Tuesday, November 18, 2025 to 00:00 Wednesday, November 19, 2025",
+                "Input A: 1 - North bound - Lane= 1",
+                "Input B: 2 - South bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2025-11-18,00:00,10,5",
+                "2025-11-18,01:00,12,6",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="70001NB.prn")
+    assert kind == "volume"
+    assert "Missing Event List Report header" not in errors
+    assert "Missing Site header" not in errors
+    assert "Missing Input A line" not in errors
+    assert "Unable to parse volume data rows" not in errors
+
+
+def test_volume_prn_preupload_skips_volume_txt_header_validation(tmp_path) -> None:
+    path = tmp_path / "upload.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "Site: [70001.VOL] TEST RD",
+                "Column Legend: Date,Time,A,B",
+                "2025-11-18,00:00,10,5",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="70001NB.prn")
+    assert kind == "volume"
+    assert "Missing Event List Report header" not in errors
+    assert "Missing Site header" not in errors
+    assert "Missing Input A line" not in errors
+
+
+def test_volume_txt_still_requires_event_list_report_header(tmp_path) -> None:
+    path = tmp_path / "70001NB.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "Site: [70001.VOL] TEST RD",
+                "Input A: 1 - North bound - Lane= 1",
+                "Input B: 2 - South bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2025-11-18,00:00,10,5",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, warnings, kind = validate_mc_upload_file(path, original_filename="70001NB.txt")
+    assert kind == "volume"
+    assert "Missing Event List Report header" in errors
+
+
 def test_two_tube_prn_end_time_semantics_offsets_first_row_by_interval(tmp_path) -> None:
     path = tmp_path / "040_offset.prn"
     path.write_text(
@@ -611,6 +699,50 @@ def test_two_tube_prn_multi_day_header_avoids_false_duplicate_timestamps(tmp_pat
     starts = [row["interval_start"] for row in rows]
     assert len(starts) == len(set(starts))
     assert rows[-1]["interval_start"].strftime("%m%d%y %H:%M") == "081325 00:15"
+
+
+def test_single_lane_prn_volume_parses_mode_one_rows(tmp_path) -> None:
+    """PRN volume files with one direction column use lane mode 1 instead of 0/2."""
+    path = tmp_path / "403186NB.prn"
+    path.write_text(
+        "\n".join(
+            [
+                "186.NB.IA.PD VS7714HZ0000 01 0000 033026 2400 033026 0060 02 1 100    30   210",
+                "0000 0000 0000 0000 0000 0000 0000 0000 0000 10000000",
+                "'                    '                    'SCHANTZ RD",
+                "01 01        0001",
+                "00 00",
+                "00 00",
+                "01 01 1 0100 0000",
+                "01 01 1 0200 0000",
+                "01 01 1 0300 0000",
+                "01 01 1 0400 0000",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert detect_mc_txt_kind(path) == "volume"
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="403186NB.prn")
+    assert pre_kind == "volume"
+    assert pre_errors == []
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["kind"] == "volume"
+    assert parsed.get("format") == "two_tube"
+    assert len(parsed.get("rows", [])) == 4
+    assert parsed["rows"][0]["lane_1"] == 0
+    assert parsed["rows"][0]["lane_2"] == 0
+
+    result = build_mc_process_result(path)
+    assert result is not None
+    assert result["kind"] == "volume"
+    assert result["row_count"] == 8
+
+    normalized = normalize_mc_txt_rows({**parsed, "source_file": "403186NB.prn"})
+    assert normalized[0]["movement"] == "NT"
+    assert normalized[0]["count_value"] == 0
 
 
 def test_class_metadata_includes_footer_lines_for_reconstruction(tmp_path) -> None:

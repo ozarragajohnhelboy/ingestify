@@ -7,9 +7,15 @@ import {
 } from "recharts";
 import { buildGapSpans, chartYAxisDomain } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
-import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, createTopValueLabel, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
+import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
 
 const MAX_INTERVALS_PER_VIEW = 12;
+const MAIN_LINE_ANIMATION_MS = 700;
+const OVERLAY_ANIMATION_DELAY_MS = 220;
+const OVERLAY_FADE_MS = 580;
+// Labels fade in after the line finishes drawing
+const LABEL_APPEAR_DELAY_MS = MAIN_LINE_ANIMATION_MS + 80;
+const LABEL_FADE_MS = 420;
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
 export default function McVolumeOverTimeChart({
@@ -24,6 +30,8 @@ export default function McVolumeOverTimeChart({
   const { card, accentColor, accentStroke, axisColor, gridColor } = theme;
   const type = chartTypes.volumeOverTime;
   const [showAnomalyReview, setShowAnomalyReview] = useState(false);
+  const [showOverlayLines, setShowOverlayLines] = useState(false);
+  const [showLabels, setShowLabels] = useState(false);
 
   useEffect(() => {
     setShowAnomalyReview(false);
@@ -31,6 +39,22 @@ export default function McVolumeOverTimeChart({
     const timer = window.setTimeout(() => setShowAnomalyReview(true), 750);
     return () => window.clearTimeout(timer);
   }, [volumeAnomalies.anomalies, volumeAnomalies.data]);
+
+  useEffect(() => {
+    setShowOverlayLines(false);
+    const timer = window.setTimeout(
+      () => setShowOverlayLines(true),
+      MAIN_LINE_ANIMATION_MS + OVERLAY_ANIMATION_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [volumeAnomalies.changeSegments, volumeAnomalies.flatSegments, volumeAnomalies.data, type]);
+
+  // Reset and re-trigger label fade-in whenever data or chart type changes
+  useEffect(() => {
+    setShowLabels(false);
+    const timer = window.setTimeout(() => setShowLabels(true), LABEL_APPEAR_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [volumeAnomalies.data, type]);
 
   const anomalyDot = () => null;
 
@@ -76,22 +100,62 @@ export default function McVolumeOverTimeChart({
     ? { angle: -45, textAnchor: "end", height: xAxisHeight }
     : { height: xAxisHeight };
   const chartMargin = chartMarginWithLabels({ left: -4, bottom: 5 });
+
+  // Pill-shaped label rendered as SVG <g> so we can animate opacity via CSS transition.
+  // The <g> wrapper is what Recharts' LabelList renders as the custom content node.
   const TopLabel = (props) => {
     const { x, y, value } = props;
     if (value == null) return null;
+
+    const text = Number(value).toLocaleString();
+    // Approximate pill width: ~6.5px per character + 12px padding
+    const pillW = Math.max(text.length * 6.5 + 12, 24);
+    const pillH = 15;
+    const pillX = x - pillW / 2;
+    // Sit 6px above the data point; bump up a touch more for the pill body
+    const pillY = y - pillH - 6;
+    const textY = pillY + pillH / 2 + 1; // vertically centered inside pill
+
     return (
-      <text
-        x={x}
-        y={y - 10}
-        textAnchor="middle"
-        fill={d ? "#e2e8f0" : "#334155"}
-        fontSize={10}
-        fontWeight={600}
+      <g
+        style={{
+          opacity: showLabels ? 1 : 0,
+          transform: showLabels ? "translateY(0px)" : "translateY(4px)",
+          transition: `opacity ${LABEL_FADE_MS}ms ease-out, transform ${LABEL_FADE_MS}ms ease-out`,
+        }}
       >
-        {Number(value).toLocaleString()}
-      </text>
+        {/* Pill background */}
+        <rect
+          x={pillX}
+          y={pillY}
+          width={pillW}
+          height={pillH}
+          rx={pillH / 2}
+          fill={d ? "rgba(15,23,42,0.75)" : "rgba(255,255,255,0.88)"}
+          stroke={d ? "rgba(148,163,184,0.18)" : "rgba(203,213,225,0.75)"}
+          strokeWidth={1}
+          // A touch of blur-backed glass on dark mode via filter (no-op in SVG without feGaussianBlur,
+          // but harmless and future-proof)
+          style={{ backdropFilter: "blur(4px)" }}
+        />
+        {/* Value text */}
+        <text
+          x={x}
+          y={textY}
+          textAnchor="middle"
+          dominantBaseline="middle"
+          fill={d ? "#e2e8f0" : "#1e293b"}
+          fontSize={9}
+          fontWeight={700}
+          letterSpacing="0.02em"
+          style={{ userSelect: "none" }}
+        >
+          {text}
+        </text>
+      </g>
     );
   };
+
   const chartHeight = 400;
 
   const gapReferenceAreas = gapSpans.map((span, i) => (
@@ -109,7 +173,7 @@ export default function McVolumeOverTimeChart({
   const suddenChangeLines = (volumeAnomalies.changeSegments || []).map((segment) => (
     <Line
       key={segment.key}
-      type="monotone"
+      type="linear"
       dataKey={segment.key}
       stroke={`url(#${segment.type === "spike" ? "mcSuddenRiseGrad" : "mcSuddenDropGrad"})`}
       strokeWidth={4}
@@ -118,6 +182,10 @@ export default function McVolumeOverTimeChart({
       activeDot={false}
       connectNulls={false}
       isAnimationActive={false}
+      style={{
+        opacity: showOverlayLines ? 1 : 0,
+        transition: `opacity ${OVERLAY_FADE_MS}ms ease-in-out`,
+      }}
       legendType="none"
     />
   ));
@@ -134,6 +202,10 @@ export default function McVolumeOverTimeChart({
       activeDot={false}
       connectNulls
       isAnimationActive={false}
+      style={{
+        opacity: showOverlayLines ? 1 : 0,
+        transition: `opacity ${OVERLAY_FADE_MS}ms ease-in-out`,
+      }}
       legendType="none"
     />
   ));
@@ -179,7 +251,7 @@ export default function McVolumeOverTimeChart({
             <Tooltip {...instantTooltipProps} content={anomalyTip} />
             {gapReferenceAreas}
             <Area
-              type="monotone"
+              type="linear"
               dataKey="count"
               name="vehicles"
               stroke={accentStroke}
@@ -189,7 +261,7 @@ export default function McVolumeOverTimeChart({
               activeDot={false}
               connectNulls={false}
               isAnimationActive
-              animationDuration={900}
+              animationDuration={MAIN_LINE_ANIMATION_MS}
               animationBegin={0}
             >
               <LabelList dataKey="count" content={TopLabel} />
@@ -222,7 +294,7 @@ export default function McVolumeOverTimeChart({
             <Tooltip {...instantTooltipProps} content={anomalyTip} />
             {gapReferenceAreas}
             <Line
-              type="monotone"
+              type="linear"
               dataKey="count"
               name="vehicles"
               stroke={accentStroke}
@@ -231,7 +303,7 @@ export default function McVolumeOverTimeChart({
               activeDot={false}
               connectNulls={false}
               isAnimationActive
-              animationDuration={900}
+              animationDuration={MAIN_LINE_ANIMATION_MS}
               animationBegin={0}
             >
               <LabelList dataKey="count" content={TopLabel} />
@@ -257,7 +329,7 @@ export default function McVolumeOverTimeChart({
         <div className="flex items-center gap-2 flex-wrap">
           {showAnomalyReview && volumeAnomalies.anomalies.length > 0 && (
             <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${d ? "bg-amber-900/30 border-amber-600/50 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-700"}`}>
-              {volumeAnomalies.anomalies.length} anomal{volumeAnomalies.anomalies.length === 1 ? "y" : "ies"}
+              {volumeAnomalies.anomalies.length} issue{volumeAnomalies.anomalies.length === 1 ? "" : "s"}
               {(volumeAnomalies.flatlines?.length || 0) > 0 && (
                 <span className={d ? "text-red-300" : "text-red-600"}>
                   {" "}· {volumeAnomalies.flatlines.length} flatline{volumeAnomalies.flatlines.length === 1 ? "" : "s"}
@@ -274,7 +346,7 @@ export default function McVolumeOverTimeChart({
       {showAnomalyReview && volumeAnomalies.anomalies.length > 0 && (
         <div className={`mt-3 pt-3 border-t transition-opacity duration-500 ${d ? "border-slate-700/50" : "border-slate-200"}`}>
           <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-slate-500" : "text-slate-400"}`}>
-            Sudden Change Review ({volumeAnomalies.anomalies.length})
+            Issues Review ({volumeAnomalies.anomalies.length})
           </p>
           <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
             {volumeAnomalies.anomalies.map((anomaly, idx) => (

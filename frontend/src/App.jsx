@@ -3,6 +3,7 @@ import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidat
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { BT_GCS_APPEND_ON_REUPLOAD } from "./lib/featureFlags.js";
+import McUploadProgressPanel from "./components/McUploadProgressPanel.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { AuthCredentialsModal } from "./components/AuthCredentialsModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
@@ -322,6 +323,19 @@ export default function App() {
       : uploadPct < 97
         ? "Processing..."
         : "Finalizing results...");
+  const showUploadProgressPanel =
+    !u.isTrjUpload
+    && u.loading
+    && (Boolean(u.uploadProgress?.total > 0) || (u.isMetrocountUpload && u.metrocountNetworkIssueActive));
+  const uploadProgressPanel = showUploadProgressPanel ? (
+    <McUploadProgressPanel
+      u={u}
+      uploadPct={uploadPct}
+      uploadPhaseProgress={uploadPhaseProgress}
+      uploadProgressLabel={uploadProgressLabel}
+      useSegmentedUploadProgress={useSegmentedUploadProgress}
+    />
+  ) : null;
 
   const normalizeMetrocountKind = (kind) => {
     const value = String(kind || "").toLowerCase();
@@ -1937,64 +1951,7 @@ export default function App() {
                     </div>
                   </div>
                 )}
-                {!u.isTrjUpload && u.loading && u.uploadProgress && u.uploadProgress.total > 0 && (
-                  <div
-                    className={`mt-4 space-y-1.5 ${
-                      useSegmentedUploadProgress
-                        ? `mc-upload-progress ${u.d ? "mc-upload-progress--dark" : "mc-upload-progress--light"}`
-                        : ""
-                    }`}
-                  >
-                    <div className={`flex justify-between text-xs font-medium ${u.theme.textSub}`}>
-                      <span>{useSegmentedUploadProgress ? uploadProgressLabel : "Upload to DB"}</span>
-                      <span className={`tabular-nums ${useSegmentedUploadProgress ? "mc-upload-progress__value" : "text-blue-400"}`}>
-                        {uploadPct.toFixed(1)}%
-                      </span>
-                    </div>
-                    {useSegmentedUploadProgress ? (
-                      <div
-                        className="mc-upload-progress__segments"
-                        role="progressbar"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={Math.round(uploadPct)}
-                        aria-label={uploadProgressLabel}
-                      >
-                        {[
-                          { key: "reading", label: u.isBtUpload ? "Upload" : "Read", pct: uploadPhaseProgress.reading },
-                          { key: "parsing", label: "Parse", pct: uploadPhaseProgress.parsing },
-                          { key: "writing", label: "DB", pct: uploadPhaseProgress.writing },
-                        ].map((segment) => (
-                          <div
-                            key={segment.key}
-                            className={`mc-upload-progress__segment ${u.uploadProgress?.activePhase === segment.key ? "is-active" : ""}`}
-                          >
-                            <span className="mc-upload-progress__segment-label">{segment.label}</span>
-                            <div className="mc-upload-progress__segment-track">
-                              <div
-                                className="mc-upload-progress__segment-fill"
-                                style={{ width: `${Math.max(0, Math.min(100, segment.pct))}%` }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div
-                        className={`h-2.5 rounded-full overflow-hidden ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`}
-                        role="progressbar"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={Math.round(uploadPct)}
-                      >
-                        <div
-                          className="h-full bg-blue-500 transition-[width] duration-300 ease-out"
-                          style={{ width: `${uploadPct}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
+                {uploadProgressPanel ? <div className="mt-4">{uploadProgressPanel}</div> : null}
               </div>
             )}
 
@@ -2158,6 +2115,11 @@ export default function App() {
               const showAnalytics = METROCOUNT_ANALYTICS_ENABLED && analyticsRows.length > 0;
               return (
                 <div className="space-y-3">
+                  {uploadProgressPanel ? (
+                    <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                      {uploadProgressPanel}
+                    </div>
+                  ) : null}
                   {/* Results / Analytics tab selector */}
                   <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
                     {[
@@ -2203,7 +2165,26 @@ export default function App() {
                             {metrocountResultRows.length} file{metrocountResultRows.length === 1 ? "" : "s"}
                           </span>
                         </div>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {u.retryQueue.length > 0 ? (
+                            <button
+                              type="button"
+                              disabled={!u.canRetryFailed}
+                              onClick={u.onRetryFailed}
+                              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-sm transition-all duration-200 ${
+                                u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
+                              }`}
+                            >
+                              {u.loading ? (
+                                <>
+                                  <Spinner size={14} />
+                                  Re-uploading…
+                                </>
+                              ) : (
+                                `Re-upload failed (${u.retryQueue.length})`
+                              )}
+                            </button>
+                          ) : null}
                           {(() => {
                             const failed = metrocountResultRows.filter((r) => r.isFailed).length;
                             const withErrors = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "error").length;
@@ -2334,6 +2315,11 @@ export default function App() {
                                 <p className={`text-sm leading-relaxed ${u.d ? "text-red-200" : "text-red-800"}`}>
                                   {row.error}
                                 </p>
+                                {u.canRetryFailed && u.retryQueue.some((item) => String(item.fileName || item.file?.name || "").toLowerCase() === String(row.fileName || "").toLowerCase()) ? (
+                                  <p className={`text-xs ${u.d ? "text-amber-200" : "text-amber-700"}`}>
+                                    This file can be retried using the button below.
+                                  </p>
+                                ) : null}
                                 {row.technical ? (
                                   <details className={`text-xs ${u.theme.textMuted}`}>
                                     <summary className="cursor-pointer select-none font-semibold text-blue-400 hover:underline">
@@ -2550,25 +2536,6 @@ export default function App() {
                         ))}
                       </div>
 
-                      {u.retryQueue.length > 0 ? (
-                        <button
-                          type="button"
-                          disabled={!u.canRetryFailed}
-                          onClick={u.onRetryFailed}
-                          className={`inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition-all duration-200 ${
-                            u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
-                          }`}
-                        >
-                          {u.loading ? (
-                            <>
-                              <Spinner size={15} />
-                              Retrying…
-                            </>
-                          ) : (
-                            `Retry failed files (${u.retryQueue.length})`
-                          )}
-                        </button>
-                      ) : null}
                     </div>
                   )}
 

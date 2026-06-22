@@ -63,11 +63,10 @@ export default function McAnalytics({ analyticsRows, d }) {
   });
 
   useEffect(() => {
-    const comparisonAvailable = kind === "class" && direction === "all";
-    if (chartTab === "comparison" && !comparisonAvailable) {
+    if (chartTab === "comparison" && kind !== "class") {
       setChartTab("overview");
     }
-  }, [chartTab, kind, direction, setChartTab]);
+  }, [chartTab, kind, setChartTab]);
 
   if (!analyticsRows.length) {
     return (
@@ -81,8 +80,8 @@ export default function McAnalytics({ analyticsRows, d }) {
 
   const tabs = [
     { id: "overview", label: "Overview" },
-    { id: "distribution", label: "Distribution" },
-    ...(kind === "class" && direction === "all" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
+    { id: "breakdown", label: "Breakdown" },
+    ...(kind === "class" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
     { id: "peakhours", label: "Peak Hours" },
     { id: "quality", label: "Data Quality", badge: dataQuality.totalIssues > 0 ? dataQuality.totalIssues : null },
   ];
@@ -173,7 +172,7 @@ export default function McAnalytics({ analyticsRows, d }) {
             />
           )}
 
-          {chartTab === "distribution" && (
+          {chartTab === "breakdown" && (
             <McDistributionTab
               d={d}
               theme={theme}
@@ -192,10 +191,11 @@ export default function McAnalytics({ analyticsRows, d }) {
             />
           )}
 
-          {chartTab === "comparison" && kind === "class" && direction === "all" && (
+          {chartTab === "comparison" && kind === "class" && (
             <McComparisonTab
               d={d}
               theme={theme}
+              direction={direction}
               chartTypes={chartTypes}
               setChartType={setChartType}
               showChartTypeOptions={MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED}
