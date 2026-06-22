@@ -1,4 +1,4 @@
-"""Drop tbl_job_trans.trans_object_id; link tbl_trans_object via trans_id + row id."""
+"""Drop tbl_job_trans.trans_object_id after object rows are parent-linked."""
 from __future__ import annotations
 
 import sys
@@ -46,7 +46,7 @@ def _preflight(conn) -> None:
     ).scalar() or 0
 
     print(f"tbl_job_trans rows: {total}")
-    print(f"linked via trans_object_id: {linked}")
+    print(f"legacy tbl_job_trans.trans_object_id links: {linked}")
     print(f"unlinked tbl_job_trans (trans_object_id IS NULL): {unlinked}")
 
     if total and unlinked:

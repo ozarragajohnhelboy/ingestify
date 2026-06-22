@@ -217,7 +217,9 @@ _SPEED_ROWS_SQL = text(
       {sql_coalesce_speed()} AS speed
     FROM dim_job_trans d
     JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-    JOIN tbl_trans_object o ON o.trans_id = t.trans_id AND o.trans_object_id = t.id
+    JOIN tbl_trans_object o
+      ON o.trans_id = t.trans_id
+     AND (o.job_trans_id = t.id OR (o.job_trans_id IS NULL AND o.trans_object_id = t.id))
     WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
       AND d.trans_type = 'source_file'
       AND d.source = 'trj'

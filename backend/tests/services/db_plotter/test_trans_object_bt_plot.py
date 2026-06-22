@@ -14,6 +14,7 @@ def test_ensure_row_ids_assigns_matching_ids() -> None:
     _ensure_row_ids(batch)
     assert batch[0]["id"]
     assert batch[0]["trans_object_id"] == batch[0]["id"]
+    assert batch[0]["job_trans_id"] == batch[0]["id"]
 
 
 def test_insert_trans_object_batch_uses_sql_fallback(monkeypatch) -> None:
@@ -26,6 +27,7 @@ def test_insert_trans_object_batch_uses_sql_fallback(monkeypatch) -> None:
         {
             "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
             "trans_object_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "job_trans_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
             "trans_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             "entry_name": "N",
             "exit_name": "T",

@@ -12,6 +12,7 @@ from app.services.trans_object_store import (
 def test_mc_analytics_sql_joins_trans_object_by_trans_id_and_row_id() -> None:
     assert BT_JOB_TRANS_OBJECT_JOIN in _MC_ANALYTICS_ROWS_SQL
     assert "o.trans_id = t.trans_id" in _MC_ANALYTICS_ROWS_SQL
+    assert "o.job_trans_id = t.id" in _MC_ANALYTICS_ROWS_SQL
     assert "o.trans_object_id = t.id" in _MC_ANALYTICS_ROWS_SQL
     assert "o.movement" in _MC_ANALYTICS_ROWS_SQL
     assert "t.movement" not in _MC_ANALYTICS_ROWS_SQL

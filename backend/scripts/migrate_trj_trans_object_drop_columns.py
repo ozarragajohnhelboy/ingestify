@@ -37,12 +37,19 @@ def main() -> None:
             CREATE TABLE IF NOT EXISTS tbl_trans_object (
                 trans_object_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
                 trans_id uuid NOT NULL,
+                job_trans_id uuid,
                 entry_name varchar,
                 exit_name varchar,
                 movement varchar,
                 types text,
                 count_value integer
             )
+            """
+        )
+        conn.exec_driver_sql(
+            """
+            ALTER TABLE tbl_trans_object
+            ADD COLUMN IF NOT EXISTS job_trans_id uuid
             """
         )
         conn.exec_driver_sql(
@@ -61,6 +68,31 @@ def main() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_trans_id
             ON tbl_trans_object (trans_id)
+            """
+        )
+        conn.exec_driver_sql(
+            """
+            CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_job_trans_id
+            ON tbl_trans_object (job_trans_id)
+            """
+        )
+        conn.exec_driver_sql(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE conname = 'fk_tbl_trans_object_job_trans_id'
+                ) THEN
+                    ALTER TABLE tbl_trans_object
+                        ADD CONSTRAINT fk_tbl_trans_object_job_trans_id
+                        FOREIGN KEY (job_trans_id)
+                        REFERENCES tbl_job_trans(id)
+                        ON DELETE CASCADE
+                        NOT VALID;
+                END IF;
+            END $$;
             """
         )
 
@@ -88,7 +120,7 @@ def main() -> None:
             DELETE FROM tbl_trans_object o
             USING tbl_job_trans t
             JOIN dim_job_trans d ON d.trans_id = t.trans_id
-            WHERE o.trans_id = t.id
+            WHERE (o.job_trans_id = t.id OR o.trans_id = t.id)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
             """
@@ -108,6 +140,7 @@ def main() -> None:
             INSERT INTO tbl_trans_object (
                 trans_object_id,
                 trans_id,
+                job_trans_id,
                 entry_name,
                 exit_name,
                 movement,
@@ -115,7 +148,11 @@ def main() -> None:
                 count_value
             )
             SELECT
-                gen_random_uuid(),
+                CASE
+                    WHEN COALESCE(type_values.type_ordinal, 1) = 1 THEN t.id
+                    ELSE gen_random_uuid()
+                END,
+                t.trans_id,
                 t.id,
                 t.entry_name,
                 t.exit_name,
@@ -125,12 +162,14 @@ def main() -> None:
             FROM tbl_job_trans t
             JOIN dim_job_trans d ON d.trans_id = t.trans_id
             LEFT JOIN LATERAL (
-                SELECT NULLIF(BTRIM(matches.token[1]), '') AS type_token
+                SELECT
+                    NULLIF(BTRIM(matches.token[1]), '') AS type_token,
+                    matches.ordinality AS type_ordinal
                 FROM regexp_matches(
                     COALESCE(t.types, ''),
                     '([A-Za-z0-9][A-Za-z0-9_-]*)',
                     'g'
-                ) AS matches(token)
+                ) WITH ORDINALITY AS matches(token, ordinality)
             ) type_values ON TRUE
             WHERE d.trans_type = 'source_file'
               AND d.source = 'trj'

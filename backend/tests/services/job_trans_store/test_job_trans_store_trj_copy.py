@@ -168,6 +168,7 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     trans_object_rows = db.execute_calls[0][1]
     assert len(trans_object_rows) == 1
     assert trans_object_rows[0]["trans_id"] == str(dim.trans_id)
+    assert trans_object_rows[0]["job_trans_id"] == str(mappings[0]["id"])
     assert trans_object_rows[0]["trans_object_id"] == str(mappings[0]["id"])
     assert trans_object_rows[0]["types"] == "FHWA1"
     assert trans_object_rows[0]["speed"] is None
@@ -261,10 +262,11 @@ def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> N
     trans_object_rows = list(csv.reader(io.StringIO(db.raw_conn.cursors[1].data)))
     assert [row[0] for row in trans_object_rows] == [rows[0][0], rows[1][0]]
     assert [row[1] for row in trans_object_rows] == [rows[0][1], rows[1][1]]
-    assert [row[4] for row in trans_object_rows] == ["ST", "NT"]
+    assert [row[2] for row in trans_object_rows] == [rows[0][0], rows[1][0]]
+    assert [row[5] for row in trans_object_rows] == ["ST", "NT"]
 
 
-def test_trans_object_mappings_store_types_json_and_link_dim_trans_id() -> None:
+def test_trans_object_mappings_split_types_and_link_parent_row() -> None:
     dim_trans_id = uuid.uuid4()
     tbl_job_trans_id = uuid.uuid4()
 
@@ -282,11 +284,14 @@ def test_trans_object_mappings_store_types_json_and_link_dim_trans_id() -> None:
         ]
     )
 
-    assert len(rows) == 1
-    assert rows[0]["trans_id"] == str(dim_trans_id)
-    assert rows[0]["types"] == '["FHWA1", "FHWA2"]'
+    assert len(rows) == 2
+    assert [row["trans_id"] for row in rows] == [str(dim_trans_id), str(dim_trans_id)]
+    assert [row["job_trans_id"] for row in rows] == [str(tbl_job_trans_id), str(tbl_job_trans_id)]
+    assert rows[0]["trans_object_id"] == str(tbl_job_trans_id)
+    assert rows[1]["trans_object_id"] != str(tbl_job_trans_id)
+    assert [row["types"] for row in rows] == ["FHWA1", "FHWA2"]
     assert rows[0]["entry_name"] == "N"
-    assert rows[0]["count_value"] == 7
+    assert [row["count_value"] for row in rows] == [7, 7]
 
 
 def test_type_tokens_accepts_python_list_storage() -> None:
