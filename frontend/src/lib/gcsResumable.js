@@ -1,47 +1,64 @@
 /** Default chunk size for GCS JSON resumable uploads (bytes). */
+import { isTransientHttpStatus, withNetworkRetryWindow } from "./networkRetry.js";
+
 const DEFAULT_CHUNK_SIZE = 8 * 1024 * 1024;
 
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+async function putWithNetworkRetry(uploadUrl, init, options = {}) {
+  const { signal, onNetworkWait } = options;
+  return withNetworkRetryWindow(
+    async () => {
+      let res;
+      try {
+        res = await fetch(uploadUrl, { ...init, signal });
+      } catch (e) {
+        if (e?.name === "AbortError") throw e;
+        throw e;
+      }
+      if (isTransientHttpStatus(res.status)) {
+        const err = new Error(`Transient GCS HTTP ${res.status}`);
+        err.retryable = true;
+        throw err;
+      }
+      return res;
+    },
+    { signal, onWaiting: onNetworkWait }
+  );
 }
 
 /**
  * Upload a File to a GCS resumable session URL using chunked PUT + Content-Range.
  * @param {string} uploadUrl
  * @param {File} file
- * @param {{ onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal; chunkSize?: number }} [options]
+ * @param {{ onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal; chunkSize?: number; onNetworkWait?: (state: { waiting: boolean; remainingMs: number }) => void }} [options]
  */
 export async function uploadFileResumable(uploadUrl, file, options = {}) {
-  const { onProgress, signal, chunkSize = DEFAULT_CHUNK_SIZE } = options;
+  const { onProgress, signal, chunkSize = DEFAULT_CHUNK_SIZE, onNetworkWait } = options;
   const total = file.size;
   let offset = 0;
 
   const report = (loaded) => onProgress?.(Math.min(loaded, total), total);
 
   if (total === 0) {
-    let attempt = 0;
-    while (true) {
-      attempt += 1;
-      if (attempt > 12) throw new Error("Too many retries while uploading to GCS.");
-      const res = await fetch(uploadUrl, {
+    const res = await putWithNetworkRetry(
+      uploadUrl,
+      {
         method: "PUT",
         headers: {
           "Content-Length": "0",
           "Content-Range": "bytes */0",
         },
         body: new Blob([]),
-        signal,
-      });
-      if (res.ok || res.status === 200 || res.status === 201) {
-        report(total);
-        return;
-      }
-      if (res.status === 308) {
-        report(total);
-        return;
-      }
-      await sleep(250 * Math.min(attempt, 6));
+      },
+      { signal, onNetworkWait }
+    );
+    if (res.ok || res.status === 200 || res.status === 201 || res.status === 308) {
+      report(total);
+      return;
     }
+    const bodyText = await res.text().catch(() => "");
+    throw new Error(
+      `GCS upload failed (HTTP ${res.status}). ${bodyText ? bodyText.slice(0, 240) : ""}`.trim()
+    );
   }
 
   while (offset < total) {
@@ -52,59 +69,42 @@ export async function uploadFileResumable(uploadUrl, file, options = {}) {
     const len = end - offset + 1;
     const contentRange = `bytes ${offset}-${end}/${total}`;
 
-    let attempt = 0;
-    while (true) {
-      attempt += 1;
-      if (attempt > 12) {
-        throw new Error("Too many retries while uploading to GCS.");
-      }
+    const res = await putWithNetworkRetry(
+      uploadUrl,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Length": String(len),
+          "Content-Range": contentRange,
+        },
+        body: chunk,
+      },
+      { signal, onNetworkWait }
+    );
 
-      let res;
-      try {
-        res = await fetch(uploadUrl, {
-          method: "PUT",
-          headers: {
-            "Content-Length": String(len),
-            "Content-Range": contentRange,
-          },
-          body: chunk,
-          signal,
-        });
-      } catch (e) {
-        if (e?.name === "AbortError") throw e;
-        await sleep(250 * Math.min(attempt, 6));
-        continue;
+    if (res.status === 308) {
+      const range = res.headers.get("Range");
+      if (range) {
+        const m = /^bytes=0-(\d+)$/.exec(range.trim());
+        if (m) offset = Number.parseInt(m[1], 10) + 1;
+        else offset = end + 1;
+      } else {
+        offset = end + 1;
       }
-
-      if (res.status === 308) {
-        const range = res.headers.get("Range");
-        if (range) {
-          const m = /^bytes=0-(\d+)$/.exec(range.trim());
-          if (m) offset = Number.parseInt(m[1], 10) + 1;
-          else offset = end + 1;
-        } else {
-          offset = end + 1;
-        }
-        report(offset);
-        break;
-      }
-
-      if (res.status === 200 || res.status === 201) {
-        offset = total;
-        report(total);
-        return;
-      }
-
-      const bodyText = await res.text().catch(() => "");
-      if (res.status === 503 || res.status === 502 || res.status === 500 || res.status === 429) {
-        await sleep(300 * Math.min(attempt, 8));
-        continue;
-      }
-
-      throw new Error(
-        `GCS upload failed (HTTP ${res.status}). ${bodyText ? bodyText.slice(0, 240) : ""}`.trim()
-      );
+      report(offset);
+      continue;
     }
+
+    if (res.status === 200 || res.status === 201) {
+      offset = total;
+      report(total);
+      return;
+    }
+
+    const bodyText = await res.text().catch(() => "");
+    throw new Error(
+      `GCS upload failed (HTTP ${res.status}). ${bodyText ? bodyText.slice(0, 240) : ""}`.trim()
+    );
   }
 }
 

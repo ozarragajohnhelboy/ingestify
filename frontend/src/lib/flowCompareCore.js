@@ -203,8 +203,16 @@ export function mergeProjectLocations(apiLocations, fileIndexes) {
   });
 }
 
+/** Extra margin around geocoded locations for manual pin in-scope checks (~1.3 km min per side). */
+export const LOCATION_SCOPE_PADDING_RATIO = 0.15;
+export const LOCATION_SCOPE_MIN_PAD_DEG = 0.007;
+
 /** Bounding box around all geocoded project locations (All locations scope). */
-export function boundsFromCoords(coords, paddingRatio = 0.1) {
+export function boundsFromCoords(
+  coords,
+  paddingRatio = LOCATION_SCOPE_PADDING_RATIO,
+  minPadDeg = LOCATION_SCOPE_MIN_PAD_DEG,
+) {
   const points = (Array.isArray(coords) ? coords : []).filter(
     (c) => c && Number.isFinite(c.lat) && Number.isFinite(c.lng),
   );
@@ -219,9 +227,8 @@ export function boundsFromCoords(coords, paddingRatio = 0.1) {
     east = Math.max(east, lng);
     west = Math.min(west, lng);
   }
-  const minPad = 0.0025;
-  const latPad = Math.max((north - south) * paddingRatio, minPad);
-  const lngPad = Math.max((east - west) * paddingRatio, minPad);
+  const latPad = Math.max((north - south) * paddingRatio, minPadDeg);
+  const lngPad = Math.max((east - west) * paddingRatio, minPadDeg);
   return {
     north: north + latPad,
     south: south - latPad,

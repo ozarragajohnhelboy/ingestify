@@ -1,0 +1,181 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildMissingIntervalKeys,
+  computeIntervalCoverageTimeline,
+  coverageSlotColor,
+  coverageSlotMinutesFromRows,
+  expandMissingIntervalDetailRows,
+  formatCoverageSlotTooltip,
+  validationIntervalIso,
+} from "@/components/mcAnalytics/utils.js";
+
+const ROWS = [
+  { interval_start: "2026-05-04T00:00:00", count_value: 5 },
+  { interval_start: "2026-05-04T00:15:00", count_value: 2 },
+  { interval_start: "2026-05-04T00:45:00", count_value: null },
+];
+
+describe("coverageSlotMinutesFromRows", () => {
+  it("detects 15-minute native interval", () => {
+    expect(coverageSlotMinutesFromRows(ROWS)).toBe(15);
+  });
+
+  it("detects hourly native interval", () => {
+    const hourly = [
+      { interval_start: "2026-05-04T00:00:00", count_value: 10 },
+      { interval_start: "2026-05-04T01:00:00", count_value: 12 },
+      { interval_start: "2026-05-04T02:00:00", count_value: 8 },
+    ];
+    expect(coverageSlotMinutesFromRows(hourly)).toBe(60);
+  });
+});
+
+describe("computeIntervalCoverageTimeline", () => {
+  it("returns null when fewer than two unique timestamps exist", () => {
+    expect(computeIntervalCoverageTimeline([ROWS[0]])).toBeNull();
+    expect(computeIntervalCoverageTimeline([])).toBeNull();
+  });
+
+  it("classifies present, missing data, and missing timestamp slots", () => {
+    const missingKeys = new Set(["2026-05-04T00:30:00"]);
+    const timeline = computeIntervalCoverageTimeline(ROWS, missingKeys, {
+      days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+      slotMinutes: 15,
+    });
+
+    expect(timeline).not.toBeNull();
+    expect(timeline.slotMinutes).toBe(15);
+    expect(timeline.slotsPerDay).toBe(96);
+    expect(timeline.present).toBeGreaterThan(0);
+    expect(timeline.missingData).toBe(1);
+    expect(timeline.missingTimestamp).toBeGreaterThan(0);
+    expect(timeline.coverage).toBeGreaterThan(0);
+
+    const day = timeline.rows.find((row) => row.key === "2026-05-04");
+    expect(day).toBeTruthy();
+    expect(day.slots).toHaveLength(96);
+    const statuses = day.slots.filter(Boolean).map((slot) => slot.status);
+    expect(statuses).toContain("present");
+    expect(statuses).toContain("missing_data");
+    expect(statuses).toContain("missing_timestamp");
+  });
+
+  it("uses 24 hourly windows for hourly files", () => {
+    const hourly = [
+      { interval_start: "2026-05-04T00:00:00", count_value: 10 },
+      { interval_start: "2026-05-04T01:00:00", count_value: 12 },
+      { interval_start: "2026-05-04T03:00:00", count_value: 8 },
+    ];
+    const timeline = computeIntervalCoverageTimeline(hourly, new Set(), {
+      days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+      slotMinutes: 60,
+    });
+    const day = timeline.rows[0];
+    expect(timeline.slotMinutes).toBe(60);
+    expect(day.slots).toHaveLength(24);
+    const twoAm = day.slots[2];
+    expect(twoAm?.status).toBe("missing_timestamp");
+  });
+
+  it("treats zero counts as with data", () => {
+    const timeline = computeIntervalCoverageTimeline(
+      [
+        { interval_start: "2026-05-04T00:00:00", count_value: 0 },
+        { interval_start: "2026-05-04T00:15:00", count_value: 3 },
+      ],
+      new Set(),
+      { slotMinutes: 15 },
+    );
+    const day = timeline.rows[0];
+    const zeroSlot = day.slots.find((slot) => slot?.count === 0);
+    expect(zeroSlot?.status).toBe("present");
+  });
+});
+
+describe("coverageSlotColor", () => {
+  it("maps statuses to distinct colors", () => {
+    expect(coverageSlotColor({ status: "present" }, false)).toBe("#16a34a");
+    expect(coverageSlotColor({ status: "missing_data" }, false)).toBe("#64748b");
+    expect(coverageSlotColor({ status: "missing_timestamp" }, false)).toBe("#dc2626");
+    expect(coverageSlotColor(null, false)).toMatch(/rgba/);
+  });
+});
+
+describe("formatCoverageSlotTooltip", () => {
+  it("describes zero-count present intervals as recorded data", () => {
+    const tip = formatCoverageSlotTooltip(
+      { status: "present", count: 0, ts: "2026-05-04T00:15:00" },
+      "Sun 5/4",
+      15,
+      15,
+    );
+    expect(tip.status).toBe("With data");
+    expect(tip.detail).toMatch(/Count is 0/i);
+  });
+
+  it("describes hourly window from interval_start", () => {
+    const tip = formatCoverageSlotTooltip(
+      { status: "present", count: 42, ts: "2026-05-04T00:00:00" },
+      "Sun 5/4",
+      0,
+      60,
+    );
+    expect(tip.title).toMatch(/12:00 AM – 1:00 AM/);
+  });
+
+  it("describes missing data and missing timestamp distinctly", () => {
+    const missingData = formatCoverageSlotTooltip(
+      { status: "missing_data", count: null, ts: "2026-05-04T00:30:00" },
+      "Sun 5/4",
+      30,
+      15,
+    );
+    const missingTimestamp = formatCoverageSlotTooltip(
+      { status: "missing_timestamp", count: null, ts: "2026-05-04T01:00:00" },
+      "Sun 5/4",
+      60,
+      60,
+    );
+    expect(missingData.status).toBe("Missing data");
+    expect(missingData.detail).toMatch(/count_value is null/i);
+    expect(missingTimestamp.status).toBe("Missing timestamp");
+    expect(missingTimestamp.detail).toMatch(/no timestamp was found in the source upload/i);
+  });
+});
+
+describe("validationIntervalIso", () => {
+  it("parses full datetime labels", () => {
+    expect(validationIntervalIso("05/04/2026 01:00")).toBe("2026-05-04T01:00:00");
+  });
+
+  it("expands clock-only labels using survey dates", () => {
+    const parsed = validationIntervalIso("02:00", ["2026-05-04"]);
+    expect(parsed).toEqual(["2026-05-04T02:00:00"]);
+  });
+});
+
+describe("buildMissingIntervalKeys", () => {
+  it("collects validation missing interval labels with date context", () => {
+    const keys = buildMissingIntervalKeys({
+      details: {
+        missing_interval_timestamps: ["02:00"],
+      },
+    }, [{ interval_start: "2026-05-04T00:00:00" }]);
+    expect(keys.size).toBe(1);
+    expect([...keys][0]).toMatch(/^2026-05-04T02:00:00$/);
+  });
+});
+
+describe("expandMissingIntervalDetailRows", () => {
+  it("includes gap ranges that are not already listed as missing intervals", () => {
+    const rows = expandMissingIntervalDetailRows(
+      ["02:00"],
+      [{ interval_start: "2026-05-04T00:00:00" }],
+      [{ start: "02:00", end: "03:00" }, { start: "05:00", end: "08:00" }],
+    );
+    expect(rows.filter((row) => row.badge.label === "Missing interval")).toHaveLength(1);
+    expect(rows.filter((row) => row.badge.label.includes("Gap"))).toHaveLength(1);
+    expect(rows.some((row) => row.badge.label.includes("Gap 02:00"))).toBe(false);
+    expect(rows.some((row) => row.badge.label.includes("Gap 05:00"))).toBe(true);
+  });
+});

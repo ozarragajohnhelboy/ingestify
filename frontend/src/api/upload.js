@@ -1,6 +1,7 @@
 import { api } from "./client.js";
 import { cancelJob, cancelJobOnPageClose, waitForJob } from "./jobs.js";
 import { phasesFromJobProgress } from "../lib/uploadProgress.js";
+import { isRetryableNetworkError, withNetworkRetryWindow } from "../lib/networkRetry.js";
 
 const BT_BULK_PLOT_MAX_ITEMS = 24;
 const BT_BULK_PLOT_CONCURRENCY = 3;
@@ -188,33 +189,17 @@ export async function removeUploadOrphans(payload, requestId) {
  * }} payload
  * @param {string | undefined} requestId
  */
-export async function initResumableUpload(payload, requestId) {
-  let lastErr;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    try {
+export async function initResumableUpload(payload, requestId, options = {}) {
+  const { onNetworkWait } = options;
+  return withNetworkRetryWindow(
+    async () => {
       const { data } = await api.post("/upload/resumable/init", payload, {
         headers: correlationHeaders(requestId),
       });
       return data;
-    } catch (err) {
-      lastErr = err;
-      const status = err?.response?.status;
-      const transient =
-        !err?.response ||
-        status === 502 ||
-        status === 503 ||
-        status === 504 ||
-        status === 429 ||
-        err?.code === "ECONNABORTED" ||
-        err?.code === "ERR_NETWORK";
-      if (attempt < 3 && transient) {
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw lastErr;
+    },
+    { onWaiting: onNetworkWait, isRetryable: isRetryableNetworkError }
+  );
 }
 
 /**
