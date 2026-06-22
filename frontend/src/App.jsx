@@ -87,6 +87,11 @@ function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme 
                   Existing filename
                 </span>
               ) : null}
+              {row.matched_file_name ? (
+                <span className="rounded-full border border-violet-400/60 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-300">
+                  Duplicate content (matches {row.matched_file_name})
+                </span>
+              ) : null}
               {row.changes_found ? (
                 <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
                   Content changed

@@ -108,15 +108,14 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert "movement" not in cursor.sql
     assert "count_value" not in cursor.sql
     assert "speed" not in cursor.sql
-    assert "trans_object_id" in cursor.sql
-    assert len(row) == 16
+    assert "trans_object_id" not in cursor.sql
+    assert len(row) == 15
     assert row[1] == str(trans_id)
     assert row[2] == ""
     assert row[3] == "tester"
     assert row[9] == "2"
     assert row[13] == "2026-01-02T03:04:05"
     assert row[14] == '{"keep": "value"}'
-    assert row[15] == str(trans_object_id)
 
 
 def test_insert_trj_with_copy_writes_speed_to_trans_object() -> None:
@@ -169,7 +168,7 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     trans_object_rows = db.execute_calls[0][1]
     assert len(trans_object_rows) == 1
     assert trans_object_rows[0]["trans_id"] == str(dim.trans_id)
-    assert trans_object_rows[0]["trans_object_id"] == str(mappings[0]["trans_object_id"])
+    assert trans_object_rows[0]["trans_object_id"] == str(mappings[0]["id"])
     assert trans_object_rows[0]["types"] == "FHWA1"
     assert trans_object_rows[0]["speed"] is None
 
@@ -252,15 +251,15 @@ def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> N
         ],
     )
 
-    rows = list(csv.reader(io.StringIO(db.raw_conn.cursors[1].data)))
+    rows = list(csv.reader(io.StringIO(db.raw_conn.cursors[0].data)))
     assert inserted == 2
     assert len(rows) == 2
     assert rows[0][1] == str(dim_one.trans_id)
     assert rows[1][1] == str(dim_two.trans_id)
     assert rows[0][2] == str(loc_id)
     assert rows[1][2] == str(loc_id)
-    trans_object_rows = list(csv.reader(io.StringIO(db.raw_conn.cursor_obj.data)))
-    assert [row[0] for row in trans_object_rows] == [rows[0][15], rows[1][15]]
+    trans_object_rows = list(csv.reader(io.StringIO(db.raw_conn.cursors[1].data)))
+    assert [row[0] for row in trans_object_rows] == [rows[0][0], rows[1][0]]
     assert [row[1] for row in trans_object_rows] == [rows[0][1], rows[1][1]]
     assert [row[4] for row in trans_object_rows] == ["ST", "NT"]
 

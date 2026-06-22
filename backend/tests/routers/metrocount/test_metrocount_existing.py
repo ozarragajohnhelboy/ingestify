@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
@@ -66,9 +66,52 @@ def test_existing_check_matches_hash_stored_as_object_etag(monkeypatch) -> None:
 
     assert response.total_checked == 1
     assert len(response.existing) == 1
-    assert response.existing[0].file_name == "already-uploaded.txt"
+    assert response.existing[0].file_name == "new-name.txt"
+    assert response.existing[0].matched_file_name == "already-uploaded.txt"
+    assert response.existing[0].filename_conflict is False
     assert response.existing[0].trans_id == "existing-trans-id"
     assert response.existing[0].created_at == created_at
+
+
+def test_existing_check_hash_match_uses_upload_filename_when_stored_name_differs(monkeypatch) -> None:
+    content_hash = "e" * 64
+    created_at = datetime(2026, 6, 20, tzinfo=timezone.utc)
+    stored = SimpleNamespace(
+        payload={"status": "downloaded", "object_etag": content_hash},
+        file_name="403186 S.txt",
+        trans_id="stored-trans-id",
+        created_at=created_at,
+    )
+
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_source_by_hash",
+        lambda *_args, **_kwargs: stored,
+    )
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "ensure_project",
+        lambda *_args, **_kwargs: SimpleNamespace(proj_id="no-proj-uuid"),
+    )
+    monkeypatch.setattr(
+        metrocount.job_trans_store,
+        "find_existing_sources_by_filenames",
+        lambda *_args, **_kwargs: [],
+    )
+
+    response = metrocount._check_existing_metrocount_sources(
+        db=object(),
+        file_names=["40185 S.txt"],
+        file_hashes=[content_hash],
+        project_ref=None,
+    )
+
+    assert len(response.existing) == 1
+    row = response.existing[0]
+    assert row.file_name == "40185 S.txt"
+    assert row.matched_file_name == "403186 S.txt"
+    assert row.filename_conflict is False
+    assert row.changes_found is False
 
 
 def test_existing_check_marks_same_filename_with_changed_hash(monkeypatch) -> None:
@@ -293,7 +336,7 @@ def test_existing_check_marks_changed_hash_when_status_completed(monkeypatch) ->
 
 
 def test_existing_check_no_proj_id_no_changes_when_hashes_match(monkeypatch) -> None:
-    """NO_PROJ_ID scope: same filename and matching hash ΓåÆ changes_found is False."""
+    """NO_PROJ_ID scope: same filename and matching hash → changes_found is False."""
     content_hash = "c" * 64
     created_at = datetime(2026, 3, 15, tzinfo=timezone.utc)
     stored = SimpleNamespace(

@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import csv
 import io
@@ -67,12 +67,10 @@ class _BulkDb:
 
 def test_insert_mc_with_copy_streams_postgres_csv_without_trans_object_columns() -> None:
     dim_trans_id = uuid.uuid4()
-    trans_object_id = uuid.uuid4()
     loc_id = uuid.uuid4()
     mapping = {
         "id": uuid.uuid4(),
         "trans_id": dim_trans_id,
-        "trans_object_id": trans_object_id,
         "loc_id": loc_id,
         "created_by": "tester",
         "sequence_index": 0,
@@ -95,11 +93,11 @@ def test_insert_mc_with_copy_streams_postgres_csv_without_trans_object_columns()
     assert cursor.closed is True
     assert cursor.sql.startswith("COPY tbl_job_trans")
     assert "movement" not in cursor.sql
-    assert "trans_object_id" in cursor.sql
-    assert len(row) == 9
+    assert "trans_object_id" not in cursor.sql
+    assert len(row) == 8
     assert row[1] == str(dim_trans_id)
     assert row[2] == str(loc_id)
-    assert row[8] == str(trans_object_id)
+    assert row[4] == "0"
 
 
 def test_insert_mc_txt_transactions_bulk_writes_trans_object_rows() -> None:
@@ -133,10 +131,11 @@ def test_insert_mc_txt_transactions_bulk_writes_trans_object_rows() -> None:
     model, mappings = db.bulk_calls[0]
     assert model is JobTrans
     assert mappings[0]["trans_id"] == dim.trans_id
-    assert mappings[0]["trans_object_id"]
+    assert "trans_object_id" not in mappings[0]
     trans_object_rows = db.execute_calls[0][1]
     assert len(trans_object_rows) == 1
     assert trans_object_rows[0]["trans_id"] == str(dim.trans_id)
+    assert trans_object_rows[0]["trans_object_id"] == str(mappings[0]["id"])
     assert trans_object_rows[0]["movement"] == "ST"
     assert trans_object_rows[0]["types"] == "FHWA2"
     assert trans_object_rows[0]["count_value"] == 3
@@ -150,6 +149,7 @@ def test_trans_object_mappings_use_dim_job_trans_id() -> None:
             {
                 "id": tbl_row_id,
                 "trans_id": dim_trans_id,
+                "sequence_index": 4,
                 "entry_name": "N",
                 "exit_name": "S",
                 "movement": "ST",
@@ -161,4 +161,5 @@ def test_trans_object_mappings_use_dim_job_trans_id() -> None:
 
     assert len(rows) == 1
     assert rows[0]["trans_id"] == str(dim_trans_id)
+    assert rows[0]["trans_object_id"] == str(tbl_row_id)
     assert rows[0]["types"] == '["FHWA1", "FHWA2"]'

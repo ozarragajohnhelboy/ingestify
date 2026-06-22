@@ -557,17 +557,19 @@ def _delete_tbl_job_trans_for_trans(conn: Any, trans_id: str) -> int:
     return result.rowcount or 0
 
 
-def _ensure_trans_object_ids(batch: list[dict[str, Any]]) -> None:
+def _ensure_row_ids(batch: list[dict[str, Any]]) -> None:
     for row in batch:
-        if not row.get("trans_object_id"):
-            row["trans_object_id"] = str(uuid.uuid4())
+        if not row.get("id"):
+            row_id = str(uuid.uuid4())
+            row["id"] = row_id
+            row["trans_object_id"] = row_id
 
 
 def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
-    """Insert movement/count rows into tbl_trans_object before tbl_job_trans (dual-write phase)."""
+    """Insert movement/count rows into tbl_trans_object after tbl_job_trans (dual-write)."""
     if not batch:
         return
-    _ensure_trans_object_ids(batch)
+    _ensure_row_ids(batch)
     inserted = _copy_trans_object_csv_batch(conn, batch)
     if inserted == len(batch):
         return
@@ -714,19 +716,19 @@ def _insert_tbl_job_trans_batch(
     """Bulk insert interval/movement rows built by _build_csv_tbl_batch."""
     if not batch:
         return
-    _insert_trans_object_batch(conn, batch)
+    _ensure_row_ids(batch)
     inserted = _copy_tbl_job_trans_csv_batch(conn, batch)
     if inserted == len(batch):
+        _insert_trans_object_batch(conn, batch)
         return
     conn.execute(
         text("""
             INSERT INTO tbl_job_trans (
                 id, trans_id, loc_id, sequence_index,
                 start_frame, end_frame,
-                interval_start, payload, created_by,
-                trans_object_id
+                interval_start, payload, created_by
             ) VALUES (
-                gen_random_uuid(),
+                CAST(:id AS uuid),
                 CAST(:trans_id AS uuid),
                 CAST(:loc_id AS uuid),
                 :seq_idx,
@@ -734,12 +736,12 @@ def _insert_tbl_job_trans_batch(
                 :end_frame,
                 :interval_start,
                 CAST(:payload AS jsonb),
-                :created_by,
-                CAST(:trans_object_id AS uuid)
+                :created_by
             )
         """),
         batch,
     )
+    _insert_trans_object_batch(conn, batch)
 
 
 def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
@@ -755,7 +757,7 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
     copy_sql = (
         "COPY tbl_job_trans "
         "(id, trans_id, loc_id, created_by, sequence_index, "
-        "start_frame, end_frame, interval_start, payload, trans_object_id) "
+        "start_frame, end_frame, interval_start, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
     inserted = 0
@@ -767,7 +769,7 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
             interval_start = row.get("interval_start")
             writer.writerow(
                 [
-                    str(uuid.uuid4()),
+                    str(row["id"]),
                     str(row["trans_id"]),
                     str(row["loc_id"]) if row.get("loc_id") else "",
                     row.get("created_by") or "",
@@ -776,7 +778,6 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
                     row.get("end_frame") if row.get("end_frame") is not None else "",
                     interval_start.isoformat() if interval_start else "",
                     row.get("payload") or "",
-                    str(row["trans_object_id"]),
                 ]
             )
         buffer.seek(0)
