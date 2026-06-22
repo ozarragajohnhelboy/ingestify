@@ -106,13 +106,14 @@ def _types_storage_value(value: Any) -> str | None:
 
 
 def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Build trans_object rows linked to dim_job_trans.trans_id; set trans_object_id on each source row."""
+    """Build trans_object rows linked to dim_job_trans.trans_id; reuse tbl_job_trans.id as trans_object_id."""
     mappings: list[dict[str, Any]] = []
     for row in rows:
         dim_trans_id = row.get("trans_id")
-        if dim_trans_id is None:
+        row_id = row.get("id")
+        if dim_trans_id is None or row_id is None:
             continue
-        trans_object_id = str(uuid.uuid4())
+        trans_object_id = str(row_id)
         row["trans_object_id"] = trans_object_id
         mappings.append(
             {

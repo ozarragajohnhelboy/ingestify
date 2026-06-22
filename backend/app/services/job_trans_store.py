@@ -876,8 +876,9 @@ def _trj_bulk_mappings(
 
 
 def _trj_tbl_job_trans_mappings(mappings: list[dict]) -> list[dict]:
+    strip_keys = _TRJ_TRANS_OBJECT_FIELDS | {"trans_object_id"}
     return [
-        {key: value for key, value in row.items() if key not in _TRJ_TRANS_OBJECT_FIELDS}
+        {key: value for key, value in row.items() if key not in strip_keys}
         for row in mappings
     ]
 
@@ -901,7 +902,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
     copy_sql = (
         "COPY tbl_job_trans "
         "(id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
-        "lane, track_points_count, wheel_records_count, confidence_values, interval_start, payload, trans_object_id) "
+        "lane, track_points_count, wheel_records_count, confidence_values, interval_start, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -927,7 +928,6 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
                     _text_copy_value(row.get("confidence_values")),
                     _datetime_copy_value(row.get("interval_start")),
                     _text_copy_value(row.get("payload")),
-                    str(row["trans_object_id"]) if row.get("trans_object_id") else "",
                 ]
             )
         buffer.seek(0)
@@ -963,12 +963,14 @@ def insert_trj_transactions(
     if not rows:
         return 0
     mappings = _trj_bulk_mappings(db=db, dim=dim, rows=rows, loc_id=loc_id)
-    insert_trans_object_mappings(db, mappings)
     inserted = _insert_trj_with_copy(db, mappings)
     if inserted == len(mappings):
+        insert_trans_object_mappings(db, mappings)
         return inserted
 
-    return _insert_trj_with_bulk_mappings(db, mappings)
+    inserted = _insert_trj_with_bulk_mappings(db, mappings)
+    insert_trans_object_mappings(db, mappings)
+    return inserted
 
 
 def insert_trj_transaction_groups(
@@ -983,12 +985,14 @@ def insert_trj_transaction_groups(
     if not mappings:
         return 0
 
-    insert_trans_object_mappings(db, mappings)
     inserted = _insert_trj_with_copy(db, mappings)
     if inserted == len(mappings):
+        insert_trans_object_mappings(db, mappings)
         return inserted
 
-    return _insert_trj_with_bulk_mappings(db, mappings)
+    inserted = _insert_trj_with_bulk_mappings(db, mappings)
+    insert_trans_object_mappings(db, mappings)
+    return inserted
 
 
 def insert_mc_txt_transactions(
@@ -1057,8 +1061,9 @@ def _mc_bulk_mappings(
 
 
 def _mc_tbl_job_trans_mappings(mappings: list[dict]) -> list[dict]:
+    strip_keys = _MC_TRANS_OBJECT_FIELDS | {"trans_object_id"}
     return [
-        {key: value for key, value in row.items() if key not in _MC_TRANS_OBJECT_FIELDS}
+        {key: value for key, value in row.items() if key not in strip_keys}
         for row in mappings
     ]
 
@@ -1077,7 +1082,7 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
     inserted = 0
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, created_by, sequence_index, interval_start, lane, payload, trans_object_id) "
+        "(id, trans_id, loc_id, created_by, sequence_index, interval_start, lane, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -1098,7 +1103,6 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
                     interval_start.isoformat() if interval_start else "",
                     row.get("lane") if row.get("lane") is not None else "",
                     _text_copy_value(row.get("payload")),
-                    str(row["trans_object_id"]) if row.get("trans_object_id") else "",
                 ]
             )
         buffer.seek(0)
@@ -1139,9 +1143,11 @@ def insert_mc_txt_transactions_bulk(
     if not mappings:
         return 0
 
-    insert_trans_object_mappings(db, mappings)
     inserted = _insert_mc_with_copy(db, mappings)
     if inserted == len(mappings):
+        insert_trans_object_mappings(db, mappings)
         return inserted
 
-    return _insert_mc_with_bulk_mappings(db, mappings)
+    inserted = _insert_mc_with_bulk_mappings(db, mappings)
+    insert_trans_object_mappings(db, mappings)
+    return inserted

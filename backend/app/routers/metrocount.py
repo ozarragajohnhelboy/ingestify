@@ -84,6 +84,8 @@ class MetroCountExistingFile(BaseModel):
     stored_file_hash: str | None = None
     filename_conflict: bool = False
     changes_found: bool = False
+    # When content matches an existing row under a different stored filename.
+    matched_file_name: str | None = None
 
 
 class MetroCountExistingCheckResponse(BaseModel):
@@ -174,13 +176,17 @@ def _check_existing_metrocount_sources(
                 content_hash=file_hash,
             )
             if hash_row is not None and existing_file is None:
+                stored_name = str(hash_row.file_name or "").strip()
+                upload_name = str(file_name).strip()
+                matched_name = stored_name if stored_name.lower() != upload_name.lower() else None
                 found[key] = MetroCountExistingFile(
-                    file_name=str(hash_row.file_name or file_name),
+                    file_name=upload_name,
                     trans_id=str(hash_row.trans_id),
                     created_at=hash_row.created_at,
                     stored_file_hash=job_trans_store.stored_metrocount_file_hash(hash_row) or None,
                     filename_conflict=False,
                     changes_found=False,
+                    matched_file_name=matched_name,
                 )
                 existing_file = found[key]
 

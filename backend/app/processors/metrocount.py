@@ -85,6 +85,9 @@ _PROFILE_EVENTS_RE = re.compile(r"In profile:\s*Events\s*=\s*([0-9]+(?:\.[0-9]+)
 _DATA_ROW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}),(\d{2}:\d{2}),\s*(-?\d+),\s*(-?\d+)\s*$")
 _CLASS_DATA_ROW_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:-?\d+\s+){12}-?\d+)\s*$")
 _CLASS_DATA_ROW_STRICT_RE = re.compile(r"^(\d{6})\s+(\d{4})\s+([12])\s+((?:-?\d{4}\s+){12}-?\d{4})\s*$")
+_CLASS_HEADER_LINE_RE = re.compile(r"^\*CLASS\b(.*)$", re.IGNORECASE)
+_CLASS_ROW_PREFIX_CANDIDATE_RE = re.compile(r"^(\S+)\s+(\S+)\s+([12])\b")
+_VOLUME_ROW_PREFIX_CANDIDATE_RE = re.compile(r"^([^,\s]+)\s*,\s*([^,\s]+)\s*,")
 _TWO_TUBE_ROW_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+2\s+(\d{4})\s+(-?\d+)\s+(-?\d+)\s*$")
 _TWO_TUBE_ROW_ZERO_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+0\s+(\d{4})\s+(-?\d+)\s*$")
 _TWO_TUBE_ROW_ONE_RE = re.compile(r"^(\d{2})\s+(\d{2})\s+1\s+(\d{4})\s+(-?\d+)\s*$")
@@ -95,6 +98,280 @@ _TWO_TUBE_DATA_ROW_RE = re.compile(
 
 def _is_integer_count_token(token: str | None) -> bool:
     return bool(re.fullmatch(r"-?\d+", str(token or "").strip()))
+
+
+def _extract_class_header_tokens(non_empty_lines: list[str]) -> list[str] | None:
+    for line in non_empty_lines:
+        match = _CLASS_HEADER_LINE_RE.match(line.strip())
+        if match:
+            return [token for token in match.group(1).split() if token]
+    return None
+
+
+def _validate_class_header_tokens(tokens: list[str]) -> list[str]:
+    errors: list[str] = []
+    if len(tokens) != 13:
+        errors.append(f"Class header must define 13 columns (01-13), found {len(tokens)}")
+        return errors
+    for token in tokens:
+        cleaned = token.strip()
+        if not cleaned:
+            errors.append("Class header contains empty column label")
+            continue
+        if not re.fullmatch(r"\d+", cleaned):
+            errors.append(f"Class header contains non-numeric value: {token}")
+            continue
+        if "." in cleaned:
+            errors.append(f"Class header contains decimal value: {token}")
+            continue
+        try:
+            value = int(cleaned)
+        except ValueError:
+            errors.append(f"Class header contains invalid value: {token}")
+            continue
+        if value < 1 or value > 13:
+            errors.append(f"Class header values must be 01-13, found: {token}")
+    return errors
+
+
+def _valid_yymmdd_token(token: str) -> bool:
+    if not re.fullmatch(r"\d{6}", token):
+        return False
+    try:
+        datetime.strptime(token, "%y%m%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _try_class_header_labels(tokens: list[str]) -> list[int] | None:
+    if len(tokens) != 13:
+        return None
+    labels: list[int] = []
+    for token in tokens:
+        cleaned = token.strip()
+        if not re.fullmatch(r"\d+", cleaned):
+            return None
+        value = int(cleaned)
+        if value < 1 or value > 13:
+            return None
+        labels.append(value)
+    return labels
+
+
+def _validate_class_row_datetime_tokens(date_token: str, time_token: str) -> str | None:
+    if not re.fullmatch(r"\d{6}", date_token):
+        return f"Invalid date token in class row: {date_token} (expected YYMMDD)"
+    if not re.fullmatch(r"\d{4}", time_token):
+        return f"Invalid time token in class row: {time_token} (expected HHMM)"
+    if not _valid_yymmdd_token(date_token):
+        return f"Invalid calendar date in class row: {date_token}"
+    if time_token == "2400":
+        return None
+    try:
+        hour = int(time_token[:2])
+        minute = int(time_token[2:])
+    except ValueError:
+        return f"Invalid time token in class row: {time_token}"
+    if minute != 0 or hour > 23:
+        return f"Invalid time token in class row: {time_token} (hourly HH00 or 2400 only)"
+    return None
+
+
+def _mc_interval_step_seconds(parsed: dict[str, Any], *, kind: str) -> int:
+    if kind == _KIND_CLASS:
+        return 3600
+    if str(parsed.get("format") or "").lower() == "two_tube":
+        interval_minutes = int(parsed.get("interval_minutes") or 60)
+        return max(1, interval_minutes) * 60
+    return 3600
+
+
+def _collect_mc_preupload_interval_order_errors(
+    parsed: dict[str, Any],
+    *,
+    kind: str,
+) -> list[str]:
+    rows = list(parsed.get("rows") or [])
+    if len(rows) < 2:
+        return []
+
+    step_seconds = _mc_interval_step_seconds(parsed, kind=kind)
+    errors: list[str] = []
+
+    ordered_timestamps = [
+        ts
+        for row in rows
+        for ts in [_coerce_dt(row.get("interval_start"))]
+        if ts is not None
+    ]
+    if len(ordered_timestamps) >= 2:
+        prev_ordered_ts = ordered_timestamps[0]
+        for ts in ordered_timestamps[1:]:
+            if ts < prev_ordered_ts:
+                errors.append(
+                    "Intervals out of order: "
+                    f"{_format_gap_clock_label(prev_ordered_ts, kind=kind)} -> "
+                    f"{_format_gap_clock_label(ts, kind=kind)}"
+                )
+            prev_ordered_ts = ts
+
+    unique_sorted_timestamps = sorted(
+        {
+            ts.replace(second=0, microsecond=0)
+            for row in rows
+            for ts in [_coerce_dt(row.get("interval_start"))]
+            if ts is not None
+        }
+    )
+    if len(unique_sorted_timestamps) < 2:
+        return errors
+
+    prev_ts = unique_sorted_timestamps[0]
+    for ts in unique_sorted_timestamps[1:]:
+        delta = int((ts - prev_ts).total_seconds())
+        if delta > 0 and delta != step_seconds:
+            errors.append(
+                f"Interval sequence gap of {delta // 60}min (expected {step_seconds // 60}min): "
+                f"{_format_gap_range_label(prev_ts, ts, kind=kind)}"
+            )
+        prev_ts = ts
+    return errors
+
+
+def _resolved_volume_movement(parsed: dict[str, Any]) -> str | None:
+    if str(parsed.get("format") or "").lower() == "two_tube":
+        return (
+            parsed.get("lane_1_movement")
+            or parsed.get("movement")
+            or _movement_from_direction_token(parsed.get("direction_token"))
+            or _movement_from_prn_site_label(parsed.get("site_label"))
+        )
+    return _movement_from_input_a(parsed.get("channel_a_desc"))
+
+
+def _collect_mc_direction_mismatch_errors(
+    parsed: dict[str, Any],
+    *,
+    original_filename: str | None,
+) -> list[str]:
+    file_movement = extract_mc_movement_from_filename(original_filename)
+    if not file_movement:
+        return []
+    internal_movement = _resolved_volume_movement(parsed)
+    if not internal_movement:
+        return []
+    if internal_movement != file_movement:
+        return [
+            "Filename direction "
+            f"({file_movement}) conflicts with direction indicated in file ({internal_movement})"
+        ]
+    return []
+
+
+def _collect_mc_preupload_class_header_errors(non_empty_lines: list[str]) -> list[str]:
+    tokens = _extract_class_header_tokens(non_empty_lines)
+    if tokens is None:
+        return ["Class file missing *CLASS header line"]
+    return _validate_class_header_tokens(tokens)
+
+
+def _collect_mc_preupload_class_datetime_token_errors(non_empty_lines: list[str]) -> list[str]:
+    errors: list[str] = []
+    for line in non_empty_lines:
+        if line.startswith("*"):
+            continue
+        match = _CLASS_ROW_PREFIX_CANDIDATE_RE.match(line)
+        if not match:
+            continue
+        date_token = match.group(1)
+        time_token = match.group(2)
+
+        if date_token.startswith("-"):
+            errors.append(f"Negative date token in class row: {date_token}")
+        elif not re.fullmatch(r"\d{6}", date_token):
+            errors.append(f"Invalid date token in class row: {date_token} (expected YYMMDD)")
+        elif not _valid_yymmdd_token(date_token):
+            errors.append(f"Invalid calendar date in class row: {date_token}")
+
+        if time_token.startswith("-"):
+            errors.append(f"Negative time token in class row: {time_token}")
+            continue
+        if not re.fullmatch(r"\d{4}", time_token):
+            errors.append(f"Invalid time token in class row: {time_token} (expected HHMM)")
+            continue
+        if time_token != "2400":
+            hour = int(time_token[:2])
+            minute = int(time_token[2:])
+            if hour > 23 or minute != 0:
+                errors.append(
+                    f"Invalid time token in class row: {time_token} (hourly HH00 or 2400 only)"
+                )
+    return errors
+
+
+def _collect_mc_preupload_volume_datetime_token_errors(non_empty_lines: list[str]) -> list[str]:
+    errors: list[str] = []
+    for line in non_empty_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("*") or not stripped[0].isdigit():
+            continue
+        match = _VOLUME_ROW_PREFIX_CANDIDATE_RE.match(stripped)
+        if not match:
+            continue
+        date_token = match.group(1)
+        time_token = match.group(2)
+
+        if date_token.startswith("-"):
+            errors.append(f"Negative date token in volume row: {date_token}")
+        elif not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_token):
+            errors.append(f"Invalid date token in volume row: {date_token} (expected YYYY-MM-DD)")
+        else:
+            try:
+                datetime.strptime(date_token, "%Y-%m-%d")
+            except ValueError:
+                errors.append(f"Invalid calendar date in volume row: {date_token}")
+
+        if time_token.startswith("-"):
+            errors.append(f"Negative time token in volume row: {time_token}")
+            continue
+        if not re.fullmatch(r"\d{2}:\d{2}", time_token):
+            errors.append(f"Invalid time token in volume row: {time_token} (expected HH:MM)")
+            continue
+        if _parse_volume_dt(date_token, time_token) is None:
+            errors.append(f"Invalid time token in volume row: {time_token}")
+    return errors
+
+
+def _collect_mc_preupload_two_tube_time_token_errors(non_empty_lines: list[str]) -> list[str]:
+    errors: list[str] = []
+    for line in non_empty_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("*"):
+            continue
+        parts = stripped.split()
+        if len(parts) < 5:
+            continue
+        if (
+            not re.fullmatch(r"\d{2}", parts[0])
+            or not re.fullmatch(r"\d{2}", parts[1])
+            or parts[2] not in {"0", "1", "2"}
+        ):
+            continue
+        hhmm = parts[3]
+        if hhmm.startswith("-"):
+            errors.append(f"Negative time token in two-tube row: {hhmm}")
+            continue
+        if not re.fullmatch(r"\d{4}", hhmm):
+            errors.append(f"Invalid time token in two-tube row: {hhmm} (expected HHMM)")
+            continue
+        if hhmm == "2400":
+            continue
+        hour = int(hhmm[:2])
+        minute = int(hhmm[2:])
+        if hour > 23 or minute > 59:
+            errors.append(f"Invalid time token in two-tube row: {hhmm}")
+    return errors
 _TWO_TUBE_HEADER_LINE1_RE = re.compile(r"\b\d{2}\s+\d{4}\s+\d{6}\s+2400\s+\d{6}\s+\d{4}\s+\d{2}\s+[12]\b")
 _TWO_TUBE_HEADER_LINE1_ALT_RE = re.compile(r"\b\d{2}\s+0000\s+\d{6}\b")
 _TWO_TUBE_HEADER_RANGE_RE = re.compile(
@@ -819,10 +1096,17 @@ def parse_mc_class_txt_file(path: str | Path) -> dict[str, Any] | None:
 
     header_end = first_data_idx if first_data_idx is not None else len(lines)
     footer_start = (last_data_idx + 1) if last_data_idx is not None else len(lines)
+    non_empty = [line.strip() for line in lines if line.strip()]
+    class_header_tokens = _extract_class_header_tokens(non_empty)
+    class_column_labels = (
+        _try_class_header_labels(class_header_tokens) if class_header_tokens else None
+    )
     return {
         "kind": _KIND_CLASS,
         "source_file": Path(path).name,
         "site_name": Path(path).stem,
+        "class_header_tokens": class_header_tokens,
+        "class_column_labels": class_column_labels,
         "header_lines_raw": lines[:header_end],
         "footer_lines_raw": lines[footer_start:],
         "raw_text": raw_text,
@@ -859,6 +1143,9 @@ def validate_mc_upload_file(path: str | Path, *, original_filename: str | None =
 
     if kind == _KIND_CLASS:
         _validate_class_file(path, non_empty, source_name, errors, warnings)
+        for message in _collect_mc_preupload_class_header_errors(non_empty):
+            if message not in errors:
+                errors.append(message)
     else:
         _validate_volume_file(path, non_empty, errors, warnings, source_filename=source_name)
 
@@ -895,6 +1182,19 @@ def validate_mc_preupload_file(
     if kind is None:
         add_error("Unknown MetroCount TXT format")
         return deduped_errors, kind
+
+    if kind == _KIND_CLASS:
+        for message in _collect_mc_preupload_class_header_errors(non_empty):
+            add_error(message)
+        for message in _collect_mc_preupload_class_datetime_token_errors(non_empty):
+            add_error(message)
+    elif kind == _KIND_VOLUME:
+        if _is_two_tube_volume_file(path) or _is_volume_prn_source(original_filename):
+            for message in _collect_mc_preupload_two_tube_time_token_errors(non_empty):
+                add_error(message)
+        else:
+            for message in _collect_mc_preupload_volume_datetime_token_errors(non_empty):
+                add_error(message)
 
     parsed = parse_mc_txt_file(path)
     if kind == _KIND_VOLUME and (
@@ -938,6 +1238,15 @@ def validate_mc_preupload_file(
             for message in _collect_mc_normalized_schema_errors(parsed, normalized_rows):
                 add_error(message)
 
+        for message in _collect_mc_preupload_interval_order_errors(parsed, kind=_KIND_VOLUME):
+            add_error(message)
+        if not volume_needs_direction:
+            for message in _collect_mc_direction_mismatch_errors(
+                parsed,
+                original_filename=original_filename,
+            ):
+                add_error(message)
+
         return deduped_errors, kind
 
     if not parsed:
@@ -969,19 +1278,27 @@ def validate_mc_preupload_file(
         normalized_rows = normalize_mc_txt_rows(
             {**parsed, "kind": _KIND_VOLUME, "source_file": original_filename or Path(path).name},
         )
-    elif kind == _KIND_CLASS and original_filename:
-        filename_movement = extract_mc_movement_from_filename(original_filename)
-        if filename_movement:
-            normalized_rows = normalize_mc_txt_rows(
-                {
-                    **parsed,
-                    "kind": _KIND_CLASS,
-                    "site_name": parsed.get("site_name") or Path(original_filename).stem,
-                    "source_file": original_filename,
-                },
-            )
+    elif kind == _KIND_CLASS:
+        normalized_rows = normalize_mc_txt_rows(
+            {
+                **parsed,
+                "kind": _KIND_CLASS,
+                "site_name": parsed.get("site_name") or Path(original_filename or path).stem,
+                "source_file": original_filename or Path(path).name,
+            },
+        )
     for message in _collect_mc_normalized_schema_errors(parsed, normalized_rows):
         add_error(message)
+
+    if kind in {_KIND_CLASS, _KIND_VOLUME}:
+        for message in _collect_mc_preupload_interval_order_errors(parsed, kind=kind):
+            add_error(message)
+    if kind == _KIND_VOLUME and not volume_needs_direction:
+        for message in _collect_mc_direction_mismatch_errors(
+            parsed,
+            original_filename=original_filename,
+        ):
+            add_error(message)
 
     return deduped_errors, kind
 
@@ -1163,6 +1480,10 @@ def _validate_class_file(
         date_token = strict_match.group(1)
         time_token = strict_match.group(2)
         direction_token = strict_match.group(3)
+        datetime_error = _validate_class_row_datetime_tokens(date_token, time_token)
+        if datetime_error:
+            errors.append(datetime_error)
+            continue
         counts = [int(value) for value in strict_match.group(4).split()]
         ts = _parse_class_dt(date_token, time_token)
         if ts is None:
@@ -1523,8 +1844,15 @@ def normalize_mc_txt_rows(
             direction = int(row.get("direction") or 1)
             movement = direction_movements.get(direction, direction_movements.get(1))
             direction_str = str(direction)
+            class_column_labels = parsed.get("class_column_labels")
             for class_idx, count_val in enumerate(row.get("class_counts") or [], start=1):
                 count = int(count_val or 0)
+                fhwa_class = (
+                    int(class_column_labels[class_idx - 1])
+                    if isinstance(class_column_labels, list)
+                    and len(class_column_labels) >= class_idx
+                    else class_idx
+                )
                 entry_name, exit_name = _entry_exit_from_movement(
                     movement, fallback_entry=direction_str, fallback_exit=direction_str
                 )
@@ -1532,7 +1860,7 @@ def normalize_mc_txt_rows(
                     {
                         "interval_start": row.get("interval_start"),
                         "movement": movement,
-                        "types": [f"FHWA{class_idx}"],
+                        "types": [f"FHWA{fhwa_class}"],
                         "lane": _mc_class_lane_for_row(
                             direction=direction,
                             file_movement=file_movement,

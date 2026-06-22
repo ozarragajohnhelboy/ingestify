@@ -85,7 +85,7 @@ function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
     Boolean(incoming && stored && incoming !== stored);
   return {
     ...row,
-    filename_conflict: Boolean(row?.filename_conflict) || Boolean(row?.trans_id),
+    filename_conflict: Boolean(row?.filename_conflict),
     changes_found: changesFound,
     project_ref: projectRef,
   };

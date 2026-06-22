@@ -1,19 +1,19 @@
-"""BT plot dual-write: trans_object + tbl_job_trans.trans_object_id."""
+"""BT plot dual-write: trans_object + tbl_job_trans linked by row id."""
 
 from unittest.mock import MagicMock
 
 from app.services.db_plotter import (
-    _ensure_trans_object_ids,
+    _ensure_row_ids,
     _insert_tbl_job_trans_batch,
     _insert_trans_object_batch,
 )
 
 
-def test_ensure_trans_object_ids_assigns_uuid() -> None:
+def test_ensure_row_ids_assigns_matching_ids() -> None:
     batch = [{"trans_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}]
-    _ensure_trans_object_ids(batch)
-    assert batch[0]["trans_object_id"]
-    assert batch[0]["trans_object_id"] != "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    _ensure_row_ids(batch)
+    assert batch[0]["id"]
+    assert batch[0]["trans_object_id"] == batch[0]["id"]
 
 
 def test_insert_trans_object_batch_uses_sql_fallback(monkeypatch) -> None:
@@ -24,6 +24,7 @@ def test_insert_trans_object_batch_uses_sql_fallback(monkeypatch) -> None:
     conn = MagicMock()
     batch = [
         {
+            "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
             "trans_object_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
             "trans_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             "entry_name": "N",
@@ -37,13 +38,11 @@ def test_insert_trans_object_batch_uses_sql_fallback(monkeypatch) -> None:
     conn.execute.assert_called_once()
 
 
-def test_insert_tbl_job_trans_batch_inserts_trans_object_first(monkeypatch) -> None:
+def test_insert_tbl_job_trans_batch_inserts_job_trans_before_trans_object(monkeypatch) -> None:
     calls: list[str] = []
 
     def _mark_trans_object(conn, batch):
         calls.append("trans_object")
-        for row in batch:
-            row["trans_object_id"] = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 
     def _mark_tbl_copy(conn, batch):
         calls.append("tbl_job_trans")
@@ -60,4 +59,4 @@ def test_insert_tbl_job_trans_batch_inserts_trans_object_first(monkeypatch) -> N
         }
     ]
     _insert_tbl_job_trans_batch(MagicMock(), batch)
-    assert calls == ["trans_object", "tbl_job_trans"]
+    assert calls == ["tbl_job_trans", "trans_object"]

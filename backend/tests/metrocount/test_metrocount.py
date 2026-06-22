@@ -767,3 +767,45 @@ def test_class_metadata_includes_footer_lines_for_reconstruction(tmp_path) -> No
     assert parsed["header_lines_raw"][0].startswith("*BEGIN 66 01 00004785")
     assert parsed.get("footer_lines_raw")
     assert parsed["footer_lines_raw"][0].startswith("*END 66 01 00004785")
+
+
+def test_class_swapped_header_columns_map_counts_to_header_labels(tmp_path) -> None:
+    path = tmp_path / "00004785.txt"
+    counts = " ".join(
+        [
+            "0000",
+            "0000",
+            "0000",
+            "0000",
+            "0007",
+            "0000",
+            "0000",
+            "0000",
+            "0000",
+            "0000",
+            "0000",
+            "0000",
+            "0000",
+        ]
+    )
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN 66 01 00004785 0060 0 5.5 0 2",
+                "*CLASS         01   02   03   05   04   06   07   08   09   10   11   12   13",
+                f"251119 0100 1 {counts}",
+                "*END 66 01 00004785 0060 0 5.5 0 2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed["class_column_labels"] == [1, 2, 3, 5, 4, 6, 7, 8, 9, 10, 11, 12, 13]
+
+    rows = normalize_mc_txt_rows(parsed)
+    fhwa4 = next(row for row in rows if row["types"] == ["FHWA4"])
+    fhwa5 = next(row for row in rows if row["types"] == ["FHWA5"])
+    assert fhwa4["count_value"] == 7
+    assert fhwa5["count_value"] == 0

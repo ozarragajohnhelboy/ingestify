@@ -65,10 +65,12 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
         const chartIntervals = day.intervals.map((it, i) => {
           const slotIndex = Number.isInteger(it.slot) ? it.slot : i;
           const inPrimaryRange = range && isIndexInRange(slotIndex, range.primaryStart, range.primaryEnd);
+          const inSelectedPeakRange = range && isIndexInRange(slotIndex, range.peakStart, range.peakEnd);
           return {
             ...it,
             slotIndex,
             inPrimaryRange,
+            inSelectedPeakRange,
             highlighted: Boolean(inPrimaryRange),
           };
         });
@@ -98,6 +100,9 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                     const accent = winColor[blk.key];
                     const primaryStart = blk.startSlot;
                     const primaryEnd = blk.endSlot;
+                    const totalCol = blk.cols?.TOTAL;
+                    const peakStart = Number.isInteger(totalCol?.peakStart) ? totalCol.peakStart : null;
+                    const peakEnd = peakStart != null ? peakStart + day.windowSlots : null;
                     const blkActive = range && range.key === blk.key;
                     return (
                       <tbody
@@ -109,6 +114,8 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                             key: blk.key,
                             primaryStart,
                             primaryEnd,
+                            peakStart,
+                            peakEnd,
                           })
                         }
                         onMouseLeave={() => {
@@ -123,6 +130,8 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                               key: blk.key,
                               primaryStart,
                               primaryEnd,
+                              peakStart,
+                              peakEnd,
                             };
                           });
                           setStatHover(null);
@@ -261,31 +270,34 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                         const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
                         const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
                         const inRange = Boolean(range && it.inPrimaryRange);
-                        const emphasizePeak = inRange && peakWin && (
-                          range.key === peakWin
-                          || (range.key === periodWin && peakWin.startsWith(range.key.slice(0, 2)))
-                        );
-                        const fill = emphasizePeak
-                          ? winColor[peakWin]
-                          : inRange
-                            ? winColor[range.key]
-                            : it.wins.length
-                              ? winColor[peakWin ?? periodWin]
-                              : barBase;
-                        const stroke = emphasizePeak
+                        const selectedPeakRangeColor = {
+                          amPeriod: winColor.amPeak,
+                          pmPeriod: winColor.pmPeak,
+                          amPeak: winColor.amPeriod,
+                          pmPeak: winColor.pmPeriod,
+                        };
+                        const inSelectedPeakRange = Boolean(range && it.inSelectedPeakRange);
+                        const fill = inRange
+                          ? (inSelectedPeakRange
+                              ? (selectedPeakRangeColor[range.key] || winColor[range.key])
+                              : winColor[range.key])
+                          : it.wins.length
+                            ? winColor[peakWin ?? periodWin]
+                            : barBase;
+                        const stroke = inSelectedPeakRange
                           ? (d ? "#f8fafc" : "#0f172a")
                           : (peakWin && periodWin && !inRange ? winColor[periodWin] : undefined);
                         const fillOpacity = !range
                           ? 1
                           : it.inPrimaryRange
-                            ? (emphasizePeak ? 1 : 0.82)
+                            ? (inSelectedPeakRange ? 1 : 0.82)
                             : 0.15;
                         return (
                           <Cell
                             key={i}
                             fill={fill}
                             stroke={stroke}
-                            strokeWidth={emphasizePeak ? 2.5 : (stroke ? 2 : undefined)}
+                            strokeWidth={inSelectedPeakRange ? 2.5 : (stroke ? 2 : undefined)}
                             fillOpacity={fillOpacity}
                             strokeOpacity={fillOpacity}
                           />
