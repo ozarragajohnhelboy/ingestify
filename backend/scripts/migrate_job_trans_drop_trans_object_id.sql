@@ -1,5 +1,5 @@
 -- Drop tbl_job_trans.trans_object_id.
--- tbl_trans_object links to tbl_job_trans via trans_id and trans_object_id = tbl_job_trans.id.
+-- tbl_trans_object links to tbl_job_trans via job_trans_id.
 -- Prerequisite: tbl_trans_object exists and legacy tbl_job_trans rows were backfilled.
 --
 -- Run: python scripts/run_migrate_job_trans_drop_trans_object_id.py

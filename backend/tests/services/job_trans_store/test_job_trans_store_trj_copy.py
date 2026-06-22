@@ -68,11 +68,9 @@ class _BulkDb:
 
 def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     trans_id = uuid.uuid4()
-    trans_object_id = uuid.uuid4()
     mapping = {
         "id": uuid.uuid4(),
         "trans_id": trans_id,
-        "trans_object_id": trans_object_id,
         "loc_id": None,
         "created_by": "tester",
         "zone_index": 1,
@@ -288,7 +286,7 @@ def test_trans_object_mappings_store_types_json_and_job_txn_id() -> None:
     assert rows[0]["id"]
     assert rows[0]["types"] == '["FHWA1", "FHWA2"]'
     assert rows[0]["entry_name"] == "N"
-    assert rows[0]["count_value"] == 7
+    assert [row["count_value"] for row in rows] == [7]
 
 
 def test_type_tokens_accepts_python_list_storage() -> None:

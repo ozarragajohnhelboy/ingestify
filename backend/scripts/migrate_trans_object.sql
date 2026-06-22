@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS tbl_trans_object (
 CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_job_txn_id
     ON tbl_trans_object (job_txn_id);
 
-CREATE INDEX IF NOT EXISTS idx_trans_object_movement
+CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_movement
     ON tbl_trans_object (movement);
 
 CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_vehicle_type_id
