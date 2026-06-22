@@ -54,7 +54,7 @@ def main() -> None:
                     if current is not None and current.status == AsyncJobStatus.COMPLETED.value:
                         ch.basic_ack(delivery_tag=method.delivery_tag)
                         return
-                    if current is not None and current.status == AsyncJobStatus.CANCELED.value:
+                    if current is not None and current.status in {AsyncJobStatus.CANCELED.value, AsyncJobStatus.FAILED.value}:
                         ch.basic_ack(delivery_tag=method.delivery_tag)
                         return
                     if current is not None and current.status == AsyncJobStatus.CANCELING.value:

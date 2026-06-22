@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -238,6 +238,100 @@ def request_async_job_cancel(db: Session, *, job_id: str, reason: str | None = N
     return AsyncJobStatus.CANCELING
 
 
+def _mark_matching_trj_runs_failed_for_retry(db: Session, payload: dict[str, Any], message: str) -> None:
+    source_prefixes = payload.get("source_prefixes")
+    if not isinstance(source_prefixes, list):
+        source_prefixes = []
+    prefixes = [
+        str(value or "").strip()
+        for value in [payload.get("source_prefix"), *source_prefixes]
+        if str(value or "").strip()
+    ]
+    source_prefix = prefixes[0] if prefixes else ""
+    source_prefixes_text = ";".join(prefixes)
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id and not source_prefixes_text:
+        return
+
+    patch = json.dumps(
+        {
+            "status": AsyncJobStatus.FAILED.value,
+            "error": message,
+            "retry_reason": "client_retry",
+            "error_code": "TRJ_CLIENT_RETRY_ABANDONED",
+            "error_stage": "client_retry",
+        }
+    )
+    db.execute(
+        text(
+            """
+            UPDATE dim_job_trans
+               SET payload = COALESCE(payload, '{}'::jsonb) || CAST(:patch AS jsonb)
+             WHERE source = 'trj_upload_app'
+               AND trans_type = 'trj_ingest_run'
+               AND COALESCE(payload->>'status', '') IN ('processing', 'queued', 'retrying')
+               AND (
+                    :project_id = ''
+                    OR payload->'extra_params'->>'project_id' = :project_id
+                    OR payload->>'project_code' = :project_id
+               )
+               AND (
+                    :source_prefixes_text = ''
+                    OR payload->>'source_prefix' = :source_prefix
+                    OR POSITION(COALESCE(payload->>'source_prefix', '') IN :source_prefixes_text) > 0
+                    OR POSITION(:source_prefix IN COALESCE(payload->>'source_prefix', '')) > 0
+               )
+            """
+        ),
+        {
+            "patch": patch,
+            "project_id": project_id,
+            "source_prefix": source_prefix,
+            "source_prefixes_text": source_prefixes_text,
+        },
+    )
+
+
+def request_async_job_abandon_for_retry(db: Session, *, job_id: str, reason: str | None = None) -> AsyncJobStatus:
+    row = get_async_job(db, job_id=job_id)
+    if row is None:
+        raise ValueError(f"Async job not found: {job_id}")
+
+    try:
+        status = AsyncJobStatus(row.status)
+    except ValueError:
+        raise ValueError(f"Async job has unsupported status: {row.status}")
+
+    if status in {AsyncJobStatus.COMPLETED, AsyncJobStatus.CANCELED}:
+        return status
+
+    message = reason or "Previous TRJ run abandoned so a fresh retry can start."
+
+    # Always tag the abandon markers first so the job is excluded from the
+    # "failed jobs need attention" sweep regardless of whether it was still
+    # running or had already been failed (by the worker or stale watchdog) by
+    # the time the client pressed Retry.
+    row._payload_set("retry_abandoned", True)
+    row._payload_set("retry_reason", "client_retry")
+    row._payload_set("error_code", "TRJ_CLIENT_RETRY_ABANDONED")
+    row._payload_set("error_stage", "client_retry")
+    row._payload_set("updated_at", _utcnow().isoformat())
+
+    if status == AsyncJobStatus.FAILED:
+        _mark_matching_trj_runs_failed_for_retry(db, row.payload or {}, message)
+        return status
+
+    row._payload_set("cancel_requested", True)
+    row._payload_set("cancel_reason", message)
+    row._payload_set("cancel_terminal_status", AsyncJobStatus.FAILED.value)
+    row.status = AsyncJobStatus.FAILED.value
+    row._payload_set("status", AsyncJobStatus.FAILED.value)
+    row._payload_set("job_status", AsyncJobStatus.FAILED.value)
+    row._payload_set("error", message)
+    _mark_matching_trj_runs_failed_for_retry(db, row.payload or {}, message)
+    return AsyncJobStatus.FAILED
+
+
 def is_async_job_cancel_requested(db: Session, *, job_id: str) -> bool:
     row = get_async_job(db, job_id=job_id)
     if row is None:
@@ -428,17 +522,24 @@ def list_failed_async_jobs(
     db: Session,
     *,
     job_type: AsyncJobType | None = None,
+    project_id: str | None = None,
     limit: int = 25,
 ) -> list[AsyncJobStatusResponse]:
     stmt = (
         select(DimJobTrans)
         .where(DimJobTrans.source.in_(_ASYNC_JOB_DIM_SOURCES))
         .where(DimJobTrans.payload["status"].astext == AsyncJobStatus.FAILED.value)
+        .where(text("COALESCE(payload->>'retry_abandoned', 'false') <> 'true'"))
+        .where(text("COALESCE(payload->>'error_code', '') <> 'TRJ_CLIENT_RETRY_ABANDONED'"))
         .order_by(DimJobTrans.created_at.desc())
         .limit(max(1, min(limit, 100)))
     )
     if job_type is not None:
         stmt = stmt.where(DimJobTrans.payload["job_type"].astext == job_type.value)
+    if project_id:
+        # Only surface failures for the project the user is working on; a failed
+        # job from an unrelated project is noise on this screen.
+        stmt = stmt.where(DimJobTrans.payload["project_id"].astext == project_id)
     rows = db.scalars(stmt).all()
     return [get_async_job_status(db, job_id=str(row.trans_id)) for row in rows]
 

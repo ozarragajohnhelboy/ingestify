@@ -87,6 +87,16 @@ def _trj_cancel_requested(job_id: str) -> bool:
         session.close()
 
 
+def _terminal_cancel_status(payload: dict | None) -> AsyncJobStatus:
+    if (payload or {}).get("cancel_terminal_status") == AsyncJobStatus.FAILED.value:
+        return AsyncJobStatus.FAILED
+    return AsyncJobStatus.CANCELED
+
+
+def _terminal_cancel_error(payload: dict | None, default: str) -> str:
+    return str((payload or {}).get("cancel_reason") or default)
+
+
 def _complete_trj_job(job_id: str, result: dict) -> None:
     last_exc: Exception | None = None
     for attempt in range(3):
@@ -118,7 +128,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
         current = get_async_job(session, job_id=envelope.job_id)
         if current is not None and current.status == AsyncJobStatus.COMPLETED.value:
             return current.payload.get("result") if current.payload else {}
-        if current is not None and current.status == AsyncJobStatus.CANCELED.value:
+        if current is not None and current.status in {AsyncJobStatus.CANCELED.value, AsyncJobStatus.FAILED.value}:
             return {}
 
         if envelope.job_type == AsyncJobType.TRJ_INGEST:
@@ -129,11 +139,15 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 return {}
             trj_lock_keys = lock_keys
             if _trj_cancel_requested(envelope.job_id):
+                current_payload = current.payload if current is not None else {}
                 set_async_job_status(
                     session,
                     job_id=envelope.job_id,
-                    status=AsyncJobStatus.CANCELED,
-                    error="TRJ processing was canceled before database work started.",
+                    status=_terminal_cancel_status(current_payload),
+                    error=_terminal_cancel_error(
+                        current_payload,
+                        "TRJ processing was canceled before database work started.",
+                    ),
                 )
                 session.commit()
                 return {}
@@ -191,21 +205,32 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 )
             except InterruptedError as exc:
                 session.rollback()
+                try:
+                    cancel_payload = get_async_job_payload(session, job_id=envelope.job_id)
+                except Exception:
+                    cancel_payload = payload
                 set_async_job_status(
                     session,
                     job_id=envelope.job_id,
-                    status=AsyncJobStatus.CANCELED,
-                    error=str(exc) or "TRJ processing was canceled.",
+                    status=_terminal_cancel_status(cancel_payload),
+                    error=_terminal_cancel_error(cancel_payload, str(exc) or "TRJ processing was canceled."),
                 )
                 session.commit()
                 return {}
             if _trj_cancel_requested(envelope.job_id):
                 session.rollback()
+                try:
+                    cancel_payload = get_async_job_payload(session, job_id=envelope.job_id)
+                except Exception:
+                    cancel_payload = payload
                 set_async_job_status(
                     session,
                     job_id=envelope.job_id,
-                    status=AsyncJobStatus.CANCELED,
-                    error="TRJ processing was canceled before commit. No database rows were saved.",
+                    status=_terminal_cancel_status(cancel_payload),
+                    error=_terminal_cancel_error(
+                        cancel_payload,
+                        "TRJ processing was canceled before commit. No database rows were saved.",
+                    ),
                 )
                 session.commit()
                 return {}
@@ -290,7 +315,15 @@ def main() -> None:
                         payload = json.loads(body.decode("utf-8"))
                         envelope = AsyncJobEnvelope.model_validate(payload)
                         current = get_async_job(session, job_id=envelope.job_id)
-                        if envelope.job_type == AsyncJobType.TRJ_INGEST and current is not None and current.status == AsyncJobStatus.COMPLETED.value:
+                        if (
+                            envelope.job_type == AsyncJobType.TRJ_INGEST
+                            and current is not None
+                            and current.status in {
+                                AsyncJobStatus.COMPLETED.value,
+                                AsyncJobStatus.CANCELED.value,
+                                AsyncJobStatus.FAILED.value,
+                            }
+                        ):
                             session.rollback()
                             ch.basic_ack(delivery_tag=method.delivery_tag)
                             return

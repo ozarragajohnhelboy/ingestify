@@ -1288,7 +1288,12 @@ def ingest_trj_files_to_database(
     except InterruptedError:
         try:
             db.rollback()
-            _update_run_progress("canceled")
+            try:
+                db.refresh(trj_ingest_job)
+            except Exception:
+                pass
+            canceled_status = "failed" if getattr(trj_ingest_job, "status", "") == "failed" else "canceled"
+            _update_run_progress(canceled_status)
             db.commit()
         except Exception:
             db.rollback()

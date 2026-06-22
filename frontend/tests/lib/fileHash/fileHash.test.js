@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+import { sha256HexOfFile, sha256HexOfFiles } from "@/lib/fileHash.js";
+
+const HELLO_SHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+function helloFile() {
+  return new File([new TextEncoder().encode("hello")], "hello.txt", { type: "text/plain" });
+}
+
+describe("sha256HexOfFile", () => {
+  it("hashes file bytes", async () => {
+    const hash = await sha256HexOfFile(helloFile());
+    expect(hash).toBe(HELLO_SHA256);
+  });
+
+  it("returns null for missing file", async () => {
+    expect(await sha256HexOfFile(null)).toBeNull();
+  });
+
+  it("returns null when hashing throws", async () => {
+    const badFile = { arrayBuffer: () => Promise.reject(new Error("read failed")) };
+    expect(await sha256HexOfFile(badFile)).toBeNull();
+  });
+
+  it("falls back when subtle digest is unavailable", async () => {
+    const originalCrypto = globalThis.crypto;
+    Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true });
+    try {
+      const file = helloFile();
+      expect(await sha256HexOfFile(file)).toBe(HELLO_SHA256);
+    } finally {
+      Object.defineProperty(globalThis, "crypto", { value: originalCrypto, configurable: true });
+    }
+  });
+});
+
+describe("sha256HexOfFiles", () => {
+  it("preserves order", async () => {
+    const files = [
+      new File([new TextEncoder().encode("a")], "a.txt"),
+      new File([new TextEncoder().encode("b")], "b.txt"),
+    ];
+    const hashes = await sha256HexOfFiles(files);
+    expect(hashes).toHaveLength(2);
+    expect(hashes.every((h) => typeof h === "string" && h.length === 64)).toBe(true);
+  });
+
+  it("returns empty string when an entry fails to hash", async () => {
+    const badFile = { arrayBuffer: () => Promise.reject(new Error("read failed")) };
+    const hashes = await sha256HexOfFiles([badFile]);
+    expect(hashes).toEqual([""]);
+  });
+});

@@ -10,8 +10,8 @@ const JOB_TYPE_LABELS = {
  * After a flow finishes, surface any other failed async jobs of the same type.
  * Returns a banner payload or null.
  */
-export async function buildFailedJobsBanner(jobType, { limit = 10 } = {}) {
-  const { jobs } = await listFailedJobs(jobType, limit);
+export async function buildFailedJobsBanner(jobType, { limit = 10, projectId = "" } = {}) {
+  const { jobs } = await listFailedJobs(jobType, limit, projectId);
   if (!jobs?.length) return null;
 
   const label = JOB_TYPE_LABELS[jobType] || jobType;
