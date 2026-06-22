@@ -560,9 +560,10 @@ def _delete_tbl_job_trans_for_trans(conn: Any, trans_id: str) -> int:
 def _ensure_row_ids(batch: list[dict[str, Any]]) -> None:
     for row in batch:
         if not row.get("id"):
-            row_id = str(uuid.uuid4())
-            row["id"] = row_id
-            row["trans_object_id"] = row_id
+            row["id"] = str(uuid.uuid4())
+        row_id = str(row["id"])
+        row.setdefault("trans_object_id", row_id)
+        row.setdefault("job_trans_id", row_id)
 
 
 def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
@@ -576,10 +577,11 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
     conn.execute(
         text("""
             INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                trans_object_id, trans_id, job_trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
             ) VALUES (
                 CAST(:trans_object_id AS uuid),
                 CAST(:trans_id AS uuid),
+                CAST(:job_trans_id AS uuid),
                 :entry_name,
                 :exit_name,
                 :movement,
@@ -605,7 +607,7 @@ def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
 
     copy_sql = (
         "COPY tbl_trans_object "
-        "(trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
+        "(trans_object_id, trans_id, job_trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
     inserted = 0
@@ -618,6 +620,7 @@ def _copy_trans_object_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
                 [
                     str(row["trans_object_id"]),
                     str(row["trans_id"]),
+                    str(row["job_trans_id"]),
                     row.get("entry_name") or "",
                     row.get("exit_name") or "",
                     row.get("movement") or "",

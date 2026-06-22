@@ -135,6 +135,7 @@ def test_insert_mc_txt_transactions_bulk_writes_trans_object_rows() -> None:
     trans_object_rows = db.execute_calls[0][1]
     assert len(trans_object_rows) == 1
     assert trans_object_rows[0]["trans_id"] == str(dim.trans_id)
+    assert trans_object_rows[0]["job_trans_id"] == str(mappings[0]["id"])
     assert trans_object_rows[0]["trans_object_id"] == str(mappings[0]["id"])
     assert trans_object_rows[0]["movement"] == "ST"
     assert trans_object_rows[0]["types"] == "FHWA2"
@@ -159,7 +160,9 @@ def test_trans_object_mappings_use_dim_job_trans_id() -> None:
         ]
     )
 
-    assert len(rows) == 1
-    assert rows[0]["trans_id"] == str(dim_trans_id)
+    assert len(rows) == 2
+    assert [row["trans_id"] for row in rows] == [str(dim_trans_id), str(dim_trans_id)]
+    assert [row["job_trans_id"] for row in rows] == [str(tbl_row_id), str(tbl_row_id)]
     assert rows[0]["trans_object_id"] == str(tbl_row_id)
-    assert rows[0]["types"] == '["FHWA1", "FHWA2"]'
+    assert rows[1]["trans_object_id"] != str(tbl_row_id)
+    assert [row["types"] for row in rows] == ["FHWA1", "FHWA2"]
