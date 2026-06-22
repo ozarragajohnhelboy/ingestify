@@ -15,6 +15,7 @@ from app.services.async_jobs import (
     list_failed_async_jobs,
     maybe_fail_stale_async_job,
     maybe_requeue_stale_trj_job,
+    request_async_job_abandon_for_retry,
     request_async_job_cancel,
 )
 
@@ -34,10 +35,11 @@ class CancelJobRequest(BaseModel):
 @router.get("/failed", response_model=FailedJobsResponse)
 def read_failed_jobs(
     job_type: AsyncJobType | None = Query(None, description="Filter by async job type"),
+    project_id: str | None = Query(None, description="Filter by project id"),
     limit: int = Query(25, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> FailedJobsResponse:
-    jobs = list_failed_async_jobs(db, job_type=job_type, limit=limit)
+    jobs = list_failed_async_jobs(db, job_type=job_type, project_id=project_id, limit=limit)
     return FailedJobsResponse(
         job_type=job_type.value if job_type else None,
         count=len(jobs),
@@ -59,6 +61,20 @@ def read_job_status(job_id: str, db: Session = Depends(get_db)) -> AsyncJobStatu
 def cancel_job(job_id: str, body: CancelJobRequest | None = None, db: Session = Depends(get_db)) -> AsyncJobStatusResponse:
     try:
         request_async_job_cancel(db, job_id=job_id, reason=body.reason if body else None)
+        db.commit()
+        return get_async_job_status(db, job_id=job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{job_id}/abandon-for-retry", response_model=AsyncJobStatusResponse)
+def abandon_job_for_retry(
+    job_id: str,
+    body: CancelJobRequest | None = None,
+    db: Session = Depends(get_db),
+) -> AsyncJobStatusResponse:
+    try:
+        request_async_job_abandon_for_retry(db, job_id=job_id, reason=body.reason if body else None)
         db.commit()
         return get_async_job_status(db, job_id=job_id)
     except ValueError as exc:

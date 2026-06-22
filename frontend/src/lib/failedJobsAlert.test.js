@@ -40,6 +40,12 @@ describe("buildFailedJobsBanner", () => {
     expect(banner.summary).toMatch(/custom_job/);
   });
 
+  it("forwards the project id so unrelated-project failures are excluded", async () => {
+    listFailedJobs.mockResolvedValueOnce({ jobs: [] });
+    await buildFailedJobsBanner("trj_ingest", { projectId: "25-360104" });
+    expect(listFailedJobs).toHaveBeenCalledWith("trj_ingest", 10, "25-360104");
+  });
+
   it("truncates long job lists", async () => {
     listFailedJobs.mockResolvedValueOnce({
       jobs: Array.from({ length: 6 }, (_, i) => ({ job_id: `job-${i}` })),

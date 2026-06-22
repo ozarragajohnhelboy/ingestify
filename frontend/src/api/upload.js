@@ -1,5 +1,5 @@
 import { api } from "./client.js";
-import { cancelJob, cancelJobOnPageClose, waitForJob } from "./jobs.js";
+import { abandonJobForRetry, cancelJob, cancelJobOnPageClose, waitForJob } from "./jobs.js";
 import { phasesFromJobProgress } from "../lib/uploadProgress.js";
 
 const BT_BULK_PLOT_MAX_ITEMS = 24;
@@ -449,17 +449,54 @@ export async function detectTrjFiles(payload, requestId) {
   }
 }
 
-export async function ingestTrjToDatabase(payload, requestId, onProgress) {
+function trjConnectionLostError(err) {
+  const msg = String(err?.message || "").toLowerCase();
+  const code = String(err?.code || "").toUpperCase();
+  return (
+    code === "JOB_CONNECTION_LOST" ||
+    code === "ERR_NETWORK" ||
+    msg.includes("network error") ||
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("load failed") ||
+    (typeof navigator !== "undefined" && navigator.onLine === false)
+  );
+}
+
+function rethrowTrjApiError(err) {
+  if (
+    err?.code === "JOB_CONNECTION_LOST" ||
+    err?.code === "JOB_NOT_FOUND" ||
+    err?.code === "JOB_WAIT_ABORTED"
+  ) {
+    throw err;
+  }
+  if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") {
+    // The caller aborted this wait (e.g. it was superseded by a retry). Surface
+    // it as an abort so callers can quietly drop it instead of treating it as a
+    // network failure.
+    const aborted = new Error("Stopped waiting for the TRJ job.");
+    aborted.code = "JOB_WAIT_ABORTED";
+    throw aborted;
+  }
+  const wrapped = new Error(formatApiError(err));
+  if (trjConnectionLostError(err)) {
+    wrapped.code = "NETWORK_CONNECTION_LOST";
+  }
+  throw wrapped;
+}
+
+export async function waitForTrjIngestJob(jobId, requestId, onProgress, signal) {
   try {
-    const { onAccepted, ...requestPayload } = payload || {};
-    const { data } = await api.post("/trj-ingest/async", requestPayload, {
-      headers: correlationHeaders(requestId),
-    });
-    onAccepted?.(data.job_id);
-    const status = await waitForJob(data.job_id, requestId, 60 * 60 * 1000, 1500, {
+    const status = await waitForJob(jobId, requestId, 60 * 60 * 1000, 1000, {
       forcePolling: true,
       resilient: true,
+      failOnOffline: true,
+      failOnNetworkError: false,
+      failOnNotFound: true,
+      pollRequestTimeoutMs: 10000,
       onUpdate: onProgress,
+      signal,
     });
     if (String(status?.status || "").toLowerCase() === "canceled") {
       throw new Error(status?.error || "TRJ processing was canceled. No database rows were saved.");
@@ -469,7 +506,21 @@ export async function ingestTrjToDatabase(payload, requestId, onProgress) {
     }
     return status.result || {};
   } catch (err) {
-    throw new Error(formatApiError(err));
+    rethrowTrjApiError(err);
+  }
+}
+
+export async function ingestTrjToDatabase(payload, requestId, onProgress, signal) {
+  try {
+    const { onAccepted, ...requestPayload } = payload || {};
+    const { data } = await api.post("/trj-ingest/async", requestPayload, {
+      headers: correlationHeaders(requestId),
+      signal,
+    });
+    onAccepted?.(data.job_id);
+    return await waitForTrjIngestJob(data.job_id, requestId, onProgress, signal);
+  } catch (err) {
+    rethrowTrjApiError(err);
   }
 }
 
@@ -478,6 +529,19 @@ export async function cancelTrjIngest(jobId, requestId) {
     return await cancelJob(jobId, requestId, "Canceled by user from TRJ upload screen.");
   } catch (err) {
     throw new Error(formatApiError(err));
+  }
+}
+
+export async function abandonTrjIngestForRetry(jobId, requestId) {
+  try {
+    return await abandonJobForRetry(
+      jobId,
+      requestId,
+      "Previous TRJ processing run failed because the connection was lost. A fresh retry was started."
+    );
+  } catch (err) {
+    if (err?.response?.status === 404) return null;
+    rethrowTrjApiError(err);
   }
 }
 

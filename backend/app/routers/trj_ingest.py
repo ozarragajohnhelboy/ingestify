@@ -14,7 +14,13 @@ from app.db import get_db
 from app.rate_limit import limiter
 from app.config import get_settings
 from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
-from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
+from app.services.async_jobs import (
+    build_idempotency_key,
+    create_async_job,
+    find_async_job_by_idempotency_key,
+    request_async_job_abandon_for_retry,
+    set_async_job_status,
+)
 from app.services.gcs_client import get_gcs_client
 from app.services.rabbitmq_client import publish_message
 from app.services.raw_ingest import validate_trj_payload_schema
@@ -58,6 +64,10 @@ class TrjIngestRequest(BaseModel):
     location_id: str = Field(..., min_length=1)
     source_prefix: str | None = None
     source_prefixes: list[str] | None = None
+    # Set by an explicit client retry: abandon any in-flight run that shares this
+    # idempotency key and start a brand new transaction from zero, rather than
+    # resuming the existing one.
+    force_new: bool = False
 
 """
 Description: Response model returned by the TRJ ingest endpoint.
@@ -120,6 +130,12 @@ class TrjDetectResponse(BaseModel):
     total_detected_trj_file_count: int
     folder_counts: list[TrjFolderCount] = Field(default_factory=list)
     invalid_trj_files: list[TrjInvalidFile] = Field(default_factory=list)
+    message: str
+
+
+class TrjConnectivityResponse(BaseModel):
+    ok: bool
+    bucket: str
     message: str
 
 
@@ -345,6 +361,29 @@ def validate_trj_job_trans_endpoint(
     return TrjValidateJobTransResponse(**payload)
 
 
+@router.get("/connectivity", response_model=TrjConnectivityResponse)
+def check_trj_connectivity() -> TrjConnectivityResponse:
+    bucket_name = settings.gcs_bucket_name
+    try:
+        client = get_gcs_client()
+        try:
+            iterator = client.list_blobs(bucket_name, max_results=1, timeout=2)
+        except TypeError:
+            iterator = client.list_blobs(bucket_name, max_results=1)
+        next(iter(iterator), None)
+    except Exception as exc:
+        # The client's connectivity probe only needs to know the backend is
+        # reachable (i.e. the user's connection is back). Storage being down is a
+        # separate condition reported in the body with a 200 — returning 503 here
+        # would keep Retry disabled even when the user's internet is fine.
+        return TrjConnectivityResponse(
+            ok=False,
+            bucket=bucket_name,
+            message=f"TRJ storage is not reachable: {exc}",
+        )
+    return TrjConnectivityResponse(ok=True, bucket=bucket_name, message="TRJ storage is reachable.")
+
+
 _EXPORT_BUILDERS = {
     "volume": build_trj_volume_report,
     "class": build_trj_class_report,
@@ -544,6 +583,38 @@ def ingest_trj_endpoint_async(
             )
         ]
     source_prefixes = [str(p or "").strip() for p in source_prefixes if str(p or "").strip()]
+    idempotency_payload = {
+        "project_id": body.project_id,
+        "location_id": body.location_id,
+        "source_prefix": body.source_prefix,
+        "source_prefixes": source_prefixes,
+    }
+    idempotency_key = build_idempotency_key(AsyncJobType.TRJ_INGEST, idempotency_payload)
+    existing_job = find_async_job_by_idempotency_key(db, idempotency_key=idempotency_key)
+    if existing_job is not None:
+        try:
+            existing_status = AsyncJobStatus(existing_job.status)
+        except ValueError:
+            existing_status = None
+        active = existing_status not in {None, AsyncJobStatus.COMPLETED, AsyncJobStatus.FAILED, AsyncJobStatus.CANCELED}
+        if active and body.force_new:
+            # Explicit retry: stop the in-flight run (the worker treats FAILED like
+            # a cancel and bails) so a fresh transaction is created below. This
+            # covers the case where the client never learned the job id because the
+            # original accept response was lost with the dropped connection.
+            request_async_job_abandon_for_retry(
+                db,
+                job_id=str(existing_job.trans_id),
+                reason="Abandoned by client retry so a fresh TRJ run can start.",
+            )
+            db.commit()
+        elif active:
+            return AsyncJobAcceptedResponse(
+                job_id=str(existing_job.trans_id),
+                status=existing_status,
+                queue=settings.queue_db,
+                request_id=getattr(request.state, "correlation_id", "unknown"),
+            )
     # Cheap existence probe only — the worker does the one authoritative listing.
     # Avoids materializing every object under the folder on the request path.
     if not trj_blobs_exist(source_prefixes=source_prefixes):
@@ -560,15 +631,7 @@ def ingest_trj_endpoint_async(
         db,
         job_type=AsyncJobType.TRJ_INGEST,
         correlation_id=getattr(request.state, "correlation_id", "unknown"),
-        idempotency_key=build_idempotency_key(
-            AsyncJobType.TRJ_INGEST,
-            {
-                "project_id": body.project_id,
-                "location_id": body.location_id,
-                "source_prefix": body.source_prefix,
-                "source_prefixes": source_prefixes,
-            },
-        ),
+        idempotency_key=idempotency_key,
         payload={
             "project_id": body.project_id,
             "location_id": body.location_id,
@@ -582,15 +645,7 @@ def ingest_trj_endpoint_async(
         job_id=str(run.trans_id),
         job_type=AsyncJobType.TRJ_INGEST,
         correlation_id=getattr(request.state, "correlation_id", "unknown"),
-        idempotency_key=build_idempotency_key(
-            AsyncJobType.TRJ_INGEST,
-            {
-                "project_id": body.project_id,
-                "location_id": body.location_id,
-                "source_prefix": body.source_prefix,
-                "source_prefixes": source_prefixes,
-            },
-        ),
+        idempotency_key=idempotency_key,
     )
     try:
         # TRJ ingest is processed by the DB worker; publish straight to the DB
