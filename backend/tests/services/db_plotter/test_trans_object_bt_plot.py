@@ -9,23 +9,27 @@ from app.services.db_plotter import (
 )
 
 
-def test_ensure_row_ids_assigns_matching_ids() -> None:
+def test_ensure_row_ids_assigns_job_trans_id_only() -> None:
     batch = [{"trans_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}]
     _ensure_row_ids(batch)
     assert batch[0]["id"]
-    assert batch[0]["trans_object_id"] == batch[0]["id"]
+    assert "job_txn_id" not in batch[0]
 
 
-def test_insert_trans_object_batch_uses_sql_fallback(monkeypatch) -> None:
+def test_insert_trans_object_batch_delegates_to_trans_object_store(monkeypatch) -> None:
+    calls: list[list] = []
+
+    def fake_insert(_conn, batch):
+        calls.append(batch)
+        return len(batch)
+
     monkeypatch.setattr(
-        "app.services.db_plotter._copy_trans_object_csv_batch",
-        lambda *_a, **_k: 0,
+        "app.services.db_plotter.insert_trans_object_mappings",
+        fake_insert,
     )
-    conn = MagicMock()
     batch = [
         {
             "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
-            "trans_object_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
             "trans_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             "entry_name": "N",
             "exit_name": "T",
@@ -34,8 +38,9 @@ def test_insert_trans_object_batch_uses_sql_fallback(monkeypatch) -> None:
             "count_value": 3,
         }
     ]
-    _insert_trans_object_batch(conn, batch)
-    conn.execute.assert_called_once()
+    _insert_trans_object_batch(MagicMock(), batch)
+    assert len(calls) == 1
+    assert calls[0][0]["id"] == "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 
 
 def test_insert_tbl_job_trans_batch_inserts_job_trans_before_trans_object(monkeypatch) -> None:

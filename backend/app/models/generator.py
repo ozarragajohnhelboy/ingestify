@@ -477,13 +477,21 @@ class DimVehicleType(Base):
 class TransObject(Base):
     __tablename__ = "tbl_trans_object"
     __table_args__ = (
-        Index("idx_tbl_trans_object_trans_id", "trans_id"),
+        Index("idx_tbl_trans_object_job_txn_id", "job_txn_id"),
         Index("idx_tbl_trans_object_movement", "movement"),
         Index("idx_tbl_trans_object_vehicle_type_id", "vehicle_type_id"),
     )
 
-    trans_object_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    trans_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    job_txn_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tbl_job_trans.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     entry_name: Mapped[str | None] = mapped_column(nullable=True)
     exit_name: Mapped[str | None] = mapped_column(nullable=True)
     movement: Mapped[str | None] = mapped_column(nullable=True)
@@ -496,6 +504,7 @@ class TransObject(Base):
     count_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
     speed: Mapped[float | None] = mapped_column(Float, nullable=True)
 
+    job_trans: Mapped["JobTrans"] = relationship(back_populates="trans_objects")
     vehicle_type: Mapped["DimVehicleType | None"] = relationship(back_populates="trans_objects")
 
 
@@ -536,6 +545,11 @@ class JobTrans(Base):
 
     job_dimension: Mapped["DimJobTrans"] = relationship(back_populates="transactions")
     location: Mapped["DimLoc | None"] = relationship(back_populates="transactions")
+    trans_objects: Mapped[list["TransObject"]] = relationship(
+        back_populates="job_trans",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class GeneratorTemplateAsset(Base):

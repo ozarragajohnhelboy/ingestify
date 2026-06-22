@@ -14,7 +14,7 @@ from app.services.rabbitmq_admin import queue_health
 from app.services.bt_data_visual import get_data_visual_series
 from app.processors.metrocount import extract_mc_loc_index_from_filename
 from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
-from app.services.trans_object_store import fetch_mc_analytics_rows
+from app.services.metrocount_trans_object import fetch_metrocount_analytics_rows
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 settings = get_settings()
@@ -87,7 +87,7 @@ def _ip_suffix(host: str) -> str | None:
 
 
 def _mc_rows_for_trans(conn: Any, *, trans_id: str) -> list[dict[str, Any]]:
-    return fetch_mc_analytics_rows(conn, trans_id=trans_id)
+    return fetch_metrocount_analytics_rows(conn, trans_id=trans_id)
 
 
 def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: str) -> tuple[Any, str, Any, str]:

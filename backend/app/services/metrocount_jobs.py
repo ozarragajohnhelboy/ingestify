@@ -27,7 +27,7 @@ from app.processors.metrocount import (
     validate_mc_upload_file,
 )
 from app.services import job_trans_store
-from app.services.trans_object_store import fetch_mc_analytics_rows
+from app.services.metrocount_trans_object import fetch_metrocount_analytics_rows
 
 settings = get_settings()
 
@@ -225,7 +225,7 @@ def _duplicate_response(
 
 
 def _mc_analytics_rows_for_trans(db: Session, *, trans_id: str | None) -> list[dict[str, Any]]:
-    return fetch_mc_analytics_rows(db, trans_id=trans_id)
+    return fetch_metrocount_analytics_rows(db, trans_id=trans_id)
 
 
 def process_metrocount_payload(
