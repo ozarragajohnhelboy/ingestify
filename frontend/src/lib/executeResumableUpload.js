@@ -14,6 +14,8 @@ import { gcsUploadObjectName } from "./gcsAppendPaths.js";
  *   Defaults to the standard `isLocationsListPlotPath`.
  * @property {boolean} [bulkPlotEnabled]
  *   MetroCount-style: collect plot items for bulk async job instead of per-file /plot.
+ * @property {(state: { waiting: boolean; remainingMs: number }) => void} [onNetworkWait]
+ *   Called while waiting up to 5 minutes for network recovery during GCS upload.
  */
 
 /** Max concurrent /plot calls (separate from GCS upload concurrency). */
@@ -40,6 +42,7 @@ export async function executeResumableUpload(
   const resolvedPlotTypeFn = uploadConfig.plotTypeFn ?? dbPlotType;
   const resolvedIsLocListFn = uploadConfig.isLocationsListFn ?? isLocationsListPlotPath;
   const bulkPlotEnabled = Boolean(uploadConfig.bulkPlotEnabled);
+  const onNetworkWait = uploadConfig.onNetworkWait;
   const refreshedConcurrent = limits.max_concurrent_resumable;
   const totalBytes = rows.reduce((acc, r) => acc + r.file.size, 0);
   if (rows.length === 0) {
@@ -81,10 +84,12 @@ export async function executeResumableUpload(
           size_bytes: row.file.size,
           upload_origin: origin,
         },
-        requestId
+        requestId,
+        { onNetworkWait }
       );
       await uploadFileResumable(init.upload_url, row.file, {
         onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
+        onNetworkWait,
       });
       const gcsUri = init.gcs_uri;
 

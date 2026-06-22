@@ -61,6 +61,7 @@ import {
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
 } from "../lib/featureFlags.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
+import { createNetworkWaitProgressHandler } from "../lib/networkRetry.js";
 import {
   animateProgressToFull,
   createPhasedProgressReporter,
@@ -1778,13 +1779,17 @@ export function useBtUpload(shell = {}) {
         reportProgress(createUploadPhaseState());
       }
 
-      const btUploadConfig = isBtUpload
-        ? {
-            plotTypeFn: btPlotTypeFn ?? dbPlotType,
-            isLocationsListFn: isBtLocationsListPath,
-            bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
-          }
-        : {};
+      const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const btUploadConfig = {
+        onNetworkWait,
+        ...(isBtUpload
+          ? {
+              plotTypeFn: btPlotTypeFn ?? dbPlotType,
+              isLocationsListFn: isBtLocationsListPath,
+              bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
+            }
+          : {}),
+      };
       const { uploaded, errorItems, failedRows, plotPromises, plotItems } = await executeResumableUpload(
         tasks,
         limits,
@@ -1972,13 +1977,17 @@ export function useBtUpload(shell = {}) {
         retryRows = applyGcsAppendPaths(retried, retryDiff.existing_paths || []);
       }
 
-      const btRetryConfig = isBtUpload
-        ? {
-            plotTypeFn: btPlotTypeFn ?? dbPlotType,
-            isLocationsListFn: isBtLocationsListPath,
-            bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
-          }
-        : {};
+      const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const btRetryConfig = {
+        onNetworkWait,
+        ...(isBtUpload
+          ? {
+              plotTypeFn: btPlotTypeFn ?? dbPlotType,
+              isLocationsListFn: isBtLocationsListPath,
+              bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
+            }
+          : {}),
+      };
       const retryTotalBytes = retryRows.reduce((acc, row) => acc + row.file.size, 0);
       const reportProgress = isBtUpload
         ? createPhasedProgressReporter(setUploadProgress, retryTotalBytes)
