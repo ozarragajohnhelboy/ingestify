@@ -1,10 +1,20 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from app.services.async_contracts import AsyncJobType
 from app.services.async_jobs import build_idempotency_key
 from app.services import async_jobs
+
+
+class _FakeAsyncJobRow:
+    def __init__(self, status: str, payload: dict | None = None) -> None:
+        self.status = status
+        self.payload = dict(payload or {})
+
+    def _payload_set(self, key: str, value) -> None:
+        self.payload[key] = value
 
 
 def test_build_idempotency_key_is_stable_for_same_payload() -> None:
@@ -118,3 +128,75 @@ def test_is_async_job_stale_disabled_for_trj(monkeypatch) -> None:
     assert stale is False
     assert elapsed is None
     assert timeout == 0
+
+
+def test_request_async_job_abandon_for_retry_marks_active_job_failed(monkeypatch) -> None:
+    row = _FakeAsyncJobRow(
+        async_jobs.AsyncJobStatus.DB_PROCESSING.value,
+        {
+            "project_id": "25-360104",
+            "source_prefix": "10.04.2025_Saturday/",
+            "source_prefixes": ["10.04.2025_Saturday/"],
+        },
+    )
+    marked: list[tuple[dict, str]] = []
+    monkeypatch.setattr(async_jobs, "get_async_job", lambda _db, *, job_id: row)
+    monkeypatch.setattr(
+        async_jobs,
+        "_mark_matching_trj_runs_failed_for_retry",
+        lambda _db, payload, message: marked.append((dict(payload), message)),
+    )
+
+    status = async_jobs.request_async_job_abandon_for_retry(
+        SimpleNamespace(),
+        job_id="job-1",
+        reason="connection lost",
+    )
+
+    assert status == async_jobs.AsyncJobStatus.FAILED
+    assert row.status == async_jobs.AsyncJobStatus.FAILED.value
+    assert row.payload["cancel_requested"] is True
+    assert row.payload["cancel_terminal_status"] == async_jobs.AsyncJobStatus.FAILED.value
+    assert row.payload["retry_abandoned"] is True
+    assert row.payload["error_code"] == "TRJ_CLIENT_RETRY_ABANDONED"
+    assert marked and marked[-1][1] == "connection lost"
+
+
+def test_request_async_job_abandon_for_retry_tags_already_failed_job(monkeypatch) -> None:
+    # A job the worker/watchdog already failed before Retry was pressed must
+    # still be tagged abandoned so it is excluded from the failed-jobs banner.
+    row = _FakeAsyncJobRow(
+        async_jobs.AsyncJobStatus.FAILED.value,
+        {"project_id": "25-360104", "status": "failed", "error": "boom"},
+    )
+    marked: list[tuple[dict, str]] = []
+    monkeypatch.setattr(async_jobs, "get_async_job", lambda _db, *, job_id: row)
+    monkeypatch.setattr(
+        async_jobs,
+        "_mark_matching_trj_runs_failed_for_retry",
+        lambda _db, payload, message: marked.append((dict(payload), message)),
+    )
+
+    status = async_jobs.request_async_job_abandon_for_retry(
+        SimpleNamespace(),
+        job_id="job-1",
+        reason="connection lost",
+    )
+
+    assert status == async_jobs.AsyncJobStatus.FAILED
+    assert row.payload["retry_abandoned"] is True
+    assert row.payload["error_code"] == "TRJ_CLIENT_RETRY_ABANDONED"
+    # Already-terminal: we tag it, but don't fabricate cancel bookkeeping.
+    assert "cancel_requested" not in row.payload
+    assert marked and marked[-1][1] == "connection lost"
+
+
+def test_request_async_job_abandon_for_retry_leaves_completed_job_terminal(monkeypatch) -> None:
+    row = _FakeAsyncJobRow(async_jobs.AsyncJobStatus.COMPLETED.value, {"status": "completed"})
+    monkeypatch.setattr(async_jobs, "get_async_job", lambda _db, *, job_id: row)
+
+    status = async_jobs.request_async_job_abandon_for_retry(SimpleNamespace(), job_id="job-1")
+
+    assert status == async_jobs.AsyncJobStatus.COMPLETED
+    assert row.status == async_jobs.AsyncJobStatus.COMPLETED.value
+    assert "cancel_requested" not in row.payload
