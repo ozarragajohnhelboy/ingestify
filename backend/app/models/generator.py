@@ -495,6 +495,7 @@ class TransObject(Base):
     entry_name: Mapped[str | None] = mapped_column(nullable=True)
     exit_name: Mapped[str | None] = mapped_column(nullable=True)
     movement: Mapped[str | None] = mapped_column(nullable=True)
+    confidence_value: Mapped[float | None] = mapped_column(Float, nullable=True)
     types: Mapped[str | None] = mapped_column(Text, nullable=True)
     vehicle_type_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -535,7 +536,6 @@ class JobTrans(Base):
     lane: Mapped[int | None] = mapped_column(Integer, nullable=True)
     track_points_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     wheel_records_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    confidence_values: Mapped[str | None] = mapped_column(Text, nullable=True)
     interval_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     payload: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(nullable=True)

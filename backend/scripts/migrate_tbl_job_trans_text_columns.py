@@ -1,4 +1,4 @@
-"""Convert hot tbl_job_trans payload columns from JSONB to TEXT."""
+"""Convert remaining hot tbl_job_trans payload columns from JSONB to TEXT."""
 from __future__ import annotations
 
 from sqlalchemy import text
@@ -15,14 +15,32 @@ def main() -> None:
         conn.execute(
             text(
                 """
-                ALTER TABLE tbl_job_trans
-                  ALTER COLUMN types TYPE text USING types::text,
-                  ALTER COLUMN confidence_values TYPE text USING confidence_values::text,
-                  ALTER COLUMN payload TYPE text USING payload::text
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public'
+                          AND table_name = 'tbl_job_trans'
+                          AND column_name = 'types'
+                    ) THEN
+                        ALTER TABLE tbl_job_trans
+                            ALTER COLUMN types TYPE text USING types::text;
+                    END IF;
+
+                    IF EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'public'
+                          AND table_name = 'tbl_job_trans'
+                          AND column_name = 'payload'
+                    ) THEN
+                        ALTER TABLE tbl_job_trans
+                            ALTER COLUMN payload TYPE text USING payload::text;
+                    END IF;
+                END $$;
                 """
             )
         )
-        print("converted tbl_job_trans.types/confidence_values/payload to text")
+        print("converted existing tbl_job_trans.types/payload columns to text")
 
 
 if __name__ == "__main__":

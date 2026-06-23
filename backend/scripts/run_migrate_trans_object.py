@@ -20,12 +20,14 @@ STATEMENTS = [
         entry_name VARCHAR,
         exit_name VARCHAR,
         movement VARCHAR,
+        confidence_value DOUBLE PRECISION,
         types TEXT,
         vehicle_type_id UUID,
         count_value INTEGER,
         speed DOUBLE PRECISION
     )
     """,
+    "ALTER TABLE tbl_trans_object ADD COLUMN IF NOT EXISTS confidence_value DOUBLE PRECISION",
     "CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_job_txn_id ON tbl_trans_object (job_txn_id)",
     "CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_movement ON tbl_trans_object (movement)",
     "CREATE INDEX IF NOT EXISTS idx_tbl_trans_object_vehicle_type_id ON tbl_trans_object (vehicle_type_id)",

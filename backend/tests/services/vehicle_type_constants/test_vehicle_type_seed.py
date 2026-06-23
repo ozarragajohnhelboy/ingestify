@@ -34,6 +34,7 @@ def test_vehicle_type_schema_uses_trans_object_job_txn_id():
 
     sql = "\n".join(conn.sql)
     assert "job_txn_id" in sql
+    assert "confidence_value" in sql
     assert "fk_tbl_trans_object_job_txn_id" in sql
     assert "idx_tbl_trans_object_job_txn_id" in sql
     assert "job_trans_id" not in sql
