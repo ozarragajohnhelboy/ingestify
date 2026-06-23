@@ -9,7 +9,7 @@ from app.services.db_plotter import (
 )
 
 
-def test_ensure_row_ids_assigns_job_trans_id_only() -> None:
+def test_ensure_row_ids_assigns_tbl_job_trans_id_only() -> None:
     batch = [{"trans_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}]
     _ensure_row_ids(batch)
     assert batch[0]["id"]
