@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.models.generator import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
 from app.services.project_identity import parse_project_code
 from app.services.metrocount_trans_object import insert_metrocount_trans_objects
-from app.services.trans_object_store import insert_trans_object_mappings
+from app.services.trans_object_store import insert_trans_object_mappings, type_tokens
 from app.services.vehicle_type_lookup import VehicleTypeResolver
 
 
@@ -82,6 +82,7 @@ _TRJ_TRANS_OBJECT_FIELDS = {
     "movement",
     "count_value",
     "vehicle_type_id",
+    "vehicle_type_ids_by_type",
     "speed",
 }
 _MC_TRANS_OBJECT_FIELDS = _TRJ_TRANS_OBJECT_FIELDS
@@ -802,20 +803,47 @@ def find_source_dim_for_run(db: Session, *, run_trans_id: UUID) -> DimJobTrans |
     return db.scalars(stmt).first()
 
 
+def _is_bike_type_token(token: str) -> bool:
+    token = str(token or "").strip().upper()
+    return token in {"BIKE", "BIKES", "BT-BIKES", "BICYCLE", "BICYCLES"} or "BIKE" in token
+
+
 def _resolve_vehicle_type_fields(
     db: Session,
     row: dict,
     *,
     object_name: str | None,
     resolver: VehicleTypeResolver | None = None,
-) -> tuple[str | None, str | None]:
+    include_vehicle_type_id: bool = True,
+) -> tuple[str | None, str | None, dict[str, str]]:
     active = resolver
     if active is None:
         active = VehicleTypeResolver(db)
         active.set_default_from_object_name(object_name or "")
+
+    raw_tokens = type_tokens(row.get("types"))
+    if len(raw_tokens) > 1:
+        canonical_tokens: list[str] = []
+        vehicle_type_ids_by_type: dict[str, str] = {}
+
+        tokens_to_resolve = ["BIKE"] if any(_is_bike_type_token(token) for token in raw_tokens) else raw_tokens
+        for token in tokens_to_resolve:
+            row_types, vehicle_type_id = active.resolve(
+                {**row, "types": [token]},
+                object_name=object_name,
+            )
+            resolved_tokens = type_tokens(row_types) or [str(token).strip().upper()]
+            for resolved_token in resolved_tokens:
+                if resolved_token not in canonical_tokens:
+                    canonical_tokens.append(resolved_token)
+                if include_vehicle_type_id and vehicle_type_id and len(resolved_tokens) == 1:
+                    vehicle_type_ids_by_type[resolved_token.upper()] = str(vehicle_type_id)
+
+        return _text_storage_value(canonical_tokens), None, vehicle_type_ids_by_type
+
     row_types, vehicle_type_id = active.resolve(row, object_name=object_name)
     types_value = _text_storage_value(row_types if row_types is not None else row.get("types"))
-    return types_value, str(vehicle_type_id) if vehicle_type_id else None
+    return types_value, str(vehicle_type_id) if include_vehicle_type_id and vehicle_type_id else None, {}
 
 
 def _trj_row_mapping(
@@ -826,11 +854,12 @@ def _trj_row_mapping(
     loc_id: UUID | None = None,
     resolver: VehicleTypeResolver | None = None,
 ) -> dict:
-    types_value, vehicle_type_id = _resolve_vehicle_type_fields(
+    types_value, vehicle_type_id, vehicle_type_ids_by_type = _resolve_vehicle_type_fields(
         db,
         row,
         object_name=getattr(dim, "file_name", None),
         resolver=resolver,
+        include_vehicle_type_id=False,
     )
     return {
         "id": uuid.uuid4(),
@@ -846,6 +875,7 @@ def _trj_row_mapping(
         "exit_name": row.get("exit_name"),
         "types": types_value,
         "vehicle_type_id": vehicle_type_id,
+        "vehicle_type_ids_by_type": vehicle_type_ids_by_type,
         "speed": row.get("speed"),
         "lane": row.get("lane"),
         "track_points_count": row.get("track_points_count"),
@@ -1012,7 +1042,7 @@ def _mc_row_mapping(
     loc_id: UUID | None = None,
     resolver: VehicleTypeResolver | None = None,
 ) -> dict:
-    types_value, vehicle_type_id = _resolve_vehicle_type_fields(
+    types_value, vehicle_type_id, vehicle_type_ids_by_type = _resolve_vehicle_type_fields(
         db,
         row,
         object_name=getattr(dim, "file_name", None),
@@ -1030,6 +1060,7 @@ def _mc_row_mapping(
         "exit_name": row.get("exit_name"),
         "types": types_value,
         "vehicle_type_id": vehicle_type_id,
+        "vehicle_type_ids_by_type": vehicle_type_ids_by_type,
         "lane": row.get("lane"),
         "count_value": row.get("count_value"),
         "payload": _text_storage_value(_clean_job_payload(row.get("payload"))),

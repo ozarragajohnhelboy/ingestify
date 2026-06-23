@@ -105,6 +105,30 @@ def _types_storage_value(value: Any) -> str | None:
     return str(value)
 
 
+def _unique_type_tokens(value: Any) -> list[str]:
+    tokens: list[str] = []
+    for token in type_tokens(value):
+        if token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def _vehicle_type_id_for_token(
+    row: dict[str, Any],
+    *,
+    token: str | None,
+    split_count: int,
+) -> str | None:
+    ids_by_type = row.get("vehicle_type_ids_by_type") or {}
+    if token and isinstance(ids_by_type, dict):
+        vehicle_type_id = ids_by_type.get(token) or ids_by_type.get(token.upper())
+        if vehicle_type_id:
+            return str(vehicle_type_id)
+    if split_count == 1 and row.get("vehicle_type_id"):
+        return str(row["vehicle_type_id"])
+    return None
+
+
 def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build trans_object rows: own id PK, job_txn_id -> tbl_job_trans.id."""
     mappings: list[dict[str, Any]] = []
@@ -113,21 +137,25 @@ def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str
         if row_id is None:
             continue
         job_txn_id = str(row_id)
-        mappings.append(
-            {
-                "id": str(uuid.uuid4()),
-                "job_txn_id": job_txn_id,
-                "entry_name": row.get("entry_name"),
-                "exit_name": row.get("exit_name"),
-                "movement": row.get("movement"),
-                "types": _types_storage_value(row.get("types")),
-                "vehicle_type_id": (
-                    str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else None
-                ),
-                "count_value": row.get("count_value"),
-                "speed": row.get("speed"),
-            }
-        )
+        type_values: list[str | None] = _unique_type_tokens(row.get("types")) or [None]
+        for type_value in type_values:
+            mappings.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "job_txn_id": job_txn_id,
+                    "entry_name": row.get("entry_name"),
+                    "exit_name": row.get("exit_name"),
+                    "movement": row.get("movement"),
+                    "types": _types_storage_value(type_value),
+                    "vehicle_type_id": _vehicle_type_id_for_token(
+                        row,
+                        token=type_value,
+                        split_count=len(type_values),
+                    ),
+                    "count_value": row.get("count_value"),
+                    "speed": row.get("speed"),
+                }
+            )
     return mappings
 
 
