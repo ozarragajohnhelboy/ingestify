@@ -113,6 +113,56 @@ def _unique_type_tokens(value: Any) -> list[str]:
     return tokens
 
 
+def _confidence_values(value: Any) -> list[float]:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        raw_values = list(value)
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return []
+        parsed: Any
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            try:
+                parsed = ast.literal_eval(raw)
+            except (SyntaxError, ValueError):
+                parsed = raw
+        if isinstance(parsed, (list, tuple)):
+            raw_values = list(parsed)
+        else:
+            raw_values = [parsed]
+    else:
+        raw_values = [value]
+
+    values: list[float] = []
+    for raw_value in raw_values:
+        if raw_value is None:
+            continue
+        try:
+            values.append(float(raw_value))
+        except (TypeError, ValueError):
+            continue
+    return values
+
+
+def _confidence_value_for_type(row: dict[str, Any], *, index: int, split_count: int) -> float | None:
+    values = _confidence_values(row.get("confidence_values"))
+    if not values:
+        values = _confidence_values(row.get("confidence_value"))
+    if not values:
+        return None
+    if split_count == 1:
+        return values[0]
+    if index < len(values):
+        return values[index]
+    if len(values) == 1:
+        return values[0]
+    return None
+
+
 def _vehicle_type_id_for_token(
     row: dict[str, Any],
     *,
@@ -138,7 +188,7 @@ def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str
             continue
         job_txn_id = str(row_id)
         type_values: list[str | None] = _unique_type_tokens(row.get("types")) or [None]
-        for type_value in type_values:
+        for index, type_value in enumerate(type_values):
             mappings.append(
                 {
                     "id": str(uuid.uuid4()),
@@ -146,6 +196,11 @@ def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str
                     "entry_name": row.get("entry_name"),
                     "exit_name": row.get("exit_name"),
                     "movement": row.get("movement"),
+                    "confidence_value": _confidence_value_for_type(
+                        row,
+                        index=index,
+                        split_count=len(type_values),
+                    ),
                     "types": _types_storage_value(type_value),
                     "vehicle_type_id": _vehicle_type_id_for_token(
                         row,
@@ -168,7 +223,7 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
 
     copy_sql = (
         "COPY tbl_trans_object "
-        "(id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
+        "(id, job_txn_id, entry_name, exit_name, movement, confidence_value, types, vehicle_type_id, count_value, speed) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -185,6 +240,7 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
                     row.get("entry_name") or "",
                     row.get("exit_name") or "",
                     row.get("movement") or "",
+                    row.get("confidence_value") if row.get("confidence_value") is not None else "",
                     row.get("types") or "",
                     row.get("vehicle_type_id") or "",
                     row.get("count_value") if row.get("count_value") is not None else "",
@@ -248,13 +304,14 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                id, job_txn_id, entry_name, exit_name, movement, confidence_value, types, vehicle_type_id, count_value, speed
             ) VALUES (
                 CAST(:id AS uuid),
                 CAST(:job_txn_id AS uuid),
                 :entry_name,
                 :exit_name,
                 :movement,
+                :confidence_value,
                 :types,
                 CAST(:vehicle_type_id AS uuid),
                 :count_value,
@@ -266,13 +323,14 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                id, job_txn_id, entry_name, exit_name, movement, confidence_value, types, vehicle_type_id, count_value, speed
             ) VALUES (
                 :id,
                 :job_txn_id,
                 :entry_name,
                 :exit_name,
                 :movement,
+                :confidence_value,
                 :types,
                 :vehicle_type_id,
                 :count_value,

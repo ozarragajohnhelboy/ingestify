@@ -84,6 +84,8 @@ _TRJ_TRANS_OBJECT_FIELDS = {
     "vehicle_type_id",
     "vehicle_type_ids_by_type",
     "speed",
+    "confidence_values",
+    "confidence_value",
 }
 _MC_TRANS_OBJECT_FIELDS = _TRJ_TRANS_OBJECT_FIELDS
 
@@ -930,7 +932,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
     copy_sql = (
         "COPY tbl_job_trans "
         "(id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
-        "lane, track_points_count, wheel_records_count, confidence_values, interval_start, payload) "
+        "lane, track_points_count, wheel_records_count, interval_start, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -953,7 +955,6 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
                     row.get("lane") if row.get("lane") is not None else "",
                     row.get("track_points_count") if row.get("track_points_count") is not None else "",
                     row.get("wheel_records_count") if row.get("wheel_records_count") is not None else "",
-                    _text_copy_value(row.get("confidence_values")),
                     _datetime_copy_value(row.get("interval_start")),
                     _text_copy_value(row.get("payload")),
                 ]
