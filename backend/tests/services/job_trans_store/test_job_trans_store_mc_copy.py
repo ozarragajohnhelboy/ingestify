@@ -160,8 +160,8 @@ def test_trans_object_mappings_use_job_txn_id() -> None:
         ]
     )
 
-    assert len(rows) == 1
-    assert "trans_id" not in rows[0]
-    assert rows[0]["job_txn_id"] == str(tbl_row_id)
-    assert rows[0]["id"]
-    assert rows[0]["types"] == '["FHWA1", "FHWA2"]'
+    assert len(rows) == 2
+    assert all("trans_id" not in row for row in rows)
+    assert [row["job_txn_id"] for row in rows] == [str(tbl_row_id), str(tbl_row_id)]
+    assert rows[0]["id"] != rows[1]["id"]
+    assert [row["types"] for row in rows] == ["FHWA1", "FHWA2"]

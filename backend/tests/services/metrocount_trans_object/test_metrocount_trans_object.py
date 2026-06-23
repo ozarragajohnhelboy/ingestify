@@ -39,7 +39,7 @@ def test_format_mc_analytics_row_parses_types_and_payload() -> None:
     assert formatted["payload"] == {"direction": 1}
 
 
-def test_metrocount_trans_object_mappings_use_distinct_id_and_job_txn_id() -> None:
+def test_metrocount_trans_object_mappings_split_types_by_job_txn_id() -> None:
     job_txn_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     rows = metrocount_trans_object_mappings(
         [
@@ -54,8 +54,9 @@ def test_metrocount_trans_object_mappings_use_distinct_id_and_job_txn_id() -> No
         ]
     )
 
-    assert len(rows) == 1
-    assert "trans_id" not in rows[0]
-    assert rows[0]["job_txn_id"] == job_txn_id
-    assert rows[0]["id"] != job_txn_id
-    assert rows[0]["types"] == '["FHWA1", "FHWA2"]'
+    assert len(rows) == 2
+    assert all("trans_id" not in row for row in rows)
+    assert [row["job_txn_id"] for row in rows] == [job_txn_id, job_txn_id]
+    assert all(row["id"] != job_txn_id for row in rows)
+    assert rows[0]["id"] != rows[1]["id"]
+    assert [row["types"] for row in rows] == ["FHWA1", "FHWA2"]

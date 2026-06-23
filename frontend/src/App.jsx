@@ -873,17 +873,22 @@ export default function App() {
                   <button
                     type="button"
                     onClick={u.onConfirmTrjFolderSelection}
+                    disabled={!u.canConfirmTrjFolderSelection && (u.trjSourcePrefixes?.length || 0) === 0}
                     className={`ml-auto rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                      u.trjCurrentFolderSelected || u.trjSourcePrefixes?.length > 0
+                      (u.trjSourcePrefixes?.length || 0) > 0
                         ? u.d
                           ? "border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
                           : "border-emerald-400 bg-emerald-50 text-emerald-700"
-                        : u.d
-                          ? "border-blue-500/60 text-blue-200 hover:border-blue-400"
-                          : "border-blue-300 text-blue-700 hover:border-blue-500"
+                        : u.canConfirmTrjFolderSelection
+                          ? u.d
+                            ? "border-blue-500/60 text-blue-200 hover:border-blue-400"
+                            : "border-blue-300 text-blue-700 hover:border-blue-500"
+                          : u.d
+                            ? "cursor-not-allowed border-[#1e3052] text-slate-500"
+                            : "cursor-not-allowed border-slate-200 text-slate-400"
                     }`}
                   >
-                    {(u.trjSourcePrefixes?.length || 0) > 0 ? "Selected" : "Select this folder"}
+                    {(u.trjSourcePrefixes?.length || 0) > 0 ? "Selected" : "Select"}
                     {(u.trjSourcePrefixes?.length || 0) === 0 && (u.trjPendingFolderPrefixes?.length || 0) > 0
                       ? ` (${u.trjPendingFolderPrefixes.length})`
                       : null}

@@ -262,7 +262,7 @@ def test_insert_trj_transaction_groups_streams_multiple_files_in_one_copy() -> N
     assert [row[4] for row in trans_object_rows] == ["ST", "NT"]
 
 
-def test_trans_object_mappings_store_types_json_and_job_txn_id() -> None:
+def test_trans_object_mappings_split_types_by_job_txn_id() -> None:
     dim_trans_id = uuid.uuid4()
     tbl_job_trans_id = uuid.uuid4()
 
@@ -280,13 +280,47 @@ def test_trans_object_mappings_store_types_json_and_job_txn_id() -> None:
         ]
     )
 
-    assert len(rows) == 1
-    assert "trans_id" not in rows[0]
-    assert rows[0]["job_txn_id"] == str(tbl_job_trans_id)
-    assert rows[0]["id"]
-    assert rows[0]["types"] == '["FHWA1", "FHWA2"]'
-    assert rows[0]["entry_name"] == "N"
-    assert [row["count_value"] for row in rows] == [7]
+    assert len(rows) == 2
+    assert all("trans_id" not in row for row in rows)
+    assert [row["job_txn_id"] for row in rows] == [str(tbl_job_trans_id), str(tbl_job_trans_id)]
+    assert rows[0]["id"] != rows[1]["id"]
+    assert [row["types"] for row in rows] == ["FHWA1", "FHWA2"]
+    assert [row["entry_name"] for row in rows] == ["N", "N"]
+    assert [row["count_value"] for row in rows] == [7, 7]
+
+
+def test_trj_row_mapping_preserves_multi_type_tokens_for_trans_object_split() -> None:
+    type_ids = {"FHWA3": str(uuid.uuid4()), "FHWA4": str(uuid.uuid4())}
+
+    class _Resolver:
+        def resolve(self, row, *, object_name=None):
+            del object_name
+            token = row["types"][0]
+            return [token], type_ids[token]
+
+    dim = SimpleNamespace(trans_id=uuid.uuid4(), created_by="tester", file_name="sample.trj")
+    mapping = job_trans_store._trj_row_mapping(
+        db=SimpleNamespace(),
+        dim=dim,
+        row={
+            "entry_name": "E",
+            "exit_name": "W",
+            "movement": "WT",
+            "types": ["FHWA3", "FHWA4"],
+        },
+        resolver=_Resolver(),
+    )
+
+    rows = trans_object_mappings_from_rows([mapping])
+
+    assert [row["job_txn_id"] for row in rows] == [str(mapping["id"]), str(mapping["id"])]
+    assert [row["types"] for row in rows] == ["FHWA3", "FHWA4"]
+    assert [row["vehicle_type_id"] for row in rows] == [None, None]
+    assert [row["movement"] for row in rows] == ["WT", "WT"]
+    tbl_mapping = job_trans_store._trj_tbl_job_trans_mappings([mapping])[0]
+    assert "vehicle_type_ids_by_type" not in tbl_mapping
+    assert mapping["vehicle_type_id"] is None
+    assert mapping["vehicle_type_ids_by_type"] == {}
 
 
 def test_type_tokens_accepts_python_list_storage() -> None:

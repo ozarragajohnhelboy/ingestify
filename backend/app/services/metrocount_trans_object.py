@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import csv
 import io
-import json
-import uuid
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
 
-from app.services.trans_object_store import format_mc_analytics_row, type_tokens
+from app.services.trans_object_store import (
+    format_mc_analytics_row,
+    trans_object_mappings_from_rows,
+)
 
 _COPY_CHUNK_SIZE = 5000
 
@@ -59,49 +59,9 @@ def _raw_connection(target: Any) -> Any | None:
     return raw if hasattr(raw, "cursor") else None
 
 
-def _types_storage_value(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, (list, tuple, set)):
-        tokens = [str(item).strip() for item in value if str(item or "").strip()]
-        if not tokens:
-            return None
-        if len(tokens) == 1:
-            return tokens[0]
-        return json.dumps(tokens)
-    if isinstance(value, str):
-        tokens = type_tokens(value)
-        if not tokens:
-            return None
-        if len(tokens) == 1:
-            return tokens[0]
-        return json.dumps(tokens)
-    return str(value)
-
-
 def metrocount_trans_object_mappings(job_trans_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One tbl_trans_object row per tbl_job_trans row (MC interval/class line)."""
-    mappings: list[dict[str, Any]] = []
-    for row in job_trans_rows:
-        job_txn_id = row.get("id")
-        if job_txn_id is None:
-            continue
-        mappings.append(
-            {
-                "id": str(uuid.uuid4()),
-                "job_txn_id": str(job_txn_id),
-                "entry_name": row.get("entry_name"),
-                "exit_name": row.get("exit_name"),
-                "movement": row.get("movement"),
-                "types": _types_storage_value(row.get("types")),
-                "vehicle_type_id": (
-                    str(row["vehicle_type_id"]) if row.get("vehicle_type_id") else None
-                ),
-                "count_value": row.get("count_value"),
-                "speed": row.get("speed"),
-            }
-        )
-    return mappings
+    """Build tbl_trans_object rows; multi-type rows are split one type per row."""
+    return trans_object_mappings_from_rows(job_trans_rows)
 
 
 def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:

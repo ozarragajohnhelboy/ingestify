@@ -194,13 +194,7 @@ export function useTrjUpload({
       prefix: `${parts.slice(0, index + 1).join("/")}/`,
     })));
   }, [trjBrowsePrefix]);
-  const trjCurrentFolderPrefix = useMemo(
-    () => trjBrowsePrefix.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, ""),
-    [trjBrowsePrefix]
-  );
-  const trjCurrentFolderSelected = Boolean(
-    trjSourcePrefixes.length === 1 && trjSourcePrefixes[0] === trjCurrentFolderPrefix
-  );
+  const canConfirmTrjFolderSelection = trjPendingFolderPrefixes.length > 0;
   const trjFolderSelected = (prefix) => {
     const normalized = String(prefix || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
     return trjSourcePrefixes.includes(normalized);
@@ -608,10 +602,8 @@ export function useTrjUpload({
       return;
     }
 
-    const selected = trjPendingFolderPrefixes.length
-      ? trjPendingFolderPrefixes
-      : [trjCurrentFolderPrefix].filter(Boolean);
-    onSelectTrjFolders(selected);
+    if (!canConfirmTrjFolderSelection) return;
+    onSelectTrjFolders(trjPendingFolderPrefixes);
   };
 
   const onSelectTrjFolders = (prefixes) => {
@@ -1074,8 +1066,8 @@ export function useTrjUpload({
     trjFolderSummaryError,
     trjSourcePrefix,
     trjSourcePrefixes,
-    trjCurrentFolderSelected,
     trjPendingFolderPrefixes,
+    canConfirmTrjFolderSelection,
     trjFolderLabel,
     trjFolderSelected,
     trjFolderPending,
