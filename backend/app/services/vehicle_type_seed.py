@@ -53,6 +53,14 @@ def ensure_vehicle_type_schema(conn: Any) -> None:
         text(
             """
             ALTER TABLE tbl_trans_object
+            ADD COLUMN IF NOT EXISTS confidence_value DOUBLE PRECISION
+            """
+        )
+    )
+    conn.execute(
+        text(
+            """
+            ALTER TABLE tbl_trans_object
             ADD COLUMN IF NOT EXISTS vehicle_type_id UUID
             """
         )

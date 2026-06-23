@@ -107,13 +107,14 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert "count_value" not in cursor.sql
     assert "speed" not in cursor.sql
     assert "job_txn_id" not in cursor.sql
-    assert len(row) == 15
+    assert "confidence_values" not in cursor.sql
+    assert len(row) == 14
     assert row[1] == str(trans_id)
     assert row[2] == ""
     assert row[3] == "tester"
     assert row[9] == "2"
-    assert row[13] == "2026-01-02T03:04:05"
-    assert row[14] == '{"keep": "value"}'
+    assert row[12] == "2026-01-02T03:04:05"
+    assert row[13] == '{"keep": "value"}'
 
 
 def test_insert_trj_with_copy_writes_speed_to_trans_object() -> None:
@@ -122,12 +123,14 @@ def test_insert_trj_with_copy_writes_speed_to_trans_object() -> None:
     job_trans_store.insert_trj_transactions(
         db,
         dim=dim,
-        rows=[{"speed": 42.5, "types": ["FHWA1"], "movement": "ST"}],
+        rows=[{"speed": 42.5, "types": ["FHWA1"], "movement": "ST", "confidence_values": [96.25]}],
     )
     statement = db.execute_calls[0][0]
     assert "speed" in statement
+    assert "confidence_value" in statement
     trans_object_rows = db.execute_calls[0][1]
     assert trans_object_rows[0]["speed"] == 42.5
+    assert trans_object_rows[0]["confidence_value"] == 96.25
 
 
 def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() -> None:
@@ -158,6 +161,7 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     assert mappings[0]["loc_id"] == loc_id
     assert "count_value" not in mappings[0]
     assert "types" not in mappings[0]
+    assert "confidence_values" not in mappings[0]
     assert "movement" not in mappings[0]
     assert "speed" not in mappings[0]
     assert "entry_name" not in mappings[0]
@@ -170,6 +174,7 @@ def test_insert_trj_transactions_falls_back_to_bulk_mappings_for_non_postgres() 
     assert trans_object_rows[0]["id"]
     assert trans_object_rows[0]["types"] == "FHWA1"
     assert trans_object_rows[0]["speed"] is None
+    assert trans_object_rows[0]["confidence_value"] is None
 
 
 def test_insert_trj_transactions_cleans_json_string_payload_duplicates() -> None:
@@ -275,6 +280,7 @@ def test_trans_object_mappings_split_types_by_job_txn_id() -> None:
                 "exit_name": "S",
                 "movement": "ST",
                 "types": '["FHWA1", "FHWA2"]',
+                "confidence_values": "[0.91, 0.82]",
                 "count_value": 7,
             }
         ]
@@ -285,6 +291,7 @@ def test_trans_object_mappings_split_types_by_job_txn_id() -> None:
     assert [row["job_txn_id"] for row in rows] == [str(tbl_job_trans_id), str(tbl_job_trans_id)]
     assert rows[0]["id"] != rows[1]["id"]
     assert [row["types"] for row in rows] == ["FHWA1", "FHWA2"]
+    assert [row["confidence_value"] for row in rows] == [0.91, 0.82]
     assert [row["entry_name"] for row in rows] == ["N", "N"]
     assert [row["count_value"] for row in rows] == [7, 7]
 
@@ -307,6 +314,7 @@ def test_trj_row_mapping_preserves_multi_type_tokens_for_trans_object_split() ->
             "exit_name": "W",
             "movement": "WT",
             "types": ["FHWA3", "FHWA4"],
+            "confidence_values": [0.93, 0.84],
         },
         resolver=_Resolver(),
     )
@@ -315,6 +323,7 @@ def test_trj_row_mapping_preserves_multi_type_tokens_for_trans_object_split() ->
 
     assert [row["job_txn_id"] for row in rows] == [str(mapping["id"]), str(mapping["id"])]
     assert [row["types"] for row in rows] == ["FHWA3", "FHWA4"]
+    assert [row["confidence_value"] for row in rows] == [0.93, 0.84]
     assert [row["vehicle_type_id"] for row in rows] == [None, None]
     assert [row["movement"] for row in rows] == ["WT", "WT"]
     tbl_mapping = job_trans_store._trj_tbl_job_trans_mappings([mapping])[0]

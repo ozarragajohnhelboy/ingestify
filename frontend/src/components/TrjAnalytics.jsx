@@ -267,12 +267,29 @@ function useSyncedHeatmapGroup() {
   );
 }
 
+// Cell geometry shared by every heatmap (cellWidthClass sets the width, h-6 the
+// height, and the flex `gap-[3px]` the spacing). Used to size the virtualization
+// spacers without re-measuring on every scroll.
+const HEAT_CELL_GAP = 3;
+// Window only large grids — small ones (Volume Hour×Day, short TRJ spans) render
+// in full so their layout/animation is byte-for-byte unchanged.
+const HEAT_VIRTUALIZE_THRESHOLD = 80;
+// Extra rows/cols rendered just outside the viewport so a fast scroll never
+// flashes blank cells before the next window is computed.
+const HEAT_OVERSCAN = 8;
+const heatClamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
 const InteractiveHeatmap = memo(function InteractiveHeatmap({
   d, card, secTitle, heatGradient, missingCellBg, accentColor,
-  title, columns, rows, renderHeaderLabel,
+  title, columns, rows, getCell, renderHeaderLabel,
   rowLabelWidthClass, cellWidthClass, headerWrapClass, legendPadClass,
   legendLow, legendHigh, hasMissing, sync, scrollClass, stickyHeader,
 }) {
+  // `rows`/`columns` carry only light metadata ({ key, label, missing? }); the
+  // actual cell ({ value, display, color, primary, secondary, missing }) is built
+  // on demand via getCell(rowIdx, colIdx). Combined with the windowing below this
+  // means a 30-day run never allocates (or formats) tens of thousands of cells —
+  // only the ~few hundred currently on screen.
   // When `sync` is provided the hover state lives in the shared group so a
   // twin heatmap highlights the same cell; otherwise it stays local.
   const [internalHover, setInternalHover] = useState(null); // { r, c }
@@ -280,11 +297,125 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   const setHover = sync ? sync.setHover : setInternalHover;
 
   const scrollerRef = useRef(null);
+  const innerRef = useRef(null);
   const register = sync?.register;
   useEffect(() => {
     if (!register) return undefined;
     return register(scrollerRef.current);
   }, [register]);
+
+  const nCols = columns.length;
+  const nRows = rows.length;
+  // For many-day TRJ runs the time axis can be thousands of cells. Rather than
+  // putting every cell in the DOM, only the slice currently scrolled into view
+  // is rendered; spacer divs reserve the off-screen extent so the scrollbar and
+  // hover/cross-highlight geometry stay correct. Full 15-min granularity is kept.
+  const virtualize = nCols > HEAT_VIRTUALIZE_THRESHOLD || nRows > HEAT_VIRTUALIZE_THRESHOLD;
+
+  // Cell stride / first-cell offset (px), measured from the rendered grid so the
+  // windowing math matches the real layout regardless of rem size or zoom. The
+  // defaults are only used for the first paint, then corrected by `measure`.
+  const geomRef = useRef({ colStride: 27, rowStride: 27, dataLeft: 60, dataTop: 40 });
+  const [viewport, setViewport] = useState({ left: 0, top: 0, w: 0, h: 0 });
+  const [, bumpGeom] = useState(0);
+  const rafRef = useRef(0);
+
+  const readViewport = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    setViewport((v) => {
+      const next = { left: el.scrollLeft, top: el.scrollTop, w: el.clientWidth, h: el.clientHeight };
+      return v.left === next.left && v.top === next.top && v.w === next.w && v.h === next.h ? v : next;
+    });
+  }, []);
+
+  // Derive stride/offset from two rendered cells (different column → colStride,
+  // different row → rowStride). data-r/data-c carry the original indices, so the
+  // offsets are computed relative to the inner grid's own box (scroll-invariant).
+  const measure = useCallback(() => {
+    const grid = innerRef.current;
+    if (!grid) return;
+    const cells = grid.querySelectorAll("[data-r]");
+    if (cells.length < 2) return;
+    const base = grid.getBoundingClientRect();
+    const first = cells[0];
+    const fRect = first.getBoundingClientRect();
+    const fc = Number(first.dataset.c);
+    const fr = Number(first.dataset.r);
+    const g = geomRef.current;
+    let gotCol = false;
+    let gotRow = false;
+    for (let i = 1; i < cells.length && !(gotCol && gotRow); i++) {
+      const el = cells[i];
+      const c = Number(el.dataset.c);
+      const r = Number(el.dataset.r);
+      const rect = el.getBoundingClientRect();
+      if (!gotCol && c !== fc) {
+        g.colStride = (rect.left - fRect.left) / (c - fc);
+        g.dataLeft = fRect.left - base.left - fc * g.colStride;
+        gotCol = true;
+      }
+      if (!gotRow && r !== fr) {
+        g.rowStride = (rect.top - fRect.top) / (r - fr);
+        g.dataTop = fRect.top - base.top - fr * g.rowStride;
+        gotRow = true;
+      }
+    }
+    bumpGeom((t) => t + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!virtualize) return undefined;
+    readViewport();
+    measure();
+    const el = scrollerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(() => {
+      readViewport();
+      measure();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [virtualize, measure, readViewport, nCols, nRows]);
+
+  const handleScroll = useCallback(() => {
+    if (sync) sync.handleScroll(scrollerRef.current);
+    if (!virtualize) return;
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      readViewport();
+    });
+  }, [sync, virtualize, readViewport]);
+
+  // ── Visible window ─────────────────────────────────────────────────
+  const g = geomRef.current;
+  let firstCol = 0;
+  let lastCol = nCols;
+  let firstRow = 0;
+  let lastRow = nRows;
+  if (virtualize) {
+    const ready = viewport.w > 0 && viewport.h > 0;
+    if (!ready) {
+      // Pre-measurement first paint: render enough to fill any viewport and to
+      // give `measure` two distinct rows/cols to read.
+      lastCol = Math.min(nCols, 80);
+      lastRow = Math.min(nRows, 80);
+    } else {
+      firstCol = heatClamp(Math.floor((viewport.left - g.dataLeft) / g.colStride) - HEAT_OVERSCAN, 0, nCols);
+      lastCol = heatClamp(Math.ceil((viewport.left + viewport.w - g.dataLeft) / g.colStride) + HEAT_OVERSCAN, 0, nCols);
+      firstRow = heatClamp(Math.floor((viewport.top - g.dataTop) / g.rowStride) - HEAT_OVERSCAN, 0, nRows);
+      lastRow = heatClamp(Math.ceil((viewport.top + viewport.h - g.dataTop) / g.rowStride) + HEAT_OVERSCAN, 0, nRows);
+      if (lastCol <= firstCol) lastCol = Math.min(nCols, firstCol + 1);
+      if (lastRow <= firstRow) lastRow = Math.min(nRows, firstRow + 1);
+    }
+  }
+  const leadColPx = virtualize && firstCol > 0 ? firstCol * g.colStride - HEAT_CELL_GAP : 0;
+  const tailColPx = virtualize && lastCol < nCols ? (nCols - lastCol) * g.colStride - HEAT_CELL_GAP : 0;
+  const leadRowPx = virtualize && firstRow > 0 ? firstRow * g.rowStride - HEAT_CELL_GAP : 0;
+  const tailRowPx = virtualize && lastRow < nRows ? (nRows - lastRow) * g.rowStride - HEAT_CELL_GAP : 0;
+  const visCols = virtualize ? columns.slice(firstCol, lastCol) : columns;
+  const visRows = virtualize ? rows.slice(firstRow, lastRow) : rows;
 
   // One delegated listener for the whole grid instead of two handlers per cell
   // (thousands of closures). Cells carry data-r/data-c; we read them on bubble.
@@ -301,7 +432,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
 
   const hRow = hover ? rows[hover.r] : null;
   const hCol = hover ? columns[hover.c] : null;
-  const hCell = hover ? hRow?.cells[hover.c] : null;
+  const hCell = hover && hRow && hCol ? getCell(hover.r, hover.c) : null;
 
   return (
     <div className={`${card} p-4`}>
@@ -333,17 +464,20 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
       <div
         className={`overflow-x-auto themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"} ${scrollClass || ""}`}
         ref={scrollerRef}
-        onScroll={sync ? () => sync.handleScroll(scrollerRef.current) : undefined}
+        onScroll={handleScroll}
       >
         <div
+          ref={innerRef}
           className="inline-flex flex-col gap-[3px] min-w-max"
           onMouseOver={handleGridOver}
           onMouseLeave={handleGridLeave}
         >
-          {/* Column headers */}
+          {/* Column headers — windowed in step with the body cells */}
           <div className={`flex gap-[3px] mb-2 ${stickyHeader ? `sticky top-0 z-20 pt-1 ${d ? "bg-slate-800" : "bg-white"}` : ""}`}>
             <div className={rowLabelWidthClass} />
-            {columns.map((col, cIdx) => {
+            {leadColPx > 0 && <div style={{ width: leadColPx }} aria-hidden />}
+            {visCols.map((col, j) => {
+              const cIdx = virtualize ? firstCol + j : j;
               const on = hover?.c === cIdx;
               return (
                 <div
@@ -355,12 +489,52 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
                 </div>
               );
             })}
+            {tailColPx > 0 && <div style={{ width: tailColPx }} aria-hidden />}
           </div>
 
+          {/* Vertical spacer for rows scrolled above the viewport */}
+          {leadRowPx > 0 && <div style={{ height: leadRowPx }} aria-hidden />}
+
           {/* Rows — content-visibility lets the browser skip laying out/painting
-              rows that are scrolled out of view (native virtualization). */}
-          {rows.map((row, rIdx) => {
+              rows that are scrolled out of view (native virtualization on top of
+              the windowing below). */}
+          {visRows.map((row, i) => {
+            const rIdx = virtualize ? firstRow + i : i;
             const rowOn = hover?.r === rIdx;
+            const cells = [];
+            for (let cIdx = firstCol; cIdx < lastCol; cIdx++) {
+              const cell = getCell(rIdx, cIdx);
+              const isCell = hover?.r === rIdx && hover?.c === cIdx;
+              cells.push(
+                <div
+                  key={columns[cIdx].key}
+                  data-r={rIdx}
+                  data-c={cIdx}
+                  className={`${cellWidthClass} h-6 rounded-[3px] flex items-center justify-center cursor-pointer${virtualize ? "" : " heat-cell-animate"}`}
+                  style={{
+                    background: cell.missing ? missingCellBg : cell.color,
+                    // Left-to-right wave on mount; capped so large grids stay
+                    // snappy. Skipped when virtualized so it doesn't re-fire
+                    // as cells mount/unmount during scroll.
+                    animationDelay: virtualize ? undefined : `${Math.min(cIdx * 14 + rIdx * 6, 560)}ms`,
+                    transition: isCell ? "transform 150ms" : undefined,
+                    transform: isCell ? "scale(1.18)" : undefined,
+                    outline: isCell ? `2px solid ${accentColor}` : undefined,
+                    outlineOffset: isCell ? "1px" : undefined,
+                    position: isCell ? "relative" : undefined,
+                    zIndex: isCell ? 10 : undefined,
+                    boxShadow: isCell ? "0 4px 12px rgba(0,0,0,0.35)" : undefined,
+                  }}
+                >
+                  <span
+                    className="text-[8px] font-bold leading-none pointer-events-none"
+                    style={{ color: cell.value ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}
+                  >
+                    {cell.missing ? "" : cell.display}
+                  </span>
+                </div>,
+              );
+            }
             return (
               <div
                 key={row.key}
@@ -373,39 +547,15 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
                 >
                   {row.label}
                 </div>
-                {row.cells.map((cell, cIdx) => {
-                  const isCell = hover?.r === rIdx && hover?.c === cIdx;
-                  return (
-                    <div
-                      key={columns[cIdx].key}
-                      data-r={rIdx}
-                      data-c={cIdx}
-                      className={`${cellWidthClass} h-6 rounded-[3px] flex items-center justify-center cursor-pointer heat-cell-animate`}
-                      style={{
-                        background: cell.missing ? missingCellBg : cell.color,
-                        // Left-to-right wave on mount; capped so large grids stay snappy.
-                        animationDelay: `${Math.min(cIdx * 14 + rIdx * 6, 560)}ms`,
-                        transition: isCell ? "transform 150ms" : undefined,
-                        transform: isCell ? "scale(1.18)" : undefined,
-                        outline: isCell ? `2px solid ${accentColor}` : undefined,
-                        outlineOffset: isCell ? "1px" : undefined,
-                        position: isCell ? "relative" : undefined,
-                        zIndex: isCell ? 10 : undefined,
-                        boxShadow: isCell ? "0 4px 12px rgba(0,0,0,0.35)" : undefined,
-                      }}
-                    >
-                      <span
-                        className="text-[8px] font-bold leading-none pointer-events-none"
-                        style={{ color: cell.value ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}
-                      >
-                        {cell.missing ? "" : cell.display}
-                      </span>
-                    </div>
-                  );
-                })}
+                {leadColPx > 0 && <div style={{ width: leadColPx }} aria-hidden />}
+                {cells}
+                {tailColPx > 0 && <div style={{ width: tailColPx }} aria-hidden />}
               </div>
             );
           })}
+
+          {/* Vertical spacer for rows scrolled below the viewport */}
+          {tailRowPx > 0 && <div style={{ height: tailRowPx }} aria-hidden />}
         </div>
       </div>
 
@@ -456,59 +606,60 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
     [],
   );
 
-  const countRows = useMemo(
-    () =>
-      speedDist.rows.map((row) => ({
-        key: row.key,
-        label: row.label,
-        cells: [
-          ...row.counts.map((val, idx) => ({
-            value: val,
-            display: val === 0 ? "0" : fmtHeatVal(val),
-            missing: row.missing,
-            color: speedHeatColor(val, speedDist.max),
-            primary: `${val.toLocaleString()} veh`,
-            secondary: `${SPEED_DIST_BINS[idx].label} mph`,
-          })),
-          {
-            value: row.total,
-            display: row.total === 0 ? "0" : fmtHeatVal(row.total),
-            missing: row.missing,
-            color: totalColor,
-            primary: `${row.total.toLocaleString()} veh`,
-            secondary: "interval total",
-          },
-        ],
-      })),
-    [speedDist, totalColor],
+  // Light per-interval row metadata (one entry per 15-min slot — can be thousands
+  // for a many-day run). The actual cells are built on demand by getCountCell /
+  // getPctCell so the speed grids never allocate ~115k cell objects on mount.
+  const TOTAL_COL = SPEED_DIST_BINS.length;
+  const rowMeta = useMemo(
+    () => speedDist.rows.map((row) => ({ key: row.key, label: row.label })),
+    [speedDist],
   );
 
-  const pctRows = useMemo(
-    () =>
-      speedDist.rows.map((row) => ({
-        key: row.key,
-        label: row.label,
-        cells: [
-          ...row.pcts.map((pct, idx) => ({
-            value: pct,
-            display: pct === 0 ? "0" : pct.toFixed(1),
-            missing: row.missing,
-            color: speedHeatColor(pct, speedDist.maxPct),
-            primary: pct >= 0.05 ? `${pct.toFixed(1)}%` : "0%",
-            secondary: `${row.counts[idx].toLocaleString()} of ${row.total.toLocaleString()} veh · ${SPEED_DIST_BINS[idx].label} mph`,
-          })),
-          {
-            value: row.total > 0 ? 100 : 0,
-            display: row.total > 0 ? "100.0" : "0",
-            missing: row.missing,
-            color: totalColor,
-            primary: `${row.total.toLocaleString()} veh`,
-            secondary: "interval total",
-          },
-        ],
-      })),
-    [speedDist, totalColor],
-  );
+  const getCountCell = useCallback((r, c) => {
+    const row = speedDist.rows[r];
+    if (c === TOTAL_COL) {
+      return {
+        value: row.total,
+        display: row.total === 0 ? "0" : fmtHeatVal(row.total),
+        missing: row.missing,
+        color: totalColor,
+        primary: `${row.total.toLocaleString()} veh`,
+        secondary: "interval total",
+      };
+    }
+    const val = row.counts[c];
+    return {
+      value: val,
+      display: val === 0 ? "0" : fmtHeatVal(val),
+      missing: row.missing,
+      color: speedHeatColor(val, speedDist.max),
+      primary: `${val.toLocaleString()} veh`,
+      secondary: `${SPEED_DIST_BINS[c].label} mph`,
+    };
+  }, [speedDist, totalColor, TOTAL_COL]);
+
+  const getPctCell = useCallback((r, c) => {
+    const row = speedDist.rows[r];
+    if (c === TOTAL_COL) {
+      return {
+        value: row.total > 0 ? 100 : 0,
+        display: row.total > 0 ? "100.0" : "0",
+        missing: row.missing,
+        color: totalColor,
+        primary: `${row.total.toLocaleString()} veh`,
+        secondary: "interval total",
+      };
+    }
+    const pct = row.pcts[c];
+    return {
+      value: pct,
+      display: pct === 0 ? "0" : pct.toFixed(1),
+      missing: row.missing,
+      color: speedHeatColor(pct, speedDist.maxPct),
+      primary: pct >= 0.05 ? `${pct.toFixed(1)}%` : "0%",
+      secondary: `${row.counts[c].toLocaleString()} of ${row.total.toLocaleString()} veh · ${SPEED_DIST_BINS[c].label} mph`,
+    };
+  }, [speedDist, totalColor, TOTAL_COL]);
 
   const shared = {
     d, card, secTitle, heatGradient, missingCellBg, accentColor,
@@ -521,6 +672,7 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
     headerWrapClass: "w-6 h-9 flex flex-col items-center justify-end leading-tight text-[8px]",
     renderHeaderLabel: renderSpeedBinHeader,
     columns,
+    rows: rowMeta,
     hasMissing: speedDist.hasMissing,
   };
 
@@ -529,14 +681,14 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
       <InteractiveHeatmap
         {...shared}
         title="Speed Distribution by Time"
-        rows={countRows}
+        getCell={getCountCell}
         legendLow="Low"
         legendHigh={`High (${speedDist.max.toLocaleString()})`}
       />
       <InteractiveHeatmap
         {...shared}
         title="Speed Distribution by Time Percentage"
-        rows={pctRows}
+        getCell={getPctCell}
         legendLow="0%"
         legendHigh="Peak share"
       />
@@ -2339,6 +2491,81 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return heatColorAt(max > 0 ? val / max : 0);
   }
 
+  // Light row/column metadata for the Class Overview grids. For a many-day run
+  // `columns` is every 15-min interval, but these are tiny { key, label } objects
+  // (no per-cell allocation/formatting), so building them is cheap. The heavy
+  // cell objects are built on demand by the getCell* callbacks below — only for
+  // the cells the virtualized grid actually renders.
+  const classColMeta = useMemo(
+    () => classHeatmap.columns.map((col) => ({ key: col.ts, label: col.label })),
+    [classHeatmap],
+  );
+  const classRowMeta = useMemo(
+    () => classHeatmap.rows.map((row) => ({ key: row.type, label: row.type })),
+    [classHeatmap],
+  );
+  const getClassCountCell = useCallback((r, c) => {
+    const val = classHeatmap.rows[r].values[c];
+    return {
+      value: val,
+      display: fmtHeatVal(val),
+      missing: classHeatmap.columns[c].missing,
+      color: heatBg(val, classHeatmap.max),
+      primary: val.toLocaleString(),
+      secondary: "vehicles",
+    };
+  // heatBg closes over `d` (via heatLow); rebuild when the heatmap or theme changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [classHeatmap, d]);
+
+  const classShareColMeta = useMemo(
+    () => classShareHeatmap.columns.map((col) => ({ key: col.ts, label: col.label })),
+    [classShareHeatmap],
+  );
+  const classShareRowMeta = useMemo(
+    () => classShareHeatmap.rows.map((row) => ({ key: row.type, label: row.type })),
+    [classShareHeatmap],
+  );
+  const getClassShareCell = useCallback((r, c) => {
+    const row = classShareHeatmap.rows[r];
+    const val = row.values[c];
+    return {
+      value: val,
+      display: fmtPct(val),
+      missing: classShareHeatmap.columns[c].missing,
+      color: val > 0 ? heatColorAt(Math.min(1, val / 100)) : heatLow,
+      primary: val >= 0.05 ? `${val.toFixed(1)}%` : "0%",
+      secondary: `${row.counts[c].toLocaleString()} of ${(classShareHeatmap.colTotals[c] ?? 0).toLocaleString()} veh`,
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [classShareHeatmap, d]);
+
+  // Volume Hour×Day grid metadata + lazy cell builder (same pattern as Class).
+  const volumeColMeta = useMemo(
+    () => heatmap.columns.map((col) => ({ key: col.slot, slot: col.slot, label: col.label })),
+    [heatmap],
+  );
+  const volumeRowMeta = useMemo(
+    () => heatmap.rows.map((row) => ({
+      key: row.key,
+      label: row.dateLabel ? `${row.dateLabel} ${row.label}` : row.label,
+    })),
+    [heatmap],
+  );
+  const getVolumeCell = useCallback((r, c) => {
+    const row = heatmap.rows[r];
+    const val = row.values[c];
+    return {
+      value: val,
+      display: fmtHeatVal(val),
+      missing: row.missing?.[c],
+      color: heatBg(val),
+      primary: val.toLocaleString(),
+      secondary: "vehicles",
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heatmap, d]);
+
   // Per-category issue colors. Anomalies (volume/flatline) read orange, missing
   // data reads a warm gold (wrong-but-not-fatal), and everything else is red.
   const ISSUE_COLORS = {
@@ -3038,22 +3265,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 renderHeaderLabel={(col) => timeMode === "raw"
                   ? <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-4">{col.label}</span>
                   : (col.slot % 3 === 0 ? col.label : "")}
-                columns={heatmap.columns.map((col) => ({ key: col.slot, slot: col.slot, label: col.label }))}
-                rows={heatmap.rows.map((row) => ({
-                  key: row.key,
-                  label: row.dateLabel ? `${row.dateLabel} ${row.label}` : row.label,
-                  cells: row.values.map((val, idx) => {
-                    const missing = row.missing?.[idx];
-                    return {
-                      value: val,
-                      display: fmtHeatVal(val),
-                      missing,
-                      color: heatBg(val),
-                      primary: val.toLocaleString(),
-                      secondary: "vehicles",
-                    };
-                  }),
-                }))}
+                columns={volumeColMeta}
+                rows={volumeRowMeta}
+                getCell={getVolumeCell}
                 legendLow="Low"
                 legendHigh={`High (${heatmap.max.toLocaleString()})`}
                 hasMissing={heatmap.hasMissing}
@@ -3074,19 +3288,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     renderHeaderLabel={(col) => (
                       <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
                     )}
-                    columns={classHeatmap.columns.map((col) => ({ key: col.ts, label: col.label }))}
-                    rows={classHeatmap.rows.map((row) => ({
-                      key: row.type,
-                      label: row.type,
-                      cells: row.values.map((val, idx) => ({
-                        value: val,
-                        display: fmtHeatVal(val),
-                        missing: classHeatmap.columns[idx].missing,
-                        color: heatBg(val, classHeatmap.max),
-                        primary: val.toLocaleString(),
-                        secondary: "vehicles",
-                      })),
-                    }))}
+                    columns={classColMeta}
+                    rows={classRowMeta}
+                    getCell={getClassCountCell}
                     legendLow="Low"
                     legendHigh={`High (${classHeatmap.max.toLocaleString()})`}
                     hasMissing={classHeatmap.hasMissing}
@@ -3103,19 +3307,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     renderHeaderLabel={(col) => (
                       <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
                     )}
-                    columns={classShareHeatmap.columns.map((col) => ({ key: col.ts, label: col.label }))}
-                    rows={classShareHeatmap.rows.map((row) => ({
-                      key: row.type,
-                      label: row.type,
-                      cells: row.values.map((val, idx) => ({
-                        value: val,
-                        display: fmtPct(val),
-                        missing: classShareHeatmap.columns[idx].missing,
-                        color: val > 0 ? heatColorAt(Math.min(1, val / 100)) : heatLow,
-                        primary: val >= 0.05 ? `${val.toFixed(1)}%` : "0%",
-                        secondary: `${row.counts[idx].toLocaleString()} of ${(classShareHeatmap.colTotals[idx] ?? 0).toLocaleString()} veh`,
-                      })),
-                    }))}
+                    columns={classShareColMeta}
+                    rows={classShareRowMeta}
+                    getCell={getClassShareCell}
                     legendLow="0%"
                     legendHigh="100% of interval"
                     hasMissing={classShareHeatmap.hasMissing}

@@ -73,7 +73,7 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
 
     copy_sql = (
         "COPY tbl_trans_object "
-        "(id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
+        "(id, job_txn_id, entry_name, exit_name, movement, confidence_value, types, vehicle_type_id, count_value, speed) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -90,6 +90,7 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
                     row.get("entry_name") or "",
                     row.get("exit_name") or "",
                     row.get("movement") or "",
+                    row.get("confidence_value") if row.get("confidence_value") is not None else "",
                     row.get("types") or "",
                     row.get("vehicle_type_id") or "",
                     row.get("count_value") if row.get("count_value") is not None else "",
@@ -122,13 +123,14 @@ def insert_metrocount_trans_objects(target: Any, job_trans_rows: list[dict[str, 
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                id, job_txn_id, entry_name, exit_name, movement, confidence_value, types, vehicle_type_id, count_value, speed
             ) VALUES (
                 CAST(:id AS uuid),
                 CAST(:job_txn_id AS uuid),
                 :entry_name,
                 :exit_name,
                 :movement,
+                :confidence_value,
                 :types,
                 CAST(:vehicle_type_id AS uuid),
                 :count_value,
@@ -140,13 +142,14 @@ def insert_metrocount_trans_objects(target: Any, job_trans_rows: list[dict[str, 
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                id, job_txn_id, entry_name, exit_name, movement, confidence_value, types, vehicle_type_id, count_value, speed
             ) VALUES (
                 :id,
                 :job_txn_id,
                 :entry_name,
                 :exit_name,
                 :movement,
+                :confidence_value,
                 :types,
                 :vehicle_type_id,
                 :count_value,

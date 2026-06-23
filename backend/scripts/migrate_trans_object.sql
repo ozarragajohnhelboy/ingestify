@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS tbl_trans_object (
     entry_name VARCHAR,
     exit_name VARCHAR,
     movement VARCHAR,
+    confidence_value DOUBLE PRECISION,
     types TEXT,
     vehicle_type_id UUID,
     count_value INTEGER,
