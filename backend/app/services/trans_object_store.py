@@ -106,18 +106,17 @@ def _types_storage_value(value: Any) -> str | None:
 
 
 def trans_object_mappings_from_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Build trans_object rows linked to dim_job_trans.trans_id; set trans_object_id on each source row."""
+    """Build trans_object rows: own id PK, job_txn_id -> tbl_job_trans.id."""
     mappings: list[dict[str, Any]] = []
     for row in rows:
-        dim_trans_id = row.get("trans_id")
-        if dim_trans_id is None:
+        row_id = row.get("id")
+        if row_id is None:
             continue
-        trans_object_id = str(uuid.uuid4())
-        row["trans_object_id"] = trans_object_id
+        job_txn_id = str(row_id)
         mappings.append(
             {
-                "trans_object_id": trans_object_id,
-                "trans_id": str(dim_trans_id),
+                "id": str(uuid.uuid4()),
+                "job_txn_id": job_txn_id,
                 "entry_name": row.get("entry_name"),
                 "exit_name": row.get("exit_name"),
                 "movement": row.get("movement"),
@@ -141,7 +140,7 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
 
     copy_sql = (
         "COPY tbl_trans_object "
-        "(trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
+        "(id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 
@@ -153,8 +152,8 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
         for row in chunk:
             writer.writerow(
                 [
-                    row["trans_object_id"],
-                    row["trans_id"],
+                    row["id"],
+                    row["job_txn_id"],
                     row.get("entry_name") or "",
                     row.get("exit_name") or "",
                     row.get("movement") or "",
@@ -221,10 +220,10 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
             ) VALUES (
-                CAST(:trans_object_id AS uuid),
-                CAST(:trans_id AS uuid),
+                CAST(:id AS uuid),
+                CAST(:job_txn_id AS uuid),
                 :entry_name,
                 :exit_name,
                 :movement,
@@ -239,10 +238,10 @@ def insert_trans_object_mappings(target: Any, rows: list[dict[str, Any]]) -> int
         statement = text(
             """
             INSERT INTO tbl_trans_object (
-                trans_object_id, trans_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
+                id, job_txn_id, entry_name, exit_name, movement, types, vehicle_type_id, count_value, speed
             ) VALUES (
-                :trans_object_id,
-                :trans_id,
+                :id,
+                :job_txn_id,
                 :entry_name,
                 :exit_name,
                 :movement,

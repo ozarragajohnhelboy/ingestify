@@ -1,0 +1,103 @@
+﻿"""Extra-leg Microtally movement column parsing."""
+
+from pathlib import Path
+
+import pytest
+
+from app.services.alg_parity import (
+    apply_manual_count_folder_types,
+    movement_entry_exit,
+    parse_csv_for_plot,
+    prepare_csv_row_for_insert,
+)
+from app.services.csv_movement_columns import (
+    is_tmc_movement,
+    parse_manual_count_movement,
+    tmc_base_movement,
+)
+
+
+@pytest.mark.parametrize(
+    ("movement", "base", "approach_leg", "turn_leg", "entry", "exit"),
+    [
+        ("NT", "NT", None, None, "N", "T"),
+        ("NL2", "NL", None, 2, "N", "L2"),
+        ("EL2", "EL", None, 2, "E", "L2"),
+        ("E2L", "EL", 2, None, "E2", "L"),
+        ("E2L2", "EL", 2, 2, "E2", "L2"),
+        ("E3L3", "EL", 3, 3, "E3", "L3"),
+        ("S2T2", "ST", 2, 2, "S2", "T2"),
+        ("E2U2", "EU", 2, 2, "E2", "U2"),
+        ("WT2", "WT", None, 2, "W", "T2"),
+        ("NU", "NU", None, None, "N", "U"),
+    ],
+)
+def test_parse_extra_leg_movements(movement, base, approach_leg, turn_leg, entry, exit):
+    parsed = parse_manual_count_movement(movement)
+    assert parsed is not None
+    assert parsed["kind"] == "tmc"
+    assert parsed["base_tmc"] == base
+    assert parsed["approach_leg"] == approach_leg
+    assert parsed["turn_leg"] == turn_leg
+    assert movement_entry_exit(movement) == (entry, exit)
+    assert tmc_base_movement(movement) == base
+    assert is_tmc_movement(movement)
+
+
+@pytest.mark.parametrize(
+    ("movement", "entry", "exit"),
+    [
+        ("E2L2", "E2", "L2"),
+        ("NL2", "N", "L2"),
+        ("S2T2", "S2", "T2"),
+        ("EL2", "E", "L2"),
+        ("NT2", "N", "T2"),
+        ("E2U", "E2", "E2"),
+        ("E2U2", "E2", "E2"),
+        ("EU2", "E", "E"),
+    ],
+)
+def test_extra_leg_movements_keep_explicit_entry_exit_names(movement, entry, exit):
+    row = {
+        "movement": movement,
+        "entry_name": movement_entry_exit(movement)[0],
+        "exit_name": movement_entry_exit(movement)[1],
+        "types": ["BT-CARS"],
+        "payload": {},
+    }
+    out = prepare_csv_row_for_insert(row)
+    assert out["movement"] == movement
+    assert out["entry_name"] == entry
+    assert out["exit_name"] == exit
+
+
+def test_extra_legs_cars_csv_parses_all_movement_columns():
+    tests_root = Path(__file__).resolve().parents[2]
+    project_root = Path(__file__).resolve().parents[4]
+    repo_sample = project_root / "25-120471 Cars-001.csv"
+    fixture = tests_root / "fixtures" / "extra_legs_cars_sample.csv"
+    csv_path = repo_sample if repo_sample.is_file() else fixture
+
+    data = csv_path.read_bytes()
+    object_name = "25-120471/Manual-counts/Cars/25-120471 Cars-001.csv"
+    header, rows = parse_csv_for_plot(data, object_name=object_name, filename=csv_path.name)
+
+    assert header.get("location_code") == "25-120471-501"
+    movements = {row["movement"] for row in rows}
+    assert "E2L2" in movements
+    assert "S2T2" in movements
+    assert "NL2" in movements
+
+    e2l2 = next(row for row in rows if row["movement"] == "E2L2")
+    assert e2l2["types"] == ["BT-CARS"]
+    assert e2l2["payload"]["movement_base"] == "EL"
+    assert e2l2["payload"]["approach_leg"] == 2
+    assert e2l2["payload"]["turn_leg"] == 2
+
+    stamped = apply_manual_count_folder_types(rows, object_name)
+    assert all(row["types"] == ["BT-CARS"] for row in stamped)
+
+    if csv_path == repo_sample:
+        assert len(rows) == 48 * 35
+    else:
+        assert len(rows) == 2 * 6

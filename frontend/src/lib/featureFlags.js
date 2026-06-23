@@ -3,7 +3,7 @@
  * BT upload UAT: upload-only — DB Check and Data Visual off.
  */
 export const BT_DB_CHECK_ENABLED = true;
-export const BT_DATA_VISUAL_ENABLED = false;
+export const BT_DATA_VISUAL_ENABLED = true;
 
 /**
  * When true, re-uploads append to GCS as base(1).ext, base(2).ext, … (no blob replace).
@@ -16,18 +16,18 @@ export const BT_GCS_APPEND_ON_REUPLOAD = true;
 export const BT_BULK_PLOT_ENABLED = true;
 
 /** TRJ Analytics */
-export const TRJ_ANALYTICS_ENABLED = false;
+export const TRJ_ANALYTICS_ENABLED = true;
 
 /** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
 export const TRJ_INGEST_TIMINGS_ENABLED = false;
 
 /** Metrocount Analytics */
-export const METROCOUNT_ANALYTICS_ENABLED =  false;
+export const METROCOUNT_ANALYTICS_ENABLED = true;
 /** Metrocount analytics chart type selector options (false = default chart types only). */
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
 /** Top-level unified DB analytics explorer tab. */
-export const DATA_ANALYTICS_EXPLORER_ENABLED = false;
+export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
 
 /**
  * MetroCount analytics export formats.

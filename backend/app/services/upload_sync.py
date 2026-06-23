@@ -181,10 +181,6 @@ def _delete_csv_plot(conn: Any, *, project_code: str, object_name: str) -> bool:
     if not trans_id:
         return False
     conn.execute(
-        text("DELETE FROM tbl_trans_object WHERE trans_id = CAST(:tid AS uuid)"),
-        {"tid": trans_id},
-    )
-    conn.execute(
         text("DELETE FROM tbl_job_trans WHERE trans_id = CAST(:tid AS uuid)"),
         {"tid": trans_id},
     )

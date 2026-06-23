@@ -50,6 +50,24 @@ export const PEAK_STATS_PERIOD_OPTIONS = [
   { id: "PM", label: "PM" },
 ];
 
+export const PEAK_BOUND_IDS = ["NB", "SB", "EB", "WB", "TOTAL"];
+
+export const PEAK_BOUND_LABELS = {
+  NB: "Northbound",
+  SB: "Southbound",
+  EB: "Eastbound",
+  WB: "Westbound",
+  TOTAL: "Total",
+};
+
+export const PEAK_BOUND_COLORS = {
+  NB: { dark: "#c4b5fd", light: "#7c3aed" },
+  SB: { dark: "#34d399", light: "#059669" },
+  EB: { dark: "#fbbf24", light: "#d97706" },
+  WB: { dark: "#f472b6", light: "#db2777" },
+  TOTAL: { dark: "#60a5fa", light: "#2563eb" },
+};
+
 const ALL_MOVEMENT_CODES = PEAK_STATS_DIRECTION_GROUPS.flatMap((g) => g.movements.map((m) => m.code));
 
 export function formatIntervalClock12(label) {
@@ -194,4 +212,42 @@ export function buildPeakStatsTable(file, periodId) {
     grandTotal,
     peakHour,
   };
+}
+
+function sumRowCells(row, movementCodes) {
+  let sum = 0;
+  let hasAny = false;
+  movementCodes.forEach((code) => {
+    const v = row.cells[code];
+    if (v != null) {
+      sum += v;
+      hasAny = true;
+    }
+  });
+  return hasAny ? sum : null;
+}
+
+/** Per-bound interval totals for peak-stats line graph (NB, SB, EB, WB, TOTAL). */
+export function buildPeakBoundSeries(table) {
+  if (!table?.intervalRows?.length) {
+    return { intervals: [], bounds: [] };
+  }
+
+  const intervals = table.intervalRows.map((row) => row.label);
+  const bounds = table.groups.map((group) => {
+    const codes = group.movements.map((m) => m.code);
+    return {
+      id: group.id,
+      label: group.label,
+      values: table.intervalRows.map((row) => sumRowCells(row, codes)),
+    };
+  });
+
+  bounds.push({
+    id: "TOTAL",
+    label: "TOTAL",
+    values: table.intervalRows.map((row) => row.rowTotal),
+  });
+
+  return { intervals, bounds };
 }

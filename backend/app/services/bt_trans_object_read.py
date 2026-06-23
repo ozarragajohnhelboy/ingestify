@@ -1,9 +1,10 @@
-"""Read BT movement/count fields from tbl_trans_object (linked via tbl_job_trans.trans_object_id)."""
+"""Read BT movement/count fields from tbl_trans_object (linked via job_txn_id)."""
 
 from __future__ import annotations
 
 BT_JOB_TRANS_OBJECT_JOIN = (
-    "LEFT JOIN tbl_trans_object o ON o.trans_object_id = t.trans_object_id"
+    "LEFT JOIN tbl_trans_object o "
+    "ON o.job_txn_id = t.id"
 )
 
 
