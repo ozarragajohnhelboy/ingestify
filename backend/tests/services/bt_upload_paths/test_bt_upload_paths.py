@@ -1,4 +1,4 @@
-﻿from app.services.bt_upload_paths import (
+﻿from app.bt.bt_paths import (
     classify_bt_plot_path,
     filter_bt_scoped_csv_paths,
     is_bt_export_csv_path,
@@ -87,7 +87,7 @@ def test_nested_folder_cars_csv_all_csv_scope() -> None:
 
 
 def test_normalize_plot_object_name() -> None:
-    from app.services.bt_upload_paths import normalize_plot_object_name
+    from app.bt.bt_paths import normalize_plot_object_name
 
     assert normalize_plot_object_name("\\FolderA\\file.csv") == "FolderA/file.csv"
     assert normalize_plot_object_name("/Flowed/csv/Bikes/file.csv") == "Flowed/csv/Bikes/file.csv"

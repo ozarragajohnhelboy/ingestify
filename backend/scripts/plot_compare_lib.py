@@ -149,7 +149,7 @@ def parsed_csv_counts(
     object_name: str,
     filename: str,
 ) -> dict[tuple[str, str], int]:
-    from app.services.alg_parity import parse_csv_for_plot
+    from app.bt.bt_parse import parse_csv_for_plot
 
     _, rows = parse_csv_for_plot(file_bytes, object_name=object_name, filename=filename)
     return {count_key(r["interval_start"], r["movement"]): int(r.get("count_value") or 0) for r in rows}
@@ -183,7 +183,7 @@ def db_counts(conn: Any, trans_id: str) -> dict[tuple[str, str], int]:
         text("""
             SELECT t.interval_start, o.movement, o.count_value
             FROM tbl_job_trans t
-            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.id
+            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
             WHERE t.trans_id = CAST(:tid AS uuid)
         """),
         {"tid": trans_id},

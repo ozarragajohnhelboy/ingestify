@@ -5,7 +5,7 @@ import tarfile
 from datetime import datetime, timezone
 from io import BytesIO
 
-from app.services.trj_ingest import stream_trj_blobs_as_tar
+from app.trj.trj_jobs import stream_trj_blobs_as_tar
 
 
 class _Blob:

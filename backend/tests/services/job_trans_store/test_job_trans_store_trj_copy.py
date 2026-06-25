@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from types import SimpleNamespace
 
-from app.models.generator import JobTrans
+from app.models.db import JobTrans
 from app.services import job_trans_store
 from app.services.trans_object_store import trans_object_mappings_from_rows, type_tokens
 
@@ -106,7 +106,7 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert "movement" not in cursor.sql
     assert "count_value" not in cursor.sql
     assert "speed" not in cursor.sql
-    assert "job_txn_id" not in cursor.sql
+    assert "job_txn_id" in cursor.sql
     assert "confidence_values" not in cursor.sql
     assert len(row) == 14
     assert row[1] == str(trans_id)

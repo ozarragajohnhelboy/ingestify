@@ -11,7 +11,7 @@ from google.oauth2 import service_account
 from requests.adapters import HTTPAdapter
 
 from app.config import get_settings
-from app.services.trj_config import TRJ_MAX_CONCURRENT_FILES
+from app.trj.trj_config import TRJ_MAX_CONCURRENT_FILES
 
 settings = get_settings()
 logger = logging.getLogger(__name__)

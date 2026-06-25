@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.services.metrocount_trans_object import (
+from app.metrocount.mc_trans_object import (
     MC_JOB_TRANS_OBJECT_JOIN,
     _MC_ANALYTICS_ROWS_SQL,
     format_mc_analytics_row,
@@ -12,7 +12,7 @@ from app.services.metrocount_trans_object import (
 
 def test_mc_analytics_sql_joins_trans_object_by_job_txn_id() -> None:
     assert MC_JOB_TRANS_OBJECT_JOIN in _MC_ANALYTICS_ROWS_SQL
-    assert "o.job_txn_id = t.id" in _MC_ANALYTICS_ROWS_SQL
+    assert "o.job_txn_id = t.job_txn_id" in _MC_ANALYTICS_ROWS_SQL
     assert "o.movement" in _MC_ANALYTICS_ROWS_SQL
     assert "t.movement" not in _MC_ANALYTICS_ROWS_SQL
 

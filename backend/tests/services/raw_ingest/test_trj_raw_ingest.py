@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from app.services.raw_ingest import build_trj_rows_from_payload
+from app.trj.trj_parse import build_trj_rows_from_payload
 
 
 def test_trj_rows_store_hot_payload_fields_as_text() -> None:

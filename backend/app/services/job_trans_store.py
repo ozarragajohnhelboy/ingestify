@@ -16,9 +16,9 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models.generator import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
+from app.models.db import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
 from app.services.project_identity import parse_project_code
-from app.services.metrocount_trans_object import insert_metrocount_trans_objects
+from app.metrocount.mc_trans_object import insert_metrocount_trans_objects
 from app.services.trans_object_store import insert_trans_object_mappings, type_tokens
 from app.services.vehicle_type_lookup import VehicleTypeResolver
 
@@ -135,7 +135,7 @@ def _is_bikes_row(row: dict) -> bool:
 
 
 def _tmc_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
-    from app.services.csv_movement_columns import tmc_base_movement
+    from app.bt.bt_movement_columns import tmc_base_movement
 
     movement = str(movement or "").strip().upper()
     base = tmc_base_movement(movement) or movement
@@ -147,7 +147,7 @@ def _bike_entry_exit_from_movement(movement: str | None) -> dict[str, str] | Non
 
 
 def _is_peds_movement_row(row: dict) -> bool:
-    from app.services.csv_movement_columns import is_peds_movement
+    from app.bt.bt_movement_columns import is_peds_movement
 
     movement = str(row.get("movement") or "").strip().upper()
     if is_peds_movement(movement):
@@ -172,7 +172,7 @@ def apply_csv_entry_exit_for_row(
     entry_name = row.get("entry_name")
     exit_name = row.get("exit_name")
     if not _is_peds_movement_row(row):
-        from app.services.csv_movement_columns import parse_manual_count_movement
+        from app.bt.bt_movement_columns import parse_manual_count_movement
 
         parsed = parse_manual_count_movement(movement) or {}
         # Extra-leg columns already encode explicit approach/turn legs.
@@ -432,7 +432,7 @@ def create_mc_dim_job_trans(
     created_by: str | None = None,
 ) -> DimJobTrans:
     """One dim_job_trans row per MetroCount file (source=mc, trans_type=source_file)."""
-    from app.processors.metrocount import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
+    from app.metrocount.mc_parse import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
 
     project = ensure_project(db, project_ref, created_by=created_by)
     row = DimJobTrans(
@@ -473,8 +473,8 @@ def ensure_mc_loc_id_for_file(
     """Ensure dim_loc for MetroCount site prefix; return (loc_id, loc_index)."""
     if not dim.proj_id or not filename:
         return None, None
-    from app.processors.metrocount import extract_mc_loc_index_from_filename
-    from app.services.db_plotter import ensure_dim_loc_for_metrocount
+    from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
+    from app.bt.bt_persist import ensure_dim_loc_for_metrocount
 
     loc_index = extract_mc_loc_index_from_filename(filename)
     if not loc_index:
@@ -931,7 +931,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
     inserted = 0
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
+        "(job_txn_id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
         "lane, track_points_count, wheel_records_count, interval_start, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
@@ -1112,7 +1112,7 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
     inserted = 0
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, created_by, sequence_index, interval_start, lane, payload) "
+        "(job_txn_id, trans_id, loc_id, created_by, sequence_index, interval_start, lane, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 

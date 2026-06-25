@@ -32,7 +32,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import Base, get_engine
-from app.models import generator as _models  # noqa: F401
+from app.models import db as _models  # noqa: F401
 from app.services.vehicle_type_seed import ensure_vehicle_types_seeded
 
 

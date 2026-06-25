@@ -1,7 +1,7 @@
 ﻿from datetime import datetime
 
-from app.services.alg_parity import classify_count_cell, find_unparseable_time_rows, parse_csv_for_plot
-from app.services.bt_job_trans_validate import (
+from app.bt.bt_parse import classify_count_cell, find_unparseable_time_rows, parse_csv_for_plot
+from app.bt.bt_validate import (
     _cell_issues_from_csv_bytes,
     _cell_issues_from_plot_rows,
     _find_missing_intervals,
@@ -233,3 +233,31 @@ def test_parse_csv_for_plot_stores_empty_cells_as_null() -> None:
     nl_blank = next(r for r in rows if r["movement"] == "NL" and r["payload"]["source_cell"] == "")
     assert nl_blank["count_value"] is None
     assert len(rows) == 4
+
+
+def test_parse_csv_for_plot_skips_unknown_columns() -> None:
+    csv_bytes = (
+        b"Unit Type:,Bikes\r\n"
+        b"Start Date:,12/04/2025\r\n"
+        b"TIME,NL,NT,NR,SL,ST,SR,A+B\r\n"
+        b"12/04/2025 07:00,0,0,0,0,0,0,23\r\n"
+    ).replace(b"\r\n", b"\n")
+    _header, rows = parse_csv_for_plot(
+        csv_bytes,
+        object_name="25-140415/Manual-counts/Bikes/25-140415 Bikes 001.csv",
+        filename="25-140415 Bikes 001.csv",
+    )
+    movements = {r["movement"] for r in rows}
+    assert "A+B" not in movements
+    assert "NL" in movements
+
+
+def test_unknown_columns_from_csv_bytes() -> None:
+    from app.bt.bt_validate import _unknown_columns_from_bytes
+
+    csv_bytes = (
+        b"TIME,NL,A+B\r\n"
+        b"01/01/2024 08:00,1,23\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = _unknown_columns_from_bytes(csv_bytes)
+    assert issues == [{"column": "A+B", "detail": "Unknown column (not plotted to database)"}]

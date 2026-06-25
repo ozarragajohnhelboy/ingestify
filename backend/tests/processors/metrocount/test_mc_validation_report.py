@@ -1,6 +1,6 @@
 ﻿from __future__ import annotations
 
-from app.processors.metrocount import (
+from app.metrocount.mc_parse import (
     build_mc_validation_report,
     mc_validation_report_allows_db_save,
     normalize_mc_txt_rows,

@@ -1,6 +1,6 @@
 ﻿from __future__ import annotations
 
-from app.services.metrocount_project import (
+from app.metrocount.mc_project import (
     METROCOUNT_NO_PROJECT_ID,
     effective_metrocount_project_ref,
     is_metrocount_location_only_project,

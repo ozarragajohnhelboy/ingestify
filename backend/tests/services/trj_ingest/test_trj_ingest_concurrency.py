@@ -3,7 +3,7 @@
 import threading
 import time
 
-from app.services.trj_ingest import (
+from app.trj.trj_jobs import (
     _TrjFileIngestResult,
     _ingest_trj_blobs_concurrently,
 )

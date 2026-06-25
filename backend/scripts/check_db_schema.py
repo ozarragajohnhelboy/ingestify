@@ -1,4 +1,4 @@
-"""Show which Postgres host the app/scripts use and tbl_trans_object columns."""
+"""Show which Postgres host the app/scripts use and key renamed table columns."""
 from __future__ import annotations
 
 import os
@@ -83,7 +83,7 @@ with engine.connect() as conn:
     col_names = [c[0] for c in cols]
     print("tbl_trans_object columns:", col_names)
 
-    expected = {"id", "job_txn_id", "entry_name", "exit_name", "movement", "types", "count_value", "speed", "vehicle_type_id"}
+    expected = {"trans_obj_id", "job_txn_id", "entry_name", "exit_name", "movement", "types", "count_value", "speed", "vehicle_type_id"}
     legacy = {"trans_object_id", "trans_id"} & set(col_names)
     if legacy:
         print()
@@ -91,10 +91,10 @@ with engine.connect() as conn:
         print(f"  still has: {sorted(legacy)}")
         raise SystemExit(2)
 
-    if "id" not in col_names:
+    if "trans_obj_id" not in col_names:
         print()
-        print("MISSING id column — run:")
-        print("  python backend/scripts/run_migrate_trans_object_id_pk_dedupe_fks.py")
+        print("MISSING trans_obj_id column — run:")
+        print("  python backend/scripts/migrate_primary_key_names.py")
         raise SystemExit(2)
 
     missing = expected - set(col_names)
@@ -104,5 +104,5 @@ with engine.connect() as conn:
         raise SystemExit(2)
 
     print()
-    print("OK — id PK, job_txn_id FK, no legacy trans_id/trans_object_id.")
+    print("OK — trans_obj_id PK, job_txn_id FK, no legacy trans_id/trans_object_id.")
     print("If your SQL client still shows old columns, it is connected to a different host/database.")
