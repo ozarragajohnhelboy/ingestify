@@ -1,0 +1,18 @@
+# Upload pipeline image — runs the async workers that turn uploaded files into
+# DB rows (parse -> upload records -> ORM bridge -> persist). Built separately
+# from the backend API image; shares the DB and RabbitMQ at runtime.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY app ./app
+
+# Default entrypoint is the DB persistence worker; docker-compose overrides the
+# command per worker service (queue-init / transaction / db / status).
+CMD ["python", "-m", "app.workers.db_worker"]
