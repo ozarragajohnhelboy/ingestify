@@ -1403,11 +1403,24 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         if (kind === "class") hour = (hour + 1) % 24;
         return Math.max(0, Math.min(95, (hour * 4) + Math.floor(Number(minuteRaw) / 15)));
       };
+      // Track the first/last slot that actually carries data (or a missing-file
+      // marker) as a sortable "YYYY-MM-DD:SS" key. Slots outside this span are
+      // before the count started / after it ended — they render blank, not "0".
+      let minKey = null;
+      let maxKey = null;
+      const noteRange = (dateKey, slot) => {
+        const key = `${dateKey}:${String(slot).padStart(2, "0")}`;
+        if (minKey === null || key < minKey) minKey = key;
+        if (maxKey === null || key > maxKey) maxKey = key;
+      };
       for (const r of rows) {
         const match = String(r.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
         if (!match) continue;
         const [, year, month, day, hourRaw, minuteRaw] = match;
-        ensureDate(`${year}-${month}-${day}`).values[slotFor(hourRaw, minuteRaw)] += r.count_value ?? 0;
+        const dateKey = `${year}-${month}-${day}`;
+        const slot = slotFor(hourRaw, minuteRaw);
+        ensureDate(dateKey).values[slot] += r.count_value ?? 0;
+        noteRange(dateKey, slot);
       }
       // Flag missing-file windows (no source TRJ uploaded) so they render as a
       // gray gap, matching the line chart's missing-file bands.
@@ -1415,12 +1428,15 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         const match = String(isoKey).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
         if (!match) continue;
         const [, year, month, day, hourRaw, minuteRaw] = match;
-        ensureDate(`${year}-${month}-${day}`).missing[slotFor(hourRaw, minuteRaw)] = true;
+        const dateKey = `${year}-${month}-${day}`;
+        const slot = slotFor(hourRaw, minuteRaw);
+        ensureDate(dateKey).missing[slot] = true;
+        noteRange(dateKey, slot);
       }
       const heatRows = [...byDate.values()].sort((a, b) => a.key.localeCompare(b.key));
       const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
       const hasMissing = heatRows.some((row) => row.missing.some(Boolean));
-      return { columns, rows: heatRows, max, hasMissing };
+      return { columns, rows: heatRows, max, hasMissing, minKey, maxKey };
     }
 
     const columns = Array.from({ length: 24 }, (_, h) => ({ slot: h, label: fmtHour(h) }));
@@ -1446,6 +1462,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       columns,
       max,
       hasMissing: false,
+      minKey: null,
+      maxKey: null,
     };
   }, [rows, kind, timeMode, missingFileKeys]);
 
@@ -2523,6 +2541,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const chipOn = d ? "bg-sky-500/20 border-sky-400/60 text-sky-300" : "bg-blue-100 border-blue-300 text-blue-700";
   const chipOff = d ? "border-slate-600/50 text-slate-400 hover:border-slate-500 hover:text-slate-300" : "border-slate-200 text-slate-500 hover:border-slate-300";
   const heatLow = d ? "rgba(30,41,59,0.35)" : "rgba(241,245,249,0.8)";
+  // A real in-range zero reads as a light green box (still on the green end of
+  // the heat scale, but lighter than the smallest non-zero count) so it's clearly
+  // "counted, but nothing here" — distinct from the blank `heatLow` used for
+  // out-of-range slots (before data starts / after it ends).
+  const heatZero = d ? "rgba(34,197,94,0.28)" : "#dcfce7";
   const heatGradient = d
     ? "linear-gradient(to right, #0f3b2e, #16a34a, #eab308, #f97316, #ef4444)"
     : "linear-gradient(to right, #dcfce7, #22c55e, #eab308, #f97316, #dc2626)";
@@ -2535,7 +2558,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     : "repeating-linear-gradient(45deg, rgba(100,116,139,0.55) 0, rgba(100,116,139,0.55) 2px, rgba(100,116,139,0.12) 2px, rgba(100,116,139,0.12) 4px)";
 
   function heatBg(val, max = heatmap.max) {
-    if (!val) return heatLow;
+    if (!val) return heatZero;
     return heatColorAt(max > 0 ? val / max : 0);
   }
 
@@ -2556,7 +2579,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const val = classHeatmap.rows[r].values[c];
     return {
       value: val,
-      display: fmtHeatVal(val),
+      // A real zero shows "0" (like the speed heatmap); missing-file cells are
+      // flagged separately below and render as the gray gap instead.
+      display: val === 0 ? "0" : fmtHeatVal(val),
       missing: classHeatmap.columns[c].missing,
       color: heatBg(val, classHeatmap.max),
       primary: val.toLocaleString(),
@@ -2579,9 +2604,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const val = row.values[c];
     return {
       value: val,
-      display: fmtPct(val),
+      // A real zero share shows "0" on a light-green box, matching the count
+      // heatmap and the speed percentage twin.
+      display: val === 0 ? "0" : fmtPct(val),
       missing: classShareHeatmap.columns[c].missing,
-      color: val > 0 ? heatColorAt(Math.min(1, val / 100)) : heatLow,
+      color: val > 0 ? heatColorAt(Math.min(1, val / 100)) : heatZero,
       primary: val >= 0.05 ? `${val.toFixed(1)}%` : "0%",
       secondary: `${row.counts[c].toLocaleString()} of ${(classShareHeatmap.colTotals[c] ?? 0).toLocaleString()} veh`,
     };
@@ -2603,10 +2630,22 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const getVolumeCell = useCallback((r, c) => {
     const row = heatmap.rows[r];
     const val = row.values[c];
+    const missing = row.missing?.[c];
+    // Out-of-range = before the first / after the last slot that carries data,
+    // so the count simply wasn't running yet. Render blank (no "0"), distinct
+    // from an in-range real zero (light green) and a missing file (gray).
+    const key = `${row.key}:${String(c).padStart(2, "0")}`;
+    const outOfRange =
+      !missing && heatmap.minKey !== null && (key < heatmap.minKey || key > heatmap.maxKey);
+    if (outOfRange) {
+      return { value: 0, display: "", missing: false, color: heatLow, primary: "—", secondary: "no data" };
+    }
     return {
       value: val,
-      display: fmtHeatVal(val),
-      missing: row.missing?.[c],
+      // A real zero shows "0" (like the speed heatmap); missing-file cells are
+      // flagged separately below and render as the gray gap instead.
+      display: val === 0 ? "0" : fmtHeatVal(val),
+      missing,
       color: heatBg(val),
       primary: val.toLocaleString(),
       secondary: "vehicles",
