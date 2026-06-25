@@ -1094,6 +1094,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // by default; individual direction lines are off until toggled on.
   const [showAllVolume, setShowAllVolume] = useState(true);
   const [visibleDirections, setVisibleDirections] = useState(() => new Set());
+  // Date-range filter for the Volume Over Time chart. Each holds a 15-min
+  // interval timestamp (ts) chosen from the dropdowns; "" means unbounded, so
+  // the chart spans the full series by default.
+  const [volumeStartTs, setVolumeStartTs] = useState("");
+  const [volumeEndTs, setVolumeEndTs] = useState("");
   // Speed Distribution (volume-by-speed) visibility: the "All" aggregate line is
   // on by default; each FHWA class line is off until toggled on.
   const [showAllSpeedVolume, setShowAllSpeedVolume] = useState(true);
@@ -2375,10 +2380,53 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return { anomalies, changeSegments, flatSegments, data: chartData };
   }, [directionTimeData, movements]);
 
+  // Dropdown options for the Volume Over Time date filter: every 15-min interval
+  // present in the series (including missing-file marker slots), labelled with
+  // date + time so a window can be picked across multi-day data.
+  const volumeRangeOptions = useMemo(
+    () => directionAnomalies.data
+      .filter((p) => p.ts)
+      .map((p) => ({ ts: p.ts, label: fmtIntervalLabel(p.ts, true) })),
+    [directionAnomalies],
+  );
+
   // The Volume Over Time chart always uses the combined series (aggregate
-  // "count" + per-direction lines); pills control which are visible.
-  const volumeChart = directionAnomalies;
-  const volumeChartSpans = directionMissingFileSpans;
+  // "count" + per-direction lines); pills control which are visible. When a
+  // start/end is picked, narrow the data — and the anomalies/segments anchored
+  // to it — to that 15-min window.
+  const volumeChart = useMemo(() => {
+    if (!volumeStartTs && !volumeEndTs) return directionAnomalies;
+    const startMs = volumeStartTs ? parseIntervalMs(volumeStartTs) : -Infinity;
+    const endMs = volumeEndTs ? parseIntervalMs(volumeEndTs) : Infinity;
+    const inRange = (ts) => {
+      const ms = parseIntervalMs(ts);
+      return !Number.isFinite(ms) || (ms >= startMs && ms <= endMs);
+    };
+    const { data, anomalies, changeSegments, flatSegments } = directionAnomalies;
+    const keptTs = new Set();
+    const filteredData = data.filter((p) => {
+      if (!inRange(p.ts)) return false;
+      keptTs.add(p.ts);
+      return true;
+    });
+    return {
+      ...directionAnomalies,
+      data: filteredData,
+      anomalies: anomalies.filter((a) => keptTs.has(data[a.index]?.ts)),
+      changeSegments: changeSegments.filter((s) => keptTs.has(data[s.index]?.ts)),
+      flatSegments: (flatSegments || []).filter((s) => keptTs.has(data[s.startIndex]?.ts)),
+    };
+  }, [directionAnomalies, volumeStartTs, volumeEndTs]);
+  const volumeRangeActive = Boolean(volumeStartTs || volumeEndTs);
+  const volumeChartSpans = useMemo(
+    () => (volumeRangeActive ? buildMissingFileSpans(volumeChart.data) : directionMissingFileSpans),
+    [volumeRangeActive, volumeChart, directionMissingFileSpans],
+  );
+  // Missing-file window count for the header badge: in-range markers when a
+  // filter is active, else the full set of missing-file slots.
+  const volumeMissingCount = volumeRangeActive
+    ? volumeChart.data.filter((p) => p.missingFile).length
+    : missingFileKeys.size;
   // Series currently visible on the chart: "All" (aggregate count) plus each
   // toggled-on direction. The amber overlays are scoped to these (so a
   // direction's flat-zero line only draws once that direction is toggled on).
@@ -3065,14 +3113,51 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <>
               {/* Time Series with Anomaly Detection */}
               <div className={`${card} p-4`}>
-                <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                   <p className={secTitle}>Volume Over Time</p>
-                  <div className="flex items-center gap-1.5">
-                    {missingFileKeys.size > 0 && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {/* Date filtering: pick a Start/End 15-min interval to narrow the window. */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Start</span>
+                      <select
+                        value={volumeStartTs}
+                        onChange={(e) => setVolumeStartTs(e.target.value)}
+                        className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
+                      >
+                        <option value="">Earliest</option>
+                        {volumeRangeOptions.map((o) => (
+                          <option key={o.ts} value={o.ts} disabled={volumeEndTs && parseIntervalMs(o.ts) > parseIntervalMs(volumeEndTs)}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>End</span>
+                      <select
+                        value={volumeEndTs}
+                        onChange={(e) => setVolumeEndTs(e.target.value)}
+                        className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
+                      >
+                        <option value="">Latest</option>
+                        {volumeRangeOptions.map((o) => (
+                          <option key={o.ts} value={o.ts} disabled={volumeStartTs && parseIntervalMs(o.ts) < parseIntervalMs(volumeStartTs)}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      {volumeRangeActive && (
+                        <button
+                          onClick={() => { setVolumeStartTs(""); setVolumeEndTs(""); }}
+                          className={`text-[10px] font-semibold px-2 py-1 rounded-lg border ${d ? "border-slate-600 text-slate-300 hover:bg-slate-700" : "border-slate-300 text-slate-600 hover:bg-slate-100"}`}
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    {volumeMissingCount > 0 && (
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
                         d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
                       }`}>
-                        {missingFileKeys.size} missing file window{missingFileKeys.size === 1 ? "" : "s"}
+                        {volumeMissingCount} missing file window{volumeMissingCount === 1 ? "" : "s"}
                       </span>
                     )}
                     {visibleVolumeAnomalies.length > 0 && (
