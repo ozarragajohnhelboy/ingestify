@@ -2409,41 +2409,45 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   );
 
   // The Volume Over Time chart always uses the combined series (aggregate
-  // "count" + per-direction lines); pills control which are visible. When a
-  // start/end is picked, narrow the data — and the anomalies/segments anchored
-  // to it — to that 15-min window.
-  const volumeChart = useMemo(() => {
-    if (!volumeStartTs && !volumeEndTs) return directionAnomalies;
-    const startMs = volumeStartTs ? parseIntervalMs(volumeStartTs) : -Infinity;
-    const endMs = volumeEndTs ? parseIntervalMs(volumeEndTs) : Infinity;
-    const inRange = (ts) => {
-      const ms = parseIntervalMs(ts);
-      return !Number.isFinite(ms) || (ms >= startMs && ms <= endMs);
-    };
-    const { data, anomalies, changeSegments, flatSegments } = directionAnomalies;
-    const keptTs = new Set();
-    const filteredData = data.filter((p) => {
-      if (!inRange(p.ts)) return false;
-      keptTs.add(p.ts);
-      return true;
-    });
-    return {
-      ...directionAnomalies,
-      data: filteredData,
-      anomalies: anomalies.filter((a) => keptTs.has(data[a.index]?.ts)),
-      changeSegments: changeSegments.filter((s) => keptTs.has(data[s.index]?.ts)),
-      flatSegments: (flatSegments || []).filter((s) => keptTs.has(data[s.startIndex]?.ts)),
-    };
-  }, [directionAnomalies, volumeStartTs, volumeEndTs]);
+  // "count" + per-direction lines); pills control which are visible. The full
+  // series is always rendered — the Start/End date filter drives the Brush
+  // window (below), which zooms the chart instead of dropping data.
+  const volumeChart = directionAnomalies;
+  const volumeChartSpans = directionMissingFileSpans;
   const volumeRangeActive = Boolean(volumeStartTs || volumeEndTs);
-  const volumeChartSpans = useMemo(
-    () => (volumeRangeActive ? buildMissingFileSpans(volumeChart.data) : directionMissingFileSpans),
-    [volumeRangeActive, volumeChart, directionMissingFileSpans],
-  );
-  // Missing-file window count for the header badge: in-range markers when a
-  // filter is active, else the full set of missing-file slots.
+
+  // Map the chosen Start/End timestamps to Brush start/end indices over the full
+  // data. Empty start/end clamp to the first/last point, so "Earliest…Latest"
+  // shows the whole series. Out-of-range or inverted picks fall back safely.
+  const volumeBrushRange = useMemo(() => {
+    const data = volumeChart.data;
+    const lastIdx = Math.max(data.length - 1, 0);
+    const findIdx = (ts) => data.findIndex((p) => p.ts === ts);
+    let startIndex = volumeStartTs ? findIdx(volumeStartTs) : 0;
+    let endIndex = volumeEndTs ? findIdx(volumeEndTs) : lastIdx;
+    if (startIndex < 0) startIndex = 0;
+    if (endIndex < 0) endIndex = lastIdx;
+    if (endIndex < startIndex) endIndex = startIndex;
+    return { startIndex, endIndex };
+  }, [volumeChart.data, volumeStartTs, volumeEndTs]);
+
+  // Keep the Start/End dropdowns in sync when the user drags the Brush handles.
+  // Snapping to "" at the extremes restores the "Earliest"/"Latest" labels.
+  const handleVolumeBrushChange = useCallback((range) => {
+    if (!range) return;
+    const data = volumeChart.data;
+    const lastIdx = data.length - 1;
+    const { startIndex, endIndex } = range;
+    setVolumeStartTs(startIndex > 0 ? (data[startIndex]?.ts ?? "") : "");
+    setVolumeEndTs(endIndex < lastIdx ? (data[endIndex]?.ts ?? "") : "");
+  }, [volumeChart.data]);
+
+  // Missing-file window count for the header badge: markers inside the selected
+  // window when a filter is active, else the full set of missing-file slots.
   const volumeMissingCount = volumeRangeActive
-    ? volumeChart.data.filter((p) => p.missingFile).length
+    ? volumeChart.data
+        .slice(volumeBrushRange.startIndex, volumeBrushRange.endIndex + 1)
+        .filter((p) => p.missingFile).length
     : missingFileKeys.size;
   // Series currently visible on the chart: "All" (aggregate count) plus each
   // toggled-on direction. The amber overlays are scoped to these (so a
@@ -2456,7 +2460,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // directions not individually toggled on — so it isn't silently missed. Sudden
   // drops/spikes stay scoped to the visible series.
   const visibleVolumeAnomalies = volumeChart.anomalies.filter(
-    (a) => visibleVolumeSeries.has(a.series) || (a.type === "flatline" && showAllVolume),
+    (a) =>
+      (visibleVolumeSeries.has(a.series) || (a.type === "flatline" && showAllVolume)) &&
+      a.index >= volumeBrushRange.startIndex &&
+      a.index <= volumeBrushRange.endIndex,
   );
 
   // ── Every Issue-Breakdown issue, mapped to its 15-min interval ─────
@@ -3333,6 +3340,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       stroke={accentStroke}
                       travellerWidth={8}
                       fill={d ? "#0f172a" : "#f8fafc"}
+                      startIndex={volumeBrushRange.startIndex}
+                      endIndex={volumeBrushRange.endIndex}
+                      onChange={handleVolumeBrushChange}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
