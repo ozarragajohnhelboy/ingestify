@@ -93,7 +93,7 @@ def test_insert_mc_with_copy_streams_postgres_csv_without_trans_object_columns()
     assert cursor.closed is True
     assert cursor.sql.startswith("COPY tbl_job_trans")
     assert "movement" not in cursor.sql
-    assert "job_txn_id" not in cursor.sql
+    assert "job_txn_id" in cursor.sql
     assert len(row) == 8
     assert row[1] == str(dim_trans_id)
     assert row[2] == str(loc_id)

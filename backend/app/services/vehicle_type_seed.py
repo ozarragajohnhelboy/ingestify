@@ -134,7 +134,7 @@ def ensure_vehicle_type_schema(conn: Any) -> None:
                     ALTER TABLE tbl_trans_object
                         ADD CONSTRAINT fk_tbl_trans_object_job_txn_id
                         FOREIGN KEY (job_txn_id)
-                        REFERENCES tbl_job_trans(id)
+                        REFERENCES tbl_job_trans(job_txn_id)
                         ON DELETE CASCADE
                         NOT VALID;
                 END IF;

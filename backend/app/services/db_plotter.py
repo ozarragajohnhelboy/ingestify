@@ -515,7 +515,7 @@ def _upsert_location_meta(conn: Any, proj_id: str, location_number: str, detail_
     dtype = f"locations_list:{location_number}"
     row = conn.execute(
         text("""
-            SELECT id::text FROM tbl_proj_details
+            SELECT proj_dtls_id::text FROM tbl_proj_details
             WHERE proj_id = CAST(:pid AS uuid)
               AND detail_type = :dtype
             LIMIT 1
@@ -535,7 +535,7 @@ def _upsert_location_meta(conn: Any, proj_id: str, location_number: str, detail_
         return
     conn.execute(
         text("""
-            INSERT INTO tbl_proj_details (id, proj_id, detail_type, detail_desc)
+            INSERT INTO tbl_proj_details (proj_dtls_id, proj_id, detail_type, detail_desc)
             VALUES (gen_random_uuid(), CAST(:proj_id AS uuid), :dtype, :desc)
         """),
         {"proj_id": proj_id, "dtype": dtype, "desc": detail_desc},
@@ -612,10 +612,9 @@ def _insert_dim_job_trans_source(
     conn.execute(
         text("""
             INSERT INTO dim_job_trans (
-                id, trans_id, trans_type, proj_id, source,
+                trans_id, trans_type, proj_id, source,
                 file_name, parsing_method, parse_date, payload, created_by
             ) VALUES (
-                gen_random_uuid(),
                 CAST(:trans_id AS uuid),
                 'source_file',
                 CAST(:proj_id AS uuid),
@@ -655,7 +654,7 @@ def _insert_tbl_job_trans_batch(
     conn.execute(
         text("""
             INSERT INTO tbl_job_trans (
-                id, trans_id, loc_id, sequence_index,
+                job_txn_id, trans_id, loc_id, sequence_index,
                 start_frame, end_frame,
                 interval_start, payload, created_by
             ) VALUES (
@@ -687,7 +686,7 @@ def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int
 
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, created_by, sequence_index, "
+        "(job_txn_id, trans_id, loc_id, created_by, sequence_index, "
         "start_frame, end_frame, interval_start, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )

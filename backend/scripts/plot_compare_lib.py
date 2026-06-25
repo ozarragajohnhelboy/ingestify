@@ -183,7 +183,7 @@ def db_counts(conn: Any, trans_id: str) -> dict[tuple[str, str], int]:
         text("""
             SELECT t.interval_start, o.movement, o.count_value
             FROM tbl_job_trans t
-            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.id
+            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
             WHERE t.trans_id = CAST(:tid AS uuid)
         """),
         {"tid": trans_id},
