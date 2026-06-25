@@ -2875,7 +2875,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           {chartTab === "overview" && (
             <span className={`text-[10px] px-2.5 py-0.5 rounded-full border font-semibold ${overviewBadgeStyles[overviewTab]}`}>
               {overviewTab.toUpperCase()}
-            </span>
+        </span>
           )}
 
           {/* Export button + checkbox dropdown */}
@@ -3143,16 +3143,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       );
                     }} />
                     {showAllVolume && (
-                      <Area
+                    <Area
                         type="linear"
-                        dataKey="count"
-                        name="vehicles"
-                        stroke={accentStroke}
-                        strokeWidth={2}
-                        fill="url(#mcAreaGrad)"
-                        dot={false}
-                        activeDot={{ r: 4, fill: accentStroke }}
-                      />
+                      dataKey="count"
+                      name="vehicles"
+                      stroke={accentStroke}
+                      strokeWidth={2}
+                      fill="url(#mcAreaGrad)"
+                      dot={false}
+                      activeDot={{ r: 4, fill: accentStroke }}
+                    />
                     )}
                     {movements.map((dir) =>
                       visibleDirections.has(dir) ? (
@@ -3171,20 +3171,20 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     {volumeChart.changeSegments
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
                       .map((segment) => (
-                        <Line
-                          key={segment.key}
-                          type="linear"
-                          dataKey={segment.key}
+                      <Line
+                        key={segment.key}
+                        type="linear"
+                        dataKey={segment.key}
                           stroke={VOLUME_ANOMALY_COLOR}
-                          strokeWidth={4}
-                          fill="none"
-                          dot={false}
-                          activeDot={false}
-                          connectNulls={false}
-                          isAnimationActive={false}
-                          legendType="none"
-                        />
-                      ))}
+                        strokeWidth={4}
+                        fill="none"
+                        dot={false}
+                        activeDot={false}
+                        connectNulls={false}
+                        isAnimationActive={false}
+                        legendType="none"
+                      />
+                    ))}
                     {(volumeChart.flatSegments || [])
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
                       .map((segment) => (
@@ -3221,7 +3221,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       {visibleVolumeAnomalies.map((anomaly, idx) => {
                         const eventColor = VOLUME_ANOMALY_COLOR;
                         return (
-                          <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
+                        <div key={idx} className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${d ? "bg-red-950/20 text-slate-300" : "bg-red-50 text-slate-700"}`}>
                           <span className="w-2 h-2 rounded-full" style={{ backgroundColor: eventColor }} />
                           {anomaly.direction && <span className="font-semibold">{anomaly.direction}</span>}
                           <span className="font-medium">{anomaly.label}</span>
@@ -3234,15 +3234,15 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             </span>
                           ) : (
                             <>
-                              <span className={d ? "text-slate-400" : "text-slate-500"}>
-                                local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
-                              </span>
+                          <span className={d ? "text-slate-400" : "text-slate-500"}>
+                            local {anomaly.baseline.toLocaleString()} {"->"} {anomaly.nextLevel.toLocaleString()}
+                          </span>
                               <span className="ml-auto font-semibold" style={{ color: eventColor }}>
-                                {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
-                              </span>
+                            {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
+                          </span>
                             </>
                           )}
-                          </div>
+                        </div>
                         );
                       })}
                     </div>
@@ -3336,12 +3336,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   {renderSpeedClassVisibilityControls()}
                   <ResponsiveContainer width="100%" height={320}>
                     <LineChart data={speedVolumeData} margin={{ top: 4, right: 12, bottom: 60, left: -10 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
                       {speedP85 && (
-                        <ReferenceArea
+                          <ReferenceArea
                           x1={speedP85.label}
                           x2={speedP85.label}
-                          ifOverflow="extendDomain"
+                            ifOverflow="extendDomain"
                           fill={d ? "rgba(251,191,36,0.18)" : "rgba(245,158,11,0.14)"}
                           stroke="none"
                         />
@@ -3362,15 +3362,15 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           }}
                         />
                       )}
-                      <XAxis
-                        dataKey="label"
+                        <XAxis
+                          dataKey="label"
                         type="category"
                         interval={0}
                         tick={{ fill: axisColor, fontSize: 9 }}
-                        tickLine={false}
-                        axisLine={false}
-                        angle={-90}
-                        textAnchor="end"
+                          tickLine={false}
+                          axisLine={false}
+                          angle={-90}
+                          textAnchor="end"
                         height={52}
                         label={{ value: "Speed (mph)", position: "insideBottom", offset: 2, fill: axisColor, fontSize: 10 }}
                       />
@@ -3427,19 +3427,19 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           />
                         ) : null
                       )}
-                      <Brush
-                        dataKey="label"
+                        <Brush
+                          dataKey="label"
                         height={20}
-                        stroke={accentStroke}
-                        travellerWidth={8}
-                        fill={d ? "#0f172a" : "#f8fafc"}
-                      />
+                          stroke={accentStroke}
+                          travellerWidth={8}
+                          fill={d ? "#0f172a" : "#f8fafc"}
+                        />
                     </LineChart>
-                  </ResponsiveContainer>
-                </div>
+                    </ResponsiveContainer>
+                            </div>
                 </>
-              )}
-            </div>
+                      )}
+                    </div>
           )}
 
           {/* ── Distribution Tab ─────────────────────────────────────── */}
@@ -3447,7 +3447,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             <div className="grid gap-4 grid-cols-1 lg:grid-cols-2">
               {/* Class Distribution (counts) */}
               {classData.length > 0 && (
-                <div className={`${card} p-4`}>
+                  <div className={`${card} p-4`}>
                   <p className={secTitle}>Class Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
                     <BarChart data={classData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
@@ -3476,27 +3476,27 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       </Bar>
                     </BarChart>
                   </ResponsiveContainer>
-                </div>
+                        </div>
               )}
 
               {/* Speed Distribution (volume by speed bin) */}
               {speedVolumeData.length > 0 && (
-                <div className={`${card} p-4`}>
+                      <div className={`${card} p-4`}>
                   <p className={secTitle}>Speed Distribution</p>
                   <ResponsiveContainer width="100%" height={240}>
                     <BarChart data={speedVolumeData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fill: axisColor, fontSize: 10 }}
-                        tickLine={false}
-                        axisLine={false}
-                        angle={-90}
-                        textAnchor="end"
+                            <XAxis
+                              dataKey="label"
+                              tick={{ fill: axisColor, fontSize: 10 }}
+                              tickLine={false}
+                              axisLine={false}
+                              angle={-90}
+                              textAnchor="end"
                         height={58}
                         interval={0}
-                      />
-                      <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
+                            />
+                            <YAxis tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} />
                       <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                       <Bar dataKey="All" name="vehicles" fill={d ? "#22d3ee" : "#0891b2"} radius={[3, 3, 0, 0]}>
                         <LabelList
@@ -3505,13 +3505,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         />
                       </Bar>
                     </BarChart>
-                  </ResponsiveContainer>
-                </div>
+                        </ResponsiveContainer>
+                      </div>
               )}
 
               {/* Direction Split (class files) */}
               {directionSplitData.length > 1 && (
-                <div className={`${card} p-4`}>
+                      <div className={`${card} p-4`}>
                   <p className={secTitle}>Direction Split</p>
                   <ResponsiveContainer width="100%" height={240}>
                     <PieChart>
@@ -3534,7 +3534,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <Legend wrapperStyle={{ fontSize: 11 }} iconType="circle" />
                     </PieChart>
                   </ResponsiveContainer>
-                </div>
+                            </div>
               )}
 
               {/* Lane Distribution */}
@@ -3550,7 +3550,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <Bar dataKey="count" name="vehicles" fill={d ? "#22d3ee" : "#0891b2"} radius={[3, 3, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
-                </div>
+                                </div>
               )}
 
               {/* Movement Distribution */}
@@ -3574,30 +3574,30 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       </Bar>
                     </BarChart>
                   </ResponsiveContainer>
-                </div>
-              )}
+            </div>
+          )}
 
               {/* Day of Week / Date Distribution */}
-              <div className={`${card} p-4`}>
+                <div className={`${card} p-4`}>
                 <p className={secTitle}>{timeMode === "raw" ? "Date Distribution" : "Day of Week Distribution"}</p>
-                <ResponsiveContainer width="100%" height={240}>
+                  <ResponsiveContainer width="100%" height={240}>
                   <BarChart data={dayOfWeekData} margin={{ top: 30, right: 4, bottom: timeMode === "raw" ? 28 : 0, left: -10 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                    <XAxis
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
                       dataKey="tickLabel"
-                      tick={{ fill: axisColor, fontSize: 10 }}
-                      tickLine={false}
-                      axisLine={false}
-                      interval={0}
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                        interval={0}
                       angle={timeMode === "raw" ? -45 : 0}
                       textAnchor={timeMode === "raw" ? "end" : "middle"}
                       height={timeMode === "raw" ? 56 : 30}
-                    />
-                    <YAxis
-                      tick={{ fill: axisColor, fontSize: 10 }}
-                      tickLine={false}
-                      axisLine={false}
-                    />
+                      />
+                      <YAxis
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
                     <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
                     <Bar dataKey="count" name="vehicles" fill={d ? "#10b981" : "#059669"} radius={[3, 3, 0, 0]}>
                       <LabelList
@@ -3605,9 +3605,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         content={makePctLabel(dayOfWeekData.reduce((s, x) => s + x.count, 0), labelColor)}
                       />
                     </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
 
               {/* Time of Day Distribution (24-hour volume profile) */}
               <div className={`${card} p-4 ${movementDistribution.length > 0 ? "lg:col-span-2" : ""}`}>
@@ -3753,8 +3753,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <div className="flex flex-col lg:flex-row gap-4">
                 {/* Peak Hours Analysis */}
                 <div className={`${card} p-4 w-full lg:w-[20%]`}>
-                  <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
-                  <div className="space-y-2">
+                <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
+                <div className="space-y-2">
                     {peakHoursData.slice(0, 10).map((item, idx) => (
                       <div key={idx} className="grid grid-cols-[2rem_minmax(0,1fr)] items-start gap-2">
                         <div className={`text-[11px] font-semibold text-right pt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
@@ -3762,21 +3762,21 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         </div>
                         <div className="min-w-0">
                           <div className={`text-[11px] font-medium leading-tight ${d ? "text-slate-300" : "text-slate-700"}`}>
-                            {item.hour}
-                          </div>
+                          {item.hour}
+                        </div>
                           <div className={`mt-0.5 text-[11px] font-semibold tabular-nums ${d ? "text-slate-100" : "text-slate-900"}`}>
                             {item.count.toLocaleString()} vehicles
                           </div>
                         </div>
                       </div>
                     ))}
-                  </div>
                 </div>
+              </div>
 
-                {/* Hourly Distribution */}
+              {/* Hourly Distribution */}
                 <div className={`${card} p-4 w-full lg:w-[80%] flex flex-col`}>
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
+                <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
                     {intervalDistMissingSpans.length > 0 && (
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
                         d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
@@ -3787,8 +3787,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   </div>
                   <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                         {intervalDistMissingSpans.map((span, i) => (
                           <ReferenceArea
                             key={`interval-missing-${i}`}
@@ -3800,27 +3800,27 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             strokeDasharray="4 3"
                           />
                         ))}
-                        <XAxis
-                          dataKey="hour"
-                          tick={{ fill: axisColor, fontSize: 9 }}
-                          tickLine={false}
-                          axisLine={false}
-                          angle={timeMode === "raw" ? -90 : 0}
-                          textAnchor={timeMode === "raw" ? "end" : "middle"}
-                          height={timeMode === "raw" ? 70 : 30}
-                          interval={timeMode === "raw" ? "preserveStartEnd" : 1}
-                        />
-                        <YAxis
-                          tick={{ fill: axisColor, fontSize: 10 }}
-                          tickLine={false}
-                          axisLine={false}
-                        />
+                    <XAxis
+                      dataKey="hour"
+                      tick={{ fill: axisColor, fontSize: 9 }}
+                      tickLine={false}
+                      axisLine={false}
+                      angle={timeMode === "raw" ? -90 : 0}
+                      textAnchor={timeMode === "raw" ? "end" : "middle"}
+                      height={timeMode === "raw" ? 70 : 30}
+                      interval={timeMode === "raw" ? "preserveStartEnd" : 1}
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 10 }}
+                      tickLine={false}
+                      axisLine={false}
+                    />
                         <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
-                        <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
+                    <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
               </div>
 
               {/* ── Statistics per Day ──────────────────────────────── */}
@@ -4296,16 +4296,16 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                               </svg>
                             )}
                             <span className={expandable ? "" : "pl-4"}>{issue.label}</span>
-                          </div>
-                          <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
-                            <div
+                        </div>
+                        <div className="flex-1 relative h-6 rounded-md overflow-hidden" style={{ backgroundColor: d ? "rgba(71,85,105,0.3)" : "rgba(226,232,240,0.8)" }}>
+                          <div
                               className="absolute inset-y-0 left-0 transition-all duration-300 peak-bar-animate group-hover:brightness-110"
                               style={{ width: `${pct}%`, backgroundColor: issue.color, animationDelay: `${idx * 55}ms` }}
-                            />
-                            <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
-                              {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? '' : 's'}` : 'None'}
-                            </div>
+                          />
+                          <div className={`absolute inset-0 flex items-center px-2 text-xs font-semibold ${d ? "text-slate-200" : "text-slate-800"}`}>
+                            {issue.count > 0 ? `${issue.count.toLocaleString()} issue${issue.count === 1 ? '' : 's'}` : 'None'}
                           </div>
+                        </div>
                         </div>
                         {expandable && expanded && (
                           <div className={`ml-4 mt-1 mb-1.5 rounded-md border ${d ? "border-slate-700/50 bg-slate-800/30" : "border-slate-200 bg-slate-50"}`}>

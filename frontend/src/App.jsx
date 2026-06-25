@@ -251,7 +251,9 @@ export default function App() {
   const visibleUploadTabs = DATA_ANALYTICS_EXPLORER_ENABLED
     ? UPLOAD_TABS
     : UPLOAD_TABS.filter((tab) => tab.id !== "analytics");
-  const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(u.hasActiveSession);
+  const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(
+    btUpload.hasActiveSession || trjUpload.hasActiveSession,
+  );
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
   const [showAuthCredentialsPrompt, setShowAuthCredentialsPrompt] = useState(false);

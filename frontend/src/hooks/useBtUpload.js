@@ -939,26 +939,8 @@ export function useBtUpload(shell = {}) {
 
   const onSwitchUploadTab = (tabId) => {
     if (tabId === activeUploadTab) return;
+    // Preserve each tab's upload state (folder, results, validation) when switching.
     setActiveUploadTab(tabId);
-    setFolderLabel("");
-    setFileItems([]);
-    setPostUploadMinimalUi(false);
-    setFilePickMode("folder");
-    setShowConfirmModal(false);
-    setConfirmModalKind(null);
-    setUploadReviewDiff(null);
-    setShowMetrocountExistingModal(false);
-    setMetrocountExistingFiles([]);
-    setMetrocountNetworkIssueActive(false);
-    setCsvValidationOk(true);
-    setCsvValidating(false);
-    csvValidationGen.current += 1;
-    resetUploadSession();
-    if (tabId === "metrocount") {
-      setProjectId("");
-      setLocationId("");
-      resetMetrocountBucketsState();
-    }
   };
 
   const runBtCsvContentValidation = async (items) => {
