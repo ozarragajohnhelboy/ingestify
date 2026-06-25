@@ -97,7 +97,7 @@ def main() -> None:
                 SET vehicle_type_id = NULL
                 FROM tbl_job_trans t
                 JOIN dim_job_trans d ON d.trans_id = t.trans_id
-                WHERE o.job_txn_id = t.id
+                WHERE o.job_txn_id = t.job_txn_id
                   AND d.source = 'trj'
                   AND o.vehicle_type_id IS NOT NULL
                 """
@@ -107,7 +107,7 @@ def main() -> None:
             text(
                 """
                 SELECT
-                    o.id::text,
+                    o.trans_obj_id::text,
                     o.job_txn_id::text,
                     o.entry_name,
                     o.exit_name,
@@ -118,7 +118,7 @@ def main() -> None:
                     o.speed,
                     d.source
                 FROM tbl_trans_object o
-                LEFT JOIN tbl_job_trans t ON o.job_txn_id = t.id
+                LEFT JOIN tbl_job_trans t ON o.job_txn_id = t.job_txn_id
                 LEFT JOIN dim_job_trans d ON d.trans_id = t.trans_id
                 WHERE o.types IS NOT NULL
                 """
@@ -144,7 +144,7 @@ def main() -> None:
                             WHEN :vehicle_type_id IS NULL THEN vehicle_type_id
                             ELSE CAST(:vehicle_type_id AS uuid)
                         END
-                    WHERE id = CAST(:id AS uuid)
+                    WHERE trans_obj_id = CAST(:id AS uuid)
                     """
                 ),
                 {
@@ -161,7 +161,7 @@ def main() -> None:
                     text(
                         """
                         INSERT INTO tbl_trans_object (
-                            id,
+                            trans_obj_id,
                             job_txn_id,
                             entry_name,
                             exit_name,
