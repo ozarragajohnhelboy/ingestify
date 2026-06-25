@@ -123,7 +123,7 @@ def db_type_summary(conn, trans_id: str, expected_type: str) -> dict:
         text("""
             SELECT o.types::text, COUNT(*)::int
             FROM tbl_job_trans t
-            JOIN tbl_trans_object o ON o.job_txn_id = t.id
+            JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
             WHERE t.trans_id = CAST(:tid AS uuid)
             GROUP BY o.types::text
             ORDER BY COUNT(*) DESC

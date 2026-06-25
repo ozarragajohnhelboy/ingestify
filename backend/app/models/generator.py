@@ -15,7 +15,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 
 from app.db import Base
 
@@ -135,7 +135,7 @@ class ProjDetails(Base):
         Index("idx_tbl_proj_details_proj_id", "proj_id"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column("proj_dtls_id", UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     proj_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("dim_proj.proj_id", ondelete="CASCADE"),
@@ -174,14 +174,13 @@ class DimZone(Base):
 class DimJobTrans(Base):
     __tablename__ = "dim_job_trans"
     __table_args__ = (
-        UniqueConstraint("trans_id", name="uq_dim_job_trans_trans_id"),
         Index("idx_dim_job_trans_proj_source", "proj_id", "source"),
         Index("idx_dim_job_trans_parent", "parent_trans_id"),
         Index("idx_dim_job_trans_type", "trans_type"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    trans_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, default=uuid.uuid4)
+    trans_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = synonym("trans_id")
     parent_trans_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     trans_type: Mapped[str] = mapped_column(nullable=False, default="source_file")
     proj_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -483,13 +482,14 @@ class TransObject(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
+        "trans_obj_id",
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
     )
     job_txn_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("tbl_job_trans.id", ondelete="CASCADE"),
+        ForeignKey("tbl_job_trans.job_txn_id", ondelete="CASCADE"),
         nullable=False,
     )
     entry_name: Mapped[str | None] = mapped_column(nullable=True)
@@ -517,7 +517,7 @@ class JobTrans(Base):
         Index("idx_tbl_job_trans_interval", "interval_start"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column("job_txn_id", UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     trans_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("dim_job_trans.trans_id", ondelete="CASCADE"),
@@ -560,7 +560,7 @@ class GeneratorTemplateAsset(Base):
         Index("idx_cfg_template_asset_active", "is_active"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column("temp_asset_id", UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     asset_key: Mapped[str] = mapped_column(nullable=False)
     asset_b64: Mapped[str] = mapped_column(Text, nullable=False)
     content_type: Mapped[str] = mapped_column(nullable=False, default="image/png")

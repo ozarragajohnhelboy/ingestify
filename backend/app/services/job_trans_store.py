@@ -931,7 +931,7 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
     inserted = 0
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
+        "(job_txn_id, trans_id, loc_id, created_by, zone_index, trajectory_index, sequence_index, start_frame, end_frame, "
         "lane, track_points_count, wheel_records_count, interval_start, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
@@ -1112,7 +1112,7 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
     inserted = 0
     copy_sql = (
         "COPY tbl_job_trans "
-        "(id, trans_id, loc_id, created_by, sequence_index, interval_start, lane, payload) "
+        "(job_txn_id, trans_id, loc_id, created_by, sequence_index, interval_start, lane, payload) "
         "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
     )
 

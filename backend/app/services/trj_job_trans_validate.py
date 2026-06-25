@@ -363,33 +363,33 @@ def _trj_files_for_run(conn: Any, run_trans_id: str) -> list[dict[str, Any]]:
               d.created_at,
               d.capture_date,
               d.payload,
-              COUNT(DISTINCT t.id) AS row_count,
-              COUNT(DISTINCT t.id) FILTER (WHERE t.interval_start IS NULL) AS null_interval_count,
+              COUNT(DISTINCT t.job_txn_id) AS row_count,
+              COUNT(DISTINCT t.job_txn_id) FILTER (WHERE t.interval_start IS NULL) AS null_interval_count,
               COUNT(*) FILTER (
-                WHERE t.id IS NOT NULL
+                WHERE t.job_txn_id IS NOT NULL
                   AND (o.job_txn_id IS NULL OR o.movement IS NULL OR BTRIM(o.movement) = '')
               ) AS null_movement_count,
               COUNT(*) FILTER (
-                WHERE t.id IS NOT NULL
+                WHERE t.job_txn_id IS NOT NULL
                   AND (o.job_txn_id IS NULL OR o.entry_name IS NULL OR BTRIM(o.entry_name) = '')
               ) AS null_entry_count,
               COUNT(*) FILTER (
-                WHERE t.id IS NOT NULL
+                WHERE t.job_txn_id IS NOT NULL
                   AND (o.job_txn_id IS NULL OR o.exit_name IS NULL OR BTRIM(o.exit_name) = '')
               ) AS null_exit_count,
               COUNT(*) FILTER (
-                WHERE t.id IS NOT NULL
+                WHERE t.job_txn_id IS NOT NULL
                   AND (o.job_txn_id IS NULL OR o.count_value IS NULL)
               ) AS null_count_count,
               COUNT(*) FILTER (
-                WHERE t.id IS NOT NULL
+                WHERE t.job_txn_id IS NOT NULL
                   AND o.job_txn_id IS NOT NULL
                   AND o.count_value <> 1
               ) AS unexpected_count_count,
               COUNT(DISTINCT t.interval_start) FILTER (WHERE t.interval_start IS NOT NULL) AS interval_count
             FROM dim_job_trans d
             LEFT JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.id
+            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
@@ -454,7 +454,7 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
               AVG({sql_coalesce_speed()}) FILTER (WHERE {sql_coalesce_speed()} IS NOT NULL) AS speed_value
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
-            JOIN tbl_trans_object o ON o.job_txn_id = t.id
+            JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
