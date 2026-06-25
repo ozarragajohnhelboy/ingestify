@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db, get_session_factory
-from app.processors.metrocount import (
+from app.metrocount.mc_parse import (
     mc_volume_requires_direction_choice,
     MC_DIM_JOB_TRANS_SOURCES,
     parse_mc_txt_file,
@@ -48,7 +48,7 @@ def _validate_metrocount_payload_or_raise(*, file_name: str, payload: bytes) -> 
         tmp_path.unlink(missing_ok=True)
 
 
-from app.services.metrocount_project import effective_metrocount_project_ref as _effective_metrocount_project_ref
+from app.metrocount.mc_project import effective_metrocount_project_ref as _effective_metrocount_project_ref
 
 
 class MetroCountProcessResponse(BaseModel):
@@ -223,7 +223,7 @@ def _check_existing_metrocount_sources(
     return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
 
 
-# Sync single-file prepare/insert helpers removed — async worker uses metrocount_jobs.process_metrocount_payload.
+# Sync single-file prepare/insert helpers removed — async worker uses mc_jobs.process_metrocount_payload.
 
 
 # Sync MetroCount upload endpoints removed — production flow uses POST /process/bulk/async only.

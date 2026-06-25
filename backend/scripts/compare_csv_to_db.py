@@ -41,7 +41,7 @@ from plot_compare_lib import (
 load_script_env()
 
 from app.db import get_engine
-from app.services.alg_parity import get_manual_count_project_base
+from app.bt.bt_parse import get_manual_count_project_base
 
 
 def main() -> int:

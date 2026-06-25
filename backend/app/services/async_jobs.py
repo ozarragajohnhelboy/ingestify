@@ -10,7 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models.generator import DimJobTrans
+from app.models.db import DimJobTrans
 from app.services.async_contracts import AsyncJobEnvelope, AsyncJobStatus, AsyncJobType, AsyncJobStatusResponse
 from app.services import job_trans_store
 from app.services.rabbitmq_client import publish_message
@@ -462,7 +462,7 @@ def set_async_job_status(
     retry_count: int | None = None,
     flush: bool = True,
 ) -> None:
-    from app.processors.metrocount import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
+    from app.metrocount.mc_parse import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
 
     uid = uuid.UUID(job_id)
     row = db.scalars(select(DimJobTrans).where(DimJobTrans.trans_id == uid)).first()

@@ -1,4 +1,4 @@
-﻿from app.services.bt_upload_validate import validate_manual_count_csv_bytes
+﻿from app.bt.bt_upload_validate import validate_manual_count_csv_bytes
 
 VALID_CSV = b"""Location,start
 Test,01/01/2024

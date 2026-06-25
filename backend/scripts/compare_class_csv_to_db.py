@@ -53,7 +53,7 @@ from plot_compare_lib import (
 load_script_env()
 
 from app.db import get_engine
-from app.services.alg_parity import (
+from app.bt.bt_parse import (
     csv_type_code_for_folder,
     get_manual_count_project_base,
     manual_count_folder_from_object_name,

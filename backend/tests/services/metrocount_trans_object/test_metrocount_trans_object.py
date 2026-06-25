@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.services.metrocount_trans_object import (
+from app.metrocount.mc_trans_object import (
     MC_JOB_TRANS_OBJECT_JOIN,
     _MC_ANALYTICS_ROWS_SQL,
     format_mc_analytics_row,

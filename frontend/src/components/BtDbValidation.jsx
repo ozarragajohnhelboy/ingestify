@@ -37,6 +37,14 @@ const ISSUE_SECTIONS = [
       `${linePrefix(item)}TIME = "${item.time}" (not plotted; fix format and re-upload)`,
   },
   {
+    key: "unknown_columns",
+    label: "Unknown / extra columns",
+    detail: (item) =>
+      item.column
+        ? `${item.column}${item.detail ? ` — ${item.detail}` : " (not plotted to database)"}`
+        : item.detail || "Unknown column (not plotted to database)",
+  },
+  {
     key: "null_count_values",
     label: "Null count values in database",
     detail: (item) => `${linePrefix(item)}${item.interval} · ${item.column}`,

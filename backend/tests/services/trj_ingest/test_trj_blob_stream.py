@@ -1,7 +1,7 @@
 ﻿from __future__ import annotations
 
-import app.services.trj_ingest as trj_ingest
-from app.services.trj_ingest import _BlobStream, trj_blobs_exist
+import app.trj.trj_jobs as trj_jobs
+from app.trj.trj_jobs import _BlobStream, trj_blobs_exist
 
 
 class _Blob:
@@ -19,7 +19,7 @@ def _fake_iter(mapping):
 
 def test_blob_stream_yields_all_and_counts(monkeypatch) -> None:
     blobs = [_Blob(f"p/{i:04d}.trj") for i in range(50)]
-    monkeypatch.setattr(trj_ingest, "find_trj_blobs_iter", _fake_iter({"p": blobs}))
+    monkeypatch.setattr(trj_jobs, "find_trj_blobs_iter", _fake_iter({"p": blobs}))
 
     stream = _BlobStream(["p"])
     got = list(iter(stream))
@@ -32,7 +32,7 @@ def test_blob_stream_yields_all_and_counts(monkeypatch) -> None:
 def test_blob_stream_dedups_across_prefixes(monkeypatch) -> None:
     shared = _Blob("x/1.trj")
     monkeypatch.setattr(
-        trj_ingest,
+        trj_jobs,
         "find_trj_blobs_iter",
         _fake_iter({"a": [shared], "b": [shared, _Blob("x/2.trj")]}),
     )
@@ -46,7 +46,7 @@ def test_blob_stream_dedups_across_prefixes(monkeypatch) -> None:
 
 def test_trj_blobs_exist_probe(monkeypatch) -> None:
     monkeypatch.setattr(
-        trj_ingest,
+        trj_jobs,
         "find_trj_blobs_iter",
         _fake_iter({"has": [_Blob("h/1.trj")], "empty": []}),
     )
@@ -60,7 +60,7 @@ def test_blob_stream_propagates_listing_error(monkeypatch) -> None:
         yield _Blob("p/1.trj")
         raise RuntimeError("listing blew up")
 
-    monkeypatch.setattr(trj_ingest, "find_trj_blobs_iter", _boom)
+    monkeypatch.setattr(trj_jobs, "find_trj_blobs_iter", _boom)
 
     stream = _BlobStream(["p"])
     it = iter(stream)

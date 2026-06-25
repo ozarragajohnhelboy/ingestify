@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from app.services.trj_job_trans_validate import (
+from app.trj.trj_validate import (
     _file_issues,
     _find_missing_intervals,
     _find_source_file_for_interval,

@@ -20,16 +20,16 @@ from app.services.gcs_client import (
     ensure_bucket_exists,
     upload_blob,
 )
-from app.services.bt_upload_paths import (
+from app.bt.bt_paths import (
     is_valid_bt_csv_validation_path,
     is_plottable_csv_object_path,
     normalize_plottable_object_path,
 )
-from app.services.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
-from app.services.bt_job_trans_validate import validate_job_trans_batch
-from app.services.bt_data_visual import get_data_visual_series
-from app.services.bt_plot_bulk import execute_bt_plot_bulk
-from app.services.upload_plot_jobs import execute_plot_job
+from app.bt.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
+from app.bt.bt_validate import validate_job_trans_batch
+from app.bt.bt_data_visual import get_data_visual_series
+from app.bt.bt_plot_bulk import execute_bt_plot_bulk
+from app.bt.bt_plot_jobs import execute_plot_job
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
 from app.services.rabbitmq_client import publish_message
@@ -250,6 +250,7 @@ class JobTransFileIssues(BaseModel):
     negative_count_cells: list[JobTransIssueItem] = Field(default_factory=list)
     invalid_numeric_cells: list[JobTransIssueItem] = Field(default_factory=list)
     invalid_time_rows: list[JobTransIssueItem] = Field(default_factory=list)
+    unknown_columns: list[JobTransIssueItem] = Field(default_factory=list)
     null_count_values: list[JobTransIssueItem] = Field(default_factory=list)
     db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
     validation_incomplete: list[JobTransIssueItem] = Field(default_factory=list)

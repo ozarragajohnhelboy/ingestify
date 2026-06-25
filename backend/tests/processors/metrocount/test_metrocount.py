@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.processors.metrocount import (
+from app.metrocount.mc_parse import (
     build_mc_process_result,
     detect_mc_txt_kind,
     mc_volume_requires_direction_choice,
@@ -12,7 +12,7 @@ from app.processors.metrocount import (
 
 
 def test_extract_mc_loc_index_from_filename() -> None:
-    from app.processors.metrocount import extract_mc_loc_index_from_filename
+    from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
 
     assert extract_mc_loc_index_from_filename("000123.txt") == "123"
     assert extract_mc_loc_index_from_filename("00004785_EB.prn") == "4785"

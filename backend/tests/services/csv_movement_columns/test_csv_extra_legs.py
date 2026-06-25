@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from app.services.alg_parity import (
+from app.bt.bt_parse import (
     apply_manual_count_folder_types,
     movement_entry_exit,
     parse_csv_for_plot,
     prepare_csv_row_for_insert,
 )
-from app.services.csv_movement_columns import (
+from app.bt.bt_movement_columns import (
     is_tmc_movement,
     parse_manual_count_movement,
     tmc_base_movement,

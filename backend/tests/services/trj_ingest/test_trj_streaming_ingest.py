@@ -3,7 +3,7 @@
 import io
 import json
 
-from app.services.trj_ingest import (
+from app.trj.trj_jobs import (
     _cleanup_downloaded_file,
     _download_trj_blob,
     _parse_trj_content_for_database,

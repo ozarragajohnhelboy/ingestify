@@ -2,8 +2,8 @@
 
 from datetime import datetime, timezone
 
-from app.processors import metrocount
 from app.services import job_trans_store
+from app.metrocount import mc_jobs
 
 
 class _FakeDim:
@@ -42,7 +42,7 @@ def test_ingest_mc_txt_rows_does_not_add_null_placeholder_rows(monkeypatch) -> N
 
     monkeypatch.setattr(job_trans_store, "insert_mc_txt_transactions", _fake_insert)
 
-    inserted = metrocount.ingest_mc_txt_rows(
+    inserted = mc_jobs.ingest_mc_txt_rows(
         db=object(),
         dim=dim,
         source={"object_name": "000328386_N.txt", "object_etag": "hash", "file_size_bytes": 123},
@@ -78,7 +78,7 @@ def test_ingest_mc_class_txt_rows_persists_zero_class_counts(monkeypatch) -> Non
 
     monkeypatch.setattr(job_trans_store, "insert_mc_txt_transactions", _fake_insert)
 
-    inserted = metrocount.ingest_mc_class_txt_rows(
+    inserted = mc_jobs.ingest_mc_class_txt_rows(
         db=object(),
         dim=dim,
         source={"object_name": "00004785.txt", "object_etag": "hash", "file_size_bytes": 456},
@@ -123,7 +123,7 @@ def test_ingest_mc_class_txt_rows_does_not_add_null_placeholder_rows(monkeypatch
 
     monkeypatch.setattr(job_trans_store, "insert_mc_txt_transactions", _fake_insert)
 
-    inserted = metrocount.ingest_mc_class_txt_rows(
+    inserted = mc_jobs.ingest_mc_class_txt_rows(
         db=object(),
         dim=dim,
         source={"object_name": "00004785.txt", "object_etag": "hash", "file_size_bytes": 456},

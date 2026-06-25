@@ -2,7 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
-from app.services.alg_parity import (
+from app.bt.bt_parse import (
     csv_type_code_for_folder,
     manual_count_folder_from_object_name,
 )

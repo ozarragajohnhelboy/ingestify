@@ -2,11 +2,11 @@
 
 from unittest.mock import patch
 
-from app.services import db_plotter
-from app.services.db_plotter import _dim_loc_update_sets, ensure_dim_loc_for_metrocount
+from app.bt import bt_persist as db_plotter
+from app.bt.bt_persist import _dim_loc_update_sets, ensure_dim_loc_for_metrocount
 
 
-@patch("app.services.db_plotter._dim_loc_has", return_value=False)
+@patch("app.bt.bt_persist._dim_loc_has", return_value=False)
 def test_dim_loc_update_sets_includes_streets_on_reupload(_mock_dim_loc_has):
     """Street columns are always updated; schema checks are mocked (no DB/GCS env)."""
     sets, params = _dim_loc_update_sets(

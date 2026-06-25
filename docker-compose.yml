@@ -50,7 +50,8 @@ services:
   queue-init:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.upload
+    image: bt-upload-app-upload:latest
     env_file:
       - .env
     environment:
@@ -67,7 +68,8 @@ services:
   worker-transaction:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.upload
+    image: bt-upload-app-upload:latest
     env_file:
       - .env
     environment:
@@ -86,7 +88,8 @@ services:
   worker-db:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.upload
+    image: bt-upload-app-upload:latest
     env_file:
       - .env
     environment:
@@ -105,7 +108,8 @@ services:
   worker-db-2:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.upload
+    image: bt-upload-app-upload:latest
     env_file:
       - .env
     environment:
@@ -124,7 +128,8 @@ services:
   worker-status:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.upload
+    image: bt-upload-app-upload:latest
     env_file:
       - .env
     environment:

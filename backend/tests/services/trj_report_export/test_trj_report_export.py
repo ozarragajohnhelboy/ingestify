@@ -6,7 +6,7 @@ from io import BytesIO
 
 import openpyxl
 
-from app.services import trj_report_export as export
+from app.trj import trj_export as export
 
 
 @contextmanager

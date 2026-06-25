@@ -19,11 +19,11 @@ from app.services.async_jobs import (
     set_async_job_progress,
     set_async_job_status,
 )
-from app.services.metrocount_jobs import process_metrocount_payload
+from app.metrocount.mc_jobs import process_metrocount_payload
 from app.services.rabbitmq_client import ensure_topology, open_connection, publish_message
-from app.services.trj_ingest import ingest_trj_files_to_database
-from app.services.bt_plot_bulk import execute_bt_plot_bulk
-from app.services.upload_plot_jobs import execute_plot_job
+from app.trj.trj_jobs import ingest_trj_files_to_database
+from app.bt.bt_plot_bulk import execute_bt_plot_bulk
+from app.bt.bt_plot_jobs import execute_plot_job
 from app.services.worker_failures import failure_status_message, record_failure_and_maybe_requeue
 
 logger = logging.getLogger(__name__)
@@ -241,7 +241,7 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
         if envelope.job_type == AsyncJobType.UPLOAD_PLOT:
             plot_bytes = None
             if payload.get("content_b64"):
-                from app.services.bt_upload_validate import decode_validation_b64
+                from app.bt.bt_upload_validate import decode_validation_b64
 
                 plot_bytes = decode_validation_b64(str(payload.get("content_b64")))
             result = execute_plot_job(

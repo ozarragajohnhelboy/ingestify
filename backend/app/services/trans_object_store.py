@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services.bt_trans_object_read import BT_JOB_TRANS_OBJECT_JOIN
+from app.bt.bt_trans_object import BT_JOB_TRANS_OBJECT_JOIN
 
 _COPY_CHUNK_SIZE = 5000
 

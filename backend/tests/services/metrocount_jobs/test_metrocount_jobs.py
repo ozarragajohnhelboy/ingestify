@@ -1,6 +1,6 @@
 ﻿from __future__ import annotations
 
-from app.services import metrocount_jobs
+from app.metrocount import mc_jobs
 
 
 def test_load_mc_dim_looks_up_by_trans_id(monkeypatch) -> None:
@@ -12,17 +12,17 @@ def test_load_mc_dim_looks_up_by_trans_id(monkeypatch) -> None:
         return expected
 
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "get_dim_job_trans_by_trans_id",
         fake_get_dim,
     )
 
     job_id = "11111111-1111-1111-1111-111111111111"
-    loaded = metrocount_jobs._load_mc_dim(object(), job_id)
+    loaded = mc_jobs._load_mc_dim(object(), job_id)
 
     assert loaded is expected
     assert calls == [job_id]
 
 
 def test_load_mc_dim_returns_none_without_job_id() -> None:
-    assert metrocount_jobs._load_mc_dim(object(), None) is None
+    assert mc_jobs._load_mc_dim(object(), None) is None

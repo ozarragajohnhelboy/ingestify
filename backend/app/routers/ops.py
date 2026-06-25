@@ -11,10 +11,10 @@ from sqlalchemy.engine import make_url
 from app.config import get_settings
 from app.db import get_engine
 from app.services.rabbitmq_admin import queue_health
-from app.services.bt_data_visual import get_data_visual_series
-from app.processors.metrocount import extract_mc_loc_index_from_filename
-from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
-from app.services.metrocount_trans_object import fetch_metrocount_analytics_rows
+from app.bt.bt_data_visual import get_data_visual_series
+from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
+from app.trj.trj_validate import validate_latest_trj_job_trans
+from app.metrocount.mc_trans_object import fetch_metrocount_analytics_rows
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 settings = get_settings()

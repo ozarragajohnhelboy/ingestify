@@ -1,6 +1,6 @@
 ﻿from __future__ import annotations
 
-from app.processors.metrocount import detect_mc_txt_kind, validate_mc_filename, validate_mc_upload_file
+from app.metrocount.mc_parse import detect_mc_txt_kind, validate_mc_filename, validate_mc_upload_file
 
 
 def test_detect_kind_from_class_sentinel(tmp_path) -> None:
@@ -182,7 +182,7 @@ def test_validate_rejects_unknown_prn_format(tmp_path) -> None:
 
 
 def test_preupload_rejects_invalid_class_header_labels(tmp_path) -> None:
-    from app.processors.metrocount import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file
 
     path = tmp_path / "00004785.txt"
     path.write_text(
@@ -206,7 +206,7 @@ def test_preupload_rejects_invalid_class_header_labels(tmp_path) -> None:
 
 
 def test_preupload_rejects_non_numeric_class_header(tmp_path) -> None:
-    from app.processors.metrocount import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file
 
     path = tmp_path / "00004785.txt"
     path.write_text(
@@ -227,7 +227,7 @@ def test_preupload_rejects_non_numeric_class_header(tmp_path) -> None:
 
 
 def test_preupload_rejects_out_of_order_class_intervals(tmp_path) -> None:
-    from app.processors.metrocount import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file
 
     counts = " ".join(["0000"] * 13)
     path = tmp_path / "00004785.txt"
@@ -250,7 +250,7 @@ def test_preupload_rejects_out_of_order_class_intervals(tmp_path) -> None:
 
 
 def test_preupload_rejects_non_chronological_class_row_order(tmp_path) -> None:
-    from app.processors.metrocount import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file
 
     counts = " ".join(["0000"] * 13)
     path = tmp_path / "00004785.txt"
@@ -283,7 +283,7 @@ def test_preupload_rejects_non_chronological_class_row_order(tmp_path) -> None:
 
 
 def test_preupload_rejects_volume_direction_mismatch(tmp_path) -> None:
-    from app.processors.metrocount import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file
 
     path = tmp_path / "000328386NB.txt"
     path.write_text(
@@ -308,7 +308,7 @@ def test_preupload_rejects_volume_direction_mismatch(tmp_path) -> None:
 
 
 def test_preupload_rejects_negative_class_datetime_tokens(tmp_path) -> None:
-    from app.processors.metrocount import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file
 
     path = tmp_path / "00004785.txt"
     path.write_text(
@@ -331,7 +331,7 @@ def test_preupload_rejects_negative_class_datetime_tokens(tmp_path) -> None:
 
 
 def test_preupload_rejects_malformed_volume_datetime_tokens(tmp_path) -> None:
-    from app.processors.metrocount import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file
 
     path = tmp_path / "000328386.txt"
     path.write_text(
@@ -357,7 +357,7 @@ def test_preupload_rejects_malformed_volume_datetime_tokens(tmp_path) -> None:
 
 
 def test_preupload_rejects_negative_two_tube_time_token(tmp_path) -> None:
-    from app.processors.metrocount import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file
 
     path = tmp_path / "00038275.prn"
     path.write_text(
@@ -380,7 +380,7 @@ def test_preupload_rejects_negative_two_tube_time_token(tmp_path) -> None:
 
 
 def test_swapped_class_13_12_header_maps_counts_to_matching_fhwa_classes(tmp_path) -> None:
-    from app.processors.metrocount import normalize_mc_txt_rows, parse_mc_txt_file
+    from app.metrocount.mc_parse import normalize_mc_txt_rows, parse_mc_txt_file
 
     path = tmp_path / "00004785.txt"
     path.write_text(

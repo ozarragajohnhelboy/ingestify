@@ -128,11 +128,12 @@ export function useBtUpload(shell = {}) {
   const [clientHint, setClientHint] = useState("");
   const [loading, setLoading] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
-  const [result, setResult] = useState(null);
+  const [resultByTab, setResultByTab] = useState({ bt: null, metrocount: null });
   const [retryQueue, setRetryQueue] = useState([]);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
-  const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
+  const [postUploadMinimalUiByTab, setPostUploadMinimalUiByTab] = useState({ bt: false, metrocount: false });
+  const uploadResultTabRef = useRef("bt");
   const [metrocountNetworkIssueActive, setMetrocountNetworkIssueActive] = useState(false);
   const [metrocountNetworkIssueSinceMs, setMetrocountNetworkIssueSinceMs] = useState(null);
   const [metrocountNetworkRetryReady, setMetrocountNetworkRetryReady] = useState(false);
@@ -318,6 +319,33 @@ export function useBtUpload(shell = {}) {
   const isMetrocountUpload = activeUploadTab === "metrocount";
   const isTrjUpload = activeUploadTab === "trj";
   const isBtUpload = activeUploadTab === "bt";
+  const uploadTabKey = isMetrocountUpload ? "metrocount" : "bt";
+  const result = resultByTab[uploadTabKey] ?? null;
+  const postUploadMinimalUi = postUploadMinimalUiByTab[uploadTabKey] ?? false;
+
+  useEffect(() => {
+    uploadResultTabRef.current = uploadTabKey;
+  }, [uploadTabKey]);
+
+  const setResult = useCallback((valueOrUpdater) => {
+    const key = uploadResultTabRef.current;
+    setResultByTab((prev) => {
+      const current = prev[key] ?? null;
+      const next = typeof valueOrUpdater === "function" ? valueOrUpdater(current) : valueOrUpdater;
+      if (next === current) return prev;
+      return { ...prev, [key]: next };
+    });
+  }, []);
+
+  const setPostUploadMinimalUi = useCallback((valueOrUpdater) => {
+    const key = uploadResultTabRef.current;
+    setPostUploadMinimalUiByTab((prev) => {
+      const current = prev[key] ?? false;
+      const next = typeof valueOrUpdater === "function" ? valueOrUpdater(current) : valueOrUpdater;
+      if (next === current) return prev;
+      return { ...prev, [key]: next };
+    });
+  }, []);
 
   const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
   const manualCountProject = useMemo(
@@ -542,7 +570,7 @@ export function useBtUpload(shell = {}) {
     if (fileItems.length > 0) return true;
     if (isMetrocountUpload && metrocountAllFileItems.length > 0) return true;
     if (projectId.trim() || locationId.trim()) return true;
-    if (result) return true;
+    if (resultByTab.bt || resultByTab.metrocount) return true;
     if (retryQueue.length > 0) return true;
     if (showConfirmModal || showMetrocountExistingModal) return true;
     if (metrocountAnyPrevalidationChecking) return true;
@@ -556,7 +584,8 @@ export function useBtUpload(shell = {}) {
     metrocountAllFileItems.length,
     projectId,
     locationId,
-    result,
+    resultByTab.bt,
+    resultByTab.metrocount,
     retryQueue.length,
     showConfirmModal,
     showMetrocountExistingModal,
@@ -775,8 +804,10 @@ export function useBtUpload(shell = {}) {
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
 
   const resetUploadSession = () => {
+    const key = uploadResultTabRef.current;
     setBannerAlert(null);
-    setResult(null);
+    setResultByTab((prev) => ({ ...prev, [key]: null }));
+    setPostUploadMinimalUiByTab((prev) => ({ ...prev, [key]: false }));
     setRetryQueue([]);
     setClientHint("");
     setUploadProgress(null);
@@ -785,8 +816,10 @@ export function useBtUpload(shell = {}) {
     setMetrocountNetworkRetryReady(false);
     setMetrocountRetryRequested(false);
     metrocountAbortRequestedRef.current = false;
-    resetDbValidation();
-    resetDataVisual();
+    if (key === "bt") {
+      resetDbValidation();
+      resetDataVisual();
+    }
   };
 
   const clearMetrocountNetworkIssue = useCallback(() => {
@@ -1290,6 +1323,7 @@ export function useBtUpload(shell = {}) {
    *   skip the "Ready to upload?" modal and upload directly when no overwrite review needed.
    */
   const _runPrepareBtUpload = async ({ skipReadyConfirm = false } = {}) => {
+    uploadResultTabRef.current = "bt";
     setLoading(true);
     setBannerAlert(null);
     setResult(null);
@@ -1418,6 +1452,7 @@ export function useBtUpload(shell = {}) {
       });
       return;
     }
+    uploadResultTabRef.current = "metrocount";
     const requestId = newRequestId();
     setLoading(true);
     setBannerAlert(null);
@@ -1669,6 +1704,7 @@ export function useBtUpload(shell = {}) {
 
     if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || csvValidating || !csvValidationOk) return;
 
+    uploadResultTabRef.current = isMetrocountUpload ? "metrocount" : "bt";
     const requestId = newRequestId();
     const loadingAlready = Boolean(reviewChoices?.loadingAlready);
     if (!loadingAlready) {

@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.db import get_session_factory
-from app.models.generator import DimJobTrans
+from app.models.db import DimJobTrans
 from app.services.async_contracts import AsyncJobEnvelope, AsyncJobType
 from app.services.rabbitmq_client import publish_message
 
