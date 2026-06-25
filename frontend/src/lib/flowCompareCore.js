@@ -11,6 +11,25 @@ export const SLOT_LAYOUT = {
   ST: { row: 4, col: 3, label: "ST" },
 };
 
+/** Fractional position of each flow slot inside the 5×5 intersection block. */
+export const SLOT_COORDS = {
+  NL: { x: 0.34, y: 0.10 },
+  NT: { x: 0.66, y: 0.10 },
+  WL: { x: 0.13, y: 0.36 },
+  WT: { x: 0.13, y: 0.58 },
+  EL: { x: 0.87, y: 0.36 },
+  ET: { x: 0.87, y: 0.58 },
+  SL: { x: 0.34, y: 0.90 },
+  ST: { x: 0.66, y: 0.90 },
+};
+
+/** Pixel center of a slot inside a flow grid (for absolute positioning). */
+export function slotPixel(mvKey, width, height) {
+  const c = SLOT_COORDS[mvKey];
+  if (!c) return { x: width / 2, y: height / 2 };
+  return { x: c.x * width, y: c.y * height };
+}
+
 const GRID_ROWS = 5;
 const GRID_MAX = GRID_ROWS - 1;
 

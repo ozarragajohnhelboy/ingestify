@@ -169,7 +169,7 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
             }}
           />
           <Area
-            type="monotone"
+            type="linear"
             dataKey="count"
             name={movement || "count"}
             stroke={colors.accentStroke}
@@ -179,21 +179,6 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
             activeDot={{ r: 4, fill: colors.accentStroke }}
             connectNulls={false}
           />
-          {volumeChart.changeSegments.map((segment) => (
-            <Line
-              key={segment.key}
-              type="linear"
-              dataKey={segment.key}
-              stroke={BT_VIS_ANOMALY}
-              strokeWidth={4}
-              fill="none"
-              dot={false}
-              activeDot={false}
-              connectNulls={false}
-              isAnimationActive={false}
-              legendType="none"
-            />
-          ))}
           {(volumeChart.flatSegments || []).map((segment) => (
             <Line
               key={segment.key}
@@ -205,6 +190,21 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
               dot={false}
               activeDot={false}
               connectNulls
+              isAnimationActive={false}
+              legendType="none"
+            />
+          ))}
+          {volumeChart.changeSegments.map((segment) => (
+            <Line
+              key={segment.key}
+              type="linear"
+              dataKey={segment.key}
+              stroke={BT_VIS_ANOMALY}
+              strokeWidth={4}
+              fill="none"
+              dot={false}
+              activeDot={false}
+              connectNulls={false}
               isAnimationActive={false}
               legendType="none"
             />

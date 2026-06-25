@@ -91,14 +91,16 @@ function detectFlatlines(points) {
     for (let k = i - 1; k >= 0 && pre.length < FLATLINE_PRE_WINDOW; k -= 1) {
       if (Number.isFinite(points[k].value)) pre.push(points[k].value);
     }
-    const preLevel = pre.length ? pre.reduce((a, b) => a + b, 0) / pre.length : 0;
-    if (runLen >= FLATLINE_MIN_RUN && preLevel >= FLATLINE_MIN_BASELINE) {
+    const preLevel = pre.length ? pre.reduce((a, b) => a + b, 0) / pre.length : NaN;
+    if (runLen >= FLATLINE_MIN_RUN && Number.isFinite(preLevel) && preLevel >= FLATLINE_MIN_BASELINE) {
       segments.push({
-        startIndex: i,
-        endIndex: j,
+        startIndex: points[i].index,
+        endIndex: points[j].index,
+        startLocal: i,
+        endLocal: j,
         length: runLen,
         label: points[i].label,
-        baseline: preLevel,
+        baseline: Math.max(preLevel, 0),
       });
     }
     i = j + 1;

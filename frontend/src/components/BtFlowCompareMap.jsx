@@ -21,6 +21,7 @@ import {
   OUT_OF_SCOPE_PIN_MESSAGE,
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
+import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 
 const FLOW_COMPARE_HELP_LINES = [
   "Search an address, then click Go (or pick a suggestion) to move the map.",
@@ -94,9 +95,6 @@ function getPinOffset() {
   return { x: -(POPUP_W / 2), y: -PIN_H };
 }
 
-function onlyDigits(value) {
-  return String(value || "").replace(/\D/g, "");
-}
 
 // SVG teardrop pin — tip at the bottom-center
 function PinSVG({ fillColor }) {
@@ -282,32 +280,20 @@ function PinMarker({
                 {OUT_OF_SCOPE_PIN_MESSAGE}
               </p>
             ) : visibleSlots.length > 0 ? (
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 px-3 py-3">
-                {visibleSlots.map((slotKey) => (
-                  <div key={slotKey} className="flex items-center justify-between gap-2">
-                    <span
-                      className={`text-[10px] font-semibold uppercase tracking-wide ${
-                        d ? "text-slate-400" : "text-slate-500"
-                      }`}
-                    >
-                      {slotKey}
-                    </span>
-                    <input
-                      type="text"
-                      inputMode={values?.[slotKey] === "null" ? "text" : "numeric"}
-                      value={values?.[slotKey] ?? ""}
-                      readOnly={values?.[slotKey] === "null"}
-                      onChange={(e) => {
-                        if (values?.[slotKey] === "null") return;
-                        onValueChange(slotKey, onlyDigits(e.target.value));
-                      }}
-                      onMouseDown={stopMapClick}
-                      onClick={stopMapClick}
-                      className={`w-14 rounded border text-center text-xs font-mono tabular-nums py-1 focus:outline-none focus:ring-1 ${theme.input} ${theme.inputFocus}`}
-                      aria-label={`${displayName || pinCode} ${slotKey}`}
-                    />
-                  </div>
-                ))}
+              <div className="px-3 py-3">
+                <FlowSlotGrid
+                  values={values}
+                  visibleSlots={visibleSlots}
+                  centerLabel={pinCode || editName || "—"}
+                  onValueChange={onValueChange}
+                  onMouseDown={stopMapClick}
+                  onClick={stopMapClick}
+                  theme={theme}
+                  d={d}
+                  width={228}
+                  height={200}
+                  ariaPrefix={displayName || pinCode || ""}
+                />
               </div>
             ) : (
               <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
@@ -570,8 +556,10 @@ function MapIteratePanel({ iteratePairs, selectedCount, theme, d }) {
 
 const INTERSECTION_ZOOM = 19;
 const ALL_LOCATIONS_KEY = "all";
-/** Larger padding = more zoomed out when fitting every project location. */
-const FIT_BOUNDS_PADDING = 52;
+/** Map viewport only — tighter than before; pin data scope uses boundsFromCoords separately. */
+const FIT_BOUNDS_PADDING = 24;
+/** After fitBounds, don't zoom out past this (restores closer All locations view). */
+const ALL_LOCATIONS_MIN_ZOOM = 16;
 
 function ProjectLocationSelect({
   projectId,
@@ -939,8 +927,15 @@ export default function BtFlowCompareMap({
     const bounds = new window.google.maps.LatLngBounds();
     coords.forEach((coord) => bounds.extend({ lat: coord.lat, lng: coord.lng }));
     mapRef.current.fitBounds(bounds, FIT_BOUNDS_PADDING);
+    let mz = mapRef.current.getZoom();
+    if (mz != null && mz < ALL_LOCATIONS_MIN_ZOOM) {
+      mz = ALL_LOCATIONS_MIN_ZOOM;
+      mapRef.current.setZoom(mz);
+      const lat = coords.reduce((sum, c) => sum + c.lat, 0) / coords.length;
+      const lng = coords.reduce((sum, c) => sum + c.lng, 0) / coords.length;
+      mapRef.current.panTo({ lat, lng });
+    }
     const mc = mapRef.current.getCenter();
-    const mz = mapRef.current.getZoom();
     if (mc) setCenter({ lat: mc.lat(), lng: mc.lng() });
     if (mz != null) setZoom(mz);
   }, [navigateMapTo]);

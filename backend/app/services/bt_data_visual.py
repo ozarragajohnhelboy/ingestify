@@ -240,8 +240,10 @@ def get_data_visual_series(
             # Build series per movement
             series: dict[str, dict] = {}
             for movement in movements:
+                # Missing movement+interval rows are null (not 0) so the frontend
+                # anomaly detector skips gaps like TRJ does for missing files.
                 values = [
-                    lookup[movement][iv] if iv in lookup[movement] else 0
+                    lookup[movement][iv] if iv in lookup[movement] else None
                     for iv in intervals_sorted
                 ]
                 drops = _detect_sudden_drops(values)
