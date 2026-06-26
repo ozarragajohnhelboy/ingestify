@@ -597,6 +597,10 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
 }) {
   const sync = useSyncedHeatmapGroup();
   const totalColor = d ? "#93c5fd" : "#dbeafe";
+  // Zero cells match the Volume/Class Overview grids' light-green "real zero"
+  // box (see `heatZero` in TrjAnalytics) rather than the speed scale's solid
+  // green, so a 0 reads the same across every Overview heatmap.
+  const heatZero = d ? "rgba(34,197,94,0.28)" : "#dcfce7";
 
   const columns = useMemo(
     () => [
@@ -632,11 +636,11 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
       value: val,
       display: val === 0 ? "0" : fmtHeatVal(val),
       missing: row.missing,
-      color: speedHeatColor(val, speedDist.max),
+      color: val > 0 ? speedHeatColor(val, speedDist.max) : heatZero,
       primary: `${val.toLocaleString()} veh`,
       secondary: `${SPEED_DIST_BINS[c].label} mph`,
     };
-  }, [speedDist, totalColor, TOTAL_COL]);
+  }, [speedDist, totalColor, heatZero, TOTAL_COL]);
 
   const getPctCell = useCallback((r, c) => {
     const row = speedDist.rows[r];
@@ -655,11 +659,11 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
       value: pct,
       display: pct === 0 ? "0" : pct.toFixed(1),
       missing: row.missing,
-      color: speedHeatColor(pct, speedDist.maxPct),
+      color: pct > 0 ? speedHeatColor(pct, speedDist.maxPct) : heatZero,
       primary: pct >= 0.05 ? `${pct.toFixed(1)}%` : "0%",
       secondary: `${row.counts[c].toLocaleString()} of ${row.total.toLocaleString()} veh · ${SPEED_DIST_BINS[c].label} mph`,
     };
-  }, [speedDist, totalColor, TOTAL_COL]);
+  }, [speedDist, totalColor, heatZero, TOTAL_COL]);
 
   const shared = {
     d, card, secTitle, heatGradient, missingCellBg, accentColor,
@@ -1081,6 +1085,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [statHover, setStatHover] = useState(null);
   // Selected day in the Statistics-per-Day section (one day shown at a time).
   const [statDayKey, setStatDayKey] = useState(null);
+  // Selected day for the Time of Day Distribution chart ("all" = every day).
+  const [todDayKey, setTodDayKey] = useState("all");
   // Interval Coverage interactive tooltip: hovering a 15-min cell surfaces its
   // status, volume, and the validation issues (with source files) for that slot.
   // { day, slotIdx, slot, x, y }
@@ -1369,12 +1375,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
+      // Filter to the selected day (dayKey matches dailyStatistics' raw date).
+      if (todDayKey !== "all" && String(r.interval_start).slice(0, 10) !== todDayKey) continue;
       let hour = new Date(r.interval_start).getUTCHours();
       if (kind === "class") hour = (hour + 1) % 24;
       byHour[hour] += r.count_value ?? 0;
     }
     return byHour.map((count, h) => ({ label: fmtHour(h), count }));
-  }, [rows, kind]);
+  }, [rows, kind, todDayKey]);
 
   // ── Heatmap: grid[hour][dayOfWeek] ────────────────────────────────
   const heatmap = useMemo(() => {
@@ -3742,35 +3750,6 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
-
-              {/* Time of Day Distribution (24-hour volume profile) */}
-              <div className={`${card} p-4 ${movementDistribution.length > 0 ? "lg:col-span-2" : ""}`}>
-                <p className={secTitle}>Time of Day Distribution</p>
-                <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={hourOfDayDistribution} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: axisColor, fontSize: 9 }}
-                      tickLine={false}
-                      axisLine={false}
-                      interval={1}
-                    />
-                    <YAxis
-                      tick={{ fill: axisColor, fontSize: 10 }}
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                    <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
-                    <Bar dataKey="count" name="vehicles" fill={d ? "#f59e0b" : "#d97706"} radius={[3, 3, 0, 0]}>
-                      <LabelList
-                        dataKey="count"
-                        content={makePctLabel(hourOfDayDistribution.reduce((s, x) => s + x.count, 0), labelColor)}
-                      />
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
             </div>
           )}
 
@@ -3883,7 +3862,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
               </div>
 
-              {/* Peak Hours + Distribution side by side */}
+              {/* Peak Hours + Time of Day Distribution side by side */}
               <div className="flex flex-col lg:flex-row gap-4">
                 {/* Peak Hours Analysis */}
                 <div className={`${card} p-4 w-full lg:w-[20%]`}>
@@ -3907,54 +3886,61 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 </div>
               </div>
 
-              {/* Hourly Distribution */}
+              {/* Time of Day Distribution (24-hour volume profile) */}
                 <div className={`${card} p-4 w-full lg:w-[80%] flex flex-col`}>
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                <p className={secTitle}>{timeMode === "raw" ? "Interval Distribution" : "Hourly Distribution (24-Hour)"}</p>
-                    {intervalDistMissingSpans.length > 0 && (
-                      <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                        d ? "bg-slate-700/40 border-slate-500/50 text-slate-300" : "bg-slate-100 border-slate-300 text-slate-600"
-                      }`}>
-                        {intervalDistMissingSpans.length} missing file gap{intervalDistMissingSpans.length === 1 ? "" : "s"}
-                      </span>
-                    )}
+                  <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
+                    <p className={`${secTitle} !mb-0`}>Time of Day Distribution</p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {[{ dayKey: "all", shortLabel: "All" }, ...dailyStatistics].map((dd) => {
+                        const active = dd.dayKey === todDayKey
+                          || (todDayKey !== "all" && !dailyStatistics.some((x) => x.dayKey === todDayKey) && dd.dayKey === "all");
+                        return (
+                          <button
+                            key={dd.dayKey}
+                            type="button"
+                            onClick={() => setTodDayKey(dd.dayKey)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 ${
+                              active
+                                ? (d ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40" : "bg-sky-100 text-sky-700 ring-1 ring-sky-300")
+                                : (d ? "bg-slate-700/40 text-slate-400 hover:bg-slate-700/70 hover:text-slate-200" : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700")
+                            }`}
+                          >
+                            {dd.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                   <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
                     <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={hourlyVolumeData} margin={{ top: 4, right: 4, bottom: timeMode === "raw" ? 60 : 0, left: -10 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                        {intervalDistMissingSpans.map((span, i) => (
-                          <ReferenceArea
-                            key={`interval-missing-${i}`}
-                            x1={span.x1}
-                            x2={span.x2}
-                            ifOverflow="extendDomain"
-                            fill={d ? "rgba(148,163,184,0.22)" : "rgba(100,116,139,0.16)"}
-                            stroke={d ? "rgba(148,163,184,0.7)" : "rgba(100,116,139,0.6)"}
-                            strokeDasharray="4 3"
-                          />
-                        ))}
-                    <XAxis
-                      dataKey="hour"
-                      tick={{ fill: axisColor, fontSize: 9 }}
-                      tickLine={false}
-                      axisLine={false}
-                      angle={timeMode === "raw" ? -90 : 0}
-                      textAnchor={timeMode === "raw" ? "end" : "middle"}
-                      height={timeMode === "raw" ? 70 : 30}
-                      interval={timeMode === "raw" ? "preserveStartEnd" : 1}
-                    />
-                    <YAxis
-                      tick={{ fill: axisColor, fontSize: 10 }}
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                        <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
-                    <Bar dataKey="count" name="vehicles" fill={d ? "#ec4899" : "#db2777"} radius={[2, 2, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+                    <BarChart data={hourOfDayDistribution} margin={{ top: 30, right: 4, bottom: 16, left: -10 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: axisColor, fontSize: 9 }}
+                        tickLine={false}
+                        axisLine={false}
+                        interval={0}
+                        angle={-45}
+                        textAnchor="end"
+                        height={44}
+                      />
+                      <YAxis
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
+                      <Bar dataKey="count" name="vehicles" fill={d ? "#f59e0b" : "#d97706"} radius={[3, 3, 0, 0]}>
+                        <LabelList
+                          dataKey="count"
+                          content={makePctLabel(hourOfDayDistribution.reduce((s, x) => s + x.count, 0), labelColor)}
+                        />
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                  </div>
+                </div>
               </div>
 
               {/* ── Statistics per Day ──────────────────────────────── */}
@@ -4029,13 +4015,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                               </thead>
                               {day.blocks.map((blk) => {
                                 const accent = winColor[blk.key];
-                                // Highlight the actual 60-min peak window (the
-                                // "Peak Hour" the table shows), not the whole
-                                // period definition. Fall back to the full
-                                // window only if no peak was found.
+                                // Hovering a stats block lights up its entire
+                                // half-day in the chart (AM = 12 AM–12 PM, PM =
+                                // 12 PM–12 AM), peak window included; the other
+                                // half drops to the plain blue baseline.
+                                const isAm = blk.key.startsWith("am");
                                 const peakStart = blk.covered ? blk.cols.TOTAL?.peakStart ?? null : null;
-                                const hStart = peakStart != null ? peakStart : blk.startSlot;
-                                const hEnd = peakStart != null ? peakStart + 4 : blk.endSlot;
                                 const blkActive = range && range.key === blk.key;
                                 return (
                                   <tbody
@@ -4045,8 +4030,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                       setStatHover({
                                         dayKey: day.dayKey,
                                         key: blk.key,
-                                        start: hStart,
-                                        end: hEnd,
+                                        start: isAm ? 0 : 48,
+                                        end: isAm ? 48 : 96,
+                                        peakStart,
+                                        peakEnd: peakStart != null ? peakStart + 4 : null,
                                       })
                                     }
                                     onMouseLeave={() => setStatHover(null)}
@@ -4156,6 +4143,19 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                     strokeDasharray="4 3"
                                   />
                                 ))}
+                                {/* Accent band over the hovered block's 60-min
+                                    peak window — marks the peak bars instead of a
+                                    glow; the rest of the half-day just dims. */}
+                                {range?.peakStart != null && (
+                                  <ReferenceArea
+                                    x1={day.intervals[range.peakStart]?.label}
+                                    x2={day.intervals[range.peakEnd - 1]?.label}
+                                    ifOverflow="extendDomain"
+                                    fill={winColor[range.key]}
+                                    fillOpacity={d ? 0.22 : 0.16}
+                                    stroke="none"
+                                  />
+                                )}
                                 <XAxis
                                   dataKey="label"
                                   tick={{ fill: axisColor, fontSize: 9 }}
@@ -4177,31 +4177,34 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                                   activeBar={{ stroke: d ? "#e2e8f0" : "#334155", strokeWidth: 1.5 }}
                                 >
                                   {day.intervals.map((it, i) => {
-                                    const inRange = !range || (i >= range.start && i < range.end);
                                     // A slot can fall in two windows (a half's
-                                    // period peak == its rush peak). Fill with
-                                    // the more specific rush-peak color and
-                                    // outline in the period color so the overlap
-                                    // stays visible; otherwise just fill.
+                                    // period peak == its rush peak). Default
+                                    // (no hover): fill with the rush-peak color
+                                    // and outline in the period color so the
+                                    // overlap stays visible; otherwise blue base.
                                     const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
                                     const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
-                                    // While hovering a block, paint its window in
-                                    // that block's own color (drop the overlap
-                                    // outline) so the highlight matches the row.
-                                    const hovered = range && inRange;
-                                    const fill = hovered
-                                      ? winColor[range.key]
-                                      : it.wins.length ? winColor[peakWin ?? periodWin] : barBase;
-                                    const stroke = hovered ? undefined : (peakWin && periodWin ? winColor[periodWin] : undefined);
+                                    const baseFill = it.wins.length ? winColor[peakWin ?? periodWin] : barBase;
+                                    const baseStroke = peakWin && periodWin ? winColor[periodWin] : undefined;
+                                    // While hovering a stats block, only that
+                                    // block's own peak bars keep their accent
+                                    // color (and carry the peak band above);
+                                    // every other bar drops to the neutral blue
+                                    // base. The hovered half-day stays at full
+                                    // strength; the opposite half fades back.
+                                    const inRange = !range || (i >= range.start && i < range.end);
+                                    const isHoveredPeak = range && it.wins.includes(range.key);
+                                    const fill = !range ? baseFill : isHoveredPeak ? winColor[range.key] : barBase;
+                                    const stroke = !range ? baseStroke : undefined;
+                                    const fillOpacity = !range || inRange ? 1 : 0.15;
                                     return (
                                       <Cell
                                         key={i}
                                         fill={fill}
                                         stroke={stroke}
                                         strokeWidth={stroke ? 2 : undefined}
-                                        fillOpacity={inRange ? 1 : 0.15}
-                                        strokeOpacity={inRange ? 1 : 0.15}
-                                        style={{ transition: "fill-opacity 150ms ease" }}
+                                        fillOpacity={fillOpacity}
+                                        style={{ transition: "fill 150ms ease, fill-opacity 150ms ease" }}
                                       />
                                     );
                                   })}
