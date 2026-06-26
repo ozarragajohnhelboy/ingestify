@@ -70,7 +70,8 @@ export default function AnalyticsSearchForm({
             />
           </div>
         ) : null}
-        <div className="sm:col-span-1 flex items-end">
+        <div className="sm:col-span-1 flex flex-col">
+          <p className="hidden sm:block text-xs font-semibold uppercase tracking-wider mb-1 invisible" aria-hidden="true">&nbsp;</p>
           <button
             type="button"
             onClick={onSearch}
