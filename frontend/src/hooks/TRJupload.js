@@ -677,7 +677,7 @@ export function useTrjUpload({
   const onCloseDbValidation = () => setDbValidationOpen(false);
 
   const onRecheckDbValidation = () => {
-    if (!dbValidationLoading) void runTrjDbValidation();
+    if (!dbValidationLoading) void runTrjDbValidation(null);
   };
 
   const onToggleDbValidationAck = (objectName, checked) => {
