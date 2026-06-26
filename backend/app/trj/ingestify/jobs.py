@@ -99,21 +99,46 @@ async def ingest_trj_files_async(
             False,
         )
 
+    def _emit_progress(*, current_file: str | None = None, phase: str = "processing", percent: float | None = None) -> None:
+        if not progress_callback:
+            return
+        processed = len(ingested_objects) + len(skipped_objects)
+        progress_callback(
+            {
+                "stage": phase,
+                "processed_files": processed,
+                "total_files": len(blobs),
+                "current_file": current_file,
+                "trajectory_count": total_rows,
+                "skipped_file_count": len(skipped_objects),
+                "percent": round(percent if percent is not None else ((processed / len(blobs)) * 100), 2)
+                if blobs
+                else 0,
+            }
+        )
+
     async def _ingest_blob(blob: Any) -> None:
         nonlocal first_trans_id, total_rows, timed_file_count
         if cancel_check and cancel_check():
             raise InterruptedError("TRJ ingest canceled by user.")
         object_name = str(getattr(blob, "name", "") or "")
+        file_label = Path(object_name).name or object_name
         async with sem:
             read_s = parse_s = db_s = 0.0
             try:
+                if progress_callback:
+                    _emit_progress(current_file=file_label, phase="reading")
                 t0 = time.perf_counter()
                 file_bytes = await asyncio.to_thread(_blob_bytes, blob)
                 read_s = time.perf_counter() - t0
+                if len(blobs) == 1:
+                    _emit_progress(current_file=file_label, phase="parsing", percent=35)
 
                 t0 = time.perf_counter()
                 upload_form = await _parse_form(file_bytes, object_name)
                 parse_s = time.perf_counter() - t0
+                if len(blobs) == 1:
+                    _emit_progress(current_file=file_label, phase="writing", percent=70)
 
                 if not upload_form.validation_status:
                     async with result_lock:
@@ -121,6 +146,7 @@ async def ingest_trj_files_async(
                         stage_totals_s["read"] += read_s
                         stage_totals_s["parse"] += parse_s
                         timed_file_count += 1
+                    _emit_progress(current_file=file_label)
                     return
 
                 t0 = time.perf_counter()
@@ -163,20 +189,7 @@ async def ingest_trj_files_async(
                     stage_totals_s["parse"] += parse_s
                     stage_totals_s["db"] += db_s
                     timed_file_count += 1
-                    if progress_callback:
-                        progress_callback(
-                            {
-                                "stage": "processing",
-                                "processed_files": len(ingested_objects) + len(skipped_objects),
-                                "total_files": len(blobs),
-                                "current_file": Path(object_name).name,
-                                "trajectory_count": total_rows,
-                                "skipped_file_count": len(skipped_objects),
-                                "percent": round(
-                                    ((len(ingested_objects) + len(skipped_objects)) / len(blobs)) * 100, 2
-                                ),
-                            }
-                        )
+                _emit_progress(current_file=file_label)
             except InterruptedError:
                 raise
             except Exception as exc:
@@ -187,6 +200,7 @@ async def ingest_trj_files_async(
                     stage_totals_s["parse"] += parse_s
                     stage_totals_s["db"] += db_s
                     timed_file_count += 1
+                _emit_progress(current_file=file_label)
 
     if progress_callback:
         progress_callback(

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import uuid
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from google.api_core.exceptions import NotFound
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -502,6 +504,93 @@ async def ingest_trj_endpoint(
             status_code=500,
             detail=f"TRJ ingest failed: {exc}",
         ) from exc
+
+
+@router.post("/stream")
+@limiter.limit(_RL_TRJ_INGEST)
+async def ingest_trj_stream_endpoint(
+    request: Request,
+    body: TrjIngestRequest,
+) -> StreamingResponse:
+    """Stream TRJ ingest progress as NDJSON, then the final result."""
+    startup_error = getattr(request.app.state, "ingestify_startup_error", None)
+    if startup_error:
+        raise HTTPException(status_code=503, detail=f"TRJ ingest unavailable: {startup_error}")
+    runtime = getattr(request.app.state, "ingestify_runtime", None)
+
+    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+    disconnected = {"flag": False}
+
+    def progress_callback(progress: dict[str, Any]) -> None:
+        queue.put_nowait(("progress", progress))
+
+    async def watch_disconnect() -> None:
+        while not disconnected["flag"]:
+            if await request.is_disconnected():
+                disconnected["flag"] = True
+                return
+            await asyncio.sleep(0.5)
+
+    async def run_ingest() -> None:
+        try:
+            result = await ingest_trj_files_async(
+                project_id=body.project_id,
+                location_id=body.location_id,
+                source_prefix=body.source_prefix,
+                source_prefixes=body.source_prefixes,
+                created_by=getattr(request.state, "created_by", None),
+                runtime=runtime,
+                progress_callback=progress_callback,
+                cancel_check=lambda: disconnected["flag"],
+            )
+            await queue.put(("result", result))
+        except InterruptedError:
+            await queue.put(("error", {"status": 499, "detail": "TRJ ingest canceled by user."}))
+        except FileNotFoundError as exc:
+            await queue.put(("error", {"status": 404, "detail": str(exc)}))
+        except ValueError as exc:
+            await queue.put(("error", {"status": 400, "detail": str(exc)}))
+        except Exception as exc:
+            logger.exception("TRJ stream ingest failed")
+            await queue.put(("error", {"status": 500, "detail": f"TRJ ingest failed: {exc}"}))
+
+    async def event_generator():
+        disconnect_task = asyncio.create_task(watch_disconnect())
+        ingest_task = asyncio.create_task(run_ingest())
+        try:
+            while True:
+                if disconnected["flag"]:
+                    ingest_task.cancel()
+                    break
+                try:
+                    event_type, payload = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    if ingest_task.done():
+                        break
+                    continue
+                line = json.dumps({"event": event_type, "data": payload}, default=str)
+                yield f"{line}\n"
+                if event_type in {"result", "error"}:
+                    break
+        finally:
+            disconnected["flag"] = True
+            disconnect_task.cancel()
+            if not ingest_task.done():
+                ingest_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await disconnect_task
+            with contextlib.suppress(asyncio.CancelledError):
+                await ingest_task
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/detect", response_model=TrjDetectResponse)

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import {
   abandonTrjIngestForRetry,
+  applyTrjIngestProgress,
   cancelTrjIngest,
   cancelTrjIngestOnPageClose,
   detectTrjFiles,
@@ -152,6 +153,9 @@ export function useTrjUpload({
   // the "connection restored" message after an actual disconnect (not for the
   // job-not-found case, where the connection was never lost).
   const trjWasDisconnectedRef = useRef(false);
+  // True while sync /trj-ingest/stream is in flight — skip side connectivity probes
+  // that false-fail when the backend is busy processing hundreds of TRJ files.
+  const trjSyncIngestActiveRef = useRef(false);
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
   const [trjProgress, setTrjProgress] = useState(0);
@@ -304,6 +308,7 @@ export function useTrjUpload({
     setTrjConnectionOk(true);
     trjProbeFailuresRef.current = 0;
     trjWasDisconnectedRef.current = false;
+    trjSyncIngestActiveRef.current = false;
     setTrjProgress(0);
     setTrjStatusLabel("");
     setCanceling(false);
@@ -538,6 +543,14 @@ export function useTrjUpload({
   useEffect(() => {
     const cancelActiveTrjJob = () => {
       if (!trjProcessingRef.current || trjCancelOnCloseSentRef.current) return;
+      if (trjSyncIngestActiveRef.current) {
+        trjCancelOnCloseSentRef.current = true;
+        trjWaitGenerationRef.current += 1;
+        abortTrjWait();
+        trjSyncIngestActiveRef.current = false;
+        trjProcessingRef.current = false;
+        return;
+      }
       const jobId = trjJobIdRef.current;
       if (!jobId) return;
       trjCancelOnCloseSentRef.current = true;
@@ -770,9 +783,13 @@ export function useTrjUpload({
 
   useEffect(() => {
     if (!isTrjUpload || (!loading && !trjRetryContext)) return undefined;
+    // Sync ingest keeps one long-lived stream open; the backend may not answer
+    // lightweight side probes in time even though the stream is healthy.
+    if (trjSyncIngestActiveRef.current) return undefined;
     let stopped = false;
 
     const runProbe = async () => {
+      if (trjSyncIngestActiveRef.current) return;
       if (trjProbeRunningRef.current) return;
       trjProbeRunningRef.current = true;
       const ok = await probeAppConnection(2500);
@@ -841,6 +858,7 @@ export function useTrjUpload({
     trjProcessingRef.current = true;
     trjCancelOnCloseSentRef.current = false;
     trjJobIdRef.current = "";
+    trjSyncIngestActiveRef.current = true;
     // Stop any previous (now superseded) wait so it can't keep polling for an
     // hour, then start a fresh abort scope for this run.
     abortTrjWait();
@@ -860,14 +878,27 @@ export function useTrjUpload({
 
     try {
       setTrjStatusLabel("Reading TRJ files from GCS...");
-      setTrjProgress(18);
-      const data = await ingestTrjFromGcs(requestPayload, requestId, waitController.signal);
+      setTrjProgress(0);
+      const data = await ingestTrjFromGcs(
+        requestPayload,
+        requestId,
+        waitController.signal,
+        (progress) => applyTrjIngestProgress(progress, setTrjProgress, setTrjStatusLabel),
+      );
       if (waitGeneration !== trjWaitGenerationRef.current) return;
       await handleTrjIngestSuccess(data);
     } catch (err) {
       if (waitGeneration !== trjWaitGenerationRef.current) return;
       // This run was superseded/aborted on purpose — drop it quietly.
-      if (err?.code === "JOB_WAIT_ABORTED") return;
+      if (err?.code === "JOB_WAIT_ABORTED") {
+        if (trjCancelOnCloseSentRef.current) {
+          setBannerAlert({
+            summary: "TRJ processing was canceled.",
+            technical: `Request id: ${requestId}`,
+          });
+        }
+        return;
+      }
       if (isTrjRetryableInterruptionError(err)) {
         handleTrjNetworkFailure(err, requestId);
         return;
@@ -879,6 +910,7 @@ export function useTrjUpload({
         technical: `Request id: ${requestId}`,
       });
     } finally {
+      trjSyncIngestActiveRef.current = false;
       if (waitGeneration === trjWaitGenerationRef.current) {
         trjProcessingRef.current = false;
         setLoading(false);
@@ -942,8 +974,28 @@ export function useTrjUpload({
   };
 
   const onCancelUpload = async () => {
+    if (canceling) return;
+
+    if (trjSyncIngestActiveRef.current || (trjProcessingRef.current && loading && !(trjJobIdRef.current || trjJobId))) {
+      trjCancelOnCloseSentRef.current = true;
+      setCanceling(true);
+      trjWaitGenerationRef.current += 1;
+      abortTrjWait();
+      trjSyncIngestActiveRef.current = false;
+      trjProcessingRef.current = false;
+      setLoading(false);
+      setCanceling(false);
+      setTrjProgress(0);
+      setTrjStatusLabel("");
+      setBannerAlert({
+        summary: "TRJ processing was canceled.",
+        technical: trjRequestIdRef.current ? `Request id: ${trjRequestIdRef.current}` : "",
+      });
+      return;
+    }
+
     const jobId = trjJobIdRef.current || trjJobId;
-    if (!jobId || canceling) return;
+    if (!jobId) return;
     trjCancelOnCloseSentRef.current = true;
     setCanceling(true);
     try {

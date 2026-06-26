@@ -340,14 +340,116 @@ function rethrowTrjApiError(err) {
   throw wrapped;
 }
 
-export async function ingestTrjFromGcs(payload, requestId, signal) {
+function trjIngestAuthHeaders(requestId) {
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/x-ndjson",
+    ...correlationHeaders(requestId),
+  };
+  const token = sessionStorage.getItem("bt_jwt");
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function trjProgressLabel(progress) {
+  const stage = String(progress?.stage || "").toLowerCase();
+  const current = progress?.current_file;
+  const processed = Number(progress?.processed_files) || 0;
+  const total = Number(progress?.total_files) || 0;
+  if (stage === "completed") return "TRJ ingest complete.";
+  if (stage === "reading" && current) return `Reading ${current} from GCS...`;
+  if (stage === "parsing" && current) return `Parsing ${current}...`;
+  if (stage === "writing" && current) return `Saving ${current} to database...`;
+  if (current && total > 0) return `Processing ${current} (${processed}/${total})...`;
+  if (total > 0) return `Processing TRJ files (${processed}/${total})...`;
+  return "Reading TRJ files from GCS...";
+}
+
+export function applyTrjIngestProgress(progress, setTrjProgress, setTrjStatusLabel) {
+  if (!progress || typeof setTrjProgress !== "function") return;
+  const pct = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+  setTrjProgress(pct);
+  if (typeof setTrjStatusLabel === "function") {
+    setTrjStatusLabel(trjProgressLabel(progress));
+  }
+}
+
+export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
   try {
-    const { data } = await api.post("/trj-ingest", payload, {
-      headers: correlationHeaders(requestId),
-      timeout: 60 * 60 * 1000,
+    const response = await fetch("/api/trj-ingest/stream", {
+      method: "POST",
+      headers: trjIngestAuthHeaders(requestId),
+      body: JSON.stringify(payload),
+      credentials: "same-origin",
       signal,
     });
-    return data;
+
+    if (!response.ok) {
+      let detail = `TRJ ingest failed (${response.status})`;
+      try {
+        const body = await response.json();
+        detail = body?.detail || detail;
+      } catch {
+        try {
+          detail = (await response.text()) || detail;
+        } catch {
+          // Keep default detail.
+        }
+      }
+      const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      if (response.status === 404) err.code = "TRJ_NOT_FOUND";
+      throw err;
+    }
+
+    if (!response.body) {
+      throw new Error("TRJ ingest stream unavailable.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let result = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const message = JSON.parse(trimmed);
+        if (message.event === "progress") {
+          onProgress?.(message.data);
+          continue;
+        }
+        if (message.event === "result") {
+          result = message.data;
+          continue;
+        }
+        if (message.event === "error") {
+          const detail = message.data?.detail || "TRJ ingest failed.";
+          const err = new Error(detail);
+          if (Number(message.data?.status) === 404) err.code = "TRJ_NOT_FOUND";
+          throw err;
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      const message = JSON.parse(buffer.trim());
+      if (message.event === "progress") onProgress?.(message.data);
+      if (message.event === "result") result = message.data;
+      if (message.event === "error") {
+        throw new Error(message.data?.detail || "TRJ ingest failed.");
+      }
+    }
+
+    if (!result) {
+      throw new Error("TRJ ingest ended without a result.");
+    }
+    return result;
   } catch (err) {
     rethrowTrjApiError(err);
   }

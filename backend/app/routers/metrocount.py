@@ -19,7 +19,6 @@ from app.metrocount.mc_parse import (
     validate_mc_preupload_file,
     validate_mc_filename,
 )
-from app.metrocount.ingestify.jobs import process_metrocount_bulk_async
 from app.rate_limit import limiter
 from app.services import job_trans_store
 
@@ -279,6 +278,8 @@ async def process_txt_files_bulk(
 
     processed_rows: list[dict[str, Any]] = list(rejected)
     if payloads:
+        from app.metrocount.ingestify.jobs import process_metrocount_bulk_async
+
         outcome = await process_metrocount_bulk_async(
             files=payloads,
             project_ref=project_ref,

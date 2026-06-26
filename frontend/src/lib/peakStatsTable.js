@@ -356,11 +356,8 @@ function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin) 
     let bestSum = -1;
     let bestStart = -1;
     if (inRange.length < BT_PEAK_WINDOW_SLOTS) {
-      const sum = sumNumbers(inRange.map((row) => columnValueAtRow(row, colId, groups)));
-      if (sum > 0) {
-        bestSum = sum;
-        bestStart = 0;
-      }
+      bestStart = -1;
+      bestSum = -1;
     } else {
       for (let i = 0; i <= inRange.length - BT_PEAK_WINDOW_SLOTS; i += 1) {
         const window = inRange.slice(i, i + BT_PEAK_WINDOW_SLOTS);

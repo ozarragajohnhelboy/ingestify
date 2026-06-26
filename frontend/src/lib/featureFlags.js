@@ -14,7 +14,7 @@ export const BT_GCS_APPEND_ON_REUPLOAD = true;
 export const TRJ_ANALYTICS_ENABLED = true;
 
 /** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
-export const TRJ_INGEST_TIMINGS_ENABLED = true;
+export const TRJ_INGEST_TIMINGS_ENABLED = false;
 
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED = true;
