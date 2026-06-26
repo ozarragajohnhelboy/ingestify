@@ -16,6 +16,7 @@ from app.db import get_engine
 from app.bt.bt_parse import (
     classify_count_cell,
     count_cell_text,
+    find_duplicate_time_rows,
     find_unknown_count_column_headers,
     find_unparseable_time_rows,
     floor_to_15_min,
@@ -479,6 +480,21 @@ def _unknown_columns_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
     ]
 
 
+def _duplicate_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in find_duplicate_time_rows(file_bytes)[:_MAX_ISSUES_PER_FILE]:
+        issue: dict[str, str] = {
+            "time": str(item.get("time") or "").strip(),
+            "detail": str(item.get("detail") or "Duplicate TIME (not plotted to database)").strip(),
+        }
+        line = item.get("line")
+        if line is not None:
+            issue["line"] = int(line)
+        if issue["time"]:
+            out.append(issue)
+    return out
+
+
 def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
     movement_sql = sql_coalesce_movement()
     rows = conn.execute(
@@ -537,6 +553,7 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
         )
         invalid_time_rows = _invalid_time_rows_from_bytes(file_bytes)
         unknown_columns = _unknown_columns_from_bytes(file_bytes)
+        duplicate_time_rows = _duplicate_time_rows_from_bytes(file_bytes)
     except Exception:
         return None
     return {
@@ -546,6 +563,7 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
         "invalid_numeric_cells": invalid_numeric_cells,
         "invalid_time_rows": invalid_time_rows,
         "unknown_columns": unknown_columns,
+        "duplicate_time_rows": duplicate_time_rows,
     }
 
 
@@ -733,22 +751,47 @@ def validate_job_trans_file(
             object_name=object_name,
             destination_prefix=destination_prefix,
         )
-        if not trans_id:
-            return {
-                "object_name": object_name,
-                "file_name": name,
-                "ok": False,
-                "skipped": True,
-                "skip_reason": "No database plot found for this file yet.",
-                "issues": {},
-                "issue_counts": {},
-            }
-
-        db_empty, db_decimal, db_negative, db_invalid = _db_payload_cell_issues(conn, trans_id)
         gcs_issues = _try_gcs_csv_issues(
             destination_prefix=destination_prefix,
             object_name=object_name,
         )
+
+        if not trans_id:
+            if not gcs_issues:
+                return {
+                    "object_name": object_name,
+                    "file_name": name,
+                    "ok": False,
+                    "skipped": True,
+                    "skip_reason": "No database plot found for this file yet.",
+                    "issues": {},
+                    "issue_counts": {},
+                }
+            issues = {
+                "missing_intervals": [],
+                "empty_cells": list(gcs_issues.get("empty_cells") or []),
+                "decimal_count_cells": list(gcs_issues.get("decimal_count_cells") or []),
+                "negative_count_cells": list(gcs_issues.get("negative_count_cells") or []),
+                "invalid_numeric_cells": list(gcs_issues.get("invalid_numeric_cells") or []),
+                "invalid_time_rows": list(gcs_issues.get("invalid_time_rows") or []),
+                "unknown_columns": list(gcs_issues.get("unknown_columns") or []),
+                "duplicate_time_rows": list(gcs_issues.get("duplicate_time_rows") or []),
+                "null_count_values": [],
+                "db_missing_intervals": [],
+            }
+            issue_counts = {key: len(val) for key, val in issues.items()}
+            total_issues = sum(issue_counts.values())
+            return {
+                "object_name": object_name,
+                "file_name": name,
+                "trans_id": None,
+                "ok": total_issues == 0,
+                "skipped": False,
+                "issues": issues,
+                "issue_counts": issue_counts,
+            }
+
+        db_empty, db_decimal, db_negative, db_invalid = _db_payload_cell_issues(conn, trans_id)
         has_db_source = _db_plot_has_source_cells(conn, trans_id)
 
         if gcs_issues:
@@ -782,9 +825,11 @@ def validate_job_trans_file(
 
         invalid_time_rows: list[dict[str, str]] = []
         unknown_columns: list[dict[str, str]] = []
+        duplicate_time_rows: list[dict[str, str]] = []
         if gcs_issues:
             invalid_time_rows = list(gcs_issues.get("invalid_time_rows") or [])
             unknown_columns = list(gcs_issues.get("unknown_columns") or [])
+            duplicate_time_rows = list(gcs_issues.get("duplicate_time_rows") or [])
         elif has_db_source:
             unknown_columns = _db_unknown_movements(conn, trans_id)
 
@@ -796,6 +841,7 @@ def validate_job_trans_file(
             "invalid_numeric_cells": invalid_numeric_cells,
             "invalid_time_rows": invalid_time_rows,
             "unknown_columns": unknown_columns,
+            "duplicate_time_rows": duplicate_time_rows,
             "null_count_values": _db_null_counts(conn, trans_id),
             "db_missing_intervals": [],
         }

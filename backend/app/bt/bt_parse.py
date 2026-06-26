@@ -170,6 +170,49 @@ def parse_interval_start(value: str) -> datetime | None:
     return None
 
 
+def find_duplicate_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
+    """Spreadsheet rows that share the same parsed TIME interval (duplicate timestamps)."""
+    text_data = file_bytes.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text_data))
+    headers: list[str] | None = None
+    line_no = 0
+    by_interval: dict[datetime, list[tuple[int, str]]] = {}
+
+    for raw_row in reader:
+        line_no += 1
+        if not raw_row:
+            continue
+        if headers is None:
+            if (raw_row[0] or "").strip().upper() == "TIME":
+                headers = [(cell or "").strip().upper() for cell in raw_row]
+            continue
+
+        time_val = (raw_row[0] if raw_row else "").strip()
+        if not time_val:
+            continue
+        interval_start = parse_interval_start(time_val)
+        if interval_start is None:
+            continue
+        norm = interval_start.replace(tzinfo=None) if interval_start.tzinfo else interval_start
+        by_interval.setdefault(norm, []).append((line_no, time_val))
+
+    issues: list[dict[str, Any]] = []
+    for interval_start in sorted(by_interval.keys()):
+        entries = by_interval[interval_start]
+        if len(entries) <= 1:
+            continue
+        lines = [line for line, _ in entries]
+        time_label = entries[0][1]
+        issues.append(
+            {
+                "time": time_label,
+                "line": lines[0],
+                "detail": f"Duplicate TIME ({len(entries)} rows; lines {', '.join(map(str, lines))})",
+            }
+        )
+    return issues
+
+
 def find_unparseable_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
     """Spreadsheet rows after the TIME header whose TIME cell does not parse."""
     issues: list[dict[str, Any]] = []
@@ -690,9 +733,27 @@ def get_project_base(project_id: str) -> str:
     return match.group(0) if match else formatted
 
 
+_GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
+
+
+def _strip_manual_count_stem_suffix(stem: str) -> str:
+    """Remove GCS re-upload suffix e.g. Cars-001(9) → Cars-001."""
+    return _GCS_APPEND_SUFFIX_RE.sub("", stem or "").strip()
+
+
 def parse_location_index(value: Any, *, fallback_index: int | None = None) -> str | None:
     """ALG csv_ingest._parse_location_index — 1 → 001, \"001\" → 001."""
     raw = str(value or "").strip()
+    if not raw:
+        if fallback_index is not None:
+            return f"{fallback_index:03d}"
+        return None
+    full = re.search(r"\b\d{2}-\d{6}-(\d{3})\b", raw)
+    if full:
+        return full.group(1)
+    trailing = re.search(r"-(\d{3})\b", raw)
+    if trailing:
+        return trailing.group(1)
     match = re.search(r"\d+", raw)
     if match:
         return f"{int(match.group(0)):03d}"
@@ -778,10 +839,11 @@ def parse_manual_count_location_index(
 
     Examples:
         26-430064 Cars-001.csv → 001
+        26-430064 Cars-001(9).csv → 001  (GCS re-upload suffix)
         26-040072-003.csv → 003
         location: 1 in CSV header → 001
     """
-    stem = Path(filename).stem
+    stem = _strip_manual_count_stem_suffix(Path(filename).stem)
     full = re.search(r"\b(\d{2}-\d{6})-(\d{3})\b", stem)
     if full:
         return full.group(2)
@@ -789,7 +851,8 @@ def parse_manual_count_location_index(
     if trailing:
         return trailing.group(1)
     if header_meta:
-        return parse_location_index(header_meta.get("location_code"))
+        location_code = header_meta.get("location_code")
+        return parse_locations_list_location_number(location_code) or parse_location_index(location_code)
     return None
 
 

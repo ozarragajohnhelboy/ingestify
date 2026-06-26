@@ -254,6 +254,39 @@ export function findFilesWithoutProjectCode(items) {
     }));
 }
 
+/** Normalize typed Project ID to base NN-NNNNNN for filename comparison. */
+export function normalizeTypedProjectBase(typedProjectId) {
+  const normalized = String(typedProjectId || "").trim().toLowerCase();
+  if (!normalized) return null;
+  const baseMatch = normalized.match(/^(\d{2}-\d{6})/);
+  return baseMatch ? baseMatch[1] : normalized;
+}
+
+/**
+ * Files whose filename project code differs from the typed Project ID.
+ * Used for File(s) batch upload when multiple project codes are mixed.
+ */
+export function findFilesWithProjectCodeMismatch(items, typedProjectId) {
+  const expected = normalizeTypedProjectBase(typedProjectId);
+  if (!expected) return [];
+
+  const mismatched = [];
+  for (const item of items) {
+    const fileName = getBaseName(item.relativePath || item.file?.name || "");
+    const code = extractProjectCodeFromFileName(fileName);
+    if (!code) continue;
+    if (code.toLowerCase() !== expected) {
+      mismatched.push({
+        relativePath: item.relativePath || item.file?.name || "",
+        fileName,
+        fileProjectCode: code,
+        expectedProjectCode: expected,
+      });
+    }
+  }
+  return mismatched;
+}
+
 /** Count NN-NNNNNN codes across selected files (any filename with a project code). */
 function countProjectCodesInFiles(items) {
   const counts = new Map();

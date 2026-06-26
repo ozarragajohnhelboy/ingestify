@@ -14,6 +14,7 @@ from app.bt.bt_upload_validate import decode_validation_b64
 from app.bt.bt_persist import (
     plot_csv_file_mappings,
     plot_locations_list,
+    run_bt_loc_id_backfill_silent,
 )
 from app.services import job_trans_store
 from app.services.gcs_client import download_blob_bytes
@@ -220,6 +221,10 @@ def execute_bt_plot_bulk(
         total_inserted,
         duration_ms,
         len(csv_batches),
+    )
+    run_bt_loc_id_backfill_silent(
+        plot_project_code=plot_project_code,
+        destination_prefix=destination_prefix,
     )
     return {
         "total_files": len(file_results),
