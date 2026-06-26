@@ -1062,6 +1062,38 @@ function ShareTip({ active, payload, d }) {
 }
 
 /**
+ * DayFilterPills — "All" + one pill per day, used to filter the Distribution
+ * tab charts by a single date. Mirrors the Peak Hours "Time of Day
+ * Distribution" filter. Renders nothing for single-day uploads (nothing to
+ * filter). `days` is the dailyStatistics array ({ dayKey, shortLabel }).
+ */
+function DayFilterPills({ days, value, onChange, d }) {
+  if (!days || days.length < 2) return null;
+  return (
+    <div className="flex items-center gap-1.5 flex-wrap">
+      {[{ dayKey: "all", shortLabel: "All" }, ...days].map((dd) => {
+        const active = dd.dayKey === value
+          || (value !== "all" && !days.some((x) => x.dayKey === value) && dd.dayKey === "all");
+        return (
+          <button
+            key={dd.dayKey}
+            type="button"
+            onClick={() => onChange(dd.dayKey)}
+            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 ${
+              active
+                ? (d ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40" : "bg-sky-100 text-sky-700 ring-1 ring-sky-300")
+                : (d ? "bg-slate-700/40 text-slate-400 hover:bg-slate-700/70 hover:text-slate-200" : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700")
+            }`}
+          >
+            {dd.shortLabel}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
  * TrjAnalytics — data visualization panel for TRJ upload results.
  *
  * @param {Array} analyticsRows  Array of { id, fileName, kind, rows, run_trans_id, source_trans_id } from successful uploads.
@@ -1087,6 +1119,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [statDayKey, setStatDayKey] = useState(null);
   // Selected day for the Time of Day Distribution chart ("all" = every day).
   const [todDayKey, setTodDayKey] = useState("all");
+  // Shared selected day for the Distribution tab's Class / Speed / Movement
+  // charts ("all" = every day). Date Distribution is intentionally unaffected.
+  const [distDayKey, setDistDayKey] = useState("all");
   // Interval Coverage interactive tooltip: hovering a 15-min cell surfaces its
   // status, volume, and the validation issues (with source files) for that slot.
   // { day, slotIdx, slot, x, y }
@@ -1298,6 +1333,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const classData = useMemo(() => {
     const totals = new Map();
     for (const r of rows) {
+      if (distDayKey !== "all" && String(r.interval_start).slice(0, 10) !== distDayKey) continue;
       for (const type of new Set(r.types || [])) {
         const key = String(type || "").trim();
         if (!/^FHWA\d+$/i.test(key)) continue;
@@ -1315,7 +1351,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         if (Number.isFinite(bn)) return 1;
         return String(a.label).localeCompare(String(b.label));
       });
-  }, [rows]);
+  }, [rows, distDayKey]);
 
   // ── Distribution: direction, lane, movement ─────────
   const directionSplitData = useMemo(() => {
@@ -1362,12 +1398,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const totals = new Map();
     for (const r of rowsNoMovement) {
       if (!r.movement) continue;
+      if (distDayKey !== "all" && String(r.interval_start).slice(0, 10) !== distDayKey) continue;
       totals.set(r.movement, (totals.get(r.movement) ?? 0) + (r.count_value ?? 0));
     }
     return [...totals.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([m, count]) => ({ label: m, count, faded: movement !== "all" && m !== movement }));
-  }, [rowsNoMovement, movement]);
+  }, [rowsNoMovement, movement, distDayKey]);
 
   // Total volume by hour-of-day (0–23), aggregated across all dates. Class
   // files carry a -1h offset, so add it back to match the other charts.
@@ -1647,6 +1684,22 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }
     return points;
   }, [rows, classTypeKeys]);
+
+  // Day-filtered speed distribution for the Distribution tab bar chart. Mirrors
+  // speedVolumeData's binning but honors the shared distDayKey and only needs
+  // the "All" total per bin (the bar chart's single series).
+  const speedDistData = useMemo(() => {
+    const points = SPEED_DIST_BINS.map((b) => ({ label: b.label, All: 0 }));
+    for (const r of rows) {
+      if (distDayKey !== "all" && String(r.interval_start).slice(0, 10) !== distDayKey) continue;
+      const speed = Number(r.speed_value);
+      if (!Number.isFinite(speed)) continue;
+      const idx = speedDistBinIndex(speed);
+      if (idx < 0) continue;
+      points[idx].All += Number(r.count_value) || 0;
+    }
+    return points;
+  }, [rows, distDayKey]);
 
   // 85th-percentile speed: the bin at or below which 85% of all vehicles travel
   // (standard traffic-engineering metric). Walks the All distribution and marks
@@ -3590,7 +3643,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Class Distribution (counts) */}
               {classData.length > 0 && (
                   <div className={`${card} p-4`}>
-                  <p className={secTitle}>Class Distribution</p>
+                  <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+                    <p className={`${secTitle} !mb-0`}>Class Distribution</p>
+                    <DayFilterPills days={dailyStatistics} value={distDayKey} onChange={setDistDayKey} d={d} />
+                  </div>
                   <ResponsiveContainer width="100%" height={240}>
                     <BarChart data={classData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
@@ -3624,9 +3680,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Speed Distribution (volume by speed bin) */}
               {speedVolumeData.length > 0 && (
                       <div className={`${card} p-4`}>
-                  <p className={secTitle}>Speed Distribution</p>
+                  <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+                    <p className={`${secTitle} !mb-0`}>Speed Distribution</p>
+                    <DayFilterPills days={dailyStatistics} value={distDayKey} onChange={setDistDayKey} d={d} />
+                  </div>
                   <ResponsiveContainer width="100%" height={240}>
-                    <BarChart data={speedVolumeData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
+                    <BarChart data={speedDistData} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                             <XAxis
                               dataKey="label"
@@ -3643,7 +3702,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <Bar dataKey="All" name="vehicles" fill={d ? "#22d3ee" : "#0891b2"} radius={[3, 3, 0, 0]}>
                         <LabelList
                           dataKey="All"
-                          content={makePctLabel(speedVolumeData.reduce((s, x) => s + x.All, 0), labelColor, 0)}
+                          content={makePctLabel(speedDistData.reduce((s, x) => s + x.All, 0), labelColor, 0)}
                         />
                       </Bar>
                     </BarChart>
@@ -3698,7 +3757,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {/* Movement Distribution */}
               {movementDistribution.length > 0 && (
                 <div className={`${card} p-4`}>
-                  <p className={secTitle}>Movement Distribution</p>
+                  <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+                    <p className={`${secTitle} !mb-0`}>Movement Distribution</p>
+                    <DayFilterPills days={dailyStatistics} value={distDayKey} onChange={setDistDayKey} d={d} />
+                  </div>
                   <ResponsiveContainer width="100%" height={240}>
                     <BarChart data={movementDistribution} margin={{ top: 30, right: 4, bottom: 0, left: -10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
