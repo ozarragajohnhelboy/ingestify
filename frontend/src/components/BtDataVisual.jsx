@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from "react";
 import { BtVolumeLineChart } from "./BtVolumeLineChart.jsx";
-import { BtPeakBoundLineChart } from "./BtPeakBoundLineChart.jsx";
+import { BtPeakHoursPanel } from "./BtPeakHoursPanel.jsx";
 import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
 import {
   heatTrafficColor,
@@ -9,14 +9,12 @@ import {
   isBtNegativeValue,
   missingCellBg,
   missingCellText,
+  BT_VIS_PEAK_FIFTEEN,
 } from "../lib/btVisualColors.js";
 import {
   buildPeakStatsTable,
-  buildPeakBoundSeries,
   formatIntervalClock12,
   groupMovementsNsew,
-  PEAK_BOUND_COLORS,
-  PEAK_BOUND_LABELS,
   PEAK_STATS_PERIOD_OPTIONS,
 } from "../lib/peakStatsTable.js";
 
@@ -213,6 +211,12 @@ function heatCellTextColor(value, maxVal, d) {
   return heatTrafficTextColor(value, maxVal, d) || missingCellText(d);
 }
 
+function stickyTotalCellTextColor(value, d) {
+  if (isBtMissingValue(value)) return missingCellText(d);
+  if (isBtNegativeValue(value)) return negativeValueText(d);
+  return d ? "#e2e8f0" : "#0f172a";
+}
+
 function isBtMissingValue(value) {
   return value == null;
 }
@@ -244,104 +248,12 @@ function formatApproachPct(value) {
   return `${value.toFixed(2)}%`;
 }
 
-function peakBoundColor(boundId, d) {
-  const tone = PEAK_BOUND_COLORS[boundId];
-  if (!tone) return d ? "#94a3b8" : "#64748b";
-  return d ? tone.dark : tone.light;
-}
-
-function peakBoundHeaderClass(selected, lineGraphEnabled, d) {
-  if (!lineGraphEnabled) return "";
-  const base = "w-full rounded px-1 py-0.5 transition-colors ";
-  if (selected) {
-    return `${base} cursor-pointer ${
-      d
-        ? "bg-violet-600/35 ring-1 ring-violet-400/80 text-white"
-        : "bg-violet-200 ring-1 ring-violet-500 text-violet-900"
-    }`;
-  }
-  return `${base} cursor-pointer ${
-    d ? "hover:bg-white/10 text-slate-100" : "hover:bg-white/70 text-slate-800"
-  }`;
-}
-
-function PeakLineGraphHelp({ d, theme }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDocClick = (e) => {
-      if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false);
-    };
-    const onKey = (e) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  const panelCls = d
-    ? "bg-[#0a1525] border-[#1e3052] text-slate-200 shadow-lg shadow-black/40"
-    : "bg-white border-slate-300 text-slate-800 shadow-lg";
-
-  return (
-    <div ref={rootRef} className="relative flex-shrink-0 pb-0.5">
-      <button
-        type="button"
-        aria-label="Line graph instructions"
-        aria-expanded={open}
-        title="How to use line graph"
-        onClick={() => setOpen((v) => !v)}
-        className={`flex h-5 w-5 items-center justify-center rounded-full border text-[11px] font-bold leading-none transition-colors ${
-          open
-            ? d
-              ? "border-violet-400 bg-violet-600/40 text-violet-100"
-              : "border-violet-400 bg-violet-100 text-violet-700"
-            : d
-              ? "border-[#334155] text-slate-400 hover:border-violet-500/60 hover:text-violet-300"
-              : "border-slate-300 text-slate-500 hover:border-violet-400 hover:text-violet-600"
-        }`}
-      >
-        ?
-      </button>
-      {open ? (
-        <div
-          className={`absolute right-0 top-full z-40 mt-2 w-[min(18rem,calc(100vw-2rem))] rounded-lg border p-3 text-left text-xs leading-relaxed ${panelCls}`}
-          role="dialog"
-          aria-label="Line graph instructions"
-        >
-          <p className={`mb-2 font-semibold ${theme.text}`}>How to use</p>
-          <ol className={`list-decimal space-y-1.5 pl-4 ${theme.textSub}`}>
-            <li>Turn on <span className="font-medium">Line graph</span> to show the chart below the table.</li>
-            <li>
-              Click a table header — <span className="font-medium">Northbound</span>,{" "}
-              <span className="font-medium">Southbound</span>, <span className="font-medium">Eastbound</span>,{" "}
-              <span className="font-medium">Westbound</span>, or <span className="font-medium">Total</span> — to plot a line.
-            </li>
-            <li>Select one or more bounds (e.g. NB + SB, or all at once).</li>
-            <li>Click a highlighted header again to hide that line.</li>
-            <li>Line colors match the legend below the chart.</li>
-          </ol>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 /** Data-Totals grid for Peak Times by Stat (AM / Noon / PM). */
 function PeakStatsTable({
   table,
   periodLabel,
   theme,
   d,
-  lineGraphEnabled,
-  selectedBounds,
-  onToggleBound,
 }) {
   if (!table?.groups?.length) {
     return (
@@ -388,43 +300,17 @@ function PeakStatsTable({
             <th className={`${headBase} whitespace-nowrap`} rowSpan={2}>
               Time
             </th>
-            {table.groups.map((group) => {
-              const selected = selectedBounds?.has?.(group.id);
-              const headerLabel = group.label;
-              return (
+            {table.groups.map((group) => (
                 <th
                   key={group.id}
                   className={`${headBase} text-[10px] leading-tight font-semibold`}
                   colSpan={group.movements.length}
                 >
-                  {lineGraphEnabled ? (
-                    <button
-                      type="button"
-                      title={`${selected ? "Hide" : "Show"} ${PEAK_BOUND_LABELS[group.id] || group.id} on line graph`}
-                      onClick={() => onToggleBound?.(group.id)}
-                      className={peakBoundHeaderClass(selected, lineGraphEnabled, d)}
-                    >
-                      {headerLabel}
-                    </button>
-                  ) : (
-                    headerLabel
-                  )}
+                  {group.label}
                 </th>
-              );
-            })}
+              ))}
             <th className={`${headBase} whitespace-nowrap`} rowSpan={2}>
-              {lineGraphEnabled ? (
-                <button
-                  type="button"
-                  title={`${selectedBounds?.has?.("TOTAL") ? "Hide" : "Show"} Total on line graph`}
-                  onClick={() => onToggleBound?.("TOTAL")}
-                  className={peakBoundHeaderClass(selectedBounds?.has?.("TOTAL"), lineGraphEnabled, d)}
-                >
-                  TOTAL
-                </button>
-              ) : (
-                "TOTAL"
-              )}
+              TOTAL
             </th>
           </tr>
           <tr className={subHeadBg}>
@@ -465,7 +351,7 @@ function PeakStatsTable({
           ))}
           <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
             <td className={`${headBase} text-left text-[10px] font-bold leading-tight whitespace-normal`}>
-              TOTAL VOLUMES
+              TOTAL
             </td>
             {table.groups.map((group) => (
               group.movements.map((m) => {
@@ -502,7 +388,8 @@ function PeakStatsTable({
           <tr className={d ? "bg-[#0a1525]" : "bg-slate-50"}>
             <td className={`${headBase} text-left text-[10px] font-bold whitespace-nowrap`}>PEAK HR</td>
             <td
-              className={`${headBase} font-semibold text-[11px] ${d ? "text-red-400" : "text-red-600"}`}
+              className={`${headBase} font-semibold text-[11px]`}
+              style={{ color: BT_VIS_PEAK_FIFTEEN }}
               colSpan={nbCols}
             >
               {table.peakHour.label}
@@ -583,23 +470,19 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
     };
   }, [intervals, movements, series, intervalStartIndex]);
 
-  const { maxMovementVal, maxRowTotalVal, maxColTotalVal } = useMemo(() => {
+  const { maxMovementVal, maxColTotalVal } = useMemo(() => {
     let movementMax = 0;
     matrix.forEach((row) => {
       row.forEach((v) => {
         if (v != null && v > movementMax) movementMax = v;
       });
     });
-    let rowTotalMax = 0;
-    rowTotals.forEach((v) => {
-      if (v != null && v > rowTotalMax) rowTotalMax = v;
-    });
     let colTotalMax = 0;
     columnTotals.forEach((v) => {
       if (v != null && v > colTotalMax) colTotalMax = v;
     });
-    return { maxMovementVal: movementMax, maxRowTotalVal: rowTotalMax, maxColTotalVal: colTotalMax };
-  }, [matrix, rowTotals, columnTotals]);
+    return { maxMovementVal: movementMax, maxColTotalVal: colTotalMax };
+  }, [matrix, columnTotals]);
 
   if (!intervals.length || !movements.length) {
     return (
@@ -621,11 +504,6 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
     ...stickyHeaderStyle,
     boxShadow: `0 -4px 0 0 ${headerBg}, 0 4px 0 0 ${headerBg}, 4px 0 0 0 ${headerBg}`,
   };
-  const stickyTotalColStyle = {
-    backgroundColor: headerBg,
-    borderColor: borderClr,
-    boxShadow: `-4px 0 0 0 ${headerBg}`,
-  };
   const stickyTotalHeaderStyle = {
     ...stickyHeaderStyle,
     boxShadow: `0 -4px 0 0 ${headerBg}, 0 4px 0 0 ${headerBg}, -4px 0 0 0 ${headerBg}`,
@@ -634,6 +512,11 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
     backgroundColor: headerBg,
     borderColor: borderClr,
     boxShadow: `0 -4px 0 0 ${headerBg}`,
+  };
+  const stickyTotalColStyle = {
+    backgroundColor: headerBg,
+    borderColor: borderClr,
+    boxShadow: `-4px 0 0 0 ${headerBg}`,
   };
   const stickyTotalCornerStyle = {
     ...stickyTotalRowStyle,
@@ -712,8 +595,7 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                 <td
                   className="sticky right-0 z-10 px-1.5 py-1 text-center font-mono font-semibold tabular-nums border"
                   style={{
-                    backgroundColor: heatCellColor(rowTotal, maxRowTotalVal, d),
-                    color: heatCellTextColor(rowTotal, maxRowTotalVal, d),
+                    color: stickyTotalCellTextColor(rowTotal, d),
                     borderColor: borderClr,
                     borderLeftWidth: 2,
                     minWidth: 52,
@@ -759,8 +641,7 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
             <td
               className="sticky bottom-0 right-0 z-30 px-1.5 py-1.5 text-center font-mono font-bold tabular-nums border"
               style={{
-                backgroundColor: heatCellColor(grandTotal, maxColTotalVal, d),
-                color: heatCellTextColor(grandTotal, maxColTotalVal, d),
+                color: stickyTotalCellTextColor(grandTotal, d),
                 borderColor: borderClr,
                 borderTopWidth: 2,
                 borderLeftWidth: 2,
@@ -828,8 +709,6 @@ export function BtDataVisualPanel({
   const [toIdx, setToIdx] = useState(null);
   const [flowCompareOpen, setFlowCompareOpen] = useState(false);
   const [peakPeriod, setPeakPeriod] = useState("AM");
-  const [peakLineGraphEnabled, setPeakLineGraphEnabled] = useState(false);
-  const [peakSelectedBounds, setPeakSelectedBounds] = useState(() => new Set(["TOTAL"]));
 
   // Reset all selections when result changes
   useEffect(() => {
@@ -839,13 +718,7 @@ export function BtDataVisualPanel({
     setFromIdx(null);
     setToIdx(null);
     setPeakPeriod("AM");
-    setPeakLineGraphEnabled(false);
-    setPeakSelectedBounds(new Set(["TOTAL"]));
   }, [result]);
-
-  useEffect(() => {
-    setPeakSelectedBounds(new Set(["TOTAL"]));
-  }, [selectedFile, peakPeriod]);
 
   useEffect(() => {
     setFromIdx(null);
@@ -910,25 +783,6 @@ export function BtDataVisualPanel({
   }, [file, visualType, peakPeriod]);
 
   const peakPeriodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === peakPeriod)?.label || peakPeriod;
-
-  const peakBoundChart = useMemo(() => {
-    if (!peakStatsTable) return null;
-    return buildPeakBoundSeries(peakStatsTable);
-  }, [peakStatsTable]);
-
-  const activePeakLineSeries = useMemo(() => {
-    if (!peakBoundChart?.bounds?.length) return [];
-    return peakBoundChart.bounds.filter((b) => peakSelectedBounds.has(b.id));
-  }, [peakBoundChart, peakSelectedBounds]);
-
-  const togglePeakBound = (boundId) => {
-    setPeakSelectedBounds((prev) => {
-      const next = new Set(prev);
-      if (next.has(boundId)) next.delete(boundId);
-      else next.add(boundId);
-      return next;
-    });
-  };
 
   return (
     <div className="flex flex-col gap-5">
@@ -1145,41 +999,6 @@ export function BtDataVisualPanel({
                 className="w-full max-w-[90px] sm:w-auto"
               />
             ) : null}
-
-            {/* Line graph toggle + help — peak table, pinned right */}
-            {visualType === "peak" ? (
-              <div
-                className={`ml-auto flex flex-shrink-0 items-end gap-3 pb-0.5 ${
-                  d ? "text-slate-300" : "text-slate-700"
-                }`}
-              >
-                <label className="flex cursor-pointer select-none items-center gap-2">
-                  <span className={`text-xs font-medium ${theme.textSub}`}>Line graph</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={peakLineGraphEnabled}
-                    onClick={() => setPeakLineGraphEnabled((v) => !v)}
-                    className={`relative inline-flex h-5 w-9 flex-shrink-0 rounded-full border transition-colors ${
-                      peakLineGraphEnabled
-                        ? d
-                          ? "bg-violet-500/80 border-violet-400"
-                          : "bg-violet-500 border-violet-500"
-                        : d
-                          ? "bg-[#1e3052] border-[#334155]"
-                          : "bg-slate-200 border-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                        peakLineGraphEnabled ? "translate-x-4" : "translate-x-0.5"
-                      } mt-0.5`}
-                    />
-                  </button>
-                </label>
-                <PeakLineGraphHelp d={d} theme={theme} />
-              </div>
-            ) : null}
           </div>
 
           {/* Chart title */}
@@ -1267,7 +1086,7 @@ export function BtDataVisualPanel({
             </div>
           )}
 
-          {/* Peak times — Data-Totals table + optional bound line graph */}
+          {/* Peak times — Data-Totals table + peak hours chart */}
           {visualType === "peak" && file && (
             <div
               className={`w-full overflow-hidden rounded-xl border ${
@@ -1279,28 +1098,8 @@ export function BtDataVisualPanel({
                 periodLabel={peakPeriodLabel}
                 theme={theme}
                 d={d}
-                lineGraphEnabled={peakLineGraphEnabled}
-                selectedBounds={peakSelectedBounds}
-                onToggleBound={togglePeakBound}
               />
-              {peakLineGraphEnabled ? (
-                <div className={`border-t p-3 ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
-                  {activePeakLineSeries.length > 0 ? (
-                    <>
-                      <BtPeakBoundLineChart
-                        intervals={peakBoundChart?.intervals || []}
-                        seriesList={activePeakLineSeries}
-                        theme={theme}
-                        d={d}
-                      />
-                    </>
-                  ) : (
-                    <p className={`text-sm text-center py-6 ${theme.textSub}`}>
-                      Click Northbound, Southbound, Eastbound, Westbound, or Total in the table header to plot lines.
-                    </p>
-                  )}
-                </div>
-              ) : null}
+              <BtPeakHoursPanel file={file} periodId={peakPeriod} theme={theme} d={d} />
             </div>
           )}
 
