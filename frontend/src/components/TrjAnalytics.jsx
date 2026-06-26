@@ -2614,6 +2614,63 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const labelColor = d ? "#cbd5e1" : "#475569";
   const gridColor = d ? "rgba(71,85,105,0.2)" : "rgba(148,163,184,0.15)";
   const secTitle = `text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-500" : "text-slate-400"}`;
+
+  // Custom Brush traveller for the Volume Over Time chart. Recharts draws the
+  // start/end time labels outward from each handle, so they clip against the
+  // chart corners. We draw the label ourselves and flip it toward whichever side
+  // has more room, so it is never cut off. The native labels are hidden via CSS
+  // (.trj-volume-brush .recharts-brush-texts). Scoped to TRJ — BT/TXT brushes
+  // keep recharts' default behavior.
+  // Travellers are rendered start-then-end each pass, so parity tells us which
+  // handle this is; min/max of the x positions the handles reach give us the
+  // track edges without needing the chart's pixel width.
+  const volumeBrushOrderRef = useRef(0);
+  const volumeBrushBoundsRef = useRef({ min: Infinity, max: -Infinity });
+  const renderVolumeBrushTraveller = (props) => {
+    const { x, y, width, height } = props;
+    const isStart = volumeBrushOrderRef.current++ % 2 === 0;
+
+    const bounds = volumeBrushBoundsRef.current;
+    bounds.min = Math.min(bounds.min, x);
+    bounds.max = Math.max(bounds.max, x + width);
+
+    const data = volumeChart.data;
+    const idx = isStart ? volumeBrushRange.startIndex : volumeBrushRange.endIndex;
+    const label = data[Math.min(Math.max(idx, 0), data.length - 1)]?.label ?? "";
+
+    const pad = 4;
+    const leftRoom = x - bounds.min;
+    const rightRoom = bounds.max - (x + width);
+    const toRight = rightRoom >= leftRoom;
+
+    return (
+      <g>
+        <rect
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          rx={2}
+          fill={d ? "#0f172a" : "#f8fafc"}
+          stroke={accentStroke}
+          strokeWidth={1}
+        />
+        {label ? (
+          <text
+            x={toRight ? x + width + pad : x - pad}
+            y={y + height / 2}
+            textAnchor={toRight ? "start" : "end"}
+            dominantBaseline="central"
+            fontSize={10}
+            fill={accentStroke}
+            style={{ pointerEvents: "none" }}
+          >
+            {label}
+          </text>
+        ) : null}
+      </g>
+    );
+  };
   const chipBase = "text-[11px] px-2.5 py-0.5 rounded-full border font-medium cursor-pointer select-none transition-all duration-150";
   const chipOn = d ? "bg-sky-500/20 border-sky-400/60 text-sky-300" : "bg-blue-100 border-blue-300 text-blue-700";
   const chipOff = d ? "border-slate-600/50 text-slate-400 hover:border-slate-500 hover:text-slate-300" : "border-slate-200 text-slate-500 hover:border-slate-300";
@@ -3404,6 +3461,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         />
                       ))}
                     <Brush
+                      className="trj-volume-brush"
                       dataKey="label"
                       height={22}
                       y={232}
@@ -3413,6 +3471,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       startIndex={volumeBrushRange.startIndex}
                       endIndex={volumeBrushRange.endIndex}
                       onChange={handleVolumeBrushChange}
+                      traveller={renderVolumeBrushTraveller}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>

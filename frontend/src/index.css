@@ -103,6 +103,14 @@ body {
 .mc-results-scroll--dark::-webkit-scrollbar-thumb:hover {
   background: #2e5080;
 }
+
+/* TRJ Volume Over Time brush: hide recharts' native start/end labels. We render
+   edge-aware time labels inside a custom traveller (renderVolumeBrushTraveller)
+   so they never clip against the chart corners. Scoped to this brush only, so
+   BT/TXT brushes are unaffected. */
+.trj-volume-brush .recharts-brush-texts {
+  display: none;
+}
 .mc-results-scroll--light::-webkit-scrollbar-track {
   background: #f1f5f9;
   border-radius: 4px;
