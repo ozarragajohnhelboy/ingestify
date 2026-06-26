@@ -48,7 +48,7 @@ def test_trj_volume_report_is_xlsx_with_formatted_time_cells(monkeypatch) -> Non
         location_id="123321",
     )
 
-    assert filename.endswith("_ALG Report - Volume.xlsx")
+    assert filename == "25-360104-123321 Volume.xlsx"
     assert media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     workbook = openpyxl.load_workbook(BytesIO(content))
@@ -58,6 +58,36 @@ def test_trj_volume_report_is_xlsx_with_formatted_time_cells(monkeypatch) -> Non
     assert sheet["B3"].value == 3
     assert sheet["C3"].value == 4
     assert sheet["D3"].value == 7
+
+
+def test_trj_class_report_filename_uses_project_location_and_kind(monkeypatch) -> None:
+    monkeypatch.setattr(export, "_open_run", lambda *args: _fake_open_run(object()))
+    monkeypatch.setattr(
+        export,
+        "_trj_analytics_rows_for_run",
+        lambda conn, run_trans_id: {
+            "file-1": [
+                {
+                    "interval_start": datetime(2025, 10, 4, 0, 0),
+                    "movement": "ET",
+                    "types": ["FHWA2"],
+                    "count_value": 3,
+                },
+            ]
+        },
+    )
+
+    filename, content, media_type = export.build_trj_class_report(
+        project_code="25-360104",
+        location_id="123321",
+    )
+
+    assert filename == "25-360104-123321 Class.xlsx"
+    assert media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    workbook = openpyxl.load_workbook(BytesIO(content))
+    assert "ET" in workbook.sheetnames
+    assert "Totals" in workbook.sheetnames
 
 
 class _SpeedConn:
@@ -87,7 +117,7 @@ def test_trj_speed_report_is_xlsx_with_seconds_visible(monkeypatch) -> None:
         location_id="123321",
     )
 
-    assert filename.endswith("_ALG Report - Speed.xlsx")
+    assert filename == "25-360104-123321 Speed.xlsx"
     assert media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     workbook = openpyxl.load_workbook(BytesIO(content))

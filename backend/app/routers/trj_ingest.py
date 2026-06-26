@@ -417,7 +417,8 @@ def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
-            "Access-Control-Expose-Headers": "Content-Disposition",
+            "Content-Length": str(len(content)),
+            "Access-Control-Expose-Headers": "Content-Disposition, Content-Length",
         },
     )
 
