@@ -32,6 +32,7 @@ import {
   sanitizeDecimalLocationIdInput,
   sanitizeProjectIdInput,
 } from "./lib/uploadClassification.js";
+import { buildTrjAnalyticsRows } from "./lib/trjAnalyticsRows.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
 import { ensureValidAuth, fetchAdUser } from "./api/ad.js";
 import { useAuthRefresh } from "./hooks/useAuthRefresh.js";
@@ -594,53 +595,7 @@ export default function App() {
           : []),
       ].sort((a, b) => String(a.fileName || "").localeCompare(String(b.fileName || "")))
     : [];
-  const trjAnalyticsRows =
-    u.isTrjUpload && Array.isArray(u.dbValidationResult?.results)
-      ? (() => {
-          const fileRows = u.dbValidationResult.results
-            .filter((row) => Array.isArray(row.rows) && row.rows.length > 0)
-            .map((row, i) => ({
-              id: `trj-${row.trans_id || row.file_name || i}`,
-              fileName: row.file_name || `TRJ file ${i + 1}`,
-              kind: "volume",
-              rows: row.rows,
-              run_trans_id: u.dbValidationResult.run_trans_id || null,
-              source_trans_id: row.trans_id || null,
-            }));
-          const allRows = fileRows.flatMap((row) => row.rows || []);
-          const dayRows = new Map();
-          for (const row of allRows) {
-            const match = String(row.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
-            if (!match) continue;
-            const [, year, month, day] = match;
-            const key = `${year}-${month}-${day}`;
-            if (!dayRows.has(key)) {
-              dayRows.set(key, {
-                id: `trj-day-${key}`,
-                fileName: `${Number(month)}/${Number(day)} files`,
-                kind: "volume",
-                rows: [],
-                run_trans_id: u.dbValidationResult.run_trans_id || null,
-                source_trans_id: null,
-              });
-            }
-            dayRows.get(key).rows.push(row);
-          }
-          return allRows.length
-            ? [
-                {
-                  id: `trj-all-${u.dbValidationResult.run_trans_id || "latest"}`,
-                  fileName: "All TRJ files",
-                  kind: "volume",
-                  rows: allRows,
-                  run_trans_id: u.dbValidationResult.run_trans_id || null,
-                  source_trans_id: null,
-                },
-                ...[...dayRows.values()].sort((a, b) => String(a.id).localeCompare(String(b.id))),
-              ]
-            : fileRows;
-        })()
-      : [];
+  const trjAnalyticsRows = u.isTrjUpload ? buildTrjAnalyticsRows(u.dbValidationResult) : [];
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (

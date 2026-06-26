@@ -5,6 +5,7 @@ import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { fetchUnifiedAnalytics } from "../api/ops.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
+import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
 
 const TAB_META = {
   metrocount: { id: "metrocount", label: "Metrocount", badge: "MC" },
@@ -46,25 +47,15 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
           __uploadCreatedAt: createdAt,
           __sourceFileName: file.file_name || "",
         })),
+        run_trans_id: transId,
+        source_trans_id: transId,
         validation_report: file.validation_report || null,
       };
     });
   }, [result]);
 
   const trjAnalyticsRows = useMemo(() => {
-    const payload = result?.trj;
-    const files = Array.isArray(payload?.results) ? payload.results : [];
-    const rows = files
-      .filter((file) => Array.isArray(file.rows) && file.rows.length > 0)
-      .map((file, index) => ({
-        id: `trj-${file.trans_id || index}`,
-        fileName: file.file_name || `TRJ file ${index + 1}`,
-        kind: "volume",
-        rows: file.rows || [],
-        run_trans_id: payload?.run_trans_id || null,
-        source_trans_id: file.trans_id || null,
-      }));
-    return rows;
+    return buildTrjAnalyticsRows(result?.trj);
   }, [result]);
 
   const availableTabs = useMemo(() => {

@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { buildTrjAnalyticsRows } from "@/lib/trjAnalyticsRows.js";
+
+describe("buildTrjAnalyticsRows", () => {
+  it("builds the combined TRJ analytics view plus per-day groups", () => {
+    const rows = buildTrjAnalyticsRows({
+      run_trans_id: "run-1",
+      results: [
+        {
+          trans_id: "file-1",
+          file_name: "20260101_080000.trj",
+          rows: [
+            { interval_start: "2026-01-01T08:00:00", movement: "NT", count_value: 2 },
+            { interval_start: "2026-01-01T08:15:00", movement: "ST", count_value: 3 },
+          ],
+        },
+        {
+          trans_id: "file-2",
+          file_name: "20260102_080000.trj",
+          rows: [
+            { interval_start: "2026-01-02T08:00:00", movement: "ET", count_value: 4 },
+          ],
+        },
+      ],
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([
+      "trj-all-run-1",
+      "trj-day-2026-01-01",
+      "trj-day-2026-01-02",
+    ]);
+    expect(rows[0].fileName).toBe("All TRJ files");
+    expect(rows[0].rows).toHaveLength(3);
+    expect(rows[1].fileName).toBe("1/1 files");
+    expect(rows[1].rows).toHaveLength(2);
+    expect(rows[2].run_trans_id).toBe("run-1");
+  });
+
+  it("omits files without analytics rows", () => {
+    expect(buildTrjAnalyticsRows({ results: [{ file_name: "empty.trj", rows: [] }] })).toEqual([]);
+  });
+});

@@ -193,13 +193,14 @@ def get_data_visual_series(
     project_code: str,
     destination_prefix: str,
     object_names: list[str],
+    trans_ids_by_object_name: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     engine = get_engine()
     if engine is None:
         return {"ok": False, "error": "Database is not configured.", "files": []}
 
     with engine.connect() as conn:
-        trans_map = _find_trans_ids(
+        trans_map = trans_ids_by_object_name or _find_trans_ids(
             conn,
             project_code=project_code,
             object_names=object_names,
