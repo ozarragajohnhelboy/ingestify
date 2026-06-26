@@ -189,6 +189,15 @@ function fmtPct(value) {
   return n.toFixed(1);
 }
 
+// Like fmtPct but for heatmap cell labels: whole numbers read "100" (no ".0"),
+// while fractional values keep one decimal ("95.3"). Zero/empty reads "0".
+function fmtPctTrim(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
 // Factory for a Recharts <LabelList content> renderer that prints each bar's
 // count and share of the chart total centered just above the bar. Returns null
 // for zero/empty bars so the chart stays clean.
@@ -647,7 +656,7 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
     if (c === TOTAL_COL) {
       return {
         value: row.total > 0 ? 100 : 0,
-        display: row.total > 0 ? "100.0" : "0",
+        display: row.total > 0 ? "100" : "0",
         missing: row.missing,
         color: totalColor,
         primary: `${row.total.toLocaleString()} veh`,
@@ -657,7 +666,7 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
     const pct = row.pcts[c];
     return {
       value: pct,
-      display: pct === 0 ? "0" : pct.toFixed(1),
+      display: fmtPctTrim(pct),
       missing: row.missing,
       color: pct > 0 ? speedHeatColor(pct, speedDist.maxPct) : heatZero,
       primary: pct >= 0.05 ? `${pct.toFixed(1)}%` : "0%",
@@ -2674,7 +2683,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       value: val,
       // A real zero share shows "0" on a light-green box, matching the count
       // heatmap and the speed percentage twin.
-      display: val === 0 ? "0" : fmtPct(val),
+      display: fmtPctTrim(val),
       missing: classShareHeatmap.columns[c].missing,
       color: val > 0 ? heatColorAt(Math.min(1, val / 100)) : heatZero,
       primary: val >= 0.05 ? `${val.toFixed(1)}%` : "0%",
