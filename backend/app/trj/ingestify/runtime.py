@@ -11,7 +11,7 @@ from typing import Any
 from app.config import get_settings
 from app.db_asyncpg import sqlalchemy_url_to_asyncpg_dsn
 from app.queues.insert_pubsub import InsertPubSub
-from app.trj import trj_config
+from app import ingest_config
 from app.workers.asyncpg_db_worker import AsyncpgDatabaseWorker
 
 logger = logging.getLogger(__name__)
@@ -69,15 +69,15 @@ def create_ingestify_runtime() -> IngestifyRuntime:
     )
     pubsub = InsertPubSub(
         db_worker=db_worker,
-        worker_threads=trj_config.INGEST_WORKER_THREADS,
-        queue_max_size=trj_config.INGEST_QUEUE_MAX_SIZE,
-        batch_size=trj_config.INGEST_BATCH_SIZE,
-        flush_interval_ms=trj_config.INGEST_FLUSH_INTERVAL_MS,
-        max_retries=trj_config.INGEST_MAX_RETRIES,
-        retry_backoff_ms=trj_config.INGEST_RETRY_BACKOFF_MS,
+        worker_threads=ingest_config.INGEST_WORKER_THREADS,
+        queue_max_size=ingest_config.INGEST_QUEUE_MAX_SIZE,
+        batch_size=ingest_config.INGEST_BATCH_SIZE,
+        flush_interval_ms=ingest_config.INGEST_FLUSH_INTERVAL_MS,
+        max_retries=ingest_config.INGEST_MAX_RETRIES,
+        retry_backoff_ms=ingest_config.INGEST_RETRY_BACKOFF_MS,
     )
     pubsub.start()
-    parse_workers = trj_config.TRJ_PARSE_PROCESSES or max(2, (os.cpu_count() or 4))
+    parse_workers = ingest_config.TRJ_PARSE_PROCESSES or max(2, (os.cpu_count() or 4))
     parse_pool = ProcessPoolExecutor(max_workers=parse_workers)
     return IngestifyRuntime(db_worker=db_worker, pubsub=pubsub, parse_pool=parse_pool)
 

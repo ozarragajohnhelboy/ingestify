@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import base64
-import hashlib
 import logging
 import tempfile
 from datetime import datetime
@@ -13,7 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db import get_db, get_session_factory
+from app.db import get_db
 from app.metrocount.mc_parse import (
     mc_volume_requires_direction_choice,
     MC_DIM_JOB_TRANS_SOURCES,
@@ -21,10 +19,8 @@ from app.metrocount.mc_parse import (
     validate_mc_preupload_file,
     validate_mc_filename,
 )
+from app.metrocount.ingestify.jobs import process_metrocount_bulk_async
 from app.rate_limit import limiter
-from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
-from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
-from app.services.rabbitmq_client import publish_message
 from app.services import job_trans_store
 
 router = APIRouter(prefix="/api/metrocount", tags=["metrocount"])
@@ -66,6 +62,7 @@ class MetroCountProcessResponse(BaseModel):
     existing_trans_id: str | None = None
     overwritten: bool = False
     validation_report: dict[str, Any] | None = None
+    error: str | None = None
 
 
 class MetroCountExistingCheckRequest(BaseModel):
@@ -93,31 +90,11 @@ class MetroCountExistingCheckResponse(BaseModel):
     existing: list[MetroCountExistingFile]
 
 
-class MetroCountProcessAcceptedResponse(AsyncJobAcceptedResponse):
-    pass
-
-
 class MetroCountBulkProcessResponse(BaseModel):
     total_files: int
     processed_files: int
     total_inserted: int
     files: list[MetroCountProcessResponse]
-
-
-class MetroCountBulkAcceptedFile(BaseModel):
-    file_name: str
-    job_id: str
-    status: AsyncJobStatus
-    error: str | None = None
-
-
-class MetroCountBulkProcessAcceptedResponse(BaseModel):
-    total_files: int
-    queued_files: int
-    failed_files: int
-    queue: str
-    request_id: str
-    files: list[MetroCountBulkAcceptedFile]
 
 
 class MetroCountPrevalidationFile(BaseModel):
@@ -223,31 +200,53 @@ def _check_existing_metrocount_sources(
     return MetroCountExistingCheckResponse(total_checked=len(requested), existing=existing_sorted)
 
 
-# Sync single-file prepare/insert helpers removed — async worker uses mc_jobs.process_metrocount_payload.
+def _rejected_file_row(file_name: str, error: str) -> dict[str, Any]:
+    return {
+        "kind": "volume",
+        "source_file": file_name,
+        "site_name": Path(file_name).stem if file_name else "",
+        "row_count": 0,
+        "meta": {},
+        "rows": [],
+        "db_saved": False,
+        "duplicate_skipped": False,
+        "inserted_count": 0,
+        "error": error,
+    }
 
 
-# Sync MetroCount upload endpoints removed — production flow uses POST /process/bulk/async only.
+async def _read_metrocount_upload(upload: UploadFile) -> tuple[str, bytes] | dict[str, Any]:
+    file_name = upload.filename or ""
+    if not file_name:
+        return _rejected_file_row("", "Missing filename")
+    if Path(file_name).suffix.lower() not in {".txt", ".prn"}:
+        return _rejected_file_row(file_name, "Only .txt or .prn MetroCount files are supported")
+
+    payload = await upload.read()
+    if not payload:
+        return _rejected_file_row(file_name, "Empty file")
+
+    max_bytes = int(settings.upload_max_file_mb) * 1024 * 1024
+    if len(payload) > max_bytes:
+        return _rejected_file_row(file_name, f"File exceeds max size of {settings.upload_max_file_mb} MB")
+
+    if b"\x00" in payload:
+        return _rejected_file_row(file_name, "Binary/corrupt TXT is not supported")
+
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return _rejected_file_row(file_name, "TXT must be UTF-8/ASCII readable")
+
+    try:
+        _validate_metrocount_payload_or_raise(file_name=file_name, payload=payload)
+    except HTTPException as exc:
+        return _rejected_file_row(file_name, str(exc.detail))
+
+    return file_name, payload
 
 
-@router.post("/process", response_model=MetroCountProcessResponse, include_in_schema=False)
-@limiter.limit(_RL_PROCESS)
-async def process_txt_file(
-    request: Request,
-    file: Annotated[UploadFile, File(...)],
-    project_ref: Annotated[str | None, Form()] = None,
-    movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    db: Session = Depends(get_db),
-) -> MetroCountProcessResponse:
-    del request, file, project_ref, movement_dir_1, movement_dir_2, movement_override, db
-    raise HTTPException(
-        status_code=410,
-        detail="Sync MetroCount upload removed. Use POST /api/metrocount/process/bulk/async instead.",
-    )
-
-
-@router.post("/process/bulk", response_model=MetroCountBulkProcessResponse, include_in_schema=False)
+@router.post("/process/bulk", response_model=MetroCountBulkProcessResponse)
 @limiter.limit(_RL_PROCESS)
 async def process_txt_files_bulk(
     request: Request,
@@ -256,12 +255,51 @@ async def process_txt_files_bulk(
     movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
     movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
     movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    db: Session = Depends(get_db),
 ) -> MetroCountBulkProcessResponse:
-    del request, files, project_ref, movement_dir_1, movement_dir_2, movement_override, db
-    raise HTTPException(
-        status_code=410,
-        detail="Sync MetroCount bulk upload removed. Use POST /api/metrocount/process/bulk/async instead.",
+    """Process many MetroCount TXT files in one sync request (ingestify InsertPubSub)."""
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required")
+
+    startup_error = getattr(request.app.state, "ingestify_startup_error", None)
+    if startup_error:
+        raise HTTPException(status_code=503, detail=f"MetroCount ingest unavailable: {startup_error}")
+
+    rejected: list[dict[str, Any]] = []
+    payloads: list[tuple[str, bytes]] = []
+    for upload in files:
+        outcome = await _read_metrocount_upload(upload)
+        if isinstance(outcome, dict):
+            rejected.append(outcome)
+            continue
+        payloads.append(outcome)
+
+    correlation_id = getattr(request.state, "correlation_id", "unknown")
+    created_by = getattr(request.state, "created_by", None)
+    runtime = getattr(request.app.state, "ingestify_runtime", None)
+
+    processed_rows: list[dict[str, Any]] = list(rejected)
+    if payloads:
+        outcome = await process_metrocount_bulk_async(
+            files=payloads,
+            project_ref=project_ref,
+            movement_dir_1=movement_dir_1,
+            movement_dir_2=movement_dir_2,
+            movement_override=movement_override,
+            created_by=created_by,
+            request_id=correlation_id,
+            runtime=runtime,
+        )
+        processed_rows.extend(outcome.get("files") or [])
+
+    processed_files = sum(
+        1 for row in processed_rows if row.get("db_saved") or row.get("duplicate_skipped")
+    )
+    total_inserted = sum(int(row.get("inserted_count") or 0) for row in processed_rows)
+    return MetroCountBulkProcessResponse(
+        total_files=len(processed_rows),
+        processed_files=processed_files,
+        total_inserted=total_inserted,
+        files=[MetroCountProcessResponse(**row) for row in processed_rows],
     )
 
 
@@ -381,221 +419,4 @@ async def validate_txt_files_bulk(
         ok_files=ok_files,
         failed_files=failed_files,
         files=results,
-    )
-
-
-@router.post("/process/async", response_model=MetroCountProcessAcceptedResponse, status_code=202, include_in_schema=False)
-@limiter.limit(_RL_PROCESS)
-async def process_txt_file_async(
-    request: Request,
-    file: Annotated[UploadFile, File(...)],
-    project_ref: Annotated[str | None, Form()] = None,
-    movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    db: Session = Depends(get_db),
-) -> MetroCountProcessAcceptedResponse:
-    del request, file, project_ref, movement_dir_1, movement_dir_2, movement_override, db
-    raise HTTPException(
-        status_code=410,
-        detail="Single-file async MetroCount upload removed. Use POST /api/metrocount/process/bulk/async instead.",
-    )
-
-
-@router.post("/process/bulk/async", response_model=MetroCountBulkProcessAcceptedResponse, status_code=202)
-@limiter.limit(_RL_PROCESS)
-async def process_txt_files_bulk_async(
-    request: Request,
-    files: Annotated[list[UploadFile], File(...)],
-    project_ref: Annotated[str | None, Form()] = None,
-    movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
-    db: Session = Depends(get_db),
-) -> MetroCountBulkProcessAcceptedResponse:
-    if not files:
-        raise HTTPException(status_code=400, detail="At least one file is required")
-
-    correlation_id = getattr(request.state, "correlation_id", "unknown")
-    accepted: list[MetroCountBulkAcceptedFile] = []
-    envelopes: list[AsyncJobEnvelope] = []
-
-    for upload in files:
-        file_name = upload.filename or ""
-        if not file_name:
-            accepted.append(
-                MetroCountBulkAcceptedFile(
-                    file_name="",
-                    job_id="",
-                    status=AsyncJobStatus.FAILED,
-                    error="Missing filename",
-                )
-            )
-            continue
-        if Path(file_name).suffix.lower() not in {".txt", ".prn"}:
-            accepted.append(
-                MetroCountBulkAcceptedFile(
-                    file_name=file_name,
-                    job_id="",
-                    status=AsyncJobStatus.FAILED,
-                    error="Only .txt or .prn MetroCount files are supported",
-                )
-            )
-            continue
-
-        payload = await upload.read()
-        if not payload:
-            accepted.append(
-                MetroCountBulkAcceptedFile(
-                    file_name=file_name,
-                    job_id="",
-                    status=AsyncJobStatus.FAILED,
-                    error="Empty file",
-                )
-            )
-            continue
-
-        max_bytes = int(settings.upload_max_file_mb) * 1024 * 1024
-        if len(payload) > max_bytes:
-            accepted.append(
-                MetroCountBulkAcceptedFile(
-                    file_name=file_name,
-                    job_id="",
-                    status=AsyncJobStatus.FAILED,
-                    error=f"File exceeds max size of {settings.upload_max_file_mb} MB",
-                )
-            )
-            continue
-
-        if b"\x00" in payload:
-            accepted.append(
-                MetroCountBulkAcceptedFile(
-                    file_name=file_name,
-                    job_id="",
-                    status=AsyncJobStatus.FAILED,
-                    error="Binary/corrupt TXT is not supported",
-                )
-            )
-            continue
-
-        try:
-            payload.decode("utf-8")
-        except UnicodeDecodeError:
-            accepted.append(
-                MetroCountBulkAcceptedFile(
-                    file_name=file_name,
-                    job_id="",
-                    status=AsyncJobStatus.FAILED,
-                    error="TXT must be UTF-8/ASCII readable",
-                )
-            )
-            continue
-
-        try:
-            _validate_metrocount_payload_or_raise(file_name=file_name, payload=payload)
-        except HTTPException as exc:
-            accepted.append(
-                MetroCountBulkAcceptedFile(
-                    file_name=file_name,
-                    job_id="",
-                    status=AsyncJobStatus.FAILED,
-                    error=str(exc.detail),
-                )
-            )
-            continue
-
-        content_hash = hashlib.sha256(payload).hexdigest()
-        encoded_payload = base64.b64encode(payload).decode("ascii")
-
-        effective_project_ref = _effective_metrocount_project_ref(project_ref)
-
-        idempotency_key = build_idempotency_key(
-            AsyncJobType.METROCOUNT_PROCESS,
-            {
-                "filename": file_name,
-                "project_ref": effective_project_ref,
-                "movement_dir_1": movement_dir_1,
-                "movement_dir_2": movement_dir_2,
-                "movement_override": movement_override,
-                "content_hash": content_hash,
-            },
-        )
-
-        run = create_async_job(
-            db,
-            job_type=AsyncJobType.METROCOUNT_PROCESS,
-            correlation_id=correlation_id,
-            idempotency_key=idempotency_key,
-            payload={
-                "filename": file_name,
-                "project_ref": effective_project_ref,
-                "movement_dir_1": movement_dir_1,
-                "movement_dir_2": movement_dir_2,
-                "movement_override": movement_override,
-                "content_hash": content_hash,
-                "content_b64": encoded_payload,
-                "file_size_bytes": len(payload),
-                "created_by": getattr(request.state, "created_by", None),
-            },
-            project_ref=effective_project_ref,
-            created_by=getattr(request.state, "created_by", None),
-        )
-        accepted.append(
-            MetroCountBulkAcceptedFile(
-                file_name=file_name,
-                job_id=str(run.trans_id),
-                status=AsyncJobStatus.QUEUED,
-            )
-        )
-        envelopes.append(
-            AsyncJobEnvelope(
-                job_id=str(run.trans_id),
-                job_type=AsyncJobType.METROCOUNT_PROCESS,
-                correlation_id=correlation_id,
-                idempotency_key=idempotency_key,
-            )
-        )
-
-    try:
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        logger.exception("MetroCount async bulk job creation failed")
-        raise HTTPException(status_code=500, detail=f"MetroCount async bulk job creation failed: {exc}") from exc
-
-    for envelope in envelopes:
-        try:
-            publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
-        except Exception as exc:
-            logger.exception("MetroCount async bulk enqueue failed for %s", envelope.job_id)
-            session = get_session_factory()()
-            try:
-                set_async_job_status(
-                    session,
-                    job_id=envelope.job_id,
-                    status=AsyncJobStatus.FAILED,
-                    error=f"Queue unavailable for async processing: {exc}",
-                    error_stage="enqueue",
-                    error_code="QUEUE_CONNECTION_ERROR",
-                )
-                session.commit()
-            except Exception:
-                session.rollback()
-                logger.exception("MetroCount async bulk enqueue failure status update failed")
-            finally:
-                session.close()
-            accepted_idx = next((i for i, row in enumerate(accepted) if row.job_id == envelope.job_id), None)
-            if accepted_idx is not None:
-                accepted[accepted_idx].status = AsyncJobStatus.FAILED
-                accepted[accepted_idx].error = f"Queue unavailable for async processing: {exc}"
-
-    queued = sum(1 for row in accepted if row.status == AsyncJobStatus.QUEUED)
-    failed = sum(1 for row in accepted if row.status == AsyncJobStatus.FAILED)
-    return MetroCountBulkProcessAcceptedResponse(
-        total_files=len(files),
-        queued_files=queued,
-        failed_files=failed,
-        queue=settings.queue_transaction,
-        request_id=correlation_id,
-        files=accepted,
     )

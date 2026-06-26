@@ -39,8 +39,7 @@ def test_process_metrocount_payload_saves_db_when_validation_has_warnings(
         ingest_calls.append("called")
         return 99
 
-    monkeypatch.setattr(mc_jobs, "ingest_mc_class_txt_rows", fake_ingest)
-    monkeypatch.setattr(mc_jobs, "ingest_mc_txt_rows", fake_ingest)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", fake_ingest)
     monkeypatch.setattr(
         mc_jobs,
         "_find_unchanged_upload",
@@ -115,8 +114,7 @@ def test_process_metrocount_payload_skips_duplicate_when_unchanged(
     )()
     existing_dim._payload_get = lambda key, default=None: (existing_dim.payload or {}).get(key, default)  # noqa: ARG005
 
-    monkeypatch.setattr(mc_jobs, "ingest_mc_class_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 0)
-    monkeypatch.setattr(mc_jobs, "ingest_mc_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 0)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", lambda *_a, **_k: ingest_calls.append("called") or 0)
     monkeypatch.setattr(
         mc_jobs,
         "_find_unchanged_upload",
@@ -280,8 +278,7 @@ def test_process_metrocount_payload_appends_new_dim_for_changed_same_filename(
         created_dims.append("created")
         return new_dim
 
-    monkeypatch.setattr(mc_jobs, "ingest_mc_class_txt_rows", fake_ingest)
-    monkeypatch.setattr(mc_jobs, "ingest_mc_txt_rows", fake_ingest)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", fake_ingest)
     monkeypatch.setattr(
         mc_jobs,
         "_find_unchanged_upload",
@@ -391,8 +388,7 @@ def test_process_metrocount_payload_append_preserves_async_job_dim(
         ingest_dim_ids.append(str(dim.trans_id))
         return 12
 
-    monkeypatch.setattr(mc_jobs, "ingest_mc_class_txt_rows", fake_ingest)
-    monkeypatch.setattr(mc_jobs, "ingest_mc_txt_rows", fake_ingest)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", fake_ingest)
     monkeypatch.setattr(
         mc_jobs,
         "_load_mc_dim",
@@ -580,8 +576,7 @@ def test_process_metrocount_payload_appends_when_selection_changes_same_hash(
         },
     )()
 
-    monkeypatch.setattr(mc_jobs, "ingest_mc_class_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 9)
-    monkeypatch.setattr(mc_jobs, "ingest_mc_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 9)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", lambda *_a, **_k: ingest_calls.append("called") or 9)
     monkeypatch.setattr(mc_jobs, "_load_mc_dim", lambda _db, job_id: async_dim if job_id == "async-job-id" else None)
     monkeypatch.setattr(
         mc_jobs.job_trans_store,
@@ -633,8 +628,7 @@ def test_process_metrocount_payload_appends_for_same_hash_in_different_project(
     payload = path.read_bytes()
     ingest_calls: list[str] = []
 
-    monkeypatch.setattr(mc_jobs, "ingest_mc_class_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 4)
-    monkeypatch.setattr(mc_jobs, "ingest_mc_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 4)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", lambda *_a, **_k: ingest_calls.append("called") or 4)
     monkeypatch.setattr(
         mc_jobs.job_trans_store,
         "find_existing_source_by_hash",

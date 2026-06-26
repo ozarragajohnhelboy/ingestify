@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_session_factory
-from app.trj import trj_config
+from app import ingest_config
 from app.trj.ingestify.dimension_context import prepare_trj_dimension_context
 from app.trj.ingestify.runtime import IngestifyRuntime, build_trj_form_from_bytes_worker, get_ingestify_runtime
 from app.trj.ingestify.trj_publish import publish_trj_upload_form
@@ -75,7 +75,7 @@ async def ingest_trj_files_async(
 
     runtime = runtime or get_ingestify_runtime()
     created_by = created_by or "trj_gcs_api"
-    ingest_concurrency = max(1, int(trj_config.TRJ_INGEST_CONCURRENCY))
+    ingest_concurrency = max(1, int(ingest_config.INGEST_CONCURRENCY))
     loop = asyncio.get_running_loop()
     ingest_started_at = time.perf_counter()
 

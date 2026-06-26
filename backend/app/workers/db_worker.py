@@ -22,8 +22,7 @@ from app.services.async_jobs import (
 from app.metrocount.mc_jobs import process_metrocount_payload
 from app.services.rabbitmq_client import ensure_topology, open_connection, publish_message
 from app.trj.ingestify.jobs import ingest_trj_files_to_database
-from app.bt.bt_plot_bulk import execute_bt_plot_bulk
-from app.bt.bt_plot_jobs import execute_plot_job
+from app.bt.ingestify.plot_jobs import execute_bt_plot_bulk
 from app.services.worker_failures import failure_status_message, record_failure_and_maybe_requeue
 
 logger = logging.getLogger(__name__)
@@ -236,23 +235,6 @@ def _process_job(envelope: AsyncJobEnvelope) -> dict:
                 return {}
             session.commit()
             _complete_trj_job(envelope.job_id, result)
-            return result
-
-        if envelope.job_type == AsyncJobType.UPLOAD_PLOT:
-            plot_bytes = None
-            if payload.get("content_b64"):
-                from app.bt.bt_upload_validate import decode_validation_b64
-
-                plot_bytes = decode_validation_b64(str(payload.get("content_b64")))
-            result = execute_plot_job(
-                gcs_uri=str(payload.get("gcs_uri") or ""),
-                object_name=str(payload.get("object_name") or ""),
-                destination_prefix=str(payload.get("destination_prefix") or ""),
-                plot_project_code=payload.get("plot_project_code"),
-                created_by=created_by,
-                file_bytes=plot_bytes,
-            )
-            session.commit()
             return result
 
         if envelope.job_type == AsyncJobType.UPLOAD_PLOT_BULK:

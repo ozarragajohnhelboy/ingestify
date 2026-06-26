@@ -2,11 +2,7 @@
 
 from unittest.mock import MagicMock
 
-from app.bt.bt_persist import (
-    _ensure_row_ids,
-    _insert_tbl_job_trans_batch,
-    _insert_trans_object_batch,
-)
+from app.bt.bt_persist import _ensure_row_ids, _insert_trans_object_batch
 
 
 def test_ensure_row_ids_assigns_tbl_job_trans_id_only() -> None:
@@ -41,27 +37,3 @@ def test_insert_trans_object_batch_delegates_to_trans_object_store(monkeypatch) 
     _insert_trans_object_batch(MagicMock(), batch)
     assert len(calls) == 1
     assert calls[0][0]["id"] == "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-
-
-def test_insert_tbl_job_trans_batch_inserts_job_trans_before_trans_object(monkeypatch) -> None:
-    calls: list[str] = []
-
-    def _mark_trans_object(conn, batch):
-        calls.append("trans_object")
-
-    def _mark_tbl_copy(conn, batch):
-        calls.append("tbl_job_trans")
-        return len(batch)
-
-    monkeypatch.setattr("app.services.job_trans_store._insert_bt_with_copy", _mark_tbl_copy)
-    monkeypatch.setattr("app.services.job_trans_store.insert_trans_object_mappings", _mark_trans_object)
-
-    batch = [
-        {
-            "trans_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-            "movement": "NT",
-            "count_value": 1,
-        }
-    ]
-    _insert_tbl_job_trans_batch(MagicMock(), batch)
-    assert calls == ["tbl_job_trans", "trans_object"]

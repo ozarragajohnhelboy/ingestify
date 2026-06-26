@@ -1,8 +1,9 @@
-# TRJ ingest pipeline tuning (ingestify_v2 defaults).
-TRJ_INGEST_CONCURRENCY = 16
+"""Shared ingestify pipeline tuning (TRJ, BT, MetroCount)."""
+
+INGEST_CONCURRENCY = 16
 TRJ_PARSE_PROCESSES = 16
 
-# InsertPubSub — ingestify_v2 .env.example
+# InsertPubSub — ingestify_v2 defaults
 INGEST_WORKER_THREADS = 32
 INGEST_QUEUE_MAX_SIZE = 1_000_000
 INGEST_BATCH_SIZE = 200

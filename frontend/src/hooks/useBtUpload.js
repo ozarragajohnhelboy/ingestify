@@ -24,11 +24,8 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
 } from "../lib/folderPicker.js";
-import {
-  executeResumableUpload,
-  newRequestId,
-  settlePlotPromises,
-} from "../lib/executeResumableUpload.js";
+import { executeResumableUpload } from "../lib/executeResumableUpload.js";
+import { newRequestId } from "../lib/executeResumableUpload.js";
 import {
   createBtDbPlotTypeFn,
   filterBtPlottableCsvUploads,
@@ -48,7 +45,7 @@ import {
   groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
-import { BT_BULK_PLOT_ENABLED, BT_GCS_APPEND_ON_REUPLOAD } from "../lib/featureFlags.js";
+import { BT_GCS_APPEND_ON_REUPLOAD } from "../lib/featureFlags.js";
 import { applyGcsAppendPaths } from "../lib/gcsAppendPaths.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
@@ -94,7 +91,6 @@ function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
 }
 
 async function runBtPlotSettlement({
-  plotPromises,
   plotItems,
   destinationPrefix,
   manualCountProject,
@@ -102,17 +98,10 @@ async function runBtPlotSettlement({
   isBtUpload,
   onProgress,
 }) {
-  if (isBtUpload && BT_BULK_PLOT_ENABLED && plotItems?.length) {
+  if (isBtUpload && plotItems?.length) {
     return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, { onProgress });
   }
-  if (onProgress) {
-    onProgress({ reading: 100, parsing: 12, writing: 0 });
-  }
-  const result = await settlePlotPromises(plotPromises);
-  if (onProgress) {
-    onProgress({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
-  }
-  return result;
+  return { plotted: 0, failed: 0, failures: [] };
 }
 
 export function useBtUpload(shell = {}) {
@@ -1813,11 +1802,10 @@ export function useBtUpload(shell = {}) {
           ? {
               plotTypeFn: btPlotTypeFn ?? dbPlotType,
               isLocationsListFn: isBtLocationsListPath,
-              bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
             }
           : {}),
       };
-      const { uploaded, errorItems, failedRows, plotPromises, plotItems } = await executeResumableUpload(
+      const { uploaded, errorItems, failedRows, plotItems } = await executeResumableUpload(
         tasks,
         limits,
         requestId,
@@ -1833,17 +1821,16 @@ export function useBtUpload(shell = {}) {
         errorItems,
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
-        plot_pending: (plotItems?.length || plotPromises?.length) ?? 0,
+        plot_pending: plotItems?.length ?? 0,
       });
 
       setRetryQueue(failedRows);
 
-      if (plotPromises?.length || plotItems?.length) {
+      if (plotItems?.length) {
         if (reportProgress) {
           reportProgress({ reading: 100, parsing: 8, writing: 0 });
         }
         const plotStats = await runBtPlotSettlement({
-          plotPromises,
           plotItems,
           destinationPrefix,
           manualCountProject,
@@ -2011,7 +1998,6 @@ export function useBtUpload(shell = {}) {
           ? {
               plotTypeFn: btPlotTypeFn ?? dbPlotType,
               isLocationsListFn: isBtLocationsListPath,
-              bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
             }
           : {}),
       };
@@ -2027,7 +2013,7 @@ export function useBtUpload(shell = {}) {
         reportProgress(createUploadPhaseState());
       }
 
-      const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises, plotItems } =
+      const { uploaded: newOk, errorItems: newErr, failedRows, plotItems } =
         await executeResumableUpload(
           retryRows,
           limits,
@@ -2065,12 +2051,11 @@ export function useBtUpload(shell = {}) {
 
       setRetryQueue(failedRows);
 
-      if (plotPromises?.length || plotItems?.length) {
+      if (plotItems?.length) {
         if (reportProgress) {
           reportProgress({ reading: 100, parsing: 8, writing: 0 });
         }
         await runBtPlotSettlement({
-          plotPromises,
           plotItems,
           destinationPrefix,
           manualCountProject,
