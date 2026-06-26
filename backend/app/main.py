@@ -14,6 +14,7 @@ from app.db import get_engine
 from app.services.async_job_indexes import ensure_async_job_indexes
 from app.services.rabbitmq_client import ensure_topology_online
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
+from app.trj.ingestify.runtime import start_ingestify_runtime, stop_ingestify_runtime
 from app.middleware.proxy_auth import ProxyAuthMiddleware
 from app.middleware.ntlm_auth import PurePythonNtlmMiddleware
 from app.middleware.jwt_auth import JwtAuthMiddleware
@@ -68,7 +69,15 @@ async def lifespan(app: FastAPI):
             "BT Upload App startup — database plotting DISABLED "
             "(set DATABASE_URL or GCS_KEY_FILE + DB_SECRET_NAME for Docker)"
         )
+
+    app.state.ingestify_runtime = None
+    app.state.ingestify_startup_error = None
+    if db_ok:
+        start_ingestify_runtime(app)
+
     yield
+
+    stop_ingestify_runtime(app)
     logger.info("BT Upload App shutdown")
 
 

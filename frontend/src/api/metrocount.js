@@ -22,12 +22,11 @@ function sleep(ms) {
 function isTransientAxiosError(err) {
   const status = err?.response?.status;
   if (status === 429 || status === 502 || status === 503 || status === 504) return true;
-  // Retry network-layer failures that have no HTTP response.
   return Boolean(err?.code) && !status;
 }
 
-// MetroCount production upload path: async bulk jobs only.
-export async function processMetrocountBulkAsync(files, projectRef, requestId, movementOverride, options = {}) {
+/** Sync bulk MetroCount ingest (ingestify InsertPubSub). */
+export async function processMetrocountBulk(files, projectRef, requestId, movementOverride, options = {}) {
   const {
     maxAttempts = 4,
     initialBackoffMs = 500,
@@ -43,7 +42,7 @@ export async function processMetrocountBulkAsync(files, projectRef, requestId, m
   let attempt = 0;
   while (attempt < maxAttempts) {
     try {
-      const { data } = await api.post("/metrocount/process/bulk/async", form, {
+      const { data } = await api.post("/metrocount/process/bulk", form, {
         headers: { ...correlationHeaders(requestId) },
       });
       return data;
@@ -57,34 +56,8 @@ export async function processMetrocountBulkAsync(files, projectRef, requestId, m
     }
   }
 
-  throw new Error("MetroCount async bulk upload exhausted retries");
+  throw new Error("MetroCount bulk upload exhausted retries");
 }
-
-/*
-// Legacy sync / single-file MetroCount upload paths (disabled).
-export async function processMetrocountBulk(files, projectRef, requestId, movementOverride, options = {}) {
-  const form = new FormData();
-  for (const file of files || []) form.append("files", file);
-  if (projectRef) form.append("project_ref", projectRef);
-  applyMovementFields(form, movementOverride);
-  const { data } = await api.post("/metrocount/process/bulk", form, {
-    headers: { ...correlationHeaders(requestId) },
-  });
-  return data;
-}
-
-export async function processMetrocountTxt(file, projectRef, requestId, movementOverride) {
-  const form = new FormData();
-  form.append("file", file);
-  if (projectRef) form.append("project_ref", projectRef);
-  applyMovementFields(form, movementOverride);
-  const { data } = await api.post("/metrocount/process/async", form, {
-    headers: { ...correlationHeaders(requestId) },
-  });
-  const status = await waitForJob(data.job_id, requestId);
-  return status.result || {};
-}
-*/
 
 export async function checkMetrocountExisting(fileNames, projectRef, requestId, fileHashes = null) {
   const payload = {

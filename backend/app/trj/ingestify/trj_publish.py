@@ -1,0 +1,108 @@
+"""Publish TrjUploadForm to InsertPubSub (ingestify_v2 parity)."""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from app.trj.ingestify.copy_models import DimJobTransCopy
+from app.trj.ingestify.trj_parser import TrjUploadForm
+from app.trj.ingestify.upload_mappers import map_trj_parsed_rows
+from app.trj.ingestify.upload_record import materialize_upload_batch
+from app.trj.trj_parse import _parse_start_datetime_from_object_name, _text_storage_value
+
+
+def _clean_job_payload(payload: Any | None) -> Any | None:
+    if payload is None:
+        return None
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, dict):
+        return payload
+    return payload
+
+
+def _normalize_trj_staging(records: list[Any]) -> None:
+    for record in records:
+        if record.confidence_values is not None and not isinstance(record.confidence_values, str):
+            record.confidence_values = _text_storage_value(record.confidence_values)
+        if record.payload is not None and not isinstance(record.payload, str):
+            record.payload = _text_storage_value(_clean_job_payload(record.payload))
+
+
+def _is_unique_violation(exc: BaseException) -> bool:
+    return getattr(exc, "pgcode", None) == "23505"
+
+
+def publish_trj_upload_form(
+    *,
+    form: TrjUploadForm,
+    pubsub: Any,
+    trans_id: uuid.UUID | None = None,
+    created_by: str | None = None,
+    wait_for_ack: bool = False,
+    loc_id: uuid.UUID | None = None,
+    parent_trans_id: uuid.UUID | None = None,
+    proj_id: uuid.UUID | None = None,
+    project_code: str | None = None,
+    vehicle_type_ids: dict[str, uuid.UUID] | None = None,
+) -> dict[str, Any]:
+    if not form.validation_status:
+        raise ValueError("TrjUploadForm is invalid and cannot be published")
+
+    resolved_trans_id = trans_id or uuid.uuid4()
+    resolved_created_by = created_by or form.created_by or "trj_converter"
+
+    payload: dict[str, Any] = {
+        "status": "downloaded",
+        "file_size_bytes": form.file_size_bytes,
+        "trajectory_count": len(form.parsed_rows),
+        "file_hash": form.file_hash,
+        "detected_format": form.detected_format,
+    }
+    if project_code:
+        payload["project_code"] = project_code
+        payload["project_name"] = project_code
+
+    header = DimJobTransCopy(
+        trans_id=resolved_trans_id,
+        parent_trans_id=parent_trans_id,
+        trans_type="source_file",
+        proj_id=proj_id,
+        source="trj",
+        capture_date=_parse_start_datetime_from_object_name(form.filename),
+        file_name=form.filename,
+        parsing_method="trj_upload_form_v1",
+        parse_date=datetime.now(timezone.utc),
+        payload=payload,
+        created_by=resolved_created_by,
+    )
+
+    staging_records = map_trj_parsed_rows(
+        form.parsed_rows,
+        loc_id=loc_id,
+        vehicle_type_ids=vehicle_type_ids,
+    )
+    _normalize_trj_staging(staging_records)
+    parent_records, child_records = materialize_upload_batch(
+        staging_records,
+        trans_id=resolved_trans_id,
+        created_by=resolved_created_by,
+    )
+
+    try:
+        pubsub.publish(header, block=False, with_ack=wait_for_ack)
+    except Exception as exc:
+        if not _is_unique_violation(exc):
+            raise
+
+    pubsub.publish_many(parent_records, block=False, with_ack=wait_for_ack)
+    pubsub.publish_many(child_records, block=False, with_ack=wait_for_ack)
+
+    return {
+        "trans_id": str(resolved_trans_id),
+        "header_rows": 1,
+        "job_rows": len(parent_records),
+        "object_rows": len(child_records),
+    }

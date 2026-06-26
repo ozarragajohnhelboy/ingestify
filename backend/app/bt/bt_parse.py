@@ -126,7 +126,7 @@ def prepare_csv_row_for_insert(
     return out
 
 
-# ── Manual-count CSV parse (used by db_plotter.plot_csv_file) ─────────────────
+# ── Manual-count CSV parse (used by plot_csv_file_mappings / ingestify plot) ──
 
 
 def build_dim_csv_payload(

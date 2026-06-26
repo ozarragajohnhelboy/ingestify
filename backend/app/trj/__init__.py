@@ -3,5 +3,5 @@
 Import submodules directly, e.g.::
 
     from app.trj.trj_parse import build_trj_rows
-    from app.trj.trj_jobs import ingest_trj_files_to_database
+    from app.trj.ingestify.jobs import ingest_trj_files_to_database
 """

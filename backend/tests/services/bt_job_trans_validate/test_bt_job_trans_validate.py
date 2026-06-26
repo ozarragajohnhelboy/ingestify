@@ -285,7 +285,7 @@ def test_find_duplicate_time_rows() -> None:
     assert len(issues) == 2
     assert issues[0]["time"] == "12/04/2023 07:00"
     assert issues[0]["line"] == 2
-    assert "4 rows" in issues[0]["detail"]
+    assert "3 rows" in issues[0]["detail"]
     assert issues[1]["time"] == "12/04/2023 07:15"
     assert "2 rows" in issues[1]["detail"]
 

@@ -704,10 +704,6 @@ def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
     insert_trans_object_mappings(conn, batch)
 
 
-def _insert_tbl_job_trans_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
-    return job_trans_store.insert_bt_csv_transactions_batch(conn, batch)
-
-
 def _update_dim_job_trans_source(
     conn: Any,
     *,
@@ -774,9 +770,6 @@ def _insert_dim_job_trans_source(
             "created_by": created_by,
         },
     )
-
-
-_BT_CSV_COPY_CHUNK_SIZE = job_trans_store._BT_COPY_INSERT_CHUNK_SIZE
 
 
 def _build_csv_tbl_batch(
@@ -1123,53 +1116,3 @@ def plot_csv_file_mappings(
         object_name=object_name,
         created_by=created_by,
     )
-
-
-def plot_csv_file(
-    file_bytes: bytes,
-    filename: str,
-    object_name: str,
-    destination_prefix: str,
-    *,
-    created_by: str | None = None,
-) -> dict:
-    """
-    Downloaded CSV bytes → parse → dim_job_trans (file) + tbl_job_trans (intervals).
-
-    Applies to every manual-count folder (Cars, Bikes, Peds, Trucks, Buses, Duals,
-    TTST, Class 1–13). Links to dim_loc only when a Locations List row already exists;
-    otherwise loc_id stays NULL.
-
-    Each plot appends a new dim_job_trans source row and new tbl_job_trans interval rows.
-    Re-upload of the same GCS object path does not delete prior database rows.
-    Same filename in different folders (different object paths) each get their own trans_id.
-    """
-    engine = get_engine()
-    if engine is None:
-        return {"plotted": False, "table": "tbl_job_trans", "rows_inserted": 0, "skipped_reason": "DB not configured"}
-
-    try:
-        with engine.begin() as conn:
-            outcome, batch = plot_csv_file_mappings(
-                conn,
-                file_bytes,
-                filename,
-                object_name,
-                destination_prefix,
-                created_by=created_by,
-            )
-            if batch:
-                _insert_tbl_job_trans_batch(conn, batch)
-        if outcome.get("plotted"):
-            logger.info(
-                "plot_csv_file: appended %d tbl_job_trans rows for %s (trans_id=%s loc_id=%s location_index=%s)",
-                outcome.get("rows_inserted", 0),
-                filename,
-                outcome.get("trans_id"),
-                outcome.get("loc_id"),
-                outcome.get("location_index"),
-            )
-        return {k: v for k, v in outcome.items() if k != "trans_id"}
-    except Exception as exc:
-        logger.exception("plot_csv_file DB error for %s", filename)
-        return {"plotted": False, "table": "tbl_job_trans", "rows_inserted": 0, "skipped_reason": str(exc)}

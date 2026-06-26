@@ -10,11 +10,6 @@ export const BT_DATA_VISUAL_ENABLED = true;
  */
 export const BT_GCS_APPEND_ON_REUPLOAD = true;
 
-/**
- * MetroCount-style bulk plot: one async job per batch (COPY insert) instead of per-file /plot calls.
- */
-export const BT_BULK_PLOT_ENABLED = true;
-
 /** TRJ Analytics */
 export const TRJ_ANALYTICS_ENABLED = true;
 

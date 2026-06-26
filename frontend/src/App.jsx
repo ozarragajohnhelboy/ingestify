@@ -1802,10 +1802,10 @@ export default function App() {
                   {u.isTrjUpload && u.loading && (
                     <button
                       type="button"
-                      disabled={u.canceling || !u.trjJobId}
+                      disabled={u.canceling}
                       onClick={() => setShowTrjCancelConfirm(true)}
                       className={`flex items-center justify-center gap-2 rounded-xl border px-5 py-3 text-sm font-semibold transition-all duration-200 ${
-                        u.canceling || !u.trjJobId
+                        u.canceling
                           ? "cursor-not-allowed border-slate-500/40 text-slate-400 opacity-70"
                           : u.d
                             ? "border-red-400/50 bg-red-950/30 text-red-100 hover:bg-red-900/40"

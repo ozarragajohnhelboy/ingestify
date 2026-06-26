@@ -19,13 +19,15 @@ from app.metrocount.mc_parse import (
     extract_mc_movement_from_filename,
     extract_mc_loc_index_from_filename,
     normalize_mc_txt_rows,
+    normalize_mc_transactions,
     parse_mc_txt_file,
     process_mc_txt_file,
     validate_mc_filename,
     validate_mc_upload_file,
 )
-from app.metrocount.mc_persist import ingest_mc_class_txt_rows, ingest_mc_txt_rows
 from app.metrocount.mc_project import effective_metrocount_project_ref as _effective_metrocount_project_ref
+from app.metrocount.mc_records import upload_to_mc_row
+from app.metrocount.ingestify.mc_publish import publish_mc_batch
 from app.metrocount.mc_trans_object import fetch_metrocount_analytics_rows
 from app.models.db import DimJobTrans
 from app.services import job_trans_store
@@ -224,6 +226,34 @@ def _duplicate_response(
 
 def _mc_analytics_rows_for_trans(db: Session, *, trans_id: str | None) -> list[dict[str, Any]]:
     return fetch_metrocount_analytics_rows(db, trans_id=trans_id)
+
+
+def _publish_mc_normalized_rows(
+    db: Session,
+    *,
+    dim: DimJobTrans,
+    normalized_rows: list,
+    loc_id: Any | None = None,
+    object_name: str | None = None,
+    site_name: str | None = None,
+    pubsub: Any | None = None,
+) -> int:
+    if pubsub is None:
+        from app.trj.ingestify.runtime import get_ingestify_runtime
+
+        pubsub = get_ingestify_runtime().pubsub
+    if loc_id is None:
+        loc_id, _ = job_trans_store.ensure_mc_loc_id_for_file(
+            db,
+            dim=dim,
+            filename=object_name or "",
+            site_name=site_name,
+        )
+        if loc_id:
+            dim._payload_set("loc_id", str(loc_id))
+    row_dicts = [upload_to_mc_row(txn) for txn in normalized_rows]
+    mappings = job_trans_store._mc_bulk_mappings(db, [(dim, row_dicts, loc_id)])
+    return publish_mc_batch(pubsub, mappings)
 
 
 def process_metrocount_payload(
@@ -443,27 +473,32 @@ def process_metrocount_payload(
                 )
 
         _report_progress("writing", 15)
+        object_name = source.get("object_name") or parsed.get("source_file")
+        site_name = parsed.get("site_name") or Path(object_name or "").stem
+
         if parsed.get("kind") == "class":
-            inserted = ingest_mc_class_txt_rows(
-                db,
-                dim=source_dim,
-                source=source,
-                parsed=parsed,
+            normalized_rows = normalize_mc_transactions(
+                {**parsed, "kind": "class", "site_name": site_name, "source_file": object_name},
                 class_movement_pair=class_movement_pair,
                 class_movement_override=class_movement_override,
             )
-            parser_name = "metrocount_txt_class"
             capture_date = parsed.get("rows", [{}])[0].get("interval_start") if parsed.get("rows") else None
+            parser_name = "metrocount_txt_class"
         else:
-            inserted = ingest_mc_txt_rows(
-                db,
-                dim=source_dim,
-                source=source,
-                parsed=parsed,
-                movement_override=volume_movement_override,
+            normalized_rows = normalize_mc_transactions(
+                {**parsed, "kind": "volume", "source_file": object_name},
+                class_movement_override=volume_movement_override,
             )
-            parser_name = "metrocount_txt_volume"
             capture_date = parsed.get("filter_start")
+            parser_name = "metrocount_txt_volume"
+
+        inserted = _publish_mc_normalized_rows(
+            db,
+            dim=source_dim,
+            normalized_rows=normalized_rows,
+            object_name=object_name,
+            site_name=site_name,
+        )
 
         apply_mc_dim_extra_payload(
             source_dim,
