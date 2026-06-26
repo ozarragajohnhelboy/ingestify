@@ -534,21 +534,31 @@ function PeakStatsLegend({ theme, d }) {
 
 /**
  * Heat map grid — time intervals on the left (rows), directions across the top (columns).
- * Green → yellow → red = light to heavy traffic; gray = missing/null.
+ * Turn-movement cells use their own scale (totals excluded). The right Total column
+ * compares interval row sums horizontally; the bottom TOTAL row sums each direction.
  */
 function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, theme, d }) {
-  const { matrix, columnTotals } = useMemo(() => {
+  const { matrix, rowTotals, columnTotals, grandTotal } = useMemo(() => {
     const rows = intervals.map((_, rowIdx) => {
       const srcIdx = intervalStartIndex + rowIdx;
-      return movements.map((mv) => {
+      let rowSum = 0;
+      let rowHasAny = false;
+      const cells = movements.map((mv) => {
         const v = series?.[mv]?.values?.[srcIdx];
+        if (v != null) {
+          rowSum += v;
+          rowHasAny = true;
+        }
         return v == null ? null : v;
       });
+      return { cells, rowTotal: rowHasAny ? rowSum : null };
     });
-    const totals = movements.map((_, colIdx) => {
+    const matrix = rows.map((row) => row.cells);
+    const rowTotals = rows.map((row) => row.rowTotal);
+    const columnTotals = movements.map((_, colIdx) => {
       let sum = 0;
       let hasAny = false;
-      rows.forEach((row) => {
+      matrix.forEach((row) => {
         const v = row[colIdx];
         if (v != null) {
           sum += v;
@@ -557,22 +567,39 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
       });
       return hasAny ? sum : null;
     });
-    return { matrix: rows, columnTotals: totals };
+    let grand = 0;
+    let grandHasAny = false;
+    rowTotals.forEach((v) => {
+      if (v != null) {
+        grand += v;
+        grandHasAny = true;
+      }
+    });
+    return {
+      matrix,
+      rowTotals,
+      columnTotals,
+      grandTotal: grandHasAny ? grand : null,
+    };
   }, [intervals, movements, series, intervalStartIndex]);
 
-  const { maxMovementVal, maxTotalVal } = useMemo(() => {
+  const { maxMovementVal, maxRowTotalVal, maxColTotalVal } = useMemo(() => {
     let movementMax = 0;
     matrix.forEach((row) => {
       row.forEach((v) => {
         if (v != null && v > movementMax) movementMax = v;
       });
     });
-    let totalMax = 0;
-    columnTotals.forEach((v) => {
-      if (v != null && v > totalMax) totalMax = v;
+    let rowTotalMax = 0;
+    rowTotals.forEach((v) => {
+      if (v != null && v > rowTotalMax) rowTotalMax = v;
     });
-    return { maxMovementVal: movementMax, maxTotalVal: totalMax };
-  }, [matrix, columnTotals]);
+    let colTotalMax = 0;
+    columnTotals.forEach((v) => {
+      if (v != null && v > colTotalMax) colTotalMax = v;
+    });
+    return { maxMovementVal: movementMax, maxRowTotalVal: rowTotalMax, maxColTotalVal: colTotalMax };
+  }, [matrix, rowTotals, columnTotals]);
 
   if (!intervals.length || !movements.length) {
     return (
@@ -588,12 +615,20 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
   const stickyHeaderStyle = {
     backgroundColor: headerBg,
     borderColor: borderClr,
-    // Cover sub-pixel gaps above sticky headers while scrolling (border-collapse artifact).
     boxShadow: `0 -4px 0 0 ${headerBg}, 0 4px 0 0 ${headerBg}`,
   };
   const stickyTimeStyle = {
     ...stickyHeaderStyle,
     boxShadow: `0 -4px 0 0 ${headerBg}, 0 4px 0 0 ${headerBg}, 4px 0 0 0 ${headerBg}`,
+  };
+  const stickyTotalColStyle = {
+    backgroundColor: headerBg,
+    borderColor: borderClr,
+    boxShadow: `-4px 0 0 0 ${headerBg}`,
+  };
+  const stickyTotalHeaderStyle = {
+    ...stickyHeaderStyle,
+    boxShadow: `0 -4px 0 0 ${headerBg}, 0 4px 0 0 ${headerBg}, -4px 0 0 0 ${headerBg}`,
   };
   const stickyTotalRowStyle = {
     backgroundColor: headerBg,
@@ -603,6 +638,11 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
   const stickyTotalCornerStyle = {
     ...stickyTotalRowStyle,
     boxShadow: `0 -4px 0 0 ${headerBg}, 4px 0 0 0 ${headerBg}`,
+  };
+  const stickyBottomRightStyle = {
+    ...stickyTotalRowStyle,
+    ...stickyTotalColStyle,
+    boxShadow: `0 -4px 0 0 ${headerBg}, -4px 0 0 0 ${headerBg}`,
   };
 
   return (
@@ -625,49 +665,74 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                 {mv}
               </th>
             ))}
+            <th
+              className={`sticky top-0 right-0 z-30 px-2 py-2 text-center font-semibold border ${stickyText}`}
+              style={{ ...stickyTotalHeaderStyle, minWidth: 52 }}
+            >
+              Total
+            </th>
           </tr>
         </thead>
         <tbody>
-          {intervals.map((label, rowIdx) => (
-            <tr key={label}>
-              <td
-                className={`sticky left-0 z-10 px-2 py-1 font-mono whitespace-nowrap border ${stickyText}`}
-                style={{
-                  backgroundColor: headerBg,
-                  borderColor: borderClr,
-                  boxShadow: `4px 0 0 0 ${headerBg}`,
-                }}
-              >
-                {formatIntervalTime(label)}
-              </td>
-              {movements.map((mv, colIdx) => {
-                const v = matrix[rowIdx][colIdx];
-                const isMissing = isBtMissingValue(v);
-                return (
-                  <td
-                    key={`${label}-${mv}`}
-                    className="px-1.5 py-1 text-center font-mono tabular-nums border"
-                    style={{
-                      backgroundColor: heatCellColor(v, maxMovementVal, d),
-                      color: heatCellTextColor(v, maxMovementVal, d),
-                      borderColor: borderClr,
-                      minWidth: 44,
-                      fontStyle: isMissing ? "italic" : "normal",
-                    }}
-                    title={btDataCellTitle(`${label} · ${mv}`, v)}
-                  >
-                    {isMissing ? "missing" : v}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
+          {intervals.map((label, rowIdx) => {
+            const rowTotal = rowTotals[rowIdx];
+            const rowTotalMissing = isBtMissingValue(rowTotal);
+            return (
+              <tr key={label}>
+                <td
+                  className={`sticky left-0 z-10 px-2 py-1 font-mono whitespace-nowrap border ${stickyText}`}
+                  style={{
+                    backgroundColor: headerBg,
+                    borderColor: borderClr,
+                    boxShadow: `4px 0 0 0 ${headerBg}`,
+                  }}
+                >
+                  {formatIntervalTime(label)}
+                </td>
+                {movements.map((mv, colIdx) => {
+                  const v = matrix[rowIdx][colIdx];
+                  const isMissing = isBtMissingValue(v);
+                  return (
+                    <td
+                      key={`${label}-${mv}`}
+                      className="px-1.5 py-1 text-center font-mono tabular-nums border"
+                      style={{
+                        backgroundColor: heatCellColor(v, maxMovementVal, d),
+                        color: heatCellTextColor(v, maxMovementVal, d),
+                        borderColor: borderClr,
+                        minWidth: 44,
+                        fontStyle: isMissing ? "italic" : "normal",
+                      }}
+                      title={btDataCellTitle(`${label} · ${mv}`, v)}
+                    >
+                      {isMissing ? "missing" : v}
+                    </td>
+                  );
+                })}
+                <td
+                  className="sticky right-0 z-10 px-1.5 py-1 text-center font-mono font-semibold tabular-nums border"
+                  style={{
+                    backgroundColor: heatCellColor(rowTotal, maxRowTotalVal, d),
+                    color: heatCellTextColor(rowTotal, maxRowTotalVal, d),
+                    borderColor: borderClr,
+                    borderLeftWidth: 2,
+                    minWidth: 52,
+                    fontStyle: rowTotalMissing ? "italic" : "normal",
+                    ...stickyTotalColStyle,
+                  }}
+                  title={btDataCellTitle(`${label} · Total`, rowTotal)}
+                >
+                  {rowTotalMissing ? "missing" : rowTotal}
+                </td>
+              </tr>
+            );
+          })}
           <tr>
             <td
               className={`sticky bottom-0 left-0 z-20 px-2 py-1.5 font-bold whitespace-nowrap border ${stickyText}`}
               style={stickyTotalCornerStyle}
             >
-              TOTAL VOLUMES
+              TOTAL
             </td>
             {movements.map((mv, colIdx) => {
               const v = columnTotals[colIdx];
@@ -677,8 +742,8 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                   key={`total-${mv}`}
                   className="sticky bottom-0 z-10 px-1.5 py-1.5 text-center font-mono font-semibold tabular-nums border"
                   style={{
-                    backgroundColor: heatCellColor(v, maxTotalVal, d),
-                    color: heatCellTextColor(v, maxTotalVal, d),
+                    backgroundColor: heatCellColor(v, maxColTotalVal, d),
+                    color: heatCellTextColor(v, maxColTotalVal, d),
                     borderColor: borderClr,
                     borderTopWidth: 2,
                     minWidth: 44,
@@ -691,6 +756,22 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                 </td>
               );
             })}
+            <td
+              className="sticky bottom-0 right-0 z-30 px-1.5 py-1.5 text-center font-mono font-bold tabular-nums border"
+              style={{
+                backgroundColor: heatCellColor(grandTotal, maxColTotalVal, d),
+                color: heatCellTextColor(grandTotal, maxColTotalVal, d),
+                borderColor: borderClr,
+                borderTopWidth: 2,
+                borderLeftWidth: 2,
+                minWidth: 52,
+                fontStyle: isBtMissingValue(grandTotal) ? "italic" : "normal",
+                ...stickyBottomRightStyle,
+              }}
+              title={btDataCellTitle("Grand total", grandTotal)}
+            >
+              {isBtMissingValue(grandTotal) ? "missing" : grandTotal}
+            </td>
           </tr>
         </tbody>
       </table>
@@ -698,62 +779,29 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
   );
 }
 
-function HeatMapScaleBar({ label, maxVal, theme, d }) {
-  const sampleMax = maxVal > 0 ? maxVal : 1;
+function HeatMapLegend({ theme, d }) {
   return (
-    <div className="flex flex-col gap-1 min-w-[140px] flex-1 max-w-xs">
-      <span className={`text-[10px] font-medium ${theme.textSub}`}>{label}</span>
-      <div className="flex items-center gap-2">
-        <span className={`text-[10px] ${theme.textMuted}`}>0</span>
-        <div
-          className="h-2 flex-1 rounded-full border border-slate-400/20"
-          style={{
-            background: `linear-gradient(to right, ${heatTrafficRgb(0)}, ${heatTrafficRgb(0.5)}, ${heatTrafficRgb(1)})`,
-          }}
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:gap-6">
+      <div className="flex flex-col gap-1 flex-1 min-w-[200px] max-w-md">
+        <span className={`text-[10px] font-medium ${theme.textSub}`}>Traffic</span>
+        <div className="flex items-center gap-2">
+          <span className={`text-[10px] shrink-0 ${theme.textMuted}`}>Light</span>
+          <div
+            className="h-2 flex-1 rounded-full border border-slate-400/20"
+            style={{
+              background: `linear-gradient(to right, ${heatTrafficRgb(0)}, ${heatTrafficRgb(0.5)}, ${heatTrafficRgb(1)})`,
+            }}
+          />
+          <span className={`text-[10px] shrink-0 ${theme.textMuted}`}>Heavy</span>
+        </div>
+      </div>
+      <span className="flex items-center gap-1.5 text-xs pb-0.5">
+        <span
+          className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
+          style={{ backgroundColor: missingCellBg(d) }}
         />
-        <span className={`text-[10px] tabular-nums ${theme.textMuted}`}>{maxVal}</span>
-      </div>
-    </div>
-  );
-}
-
-function HeatMapLegend({ movementMaxVal, totalMaxVal, theme, d }) {
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap gap-4 text-xs">
-        <span className="flex items-center gap-1.5">
-          <span
-            className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
-            style={{ backgroundColor: heatTrafficRgb(0) }}
-          />
-          <span className={d ? "text-emerald-400" : "text-emerald-600"}>Light (Green)</span>
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span
-            className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
-            style={{ backgroundColor: heatTrafficRgb(0.5) }}
-          />
-          <span className={d ? "text-yellow-400" : "text-yellow-600"}>Mid (Yellow)</span>
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span
-            className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
-            style={{ backgroundColor: heatTrafficRgb(1) }}
-          />
-          <span className={d ? "text-red-400" : "text-red-600"}>Heavy (Red)</span>
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span
-            className="inline-block w-3 h-3 rounded-sm border border-slate-400/30"
-            style={{ backgroundColor: missingCellBg(d) }}
-          />
-          <span className={theme.textSub}>Missing / null (gray)</span>
-        </span>
-      </div>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:gap-6">
-        <HeatMapScaleBar label="Intervals" maxVal={movementMaxVal} theme={theme} d={d} />
-        <HeatMapScaleBar label="Direction totals" maxVal={totalMaxVal} theme={theme} d={d} />
-      </div>
+        <span className={theme.textSub}>Missing / null (gray)</span>
+      </span>
     </div>
   );
 }
@@ -855,29 +903,6 @@ export function BtDataVisualPanel({
     () => allIntervals.map((label, i) => ({ value: i, label: formatIntervalTime(label) })),
     [allIntervals]
   );
-
-  const heatMapScale = useMemo(() => {
-    if (!file?.series || !movements.length) {
-      return { movementMaxVal: 0, totalMaxVal: 0 };
-    }
-    let movementMax = 0;
-    const columnSums = movements.map(() => ({ sum: 0, hasAny: false }));
-    for (let i = fStart; i <= fEnd; i += 1) {
-      movements.forEach((mv, colIdx) => {
-        const v = file.series?.[mv]?.values?.[i];
-        if (v != null) {
-          if (v > movementMax) movementMax = v;
-          columnSums[colIdx].sum += v;
-          columnSums[colIdx].hasAny = true;
-        }
-      });
-    }
-    let totalMax = 0;
-    columnSums.forEach(({ sum, hasAny }) => {
-      if (hasAny && sum > totalMax) totalMax = sum;
-    });
-    return { movementMaxVal: movementMax, totalMaxVal: totalMax };
-  }, [file, movements, fStart, fEnd]);
 
   const peakStatsTable = useMemo(() => {
     if (!file || visualType !== "peak") return null;
@@ -1225,7 +1250,7 @@ export function BtDataVisualPanel({
           )}
 
           {/* Heat map — time rows × direction columns */}
-          {visualType === "heatmap" && movements.length > 0 && intervals.length > 0 && (
+          {visualType === "heatmap" && orderedMovements.length > 0 && intervals.length > 0 && (
             <div
               className={`w-full overflow-hidden rounded-xl border ${
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
@@ -1233,7 +1258,7 @@ export function BtDataVisualPanel({
             >
               <HeatMapGrid
                 intervals={intervals}
-                movements={movements}
+                movements={orderedMovements}
                 series={file?.series}
                 intervalStartIndex={fStart}
                 theme={theme}
@@ -1280,12 +1305,7 @@ export function BtDataVisualPanel({
           )}
 
           {visualType === "heatmap" ? (
-            <HeatMapLegend
-              movementMaxVal={heatMapScale.movementMaxVal}
-              totalMaxVal={heatMapScale.totalMaxVal}
-              theme={theme}
-              d={d}
-            />
+            <HeatMapLegend theme={theme} d={d} />
           ) : null}
         </div>
       )}
