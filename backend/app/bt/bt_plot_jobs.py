@@ -7,7 +7,7 @@ from typing import Any
 
 from app.config import get_settings
 from app.bt.bt_paths import classify_bt_plot_path
-from app.bt.bt_persist import plot_csv_file, plot_locations_list
+from app.bt.bt_persist import plot_csv_file, plot_locations_list, run_bt_loc_id_backfill_silent
 from app.services.gcs_client import download_blob_bytes
 
 settings = get_settings()
@@ -85,6 +85,11 @@ def execute_plot_job(
                 destination_prefix,
                 created_by=created_by,
             )
+
+        run_bt_loc_id_backfill_silent(
+            plot_project_code=plot_project_code,
+            destination_prefix=destination_prefix,
+        )
 
         return {
             **result,

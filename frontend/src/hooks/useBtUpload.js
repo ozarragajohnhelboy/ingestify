@@ -38,6 +38,7 @@ import {
   buildGeneratedUploadPlan,
   dbPlotType,
   checkProjectIdMajorityMismatch,
+  findFilesWithProjectCodeMismatch,
   findFilesWithoutProjectCode,
   getExtension,
   isBtLocationsListPath,
@@ -537,7 +538,15 @@ export function useBtUpload(shell = {}) {
         : [],
     [isBtUpload, filePickMode, fileItems]
   );
-  const btFilePickValid = filesMissingProjectCode.length === 0;
+  const filesProjectCodeMismatch = useMemo(
+    () =>
+      isBtUpload && filePickMode === "files" && fileItems.length > 0 && projectId.trim()
+        ? findFilesWithProjectCodeMismatch(fileItems, projectId)
+        : [],
+    [isBtUpload, filePickMode, fileItems, projectId]
+  );
+  const btFilePickValid =
+    filesMissingProjectCode.length === 0 && filesProjectCodeMismatch.length === 0;
 
   const uploadedByExtension = useMemo(
     () => groupUploadedByExtension(result?.uploaded),
@@ -2226,6 +2235,7 @@ export function useBtUpload(shell = {}) {
     projectIdMajorityMismatch,
     btFilePickValid,
     filesMissingProjectCode,
+    filesProjectCodeMismatch,
     postUploadMinimalUi,
     hasActiveSession,
     bannerAlert,

@@ -45,6 +45,12 @@ const ISSUE_SECTIONS = [
         : item.detail || "Unknown column (not plotted to database)",
   },
   {
+    key: "duplicate_time_rows",
+    label: "Duplicate TIME rows",
+    detail: (item) =>
+      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (not plotted to database)"}`,
+  },
+  {
     key: "null_count_values",
     label: "Null count values in database",
     detail: (item) => `${linePrefix(item)}${item.interval} · ${item.column}`,

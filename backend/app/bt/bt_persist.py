@@ -1,10 +1,8 @@
 """BT database plotting and persistence (dim_job_trans, tbl_job_trans, dim_loc)."""
 from __future__ import annotations
 
-import csv
 import hashlib
 import importlib.util
-import io
 import json
 import logging
 import re
@@ -19,6 +17,8 @@ from app.db import get_engine
 from app.bt.bt_paths import normalize_plot_object_name
 from app.bt.bt_parse import (
     build_dim_csv_payload,
+    find_duplicate_time_rows,
+    get_project_base,
     locations_dim_loc_payload,
     locations_result_payload,
     locations_result_to_dim_loc_fields,
@@ -27,14 +27,12 @@ from app.bt.bt_parse import (
     parse_location_index,
     parse_locations_list_location_number,
     parse_manual_count_location_index,
-    prepare_csv_row_for_insert,
     resolve_locations_list_project_code,
     resolve_manual_count_project_code,
 )
 from app.bt.bt_records import upload_to_bt_row
 from app.models.upload.records import UploadJobTrans
-from app.services.trans_object_store import insert_trans_object_mappings
-from app.services.vehicle_type_lookup import VehicleTypeResolver
+from app.services import job_trans_store
 
 logger = logging.getLogger(__name__)
 
@@ -465,6 +463,152 @@ def _ensure_loc_id_for_csv(
     return _resolve_loc_id(conn, proj_id, normalized)
 
 
+def _resolve_backfill_project_code(
+    *,
+    plot_project_code: str | None,
+    destination_prefix: str,
+) -> str | None:
+    if plot_project_code:
+        code = get_project_base(plot_project_code) or str(plot_project_code).strip()
+        if code:
+            return code
+    path_base = get_project_base(destination_prefix.replace("/", "-"))
+    return path_base or None
+
+
+def backfill_bt_csv_loc_ids(
+    conn: Any,
+    *,
+    project_code: str | None = None,
+) -> dict[str, int]:
+    """
+    Link tbl_job_trans.loc_id for BT manual-count CSV plots where dim_loc now exists.
+
+    Lookup only — never inserts dim_loc. Safe to run after Locations List and/or CSV plot.
+    """
+    linked_trans_ids = 0
+    linked_rows = 0
+    unresolved_trans_ids = 0
+
+    if not project_code:
+        return {
+            "linked_trans_ids": 0,
+            "linked_rows": 0,
+            "unresolved_trans_ids": 0,
+        }
+
+    rows = conn.execute(
+        text(
+            """
+            SELECT DISTINCT
+              d.trans_id::text,
+              d.proj_id::text,
+              d.file_name,
+              d.payload
+            FROM dim_job_trans d
+            JOIN dim_proj p ON p.proj_id = d.proj_id
+            JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+            WHERE d.source = 'csv'
+              AND d.trans_type = 'source_file'
+              AND t.loc_id IS NULL
+              AND p.project_code = :project_code
+            """
+        ),
+        {"project_code": project_code},
+    ).fetchall()
+
+    seen_trans: set[str] = set()
+    for trans_id, proj_id, file_name, payload_raw in rows:
+        if not trans_id or trans_id in seen_trans:
+            continue
+        seen_trans.add(trans_id)
+
+        header_meta: dict | None = None
+        if payload_raw is not None:
+            try:
+                payload = payload_raw if isinstance(payload_raw, dict) else json.loads(payload_raw)
+                if isinstance(payload, dict):
+                    header = payload.get("header")
+                    header_meta = header if isinstance(header, dict) else None
+            except (TypeError, ValueError, json.JSONDecodeError):
+                header_meta = None
+
+        location_index = parse_manual_count_location_index(file_name or "", header_meta)
+        if not location_index:
+            unresolved_trans_ids += 1
+            logger.debug(
+                "bt_loc_id_backfill_skip: trans_id=%s file=%s reason=no_location_index",
+                trans_id,
+                file_name,
+            )
+            continue
+
+        loc_id = _resolve_loc_id(conn, proj_id, location_index)
+        if not loc_id:
+            unresolved_trans_ids += 1
+            logger.debug(
+                "bt_loc_id_backfill_skip: trans_id=%s file=%s location_index=%s reason=no_dim_loc",
+                trans_id,
+                file_name,
+                location_index,
+            )
+            continue
+
+        result = conn.execute(
+            text(
+                """
+                UPDATE tbl_job_trans
+                SET loc_id = CAST(:loc_id AS uuid)
+                WHERE trans_id = CAST(:trans_id AS uuid)
+                  AND loc_id IS NULL
+                """
+            ),
+            {"loc_id": loc_id, "trans_id": trans_id},
+        )
+        updated = int(getattr(result, "rowcount", 0) or 0)
+        if updated:
+            linked_trans_ids += 1
+            linked_rows += updated
+
+    return {
+        "linked_trans_ids": linked_trans_ids,
+        "linked_rows": linked_rows,
+        "unresolved_trans_ids": unresolved_trans_ids,
+    }
+
+
+def run_bt_loc_id_backfill_silent(
+    *,
+    plot_project_code: str | None = None,
+    destination_prefix: str = "",
+) -> None:
+    """Best-effort loc_id link after BT plot; logs only, never raises to caller."""
+    engine = get_engine()
+    if engine is None:
+        return
+
+    project_code = _resolve_backfill_project_code(
+        plot_project_code=plot_project_code,
+        destination_prefix=destination_prefix,
+    )
+    if not project_code:
+        return
+
+    try:
+        refresh_dim_loc_schema_cache()
+        with engine.begin() as conn:
+            stats = backfill_bt_csv_loc_ids(conn, project_code=project_code)
+        logger.info(
+            "bt_loc_id_backfill_done project=%s linked_trans_ids=%d linked_rows=%d unresolved_trans_ids=%d",
+            project_code,
+            stats["linked_trans_ids"],
+            stats["linked_rows"],
+            stats["unresolved_trans_ids"],
+        )
+    except Exception:
+        logger.exception("bt_loc_id_backfill_failed project=%s", project_code)
+
+
 def _dim_loc_update_sets(
     *,
     location_index: str,
@@ -548,17 +692,20 @@ def _delete_tbl_job_trans_for_trans(conn: Any, trans_id: str) -> int:
 
 
 def _ensure_row_ids(batch: list[dict[str, Any]]) -> None:
-    for row in batch:
-        if not row.get("id"):
-            row["id"] = str(uuid.uuid4())
+    job_trans_store._ensure_bt_row_ids(batch)
 
 
 def _insert_trans_object_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
-    """Insert movement/count rows into tbl_trans_object after tbl_job_trans (dual-write)."""
     if not batch:
         return
     _ensure_row_ids(batch)
+    from app.services.trans_object_store import insert_trans_object_mappings
+
     insert_trans_object_mappings(conn, batch)
+
+
+def _insert_tbl_job_trans_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
+    return job_trans_store.insert_bt_csv_transactions_batch(conn, batch)
 
 
 def _update_dim_job_trans_source(
@@ -629,88 +776,27 @@ def _insert_dim_job_trans_source(
     )
 
 
-_BT_CSV_COPY_CHUNK_SIZE = 5000
+_BT_CSV_COPY_CHUNK_SIZE = job_trans_store._BT_COPY_INSERT_CHUNK_SIZE
 
 
-def _insert_tbl_job_trans_batch(
+def _build_csv_tbl_batch(
     conn: Any,
-    batch: list[dict[str, Any]],
-) -> None:
-    """Bulk insert interval/movement rows built by _build_csv_tbl_batch."""
-    if not batch:
-        return
-    _ensure_row_ids(batch)
-    inserted = _copy_tbl_job_trans_csv_batch(conn, batch)
-    if inserted == len(batch):
-        _insert_trans_object_batch(conn, batch)
-        return
-    conn.execute(
-        text("""
-            INSERT INTO tbl_job_trans (
-                job_txn_id, trans_id, loc_id, sequence_index,
-                start_frame, end_frame,
-                interval_start, payload, created_by
-            ) VALUES (
-                CAST(:id AS uuid),
-                CAST(:trans_id AS uuid),
-                CAST(:loc_id AS uuid),
-                :seq_idx,
-                :start_frame,
-                :end_frame,
-                :interval_start,
-                CAST(:payload AS jsonb),
-                :created_by
-            )
-        """),
-        batch,
+    *,
+    trans_id: str,
+    loc_id: str | None,
+    data_rows: list[dict[str, Any]],
+    object_name: str,
+    created_by: str | None = None,
+) -> list[dict[str, Any]]:
+    """Build tbl_job_trans insert rows for a parsed manual-count CSV."""
+    return job_trans_store.build_bt_csv_mappings(
+        conn,
+        trans_id=trans_id,
+        loc_id=loc_id,
+        rows=data_rows,
+        object_name=object_name,
+        created_by=created_by,
     )
-    _insert_trans_object_batch(conn, batch)
-
-
-def _copy_tbl_job_trans_csv_batch(conn: Any, batch: list[dict[str, Any]]) -> int:
-    """Fast path: PostgreSQL COPY for manual-count CSV interval rows."""
-    if not batch:
-        return 0
-    raw_conn = getattr(conn, "connection", None)
-    if raw_conn is not None:
-        raw_conn = raw_conn.connection
-    if raw_conn is None or not hasattr(raw_conn, "cursor"):
-        return 0
-
-    copy_sql = (
-        "COPY tbl_job_trans "
-        "(job_txn_id, trans_id, loc_id, created_by, sequence_index, "
-        "start_frame, end_frame, interval_start, payload) "
-        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
-    )
-    inserted = 0
-    for start in range(0, len(batch), _BT_CSV_COPY_CHUNK_SIZE):
-        chunk = batch[start : start + _BT_CSV_COPY_CHUNK_SIZE]
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in chunk:
-            interval_start = row.get("interval_start")
-            writer.writerow(
-                [
-                    str(row["id"]),
-                    str(row["trans_id"]),
-                    str(row["loc_id"]) if row.get("loc_id") else "",
-                    row.get("created_by") or "",
-                    row.get("seq_idx"),
-                    row.get("start_frame") if row.get("start_frame") is not None else "",
-                    row.get("end_frame") if row.get("end_frame") is not None else "",
-                    interval_start.isoformat() if interval_start else "",
-                    row.get("payload") or "",
-                ]
-            )
-        buffer.seek(0)
-        cursor = raw_conn.cursor()
-        try:
-            cursor.copy_expert(copy_sql, buffer)
-        finally:
-            cursor.close()
-        inserted += len(chunk)
-    return inserted
 
 
 def _find_existing_trans_id_by_object(conn: Any, proj_id: str, object_name: str) -> str | None:
@@ -887,46 +973,6 @@ def plot_locations_list(
         return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": str(exc)}
 
 
-def _build_csv_tbl_batch(
-    conn: Any,
-    *,
-    trans_id: str,
-    loc_id: str | None,
-    data_rows: list[dict[str, Any]],
-    object_name: str,
-    created_by: str | None = None,
-) -> list[dict[str, Any]]:
-    """Build tbl_job_trans insert rows for a parsed manual-count CSV."""
-    type_resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
-    type_resolver.set_default_from_object_name(object_name)
-    batch: list[dict[str, Any]] = []
-    for idx, raw_row in enumerate(data_rows):
-        # Resolve BT-CARS / BT-BIKES / … then apply TMC entry/exit compass mapping.
-        row_types, vehicle_type_id = type_resolver.resolve(raw_row, object_name=object_name)
-        row = prepare_csv_row_for_insert(
-            raw_row, resolved_types=row_types, object_name=object_name
-        )
-        batch.append(
-            {
-                "trans_id": trans_id,
-                "loc_id": loc_id,
-                "vehicle_type_id": vehicle_type_id,
-                "seq_idx": idx,
-                "start_frame": row.get("start_frame"),
-                "end_frame": row.get("end_frame"),
-                "entry_name": row.get("entry_name"),
-                "exit_name": row.get("exit_name"),
-                "types": json.dumps(row_types) if row_types else None,
-                "interval_start": row.get("interval_start"),
-                "movement": row.get("movement") or _movement(row.get("entry_name"), row.get("exit_name")),
-                "count_value": row.get("count_value"),
-                "payload": json.dumps(row.get("payload"), default=str) if row.get("payload") else None,
-                "created_by": created_by,
-            }
-        )
-    return batch
-
-
 def persist_csv_plot(
     conn: Any,
     *,
@@ -1021,6 +1067,22 @@ def plot_csv_file_mappings(
                 "table": "tbl_job_trans",
                 "rows_inserted": 0,
                 "skipped_reason": "Could not resolve project code from filename or upload path",
+            },
+            [],
+        )
+
+    duplicate_time_rows = find_duplicate_time_rows(file_bytes)
+    if duplicate_time_rows:
+        first = duplicate_time_rows[0]
+        detail = str(first.get("detail") or "Duplicate TIME rows").strip()
+        if len(duplicate_time_rows) > 1:
+            detail = f"{detail}; {len(duplicate_time_rows)} duplicate timestamps total"
+        return (
+            {
+                "plotted": False,
+                "table": "tbl_job_trans",
+                "rows_inserted": 0,
+                "skipped_reason": f"Duplicate TIME rows (not plotted to database): {detail}",
             },
             [],
         )

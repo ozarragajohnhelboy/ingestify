@@ -1301,8 +1301,41 @@ export default function App() {
             </div>
             )}
 
-            {/* Project ID mismatch alert — BT upload only (majority-based) */}
-            {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (
+            {/* Project ID mismatch alert — BT upload (per-file in File(s) mode, majority fallback) */}
+            {u.isBtUpload && u.filesProjectCodeMismatch?.length > 0 && (
+              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                <div className="flex gap-2">
+                  <span className="font-bold flex-shrink-0">⚠</span>
+                  <div className="space-y-2 min-w-0">
+                    <p className="font-semibold leading-snug">Project ID mismatch detected</p>
+                    <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
+                      The Project ID you entered (<span className="font-mono">{u.projectId.trim()}</span>) does not
+                      match {u.filesProjectCodeMismatch.length} selected file
+                      {u.filesProjectCodeMismatch.length === 1 ? "" : "s"}. Remove mismatched files or correct the
+                      Project ID before uploading.
+                    </p>
+                    <ul className={`text-xs space-y-1 ${u.theme.text}`}>
+                      {u.filesProjectCodeMismatch.slice(0, 8).map((row) => (
+                        <li key={row.relativePath} className="font-mono break-all">
+                          {row.fileName}{" "}
+                          <span className={u.theme.textMuted}>
+                            (found {row.fileProjectCode}, expected {row.expectedProjectCode})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    {u.filesProjectCodeMismatch.length > 8 ? (
+                      <p className={`text-xs ${u.theme.textMuted}`}>
+                        +{u.filesProjectCodeMismatch.length - 8} more mismatched file(s)
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            )}
+            {u.isBtUpload &&
+              u.filesProjectCodeMismatch?.length === 0 &&
+              u.projectIdMajorityMismatch?.hasMismatch && (
               <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
                 <div className="flex gap-2">
                   <span className="font-bold flex-shrink-0">⚠</span>
@@ -1890,7 +1923,16 @@ export default function App() {
                     Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
                   </p>
                 )}
-                {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (
+                {u.isBtUpload && u.filesProjectCodeMismatch?.length > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until every selected file matches the Project ID (
+                    {u.filesProjectCodeMismatch.length} mismatched file
+                    {u.filesProjectCodeMismatch.length === 1 ? "" : "s"}).
+                  </p>
+                )}
+                {u.isBtUpload &&
+                  u.filesProjectCodeMismatch?.length === 0 &&
+                  u.projectIdMajorityMismatch?.hasMismatch && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until the Project ID matches the majority project code in your selected files.
                   </p>

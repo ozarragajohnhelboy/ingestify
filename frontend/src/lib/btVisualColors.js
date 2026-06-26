@@ -2,6 +2,9 @@
 
 export const BT_VIS_ANOMALY = "#FFA600";
 
+/** Peak 15-min highlight — chart border + PEAK HR label. */
+export const BT_VIS_PEAK_FIFTEEN = "#eab308";
+
 export const BT_VIS_LINE_BLUE = {
   light: { stroke: "#2563eb", fill: "#3b82f6" },
   dark: { stroke: "#0ea5e9", fill: "#38bdf8" },

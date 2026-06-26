@@ -50,12 +50,46 @@ function BtVolumeLineChartLegend({ d, theme, hasMissing, hasAnomaly }) {
   );
 }
 
-export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
+export function BtVolumeLineChart({
+  intervals,
+  values,
+  movement,
+  theme,
+  d,
+  rangeStart,
+  rangeEnd,
+  onRangeChange,
+}) {
   const colors = lineChartTheme(d);
   const volumeChart = useMemo(
     () => buildBtVolumeAnomalyChart(intervals, values),
     [intervals, values],
   );
+
+  const dataLen = volumeChart.data.length;
+  const brushStart = rangeStart ?? 0;
+  const brushEnd = rangeEnd ?? Math.max(dataLen - 1, 0);
+  const visibleAnomalies = useMemo(
+    () =>
+      volumeChart.anomalies.filter(
+        (anomaly) => anomaly.index >= brushStart && anomaly.index <= brushEnd,
+      ),
+    [volumeChart.anomalies, brushStart, brushEnd],
+  );
+  const nullCount = useMemo(
+    () =>
+      volumeChart.data
+        .slice(brushStart, brushEnd + 1)
+        .filter((row) => row.count == null).length,
+    [volumeChart.data, brushStart, brushEnd],
+  );
+
+  const handleBrushChange = (brushData) => {
+    if (!onRangeChange || !brushData) return;
+    const { startIndex, endIndex } = brushData;
+    if (typeof startIndex !== "number" || typeof endIndex !== "number") return;
+    onRangeChange(startIndex, endIndex);
+  };
 
   if (!volumeChart.data.length) {
     return (
@@ -65,7 +99,6 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
     );
   }
 
-  const nullCount = volumeChart.data.filter((row) => row.count == null).length;
   const missingText = missingCellText(d);
 
   return (
@@ -74,7 +107,7 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
         d={d}
         theme={theme}
         hasMissing={nullCount > 0}
-        hasAnomaly={volumeChart.anomalies.length > 0}
+        hasAnomaly={visibleAnomalies.length > 0}
       />
 
       <div className="flex items-center justify-end gap-2 mb-2 flex-wrap">
@@ -89,7 +122,7 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
             {nullCount} missing interval{nullCount !== 1 ? "s" : ""}
           </span>
         ) : null}
-        {volumeChart.anomalies.length > 0 ? (
+        {visibleAnomalies.length > 0 ? (
           <span
             className="text-[10px] px-2 py-0.5 rounded-full border font-semibold"
             style={{
@@ -98,7 +131,7 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
               backgroundColor: `${BT_VIS_ANOMALY}18`,
             }}
           >
-            {volumeChart.anomalies.length} sudden change{volumeChart.anomalies.length !== 1 ? "s" : ""}
+            {visibleAnomalies.length} sudden change{visibleAnomalies.length !== 1 ? "s" : ""}
           </span>
         ) : null}
       </div>
@@ -131,7 +164,7 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
               if (!active || !payload?.length) return null;
               const data = payload[0]?.payload;
               if (!data) return null;
-              const anomaly = volumeChart.anomalies.find((item) => item.index === data.index);
+              const anomaly = visibleAnomalies.find((item) => item.index === data.index);
               return (
                 <div
                   className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${
@@ -209,7 +242,13 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
               legendType="none"
             />
           ))}
-          <BtLineChartBrush accentStroke={colors.accentStroke} d={d} />
+          <BtLineChartBrush
+            accentStroke={colors.accentStroke}
+            d={d}
+            startIndex={brushStart}
+            endIndex={brushEnd}
+            onChange={onRangeChange ? handleBrushChange : undefined}
+          />
         </ComposedChart>
       </ResponsiveContainer>
 
@@ -217,9 +256,9 @@ export function BtVolumeLineChart({ intervals, values, movement, theme, d }) {
         <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
           Sudden Change Review
         </p>
-        {volumeChart.anomalies.length > 0 ? (
+        {visibleAnomalies.length > 0 ? (
           <div className={`space-y-1.5 max-h-28 overflow-y-auto ${d ? "themed-scroll themed-scroll--dark" : "themed-scroll themed-scroll--light"}`}>
-            {volumeChart.anomalies.map((anomaly, idx) => (
+            {visibleAnomalies.map((anomaly, idx) => (
               <div
                 key={`${anomaly.type}-${anomaly.index}-${idx}`}
                 className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${
