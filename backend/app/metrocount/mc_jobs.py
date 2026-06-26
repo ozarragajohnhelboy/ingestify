@@ -29,6 +29,7 @@ from app.metrocount.mc_project import effective_metrocount_project_ref as _effec
 from app.metrocount.mc_records import upload_to_mc_row
 from app.metrocount.ingestify.mc_publish import publish_mc_batch
 from app.metrocount.mc_trans_object import fetch_metrocount_analytics_rows
+from app.services.trans_object_store import analytics_rows_from_normalized
 from app.models.db import DimJobTrans
 from app.services import job_trans_store
 
@@ -226,6 +227,19 @@ def _duplicate_response(
 
 def _mc_analytics_rows_for_trans(db: Session, *, trans_id: str | None) -> list[dict[str, Any]]:
     return fetch_metrocount_analytics_rows(db, trans_id=trans_id)
+
+
+def _resolve_mc_analytics_rows(
+    db: Session,
+    *,
+    trans_id: str | None,
+    normalized_rows: list[Any],
+) -> list[dict[str, Any]]:
+    """Prefer DB rows; fall back to parsed rows when pubsub ingest has not landed yet."""
+    result_rows = _mc_analytics_rows_for_trans(db, trans_id=trans_id)
+    if result_rows:
+        return result_rows
+    return analytics_rows_from_normalized(normalized_rows)
 
 
 def _publish_mc_normalized_rows(
@@ -528,7 +542,11 @@ def process_metrocount_payload(
         _report_progress("writing", 100)
 
         trans_id = str(source_dim.trans_id)
-        result_rows = _mc_analytics_rows_for_trans(db, trans_id=trans_id)
+        result_rows = _resolve_mc_analytics_rows(
+            db,
+            trans_id=trans_id,
+            normalized_rows=normalized_rows,
+        )
         return {
             **result,
             "rows": result_rows,
