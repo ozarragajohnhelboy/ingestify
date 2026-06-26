@@ -4,6 +4,7 @@ import {
   buildPeakBoundSeries,
   computePeakHourWindow,
   filterIntervalIndexesByPeriod,
+  groupMovementsNsew,
 } from "@/lib/peakStatsTable.js";
 
 const sampleFile = {
@@ -75,5 +76,18 @@ describe("peakStatsTable", () => {
     expect(chart.bounds[0].values[6]).toBe(18);
     expect(chart.bounds[1].values[6]).toBe(9);
     expect(chart.bounds[2].values[6]).toBe(27);
+  });
+
+  it("groups movements NSEW with direction headers", () => {
+    const shuffled = ["EL", "WT", "NL", "ST", "NT", "SL"];
+    const { groups, ordered } = groupMovementsNsew(shuffled);
+    expect(ordered).toEqual(["NL", "NT", "SL", "ST", "EL", "WT"]);
+    expect(groups.map((g) => g.label)).toEqual([
+      "Northbound",
+      "Southbound",
+      "Eastbound",
+      "Westbound",
+    ]);
+    expect(groups[0].options.map((o) => o.value)).toEqual(["NL", "NT"]);
   });
 });

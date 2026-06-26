@@ -35,7 +35,13 @@ export function BtLineChartYAxis({ axisColor }) {
   );
 }
 
-export function BtLineChartBrush({ accentStroke, d }) {
+export function BtLineChartBrush({
+  accentStroke,
+  d,
+  startIndex,
+  endIndex,
+  onChange,
+}) {
   return (
     <Brush
       dataKey="label"
@@ -44,6 +50,9 @@ export function BtLineChartBrush({ accentStroke, d }) {
       stroke={accentStroke}
       travellerWidth={8}
       fill={d ? "#0f172a" : "#f8fafc"}
+      startIndex={startIndex}
+      endIndex={endIndex}
+      onChange={onChange}
     />
   );
 }

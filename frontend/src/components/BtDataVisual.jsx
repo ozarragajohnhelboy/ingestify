@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect, lazy, Suspense } from "react";
+import { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from "react";
 import { BtVolumeLineChart } from "./BtVolumeLineChart.jsx";
 import { BtPeakBoundLineChart } from "./BtPeakBoundLineChart.jsx";
 import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
@@ -14,6 +14,7 @@ import {
   buildPeakStatsTable,
   buildPeakBoundSeries,
   formatIntervalClock12,
+  groupMovementsNsew,
   PEAK_BOUND_COLORS,
   PEAK_BOUND_LABELS,
   PEAK_STATS_PERIOD_OPTIONS,
@@ -76,7 +77,8 @@ export function BtDataVisualTab({ open, onClick, loading, d }) {
 function ScrollableSelect({
   label,
   value,
-  options,
+  options = [],
+  groups,
   onChange,
   d,
   theme,
@@ -85,7 +87,10 @@ function ScrollableSelect({
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
-  const selected = options.find((opt) => String(opt.value) === String(value));
+  const flatOptions = groups
+    ? groups.flatMap((group) => group.options)
+    : options;
+  const selected = flatOptions.find((opt) => String(opt.value) === String(value));
 
   useEffect(() => {
     if (!open) return;
@@ -111,6 +116,39 @@ function ScrollableSelect({
     : "bg-white border-slate-300 shadow-lg";
 
   const maxHeightPx = maxVisible * 32;
+  const headerCls = d
+    ? "text-slate-400 border-[#1e3052]"
+    : "text-slate-500 border-slate-200";
+
+  const renderOption = (opt) => {
+    const active = String(opt.value) === String(value);
+    return (
+      <li key={String(opt.value)}>
+        <button
+          type="button"
+          role="option"
+          aria-selected={active}
+          onClick={() => {
+            onChange(opt.value);
+            setOpen(false);
+          }}
+          className={`w-full px-3 py-2 text-left text-sm truncate ${
+            active
+              ? d
+                ? "bg-violet-900/50 text-violet-200"
+                : "bg-violet-100 text-violet-800"
+              : d
+              ? "text-slate-200 hover:bg-[#1e3052]/80"
+              : "text-slate-900 hover:bg-slate-100"
+          }`}
+        >
+          {opt.label}
+        </button>
+      </li>
+    );
+  };
+
+  const menuPosCls = groups ? "left-0 w-max min-w-full" : "left-0 right-0";
 
   return (
     <div ref={rootRef} className={`relative ${className}`}>
@@ -130,36 +168,21 @@ function ScrollableSelect({
       {open ? (
         <ul
           role="listbox"
-          className={`absolute left-0 right-0 z-30 mt-1 overflow-y-auto rounded-lg border py-1 ${menuCls}`}
+          className={`absolute z-30 mt-1 overflow-y-auto rounded-lg border py-1 ${menuPosCls} ${menuCls}`}
           style={{ maxHeight: `${maxHeightPx}px` }}
         >
-          {options.map((opt) => {
-            const active = String(opt.value) === String(value);
-            return (
-              <li key={String(opt.value)}>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 text-left text-sm truncate ${
-                    active
-                      ? d
-                        ? "bg-violet-900/50 text-violet-200"
-                        : "bg-violet-100 text-violet-800"
-                      : d
-                      ? "text-slate-200 hover:bg-[#1e3052]/80"
-                      : "text-slate-900 hover:bg-slate-100"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              </li>
-            );
-          })}
+          {groups
+            ? groups.flatMap((group) => [
+                <li key={`${group.id}-hdr`} role="presentation" className="list-none">
+                  <div
+                    className={`px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide border-b whitespace-nowrap ${headerCls}`}
+                  >
+                    {group.label}
+                  </div>
+                </li>,
+                ...group.options.map((opt) => renderOption(opt)),
+              ])
+            : options.map((opt) => renderOption(opt))}
         </ul>
       ) : null}
     </div>
@@ -776,27 +799,55 @@ export function BtDataVisualPanel({
     setPeakSelectedBounds(new Set(["TOTAL"]));
   }, [selectedFile, peakPeriod]);
 
+  useEffect(() => {
+    setFromIdx(null);
+    setToIdx(null);
+  }, [selectedFile, selectedMovement]);
+
   const file = files[selectedFile] ?? null;
   const movements = file?.movements || [];
+  const movementGroups = useMemo(() => groupMovementsNsew(movements), [movements]);
+  const orderedMovements = movementGroups.ordered;
 
-  // Auto-select first movement if none selected
-  const activeMovement = selectedMovement && movements.includes(selectedMovement)
+  // Auto-select first movement if none selected (NSEW order)
+  const activeMovement = selectedMovement && orderedMovements.includes(selectedMovement)
     ? selectedMovement
-    : movements[0] ?? null;
+    : orderedMovements[0] ?? null;
 
   const series = activeMovement ? file?.series?.[activeMovement] : null;
   const allIntervals = file?.intervals || [];
   const allValues = series?.values || [];
 
-  // Apply time-range filter
+  // Apply time-range filter (heatmap + title); line chart uses full series + brush range
   const fStart = fromIdx ?? 0;
   const fEnd   = toIdx   ?? Math.max(allIntervals.length - 1, 0);
   const intervals = allIntervals.slice(fStart, fEnd + 1);
   const values    = allValues.slice(fStart, fEnd + 1);
 
   const volumeAnomalyChart = useMemo(
-    () => buildBtVolumeAnomalyChart(intervals, values),
-    [intervals, values],
+    () => buildBtVolumeAnomalyChart(allIntervals, allValues),
+    [allIntervals, allValues],
+  );
+  const visibleAnomalyCount = useMemo(
+    () =>
+      volumeAnomalyChart.anomalies.filter(
+        (anomaly) => anomaly.index >= fStart && anomaly.index <= fEnd,
+      ).length,
+    [volumeAnomalyChart.anomalies, fStart, fEnd],
+  );
+
+  const handleChartRangeChange = useCallback(
+    (start, end) => {
+      const max = Math.max(allIntervals.length - 1, 0);
+      if (start <= 0 && end >= max) {
+        setFromIdx(null);
+        setToIdx(null);
+      } else {
+        setFromIdx(start);
+        setToIdx(end);
+      }
+    },
+    [allIntervals.length],
   );
 
   // Time options for the From/To dropdowns
@@ -1003,12 +1054,12 @@ export function BtDataVisualPanel({
             />
 
             {/* Direction — hidden for heat map and peak table */}
-            {visualType !== "heatmap" && visualType !== "peak" && movements.length > 0 ? (
+            {visualType !== "heatmap" && visualType !== "peak" && orderedMovements.length > 0 ? (
               <ScrollableSelect
                 label="Direction"
                 value={activeMovement || ""}
-                maxVisible={10}
-                options={movements.map((mv) => ({ value: mv, label: mv }))}
+                maxVisible={14}
+                groups={movementGroups.groups}
                 onChange={(val) => {
                   setSelectedMovement(val);
                   setFromIdx(null);
@@ -1016,7 +1067,7 @@ export function BtDataVisualPanel({
                 }}
                 d={d}
                 theme={theme}
-                className="w-full max-w-[120px] sm:w-auto"
+                className="w-full min-w-[4.5rem] max-w-[5.5rem] sm:w-auto"
               />
             ) : null}
 
@@ -1139,7 +1190,7 @@ export function BtDataVisualPanel({
                   </>
                 )}
               </p>
-              {visualType === "line" && volumeAnomalyChart.anomalies.length > 0 ? (
+              {visualType === "line" && visibleAnomalyCount > 0 ? (
                 <span
                   className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
                     d
@@ -1147,25 +1198,28 @@ export function BtDataVisualPanel({
                       : "bg-red-50 border border-red-200 text-red-700"
                   }`}
                 >
-                  {volumeAnomalyChart.anomalies.length} sudden change{volumeAnomalyChart.anomalies.length !== 1 ? "s" : ""}
+                  {visibleAnomalyCount} sudden change{visibleAnomalyCount !== 1 ? "s" : ""}
                 </span>
               ) : null}
             </div>
           )}
 
           {/* Line graph */}
-          {visualType === "line" && activeMovement && intervals.length > 0 && (
+          {visualType === "line" && activeMovement && allIntervals.length > 0 && (
             <div
               className={`w-full rounded-xl border p-3 pt-4 ${
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
               <BtVolumeLineChart
-                intervals={intervals}
-                values={values}
+                intervals={allIntervals}
+                values={allValues}
                 movement={activeMovement}
                 theme={theme}
                 d={d}
+                rangeStart={fStart}
+                rangeEnd={fEnd}
+                onRangeChange={handleChartRangeChange}
               />
             </div>
           )}

@@ -69,6 +69,43 @@ export const PEAK_BOUND_COLORS = {
 };
 
 const ALL_MOVEMENT_CODES = PEAK_STATS_DIRECTION_GROUPS.flatMap((g) => g.movements.map((m) => m.code));
+const KNOWN_MOVEMENT_CODES = new Set(ALL_MOVEMENT_CODES);
+
+/**
+ * Group and order turning movements N → S → E → W for line-graph direction pickers.
+ * @param {string[]} movements — movement codes present in the file
+ * @returns {{ groups: { id: string, label: string, options: { value: string, label: string }[] }[], ordered: string[] }}
+ */
+export function groupMovementsNsew(movements) {
+  const available = new Set(movements || []);
+  const groups = [];
+  const ordered = [];
+
+  PEAK_STATS_DIRECTION_GROUPS.forEach((group) => {
+    const codes = group.movements
+      .map((m) => m.code)
+      .filter((code) => available.has(code));
+    if (!codes.length) return;
+    groups.push({
+      id: group.id,
+      label: PEAK_BOUND_LABELS[group.id] || group.label,
+      options: codes.map((code) => ({ value: code, label: code })),
+    });
+    ordered.push(...codes);
+  });
+
+  const extra = (movements || []).filter((code) => !KNOWN_MOVEMENT_CODES.has(code) && available.has(code));
+  if (extra.length) {
+    groups.push({
+      id: "OTHER",
+      label: "Other",
+      options: extra.map((code) => ({ value: code, label: code })),
+    });
+    ordered.push(...extra);
+  }
+
+  return { groups, ordered };
+}
 
 export function formatIntervalClock12(label) {
   const text = String(label || "").trim();

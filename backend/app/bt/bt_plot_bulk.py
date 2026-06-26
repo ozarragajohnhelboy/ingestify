@@ -12,10 +12,10 @@ from app.db import get_engine
 from app.bt.bt_paths import classify_bt_plot_path
 from app.bt.bt_upload_validate import decode_validation_b64
 from app.bt.bt_persist import (
-    _insert_tbl_job_trans_batch,
     plot_csv_file_mappings,
     plot_locations_list,
 )
+from app.services import job_trans_store
 from app.services.gcs_client import download_blob_bytes
 from app.bt.bt_plot_jobs import classify_for_plot
 
@@ -184,7 +184,7 @@ def execute_bt_plot_bulk(
                         if batch:
                             csv_batches.extend(batch)
                     if csv_batches:
-                        _insert_tbl_job_trans_batch(conn, csv_batches)
+                        job_trans_store.insert_bt_csv_transactions_batch(conn, csv_batches)
             except Exception as exc:
                 logger.exception("bt_plot_bulk csv transaction failed")
                 plotted_names = {r.get("object_name") for r in file_results if r.get("plotted")}
