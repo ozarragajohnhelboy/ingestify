@@ -282,7 +282,7 @@ def build_trj_volume_report(
 
     bio = io.BytesIO()
     wb.save(bio)
-    filename = f"{combined_id}_ALG Report - Volume.xlsx"
+    filename = f"{combined_id} Volume.xlsx"
     return filename, bio.getvalue(), _XLSX_MEDIA_TYPE
 
 
@@ -357,7 +357,7 @@ def build_trj_class_report(
 
     bio = io.BytesIO()
     wb.save(bio)
-    filename = f"{combined_id}_ALG Report - Class.xlsx"
+    filename = f"{combined_id} Class.xlsx"
     return filename, bio.getvalue(), _XLSX_MEDIA_TYPE
 
 
@@ -408,5 +408,5 @@ def build_trj_speed_report(
 
     bio = io.BytesIO()
     wb.save(bio)
-    filename = f"{combined_id}_ALG Report - Speed.xlsx"
+    filename = f"{combined_id} Speed.xlsx"
     return filename, bio.getvalue(), _XLSX_MEDIA_TYPE

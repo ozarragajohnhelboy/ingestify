@@ -88,15 +88,32 @@ export async function validateTrjJobTransData(payload, requestId) {
  * resolves once the file has been saved.
  * @param {{ kind?: "volume" | "class" | "speed"; project_id?: string; location_id?: string; run_trans_id?: string | null }} payload
  * @param {string | undefined} requestId
+ * @param {{ onProgress?: (progress: { phase: string; loaded?: number; total?: number | null; percent?: number | null; lengthComputable?: boolean }) => void }} options
  */
-export async function exportTrjReport(payload, requestId) {
+export async function exportTrjReport(payload, requestId, options = {}) {
   const kind = payload?.kind || "volume";
+  const onProgress = typeof options?.onProgress === "function" ? options.onProgress : null;
   const response = await api.post(
     "/trj-ingest/export",
     { kind, ...payload },
     // Speed is one row per trajectory and can be very large, so allow well past the
     // default — the backend builds the whole file before the response returns.
-    { headers: correlationHeaders(requestId), responseType: "blob", timeout: 600000 }
+    {
+      headers: correlationHeaders(requestId),
+      responseType: "blob",
+      timeout: 600000,
+      onDownloadProgress: (event) => {
+        const loaded = Number(event?.loaded || 0);
+        const total = Number(event?.total || 0);
+        onProgress?.({
+          phase: "download",
+          loaded,
+          total: total > 0 ? total : null,
+          percent: total > 0 ? Math.min(100, (loaded / total) * 100) : null,
+          lengthComputable: total > 0,
+        });
+      },
+    }
   );
   const contentType = response.headers?.["content-type"] || "application/octet-stream";
   const blob = new Blob([response.data], { type: contentType });
@@ -111,6 +128,13 @@ export async function exportTrjReport(payload, requestId) {
   link.click();
   link.remove();
   window.URL.revokeObjectURL(url);
+  onProgress?.({
+    phase: "saving",
+    loaded: blob.size,
+    total: blob.size,
+    percent: 100,
+    lengthComputable: true,
+  });
 }
 
 /**

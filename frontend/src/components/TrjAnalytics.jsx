@@ -55,6 +55,51 @@ const VOLUME_ANOMALY_COLOR = "#FFA600";
 const VOLUME_ANIM_MS = 1500;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const TRJ_EXPORT_LABELS = { volume: "Volume", class: "Class", speed: "Speed" };
+const TRJ_EXPORT_KINDS = ["volume", "class", "speed"];
+const TRJ_EXPORT_PREP_CAP = 85;
+const TRJ_EXPORT_PREP_RAMP_MS = 6500;
+
+function clampExportPercent(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, n));
+}
+
+function trjExportOverallPercent(index, total, localPercent) {
+  const safeTotal = Math.max(1, Number(total) || 1);
+  return clampExportPercent(((index + clampExportPercent(localPercent) / 100) / safeTotal) * 100);
+}
+
+function formatExportBytes(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB"];
+  let amount = bytes / 1024;
+  let unit = units[0];
+  for (let i = 1; i < units.length && amount >= 1024; i += 1) {
+    amount /= 1024;
+    unit = units[i];
+  }
+  return `${amount >= 10 ? amount.toFixed(1) : amount.toFixed(2)} ${unit}`;
+}
+
+function trjExportProgressDetail(progress, exportNumber, exportTotal) {
+  const prefix = exportTotal > 1 ? `Export ${exportNumber} of ${exportTotal}` : "";
+  let detail = "Building workbook";
+  if (progress?.phase === "download") {
+    if (progress.lengthComputable && progress.total) {
+      detail = `${formatExportBytes(progress.loaded)} / ${formatExportBytes(progress.total)}`;
+    } else if (progress.loaded) {
+      detail = `${formatExportBytes(progress.loaded)} downloaded`;
+    } else {
+      detail = "Downloading file";
+    }
+  } else if (progress?.phase === "saving") {
+    detail = "Saving file";
+  }
+  return prefix ? `${prefix} - ${detail}` : detail;
+}
 // `detail` mirrors the per-issue formatters in TrjDbValidation.jsx so the Issue
 // Breakdown drop-downs read the same as the File Results validation list.
 const TRJ_DATA_QUALITY_SECTIONS = [
@@ -1147,6 +1192,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState("");
+  const [exportProgress, setExportProgress] = useState(null);
+  const exportPrepTimerRef = useRef(null);
+  const exportRunTokenRef = useRef(0);
   // Volume Over Time visibility: "All" (the whole-volume aggregate line) is on
   // by default; individual direction lines are off until toggled on.
   const [showAllVolume, setShowAllVolume] = useState(true);
@@ -1176,6 +1224,142 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   );
   const kind = (activeFile?.kind ?? "VOLUME").toLowerCase();
   const rawRows = useMemo(() => activeFile?.rows ?? [], [activeFile]);
+  const selectedExportKinds = useMemo(
+    () => TRJ_EXPORT_KINDS.filter((exportKind) => exportSel[exportKind]),
+    [exportSel],
+  );
+
+  const stopExportPrepTimer = useCallback(() => {
+    if (exportPrepTimerRef.current) {
+      window.clearInterval(exportPrepTimerRef.current);
+      exportPrepTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => stopExportPrepTimer, [stopExportPrepTimer]);
+
+  const startExportPrepTimer = useCallback((token, kindLabel, exportNumber, exportTotal, index) => {
+    stopExportPrepTimer();
+    const startedAt = Date.now();
+    const tick = () => {
+      if (exportRunTokenRef.current !== token) return;
+      const elapsed = Date.now() - startedAt;
+      const localPercent = Math.min(
+        TRJ_EXPORT_PREP_CAP,
+        6 + TRJ_EXPORT_PREP_CAP * (1 - Math.exp(-elapsed / TRJ_EXPORT_PREP_RAMP_MS)),
+      );
+      const percent = trjExportOverallPercent(index, exportTotal, localPercent);
+      setExportProgress((prev) => ({
+        kind: kindLabel,
+        phase: "preparing",
+        exportNumber,
+        exportTotal,
+        percent: Math.max(Number(prev?.percent) || 0, percent),
+        label: `Preparing ${kindLabel}`,
+        detail: trjExportProgressDetail({ phase: "preparing" }, exportNumber, exportTotal),
+      }));
+    };
+    tick();
+    exportPrepTimerRef.current = window.setInterval(tick, 160);
+  }, [stopExportPrepTimer]);
+
+  const handleTrjExport = useCallback(async () => {
+    if (exportBusy || !selectedExportKinds.length) return;
+    const token = exportRunTokenRef.current + 1;
+    exportRunTokenRef.current = token;
+    setExportError("");
+    setExportBusy(true);
+    setExportProgress({
+      kind: "",
+      phase: "preparing",
+      exportNumber: 1,
+      exportTotal: selectedExportKinds.length,
+      percent: 0,
+      label: "Preparing export",
+      detail: selectedExportKinds.length > 1 ? `Export 1 of ${selectedExportKinds.length}` : "Building workbook",
+    });
+
+    try {
+      for (let index = 0; index < selectedExportKinds.length; index += 1) {
+        const exportKind = selectedExportKinds[index];
+        const kindLabel = TRJ_EXPORT_LABELS[exportKind] || exportKind;
+        const exportNumber = index + 1;
+        const exportTotal = selectedExportKinds.length;
+        startExportPrepTimer(token, kindLabel, exportNumber, exportTotal, index);
+
+        await exportTrjReport(
+          {
+            kind: exportKind,
+            project_id: validationResult?.project_code || "",
+            location_id: validationResult?.location_id || "",
+            run_trans_id: validationResult?.run_trans_id || activeFile?.run_trans_id || null,
+          },
+          undefined,
+          {
+            onProgress: (progress) => {
+              if (exportRunTokenRef.current !== token) return;
+              if (progress?.phase === "download" || progress?.phase === "saving") {
+                stopExportPrepTimer();
+              }
+              const reportedPercent = Number(progress?.percent);
+              const localPercent = progress?.phase === "saving"
+                ? 100
+                : Number.isFinite(reportedPercent)
+                  ? TRJ_EXPORT_PREP_CAP + ((100 - TRJ_EXPORT_PREP_CAP) * clampExportPercent(reportedPercent)) / 100
+                  : TRJ_EXPORT_PREP_CAP + 8;
+              const phase = progress?.phase === "saving" ? "saving" : "download";
+              setExportProgress((prev) => ({
+                kind: kindLabel,
+                phase,
+                exportNumber,
+                exportTotal,
+                percent: Math.max(
+                  Number(prev?.percent) || 0,
+                  trjExportOverallPercent(index, exportTotal, localPercent),
+                ),
+                label: phase === "saving" ? `Saving ${kindLabel}` : `Downloading ${kindLabel}`,
+                detail: trjExportProgressDetail({ ...(progress || {}), phase }, exportNumber, exportTotal),
+              }));
+            },
+          },
+        );
+
+        stopExportPrepTimer();
+        setExportProgress((prev) => ({
+          kind: kindLabel,
+          phase: "saving",
+          exportNumber,
+          exportTotal,
+          percent: Math.max(
+            Number(prev?.percent) || 0,
+            trjExportOverallPercent(index, exportTotal, 100),
+          ),
+          label: `Saved ${kindLabel}`,
+          detail: exportTotal > 1 ? `Export ${exportNumber} of ${exportTotal} complete` : "Download ready",
+        }));
+      }
+      setExportOpen(false);
+    } catch {
+      if (exportRunTokenRef.current === token) {
+        setExportError("Export failed. Please try again.");
+      }
+    } finally {
+      if (exportRunTokenRef.current === token) {
+        stopExportPrepTimer();
+        setExportBusy(false);
+        setExportProgress(null);
+      }
+    }
+  }, [
+    activeFile?.run_trans_id,
+    exportBusy,
+    selectedExportKinds,
+    startExportPrepTimer,
+    stopExportPrepTimer,
+    validationResult?.location_id,
+    validationResult?.project_code,
+    validationResult?.run_trans_id,
+  ]);
 
   const movements = useMemo(
     () => [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort(),
@@ -3167,58 +3351,55 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 <p className={`text-[10px] font-bold uppercase tracking-wider px-1.5 pb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>
                   Select data to export
                 </p>
-                {[
-                  { id: "volume", label: "Volume" },
-                  { id: "class", label: "Class" },
-                  { id: "speed", label: "Speed" },
-                ].map((opt) => (
+                {TRJ_EXPORT_KINDS.map((exportKind) => (
                   <label
-                    key={opt.id}
-                    className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg cursor-pointer text-xs ${
-                      d ? "text-slate-200 hover:bg-slate-700/60" : "text-slate-700 hover:bg-slate-50"
+                    key={exportKind}
+                    className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-xs ${
+                      exportBusy ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                    } ${d ? "text-slate-200 hover:bg-slate-700/60" : "text-slate-700 hover:bg-slate-50"
                     }`}
                   >
                     <input
                       type="checkbox"
-                      checked={exportSel[opt.id]}
-                      onChange={() => setExportSel((s) => ({ ...s, [opt.id]: !s[opt.id] }))}
+                      checked={exportSel[exportKind]}
+                      disabled={exportBusy}
+                      onChange={() => setExportSel((s) => ({ ...s, [exportKind]: !s[exportKind] }))}
                       className="accent-blue-500"
                     />
-                    {opt.label}
+                    {TRJ_EXPORT_LABELS[exportKind]}
                   </label>
                 ))}
                 {exportError && (
                   <p className={`px-1.5 py-1 text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{exportError}</p>
                 )}
-                {exportBusy && <div className="trj-export-bar mt-1.5 mx-0.5" aria-hidden="true" />}
+                {exportBusy && exportProgress && (
+                  <div className={`trj-export-progress mt-2 mx-0.5 ${d ? "trj-export-progress--dark" : "trj-export-progress--light"}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate text-[10px] font-semibold">{exportProgress.label}</span>
+                      <span className="shrink-0 tabular-nums text-[10px] font-semibold">
+                        {Math.round(clampExportPercent(exportProgress.percent))}%
+                      </span>
+                    </div>
+                    <div
+                      className="trj-export-progress__track"
+                      role="progressbar"
+                      aria-label={exportProgress.label}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(clampExportPercent(exportProgress.percent))}
+                    >
+                      <div
+                        className="trj-export-progress__fill"
+                        style={{ width: `${clampExportPercent(exportProgress.percent)}%` }}
+                      />
+                    </div>
+                    <div className="truncate text-[10px] opacity-75">{exportProgress.detail}</div>
+                  </div>
+                )}
                 <button
                   type="button"
-                  disabled={exportBusy || (!exportSel.volume && !exportSel.class && !exportSel.speed)}
-                  onClick={async () => {
-                    setExportError("");
-                    const kinds = [];
-                    if (exportSel.volume) kinds.push("volume");
-                    if (exportSel.class) kinds.push("class");
-                    if (exportSel.speed) kinds.push("speed");
-                    if (!kinds.length) return;
-                    setExportBusy(true);
-                    try {
-                      for (const kind of kinds) {
-                        await exportTrjReport({
-                          kind,
-                          project_id: validationResult?.project_code || "",
-                          location_id: validationResult?.location_id || "",
-                          run_trans_id:
-                            validationResult?.run_trans_id || activeFile?.run_trans_id || null,
-                        });
-                      }
-                      setExportOpen(false);
-                    } catch {
-                      setExportError("Export failed. Please try again.");
-                    } finally {
-                      setExportBusy(false);
-                    }
-                  }}
+                  disabled={exportBusy || !selectedExportKinds.length}
+                  onClick={handleTrjExport}
                   className={`mt-1 w-full inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded-lg border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                     d
                       ? "bg-blue-600 border-blue-500 text-white hover:bg-blue-500"
