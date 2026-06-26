@@ -46,6 +46,13 @@ const overviewVolumeDirectionColor = (dir) => {
   return OVERVIEW_VOLUME_DIRECTION_COLORS[(Number.isFinite(num) ? num - 1 : 0) % OVERVIEW_VOLUME_DIRECTION_COLORS.length] || "#64748b";
 };
 const VOLUME_ANOMALY_COLOR = "#FFA600";
+// Total left-to-right reveal time (ms) for the Volume Over Time line. The blue
+// `count` Area reveals via an expanding clip-rect that is linear in x across the
+// visible (brushed) width, so with `linear` easing the line reaches x-fraction
+// `p` at time `p * VOLUME_ANIM_MS`. The amber sudden-change / flatline overlays
+// reuse this to delay their own draw until the line passes over them, keeping
+// the markers locked to the line throughout the animation.
+const VOLUME_ANIM_MS = 1500;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 // `detail` mirrors the per-issue formatters in TrjDbValidation.jsx so the Issue
@@ -1149,6 +1156,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // the chart spans the full series by default.
   const [volumeStartTs, setVolumeStartTs] = useState("");
   const [volumeEndTs, setVolumeEndTs] = useState("");
+  // Volume Over Time animation gate. The left-to-right reveal (with overlays
+  // synced to it) should play once when the data loads, but NOT replay on every
+  // brush/filter tick — replaying mid-drag detaches the amber overlays from the
+  // line and leaves their strokeDasharray draw frozen as a broken/dotted line.
+  // So we animate on data load, then snap instantly for any window change.
+  const [volumeAnimate, setVolumeAnimate] = useState(true);
   // Speed Distribution (volume-by-speed) visibility: the "All" aggregate line is
   // on by default; each FHWA class line is off until toggled on.
   const [showAllSpeedVolume, setShowAllSpeedVolume] = useState(true);
@@ -2501,15 +2514,44 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     return { startIndex, endIndex };
   }, [volumeChart.data, volumeStartTs, volumeEndTs]);
 
+  // Map an anomaly overlay's index span to animation timing that tracks the blue
+  // line's left-to-right reveal: delay the overlay until the line reaches its
+  // left edge (`begin`), then draw it over the time the line takes to cross it
+  // (`duration`). Positions are relative to the visible brush window, so the
+  // overlay stays glued to the line whether the user filters by Start/End or
+  // drags the Brush. With <2 visible points the window has no width → snap.
+  const volumeSegmentAnim = useCallback((spanStart, spanEnd) => {
+    const { startIndex, endIndex } = volumeBrushRange;
+    const width = endIndex - startIndex;
+    if (width <= 0) return { begin: 0, duration: 0 };
+    const clamp = (p) => Math.min(Math.max(p, 0), 1);
+    const pStart = clamp((spanStart - startIndex) / width);
+    const pEnd = clamp((spanEnd - startIndex) / width);
+    return {
+      begin: pStart * VOLUME_ANIM_MS,
+      duration: Math.max((pEnd - pStart) * VOLUME_ANIM_MS, 1),
+    };
+  }, [volumeBrushRange]);
+
   // Keep the Start/End dropdowns in sync when the user drags the Brush handles.
   // Snapping to "" at the extremes restores the "Earliest"/"Latest" labels.
   const handleVolumeBrushChange = useCallback((range) => {
     if (!range) return;
+    // Snap (no animation) while the window changes so the line + overlays move
+    // together instead of replaying the reveal on every drag tick.
+    setVolumeAnimate(false);
     const data = volumeChart.data;
     const lastIdx = data.length - 1;
     const { startIndex, endIndex } = range;
     setVolumeStartTs(startIndex > 0 ? (data[startIndex]?.ts ?? "") : "");
     setVolumeEndTs(endIndex < lastIdx ? (data[endIndex]?.ts ?? "") : "");
+  }, [volumeChart.data]);
+
+  // Re-arm the one-shot reveal animation only when the underlying dataset
+  // changes (new upload / dataset switch) — brushing and Start/End filtering
+  // leave volumeChart.data untouched, so those stay snappy and aligned.
+  useEffect(() => {
+    setVolumeAnimate(true);
   }, [volumeChart.data]);
 
   // Missing-file window count for the header badge: markers inside the selected
@@ -3226,7 +3268,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             ].map((tab) => (
               <button
                 key={tab.id}
-                onClick={() => setChartTab(tab.id)}
+                onClick={() => {
+                  // Returning to Overview re-mounts the Volume Over Time chart, so
+                  // re-arm the reveal animation to play again on the way back in.
+                  if (tab.id === "overview") setVolumeAnimate(true);
+                  setChartTab(tab.id);
+                }}
                 className={`flex-1 px-4 py-2 text-xs font-semibold transition-all duration-150 relative ${
                   chartTab === tab.id
                     ? d
@@ -3294,7 +3341,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Start</span>
                       <select
                         value={volumeStartTs}
-                        onChange={(e) => setVolumeStartTs(e.target.value)}
+                        onChange={(e) => { setVolumeAnimate(false); setVolumeStartTs(e.target.value); }}
                         className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
                       >
                         <option value="">Earliest</option>
@@ -3307,7 +3354,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>End</span>
                       <select
                         value={volumeEndTs}
-                        onChange={(e) => setVolumeEndTs(e.target.value)}
+                        onChange={(e) => { setVolumeAnimate(false); setVolumeEndTs(e.target.value); }}
                         className={`text-xs rounded-lg border px-2 py-1 outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
                       >
                         <option value="">Latest</option>
@@ -3319,7 +3366,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       </select>
                       {volumeRangeActive && (
                         <button
-                          onClick={() => { setVolumeStartTs(""); setVolumeEndTs(""); }}
+                          onClick={() => { setVolumeAnimate(false); setVolumeStartTs(""); setVolumeEndTs(""); }}
                           className={`text-[10px] font-semibold px-2 py-1 rounded-lg border ${d ? "border-slate-600 text-slate-300 hover:bg-slate-700" : "border-slate-300 text-slate-600 hover:bg-slate-100"}`}
                         >
                           Reset
@@ -3410,6 +3457,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                       fill="url(#mcAreaGrad)"
                       dot={false}
                       activeDot={{ r: 4, fill: accentStroke }}
+                      isAnimationActive={volumeAnimate}
+                      animationDuration={VOLUME_ANIM_MS}
+                      animationEasing="linear"
                     />
                     )}
                     {movements.map((dir) =>
@@ -3423,12 +3473,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           strokeWidth={2}
                           dot={false}
                           connectNulls={false}
+                          isAnimationActive={volumeAnimate}
+                          animationDuration={VOLUME_ANIM_MS}
+                          animationEasing="linear"
                         />
                       ) : null
                     )}
                     {volumeChart.changeSegments
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
-                      .map((segment) => (
+                      .map((segment) => {
+                      const anim = volumeSegmentAnim(segment.index - 1, segment.index);
+                      return (
                       <Line
                         key={segment.key}
                         type="linear"
@@ -3439,13 +3494,19 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         dot={false}
                         activeDot={false}
                         connectNulls={false}
-                        isAnimationActive={false}
+                        isAnimationActive={volumeAnimate}
+                        animationBegin={anim.begin}
+                        animationDuration={anim.duration}
+                        animationEasing="linear"
                         legendType="none"
                       />
-                    ))}
+                    );
+                    })}
                     {(volumeChart.flatSegments || [])
                       .filter((segment) => visibleVolumeSeries.has(segment.series))
-                      .map((segment) => (
+                      .map((segment) => {
+                        const anim = volumeSegmentAnim(segment.startIndex, segment.endIndex);
+                        return (
                         <Line
                           key={segment.key}
                           type="linear"
@@ -3456,10 +3517,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                           dot={false}
                           activeDot={false}
                           connectNulls
-                          isAnimationActive={false}
+                          isAnimationActive={volumeAnimate}
+                          animationBegin={anim.begin}
+                          animationDuration={anim.duration}
+                          animationEasing="linear"
                           legendType="none"
                         />
-                      ))}
+                      );
+                      })}
                     <Brush
                       className="trj-volume-brush"
                       dataKey="label"
