@@ -260,6 +260,38 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
     return inserted
 
 
+def analytics_rows_from_normalized(normalized_rows: list[Any]) -> list[dict[str, Any]]:
+    """Build analytics row payloads from in-memory normalized ingest rows."""
+    from app.metrocount.mc_records import upload_to_mc_row
+
+    result: list[dict[str, Any]] = []
+    for txn in normalized_rows or []:
+        row = upload_to_mc_row(txn) if not isinstance(txn, dict) else txn
+        interval_start = row.get("interval_start")
+        if isinstance(interval_start, datetime):
+            interval_start = interval_start.isoformat()
+        types = row.get("types") or []
+        if isinstance(types, str):
+            types = [types]
+        payload = row.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        count_value = row.get("count_value")
+        result.append(
+            {
+                "interval_start": interval_start,
+                "movement": row.get("movement"),
+                "entry_name": row.get("entry_name"),
+                "exit_name": row.get("exit_name"),
+                "types": list(types),
+                "lane": row.get("lane"),
+                "count_value": int(count_value) if count_value is not None else None,
+                "payload": payload,
+            }
+        )
+    return result
+
+
 def format_mc_analytics_row(row: tuple[Any, ...]) -> dict[str, Any]:
     interval_start = row[0]
     types = type_tokens(row[4])
