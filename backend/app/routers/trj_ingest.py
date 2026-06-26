@@ -809,6 +809,7 @@ async def upload_trj_file_endpoint(
     from app.trj.ingestify.runtime import build_trj_form_from_bytes_worker, get_ingestify_runtime
     from app.trj.ingestify.dimension_context import prepare_trj_dimension_context
     from app.trj.ingestify.trj_publish import publish_trj_upload_form
+    from app.trj.ingestify.jobs import _create_trj_ingest_run, _finalize_trj_ingest_run
 
     runtime = getattr(request.app.state, "ingestify_runtime", None) or get_ingestify_runtime()
     loop = asyncio.get_running_loop()
@@ -840,17 +841,43 @@ async def upload_trj_file_endpoint(
         session.close()
 
     resolved_trans_id = uuid.UUID(trans_id) if trans_id else uuid.uuid4()
+
+    # Parent the file to a trj_ingest_run row so DB validation / export / analytics
+    # (all keyed on parent_trans_id / trans_type='trj_ingest_run') can find it.
+    # Only meaningful when a project + location were provided to resolve a run.
+    parent_run_id = None
+    if project_id.strip() and location_id.strip():
+        parent_run_id = _create_trj_ingest_run(
+            get_session_factory(),
+            project_id=project_id.strip(),
+            location_id=location_id.strip(),
+            source_prefix=filename,
+            total_files=1,
+            created_by=created_by,
+        )
+
     write_result = publish_trj_upload_form(
         form=upload_form,
         pubsub=runtime.pubsub,
         trans_id=resolved_trans_id,
+        parent_trans_id=parent_run_id,
         created_by=created_by,
-        wait_for_ack=False,
+        wait_for_ack=True,
         loc_id=dim_context["loc_id"],
         proj_id=dim_context["proj_id"],
         project_code=dim_context["project_code"],
         vehicle_type_ids=dim_context["vehicle_type_ids"],
     )
+
+    if parent_run_id is not None:
+        _finalize_trj_ingest_run(
+            get_session_factory(),
+            run_id=parent_run_id,
+            status="completed",
+            trj_file_count=1,
+            trajectory_count=int(write_result.get("job_rows") or 0),
+            skipped_file_count=0,
+        )
 
     return TrjFileUploadResponse(
         accepted=1,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,6 +12,8 @@ from app.trj.ingestify.trj_parser import TrjUploadForm
 from app.trj.ingestify.upload_mappers import map_trj_parsed_rows
 from app.trj.ingestify.upload_record import materialize_upload_batch
 from app.trj.trj_parse import _parse_start_datetime_from_object_name, _text_storage_value
+
+_INSERT_ACK_TIMEOUT_S = 600.0
 
 
 def _clean_job_payload(payload: Any | None) -> Any | None:
@@ -32,7 +35,26 @@ def _normalize_trj_staging(records: list[Any]) -> None:
 
 
 def _is_unique_violation(exc: BaseException) -> bool:
-    return getattr(exc, "pgcode", None) == "23505"
+    return getattr(exc, "pgcode", None) == "23505" or getattr(exc, "sqlstate", None) == "23505"
+
+
+def _wait_for_ack(
+    futures: Future[None] | list[Future[None]] | None,
+    *,
+    ignore_unique_violation: bool = False,
+    timeout_s: float = _INSERT_ACK_TIMEOUT_S,
+) -> None:
+    if not futures:
+        return
+    if isinstance(futures, Future):
+        futures = [futures]
+    for future in futures:
+        try:
+            future.result(timeout=timeout_s)
+        except Exception as exc:
+            if ignore_unique_violation and _is_unique_violation(exc):
+                continue
+            raise
 
 
 def publish_trj_upload_form(
@@ -92,13 +114,21 @@ def publish_trj_upload_form(
     )
 
     try:
-        pubsub.publish(header, block=False, with_ack=wait_for_ack)
+        header_future = pubsub.publish(header, block=False, with_ack=wait_for_ack)
     except Exception as exc:
         if not _is_unique_violation(exc):
             raise
+        header_future = None
+    if wait_for_ack:
+        _wait_for_ack(header_future, ignore_unique_violation=True)
 
-    pubsub.publish_many(parent_records, block=False, with_ack=wait_for_ack)
-    pubsub.publish_many(child_records, block=False, with_ack=wait_for_ack)
+    parent_futures = pubsub.publish_many(parent_records, block=False, with_ack=wait_for_ack)
+    if wait_for_ack:
+        _wait_for_ack(parent_futures)
+
+    child_futures = pubsub.publish_many(child_records, block=False, with_ack=wait_for_ack)
+    if wait_for_ack:
+        _wait_for_ack(child_futures)
 
     return {
         "trans_id": str(resolved_trans_id),
