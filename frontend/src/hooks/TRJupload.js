@@ -5,7 +5,7 @@ import {
   cancelTrjIngest,
   cancelTrjIngestOnPageClose,
   detectTrjFiles,
-  ingestTrjToDatabase,
+  ingestTrjFromGcs,
   validateTrjJobTransData,
 } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
@@ -687,28 +687,6 @@ export function useTrjUpload({
     });
   };
 
-  const handleTrjProgressStatus = (status) => {
-    const p = status?.progress || {};
-    const stage = String(p.stage || "");
-    if (stage === "preparing") {
-      setTrjStatusLabel(p.message || "Preparing...");
-    } else if (stage === "processing") {
-      const total = Number(p.total_files || 0);
-      const processed = Number(p.processed_files || 0);
-      setTrjStatusLabel(
-        total > 0
-          ? `Processing ${processed.toLocaleString()} / ${total.toLocaleString()} files...`
-          : "Finding TRJ files..."
-      );
-    } else if (stage === "completed") {
-      setTrjStatusLabel("Finishing up...");
-    }
-    const percent = Number(p.percent);
-    if (Number.isFinite(percent)) {
-      setTrjProgress(Math.min(99, Math.max(0, percent)));
-    }
-  };
-
   const handleTrjIngestSuccess = async (data) => {
     setTrjRetryContext(null);
     setResult({
@@ -881,32 +859,9 @@ export function useTrjUpload({
     setTrjStatusLabel(forceRetry ? "Retrying..." : "Starting...");
 
     try {
-      const data = await ingestTrjToDatabase(
-        {
-          ...requestPayload,
-          // An explicit retry must abandon any in-flight run sharing this
-          // idempotency key and start a brand new transaction from zero, even
-          // when the old job id was never received by the client.
-          force_new: forceRetry,
-          onAccepted: (jobId) => {
-            // Ignore a late accept from a superseded run so its job id can't
-            // clobber the current one.
-            if (waitGeneration !== trjWaitGenerationRef.current) return;
-            const nextJobId = jobId || "";
-            trjJobIdRef.current = nextJobId;
-            setTrjJobId(nextJobId);
-          },
-        },
-        requestId,
-        (status) => {
-          // A previous/abandoned job keeps polling resiliently; drop its stale
-          // progress so it can't repaint the bar after a retry reset it to 0.
-          if (waitGeneration !== trjWaitGenerationRef.current) return;
-          handleTrjProgressStatus(status);
-        },
-        waitController.signal
-      );
-
+      setTrjStatusLabel("Reading TRJ files from GCS...");
+      setTrjProgress(18);
+      const data = await ingestTrjFromGcs(requestPayload, requestId, waitController.signal);
       if (waitGeneration !== trjWaitGenerationRef.current) return;
       await handleTrjIngestSuccess(data);
     } catch (err) {

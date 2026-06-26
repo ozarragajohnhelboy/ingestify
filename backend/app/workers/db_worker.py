@@ -21,7 +21,7 @@ from app.services.async_jobs import (
 )
 from app.metrocount.mc_jobs import process_metrocount_payload
 from app.services.rabbitmq_client import ensure_topology, open_connection, publish_message
-from app.trj.trj_jobs import ingest_trj_files_to_database
+from app.trj.ingestify.jobs import ingest_trj_files_to_database
 from app.bt.bt_plot_bulk import execute_bt_plot_bulk
 from app.bt.bt_plot_jobs import execute_plot_job
 from app.services.worker_failures import failure_status_message, record_failure_and_maybe_requeue

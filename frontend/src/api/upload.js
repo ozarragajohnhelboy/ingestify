@@ -471,39 +471,14 @@ function rethrowTrjApiError(err) {
   throw wrapped;
 }
 
-export async function waitForTrjIngestJob(jobId, requestId, onProgress, signal) {
+export async function ingestTrjFromGcs(payload, requestId, signal) {
   try {
-    const status = await waitForJob(jobId, requestId, 60 * 60 * 1000, 1000, {
-      forcePolling: true,
-      resilient: true,
-      failOnOffline: true,
-      failOnNetworkError: false,
-      failOnNotFound: true,
-      pollRequestTimeoutMs: 10000,
-      onUpdate: onProgress,
-      signal,
-    });
-    if (String(status?.status || "").toLowerCase() === "canceled") {
-      throw new Error(status?.error || "TRJ processing was canceled. No database rows were saved.");
-    }
-    if (String(status?.status || "").toLowerCase() === "failed") {
-      throw new Error(status?.error || "TRJ ingest failed.");
-    }
-    return status.result || {};
-  } catch (err) {
-    rethrowTrjApiError(err);
-  }
-}
-
-export async function ingestTrjToDatabase(payload, requestId, onProgress, signal) {
-  try {
-    const { onAccepted, ...requestPayload } = payload || {};
-    const { data } = await api.post("/trj-ingest/async", requestPayload, {
+    const { data } = await api.post("/trj-ingest", payload, {
       headers: correlationHeaders(requestId),
+      timeout: 60 * 60 * 1000,
       signal,
     });
-    onAccepted?.(data.job_id);
-    return await waitForTrjIngestJob(data.job_id, requestId, onProgress, signal);
+    return data;
   } catch (err) {
     rethrowTrjApiError(err);
   }

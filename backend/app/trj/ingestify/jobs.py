@@ -1,0 +1,290 @@
+"""TRJ GCS ingest orchestration — full ingestify_v2 backend concept."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import get_session_factory
+from app.trj import trj_config
+from app.trj.ingestify.dimension_context import prepare_trj_dimension_context
+from app.trj.ingestify.runtime import IngestifyRuntime, build_trj_form_from_bytes_worker, get_ingestify_runtime
+from app.trj.ingestify.trj_publish import publish_trj_upload_form
+from app.trj.trj_jobs import (
+    _normalize_prefix,
+    build_trj_source_prefix,
+    find_trj_blobs,
+    no_trj_files_message,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _blob_bytes(blob: Any) -> bytes:
+    if hasattr(blob, "download_as_bytes"):
+        return blob.download_as_bytes()
+    raise AttributeError("GCS blob does not support download_as_bytes")
+
+
+async def ingest_trj_files_async(
+    *,
+    project_id: str,
+    location_id: str,
+    source_prefix: str | None = None,
+    source_prefixes: list[str] | None = None,
+    created_by: str | None = None,
+    runtime: IngestifyRuntime | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    settings = get_settings()
+    bucket_name = settings.gcs_bucket_name
+    project_id = str(project_id or "").strip()
+    location_id = str(location_id or "").strip()
+    if not project_id:
+        raise ValueError("Project ID is required.")
+    if not location_id:
+        raise ValueError("Location / Custom ID is required.")
+
+    source_prefix_values = [
+        _normalize_prefix(p)
+        for p in (source_prefixes or ([source_prefix] if source_prefix else []))
+        if _normalize_prefix(p)
+    ]
+    if not source_prefix_values:
+        source_prefix_values = [_normalize_prefix(build_trj_source_prefix(project_id=project_id, location_id=location_id))]
+    source_prefix_values = list(dict.fromkeys(source_prefix_values))
+    final_source_prefix = source_prefix_values[0] if len(source_prefix_values) == 1 else ";".join(source_prefix_values)
+
+    blobs_by_name: dict[str, Any] = {}
+    for prefix in source_prefix_values:
+        for blob in find_trj_blobs(source_prefix=prefix):
+            if int(getattr(blob, "size", 0) or 0) > 0:
+                blobs_by_name[str(blob.name)] = blob
+    blobs = sorted(blobs_by_name.values(), key=lambda b: str(b.name))
+    if not blobs:
+        raise FileNotFoundError(
+            no_trj_files_message(project_id=project_id, location_id=location_id, source_prefix=final_source_prefix)
+        )
+
+    runtime = runtime or get_ingestify_runtime()
+    created_by = created_by or "trj_gcs_api"
+    ingest_concurrency = max(1, int(trj_config.TRJ_INGEST_CONCURRENCY))
+    loop = asyncio.get_running_loop()
+    ingest_started_at = time.perf_counter()
+
+    ingested_objects: list[str] = []
+    skipped_objects: list[str] = []
+    total_rows = 0
+    first_trans_id: str | None = None
+    stage_totals_s = {"read": 0.0, "parse": 0.0, "db": 0.0}
+    timed_file_count = 0
+    sem = asyncio.Semaphore(ingest_concurrency)
+    result_lock = asyncio.Lock()
+    session_factory = get_session_factory()
+
+    async def _parse_form(file_bytes: bytes, object_name: str) -> Any:
+        return await loop.run_in_executor(
+            runtime.parse_pool,
+            build_trj_form_from_bytes_worker,
+            object_name,
+            file_bytes,
+            created_by,
+            False,
+        )
+
+    async def _ingest_blob(blob: Any) -> None:
+        nonlocal first_trans_id, total_rows, timed_file_count
+        if cancel_check and cancel_check():
+            raise InterruptedError("TRJ ingest canceled by user.")
+        object_name = str(getattr(blob, "name", "") or "")
+        async with sem:
+            read_s = parse_s = db_s = 0.0
+            try:
+                t0 = time.perf_counter()
+                file_bytes = await asyncio.to_thread(_blob_bytes, blob)
+                read_s = time.perf_counter() - t0
+
+                t0 = time.perf_counter()
+                upload_form = await _parse_form(file_bytes, object_name)
+                parse_s = time.perf_counter() - t0
+
+                if not upload_form.validation_status:
+                    async with result_lock:
+                        skipped_objects.append(f"{object_name}: {'; '.join(upload_form.validation_errors)}")
+                        stage_totals_s["read"] += read_s
+                        stage_totals_s["parse"] += parse_s
+                        timed_file_count += 1
+                    return
+
+                t0 = time.perf_counter()
+                session = session_factory()
+                try:
+                    dim_context = await asyncio.to_thread(
+                        prepare_trj_dimension_context,
+                        session,
+                        form=upload_form,
+                        created_by=created_by,
+                        project_id=project_id,
+                        location_id=location_id,
+                    )
+                    session.commit()
+                except Exception:
+                    session.rollback()
+                    raise
+                finally:
+                    session.close()
+
+                trans_id = uuid.uuid4()
+                write_result = publish_trj_upload_form(
+                    form=upload_form,
+                    pubsub=runtime.pubsub,
+                    trans_id=trans_id,
+                    created_by=created_by,
+                    wait_for_ack=False,
+                    loc_id=dim_context["loc_id"],
+                    proj_id=dim_context["proj_id"],
+                    project_code=dim_context["project_code"],
+                    vehicle_type_ids=dim_context["vehicle_type_ids"],
+                )
+                db_s = time.perf_counter() - t0
+
+                async with result_lock:
+                    first_trans_id = first_trans_id or str(trans_id)
+                    total_rows += int(write_result.get("job_rows") or 0)
+                    ingested_objects.append(object_name)
+                    stage_totals_s["read"] += read_s
+                    stage_totals_s["parse"] += parse_s
+                    stage_totals_s["db"] += db_s
+                    timed_file_count += 1
+                    if progress_callback:
+                        progress_callback(
+                            {
+                                "stage": "processing",
+                                "processed_files": len(ingested_objects) + len(skipped_objects),
+                                "total_files": len(blobs),
+                                "current_file": Path(object_name).name,
+                                "trajectory_count": total_rows,
+                                "skipped_file_count": len(skipped_objects),
+                                "percent": round(
+                                    ((len(ingested_objects) + len(skipped_objects)) / len(blobs)) * 100, 2
+                                ),
+                            }
+                        )
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                logger.exception("Ingestify TRJ ingest failed for %s", object_name)
+                async with result_lock:
+                    skipped_objects.append(f"{object_name}: {exc}")
+                    stage_totals_s["read"] += read_s
+                    stage_totals_s["parse"] += parse_s
+                    stage_totals_s["db"] += db_s
+                    timed_file_count += 1
+
+    if progress_callback:
+        progress_callback(
+            {
+                "stage": "processing",
+                "processed_files": 0,
+                "total_files": len(blobs),
+                "trajectory_count": 0,
+                "percent": 0,
+            }
+        )
+
+    await asyncio.gather(*(_ingest_blob(blob) for blob in blobs))
+
+    # ingestify_v2 returns after enqueue (wait_for_ack=False); COPY continues in InsertPubSub.
+    # Do NOT drain here — that blocks the worker at ~100% file progress while DB catches up.
+
+    if progress_callback:
+        progress_callback(
+            {
+                "stage": "completed",
+                "processed_files": len(blobs),
+                "total_files": len(blobs),
+                "trajectory_count": total_rows,
+                "skipped_file_count": len(skipped_objects),
+                "percent": 100,
+            }
+        )
+
+    wall_ms = int((time.perf_counter() - ingest_started_at) * 1000)
+    total_work = sum(stage_totals_s.values())
+    if total_work > 0:
+        read_ms = int((stage_totals_s["read"] / total_work) * wall_ms)
+        parse_ms = int((stage_totals_s["parse"] / total_work) * wall_ms)
+        write_db_ms = max(0, wall_ms - read_ms - parse_ms)
+    else:
+        read_ms = parse_ms = write_db_ms = 0
+
+    skipped_messages = skipped_objects
+    if len(ingested_objects) == 0:
+        message = "No TRJ files were ingested."
+    elif skipped_messages:
+        message = (
+            f"TRJ ingest completed with {len(skipped_messages)} skipped file"
+            f"{'s' if len(skipped_messages) != 1 else ''}. Good files were saved to the database."
+        )
+    else:
+        message = "TRJ files uploaded to database successfully."
+
+    run_trans_id = first_trans_id or str(uuid.uuid4())
+    return {
+        "success": bool(ingested_objects),
+        "project_id": project_id,
+        "location_id": location_id,
+        "bucket": bucket_name,
+        "source_prefix": final_source_prefix,
+        "trj_file_count": len(ingested_objects),
+        "trajectory_count": total_rows,
+        "ingested_objects": ingested_objects,
+        "skipped_file_count": len(skipped_messages),
+        "skipped_objects": skipped_messages,
+        "total_detected_trj_file_count": len(blobs),
+        "run_id": run_trans_id,
+        "run_trans_id": run_trans_id,
+        "timings": {
+            "wall_ms": wall_ms,
+            "read_ms": read_ms,
+            "parse_ms": parse_ms,
+            "write_db_ms": write_db_ms,
+            "raw_read_work_ms": int(stage_totals_s["read"] * 1000),
+            "raw_parse_work_ms": int(stage_totals_s["parse"] * 1000),
+            "raw_write_db_work_ms": int(stage_totals_s["db"] * 1000),
+            "processed_files": timed_file_count,
+        },
+        "message": message,
+    }
+
+
+def ingest_trj_files_to_database(
+    db: Session,
+    *,
+    project_id: str,
+    location_id: str,
+    source_prefix: str | None = None,
+    source_prefixes: list[str] | None = None,
+    created_by: str | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    _ = db
+    return asyncio.run(
+        ingest_trj_files_async(
+            project_id=project_id,
+            location_id=location_id,
+            source_prefix=source_prefix,
+            source_prefixes=source_prefixes,
+            created_by=created_by,
+            progress_callback=progress_callback,
+            cancel_check=cancel_check,
+        )
+    )
