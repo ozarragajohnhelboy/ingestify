@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildBtDestinationPrefix,
+  extractProjectCodeFromPath,
   findFilesWithProjectCodeMismatch,
+  getMixedProjectCodesSummary,
   isDecimalLocationIdInput,
   isBtFlowedCsvPath,
   isNumericProjectIdInput,
@@ -89,6 +91,38 @@ describe("findFilesWithProjectCodeMismatch", () => {
       { relativePath: "26-450017 Bikes-001.csv" },
     ];
     expect(findFilesWithProjectCodeMismatch(items, "26-450017")).toEqual([]);
+  });
+
+  it("flags mismatched files in folder upload paths", () => {
+    const items = [
+      { relativePath: "26-450017/Cars/26-450017 Cars-001.csv" },
+      { relativePath: "26-450017/Bikes/25-140415 Bikes-001.csv" },
+    ];
+    const mismatched = findFilesWithProjectCodeMismatch(items, "26-450017");
+    expect(mismatched).toHaveLength(1);
+    expect(mismatched[0].fileProjectCode).toBe("25-140415");
+  });
+});
+
+describe("extractProjectCodeFromPath", () => {
+  it("reads project code from parent folder when filename has none", () => {
+    expect(extractProjectCodeFromPath("26-450017/Cars/data.csv")).toBe("26-450017");
+  });
+
+  it("prefers filename project code over folder", () => {
+    expect(extractProjectCodeFromPath("26-450017/Cars/25-140415 Bikes-001.csv")).toBe("25-140415");
+  });
+});
+
+describe("getMixedProjectCodesSummary", () => {
+  it("detects multiple project codes in one selection", () => {
+    const items = [
+      { relativePath: "26-450017 Cars-001.csv" },
+      { relativePath: "25-140415 Bikes-001.csv" },
+    ];
+    const summary = getMixedProjectCodesSummary(items);
+    expect(summary?.codes).toHaveLength(2);
+    expect(summary?.codes.map((row) => row.code).sort()).toEqual(["25-140415", "26-450017"]);
   });
 });
 

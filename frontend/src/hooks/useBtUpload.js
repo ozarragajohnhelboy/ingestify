@@ -36,6 +36,7 @@ import {
   dbPlotType,
   checkProjectIdMajorityMismatch,
   findFilesWithProjectCodeMismatch,
+  getMixedProjectCodesSummary,
   findFilesWithoutProjectCode,
   getExtension,
   isBtLocationsListPath,
@@ -522,20 +523,24 @@ export function useBtUpload(shell = {}) {
 
   const filesMissingProjectCode = useMemo(
     () =>
-      isBtUpload && filePickMode === "files" && fileItems.length > 0
-        ? findFilesWithoutProjectCode(fileItems)
-        : [],
-    [isBtUpload, filePickMode, fileItems]
+      isBtUpload && fileItems.length > 0 ? findFilesWithoutProjectCode(fileItems) : [],
+    [isBtUpload, fileItems]
   );
   const filesProjectCodeMismatch = useMemo(
     () =>
-      isBtUpload && filePickMode === "files" && fileItems.length > 0 && projectId.trim()
+      isBtUpload && fileItems.length > 0 && projectId.trim()
         ? findFilesWithProjectCodeMismatch(fileItems, projectId)
         : [],
-    [isBtUpload, filePickMode, fileItems, projectId]
+    [isBtUpload, fileItems, projectId]
+  );
+  const mixedProjectCodes = useMemo(
+    () => (isBtUpload && fileItems.length > 0 ? getMixedProjectCodesSummary(fileItems) : null),
+    [isBtUpload, fileItems]
   );
   const btFilePickValid =
-    filesMissingProjectCode.length === 0 && filesProjectCodeMismatch.length === 0;
+    filesMissingProjectCode.length === 0 &&
+    filesProjectCodeMismatch.length === 0 &&
+    !mixedProjectCodes;
 
   const uploadedByExtension = useMemo(
     () => groupUploadedByExtension(result?.uploaded),
@@ -2214,6 +2219,7 @@ export function useBtUpload(shell = {}) {
     btFilePickValid,
     filesMissingProjectCode,
     filesProjectCodeMismatch,
+    mixedProjectCodes,
     postUploadMinimalUi,
     hasActiveSession,
     bannerAlert,
