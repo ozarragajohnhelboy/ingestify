@@ -3770,9 +3770,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 rowLabelWidthClass={timeMode === "raw" ? "w-16" : "w-9"}
                 cellWidthClass="w-7"
                 legendPadClass={timeMode === "raw" ? "pl-16" : "pl-9"}
-                headerWrapClass={timeMode === "raw" ? "w-7 h-24 flex items-end justify-center text-[8px]" : "w-7 text-center text-[9px]"}
+                headerWrapClass={timeMode === "raw" ? "w-7 h-24 relative text-[8px]" : "w-7 text-center text-[9px]"}
                 renderHeaderLabel={(col) => timeMode === "raw"
-                  ? <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-4">{col.label}</span>
+                  ? <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
                   : (col.slot % 3 === 0 ? col.label : "")}
                 columns={volumeColMeta}
                 rows={volumeRowMeta}
@@ -3793,9 +3793,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     rowLabelWidthClass="w-14"
                     cellWidthClass="w-6"
                     legendPadClass="pl-14"
-                    headerWrapClass="w-6 h-10 flex items-end justify-center text-[8px]"
+                    headerWrapClass="w-6 h-16 relative text-[8px]"
                     renderHeaderLabel={(col) => (
-                      <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
+                      <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
                     )}
                     columns={classColMeta}
                     rows={classRowMeta}
@@ -3812,9 +3812,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     rowLabelWidthClass="w-14"
                     cellWidthClass="w-6"
                     legendPadClass="pl-14"
-                    headerWrapClass="w-6 h-10 flex items-end justify-center text-[8px]"
+                    headerWrapClass="w-6 h-16 relative text-[8px]"
                     renderHeaderLabel={(col) => (
-                      <span className="-rotate-90 whitespace-nowrap origin-center -translate-y-3">{col.label}</span>
+                      <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
                     )}
                     columns={classShareColMeta}
                     rows={classShareRowMeta}
