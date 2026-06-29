@@ -60,6 +60,7 @@ def create_ingestify_runtime() -> IngestifyRuntime:
 
     db_worker = AsyncpgDatabaseWorker(
         dsn=dsn,
+        schema=settings.db_schema,
         min_conn=_env_int("TRJ_INGESTIFY_DB_MIN_CONN", 2),
         max_conn=_env_int("TRJ_INGESTIFY_DB_MAX_CONN", 12),
         batch_page_size=_env_int("TRJ_INGESTIFY_DB_BATCH_PAGE_SIZE", 250),

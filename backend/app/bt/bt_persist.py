@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_paths import normalize_plot_object_name
 from app.bt.bt_parse import (
@@ -104,13 +105,15 @@ def _dim_loc_column_names() -> frozenset[str]:
     engine = get_engine()
     if engine is None:
         return frozenset()
+    schema = (get_settings().db_schema or "").strip() or "public"
     with engine.connect() as conn:
         rows = conn.execute(
             text("""
                 SELECT column_name
                 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'dim_loc'
-            """)
+                WHERE table_schema = :schema AND table_name = 'dim_loc'
+            """),
+            {"schema": schema},
         ).fetchall()
     return frozenset(row[0] for row in rows)
 

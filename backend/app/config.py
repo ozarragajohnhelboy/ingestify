@@ -101,6 +101,7 @@ class Settings(BaseSettings):
     # Set DATABASE_URL directly OR set DB_SECRET_NAME to a Google Secret Manager resource name.
     db_secret_name: str = ""
     database_url: str = ""
+    db_schema: str = "public"
     database_pool_size: int = 100
     database_max_overflow: int = 20
     database_pool_timeout_sec: int = 60
