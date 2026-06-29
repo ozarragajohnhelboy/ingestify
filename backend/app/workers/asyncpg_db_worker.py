@@ -55,6 +55,7 @@ class AsyncpgDatabaseWorker:
     def __init__(
         self,
         dsn: str,
+        schema: str = "public",
         min_conn: int = 8,
         max_conn: int = 64,
         batch_page_size: int = 5000,
@@ -63,6 +64,7 @@ class AsyncpgDatabaseWorker:
         synchronous_commit: str = "off",
     ) -> None:
         self._dsn = dsn
+        self._schema = (schema or "").strip() or "public"
         self._min_conn = min_conn
         self._max_conn = max_conn
         self._batch_page_size = batch_page_size
@@ -132,6 +134,7 @@ class AsyncpgDatabaseWorker:
                 "statement_timeout": str(self._statement_timeout_ms),
                 "lock_timeout": str(self._lock_timeout_ms),
                 "synchronous_commit": self._synchronous_commit,
+                "search_path": self._schema,
             },
         )
 
@@ -153,7 +156,7 @@ class AsyncpgDatabaseWorker:
             raise RuntimeError("AsyncpgDatabaseWorker pool is not initialized")
         first = records[0]
         table = first.TABLE
-        schema = first.SCHEMA
+        schema = self._schema or first.SCHEMA
         all_field_names = [f.name for f in _db_fields(first)]
         active_cols = [col for col in all_field_names if any(getattr(r, col) is not None for r in records)]
         if not active_cols:
