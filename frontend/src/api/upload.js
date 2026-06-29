@@ -1,5 +1,4 @@
 import { api } from "./client.js";
-import { abandonJobForRetry, cancelJob, cancelJobOnPageClose } from "./jobs.js";
 import { withNetworkRetryWindow, isRetryableNetworkError } from "../lib/networkRetry.js";
 
 /** @param {string | undefined} requestId */
@@ -477,29 +476,4 @@ export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
   } catch (err) {
     rethrowTrjApiError(err);
   }
-}
-
-export async function cancelTrjIngest(jobId, requestId) {
-  try {
-    return await cancelJob(jobId, requestId, "Canceled by user from TRJ upload screen.");
-  } catch (err) {
-    throw new Error(formatApiError(err));
-  }
-}
-
-export async function abandonTrjIngestForRetry(jobId, requestId) {
-  try {
-    return await abandonJobForRetry(
-      jobId,
-      requestId,
-      "Previous TRJ processing run failed because the connection was lost. A fresh retry was started."
-    );
-  } catch (err) {
-    if (err?.response?.status === 404) return null;
-    rethrowTrjApiError(err);
-  }
-}
-
-export function cancelTrjIngestOnPageClose(jobId, requestId) {
-  return cancelJobOnPageClose(jobId, requestId, "Canceled because the TRJ upload app tab was closed.");
 }

@@ -118,22 +118,6 @@ def _upload_bytes_to_gcs(upload_url: str, payload: bytes) -> None:
             raise RuntimeError(f"GCS PUT {put.status_code}: {put.text[:240]}")
 
 
-def _wait_plot_job(client: httpx.Client, job_id: str, timeout_sec: float = 300.0) -> None:
-    deadline = time.perf_counter() + timeout_sec
-    while time.perf_counter() < deadline:
-        r = client.get(f"/api/jobs/{job_id}", timeout=30.0)
-        if not r.is_success:
-            raise RuntimeError(f"job status {r.status_code}: {r.text[:200]}")
-        status = (r.json() or {}).get("status")
-        if status in ("completed", "failed"):
-            if status == "failed":
-                err = (r.json() or {}).get("error") or "plot failed"
-                raise RuntimeError(f"job {job_id} failed: {err}")
-            return
-        time.sleep(1.0)
-    raise RuntimeError(f"job {job_id} timed out after {timeout_sec}s")
-
-
 def scenario_limits(client: httpx.Client, _iteration: int) -> StressResult:
     t0 = time.perf_counter()
     try:
@@ -164,6 +148,14 @@ def scenario_diff(client: httpx.Client, iteration: int) -> StressResult:
         return StressResult("diff", False, None, ms, str(exc))
 
 
+def _plot_bulk_body(prefix: str, object_name: str, gcs_uri: str) -> dict:
+    return {
+        "destination_prefix": prefix,
+        "plot_project_code": os.environ.get("STRESS_PLOT_PROJECT_CODE") or None,
+        "items": [{"gcs_uri": gcs_uri, "object_name": object_name}],
+    }
+
+
 def scenario_resumable_init(client: httpx.Client, iteration: int) -> StressResult:
     prefix, object_name, payload, content_type = _pick_upload_target(iteration)
     body = {
@@ -185,7 +177,7 @@ def scenario_resumable_init(client: httpx.Client, iteration: int) -> StressResul
 
 def scenario_bt_upload(client: httpx.Client, iteration: int) -> StressResult:
     """
-    Full BT upload: resumable init → PUT bytes → plot/async.
+    Full BT upload: resumable init → PUT bytes → plot/bulk (sync ingestify).
 
     With STRESS_USE_REAL_DATA=1, uploads CSVs from repo manual-counts/ (real Microtally files).
     """
@@ -218,26 +210,16 @@ def scenario_bt_upload(client: httpx.Client, iteration: int) -> StressResult:
 
         _upload_bytes_to_gcs(upload_url, payload)
 
-        plot_body = {
-            "gcs_uri": gcs_uri,
-            "object_name": object_name,
-            "destination_prefix": prefix,
-            "plot_project_code": os.environ.get("STRESS_PLOT_PROJECT_CODE") or None,
-        }
+        plot_body = _plot_bulk_body(prefix, object_name, gcs_uri)
         plot_resp = client.post(
-            "/api/upload/plot/async",
+            "/api/upload/plot/bulk",
             json=plot_body,
             headers=_headers(),
-            timeout=30.0,
+            timeout=600.0,
         )
         if not plot_resp.is_success:
             ms = (time.perf_counter() - t0) * 1000
             return StressResult("bt_upload", False, plot_resp.status_code, ms, plot_resp.text[:200])
-
-        if os.environ.get("STRESS_WAIT_PLOT", "").strip() in ("1", "true", "yes"):
-            job_id = str((plot_resp.json() or {}).get("job_id") or "")
-            if job_id:
-                _wait_plot_job(client, job_id, timeout_sec=float(os.environ.get("STRESS_PLOT_TIMEOUT_SEC", "300")))
 
         ms = (time.perf_counter() - t0) * 1000
         return StressResult("bt_upload", True, plot_resp.status_code, ms, None)
@@ -246,37 +228,33 @@ def scenario_bt_upload(client: httpx.Client, iteration: int) -> StressResult:
         return StressResult("bt_upload", False, None, ms, str(exc))
 
 
-def scenario_plot_async(client: httpx.Client, iteration: int) -> StressResult:
+def scenario_plot_bulk(client: httpx.Client, iteration: int) -> StressResult:
     prefix, object_name, _payload, _content_type = _pick_upload_target(iteration)
     gcs_uri = os.environ.get("STRESS_PLOT_GCS_URI", "").strip()
     if not gcs_uri:
         bucket = os.environ.get("STRESS_GCS_BUCKET", "test-bucket")
         gcs_uri = f"gs://{bucket}/{prefix}/{object_name}"
-    body = {
-        "gcs_uri": gcs_uri,
-        "object_name": object_name,
-        "destination_prefix": prefix,
-        "plot_project_code": None,
-    }
+    body = _plot_bulk_body(prefix, object_name, gcs_uri)
     t0 = time.perf_counter()
     try:
-        r = client.post("/api/upload/plot/async", json=body, headers=_headers(), timeout=30.0)
+        r = client.post("/api/upload/plot/bulk", json=body, headers=_headers(), timeout=600.0)
         ms = (time.perf_counter() - t0) * 1000
-        return StressResult("plot_async", r.is_success, r.status_code, ms, None if r.is_success else r.text[:200])
+        return StressResult("plot_bulk", r.is_success, r.status_code, ms, None if r.is_success else r.text[:200])
     except Exception as exc:
         ms = (time.perf_counter() - t0) * 1000
-        return StressResult("plot_async", False, None, ms, str(exc))
+        return StressResult("plot_bulk", False, None, ms, str(exc))
 
 
 SCENARIOS: dict[str, Callable[[httpx.Client, int], StressResult]] = {
     "limits": scenario_limits,
     "diff": scenario_diff,
     "resumable_init": scenario_resumable_init,
-    "plot_async": scenario_plot_async,
+    "plot_bulk": scenario_plot_bulk,
+    "plot_async": scenario_plot_bulk,
     "bt_upload": scenario_bt_upload,
 }
 
 SCENARIO_ALIASES = {
-    "all": ["limits", "diff", "resumable_init", "plot_async"],
+    "all": ["limits", "diff", "resumable_init", "plot_bulk"],
     "full": ["bt_upload"],
 }

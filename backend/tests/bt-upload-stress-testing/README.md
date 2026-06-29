@@ -6,7 +6,7 @@ Load tests for **BT Upload** API paths only (`/api/upload/*`). Not included in t
 
 - Backend running (e.g. `docker compose up` or `uvicorn` on port 8010)
 - For large runs (`-n` > 300): set `RATE_LIMIT_DISABLED=true` in `.env` and restart backend. Remove or set `false` when done stress testing.
-- For `resumable_init` / `plot_async`: GCS (emulator or prod) + RabbitMQ workers if testing async plot
+- For `resumable_init` / `plot_bulk`: GCS (emulator or prod) + `DATABASE_URL` for sync plot
 - Python deps: `pip install httpx` (or `pip install -r requirements-stress.txt`)
 
 ## Quick run
@@ -58,7 +58,7 @@ python tests/bt-upload-stress-testing/stress_runner.py \
   --scenario bt_upload --no-real-data -c 10 -n 100
 ```
 
-Backend + **RabbitMQ workers** + **DATABASE_URL** + **GCS** must be running. Optional: `STRESS_WAIT_PLOT=1` to wait for each plot job in DB.
+Backend + **DATABASE_URL** + **GCS** must be running for `bt_upload` / `plot_bulk`.
 
 Windows PowerShell:
 
@@ -76,7 +76,7 @@ python tests/bt-upload-stress-testing/stress_runner.py --scenario limits,diff
 | `STRESS_LOCATION_COUNT` | `100` | Rotate location/custom id `001` … `100` |
 | `STRESS_UPLOADS_PER_USER` | `0` | If `100`: iterations 0–99 → loc `001`, 100–199 → loc `002`, … |
 | `STRESS_DESTINATION_PREFIX` | (unset) | If set, disables rotation (single fixed prefix) |
-| `STRESS_PLOT_GCS_URI` | (auto) | Optional fixed `gs://` URI for plot_async |
+| `STRESS_PLOT_GCS_URI` | (auto) | Optional fixed `gs://` URI for plot_bulk |
 | `STRESS_USE_REAL_DATA` | (auto) | `1` = read `manual-counts/` CSVs (see `--real-data`) |
 | `STRESS_DATA_DIR` | `repo/manual-counts` | Override path to manual-counts folder |
 
@@ -90,10 +90,11 @@ Example: `moved-from-storage/26-430064/001`, `…/002`, … `…/100`
 | `limits` | `GET /api/upload/limits` | Safest; no GCS |
 | `diff` | `POST /api/upload/diff` | Many planned paths per request |
 | `resumable_init` | `POST /api/upload/resumable/init` | GCS session only (no file bytes, no DB) |
-| `plot_async` | `POST /api/upload/plot/async` | Queue only if `gcs_uri` already exists |
-| **`bt_upload`** | init → **PUT GCS** → plot/async | **File sa GCS + job sa DB** (needs workers) |
+| `plot_bulk` | `POST /api/upload/plot/bulk` | Sync plot if `gcs_uri` already exists |
+| **`bt_upload`** | init → **PUT GCS** → plot/bulk | **File sa GCS + DB rows** (sync ingestify) |
 | `full` | alias for `bt_upload` | Same as `bt_upload` |
-| `all` | limits, diff, resumable_init, plot_async | API-only mix (not full upload) |
+| `all` | limits, diff, resumable_init, plot_bulk | API-only mix (not full upload) |
+| `plot_async` | alias for `plot_bulk` | Legacy scenario name |
 
 ## Output
 

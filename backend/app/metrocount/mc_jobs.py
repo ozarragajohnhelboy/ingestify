@@ -54,7 +54,8 @@ def _movement_selection_signature(
     return None
 
 
-def _is_async_job_dim(dim: DimJobTrans) -> bool:
+def _is_legacy_queue_job_dim(dim: DimJobTrans) -> bool:
+    """True for dim rows created by the removed RabbitMQ async-job pipeline."""
     payload = dim.payload or {}
     return bool(payload.get("job_type")) or bool(payload.get("idempotency_key"))
 
@@ -200,7 +201,7 @@ def _duplicate_response(
     content_hash: str,
     selection_signature: str | None,
 ) -> dict[str, Any]:
-    if dim is not None and dim.trans_id != existing.trans_id and not _is_async_job_dim(dim):
+    if dim is not None and dim.trans_id != existing.trans_id and not _is_legacy_queue_job_dim(dim):
         db.delete(dim)
         dim = None
     existing_rows = _mc_analytics_rows_for_trans(db, trans_id=str(existing.trans_id))
@@ -425,8 +426,8 @@ def process_metrocount_payload(
         loc_index = extract_mc_loc_index_from_filename(filename)
 
         job_dim = _load_mc_dim(db, job_trans_id)
-        async_job_dim = job_dim if job_dim is not None and _is_async_job_dim(job_dim) else None
-        source_dim = None if async_job_dim is not None else job_dim
+        legacy_job_dim = job_dim if job_dim is not None and _is_legacy_queue_job_dim(job_dim) else None
+        source_dim = None if legacy_job_dim is not None else job_dim
 
         project = job_trans_store.ensure_project(
             db,
@@ -473,8 +474,8 @@ def process_metrocount_payload(
             "file_size_bytes": len(payload),
         }
         if source_dim is None:
-            if async_job_dim is not None:
-                source_dim = async_job_dim
+            if legacy_job_dim is not None:
+                source_dim = legacy_job_dim
             else:
                 source_dim = job_trans_store.create_mc_dim_job_trans(
                     db,
