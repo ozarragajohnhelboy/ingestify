@@ -127,6 +127,27 @@ def _fhwa_classes_from_types(types: Any) -> list[int]:
     return classes
 
 
+# Sentinel column key for the bicycle class in the Class report grid (FHWA
+# numbers are 1-13, so a string key can never collide).
+_BIKE_COLUMN = "BIKE"
+
+
+def _row_is_bike(types: Any) -> bool:
+    """A row is a bicycle when it carries a BIKE token and no FHWA class.
+
+    Bikes are non-FHWA (not a motor-vehicle class). Mirrors the frontend
+    TrjAnalytics `trjRowIsBike` so on-screen charts and exports agree.
+    """
+    bike = False
+    for token in _type_tokens_from_value(types):
+        upper = str(token or "").strip().upper()
+        if _FHWA_TOKEN_RE.match(upper):
+            return False
+        if "BIKE" in upper:
+            bike = True
+    return bike
+
+
 def _continuous_intervals(intervals: set[datetime]) -> list[datetime]:
     """Every 15-min slot from the earliest to the latest interval, inclusive."""
     if not intervals:
@@ -231,8 +252,13 @@ def build_trj_volume_report(
     project_code: str = "",
     location_id: str = "",
     run_trans_id: str | None = None,
+    include_bikes: bool = False,
 ) -> tuple[str, bytes, str]:
-    """Return (filename, content, media_type) for the latest run's volume totals (single .xlsx)."""
+    """Return (filename, content, media_type) for the latest run's volume totals (single .xlsx).
+
+    Bikes are non-FHWA and excluded by default; pass include_bikes=True to fold
+    bicycle counts into the movement totals.
+    """
     with _open_run(project_code, location_id, run_trans_id) as (conn, run):
         analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
     combined_id = _combined_project_location(
@@ -249,6 +275,8 @@ def build_trj_volume_report(
         for row in rows:
             interval = _parse_interval(row.get("interval_start"))
             if interval is None:
+                continue
+            if not include_bikes and _row_is_bike(row.get("types")):
                 continue
             movement = str(row.get("movement") or "").strip().upper()
             if not movement:
@@ -291,8 +319,13 @@ def build_trj_class_report(
     project_code: str = "",
     location_id: str = "",
     run_trans_id: str | None = None,
+    include_bikes: bool = False,
 ) -> tuple[str, bytes, str]:
-    """Return (filename, content, media_type) for the FHWA class breakdown (multi-tab .xlsx)."""
+    """Return (filename, content, media_type) for the FHWA class breakdown (multi-tab .xlsx).
+
+    Bikes are non-FHWA and excluded by default; pass include_bikes=True to add a
+    trailing "BIKE" column (before Total) on each movement sheet.
+    """
     with _open_run(project_code, location_id, run_trans_id) as (conn, run):
         analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
     combined_id = _combined_project_location(
@@ -302,8 +335,8 @@ def build_trj_class_report(
         run.get("location_id"),
     )
 
-    # Pivot: movement -> interval -> {fhwa class number -> summed count}.
-    grid: dict[str, dict[datetime, dict[int, int]]] = {}
+    # Pivot: movement -> interval -> {fhwa class number (or _BIKE_COLUMN) -> summed count}.
+    grid: dict[str, dict[datetime, dict[Any, int]]] = {}
     present_movements: set[str] = set()
     all_intervals: set[datetime] = set()
     for rows in analytics_rows_by_file.values():
@@ -315,7 +348,8 @@ def build_trj_class_report(
             if not movement:
                 continue
             classes = _fhwa_classes_from_types(row.get("types"))
-            if not classes:
+            is_bike = include_bikes and _row_is_bike(row.get("types"))
+            if not classes and not is_bike:
                 continue
             count = int(row.get("count_value") or 0)
             present_movements.add(movement)
@@ -323,9 +357,14 @@ def build_trj_class_report(
             slot = grid.setdefault(movement, {}).setdefault(interval, {})
             for number in classes:
                 slot[number] = slot.get(number, 0) + count
+            if is_bike:
+                slot[_BIKE_COLUMN] = slot.get(_BIKE_COLUMN, 0) + count
 
     movements = _ordered_movements(present_movements)
     intervals = _continuous_intervals(all_intervals)
+    # Class column keys / headers, optionally with a trailing BIKE column.
+    class_keys: list[Any] = [*_FHWA_CLASSES, _BIKE_COLUMN] if include_bikes else list(_FHWA_CLASSES)
+    class_columns: list[str] = [*_FHWA_COLUMNS, _BIKE_COLUMN] if include_bikes else list(_FHWA_COLUMNS)
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)  # drop the default empty sheet
@@ -334,15 +373,15 @@ def build_trj_class_report(
         ws.append([interval, *values, sum(values)])
         ws.cell(row=ws.max_row, column=1).number_format = _TIME_NUMBER_FORMAT
 
-    # One sheet per movement with its FHWA1..FHWA13 breakdown.
+    # One sheet per movement with its FHWA1..FHWA13 (and optional BIKE) breakdown.
     for movement in movements:
         ws = wb.create_sheet(title=movement[:31])
         ws.append(["Project ID & Loc", combined_id])
-        ws.append(["TIME", *_FHWA_COLUMNS, "Total"])
+        ws.append(["TIME", *class_columns, "Total"])
         by_interval = grid.get(movement, {})
         for interval in intervals:
             counts = by_interval.get(interval, {})
-            _write_time_row(ws, interval, [int(counts.get(n, 0)) for n in _FHWA_CLASSES])
+            _write_time_row(ws, interval, [int(counts.get(n, 0)) for n in class_keys])
 
     # Final "Totals" sheet: movement pivot (count per movement = sum across classes).
     totals = wb.create_sheet(title="Totals")
@@ -366,6 +405,7 @@ def build_trj_speed_report(
     project_code: str = "",
     location_id: str = "",
     run_trans_id: str | None = None,
+    include_bikes: bool = False,
 ) -> tuple[str, bytes, str]:
     """Return (filename, content, media_type) for the per-trajectory speed listing (single .xlsx).
 
@@ -374,6 +414,9 @@ def build_trj_speed_report(
     where file_start is the TRJ file's capture timestamp. Rows are streamed from a
     server-side cursor into a write-only workbook so Excel displays seconds on
     Entry Time and Exit Time.
+
+    Bikes are non-FHWA and excluded by default; pass include_bikes=True to keep
+    bicycle trajectories (object class "BIKE") in the listing.
     """
     wb = openpyxl.Workbook(write_only=True)
     sheet_number = 1
@@ -391,6 +434,8 @@ def build_trj_speed_report(
             _SPEED_ROWS_SQL, {"run_trans_id": run["trans_id"]}
         )
         for capture_date, types, entry_name, exit_name, lane, start_frame, end_frame, speed in result:
+            if not include_bikes and _row_is_bike(types):
+                continue
             if rows_in_sheet >= _XLSX_MAX_ROWS - 1:
                 sheet_number += 1
                 rows_in_sheet = 0

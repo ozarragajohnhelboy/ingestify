@@ -37,6 +37,42 @@ const SPEED_CLASS_COLORS = [
   "#84cc16", "#c084fc", "#14b8a6", "#f97316", "#e879f9",
   "#facc15", "#4ade80", "#fda4af",
 ];
+// Bikes are non-FHWA (not a motor-vehicle class) and are surfaced as a single
+// "BIKE" class row when the user opts in via the "Include bikes" toggle.
+const BIKE_CLASS_KEY = "BIKE";
+const BIKE_CLASS_LABEL = "Bikes";
+
+// A trajectory row classified as a bicycle: BT/TRJ marks bikes with a BIKE type
+// token. A row counts as a bike only when it carries a BIKE token and no FHWA
+// class, so a hypothetical mixed row is still counted as its FHWA class and
+// never dropped when bikes are excluded.
+function trjRowIsBike(row) {
+  let bike = false;
+  for (const t of row?.types || []) {
+    const key = String(t || "").trim().toUpperCase();
+    if (/^FHWA\d+$/.test(key)) return false;
+    if (key.includes("BIKE")) bike = true;
+  }
+  return bike;
+}
+
+// Map a raw type token to the class-aggregation key used by the Class/Speed
+// charts: FHWA classes keep their FHWAn key; bikes collapse to the single BIKE
+// class row, but only when the user has opted to include them. Everything else
+// (peds, unknown) returns null and is skipped.
+function trjClassKey(type, includeBikes) {
+  const key = String(type || "").trim().toUpperCase();
+  if (/^FHWA\d+$/.test(key)) return key;
+  if (includeBikes && key.includes("BIKE")) return BIKE_CLASS_KEY;
+  return null;
+}
+
+// Display label for a class key: the BIKE class reads "Bikes"; FHWA keys stay
+// as-is (the charts/tooltips format those themselves).
+function trjClassLabel(key) {
+  return key === BIKE_CLASS_KEY ? BIKE_CLASS_LABEL : key;
+}
+
 // Overview Volume Over Time colors for per-direction filter pills/lines.
 // Keep these away from mustard/yellow/orange so direction lines never blend into
 // the sudden-change overlays.
@@ -1098,7 +1134,7 @@ function ClassTip({ active, payload, label, d }) {
   return (
     <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>
-        FHWA {num} — {FHWA_NAMES[num - 1] ?? label}
+        {title}
       </p>
       <p style={{ color: payload[0].color }}>
         <strong>{Number(payload[0].value).toLocaleString()}</strong> vehicles
@@ -1168,6 +1204,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [lane, setLane] = useState("all");
   const [classType, setClassType] = useState("all");
   const [direction, setDirection] = useState("all");
+  // Bikes are non-FHWA and excluded from every chart by default; toggling this
+  // on includes them in volume, class, speed, distribution and peak hours.
+  const [includeBikes, setIncludeBikes] = useState(false);
   const [chartTab, setChartTab] = useState("overview");
   const [overviewTab, setOverviewTab] = useState("volume");
   // Issue Breakdown rows with details expand into a File-Results-style drop-down.
@@ -1190,6 +1229,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // Export dropdown. Volume, Class, and Speed download ALG-style .xlsx reports from the DB.
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
+  // Export modifier (independent of the on-screen "Include bikes" toggle): folds
+  // bikes into the Volume/Class/Speed workbooks when checked.
+  const [exportIncludeBikes, setExportIncludeBikes] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState("");
   const [exportProgress, setExportProgress] = useState(null);
@@ -1293,6 +1335,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             project_id: validationResult?.project_code || "",
             location_id: validationResult?.location_id || "",
             run_trans_id: validationResult?.run_trans_id || activeFile?.run_trans_id || null,
+            include_bikes: exportIncludeBikes,
           },
           undefined,
           {
@@ -1353,6 +1396,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   }, [
     activeFile?.run_trans_id,
     exportBusy,
+    exportIncludeBikes,
     selectedExportKinds,
     startExportPrepTimer,
     stopExportPrepTimer,
@@ -1378,16 +1422,28 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     [rawRows, kind],
   );
 
+  // Whether the active file carries any bike rows — drives the "Include bikes"
+  // toggle's visibility so it only appears when there's something to include.
+  const hasBikes = useMemo(() => rawRows.some(trjRowIsBike), [rawRows]);
+
+  // Same check across the whole run (every file): the Export covers the entire
+  // run regardless of the selected file, so its bike option keys off this.
+  const runHasBikes = useMemo(
+    () => analyticsRows.some((f) => (f.rows || []).some(trjRowIsBike)),
+    [analyticsRows],
+  );
+
   const rows = useMemo(
     () =>
       rawRows.filter((r) => {
+        if (!includeBikes && trjRowIsBike(r)) return false;
         if (movement !== "all" && r.movement !== movement) return false;
         if (lane !== "all" && String(r.lane) !== lane) return false;
         if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
         if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
         return true;
       }),
-    [rawRows, movement, lane, classType, direction],
+    [rawRows, includeBikes, movement, lane, classType, direction],
   );
 
   // ── Missing-file windows (no source TRJ uploaded for that 15-min slot) ──
@@ -1541,14 +1597,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     for (const r of rows) {
       if (distDayKey !== "all" && String(r.interval_start).slice(0, 10) !== distDayKey) continue;
       for (const type of new Set(r.types || [])) {
-        const key = String(type || "").trim();
-        if (!/^FHWA\d+$/i.test(key)) continue;
+        const key = trjClassKey(type, includeBikes);
         if (!key) continue;
         totals.set(key, (totals.get(key) ?? 0) + (r.count_value ?? 0));
       }
     }
     return [...totals.entries()]
-      .map(([label, count]) => ({ label, count }))
+      .map(([key, count]) => ({ label: trjClassLabel(key), count }))
       .sort((a, b) => {
         const an = Number(String(a.label).replace(/^FHWA/i, ""));
         const bn = Number(String(b.label).replace(/^FHWA/i, ""));
@@ -1557,7 +1612,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         if (Number.isFinite(bn)) return 1;
         return String(a.label).localeCompare(String(b.label));
       });
-  }, [rows, distDayKey]);
+  }, [rows, distDayKey, includeBikes]);
 
   // ── Distribution: direction, lane, movement ─────────
   const directionSplitData = useMemo(() => {
@@ -1592,12 +1647,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const rowsNoMovement = useMemo(
     () =>
       rawRows.filter((r) => {
+        if (!includeBikes && trjRowIsBike(r)) return false;
         if (lane !== "all" && String(r.lane) !== lane) return false;
         if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
         if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
         return true;
       }),
-    [rawRows, lane, classType, direction],
+    [rawRows, includeBikes, lane, classType, direction],
   );
 
   const movementDistribution = useMemo(() => {
@@ -1723,12 +1779,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const keys = new Set();
     for (const r of rows) {
       for (const type of r.types || []) {
-        const key = String(type || "").trim().toUpperCase();
-        if (/^FHWA\d+$/.test(key)) keys.add(key);
+        const key = trjClassKey(type, includeBikes);
+        if (key) keys.add(key);
       }
     }
-    return [...keys].sort((a, b) => Number(a.replace(/^FHWA/i, "")) - Number(b.replace(/^FHWA/i, "")));
-  }, [rows]);
+    // FHWA classes first (numeric order); the BIKE class always sorts last.
+    return [...keys].sort((a, b) => {
+      if (a === BIKE_CLASS_KEY) return 1;
+      if (b === BIKE_CLASS_KEY) return -1;
+      return Number(a.replace(/^FHWA/i, "")) - Number(b.replace(/^FHWA/i, ""));
+    });
+  }, [rows, includeBikes]);
 
   const classTimeData = useMemo(() => {
     const byTs = new Map();
@@ -1737,8 +1798,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, { ts: r.interval_start });
       const item = byTs.get(r.interval_start);
       for (const type of new Set(r.types || [])) {
-        const key = String(type || "").trim().toUpperCase();
-        if (!/^FHWA\d+$/.test(key)) continue;
+        const key = trjClassKey(type, includeBikes);
+        if (!key) continue;
         item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
       }
     }
@@ -1748,7 +1809,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const includeDate = firstDay !== lastDay;
     const labeled = sorted.map((item) => ({ ...item, label: fmtIntervalLabel(item.ts, includeDate) }));
     return insertMissingFileMarkers(labeled, missingFileKeys, includeDate);
-  }, [rows, missingFileKeys]);
+  }, [rows, missingFileKeys, includeBikes]);
 
   // Volume series for the Volume Over Time chart: a `count` total (the whole
   // volume, like before) plus one key per movement (NT/NU/ST/SU…) so each
@@ -1777,8 +1838,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, {});
       const item = byTs.get(r.interval_start);
       for (const type of new Set(r.types || [])) {
-        const key = String(type || "").trim().toUpperCase();
-        if (!/^FHWA\d+$/.test(key)) continue;
+        const key = trjClassKey(type, includeBikes);
+        if (!key) continue;
         item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
       }
     }
@@ -1793,7 +1854,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     }));
     const max = Math.max(...heatRows.flatMap((row) => row.values), 1);
     return { columns, rows: heatRows, max, hasMissing: columns.some((col) => col.missing) };
-  }, [rows, classTypeKeys, missingFileKeys]);
+  }, [rows, classTypeKeys, missingFileKeys, includeBikes]);
 
   // Column-normalized view of classHeatmap: each cell is the class's share (%)
   // of total traffic in that interval, so every column sums to ~100%.
@@ -1804,8 +1865,8 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       if (!byTs.has(r.interval_start)) byTs.set(r.interval_start, {});
       const item = byTs.get(r.interval_start);
       for (const type of new Set(r.types || [])) {
-        const key = String(type || "").trim().toUpperCase();
-        if (!/^FHWA\d+$/.test(key)) continue;
+        const key = trjClassKey(type, includeBikes);
+        if (!key) continue;
         item[key] = (item[key] ?? 0) + (r.count_value ?? 0);
       }
     }
@@ -1829,7 +1890,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       }),
     }));
     return { columns, rows: heatRows, colTotals, hasMissing: columns.some((col) => col.missing) };
-  }, [rows, classTypeKeys, missingFileKeys]);
+  }, [rows, classTypeKeys, missingFileKeys, includeBikes]);
 
   // Speed-distribution grid (ALG report style): rows are time intervals, columns
   // are speed bins (5-15 … 95+) plus a Total, and each cell is the vehicle count
@@ -1883,13 +1944,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       const count = Number(r.count_value) || 0;
       points[idx].All += count;
       for (const type of new Set(r.types || [])) {
-        const key = String(type || "").trim().toUpperCase();
-        if (!/^FHWA\d+$/.test(key)) continue;
+        const key = trjClassKey(type, includeBikes);
+        if (!key) continue;
         points[idx][key] = (points[idx][key] ?? 0) + count;
       }
     }
     return points;
-  }, [rows, classTypeKeys]);
+  }, [rows, classTypeKeys, includeBikes]);
 
   // Day-filtered speed distribution for the Distribution tab bar chart. Mirrors
   // speedVolumeData's binning but honors the shared distDayKey and only needs
@@ -2932,7 +2993,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     [classHeatmap],
   );
   const classRowMeta = useMemo(
-    () => classHeatmap.rows.map((row) => ({ key: row.type, label: row.type })),
+    () => classHeatmap.rows.map((row) => ({ key: row.type, label: trjClassLabel(row.type) })),
     [classHeatmap],
   );
   const getClassCountCell = useCallback((r, c) => {
@@ -2956,7 +3017,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     [classShareHeatmap],
   );
   const classShareRowMeta = useMemo(
-    () => classShareHeatmap.rows.map((row) => ({ key: row.type, label: row.type })),
+    () => classShareHeatmap.rows.map((row) => ({ key: row.type, label: trjClassLabel(row.type) })),
     [classShareHeatmap],
   );
   const getClassShareCell = useCallback((r, c) => {
@@ -3190,7 +3251,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   return next;
                 })
               }
-              title={visible ? `Hide ${type}` : `Show ${type}`}
+              title={visible ? `Hide ${trjClassLabel(type)}` : `Show ${trjClassLabel(type)}`}
               className="text-[10px] px-2 py-0.5 rounded-full border font-medium inline-flex items-center gap-1 transition-all duration-150"
               style={
                 visible
@@ -3205,7 +3266,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   border: `1px solid ${visible ? color : (d ? "#475569" : "#cbd5e1")}`,
                 }}
               />
-              {type}
+              {trjClassLabel(type)}
             </button>
           );
         })}
@@ -3317,6 +3378,25 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           </div>
         )}
 
+        {/* Include bikes — bikes are non-FHWA and excluded from every chart by
+            default; only shown when the active file actually has bike rows. */}
+        {hasBikes && (
+          <label
+            className={`flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer select-none ${
+              d ? "text-slate-300" : "text-slate-600"
+            }`}
+            title="Include bikes (non-FHWA) in volume, class, speed, distribution and peak hours"
+          >
+            <input
+              type="checkbox"
+              checked={includeBikes}
+              onChange={() => setIncludeBikes((v) => !v)}
+              className="accent-blue-500"
+            />
+            Include bikes
+          </label>
+        )}
+
         {/* Right side: Overview badge (follows sub-tab) + Export (always visible) */}
         <div className="ml-auto flex items-center gap-2 shrink-0">
           {chartTab === "overview" && (
@@ -3369,6 +3449,32 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     {TRJ_EXPORT_LABELS[exportKind]}
                   </label>
                 ))}
+                {/* Options — modifiers applied to every selected report, kept
+                    separate from the report-type checkboxes above so it doesn't
+                    read as a 4th dataset. */}
+                {runHasBikes && (
+                  <>
+                    <div className={`my-1.5 border-t ${d ? "border-slate-700" : "border-slate-200"}`} />
+                    <p className={`text-[10px] font-bold uppercase tracking-wider px-1.5 pb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>
+                      Options
+                    </p>
+                    <label
+                      className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-xs ${
+                        exportBusy ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                      } ${d ? "text-slate-200 hover:bg-slate-700/60" : "text-slate-700 hover:bg-slate-50"}`}
+                      title="Include bikes (non-FHWA) in the exported reports"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeBikes}
+                        disabled={exportBusy}
+                        onChange={() => setExportIncludeBikes((v) => !v)}
+                        className="accent-blue-500"
+                      />
+                      Include bikes
+                    </label>
+                  </>
+                )}
                 {exportError && (
                   <p className={`px-1.5 py-1 text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{exportError}</p>
                 )}
@@ -3927,7 +4033,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                             key={type}
                             type="monotone"
                             dataKey={type}
-                            name={type}
+                            name={trjClassLabel(type)}
                             stroke={SPEED_CLASS_COLORS[idx % SPEED_CLASS_COLORS.length]}
                             strokeWidth={2}
                             dot={false}
