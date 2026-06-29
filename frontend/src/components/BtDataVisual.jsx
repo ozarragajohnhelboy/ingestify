@@ -17,10 +17,11 @@ import {
   groupMovementsNsew,
   PEAK_STATS_PERIOD_OPTIONS,
 } from "../lib/peakStatsTable.js";
+import { BT_FLOW_COMPARE_ENABLED } from "../lib/featureFlags.js";
 
-const BtFlowCompareModal = lazy(() =>
-  import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal }))
-);
+const BtFlowCompareModal = BT_FLOW_COMPARE_ENABLED
+  ? lazy(() => import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal })))
+  : null;
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -795,7 +796,7 @@ export function BtDataVisualPanel({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
-          {files.length > 0 ? (
+          {BT_FLOW_COMPARE_ENABLED && files.length > 0 ? (
             <button
               onClick={() => setFlowCompareOpen(true)}
               className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
@@ -1109,7 +1110,7 @@ export function BtDataVisualPanel({
         </div>
       )}
 
-      {flowCompareOpen ? (
+      {BT_FLOW_COMPARE_ENABLED && flowCompareOpen && BtFlowCompareModal ? (
         <Suspense fallback={null}>
           <BtFlowCompareModal
             open

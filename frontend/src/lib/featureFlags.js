@@ -5,6 +5,9 @@
 export const BT_DB_CHECK_ENABLED = true;
 export const BT_DATA_VISUAL_ENABLED = true;
 
+/** BT Validation Part 3 — Flow Compare (map + interval comparison). */
+export const BT_FLOW_COMPARE_ENABLED = false;
+
 /**
  * When true, re-uploads append to GCS as base(1).ext, base(2).ext, … (no blob replace).
  */
