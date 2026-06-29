@@ -111,6 +111,11 @@ body {
 .trj-volume-brush .recharts-brush-texts {
   display: none;
 }
+
+/* BT line chart brush — same edge-aware traveller labels as TRJ. */
+.bt-line-chart-brush .recharts-brush-texts {
+  display: none;
+}
 .mc-results-scroll--light::-webkit-scrollbar-track {
   background: #f1f5f9;
   border-radius: 4px;
