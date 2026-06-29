@@ -1858,13 +1858,6 @@ export function useBtUpload(shell = {}) {
             technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
           });
         }
-        try {
-          const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
-          const failedBanner = await buildFailedJobsBanner("upload_plot");
-          if (failedBanner) setBannerAlert(failedBanner);
-        } catch (err) {
-          console.warn("[db-plot]", err?.message || err);
-        }
         void runDbValidation(uploaded);
       } else {
         if (reportProgress) {

@@ -464,7 +464,7 @@ def test_duplicate_response_does_not_delete_async_job_dim(monkeypatch) -> None:
 
     monkeypatch.setattr(
         mc_jobs,
-        "_is_async_job_dim",
+        "_is_legacy_queue_job_dim",
         lambda dim: bool((dim.payload or {}).get("job_type")),
     )
 

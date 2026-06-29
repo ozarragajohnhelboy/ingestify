@@ -10,7 +10,6 @@ from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.db import get_engine
-from app.services.rabbitmq_admin import queue_health
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_paths import is_bt_flowed_csv_path, normalize_plot_object_name
 from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
@@ -21,13 +20,6 @@ router = APIRouter(prefix="/api/ops", tags=["ops"])
 settings = get_settings()
 _ANALYTICS_EXPLORER_FILE_LIMIT = 5000
 _ANALYTICS_EXPLORER_RECENT_FILE_LIMIT = 60
-
-
-class QueueHealthResponse(BaseModel):
-    broker: str
-    available: bool
-    errors: list[str]
-    queues: list[dict]
 
 
 class AppInfoResponse(BaseModel):
@@ -438,17 +430,6 @@ def _bt_dashboard_payload(
         object_names=object_names,
         trans_ids_by_object_name={object_name: trans_id for object_name, trans_id in source_files},
     )
-
-
-@router.get("/queue-health", response_model=QueueHealthResponse)
-def read_queue_health() -> QueueHealthResponse:
-    queues = [
-        settings.queue_transaction,
-        settings.queue_db,
-        settings.queue_status,
-    ]
-    payload = queue_health(queues)
-    return QueueHealthResponse(**payload)
 
 
 @router.get("/auth-status")
