@@ -1229,6 +1229,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // Export dropdown. Volume, Class, and Speed download ALG-style .xlsx reports from the DB.
   const [exportOpen, setExportOpen] = useState(false);
   const [exportSel, setExportSel] = useState({ volume: false, class: false, speed: false });
+  // Export modifier (independent of the on-screen "Include bikes" toggle): folds
+  // bikes into the Volume/Class/Speed workbooks when checked.
+  const [exportIncludeBikes, setExportIncludeBikes] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState("");
   const [exportProgress, setExportProgress] = useState(null);
@@ -1332,6 +1335,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             project_id: validationResult?.project_code || "",
             location_id: validationResult?.location_id || "",
             run_trans_id: validationResult?.run_trans_id || activeFile?.run_trans_id || null,
+            include_bikes: exportIncludeBikes,
           },
           undefined,
           {
@@ -1392,6 +1396,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   }, [
     activeFile?.run_trans_id,
     exportBusy,
+    exportIncludeBikes,
     selectedExportKinds,
     startExportPrepTimer,
     stopExportPrepTimer,
@@ -1420,6 +1425,13 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // Whether the active file carries any bike rows — drives the "Include bikes"
   // toggle's visibility so it only appears when there's something to include.
   const hasBikes = useMemo(() => rawRows.some(trjRowIsBike), [rawRows]);
+
+  // Same check across the whole run (every file): the Export covers the entire
+  // run regardless of the selected file, so its bike option keys off this.
+  const runHasBikes = useMemo(
+    () => analyticsRows.some((f) => (f.rows || []).some(trjRowIsBike)),
+    [analyticsRows],
+  );
 
   const rows = useMemo(
     () =>
@@ -3437,6 +3449,32 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     {TRJ_EXPORT_LABELS[exportKind]}
                   </label>
                 ))}
+                {/* Options — modifiers applied to every selected report, kept
+                    separate from the report-type checkboxes above so it doesn't
+                    read as a 4th dataset. */}
+                {runHasBikes && (
+                  <>
+                    <div className={`my-1.5 border-t ${d ? "border-slate-700" : "border-slate-200"}`} />
+                    <p className={`text-[10px] font-bold uppercase tracking-wider px-1.5 pb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>
+                      Options
+                    </p>
+                    <label
+                      className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-xs ${
+                        exportBusy ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                      } ${d ? "text-slate-200 hover:bg-slate-700/60" : "text-slate-700 hover:bg-slate-50"}`}
+                      title="Include bikes (non-FHWA) in the exported reports"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeBikes}
+                        disabled={exportBusy}
+                        onChange={() => setExportIncludeBikes((v) => !v)}
+                        className="accent-blue-500"
+                      />
+                      Include bikes
+                    </label>
+                  </>
+                )}
                 {exportError && (
                   <p className={`px-1.5 py-1 text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{exportError}</p>
                 )}

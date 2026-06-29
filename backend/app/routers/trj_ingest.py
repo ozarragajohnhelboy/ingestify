@@ -141,6 +141,9 @@ class TrjExportRequest(BaseModel):
     location_id: str = ""
     run_trans_id: str | None = None
     kind: str = "volume"
+    # Bikes are non-FHWA and excluded from exports by default; True folds bicycle
+    # counts into Volume/Class and keeps bicycle rows in the Speed listing.
+    include_bikes: bool = False
 
 
 class TrjValidationIssueItem(BaseModel):
@@ -396,6 +399,7 @@ def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
             project_code=str(body.project_id or "").strip(),
             location_id=str(body.location_id or "").strip(),
             run_trans_id=body.run_trans_id,
+            include_bikes=bool(body.include_bikes),
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
