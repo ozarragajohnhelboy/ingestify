@@ -92,3 +92,82 @@ def test_validation_report_pass_allows_db_save() -> None:
     assert mc_validation_report_allows_db_save(report) is True
     assert mc_validation_report_allows_db_save({"status": "warning"}) is True
     assert mc_validation_report_allows_db_save({"status": "error"}) is True
+
+
+def test_validation_report_volume_missing_hours(tmp_path) -> None:
+    path = tmp_path / "000328386.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Site: [328386.VOL] NETTOR ST",
+                "Input A: 1 - North Bound - Lane= 1",
+                "Input B: 2 - South Bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2026-05-04,00:00,5,2",
+                "2026-05-04,01:00,7,1",
+                "2026-05-04,02:00,3,0",
+                "In profile: Events = 15.00 / 15.00 (100.00%)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    normalized = normalize_mc_txt_rows(parsed)
+
+    report = build_mc_validation_report(parsed, normalized)
+
+    messages = [item["message"] for item in report["messages"]]
+    assert report["status"] == "warning"
+    assert any("Missing" in msg and "hourly interval" in msg for msg in messages)
+    assert any(msg.startswith("Gap ") for msg in messages)
+    details = report.get("details") or {}
+    assert (details.get("missing_interval_count") or 0) > 0
+    assert mc_validation_report_allows_db_save(report) is True
+
+
+def test_validation_report_skips_duplicate_imported_gap_summary(tmp_path) -> None:
+    path = _class_gap_fixture(tmp_path)
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    normalized = normalize_mc_txt_rows(parsed)
+
+    report = build_mc_validation_report(
+        parsed,
+        normalized,
+        validation_warnings=["[warning] Validation found unexpected timestamp gap(s) detected"],
+    )
+
+    messages = [item["message"] for item in report["messages"]]
+    assert not any("unexpected timestamp gap(s) detected" in msg.lower() for msg in messages)
+    assert any(msg.startswith("Gap ") for msg in messages)
+
+
+def test_validation_report_volume_all_zero_counts_warns(tmp_path) -> None:
+    path = tmp_path / "000328386.txt"
+    hours = [f"2026-05-04,{hour:02d}:00,0,0" for hour in range(24)]
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Site: [328386.VOL] NETTOR ST",
+                "Input A: 1 - North Bound - Lane= 1",
+                "Input B: 2 - South Bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                *hours,
+                "In profile: Events = 0.00 / 0.00 (100.00%)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    normalized = normalize_mc_txt_rows(parsed)
+
+    report = build_mc_validation_report(parsed, normalized)
+
+    messages = [item["message"] for item in report["messages"]]
+    assert any("All normalized counts are zero" in msg for msg in messages)

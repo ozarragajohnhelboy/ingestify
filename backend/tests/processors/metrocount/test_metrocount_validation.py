@@ -430,3 +430,45 @@ def test_swapped_class_13_12_header_maps_counts_to_matching_fhwa_classes(tmp_pat
     assert fhwa13["count_value"] == 1
     assert fhwa12["count_value"] == 2
 
+
+def test_preupload_rejects_invalid_class_header_column_count(tmp_path) -> None:
+    from app.metrocount.mc_parse import validate_mc_preupload_file
+
+    path = tmp_path / "00004785.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN 66 01 00004785 0060 0 5.5 0 2",
+                "*CLASS         01   02   03   04   05   06   07   08   09   10   11   12",
+                "250504 0000 1 0001 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+                "*END 66 01 00004785 0060 0 5.5 0 2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="00004785.txt")
+    assert kind == "class"
+    assert any("13 columns" in message for message in errors)
+
+
+def test_preupload_rejects_decimal_class_header(tmp_path) -> None:
+    from app.metrocount.mc_parse import validate_mc_preupload_file
+
+    path = tmp_path / "00004785.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN 66 01 00004785 0060 0 5.5 0 2",
+                "*CLASS         01   02   03   04   05   06   07   08   09   10   11   12   01.5",
+                "250504 0000 1 0001 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+                "*END 66 01 00004785 0060 0 5.5 0 2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="00004785.txt")
+    assert kind == "class"
+    assert any("01.5" in message for message in errors)
+
