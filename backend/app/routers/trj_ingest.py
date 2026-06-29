@@ -17,16 +17,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db, get_session_factory
 from app.rate_limit import limiter
 from app.config import get_settings
-from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
-from app.services.async_jobs import (
-    build_idempotency_key,
-    create_async_job,
-    find_async_job_by_idempotency_key,
-    request_async_job_abandon_for_retry,
-    set_async_job_status,
-)
 from app.services.gcs_client import get_gcs_client
-from app.services.rabbitmq_client import publish_message
 from app.trj.trj_parse import validate_trj_payload_schema
 from app.trj.trj_validate import validate_latest_trj_job_trans
 from app.trj.trj_export import (
@@ -68,10 +59,6 @@ class TrjIngestRequest(BaseModel):
     location_id: str = Field(..., min_length=1)
     source_prefix: str | None = None
     source_prefixes: list[str] | None = None
-    # Set by an explicit client retry: abandon any in-flight run that shares this
-    # idempotency key and start a brand new transaction from zero, rather than
-    # resuming the existing one.
-    force_new: bool = False
 
 """
 Description: Response model returned by the TRJ ingest endpoint.
@@ -657,119 +644,6 @@ def detect_trj_files_endpoint(
         folder_counts=folder_counts,
         invalid_trj_files=invalid_files,
         message=message,
-    )
-
-
-@router.post("/async", response_model=AsyncJobAcceptedResponse, status_code=202)
-@limiter.limit(_RL_TRJ_INGEST)
-def ingest_trj_endpoint_async(
-    request: Request,
-    body: TrjIngestRequest,
-    db: Session = Depends(get_db),
-) -> AsyncJobAcceptedResponse:
-    source_prefixes = body.source_prefixes or ([body.source_prefix] if body.source_prefix else [])
-    if not source_prefixes:
-        source_prefixes = [
-            build_trj_source_prefix(
-                project_id=body.project_id,
-                location_id=body.location_id,
-            )
-        ]
-    source_prefixes = [str(p or "").strip() for p in source_prefixes if str(p or "").strip()]
-    idempotency_payload = {
-        "project_id": body.project_id,
-        "location_id": body.location_id,
-        "source_prefix": body.source_prefix,
-        "source_prefixes": source_prefixes,
-    }
-    idempotency_key = build_idempotency_key(AsyncJobType.TRJ_INGEST, idempotency_payload)
-    existing_job = find_async_job_by_idempotency_key(db, idempotency_key=idempotency_key)
-    if existing_job is not None:
-        try:
-            existing_status = AsyncJobStatus(existing_job.status)
-        except ValueError:
-            existing_status = None
-        active = existing_status not in {None, AsyncJobStatus.COMPLETED, AsyncJobStatus.FAILED, AsyncJobStatus.CANCELED}
-        if active and body.force_new:
-            # Explicit retry: stop the in-flight run (the worker treats FAILED like
-            # a cancel and bails) so a fresh transaction is created below. This
-            # covers the case where the client never learned the job id because the
-            # original accept response was lost with the dropped connection.
-            request_async_job_abandon_for_retry(
-                db,
-                job_id=str(existing_job.trans_id),
-                reason="Abandoned by client retry so a fresh TRJ run can start.",
-            )
-            db.commit()
-        elif active:
-            return AsyncJobAcceptedResponse(
-                job_id=str(existing_job.trans_id),
-                status=existing_status,
-                queue=settings.queue_db,
-                request_id=getattr(request.state, "correlation_id", "unknown"),
-            )
-    # Cheap existence probe only — the worker does the one authoritative listing.
-    # Avoids materializing every object under the folder on the request path.
-    if not trj_blobs_exist(source_prefixes=source_prefixes):
-        raise HTTPException(
-            status_code=404,
-            detail=no_trj_files_message(
-                project_id=body.project_id,
-                location_id=body.location_id,
-                source_prefix=";".join(source_prefixes),
-            ),
-        )
-
-    run = create_async_job(
-        db,
-        job_type=AsyncJobType.TRJ_INGEST,
-        correlation_id=getattr(request.state, "correlation_id", "unknown"),
-        idempotency_key=idempotency_key,
-        payload={
-            "project_id": body.project_id,
-            "location_id": body.location_id,
-            "source_prefix": body.source_prefix,
-            "source_prefixes": source_prefixes,
-        },
-        project_ref=body.project_id,
-        created_by=getattr(request.state, "created_by", None),
-    )
-    envelope = AsyncJobEnvelope(
-        job_id=str(run.trans_id),
-        job_type=AsyncJobType.TRJ_INGEST,
-        correlation_id=getattr(request.state, "correlation_id", "unknown"),
-        idempotency_key=idempotency_key,
-    )
-    try:
-        # TRJ ingest is processed by the DB worker; publish straight to the DB
-        # queue instead of routing through the transaction worker (which only
-        # forwards TRJ jobs), removing one queue hop from the 0% startup window.
-        set_async_job_status(db, job_id=str(run.trans_id), status=AsyncJobStatus.DB_QUEUED)
-        db.commit()
-        publish_message(settings.queue_db, envelope.model_dump(mode="json"))
-    except Exception as exc:
-        db.rollback()
-        try:
-            set_async_job_status(
-                db,
-                job_id=str(run.trans_id),
-                status=AsyncJobStatus.FAILED,
-                error=f"Queue unavailable for async processing: {exc}",
-                error_stage="enqueue",
-                error_code="QUEUE_CONNECTION_ERROR",
-            )
-            db.commit()
-        except Exception:
-            db.rollback()
-            logger.exception("TRJ async enqueue failure status update failed")
-        logger.exception("TRJ async enqueue failed")
-        raise HTTPException(status_code=503, detail=f"Queue unavailable for async processing: {exc}") from exc
-
-    return AsyncJobAcceptedResponse(
-        job_id=str(run.trans_id),
-        status=AsyncJobStatus.DB_QUEUED,
-        queue=settings.queue_db,
-        request_id=getattr(request.state, "correlation_id", "unknown"),
     )
 
 

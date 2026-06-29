@@ -14,24 +14,62 @@ from app.trj.ingestify.upload_record import materialize_upload_batch
 from app.trj.trj_parse import _parse_start_datetime_from_object_name, _text_storage_value
 
 _INSERT_ACK_TIMEOUT_S = 600.0
+_JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
+    "loc_id",
+    "zone_id",
+    "proj_id",
+    "source_type",
+    "zone_index",
+    "trajectory_index",
+    "sequence_index",
+    "start_frame",
+    "end_frame",
+    "entry_name",
+    "exit_name",
+    "types",
+    "speed",
+    "lane",
+    "lane_idx",
+    "track_points_count",
+    "wheel_records_count",
+    "confidence_values",
+    "confs",
+    "interval_start",
+    "movement",
+    "count_value",
+}
+
+
+def _clean_payload(payload: Any | None, duplicate_keys: set[str]) -> Any | None:
+    if isinstance(payload, str):
+        raw = payload.strip()
+        if not raw:
+            return None
+        try:
+            decoded = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return payload
+        if not isinstance(decoded, dict):
+            return payload
+        payload = decoded
+
+    if not isinstance(payload, dict):
+        return payload
+    cleaned = {key: value for key, value in payload.items() if key not in duplicate_keys}
+    return cleaned or None
 
 
 def _clean_job_payload(payload: Any | None) -> Any | None:
-    if payload is None:
-        return None
-    if isinstance(payload, str):
-        return payload
-    if isinstance(payload, dict):
-        return payload
-    return payload
+    return _clean_payload(payload, _JOB_TRANS_COLUMN_PAYLOAD_KEYS)
 
 
 def _normalize_trj_staging(records: list[Any]) -> None:
     for record in records:
         if record.confidence_values is not None and not isinstance(record.confidence_values, str):
             record.confidence_values = _text_storage_value(record.confidence_values)
-        if record.payload is not None and not isinstance(record.payload, str):
-            record.payload = _text_storage_value(_clean_job_payload(record.payload))
+        if record.payload is not None:
+            cleaned_payload = _clean_job_payload(record.payload)
+            record.payload = _text_storage_value(cleaned_payload) if cleaned_payload is not None else None
 
 
 def _is_unique_violation(exc: BaseException) -> bool:

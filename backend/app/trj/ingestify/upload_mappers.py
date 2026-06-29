@@ -1,6 +1,8 @@
 """TRJ upload mappers — parsed form rows to staging records."""
 from __future__ import annotations
 
+import ast
+import json
 import uuid
 from typing import Any
 
@@ -13,24 +15,30 @@ def map_trj_parsed_rows(
     loc_id: uuid.UUID | None = None,
     vehicle_type_ids: dict[str, uuid.UUID] | None = None,
 ) -> list[UploadJobTransRecord]:
-    vehicle_type_ids = vehicle_type_ids or {}
+    del vehicle_type_ids
     records: list[UploadJobTransRecord] = []
 
     for row in parsed_rows:
         trans_objects: list[UploadTransObjectRecord] = []
         for child in row.get("trans_objects") or []:
-            type_code = _canonical_type_code(child.get("types"))
-            trans_objects.append(
-                UploadTransObjectRecord(
-                    entry_name=child.get("entry_name"),
-                    exit_name=child.get("exit_name"),
-                    movement=child.get("movement"),
-                    types=child.get("types"),
-                    count_value=child.get("count_value"),
-                    speed=child.get("speed"),
-                    vehicle_type_id=vehicle_type_ids.get(type_code) if type_code else child.get("vehicle_type_id"),
+            type_values: list[str | None] = _unique_type_code_tokens(child.get("types")) or [None]
+            for index, type_value in enumerate(type_values):
+                trans_objects.append(
+                    UploadTransObjectRecord(
+                        entry_name=child.get("entry_name"),
+                        exit_name=child.get("exit_name"),
+                        movement=child.get("movement"),
+                        confidence_value=_confidence_value_for_type(
+                            row,
+                            child,
+                            index=index,
+                            split_count=len(type_values),
+                        ),
+                        types=type_value,
+                        count_value=child.get("count_value"),
+                        speed=child.get("speed"),
+                    )
                 )
-            )
 
         records.append(
             UploadJobTransRecord(
@@ -53,8 +61,107 @@ def map_trj_parsed_rows(
     return records
 
 
-def _canonical_type_code(types: Any) -> str | None:
+def _split_type_string(value: str) -> list[str]:
+    text = value.strip()
+    if not text:
+        return []
+    if "," in text:
+        return [part.strip() for part in text.split(",") if part.strip()]
+    return [text]
+
+
+def _type_code_tokens(types: Any) -> list[str]:
     if types is None:
+        return []
+    if isinstance(types, (list, tuple, set)):
+        tokens: list[str] = []
+        for item in types:
+            tokens.extend(_type_code_tokens(item))
+        return tokens
+    if not isinstance(types, str):
+        return _split_type_string(str(types))
+
+    text = types.strip()
+    if not text:
+        return []
+
+    for parser in (json.loads, ast.literal_eval):
+        try:
+            parsed = parser(text)
+        except (TypeError, ValueError, SyntaxError):
+            continue
+        if parsed == types:
+            continue
+        tokens = _type_code_tokens(parsed)
+        if tokens or parsed in ([], (), set(), None):
+            return tokens
+
+    return _split_type_string(text)
+
+
+def _unique_type_code_tokens(types: Any) -> list[str]:
+    tokens: list[str] = []
+    for token in _type_code_tokens(types):
+        if token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def _confidence_values(value: Any) -> list[float]:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        raw_values = list(value)
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return []
+        parsed: Any
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            try:
+                parsed = ast.literal_eval(raw)
+            except (SyntaxError, ValueError):
+                parsed = raw
+        if isinstance(parsed, (list, tuple)):
+            raw_values = list(parsed)
+        else:
+            raw_values = [parsed]
+    else:
+        raw_values = [value]
+
+    values: list[float] = []
+    for raw_value in raw_values:
+        if raw_value is None:
+            continue
+        try:
+            values.append(float(raw_value))
+        except (TypeError, ValueError):
+            continue
+    return values
+
+
+def _confidence_value_for_type(
+    row: dict[str, Any],
+    child: dict[str, Any],
+    *,
+    index: int,
+    split_count: int,
+) -> float | None:
+    values = _confidence_values(child.get("confidence_values"))
+    if not values:
+        values = _confidence_values(child.get("confidence_value"))
+    if not values:
+        values = _confidence_values(row.get("confidence_values"))
+    if not values:
+        values = _confidence_values(row.get("confidence_value"))
+    if not values:
         return None
-    text = str(types).strip()
-    return text.split(",")[0].strip() or None if text else None
+    if split_count == 1:
+        return values[0]
+    if index < len(values):
+        return values[index]
+    if len(values) == 1:
+        return values[0]
+    return None
