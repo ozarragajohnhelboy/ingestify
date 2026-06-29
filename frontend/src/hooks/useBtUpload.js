@@ -523,8 +523,10 @@ export function useBtUpload(shell = {}) {
 
   const filesMissingProjectCode = useMemo(
     () =>
-      isBtUpload && fileItems.length > 0 ? findFilesWithoutProjectCode(fileItems) : [],
-    [isBtUpload, fileItems]
+      isBtUpload && filePickMode === "files" && fileItems.length > 0
+        ? findFilesWithoutProjectCode(fileItems)
+        : [],
+    [isBtUpload, filePickMode, fileItems]
   );
   const filesProjectCodeMismatch = useMemo(
     () =>
