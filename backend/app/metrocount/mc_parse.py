@@ -276,6 +276,37 @@ def _collect_mc_preupload_class_header_errors(non_empty_lines: list[str]) -> lis
     return _validate_class_header_tokens(tokens)
 
 
+def _collect_mc_preupload_class_format_errors(non_empty_lines: list[str]) -> list[str]:
+    """Structural MetroCount class format markers (*BEGIN / *END)."""
+    errors: list[str] = []
+    if not any(line.startswith("*BEGIN") for line in non_empty_lines):
+        errors.append("Class file must begin with *BEGIN")
+    if not any(line.startswith("*END") for line in non_empty_lines):
+        errors.append("Class file missing *END line")
+    begin_line = next((line for line in non_empty_lines if line.startswith("*BEGIN")), None)
+    end_line = next((line for line in non_empty_lines if line.startswith("*END")), None)
+    if begin_line and end_line:
+        begin_body = begin_line.replace("*BEGIN", "", 1).strip()
+        end_body = end_line.replace("*END", "", 1).strip()
+        if begin_body != end_body:
+            errors.append("*END footer does not match *BEGIN header")
+    return errors
+
+
+def _collect_mc_preupload_volume_format_errors(
+    non_empty_lines: list[str],
+    *,
+    is_two_tube: bool,
+) -> list[str]:
+    """Structural MetroCount volume format markers (Event List Report for standard TXT)."""
+    if is_two_tube:
+        return []
+    lower_text = "\n".join(non_empty_lines).lower()
+    if "event list report" not in lower_text:
+        return ["Missing Event List Report header"]
+    return []
+
+
 def _collect_mc_preupload_class_datetime_token_errors(non_empty_lines: list[str]) -> list[str]:
     errors: list[str] = []
     for line in non_empty_lines:
@@ -1126,6 +1157,54 @@ def parse_mc_txt_file(path: str | Path) -> dict[str, Any] | None:
     return None
 
 
+def _collect_mc_postupload_data_errors(
+    path: str | Path,
+    parsed: dict[str, Any] | None,
+    *,
+    kind: Literal["class", "volume"],
+    non_empty_lines: list[str],
+    original_filename: str | None,
+) -> tuple[list[str], list[str]]:
+    """Post-upload data validation: timestamps, counts, interval order, direction checks."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if kind == _KIND_CLASS:
+        for message in _collect_mc_preupload_class_datetime_token_errors(non_empty_lines):
+            errors.append(message)
+    elif kind == _KIND_VOLUME:
+        if _is_two_tube_volume_file(path, parsed=parsed) or _is_volume_prn_source(original_filename):
+            for message in _collect_mc_preupload_two_tube_time_token_errors(non_empty_lines):
+                errors.append(message)
+            for message in _collect_two_tube_raw_lane_errors(path):
+                errors.append(message)
+        else:
+            for message in _collect_mc_preupload_volume_datetime_token_errors(non_empty_lines):
+                errors.append(message)
+
+    if not parsed:
+        return errors, warnings
+
+    if not _parsed_rows_have_count_values(parsed, kind):
+        warnings.append("File has completely empty count fields")
+
+    for message in _collect_mc_preupload_interval_order_errors(parsed, kind=kind):
+        warnings.append(message)
+
+    volume_needs_direction = (
+        kind == _KIND_VOLUME
+        and mc_volume_requires_direction_choice(parsed, original_filename=original_filename)
+    )
+    if kind == _KIND_VOLUME and not volume_needs_direction:
+        for message in _collect_mc_direction_mismatch_errors(
+            parsed,
+            original_filename=original_filename,
+        ):
+            errors.append(message)
+
+    return errors, warnings
+
+
 def validate_mc_upload_file(path: str | Path, *, original_filename: str | None = None) -> tuple[list[str], list[str], Literal["class", "volume"] | None]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -1143,11 +1222,24 @@ def validate_mc_upload_file(path: str | Path, *, original_filename: str | None =
 
     if kind == _KIND_CLASS:
         _validate_class_file(path, non_empty, source_name, errors, warnings)
-        for message in _collect_mc_preupload_class_header_errors(non_empty):
-            if message not in errors:
-                errors.append(message)
     else:
         _validate_volume_file(path, non_empty, errors, warnings, source_filename=source_name)
+
+    parsed = parse_mc_txt_file(path)
+    if kind in {_KIND_CLASS, _KIND_VOLUME}:
+        post_errors, post_warnings = _collect_mc_postupload_data_errors(
+            path,
+            parsed,
+            kind=kind,
+            non_empty_lines=non_empty,
+            original_filename=original_filename,
+        )
+        for message in post_errors:
+            if message not in errors:
+                errors.append(message)
+        for message in post_warnings:
+            if message not in warnings:
+                warnings.append(message)
 
     return errors, warnings, kind
 
@@ -1157,6 +1249,7 @@ def validate_mc_preupload_file(
     *,
     original_filename: str | None = None,
 ) -> tuple[list[str], Literal["class", "volume"] | None]:
+    """Pre-upload gate: file type, MetroCount class/volume format, and DB schema mapping."""
     kind = detect_mc_txt_kind(path)
     deduped_errors: list[str] = []
     seen_errors: set[str] = set()
@@ -1183,18 +1276,18 @@ def validate_mc_preupload_file(
         add_error("Unknown MetroCount TXT format")
         return deduped_errors, kind
 
+    is_two_tube_volume = _is_two_tube_volume_file(path) or _is_volume_prn_source(original_filename)
     if kind == _KIND_CLASS:
+        for message in _collect_mc_preupload_class_format_errors(non_empty):
+            add_error(message)
         for message in _collect_mc_preupload_class_header_errors(non_empty):
             add_error(message)
-        for message in _collect_mc_preupload_class_datetime_token_errors(non_empty):
-            add_error(message)
     elif kind == _KIND_VOLUME:
-        if _is_two_tube_volume_file(path) or _is_volume_prn_source(original_filename):
-            for message in _collect_mc_preupload_two_tube_time_token_errors(non_empty):
-                add_error(message)
-        else:
-            for message in _collect_mc_preupload_volume_datetime_token_errors(non_empty):
-                add_error(message)
+        for message in _collect_mc_preupload_volume_format_errors(
+            non_empty,
+            is_two_tube=is_two_tube_volume,
+        ):
+            add_error(message)
 
     parsed = parse_mc_txt_file(path)
     if kind == _KIND_VOLUME and (
@@ -1213,20 +1306,6 @@ def validate_mc_preupload_file(
             # Header-only PRN files are still a recognizable upload type; direction is chosen later.
             return deduped_errors, kind
 
-        if not _parsed_rows_have_count_values(parsed, kind):
-            add_error("File has completely empty count fields")
-
-        upload_errors, _, detected_kind = validate_mc_upload_file(
-            path,
-            original_filename=original_filename,
-        )
-        for message in upload_errors:
-            add_error(message)
-
-        kind = detected_kind or kind
-        for message in _collect_two_tube_raw_lane_errors(path):
-            add_error(message)
-
         volume_needs_direction = mc_volume_requires_direction_choice(
             parsed,
             original_filename=original_filename,
@@ -1235,16 +1314,7 @@ def validate_mc_preupload_file(
             normalized_rows = normalize_mc_txt_rows(
                 {**parsed, "kind": _KIND_VOLUME, "source_file": original_filename or Path(path).name},
             )
-            for message in _collect_mc_normalized_schema_errors(parsed, normalized_rows):
-                add_error(message)
-
-        for message in _collect_mc_preupload_interval_order_errors(parsed, kind=_KIND_VOLUME):
-            add_error(message)
-        if not volume_needs_direction:
-            for message in _collect_mc_direction_mismatch_errors(
-                parsed,
-                original_filename=original_filename,
-            ):
+            for message in _collect_mc_preupload_schema_errors(parsed, normalized_rows):
                 add_error(message)
 
         return deduped_errors, kind
@@ -1258,17 +1328,6 @@ def validate_mc_preupload_file(
         add_error("File has no data rows for upload")
         return deduped_errors, kind
 
-    if not _parsed_rows_have_count_values(parsed, kind):
-        add_error("File has completely empty count fields")
-
-    upload_errors, _, detected_kind = validate_mc_upload_file(
-        path,
-        original_filename=original_filename,
-    )
-    for message in upload_errors:
-        add_error(message)
-
-    kind = detected_kind or kind
     normalized_rows: list[dict[str, Any]] = []
     volume_needs_direction = (
         kind == _KIND_VOLUME
@@ -1287,18 +1346,8 @@ def validate_mc_preupload_file(
                 "source_file": original_filename or Path(path).name,
             },
         )
-    for message in _collect_mc_normalized_schema_errors(parsed, normalized_rows):
+    for message in _collect_mc_preupload_schema_errors(parsed, normalized_rows):
         add_error(message)
-
-    if kind in {_KIND_CLASS, _KIND_VOLUME}:
-        for message in _collect_mc_preupload_interval_order_errors(parsed, kind=kind):
-            add_error(message)
-    if kind == _KIND_VOLUME and not volume_needs_direction:
-        for message in _collect_mc_direction_mismatch_errors(
-            parsed,
-            original_filename=original_filename,
-        ):
-            add_error(message)
 
     return deduped_errors, kind
 
@@ -1328,11 +1377,11 @@ def _collect_two_tube_raw_lane_errors(path: str | Path) -> list[str]:
     return errors
 
 
-def _collect_mc_normalized_schema_errors(
+def _collect_mc_preupload_schema_errors(
     parsed: dict[str, Any],
     normalized_rows: list[dict[str, Any]],
 ) -> list[str]:
-    """Schema-blocking issues on normalized rows (null/non-numeric counts, mapping)."""
+    """Pre-upload DB schema mapping checks (column/lane/movement mapping only)."""
     errors: list[str] = []
     kind = str(parsed.get("kind") or "").lower()
 
@@ -1367,6 +1416,16 @@ def _collect_mc_normalized_schema_errors(
                 break
         if invalid_lane:
             errors.append("Volume rows have invalid lane mapping.")
+
+    return errors
+
+
+def _collect_mc_normalized_schema_errors(
+    parsed: dict[str, Any],
+    normalized_rows: list[dict[str, Any]],
+) -> list[str]:
+    """Schema-blocking issues on normalized rows (mapping + count value types)."""
+    errors = _collect_mc_preupload_schema_errors(parsed, normalized_rows)
 
     null_count_values = 0
     non_numeric_count_values = 0

@@ -434,14 +434,18 @@ def test_two_tube_prn_preupload_accepts_negative_counts(tmp_path) -> None:
     assert negative_rows[0]["count_value"] == -20
 
 
-def test_two_tube_prn_preupload_rejects_non_numeric_counts(tmp_path) -> None:
+def test_two_tube_prn_postupload_rejects_non_numeric_counts(tmp_path) -> None:
     lines = _numeric_site_two_tube_prn_lines()
     lines[-1] = "01 01 0 0015 ABCD"
     path = tmp_path / "311000099.prn"
     path.write_text("\n".join(lines), encoding="utf-8")
 
-    errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
+    pre_errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
     assert kind == "volume"
+    assert pre_errors == []
+
+    errors, _, upload_kind = validate_mc_upload_file(path, original_filename="311000099.prn")
+    assert upload_kind == "volume"
     assert any("non-numeric" in err.lower() for err in errors)
 
 
