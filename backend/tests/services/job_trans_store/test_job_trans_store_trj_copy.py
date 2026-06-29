@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from types import SimpleNamespace
 
-from app.models.db import JobTrans
+from app.models.db import DimLoc, JobTrans
 from app.services import job_trans_store
 from app.services.trans_object_store import trans_object_mappings_from_rows, type_tokens
 
@@ -64,6 +64,90 @@ class _BulkDb:
 
     def execute(self, statement, params=None) -> None:
         self.execute_calls.append((str(statement), params))
+
+
+def test_trj_dim_loc_payload_uses_sql_null_for_missing_payload() -> None:
+    assert DimLoc.__table__.c.payload.type.none_as_null is True
+
+
+def test_ensure_trj_loc_id_leaves_dim_loc_payload_unset(monkeypatch) -> None:
+    project_id = uuid.uuid4()
+
+    class _ScalarResult:
+        def first(self):
+            return None
+
+    class _FakeDb:
+        def __init__(self) -> None:
+            self.added = None
+
+        def scalars(self, _stmt):
+            return _ScalarResult()
+
+        def add(self, row) -> None:
+            self.added = row
+
+        def flush(self) -> None:
+            if self.added is not None and self.added.loc_id is None:
+                self.added.loc_id = uuid.uuid4()
+
+    monkeypatch.setattr(
+        job_trans_store,
+        "ensure_project",
+        lambda *_args, **_kwargs: SimpleNamespace(proj_id=project_id),
+    )
+    db = _FakeDb()
+
+    loc_id = job_trans_store.ensure_trj_loc_id(db, project_ref="26-430064", location_index="160208")
+
+    assert loc_id == db.added.loc_id
+    assert db.added.proj_id == project_id
+    assert db.added.loc_index == "160208"
+    assert db.added.payload is None
+
+
+def test_ensure_trj_loc_id_locks_project_location_on_postgres(monkeypatch) -> None:
+    project_id = uuid.uuid4()
+    existing_loc_id = uuid.uuid4()
+    existing = SimpleNamespace(loc_id=existing_loc_id)
+
+    class _ScalarResult:
+        def first(self):
+            return existing
+
+    class _FakeDb:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        def execute(self, statement, params=None) -> None:
+            self.calls.append(("execute", str(statement), params))
+
+        def scalars(self, statement):
+            self.calls.append(("scalars", str(statement), None))
+            return _ScalarResult()
+
+        def add(self, _row) -> None:
+            raise AssertionError("existing dim_loc should be reused")
+
+    monkeypatch.setattr(
+        job_trans_store,
+        "ensure_project",
+        lambda *_args, **_kwargs: SimpleNamespace(proj_id=project_id),
+    )
+    db = _FakeDb()
+
+    loc_id = job_trans_store.ensure_trj_loc_id(db, project_ref="25-360104", location_index="333")
+
+    assert loc_id == existing_loc_id
+    assert db.calls[0][0] == "execute"
+    assert "pg_advisory_xact_lock" in db.calls[0][1]
+    assert db.calls[0][2] == dict(
+        zip(("key1", "key2"), job_trans_store._dim_loc_index_lock_keys(project_id, "333"))
+    )
+    assert db.calls[1][0] == "scalars"
 
 
 def test_insert_trj_with_copy_streams_postgres_csv() -> None:
