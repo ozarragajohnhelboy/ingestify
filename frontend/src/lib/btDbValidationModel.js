@@ -43,6 +43,14 @@ export const BT_ISSUE_SECTIONS = [
       `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (not plotted to database)"}`,
   },
   {
+    key: "duplicate_column_headers",
+    label: "Duplicate column headers",
+    detail: (item) =>
+      item.column
+        ? `${linePrefix(item)}${item.column}${item.detail ? ` — ${item.detail}` : " (values summed when plotting)"}`
+        : item.detail || "Duplicate column header (values summed when plotting)",
+  },
+  {
     key: "null_count_values",
     label: "Null count values in database",
     detail: (item) => `${linePrefix(item)}${item.interval} · ${item.column}`,
@@ -62,6 +70,7 @@ export const BT_CATEGORY_COLORS = {
   invalid_time_rows: { light: "#dc2626", dark: "#ef4444" },
   unknown_columns: { light: "#8b5cf6", dark: "#a78bfa" },
   duplicate_time_rows: { light: "#0891b2", dark: "#22d3ee" },
+  duplicate_column_headers: { light: "#7c3aed", dark: "#a78bfa" },
   null_count_values: { light: "#64748b", dark: "#94a3b8" },
   validation_incomplete: { light: "#d97706", dark: "#f59e0b" },
 };
@@ -103,6 +112,11 @@ function issueToTableRow(fileName, sectionKey, item) {
       column = item.column || "TIME";
       detail = item.detail || "Not plotted";
       badge = { label: "Duplicate", tone: "default" };
+      break;
+    case "duplicate_column_headers":
+      column = item.column || "—";
+      detail = item.detail || "Values summed when plotting";
+      badge = { label: "Dup column", tone: "default" };
       break;
     case "validation_incomplete":
       detail = item.detail || "Incomplete";

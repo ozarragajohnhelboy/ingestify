@@ -3,15 +3,19 @@
 from unittest.mock import MagicMock
 
 from app.bt.bt_parse import (
+    build_merged_manual_count_row,
     classify_count_cell,
+    find_duplicate_column_header_issues,
     find_duplicate_time_rows,
     find_unparseable_time_rows,
+    merge_duplicate_header_cell_values,
     parse_csv_for_plot,
 )
 from app.bt.bt_persist import plot_csv_file_mappings
 from app.bt.bt_validate import (
     _cell_issues_from_csv_bytes,
     _cell_issues_from_plot_rows,
+    _duplicate_column_headers_from_bytes,
     _duplicate_time_rows_from_bytes,
     _find_missing_intervals,
     _invalid_time_rows_from_bytes,
@@ -335,3 +339,56 @@ def test_parse_manual_count_location_index_strips_gcs_append_suffix() -> None:
         )
         == "026"
     )
+
+
+def test_merge_duplicate_header_cell_values_sums_counts() -> None:
+    assert merge_duplicate_header_cell_values(["1", "2"]) == "3"
+    assert merge_duplicate_header_cell_values(["1", ""]) == "1"
+    assert merge_duplicate_header_cell_values(["-1", "2"]) == "1"
+
+
+def test_build_merged_manual_count_row_collapses_duplicate_su() -> None:
+    headers = ["TIME", "NL", "SU", "SU"]
+    merged, movements = build_merged_manual_count_row(headers, ["12/4/2025 7:00", "0", "1", "2"])
+    assert movements == ["NL", "SU"]
+    assert merged["NL"] == "0"
+    assert merged["SU"] == "3"
+
+
+def test_parse_csv_for_plot_sums_duplicate_column_headers() -> None:
+    csv_bytes = (
+        b"TIME,NL,SU,SU\r\n"
+        b"12/04/2025 07:00,0,1,2\r\n"
+        b"12/04/2025 07:15,0,0,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    _header, rows = parse_csv_for_plot(
+        csv_bytes,
+        object_name="25-140415/Manual-counts/Bikes/25-140415 Bikes-001.csv",
+        filename="25-140415 Bikes-001.csv",
+    )
+    su_rows = [r for r in rows if r["movement"] == "SU"]
+    assert len(su_rows) == 2
+    assert su_rows[0]["count_value"] == 3
+    assert su_rows[1]["count_value"] == 0
+
+
+def test_find_duplicate_column_header_issues() -> None:
+    csv_bytes = (
+        b"TIME,NL,SU,SU\r\n"
+        b"12/04/2025 07:00,0,1,2\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = find_duplicate_column_header_issues(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["column"] == "SU"
+    assert "summed" in issues[0]["detail"].lower()
+
+
+def test_duplicate_column_headers_from_bytes() -> None:
+    csv_bytes = (
+        b"TIME,NL,SU,SU\r\n"
+        b"12/04/2025 07:00,0,1,2\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = _duplicate_column_headers_from_bytes(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["column"] == "SU"
+    assert issues[0]["line"] == 1
