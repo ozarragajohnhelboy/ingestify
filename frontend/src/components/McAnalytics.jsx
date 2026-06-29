@@ -33,7 +33,7 @@ export default function McAnalytics({ analyticsRows, d }) {
     setVolumeRange,
     setShowAnomaliesOnly,
     chartTypes, setChartType,
-    activeFile, kind,
+    activeFile, activeFileProjectId, activeFileLocationId, kind,
     movementFilterOptions, lanes, hideLaneFilter, availableDates,
     rows, stats,
     classData, classTotalCount,
@@ -93,6 +93,8 @@ export default function McAnalytics({ analyticsRows, d }) {
         theme={theme}
         analyticsRows={analyticsRows}
         activeFile={activeFile}
+        activeFileProjectId={activeFileProjectId}
+        activeFileLocationId={activeFileLocationId}
         kind={kind}
         movementFilterOptions={movementFilterOptions}
         lanes={lanes}

@@ -183,12 +183,12 @@ describe("expandMissingIntervalDetailRows", () => {
 });
 
 describe("computeMcDailyStatistics", () => {
-  it("computes PHF for class hourly data on the survey-time grid", () => {
-    const raw = [];
+  it("computes PHF for class hourly data on the UTC grid", () => {
+    const rows = [];
     for (let h = 7; h <= 9; h += 1) {
       for (let c = 1; c <= 13; c += 1) {
-        raw.push({
-          interval_start: `2026-05-04T${String(h - 1).padStart(2, "0")}:00:00`,
+        rows.push({
+          interval_start: `2026-05-04T${String(h - 1).padStart(2, "0")}:00:00.000Z`,
           count_value: 10 + c,
           movement: "NT",
           lane: 1,
@@ -196,7 +196,6 @@ describe("computeMcDailyStatistics", () => {
         });
       }
     }
-    const rows = normalizeMcAnalyticsRows(raw);
     const stats = computeMcDailyStatistics(rows, { intervalMinutes: 60, kind: "class" });
     const amPeak = stats[0]?.blocks?.find((block) => block.key === "amPeak");
 
@@ -205,23 +204,34 @@ describe("computeMcDailyStatistics", () => {
     expect(amPeak?.cols?.TOTAL?.volume).toBeGreaterThan(0);
   });
 
-  it("computes PHF for volume 15-minute data", () => {
-    const raw = [];
+  it("computes PHF for volume 15-minute data on the UTC grid", () => {
+    const rows = [];
     for (let h = 7; h <= 9; h += 1) {
       for (let q = 0; q < 4; q += 1) {
-        raw.push({
-          interval_start: `2026-05-04T${String(h).padStart(2, "0")}:${String(q * 15).padStart(2, "0")}:00`,
+        rows.push({
+          interval_start: `2026-05-04T${String(h).padStart(2, "0")}:${String(q * 15).padStart(2, "0")}:00.000Z`,
           count_value: 10 + q + (h === 8 && q === 2 ? 30 : 0),
           movement: "NT",
         });
       }
     }
-    const rows = normalizeMcAnalyticsRows(raw);
     const stats = computeMcDailyStatistics(rows, { intervalMinutes: 15, kind: "volume" });
     const amPeak = stats[0]?.blocks?.find((block) => block.key === "amPeak");
 
     expect(amPeak?.covered).toBe(true);
     expect(amPeak?.cols?.TOTAL?.phf).toBeGreaterThan(0);
     expect(amPeak?.cols?.TOTAL?.phf).toBeLessThan(1);
+  });
+
+  it("buckets normalized DB rows by UTC, not GMT+8 wall clock", () => {
+    const rows = normalizeMcAnalyticsRows([
+      { interval_start: "2026-05-04T07:00:00", count_value: 42, movement: "NT" },
+    ]);
+    const stats = computeMcDailyStatistics(rows, { intervalMinutes: 15, kind: "volume" });
+    const day = stats[0];
+
+    expect(day?.dayKey).toBe("2026-05-03");
+    expect(day?.intervals?.[28]?.total ?? 0).toBe(0);
+    expect(day?.intervals?.[92]?.total).toBe(42);
   });
 });
