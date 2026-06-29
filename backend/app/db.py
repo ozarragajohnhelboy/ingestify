@@ -31,6 +31,10 @@ def get_engine():
     connect_args = {}
     if database_url.startswith("postgresql+psycopg2://"):
         connect_args["connect_timeout"] = 10
+        has_options_in_url = "options=" in database_url.lower()
+        if not has_options_in_url:
+            schema = (settings.db_schema or "").strip() or "public"
+            connect_args["options"] = f"-csearch_path={schema}"
     return create_engine(
         database_url,
         future=True,

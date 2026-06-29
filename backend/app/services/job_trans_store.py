@@ -4,6 +4,7 @@ from collections.abc import Collection
 from typing import Any
 
 import csv
+import hashlib
 import io
 import json
 import uuid
@@ -503,6 +504,26 @@ def ensure_mc_loc_id_for_file(
         return None, loc_index
 
 
+def _dim_loc_index_lock_keys(proj_id: UUID | str, location_index: str) -> tuple[int, int]:
+    digest = hashlib.sha256(f"{proj_id}:{location_index}".encode("utf-8")).digest()
+
+    def _signed_int32(raw: bytes) -> int:
+        value = int.from_bytes(raw, byteorder="big", signed=False)
+        return value - 2**32 if value >= 2**31 else value
+
+    return _signed_int32(digest[:4]), _signed_int32(digest[4:8])
+
+
+def _acquire_trj_dim_loc_lock(db: Session, *, proj_id: UUID | str, location_index: str) -> None:
+    if _dialect_name(db) != "postgresql":
+        return
+    key1, key2 = _dim_loc_index_lock_keys(proj_id, location_index)
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(:key1, :key2)"),
+        {"key1": key1, "key2": key2},
+    )
+
+
 def ensure_trj_loc_id(
     db: Session,
     *,
@@ -514,6 +535,8 @@ def ensure_trj_loc_id(
     location_index = str(location_index or "").strip()
     if not project or not location_index:
         return None
+
+    _acquire_trj_dim_loc_lock(db, proj_id=project.proj_id, location_index=location_index)
 
     stmt = (
         select(DimLoc)

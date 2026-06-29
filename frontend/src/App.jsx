@@ -1928,7 +1928,7 @@ export default function App() {
                     Upload stays disabled until the Project ID matches the majority project code in your selected files.
                   </p>
                 )}
-                {u.isBtUpload && u.filesMissingProjectCode?.length > 0 && (
+                {u.isBtUpload && u.filePickMode === "files" && u.filesMissingProjectCode?.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until every selected file includes a project ID (NN-NNNNNN) in the filename (
                     {u.filesMissingProjectCode.length} file{u.filesMissingProjectCode.length === 1 ? "" : "s"} missing).

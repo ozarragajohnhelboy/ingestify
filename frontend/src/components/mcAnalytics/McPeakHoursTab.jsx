@@ -298,9 +298,10 @@ export default function McPeakHoursTab({
                               </g>
                             );
                           } : false}
-                          label={focused ? ({ x, y, value }) => {
+                          label={focused ? ({ x, y, value, payload }) => {
                             const numeric = Number(value);
                             if (!Number.isFinite(numeric) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+                            if (payload?.slot === focusedClassPeak?.peakSlot) return null;
                             return (
                               <text
                                 x={(x || 0) + 4}
