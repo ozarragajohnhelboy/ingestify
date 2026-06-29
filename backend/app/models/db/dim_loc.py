@@ -37,7 +37,7 @@ class DimLoc(Base):
     loc_county: Mapped[str | None] = mapped_column(nullable=True)
     loc_street_ns: Mapped[str | None] = mapped_column(nullable=True)
     loc_street_ew: Mapped[str | None] = mapped_column(nullable=True)
-    payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    payload: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
