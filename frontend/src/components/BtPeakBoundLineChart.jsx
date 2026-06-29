@@ -232,7 +232,13 @@ export function BtPeakBoundLineChart({ intervals, seriesList, theme, d }) {
               />
             );
           })}
-          <BtLineChartBrush accentStroke={colors.accentStroke} d={d} />
+          <BtLineChartBrush
+            accentStroke={colors.accentStroke}
+            d={d}
+            data={chart.data}
+            startIndex={0}
+            endIndex={Math.max(chart.data.length - 1, 0)}
+          />
         </ComposedChart>
       </ResponsiveContainer>
     </div>

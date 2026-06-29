@@ -16,8 +16,10 @@ from app.db import get_engine
 from app.bt.bt_parse import (
     classify_count_cell,
     count_cell_text,
+    find_duplicate_column_header_issues,
     find_duplicate_time_rows,
     find_unknown_count_column_headers,
+    find_unknown_count_column_issues,
     find_unparseable_time_rows,
     floor_to_15_min,
     get_manual_count_project_base,
@@ -463,7 +465,7 @@ def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
         time_val = str(item.get("time") or "").strip()
         if not time_val:
             continue
-        issue: dict[str, str] = {"time": time_val}
+        issue: dict[str, str] = {"time": time_val, "column": "TIME"}
         if line is not None:
             issue["line"] = int(line)
         out.append(issue)
@@ -473,10 +475,24 @@ def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
 def _unknown_columns_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
     return [
         {
-            "column": column,
+            "column": str(item.get("column") or "").strip(),
+            "line": int(item["line"]),
             "detail": "Unknown column (not plotted to database)",
         }
-        for column in find_unknown_count_column_headers(file_bytes)[:_MAX_ISSUES_PER_FILE]
+        for item in find_unknown_count_column_issues(file_bytes)[:_MAX_ISSUES_PER_FILE]
+        if str(item.get("column") or "").strip() and item.get("line") is not None
+    ]
+
+
+def _duplicate_column_headers_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
+    return [
+        {
+            "column": str(item.get("column") or "").strip(),
+            "line": int(item["line"]),
+            "detail": str(item.get("detail") or "Duplicate column header").strip(),
+        }
+        for item in find_duplicate_column_header_issues(file_bytes)[:_MAX_ISSUES_PER_FILE]
+        if str(item.get("column") or "").strip() and item.get("line") is not None
     ]
 
 
@@ -485,6 +501,7 @@ def _duplicate_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
     for item in find_duplicate_time_rows(file_bytes)[:_MAX_ISSUES_PER_FILE]:
         issue: dict[str, str] = {
             "time": str(item.get("time") or "").strip(),
+            "column": "TIME",
             "detail": str(item.get("detail") or "Duplicate TIME (not plotted to database)").strip(),
         }
         line = item.get("line")
@@ -554,6 +571,7 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
         invalid_time_rows = _invalid_time_rows_from_bytes(file_bytes)
         unknown_columns = _unknown_columns_from_bytes(file_bytes)
         duplicate_time_rows = _duplicate_time_rows_from_bytes(file_bytes)
+        duplicate_column_headers = _duplicate_column_headers_from_bytes(file_bytes)
     except Exception:
         return None
     return {
@@ -564,6 +582,7 @@ def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[st
         "invalid_time_rows": invalid_time_rows,
         "unknown_columns": unknown_columns,
         "duplicate_time_rows": duplicate_time_rows,
+        "duplicate_column_headers": duplicate_column_headers,
     }
 
 
@@ -573,7 +592,7 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
     rows = conn.execute(
         text(
             f"""
-            SELECT t.interval_start, {movement_sql} AS movement
+            SELECT t.interval_start, {movement_sql} AS movement, t.payload
             FROM tbl_job_trans t
             {BT_JOB_TRANS_OBJECT_JOIN}
             WHERE t.trans_id = CAST(:tid AS uuid)
@@ -585,18 +604,24 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
         {"tid": trans_id, "limit": _MAX_ISSUES_PER_FILE},
     ).fetchall()
     out: list[dict[str, str]] = []
-    for interval_start, movement in rows:
+    for interval_start, movement, payload_raw in rows:
         if not movement:
             continue
+        payload = _parse_tbl_payload(payload_raw)
         ts = interval_start
         if isinstance(ts, datetime) and ts.tzinfo is not None:
             ts = ts.replace(tzinfo=None)
-        out.append(
-            {
-                "interval": ts.strftime("%m/%d/%Y %H:%M") if isinstance(ts, datetime) else str(ts),
-                "column": str(movement).strip().upper(),
-            }
-        )
+        interval_label = ts.strftime("%m/%d/%Y %H:%M") if isinstance(ts, datetime) else str(ts)
+        time_label = str(payload.get("time") or "").strip() or interval_label
+        issue: dict[str, Any] = {
+            "interval": interval_label,
+            "time": time_label,
+            "column": str(movement).strip().upper(),
+        }
+        line = _source_line_from_payload(payload)
+        if line is not None:
+            issue["line"] = line
+        out.append(issue)
     return out
 
 
@@ -776,6 +801,7 @@ def validate_job_trans_file(
                 "invalid_time_rows": list(gcs_issues.get("invalid_time_rows") or []),
                 "unknown_columns": list(gcs_issues.get("unknown_columns") or []),
                 "duplicate_time_rows": list(gcs_issues.get("duplicate_time_rows") or []),
+                "duplicate_column_headers": list(gcs_issues.get("duplicate_column_headers") or []),
                 "null_count_values": [],
                 "db_missing_intervals": [],
             }
@@ -826,10 +852,12 @@ def validate_job_trans_file(
         invalid_time_rows: list[dict[str, str]] = []
         unknown_columns: list[dict[str, str]] = []
         duplicate_time_rows: list[dict[str, str]] = []
+        duplicate_column_headers: list[dict[str, str]] = []
         if gcs_issues:
             invalid_time_rows = list(gcs_issues.get("invalid_time_rows") or [])
             unknown_columns = list(gcs_issues.get("unknown_columns") or [])
             duplicate_time_rows = list(gcs_issues.get("duplicate_time_rows") or [])
+            duplicate_column_headers = list(gcs_issues.get("duplicate_column_headers") or [])
         elif has_db_source:
             unknown_columns = _db_unknown_movements(conn, trans_id)
 
@@ -842,6 +870,7 @@ def validate_job_trans_file(
             "invalid_time_rows": invalid_time_rows,
             "unknown_columns": unknown_columns,
             "duplicate_time_rows": duplicate_time_rows,
+            "duplicate_column_headers": duplicate_column_headers,
             "null_count_values": _db_null_counts(conn, trans_id),
             "db_missing_intervals": [],
         }

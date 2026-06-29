@@ -245,6 +245,7 @@ export function BtVolumeLineChart({
           <BtLineChartBrush
             accentStroke={colors.accentStroke}
             d={d}
+            data={volumeChart.data}
             startIndex={brushStart}
             endIndex={brushEnd}
             onChange={onRangeChange ? handleBrushChange : undefined}

@@ -1267,8 +1267,26 @@ export default function App() {
             </div>
             )}
 
-            {/* Project ID mismatch alert — BT upload (per-file in File(s) mode, majority fallback) */}
-            {u.isBtUpload && u.filesProjectCodeMismatch?.length > 0 && (
+            {/* Project ID mismatch alert — BT upload (folder + File(s) modes) */}
+            {u.isBtUpload && u.mixedProjectCodes && (
+              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                <div className="flex gap-2">
+                  <span className="font-bold flex-shrink-0">⚠</span>
+                  <div className="space-y-1">
+                    <p className="font-semibold leading-snug">Multiple project IDs in selection</p>
+                    <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
+                      Selected files belong to more than one project. Use one project per upload:
+                      {" "}
+                      {u.mixedProjectCodes.codes
+                        .map((row) => `${row.code} (${row.count} file${row.count === 1 ? "" : "s"})`)
+                        .join(", ")}
+                      .
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+            {u.isBtUpload && !u.mixedProjectCodes && u.filesProjectCodeMismatch?.length > 0 && (
               <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
                 <div className="flex gap-2">
                   <span className="font-bold flex-shrink-0">⚠</span>
@@ -1300,6 +1318,7 @@ export default function App() {
               </div>
             )}
             {u.isBtUpload &&
+              !u.mixedProjectCodes &&
               u.filesProjectCodeMismatch?.length === 0 &&
               u.projectIdMajorityMismatch?.hasMismatch && (
               <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
@@ -1889,7 +1908,12 @@ export default function App() {
                     Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
                   </p>
                 )}
-                {u.isBtUpload && u.filesProjectCodeMismatch?.length > 0 && (
+                {u.isBtUpload && u.mixedProjectCodes && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled while selected files contain multiple project IDs.
+                  </p>
+                )}
+                {u.isBtUpload && !u.mixedProjectCodes && u.filesProjectCodeMismatch?.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until every selected file matches the Project ID (
                     {u.filesProjectCodeMismatch.length} mismatched file
@@ -1897,13 +1921,14 @@ export default function App() {
                   </p>
                 )}
                 {u.isBtUpload &&
+                  !u.mixedProjectCodes &&
                   u.filesProjectCodeMismatch?.length === 0 &&
                   u.projectIdMajorityMismatch?.hasMismatch && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until the Project ID matches the majority project code in your selected files.
                   </p>
                 )}
-                {u.isBtUpload && u.filePickMode === "files" && u.filesMissingProjectCode?.length > 0 && (
+                {u.isBtUpload && u.filesMissingProjectCode?.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until every selected file includes a project ID (NN-NNNNNN) in the filename (
                     {u.filesMissingProjectCode.length} file{u.filesMissingProjectCode.length === 1 ? "" : "s"} missing).

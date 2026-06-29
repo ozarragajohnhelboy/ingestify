@@ -508,6 +508,91 @@ def json_safe_header(parsed: dict) -> dict:
     return out
 
 
+def merge_duplicate_header_cell_values(cells: list[str]) -> str:
+    """Sum whole-number counts when the TIME row repeats the same column header."""
+    if not cells:
+        return ""
+    if len(cells) == 1:
+        return count_cell_text(cells[0])
+
+    total: int | None = None
+    saw_non_empty = False
+    for raw in cells:
+        cell = count_cell_text(raw)
+        if not cell:
+            continue
+        saw_non_empty = True
+        kind = classify_count_cell(cell)
+        if kind in ("integer", "negative"):
+            val = parse_plottable_int(cell)
+            if val is not None:
+                total = val if total is None else total + val
+        elif kind != "empty":
+            return cell
+    if not saw_non_empty:
+        return ""
+    return "" if total is None else str(total)
+
+
+def build_merged_manual_count_row(
+    headers: list[str],
+    raw_row: list[str],
+) -> tuple[dict[str, str], list[str]]:
+    """Collapse duplicate headers; sum counts into the first occurrence of each column."""
+    unique_movements: list[str] = []
+    indices_by_header: dict[str, list[int]] = {}
+    for idx, header in enumerate(headers):
+        key = (header or "").strip().upper()
+        if idx == 0 or not key:
+            continue
+        if key not in indices_by_header:
+            unique_movements.append(key)
+        indices_by_header.setdefault(key, []).append(idx)
+
+    merged: dict[str, str] = {"TIME": (raw_row[0] if raw_row else "").strip()}
+    for key in unique_movements:
+        parts = [raw_row[i] if i < len(raw_row) else "" for i in indices_by_header[key]]
+        merged[key] = merge_duplicate_header_cell_values(parts)
+    return merged, unique_movements
+
+
+def find_duplicate_column_header_issues(file_bytes: bytes) -> list[dict[str, Any]]:
+    """TIME-row headers that appear more than once (e.g. two SU columns)."""
+    text_data = file_bytes.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text_data))
+    line_no = 0
+    for raw_row in reader:
+        line_no += 1
+        if not raw_row:
+            continue
+        if (raw_row[0] or "").strip().upper() != "TIME":
+            continue
+        counts: dict[str, int] = {}
+        positions: dict[str, list[int]] = {}
+        for col_idx, cell in enumerate(raw_row[1:], start=2):
+            key = (cell or "").strip().upper()
+            if not key:
+                continue
+            counts[key] = counts.get(key, 0) + 1
+            positions.setdefault(key, []).append(col_idx)
+        issues: list[dict[str, Any]] = []
+        for key, count in counts.items():
+            if count > 1:
+                cols = ", ".join(f"col {pos}" for pos in positions[key])
+                issues.append(
+                    {
+                        "column": key,
+                        "line": line_no,
+                        "detail": (
+                            f"Duplicate column header ({count}× at {cols}); "
+                            "values summed into first column when plotting"
+                        ),
+                    }
+                )
+        return issues
+    return []
+
+
 def iter_manual_count_csv_cells(
     file_bytes: bytes,
 ) -> list[tuple[int, str, datetime, str, str, dict[str, str], list[str]]]:
@@ -527,21 +612,16 @@ def iter_manual_count_csv_cells(
                 headers = [(cell or "").strip().upper() for cell in raw_row]
             continue
 
-        row = {header: raw_row[idx] if idx < len(raw_row) else "" for idx, header in enumerate(headers or [])}
-        interval_start = parse_interval_start(row.get("TIME", ""))
+        merged_row, unique_movements = build_merged_manual_count_row(headers or [], raw_row)
+        interval_start = parse_interval_start(merged_row.get("TIME", ""))
         if interval_start is None:
             continue
 
-        source_row = {header: row.get(header, "") for header in headers or []}
-        time_str = row.get("TIME", "")
-
-        for movement in (headers or [])[1:]:
-            movement_key = (movement or "").strip().upper()
-            if not movement_key:
-                continue
-            source_cell = row.get(movement_key, "")
+        time_str = merged_row.get("TIME", "")
+        for movement_key in unique_movements:
+            source_cell = merged_row.get(movement_key, "")
             cells.append(
-                (line_no, time_str, interval_start, movement_key, source_cell, source_row, headers or [])
+                (line_no, time_str, interval_start, movement_key, source_cell, merged_row, headers or [])
             )
 
     return cells
@@ -549,20 +629,27 @@ def iter_manual_count_csv_cells(
 
 def find_unknown_count_column_headers(file_bytes: bytes) -> list[str]:
     """Column headers after TIME that are not plottable TMC/peds movements (e.g. A+B)."""
+    return [str(item.get("column") or "").strip() for item in find_unknown_count_column_issues(file_bytes) if item.get("column")]
+
+
+def find_unknown_count_column_issues(file_bytes: bytes) -> list[dict[str, Any]]:
+    """Unknown headers after TIME with the 1-based spreadsheet line of the TIME row."""
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
+    line_no = 0
     for raw_row in reader:
+        line_no += 1
         if not raw_row:
             continue
         if (raw_row[0] or "").strip().upper() != "TIME":
             continue
-        unknown: list[str] = []
+        unknown: list[dict[str, Any]] = []
         for cell in raw_row[1:]:
             key = (cell or "").strip().upper()
             if not key:
                 continue
             if not is_plottable_manual_count_column(key):
-                unknown.append(key)
+                unknown.append({"column": key, "line": line_no})
         return unknown
     return []
 
