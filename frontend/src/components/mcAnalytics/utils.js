@@ -45,6 +45,38 @@ export function mcClassDirectionFromRow(row) {
   return null;
 }
 
+/** Numeric site prefix in MetroCount filenames → dim_loc.loc_index. */
+export function extractMcLocIndexFromFilename(fileName) {
+  const stem = String(fileName || "").trim().replace(/\.[^/.]+$/, "");
+  if (!stem) return "";
+  const parts = stem.split(/[\s_-]+/).filter(Boolean);
+  const site = String(parts[0] || "").trim();
+  if (!site) return "";
+  const digits = site.replace(/\D/g, "");
+  if (!digits) return site;
+  return String(Number.parseInt(digits, 10));
+}
+
+/** Resolve project/location IDs from the currently selected analytics file. */
+export function resolveActiveFileScopeIds(activeFile) {
+  if (!activeFile) return { projectId: "", locationId: "" };
+  const projectId = String(
+    activeFile.projectId
+    ?? activeFile.projectCode
+    ?? activeFile.project_id
+    ?? "",
+  ).trim();
+  const locationId = String(
+    activeFile.locIndex
+    ?? activeFile.loc_index
+    ?? activeFile.location_id
+    ?? activeFile.locationId
+    ?? extractMcLocIndexFromFilename(activeFile.fileName)
+    ?? "",
+  ).trim();
+  return { projectId, locationId };
+}
+
 /** Normalize MetroCount analytics rows: interval_start from DB (GMT+8) → UTC. */
 export function normalizeMcAnalyticsRows(rows) {
   if (!Array.isArray(rows)) return [];
@@ -726,22 +758,21 @@ export function buildMissingFileSpans(data, labelKey = "label", missingKey = "mi
   return spans;
 }
 
-/** Survey clock (GMT+8 wall) from analytics UTC interval_start; class rows are +1h. */
-export function surveyClockPartsFromInterval(iso, { kind = "volume" } = {}) {
+/** UTC clock parts from normalized analytics interval_start; class rows are +1h. */
+export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return null;
   const classOffsetMs = String(kind || "").toLowerCase() === "class" ? 60 * 60 * 1000 : 0;
-  const surveyMs = dt.getTime() + DB_INTERVAL_GMT8_OFFSET_MS + classOffsetMs;
-  const survey = new Date(surveyMs);
+  const clock = new Date(dt.getTime() + classOffsetMs);
   return {
-    dayKey: survey.toISOString().slice(0, 10),
-    hour: survey.getUTCHours(),
-    minute: survey.getUTCMinutes(),
+    dayKey: clock.toISOString().slice(0, 10),
+    hour: clock.getUTCHours(),
+    minute: clock.getUTCMinutes(),
   };
 }
 
 /**
- * Per-day AM/PM period statistics on a 15-minute survey-time grid (GMT+8 wall clock).
+ * Per-day AM/PM period statistics on a 15-minute UTC grid.
  * PHF = peak 60-min volume / (4 × busiest 15-min in that hour). Movement columns: NT, ST, ET, WT.
  */
 export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "volume" } = {}) {
@@ -769,7 +800,7 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
   const days = new Map();
   for (const r of rows) {
     if (!r.interval_start) continue;
-    const clock = surveyClockPartsFromInterval(r.interval_start, { kind });
+    const clock = utcClockPartsFromInterval(r.interval_start, { kind });
     if (!clock) continue;
 
     const slot = clock.hour * 4 + Math.floor(clock.minute / slotMinutes);

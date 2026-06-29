@@ -27,6 +27,7 @@ import {
   isMetrocountLocationOnlyGroup,
   metrocountProjectDisplayLabel,
 } from "./lib/uploadConstants.js";
+import { extractMcLocIndexFromFilename } from "./components/mcAnalytics/utils.js";
 import {
   parseProjectInput,
   sanitizeDecimalLocationIdInput,
@@ -539,12 +540,21 @@ export default function App() {
   const metrocountResultRows = u.isMetrocountUpload
     ? [
         ...(Array.isArray(u.result?.dbRows)
-          ? u.result.dbRows.map((row, i) => ({
+          ? u.result.dbRows.map((row, i) => {
+              const resolvedProjectId = String(row.projectCode || row.projectId || row.project_id || "").trim();
+              const resolvedLocationId = String(
+                row.locIndex || row.loc_index || extractMcLocIndexFromFilename(row.fileName) || "",
+              ).trim();
+              return {
               validation: metrocountValidationSummary(row.validation_report),
               id: row.run_trans_id || `ok-${row.fileName}-${i}`,
               fileName: row.fileName,
-              projectId: row.projectCode || row.projectId || "",
-              locIndex: row.locIndex || null,
+              projectId: resolvedProjectId,
+              projectCode: resolvedProjectId,
+              project_id: resolvedProjectId,
+              locIndex: resolvedLocationId || null,
+              loc_index: resolvedLocationId || null,
+              location_id: resolvedLocationId || null,
               status: row.db_saved ? "Saved" : row.duplicate_skipped ? "Duplicate skipped" : "Not saved",
               isDuplicateSkipped: !!row.duplicate_skipped,
               isNotSaved: !row.db_saved && !row.duplicate_skipped,
@@ -558,7 +568,8 @@ export default function App() {
               source_trans_id: row.source_trans_id || null,
               transId: row.source_trans_id || row.run_trans_id || null,
               existing_trans_id: row.existing_trans_id || null,
-            }))
+            };
+            })
           : []),
         ...(Array.isArray(u.result?.errorItems)
           ? u.result.errorItems.map((item, i) => ({

@@ -31,6 +31,8 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       const createdAt = file.created_at || null;
       const hasClassTypes = rows.some((row) => Array.isArray(row.types) && row.types.length > 0);
       const resolvedKind = String(file.kind || "").toLowerCase();
+      const resolvedProjectId = String(result?.project_id || "").trim();
+      const resolvedLocationId = String(file.loc_index || result?.location_id || "").trim();
       return {
         id: `mc-${transId || index}`,
         transId,
@@ -39,8 +41,12 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         kind: resolvedKind === "class" || resolvedKind === "volume"
           ? resolvedKind.toUpperCase()
           : (hasClassTypes ? "CLASS" : "VOLUME"),
-        projectId: result?.project_id || "",
-        locIndex: file.loc_index || result?.location_id || "",
+        projectId: resolvedProjectId,
+        projectCode: resolvedProjectId,
+        project_id: resolvedProjectId,
+        locIndex: resolvedLocationId,
+        loc_index: resolvedLocationId,
+        location_id: resolvedLocationId,
         rows: rows.map((row) => ({
           ...row,
           __sourceTransId: transId,

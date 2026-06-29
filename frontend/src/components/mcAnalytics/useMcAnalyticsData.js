@@ -20,6 +20,7 @@ import {
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
+  resolveActiveFileScopeIds,
 } from "./utils.js";
 
 const QUALITY_CATEGORIES = [
@@ -431,6 +432,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   const activeFile = useMemo(
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
     [analyticsRows, fileId],
+  );
+  const { projectId: activeFileProjectId, locationId: activeFileLocationId } = useMemo(
+    () => resolveActiveFileScopeIds(activeFile),
+    [activeFile],
   );
   const activeTransId = String(
     activeFile?.transId
@@ -1001,7 +1006,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     dateRangeEnd, setDateRangeEnd,
     volumeRange, setVolumeRange,
     showAnomaliesOnly, setShowAnomaliesOnly,
-    activeFile, kind, rawRows, fileHasDirectionToken,
+    activeFile, activeFileProjectId, activeFileLocationId, kind, rawRows, fileHasDirectionToken,
     movements, movementFilterOptions, lanes, hideLaneFilter, directions, availableDates,
     rows, stats, timeData, classData, classTotalCount,
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,
