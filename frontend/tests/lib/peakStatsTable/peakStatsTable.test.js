@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildPeakStatsTable,
   buildPeakBoundSeries,
+  buildBtPeakHoursModel,
   computePeakHourWindow,
   filterIntervalIndexesByPeriod,
+  groupMovementsNsew,
 } from "@/lib/peakStatsTable.js";
 
 const sampleFile = {
@@ -75,5 +77,40 @@ describe("peakStatsTable", () => {
     expect(chart.bounds[0].values[6]).toBe(18);
     expect(chart.bounds[1].values[6]).toBe(9);
     expect(chart.bounds[2].values[6]).toBe(27);
+  });
+
+  it("groups movements NSEW with direction headers", () => {
+    const shuffled = ["EL", "WT", "NL", "ST", "NT", "SL"];
+    const { groups, ordered } = groupMovementsNsew(shuffled);
+    expect(ordered).toEqual(["NL", "NT", "SL", "ST", "EL", "WT"]);
+    expect(groups.map((g) => g.label)).toEqual([
+      "Northbound",
+      "Southbound",
+      "Eastbound",
+      "Westbound",
+    ]);
+    expect(groups[0].options.map((o) => o.value)).toEqual(["NL", "NT"]);
+  });
+
+  it("builds AM/PM peak hours model without PHF", () => {
+    const amModel = buildBtPeakHoursModel(sampleFile, "AM");
+    expect(amModel.hasIntervals).toBe(true);
+    expect(amModel.blocks.map((b) => b.key)).toEqual(["amPeak"]);
+    expect(amModel.chartIntervals.length).toBe(12);
+    const peakBars = amModel.chartIntervals.filter((it) => it.isPeakBar);
+    expect(peakBars).toHaveLength(4);
+    expect(amModel.peakSummary?.hour).toMatch(/7:30 am/i);
+    expect(amModel.peakSummary?.vol).toBe(114);
+    expect(amModel.peakFifteenSummary?.vol).toBe(30);
+    expect(amModel.chartIntervals.filter((it) => it.isPeakFifteenBar)).toHaveLength(1);
+    expect(amModel.avgPerInterval).toBeGreaterThan(0);
+    const totalCol = amModel.blocks[0]?.cols?.TOTAL;
+    expect(totalCol?.peakHour).toMatch(/7:30 am/i);
+    expect(totalCol?.peakVolume).toBeGreaterThan(peakBars[0].total);
+
+    const pmModel = buildBtPeakHoursModel(sampleFile, "PM");
+    expect(pmModel.blocks.map((b) => b.key)).toEqual(["pmPeak"]);
+    expect(pmModel.chartIntervals.length).toBe(2);
+    expect(pmModel.blocks[0]?.cols?.SB?.peakHour).toBeNull();
   });
 });

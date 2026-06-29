@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from app.processors.metrocount import (
+from app.metrocount.mc_parse import (
     build_mc_process_result,
     detect_mc_txt_kind,
+    mc_volume_direction_resolved,
     mc_volume_requires_direction_choice,
     normalize_mc_txt_rows,
     parse_mc_txt_file,
@@ -12,7 +13,7 @@ from app.processors.metrocount import (
 
 
 def test_extract_mc_loc_index_from_filename() -> None:
-    from app.processors.metrocount import extract_mc_loc_index_from_filename
+    from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
 
     assert extract_mc_loc_index_from_filename("000123.txt") == "123"
     assert extract_mc_loc_index_from_filename("00004785_EB.prn") == "4785"
@@ -434,14 +435,18 @@ def test_two_tube_prn_preupload_accepts_negative_counts(tmp_path) -> None:
     assert negative_rows[0]["count_value"] == -20
 
 
-def test_two_tube_prn_preupload_rejects_non_numeric_counts(tmp_path) -> None:
+def test_two_tube_prn_postupload_rejects_non_numeric_counts(tmp_path) -> None:
     lines = _numeric_site_two_tube_prn_lines()
     lines[-1] = "01 01 0 0015 ABCD"
     path = tmp_path / "311000099.prn"
     path.write_text("\n".join(lines), encoding="utf-8")
 
-    errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
+    pre_errors, kind = validate_mc_preupload_file(path, original_filename="311000099.prn")
     assert kind == "volume"
+    assert pre_errors == []
+
+    errors, _, upload_kind = validate_mc_upload_file(path, original_filename="311000099.prn")
+    assert upload_kind == "volume"
     assert any("non-numeric" in err.lower() for err in errors)
 
 
@@ -809,3 +814,35 @@ def test_class_swapped_header_columns_map_counts_to_header_labels(tmp_path) -> N
     fhwa5 = next(row for row in rows if row["types"] == ["FHWA5"])
     assert fhwa4["count_value"] == 7
     assert fhwa5["count_value"] == 0
+
+
+def test_mc_volume_direction_resolved_with_override(tmp_path) -> None:
+    path = tmp_path / "000328386.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Site: [328386.VOL] NETTOR ST",
+                "Input A: 1 - A - Lane= 1",
+                "Input B: 2 - B - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2026-05-04,00:00,5,2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert mc_volume_requires_direction_choice(parsed) is True
+    assert mc_volume_direction_resolved(parsed) is False
+    assert mc_volume_direction_resolved(parsed, movement_override="NT") is True
+    assert mc_volume_direction_resolved(parsed, movement_override="invalid") is False
+
+
+def test_build_mc_process_result_returns_none_for_unknown_file(tmp_path) -> None:
+    path = tmp_path / "00004785.txt"
+    path.write_text("not a metrocount file", encoding="utf-8")
+
+    assert build_mc_process_result(path) is None

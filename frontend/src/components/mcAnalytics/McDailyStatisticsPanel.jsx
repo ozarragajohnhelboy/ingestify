@@ -9,48 +9,30 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
   const { card, secTitle, axisColor, gridColor } = theme;
   const [statHover, setStatHover] = useState(null);
   const [statPinned, setStatPinned] = useState(null);
-  const [statDayKey, setStatDayKey] = useState(null);
 
   if (!dailyStatistics.length) return null;
-
-  const activeDayKey = dailyStatistics.some((dd) => dd.dayKey === statDayKey)
-    ? statDayKey
-    : dailyStatistics[0].dayKey;
 
   return (
     <div className="space-y-4" data-mc-chart-export="Statistics per Day">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <p className={`${secTitle} mb-0`}>Statistics per Day</p>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {dailyStatistics.map((dd) => {
-            const active = dd.dayKey === activeDayKey;
-            return (
-              <button
-                key={dd.dayKey}
-                type="button"
-                onClick={() => setStatDayKey(dd.dayKey)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 ${
-                  active
-                    ? (d ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40" : "bg-sky-100 text-sky-700 ring-1 ring-sky-300")
-                    : (d ? "bg-slate-700/40 text-slate-400 hover:bg-slate-700/70 hover:text-slate-200" : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700")
-                }`}
-              >
-                {dd.shortLabel}
-              </button>
-            );
-          })}
-        </div>
       </div>
 
-      {dailyStatistics.filter((day) => day.dayKey === activeDayKey).map((day) => {
+      {dailyStatistics.map((day) => {
         const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
         const fmtP = (v) => (v == null ? "—" : v.toFixed(3));
         const barBase = d ? "rgba(125,211,252,0.55)" : "rgba(59,130,246,0.35)";
         const winColor = {
           amPeriod: d ? "#fbbf24" : "#d97706",
+          amPeak: d ? "#f59e0b" : "#b45309",
           pmPeriod: d ? "#fb923c" : "#ea580c",
-          amPeak: d ? "#f472b6" : "#be185d",
-          pmPeak: d ? "#c084fc" : "#9333ea",
+          pmPeak: d ? "#f97316" : "#c2410c",
+        };
+        const peakAccentColor = {
+          amPeriod: winColor.amPeak,
+          pmPeriod: winColor.pmPeak,
+          amPeak: d ? "#fde68a" : "#92400e",
+          pmPeak: d ? "#fed7aa" : "#7c2d12",
         };
         const pinnedRange = statPinned?.dayKey === day.dayKey ? statPinned : null;
         const hoverRange = statHover?.dayKey === day.dayKey ? statHover : null;
@@ -270,23 +252,19 @@ export default function McDailyStatisticsPanel({ d, theme, dailyStatistics }) {
                         const peakWin = it.wins.find((w) => w === "amPeak" || w === "pmPeak");
                         const periodWin = it.wins.find((w) => w === "amPeriod" || w === "pmPeriod");
                         const inRange = Boolean(range && it.inPrimaryRange);
-                        const selectedPeakRangeColor = {
-                          amPeriod: winColor.amPeak,
-                          pmPeriod: winColor.pmPeak,
-                          amPeak: winColor.amPeriod,
-                          pmPeak: winColor.pmPeriod,
-                        };
                         const inSelectedPeakRange = Boolean(range && it.inSelectedPeakRange);
                         const fill = inRange
                           ? (inSelectedPeakRange
-                              ? (selectedPeakRangeColor[range.key] || winColor[range.key])
+                              ? (peakAccentColor[range.key] || winColor[range.key])
                               : winColor[range.key])
                           : it.wins.length
                             ? winColor[peakWin ?? periodWin]
                             : barBase;
                         const stroke = inSelectedPeakRange
                           ? (d ? "#f8fafc" : "#0f172a")
-                          : (peakWin && periodWin && !inRange ? winColor[periodWin] : undefined);
+                          : (peakWin && periodWin && !inRange
+                            ? winColor[periodWin]
+                            : undefined);
                         const fillOpacity = !range
                           ? 1
                           : it.inPrimaryRange

@@ -27,11 +27,13 @@ import {
   isMetrocountLocationOnlyGroup,
   metrocountProjectDisplayLabel,
 } from "./lib/uploadConstants.js";
+import { extractMcLocIndexFromFilename } from "./components/mcAnalytics/utils.js";
 import {
   parseProjectInput,
   sanitizeDecimalLocationIdInput,
   sanitizeProjectIdInput,
 } from "./lib/uploadClassification.js";
+import { buildTrjAnalyticsRows } from "./lib/trjAnalyticsRows.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
 import { ensureValidAuth, fetchAdUser } from "./api/ad.js";
 import { useAuthRefresh } from "./hooks/useAuthRefresh.js";
@@ -538,12 +540,21 @@ export default function App() {
   const metrocountResultRows = u.isMetrocountUpload
     ? [
         ...(Array.isArray(u.result?.dbRows)
-          ? u.result.dbRows.map((row, i) => ({
+          ? u.result.dbRows.map((row, i) => {
+              const resolvedProjectId = String(row.projectCode || row.projectId || row.project_id || "").trim();
+              const resolvedLocationId = String(
+                row.locIndex || row.loc_index || extractMcLocIndexFromFilename(row.fileName) || "",
+              ).trim();
+              return {
               validation: metrocountValidationSummary(row.validation_report),
               id: row.run_trans_id || `ok-${row.fileName}-${i}`,
               fileName: row.fileName,
-              projectId: row.projectCode || row.projectId || "",
-              locIndex: row.locIndex || null,
+              projectId: resolvedProjectId,
+              projectCode: resolvedProjectId,
+              project_id: resolvedProjectId,
+              locIndex: resolvedLocationId || null,
+              loc_index: resolvedLocationId || null,
+              location_id: resolvedLocationId || null,
               status: row.db_saved ? "Saved" : row.duplicate_skipped ? "Duplicate skipped" : "Not saved",
               isDuplicateSkipped: !!row.duplicate_skipped,
               isNotSaved: !row.db_saved && !row.duplicate_skipped,
@@ -557,7 +568,8 @@ export default function App() {
               source_trans_id: row.source_trans_id || null,
               transId: row.source_trans_id || row.run_trans_id || null,
               existing_trans_id: row.existing_trans_id || null,
-            }))
+            };
+            })
           : []),
         ...(Array.isArray(u.result?.errorItems)
           ? u.result.errorItems.map((item, i) => ({
@@ -594,53 +606,7 @@ export default function App() {
           : []),
       ].sort((a, b) => String(a.fileName || "").localeCompare(String(b.fileName || "")))
     : [];
-  const trjAnalyticsRows =
-    u.isTrjUpload && Array.isArray(u.dbValidationResult?.results)
-      ? (() => {
-          const fileRows = u.dbValidationResult.results
-            .filter((row) => Array.isArray(row.rows) && row.rows.length > 0)
-            .map((row, i) => ({
-              id: `trj-${row.trans_id || row.file_name || i}`,
-              fileName: row.file_name || `TRJ file ${i + 1}`,
-              kind: "volume",
-              rows: row.rows,
-              run_trans_id: u.dbValidationResult.run_trans_id || null,
-              source_trans_id: row.trans_id || null,
-            }));
-          const allRows = fileRows.flatMap((row) => row.rows || []);
-          const dayRows = new Map();
-          for (const row of allRows) {
-            const match = String(row.interval_start || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
-            if (!match) continue;
-            const [, year, month, day] = match;
-            const key = `${year}-${month}-${day}`;
-            if (!dayRows.has(key)) {
-              dayRows.set(key, {
-                id: `trj-day-${key}`,
-                fileName: `${Number(month)}/${Number(day)} files`,
-                kind: "volume",
-                rows: [],
-                run_trans_id: u.dbValidationResult.run_trans_id || null,
-                source_trans_id: null,
-              });
-            }
-            dayRows.get(key).rows.push(row);
-          }
-          return allRows.length
-            ? [
-                {
-                  id: `trj-all-${u.dbValidationResult.run_trans_id || "latest"}`,
-                  fileName: "All TRJ files",
-                  kind: "volume",
-                  rows: allRows,
-                  run_trans_id: u.dbValidationResult.run_trans_id || null,
-                  source_trans_id: null,
-                },
-                ...[...dayRows.values()].sort((a, b) => String(a.id).localeCompare(String(b.id))),
-              ]
-            : fileRows;
-        })()
-      : [];
+  const trjAnalyticsRows = u.isTrjUpload ? buildTrjAnalyticsRows(u.dbValidationResult) : [];
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (
@@ -1301,8 +1267,60 @@ export default function App() {
             </div>
             )}
 
-            {/* Project ID mismatch alert — BT upload only (majority-based) */}
-            {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (
+            {/* Project ID mismatch alert — BT upload (folder + File(s) modes) */}
+            {u.isBtUpload && u.mixedProjectCodes && (
+              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                <div className="flex gap-2">
+                  <span className="font-bold flex-shrink-0">⚠</span>
+                  <div className="space-y-1">
+                    <p className="font-semibold leading-snug">Multiple project IDs in selection</p>
+                    <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
+                      Selected files belong to more than one project. Use one project per upload:
+                      {" "}
+                      {u.mixedProjectCodes.codes
+                        .map((row) => `${row.code} (${row.count} file${row.count === 1 ? "" : "s"})`)
+                        .join(", ")}
+                      .
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+            {u.isBtUpload && !u.mixedProjectCodes && u.filesProjectCodeMismatch?.length > 0 && (
+              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                <div className="flex gap-2">
+                  <span className="font-bold flex-shrink-0">⚠</span>
+                  <div className="space-y-2 min-w-0">
+                    <p className="font-semibold leading-snug">Project ID mismatch detected</p>
+                    <p className={`text-xs leading-relaxed ${u.theme.textSub}`}>
+                      The Project ID you entered (<span className="font-mono">{u.projectId.trim()}</span>) does not
+                      match {u.filesProjectCodeMismatch.length} selected file
+                      {u.filesProjectCodeMismatch.length === 1 ? "" : "s"}. Remove mismatched files or correct the
+                      Project ID before uploading.
+                    </p>
+                    <ul className={`text-xs space-y-1 ${u.theme.text}`}>
+                      {u.filesProjectCodeMismatch.slice(0, 8).map((row) => (
+                        <li key={row.relativePath} className="font-mono break-all">
+                          {row.fileName}{" "}
+                          <span className={u.theme.textMuted}>
+                            (found {row.fileProjectCode}, expected {row.expectedProjectCode})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    {u.filesProjectCodeMismatch.length > 8 ? (
+                      <p className={`text-xs ${u.theme.textMuted}`}>
+                        +{u.filesProjectCodeMismatch.length - 8} more mismatched file(s)
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            )}
+            {u.isBtUpload &&
+              !u.mixedProjectCodes &&
+              u.filesProjectCodeMismatch?.length === 0 &&
+              u.projectIdMajorityMismatch?.hasMismatch && (
               <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
                 <div className="flex gap-2">
                   <span className="font-bold flex-shrink-0">⚠</span>
@@ -1814,10 +1832,10 @@ export default function App() {
                   {u.isTrjUpload && u.loading && (
                     <button
                       type="button"
-                      disabled={u.canceling || !u.trjJobId}
+                      disabled={u.canceling}
                       onClick={() => setShowTrjCancelConfirm(true)}
                       className={`flex items-center justify-center gap-2 rounded-xl border px-5 py-3 text-sm font-semibold transition-all duration-200 ${
-                        u.canceling || !u.trjJobId
+                        u.canceling
                           ? "cursor-not-allowed border-slate-500/40 text-slate-400 opacity-70"
                           : u.d
                             ? "border-red-400/50 bg-red-950/30 text-red-100 hover:bg-red-900/40"
@@ -1890,12 +1908,27 @@ export default function App() {
                     Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
                   </p>
                 )}
-                {u.isBtUpload && u.projectIdMajorityMismatch?.hasMismatch && (
+                {u.isBtUpload && u.mixedProjectCodes && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled while selected files contain multiple project IDs.
+                  </p>
+                )}
+                {u.isBtUpload && !u.mixedProjectCodes && u.filesProjectCodeMismatch?.length > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until every selected file matches the Project ID (
+                    {u.filesProjectCodeMismatch.length} mismatched file
+                    {u.filesProjectCodeMismatch.length === 1 ? "" : "s"}).
+                  </p>
+                )}
+                {u.isBtUpload &&
+                  !u.mixedProjectCodes &&
+                  u.filesProjectCodeMismatch?.length === 0 &&
+                  u.projectIdMajorityMismatch?.hasMismatch && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until the Project ID matches the majority project code in your selected files.
                   </p>
                 )}
-                {u.isBtUpload && u.filePickMode === "files" && u.filesMissingProjectCode?.length > 0 && (
+                {u.isBtUpload && u.filesMissingProjectCode?.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until every selected file includes a project ID (NN-NNNNNN) in the filename (
                     {u.filesMissingProjectCode.length} file{u.filesMissingProjectCode.length === 1 ? "" : "s"} missing).
@@ -1951,7 +1984,7 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && u.metrocountAnyPrevalidationChecking && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled while pre-upload validation checks acceptable MetroCount format and empty-count files.
+                    Upload stays disabled while pre-upload validation checks MetroCount file type, format, and DB schema compatibility.
                   </p>
                 )}
                 {u.isMetrocountUpload && !u.metrocountAllBucketsPrevalidationReady && (

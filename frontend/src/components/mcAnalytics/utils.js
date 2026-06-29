@@ -45,6 +45,38 @@ export function mcClassDirectionFromRow(row) {
   return null;
 }
 
+/** Numeric site prefix in MetroCount filenames → dim_loc.loc_index. */
+export function extractMcLocIndexFromFilename(fileName) {
+  const stem = String(fileName || "").trim().replace(/\.[^/.]+$/, "");
+  if (!stem) return "";
+  const parts = stem.split(/[\s_-]+/).filter(Boolean);
+  const site = String(parts[0] || "").trim();
+  if (!site) return "";
+  const digits = site.replace(/\D/g, "");
+  if (!digits) return site;
+  return String(Number.parseInt(digits, 10));
+}
+
+/** Resolve project/location IDs from the currently selected analytics file. */
+export function resolveActiveFileScopeIds(activeFile) {
+  if (!activeFile) return { projectId: "", locationId: "" };
+  const projectId = String(
+    activeFile.projectId
+    ?? activeFile.projectCode
+    ?? activeFile.project_id
+    ?? "",
+  ).trim();
+  const locationId = String(
+    activeFile.locIndex
+    ?? activeFile.loc_index
+    ?? activeFile.location_id
+    ?? activeFile.locationId
+    ?? extractMcLocIndexFromFilename(activeFile.fileName)
+    ?? "",
+  ).trim();
+  return { projectId, locationId };
+}
+
 /** Normalize MetroCount analytics rows: interval_start from DB (GMT+8) → UTC. */
 export function normalizeMcAnalyticsRows(rows) {
   if (!Array.isArray(rows)) return [];
@@ -726,14 +758,28 @@ export function buildMissingFileSpans(data, labelKey = "label", missingKey = "mi
   return spans;
 }
 
+/** UTC clock parts from normalized analytics interval_start; class rows are +1h. */
+export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  const classOffsetMs = String(kind || "").toLowerCase() === "class" ? 60 * 60 * 1000 : 0;
+  const clock = new Date(dt.getTime() + classOffsetMs);
+  return {
+    dayKey: clock.toISOString().slice(0, 10),
+    hour: clock.getUTCHours(),
+    minute: clock.getUTCMinutes(),
+  };
+}
+
 /**
- * Per-day AM/PM period statistics aligned to UTC survey-day buckets (same as volume charts).
- * Movement columns use MC labels: NT, ST, ET, WT.
+ * Per-day AM/PM period statistics on a 15-minute UTC grid.
+ * PHF = peak 60-min volume / (4 × busiest 15-min in that hour). Movement columns: NT, ST, ET, WT.
  */
-export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
-  const slotMinutes = intervalMinutes >= 60 ? 60 : 15;
-  const slotsPerDay = 1440 / slotMinutes;
-  const windowSlots = slotMinutes >= 60 ? 1 : 4;
+export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "volume" } = {}) {
+  const slotMinutes = 15;
+  const slotsPerDay = 96;
+  const windowSlots = 4;
+  const nativeSlotMinutes = intervalMinutes >= 60 ? 60 : 15;
 
   const BOUND_OF = { N: "NT", S: "ST", E: "ET", W: "WT" };
   const ALL_BOUNDS = ["NT", "ST", "ET", "WT"];
@@ -745,23 +791,22 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
   ];
 
   const slotIso = (dayKey, slot) => {
-    const dayStartMs = Date.parse(`${dayKey}T00:00:00.000Z`);
-    return new Date(dayStartMs + slot * slotMinutes * 60_000).toISOString();
+    const minuteOfDay = slot * slotMinutes;
+    const hour = Math.floor(minuteOfDay / 60);
+    const minute = minuteOfDay % 60;
+    return `${dayKey}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00.000Z`;
   };
 
   const days = new Map();
   for (const r of rows) {
     if (!r.interval_start) continue;
-    const dt = new Date(r.interval_start);
-    if (Number.isNaN(dt.getTime())) continue;
+    const clock = utcClockPartsFromInterval(r.interval_start, { kind });
+    if (!clock) continue;
 
-    const dayKey = new Date(utcSurveyDayAnchorMs(r.interval_start)).toISOString().slice(0, 10);
-    const dayStartMs = utcSurveyDayAnchorMs(r.interval_start);
-    const minutesFromStart = (dt.getTime() - dayStartMs) / 60_000;
-    const slot = Math.floor(minutesFromStart / slotMinutes);
+    const slot = clock.hour * 4 + Math.floor(clock.minute / slotMinutes);
     if (slot < 0 || slot >= slotsPerDay) continue;
 
-    let day = days.get(dayKey);
+    let day = days.get(clock.dayKey);
     if (!day) {
       day = {
         slots: { TOTAL: new Array(slotsPerDay).fill(0) },
@@ -771,10 +816,10 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
         labels: new Array(slotsPerDay).fill(null),
         isos: new Array(slotsPerDay).fill(null),
       };
-      days.set(dayKey, day);
+      days.set(clock.dayKey, day);
     }
 
-    const bucketIso = chartIntervalBucketKey(r.interval_start, slotMinutes);
+    const bucketIso = slotIso(clock.dayKey, slot);
     day.present[slot] = true;
     day.slots.TOTAL[slot] += r.count_value ?? 0;
     day.labels[slot] = fmtIntervalLabel(bucketIso, { intervalMinutes: slotMinutes });
@@ -788,33 +833,26 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
     }
   }
 
-  const computeCol = (arr, startSlot, endSlot, labels, isos) => {
+  const computeCol = (arr, startSlot, endSlot, labels) => {
     let volume = 0;
     for (let s = startSlot; s < endSlot; s++) volume += arr[s];
     let bestSum = -1;
     let bestStart = -1;
     for (let s = startSlot; s + windowSlots <= endSlot; s++) {
-      let sum = 0;
-      for (let w = 0; w < windowSlots; w++) sum += arr[s + w];
+      const sum = arr[s] + arr[s + 1] + arr[s + 2] + arr[s + 3];
       if (sum > bestSum) { bestSum = sum; bestStart = s; }
     }
     if (bestStart < 0 || bestSum <= 0) {
       return { volume, peakHour: null, peakVolume: bestStart < 0 ? null : 0, peakStart: null, phf: null };
     }
-    const peakSlice = arr.slice(bestStart, bestStart + windowSlots);
-    const peakMax = Math.max(...peakSlice);
-    const peakLabel = labels[bestStart]
-      || (isos[bestStart] ? fmtIntervalLabel(isos[bestStart], { intervalMinutes: slotMinutes }) : null);
-    const phf = (() => {
-      if (!(peakMax > 0)) return null;
-      // PHF = V / (4 * V15). For hourly-only files (60-min slots), estimate
-      // V15 as an even split across quarter-hours so PHF stays non-empty.
-      const peak15 = slotMinutes >= 60
-        ? (bestSum / 4)
-        : peakMax;
-      if (!(peak15 > 0)) return null;
-      return Number((bestSum / (4 * peak15)).toFixed(3));
-    })();
+    const peak15 = Math.max(
+      arr[bestStart],
+      arr[bestStart + 1],
+      arr[bestStart + 2],
+      arr[bestStart + 3],
+    );
+    const peakLabel = labels[bestStart] || fmtMinuteOfDay(bestStart * slotMinutes);
+    const phf = peak15 > 0 ? Number((bestSum / (4 * peak15)).toFixed(3)) : null;
     return {
       volume,
       peakHour: peakLabel,
@@ -840,7 +878,7 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
         const colData = {};
         for (const c of cols) {
           colData[c] = covered
-            ? computeCol(day.slots[c], startSlot, endSlot, day.labels, day.isos)
+            ? computeCol(day.slots[c], startSlot, endSlot, day.labels)
             : null;
         }
         return { key: p.key, label: p.label, note: p.note, covered, cols: colData, startSlot, endSlot };
@@ -850,6 +888,8 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
       const winStart = {
         amPeriod: byKey.amPeriod.cols.TOTAL?.peakStart ?? null,
         pmPeriod: byKey.pmPeriod.cols.TOTAL?.peakStart ?? null,
+        amPeak: byKey.amPeak.cols.TOTAL?.peakStart ?? null,
+        pmPeak: byKey.pmPeak.cols.TOTAL?.peakStart ?? null,
       };
       const inWindow = (slot, start) => start != null && slot >= start && slot < start + windowSlots;
       const inFixedBlock = (slot, blockKey) => {
@@ -902,6 +942,7 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15 } = {}) {
         dailyTotal,
         missingCount,
         slotMinutes,
+        nativeSlotMinutes,
         windowSlots,
       };
     });

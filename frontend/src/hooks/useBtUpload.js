@@ -24,11 +24,8 @@ import {
   collectFilesFromDropDirectory,
   computeFolderSelectionSummary,
 } from "../lib/folderPicker.js";
-import {
-  executeResumableUpload,
-  newRequestId,
-  settlePlotPromises,
-} from "../lib/executeResumableUpload.js";
+import { executeResumableUpload } from "../lib/executeResumableUpload.js";
+import { newRequestId } from "../lib/executeResumableUpload.js";
 import {
   createBtDbPlotTypeFn,
   filterBtPlottableCsvUploads,
@@ -38,6 +35,8 @@ import {
   buildGeneratedUploadPlan,
   dbPlotType,
   checkProjectIdMajorityMismatch,
+  findFilesWithProjectCodeMismatch,
+  getMixedProjectCodesSummary,
   findFilesWithoutProjectCode,
   getExtension,
   isBtLocationsListPath,
@@ -47,7 +46,7 @@ import {
   groupUploadedByExtension,
 } from "../lib/uploadClassification.js";
 import { sha256HexOfFiles } from "../lib/fileHash.js";
-import { BT_BULK_PLOT_ENABLED, BT_GCS_APPEND_ON_REUPLOAD } from "../lib/featureFlags.js";
+import { BT_GCS_APPEND_ON_REUPLOAD } from "../lib/featureFlags.js";
 import { applyGcsAppendPaths } from "../lib/gcsAppendPaths.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
@@ -93,7 +92,6 @@ function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
 }
 
 async function runBtPlotSettlement({
-  plotPromises,
   plotItems,
   destinationPrefix,
   manualCountProject,
@@ -101,17 +99,10 @@ async function runBtPlotSettlement({
   isBtUpload,
   onProgress,
 }) {
-  if (isBtUpload && BT_BULK_PLOT_ENABLED && plotItems?.length) {
+  if (isBtUpload && plotItems?.length) {
     return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, { onProgress });
   }
-  if (onProgress) {
-    onProgress({ reading: 100, parsing: 12, writing: 0 });
-  }
-  const result = await settlePlotPromises(plotPromises);
-  if (onProgress) {
-    onProgress({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
-  }
-  return result;
+  return { plotted: 0, failed: 0, failures: [] };
 }
 
 export function useBtUpload(shell = {}) {
@@ -128,11 +119,12 @@ export function useBtUpload(shell = {}) {
   const [clientHint, setClientHint] = useState("");
   const [loading, setLoading] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
-  const [result, setResult] = useState(null);
+  const [resultByTab, setResultByTab] = useState({ bt: null, metrocount: null });
   const [retryQueue, setRetryQueue] = useState([]);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
-  const [postUploadMinimalUi, setPostUploadMinimalUi] = useState(false);
+  const [postUploadMinimalUiByTab, setPostUploadMinimalUiByTab] = useState({ bt: false, metrocount: false });
+  const uploadResultTabRef = useRef("bt");
   const [metrocountNetworkIssueActive, setMetrocountNetworkIssueActive] = useState(false);
   const [metrocountNetworkIssueSinceMs, setMetrocountNetworkIssueSinceMs] = useState(null);
   const [metrocountNetworkRetryReady, setMetrocountNetworkRetryReady] = useState(false);
@@ -318,6 +310,33 @@ export function useBtUpload(shell = {}) {
   const isMetrocountUpload = activeUploadTab === "metrocount";
   const isTrjUpload = activeUploadTab === "trj";
   const isBtUpload = activeUploadTab === "bt";
+  const uploadTabKey = isMetrocountUpload ? "metrocount" : "bt";
+  const result = resultByTab[uploadTabKey] ?? null;
+  const postUploadMinimalUi = postUploadMinimalUiByTab[uploadTabKey] ?? false;
+
+  useEffect(() => {
+    uploadResultTabRef.current = uploadTabKey;
+  }, [uploadTabKey]);
+
+  const setResult = useCallback((valueOrUpdater) => {
+    const key = uploadResultTabRef.current;
+    setResultByTab((prev) => {
+      const current = prev[key] ?? null;
+      const next = typeof valueOrUpdater === "function" ? valueOrUpdater(current) : valueOrUpdater;
+      if (next === current) return prev;
+      return { ...prev, [key]: next };
+    });
+  }, []);
+
+  const setPostUploadMinimalUi = useCallback((valueOrUpdater) => {
+    const key = uploadResultTabRef.current;
+    setPostUploadMinimalUiByTab((prev) => {
+      const current = prev[key] ?? false;
+      const next = typeof valueOrUpdater === "function" ? valueOrUpdater(current) : valueOrUpdater;
+      if (next === current) return prev;
+      return { ...prev, [key]: next };
+    });
+  }, []);
 
   const folderSummary = useMemo(() => computeFolderSelectionSummary(fileItems), [fileItems]);
   const manualCountProject = useMemo(
@@ -504,12 +523,24 @@ export function useBtUpload(shell = {}) {
 
   const filesMissingProjectCode = useMemo(
     () =>
-      isBtUpload && filePickMode === "files" && fileItems.length > 0
-        ? findFilesWithoutProjectCode(fileItems)
-        : [],
-    [isBtUpload, filePickMode, fileItems]
+      isBtUpload && fileItems.length > 0 ? findFilesWithoutProjectCode(fileItems) : [],
+    [isBtUpload, fileItems]
   );
-  const btFilePickValid = filesMissingProjectCode.length === 0;
+  const filesProjectCodeMismatch = useMemo(
+    () =>
+      isBtUpload && fileItems.length > 0 && projectId.trim()
+        ? findFilesWithProjectCodeMismatch(fileItems, projectId)
+        : [],
+    [isBtUpload, fileItems, projectId]
+  );
+  const mixedProjectCodes = useMemo(
+    () => (isBtUpload && fileItems.length > 0 ? getMixedProjectCodesSummary(fileItems) : null),
+    [isBtUpload, fileItems]
+  );
+  const btFilePickValid =
+    filesMissingProjectCode.length === 0 &&
+    filesProjectCodeMismatch.length === 0 &&
+    !mixedProjectCodes;
 
   const uploadedByExtension = useMemo(
     () => groupUploadedByExtension(result?.uploaded),
@@ -542,7 +573,7 @@ export function useBtUpload(shell = {}) {
     if (fileItems.length > 0) return true;
     if (isMetrocountUpload && metrocountAllFileItems.length > 0) return true;
     if (projectId.trim() || locationId.trim()) return true;
-    if (result) return true;
+    if (resultByTab.bt || resultByTab.metrocount) return true;
     if (retryQueue.length > 0) return true;
     if (showConfirmModal || showMetrocountExistingModal) return true;
     if (metrocountAnyPrevalidationChecking) return true;
@@ -556,7 +587,8 @@ export function useBtUpload(shell = {}) {
     metrocountAllFileItems.length,
     projectId,
     locationId,
-    result,
+    resultByTab.bt,
+    resultByTab.metrocount,
     retryQueue.length,
     showConfirmModal,
     showMetrocountExistingModal,
@@ -775,8 +807,10 @@ export function useBtUpload(shell = {}) {
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
 
   const resetUploadSession = () => {
+    const key = uploadResultTabRef.current;
     setBannerAlert(null);
-    setResult(null);
+    setResultByTab((prev) => ({ ...prev, [key]: null }));
+    setPostUploadMinimalUiByTab((prev) => ({ ...prev, [key]: false }));
     setRetryQueue([]);
     setClientHint("");
     setUploadProgress(null);
@@ -785,8 +819,10 @@ export function useBtUpload(shell = {}) {
     setMetrocountNetworkRetryReady(false);
     setMetrocountRetryRequested(false);
     metrocountAbortRequestedRef.current = false;
-    resetDbValidation();
-    resetDataVisual();
+    if (key === "bt") {
+      resetDbValidation();
+      resetDataVisual();
+    }
   };
 
   const clearMetrocountNetworkIssue = useCallback(() => {
@@ -1290,6 +1326,7 @@ export function useBtUpload(shell = {}) {
    *   skip the "Ready to upload?" modal and upload directly when no overwrite review needed.
    */
   const _runPrepareBtUpload = async ({ skipReadyConfirm = false } = {}) => {
+    uploadResultTabRef.current = "bt";
     setLoading(true);
     setBannerAlert(null);
     setResult(null);
@@ -1418,6 +1455,7 @@ export function useBtUpload(shell = {}) {
       });
       return;
     }
+    uploadResultTabRef.current = "metrocount";
     const requestId = newRequestId();
     setLoading(true);
     setBannerAlert(null);
@@ -1669,6 +1707,7 @@ export function useBtUpload(shell = {}) {
 
     if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || csvValidating || !csvValidationOk) return;
 
+    uploadResultTabRef.current = isMetrocountUpload ? "metrocount" : "bt";
     const requestId = newRequestId();
     const loadingAlready = Boolean(reviewChoices?.loadingAlready);
     if (!loadingAlready) {
@@ -1768,11 +1807,10 @@ export function useBtUpload(shell = {}) {
           ? {
               plotTypeFn: btPlotTypeFn ?? dbPlotType,
               isLocationsListFn: isBtLocationsListPath,
-              bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
             }
           : {}),
       };
-      const { uploaded, errorItems, failedRows, plotPromises, plotItems } = await executeResumableUpload(
+      const { uploaded, errorItems, failedRows, plotItems } = await executeResumableUpload(
         tasks,
         limits,
         requestId,
@@ -1788,17 +1826,16 @@ export function useBtUpload(shell = {}) {
         errorItems,
         total_files: generatedPlan.uploadItems.length,
         bucket: limits.bucket || bucketName,
-        plot_pending: (plotItems?.length || plotPromises?.length) ?? 0,
+        plot_pending: plotItems?.length ?? 0,
       });
 
       setRetryQueue(failedRows);
 
-      if (plotPromises?.length || plotItems?.length) {
+      if (plotItems?.length) {
         if (reportProgress) {
           reportProgress({ reading: 100, parsing: 8, writing: 0 });
         }
         const plotStats = await runBtPlotSettlement({
-          plotPromises,
           plotItems,
           destinationPrefix,
           manualCountProject,
@@ -1825,13 +1862,6 @@ export function useBtUpload(shell = {}) {
             summary: `Locations List was not saved to dim_loc: ${locFail.reason}`,
             technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
           });
-        }
-        try {
-          const { buildFailedJobsBanner } = await import("../lib/failedJobsAlert.js");
-          const failedBanner = await buildFailedJobsBanner("upload_plot");
-          if (failedBanner) setBannerAlert(failedBanner);
-        } catch (err) {
-          console.warn("[db-plot]", err?.message || err);
         }
         void runDbValidation(uploaded);
       } else {
@@ -1966,7 +1996,6 @@ export function useBtUpload(shell = {}) {
           ? {
               plotTypeFn: btPlotTypeFn ?? dbPlotType,
               isLocationsListFn: isBtLocationsListPath,
-              bulkPlotEnabled: BT_BULK_PLOT_ENABLED,
             }
           : {}),
       };
@@ -1982,7 +2011,7 @@ export function useBtUpload(shell = {}) {
         reportProgress(createUploadPhaseState());
       }
 
-      const { uploaded: newOk, errorItems: newErr, failedRows, plotPromises, plotItems } =
+      const { uploaded: newOk, errorItems: newErr, failedRows, plotItems } =
         await executeResumableUpload(
           retryRows,
           limits,
@@ -2020,12 +2049,11 @@ export function useBtUpload(shell = {}) {
 
       setRetryQueue(failedRows);
 
-      if (plotPromises?.length || plotItems?.length) {
+      if (plotItems?.length) {
         if (reportProgress) {
           reportProgress({ reading: 100, parsing: 8, writing: 0 });
         }
         await runBtPlotSettlement({
-          plotPromises,
           plotItems,
           destinationPrefix,
           manualCountProject,
@@ -2190,6 +2218,8 @@ export function useBtUpload(shell = {}) {
     projectIdMajorityMismatch,
     btFilePickValid,
     filesMissingProjectCode,
+    filesProjectCodeMismatch,
+    mixedProjectCodes,
     postUploadMinimalUi,
     hasActiveSession,
     bannerAlert,

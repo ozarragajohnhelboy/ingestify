@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.services.metrocount_trans_object import (
+from app.metrocount.mc_trans_object import (
     MC_JOB_TRANS_OBJECT_JOIN,
     _MC_ANALYTICS_ROWS_SQL,
     format_mc_analytics_row,
     metrocount_trans_object_mappings,
 )
+from app.services.trans_object_store import analytics_rows_from_normalized
+from app.metrocount.mc_records import mc_row_to_upload
 
 
 def test_mc_analytics_sql_joins_trans_object_by_job_txn_id() -> None:
@@ -37,6 +39,28 @@ def test_format_mc_analytics_row_parses_types_and_payload() -> None:
     assert formatted["types"] == ["FHWA1", "FHWA2"]
     assert formatted["count_value"] == 7
     assert formatted["payload"] == {"direction": 1}
+
+
+def test_analytics_rows_from_normalized_matches_db_shape() -> None:
+    txn = mc_row_to_upload(
+        {
+            "interval_start": datetime(2026, 3, 15, 8, 0, 0),
+            "movement": "NT",
+            "types": ["FHWA3"],
+            "lane": 1,
+            "count_value": 42,
+            "entry_name": "S",
+            "exit_name": "N",
+            "payload": {"direction": 1},
+        }
+    )
+    rows = analytics_rows_from_normalized([txn])
+    assert len(rows) == 1
+    assert rows[0]["movement"] == "NT"
+    assert rows[0]["types"] == ["FHWA3"]
+    assert rows[0]["count_value"] == 42
+    assert rows[0]["payload"] == {"direction": 1}
+    assert rows[0]["interval_start"] == "2026-03-15T08:00:00"
 
 
 def test_metrocount_trans_object_mappings_split_types_by_job_txn_id() -> None:

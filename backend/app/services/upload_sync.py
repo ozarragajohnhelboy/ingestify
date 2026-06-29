@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import get_engine
-from app.services.db_plotter import find_csv_trans_id_by_object_for_project
+from app.bt.bt_persist import find_csv_trans_id_by_object_for_project
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 
 logger = logging.getLogger(__name__)

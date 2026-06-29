@@ -3,7 +3,7 @@
 import hashlib
 from pathlib import Path
 
-from app.services import metrocount_jobs
+from app.metrocount import mc_jobs
 
 
 def _class_gap_fixture(tmp_path: Path) -> Path:
@@ -39,20 +39,19 @@ def test_process_metrocount_payload_saves_db_when_validation_has_warnings(
         ingest_calls.append("called")
         return 99
 
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_class_txt_rows", fake_ingest)
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_txt_rows", fake_ingest)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", fake_ingest)
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_unchanged_upload",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_latest_prior_upload",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "ensure_project",
         lambda *_args, **_kwargs: type("Proj", (), {"proj_id": "test-proj-id"})(),
     )
@@ -60,7 +59,7 @@ def test_process_metrocount_payload_saves_db_when_validation_has_warnings(
     fake_dim._payload_get = lambda _key, default=None: default  # noqa: ARG005
     fake_dim._payload_set = lambda _key, _value: None  # noqa: ARG005
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "create_mc_dim_job_trans",
         lambda *_args, **_kwargs: fake_dim,
     )
@@ -72,7 +71,7 @@ def test_process_metrocount_payload_saves_db_when_validation_has_warnings(
         def rollback(self) -> None:
             return None
 
-    result = metrocount_jobs.process_metrocount_payload(
+    result = mc_jobs.process_metrocount_payload(
         FakeSession(),
         filename="00004785.txt",
         payload=payload,
@@ -115,15 +114,14 @@ def test_process_metrocount_payload_skips_duplicate_when_unchanged(
     )()
     existing_dim._payload_get = lambda key, default=None: (existing_dim.payload or {}).get(key, default)  # noqa: ARG005
 
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_class_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 0)
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 0)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", lambda *_a, **_k: ingest_calls.append("called") or 0)
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_unchanged_upload",
         lambda *_args, **_kwargs: existing_dim,
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "ensure_project",
         lambda *_args, **_kwargs: type("Proj", (), {"proj_id": "no-proj-uuid"})(),
     )
@@ -138,7 +136,7 @@ def test_process_metrocount_payload_skips_duplicate_when_unchanged(
         def delete(self, _obj) -> None:
             raise AssertionError("must not delete rows for unchanged duplicate")
 
-    result = metrocount_jobs.process_metrocount_payload(
+    result = mc_jobs.process_metrocount_payload(
         FakeSession(),
         filename="00004785.txt",
         payload=payload,
@@ -183,10 +181,10 @@ def test_process_metrocount_payload_skips_duplicate_preserves_async_job_dim(
     )()
     delete_calls: list[str] = []
 
-    monkeypatch.setattr(metrocount_jobs, "_load_mc_dim", lambda _db, job_id: async_dim if job_id == "async-job-id" else None)
-    monkeypatch.setattr(metrocount_jobs, "_find_unchanged_upload", lambda *_args, **_kwargs: existing_dim)
+    monkeypatch.setattr(mc_jobs, "_load_mc_dim", lambda _db, job_id: async_dim if job_id == "async-job-id" else None)
+    monkeypatch.setattr(mc_jobs, "_find_unchanged_upload", lambda *_args, **_kwargs: existing_dim)
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "ensure_project",
         lambda *_args, **_kwargs: type("Proj", (), {"proj_id": "no-proj-uuid"})(),
     )
@@ -201,7 +199,7 @@ def test_process_metrocount_payload_skips_duplicate_preserves_async_job_dim(
         def delete(self, obj) -> None:
             delete_calls.append(str(obj.trans_id))
 
-    result = metrocount_jobs.process_metrocount_payload(
+    result = mc_jobs.process_metrocount_payload(
         FakeSession(),
         filename="00004785.txt",
         payload=payload,
@@ -280,30 +278,29 @@ def test_process_metrocount_payload_appends_new_dim_for_changed_same_filename(
         created_dims.append("created")
         return new_dim
 
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_class_txt_rows", fake_ingest)
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_txt_rows", fake_ingest)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", fake_ingest)
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_unchanged_upload",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_latest_prior_upload",
         lambda *_args, **_kwargs: existing_dim,
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "delete_tbl_job_trans_for_dim",
         fake_delete_tbl_job_trans_for_dim,
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "create_mc_dim_job_trans",
         fake_create_dim,
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "ensure_project",
         lambda *_args, **_kwargs: type("Proj", (), {"proj_id": "no-proj-uuid"})(),
     )
@@ -318,7 +315,7 @@ def test_process_metrocount_payload_appends_new_dim_for_changed_same_filename(
         def delete(self, _obj) -> None:
             return None
 
-    result = metrocount_jobs.process_metrocount_payload(
+    result = mc_jobs.process_metrocount_payload(
         FakeSession(),
         filename="00004785.txt",
         payload=payload,
@@ -391,35 +388,34 @@ def test_process_metrocount_payload_append_preserves_async_job_dim(
         ingest_dim_ids.append(str(dim.trans_id))
         return 12
 
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_class_txt_rows", fake_ingest)
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_txt_rows", fake_ingest)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", fake_ingest)
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_load_mc_dim",
         lambda _db, job_trans_id: async_dim if job_trans_id == "async-job-id" else None,
     )
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_unchanged_upload",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_latest_prior_upload",
         lambda *_args, **_kwargs: existing_dim,
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "delete_tbl_job_trans_for_dim",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must not delete prior rows")),
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "create_mc_dim_job_trans",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not create new dim")),
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "ensure_project",
         lambda *_args, **_kwargs: type("Proj", (), {"proj_id": "no-proj-uuid"})(),
     )
@@ -434,7 +430,7 @@ def test_process_metrocount_payload_append_preserves_async_job_dim(
         def delete(self, obj) -> None:
             delete_calls.append(f"deleted:{obj.trans_id}")
 
-    result = metrocount_jobs.process_metrocount_payload(
+    result = mc_jobs.process_metrocount_payload(
         FakeSession(),
         filename="00004785.txt",
         payload=payload,
@@ -467,8 +463,8 @@ def test_duplicate_response_does_not_delete_async_job_dim(monkeypatch) -> None:
     delete_calls: list[str] = []
 
     monkeypatch.setattr(
-        metrocount_jobs,
-        "_is_async_job_dim",
+        mc_jobs,
+        "_is_legacy_queue_job_dim",
         lambda dim: bool((dim.payload or {}).get("job_type")),
     )
 
@@ -476,7 +472,7 @@ def test_duplicate_response_does_not_delete_async_job_dim(monkeypatch) -> None:
         def delete(self, obj) -> None:
             delete_calls.append(str(obj.trans_id))
 
-    metrocount_jobs._duplicate_response(
+    mc_jobs._duplicate_response(
         db=FakeSession(),
         result={"kind": "volume", "row_count": 1, "rows": []},
         dim=async_dim,
@@ -489,7 +485,7 @@ def test_duplicate_response_does_not_delete_async_job_dim(monkeypatch) -> None:
 
 
 def test_movement_selection_signature_tracks_volume_override() -> None:
-    assert metrocount_jobs._movement_selection_signature(
+    assert mc_jobs._movement_selection_signature(
         detected_kind="volume",
         filename_movement=None,
         class_movement_pair=None,
@@ -504,7 +500,7 @@ def test_should_append_prior_upload_when_hash_changes() -> None:
         (),
         {"payload": {"content_hash": "old-hash", "class_movement_selection": "pair:NT/ST"}},
     )()
-    assert metrocount_jobs._should_append_prior_upload(
+    assert mc_jobs._should_append_prior_upload(
         prior,
         content_hash="new-hash",
         selection_signature="pair:NT/ST",
@@ -517,7 +513,7 @@ def test_should_not_append_prior_upload_when_unchanged() -> None:
         (),
         {"payload": {"content_hash": "same-hash", "class_movement_selection": "pair:NT/ST"}},
     )()
-    assert metrocount_jobs._should_append_prior_upload(
+    assert mc_jobs._should_append_prior_upload(
         prior,
         content_hash="same-hash",
         selection_signature="pair:NT/ST",
@@ -530,7 +526,7 @@ def test_should_append_prior_upload_when_selection_changes() -> None:
         (),
         {"payload": {"content_hash": "same-hash", "class_movement_selection": "volume_override:NT"}},
     )()
-    assert metrocount_jobs._should_append_prior_upload(
+    assert mc_jobs._should_append_prior_upload(
         prior,
         content_hash="same-hash",
         selection_signature="volume_override:ST",
@@ -580,21 +576,20 @@ def test_process_metrocount_payload_appends_when_selection_changes_same_hash(
         },
     )()
 
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_class_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 9)
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 9)
-    monkeypatch.setattr(metrocount_jobs, "_load_mc_dim", lambda _db, job_id: async_dim if job_id == "async-job-id" else None)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", lambda *_a, **_k: ingest_calls.append("called") or 9)
+    monkeypatch.setattr(mc_jobs, "_load_mc_dim", lambda _db, job_id: async_dim if job_id == "async-job-id" else None)
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "find_existing_source_by_hash",
         lambda *_args, **_kwargs: prior_dim,
     )
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_latest_prior_upload",
         lambda *_args, **_kwargs: prior_dim,
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "ensure_project",
         lambda *_args, **_kwargs: type("Proj", (), {"proj_id": "no-proj-uuid"})(),
     )
@@ -606,7 +601,7 @@ def test_process_metrocount_payload_appends_when_selection_changes_same_hash(
         def rollback(self) -> None:
             return None
 
-    result = metrocount_jobs.process_metrocount_payload(
+    result = mc_jobs.process_metrocount_payload(
         FakeSession(),
         filename="00004785.txt",
         payload=payload,
@@ -633,20 +628,19 @@ def test_process_metrocount_payload_appends_for_same_hash_in_different_project(
     payload = path.read_bytes()
     ingest_calls: list[str] = []
 
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_class_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 4)
-    monkeypatch.setattr(metrocount_jobs, "ingest_mc_txt_rows", lambda *_a, **_k: ingest_calls.append("called") or 4)
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", lambda *_a, **_k: ingest_calls.append("called") or 4)
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "find_existing_source_by_hash",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        metrocount_jobs,
+        mc_jobs,
         "_find_latest_prior_upload",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "ensure_project",
         lambda *_args, **_kwargs: type(
             "Proj",
@@ -658,7 +652,7 @@ def test_process_metrocount_payload_appends_for_same_hash_in_different_project(
     fake_dim._payload_get = lambda _key, default=None: default  # noqa: ARG005
     fake_dim._payload_set = lambda _key, _value: None  # noqa: ARG005
     monkeypatch.setattr(
-        metrocount_jobs.job_trans_store,
+        mc_jobs.job_trans_store,
         "create_mc_dim_job_trans",
         lambda *_args, **_kwargs: fake_dim,
     )
@@ -670,7 +664,7 @@ def test_process_metrocount_payload_appends_for_same_hash_in_different_project(
         def rollback(self) -> None:
             return None
 
-    result = metrocount_jobs.process_metrocount_payload(
+    result = mc_jobs.process_metrocount_payload(
         FakeSession(),
         filename="00004785.txt",
         payload=payload,
@@ -708,11 +702,11 @@ def test_find_unchanged_upload_requires_matching_selection_signature() -> None:
         def find_existing_source_by_hash(*_args, **_kwargs):
             return prior_dim
 
-    original = metrocount_jobs.job_trans_store
-    metrocount_jobs.job_trans_store = FakeStore  # type: ignore[assignment]
+    original = mc_jobs.job_trans_store
+    mc_jobs.job_trans_store = FakeStore  # type: ignore[assignment]
     try:
         project = type("Proj", (), {"proj_id": "proj-uuid"})()
-        unchanged = metrocount_jobs._find_unchanged_upload(
+        unchanged = mc_jobs._find_unchanged_upload(
             FakeSession(),
             project=project,
             content_hash="abc123",
@@ -720,6 +714,6 @@ def test_find_unchanged_upload_requires_matching_selection_signature() -> None:
             exclude_trans_id=None,
         )
     finally:
-        metrocount_jobs.job_trans_store = original
+        mc_jobs.job_trans_store = original
 
     assert unchanged is None

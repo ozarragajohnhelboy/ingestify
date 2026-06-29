@@ -2,7 +2,8 @@
 
 from datetime import datetime, timezone
 
-from app.processors import metrocount
+from app.metrocount import mc_jobs
+from app.metrocount.mc_parse import normalize_mc_transactions
 from app.services import job_trans_store
 
 
@@ -22,7 +23,7 @@ class _FakeDim:
         self.payload[key] = value
 
 
-def test_ingest_mc_txt_rows_does_not_add_null_placeholder_rows(monkeypatch) -> None:
+def test_publish_mc_volume_rows_no_null_placeholder_rows(monkeypatch) -> None:
     captured_rows: list[dict] = []
     dim = _FakeDim()
     parsed = {
@@ -32,22 +33,27 @@ def test_ingest_mc_txt_rows_does_not_add_null_placeholder_rows(monkeypatch) -> N
             {"interval_start": datetime(2026, 1, 1, 3, 0, tzinfo=timezone.utc), "channel_a": 7, "channel_b": 1},
         ],
     }
+    normalized = normalize_mc_transactions(
+        {**parsed, "kind": "volume", "source_file": "000328386_N.txt"},
+        class_movement_override=None,
+    )
 
     monkeypatch.setattr(job_trans_store, "ensure_mc_loc_id_for_file", lambda *_args, **_kwargs: ("loc-id", None))
 
-    def _fake_insert(*_args, **kwargs) -> int:
+    def _fake_bulk_mappings(_db, tuples) -> list[dict]:
         nonlocal captured_rows
-        captured_rows = list(kwargs.get("rows") or [])
-        return len(captured_rows)
+        captured_rows = list(tuples[0][1])
+        return [{}] * len(captured_rows)
 
-    monkeypatch.setattr(job_trans_store, "insert_mc_txt_transactions", _fake_insert)
+    monkeypatch.setattr(job_trans_store, "_mc_bulk_mappings", _fake_bulk_mappings)
+    monkeypatch.setattr(mc_jobs, "publish_mc_batch", lambda _pubsub, batch: len(batch))
 
-    inserted = metrocount.ingest_mc_txt_rows(
+    inserted = mc_jobs._publish_mc_normalized_rows(
         db=object(),
         dim=dim,
-        source={"object_name": "000328386_N.txt", "object_etag": "hash", "file_size_bytes": 123},
-        parsed=parsed,
-        movement_override=None,
+        normalized_rows=normalized,
+        loc_id="loc-id",
+        pubsub=object(),
     )
 
     assert inserted == 2
@@ -55,7 +61,7 @@ def test_ingest_mc_txt_rows_does_not_add_null_placeholder_rows(monkeypatch) -> N
     assert all(row.get("count_value") is not None for row in captured_rows)
 
 
-def test_ingest_mc_class_txt_rows_persists_zero_class_counts(monkeypatch) -> None:
+def test_publish_mc_class_rows_persists_zero_class_counts(monkeypatch) -> None:
     captured_rows: list[dict] = []
     dim = _FakeDim()
     parsed = {
@@ -68,23 +74,28 @@ def test_ingest_mc_class_txt_rows_persists_zero_class_counts(monkeypatch) -> Non
             },
         ],
     }
+    normalized = normalize_mc_transactions(
+        {**parsed, "kind": "class", "site_name": "Test class site", "source_file": "00004785.txt"},
+        class_movement_pair="NT/ST",
+        class_movement_override=None,
+    )
 
     monkeypatch.setattr(job_trans_store, "ensure_mc_loc_id_for_file", lambda *_args, **_kwargs: ("loc-id", None))
 
-    def _fake_insert(*_args, **kwargs) -> int:
+    def _fake_bulk_mappings(_db, tuples) -> list[dict]:
         nonlocal captured_rows
-        captured_rows = list(kwargs.get("rows") or [])
-        return len(captured_rows)
+        captured_rows = list(tuples[0][1])
+        return [{}] * len(captured_rows)
 
-    monkeypatch.setattr(job_trans_store, "insert_mc_txt_transactions", _fake_insert)
+    monkeypatch.setattr(job_trans_store, "_mc_bulk_mappings", _fake_bulk_mappings)
+    monkeypatch.setattr(mc_jobs, "publish_mc_batch", lambda _pubsub, batch: len(batch))
 
-    inserted = metrocount.ingest_mc_class_txt_rows(
+    inserted = mc_jobs._publish_mc_normalized_rows(
         db=object(),
         dim=dim,
-        source={"object_name": "00004785.txt", "object_etag": "hash", "file_size_bytes": 456},
-        parsed=parsed,
-        class_movement_pair="NT/ST",
-        class_movement_override=None,
+        normalized_rows=normalized,
+        loc_id="loc-id",
+        pubsub=object(),
     )
 
     assert inserted == 13
@@ -95,7 +106,7 @@ def test_ingest_mc_class_txt_rows_persists_zero_class_counts(monkeypatch) -> Non
     }
 
 
-def test_ingest_mc_class_txt_rows_does_not_add_null_placeholder_rows(monkeypatch) -> None:
+def test_publish_mc_class_rows_no_null_placeholder_rows(monkeypatch) -> None:
     captured_rows: list[dict] = []
     dim = _FakeDim()
     parsed = {
@@ -113,23 +124,28 @@ def test_ingest_mc_class_txt_rows_does_not_add_null_placeholder_rows(monkeypatch
             },
         ],
     }
+    normalized = normalize_mc_transactions(
+        {**parsed, "kind": "class", "site_name": "Test class site", "source_file": "00004785.txt"},
+        class_movement_pair="NT/ST",
+        class_movement_override=None,
+    )
 
     monkeypatch.setattr(job_trans_store, "ensure_mc_loc_id_for_file", lambda *_args, **_kwargs: ("loc-id", None))
 
-    def _fake_insert(*_args, **kwargs) -> int:
+    def _fake_bulk_mappings(_db, tuples) -> list[dict]:
         nonlocal captured_rows
-        captured_rows = list(kwargs.get("rows") or [])
-        return len(captured_rows)
+        captured_rows = list(tuples[0][1])
+        return [{}] * len(captured_rows)
 
-    monkeypatch.setattr(job_trans_store, "insert_mc_txt_transactions", _fake_insert)
+    monkeypatch.setattr(job_trans_store, "_mc_bulk_mappings", _fake_bulk_mappings)
+    monkeypatch.setattr(mc_jobs, "publish_mc_batch", lambda _pubsub, batch: len(batch))
 
-    inserted = metrocount.ingest_mc_class_txt_rows(
+    inserted = mc_jobs._publish_mc_normalized_rows(
         db=object(),
         dim=dim,
-        source={"object_name": "00004785.txt", "object_etag": "hash", "file_size_bytes": 456},
-        parsed=parsed,
-        class_movement_pair="NT/ST",
-        class_movement_override=None,
+        normalized_rows=normalized,
+        loc_id="loc-id",
+        pubsub=object(),
     )
 
     assert inserted == 26

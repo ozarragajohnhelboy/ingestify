@@ -244,22 +244,86 @@ export function extractProjectCodeFromFileName(fileName) {
   return match ? match[0] : null;
 }
 
-/** Files whose names lack an NN-NNNNNN project code (File(s) pick mode). */
+/**
+ * Project code from filename, or from a parent folder segment (e.g. 26-450017/Cars/file.csv).
+ * @param {string} relativePath
+ */
+export function extractProjectCodeFromPath(relativePath) {
+  const path = String(relativePath || "").replace(/\\/g, "/");
+  const fileName = getBaseName(path);
+  const fromFileName = extractProjectCodeFromFileName(fileName);
+  if (fromFileName) return fromFileName;
+
+  for (const segment of path.split("/").filter(Boolean)) {
+    if (segment === fileName) continue;
+    const exact = segment.match(/^(\d{2}-\d{6})(?:-\d+)?$/i);
+    if (exact) return exact[1];
+  }
+  return null;
+}
+
+/** Files whose paths lack an NN-NNNNNN project code (filename or folder). */
 export function findFilesWithoutProjectCode(items) {
   return items
-    .filter((item) => !extractProjectCodeFromFileName(getBaseName(item.relativePath || "")))
+    .filter((item) => !extractProjectCodeFromPath(item.relativePath || item.file?.name || ""))
     .map((item) => ({
       relativePath: item.relativePath || item.file?.name || "",
       fileName: getBaseName(item.relativePath || item.file?.name || ""),
     }));
 }
 
-/** Count NN-NNNNNN codes across selected files (any filename with a project code). */
+/** Normalize typed Project ID to base NN-NNNNNN for filename comparison. */
+export function normalizeTypedProjectBase(typedProjectId) {
+  const normalized = String(typedProjectId || "").trim().toLowerCase();
+  if (!normalized) return null;
+  const baseMatch = normalized.match(/^(\d{2}-\d{6})/);
+  return baseMatch ? baseMatch[1] : normalized;
+}
+
+/**
+ * Files whose project code (filename or folder) differs from the typed Project ID.
+ */
+export function findFilesWithProjectCodeMismatch(items, typedProjectId) {
+  const expected = normalizeTypedProjectBase(typedProjectId);
+  if (!expected) return [];
+
+  const mismatched = [];
+  for (const item of items) {
+    const relativePath = item.relativePath || item.file?.name || "";
+    const fileName = getBaseName(relativePath);
+    const code = extractProjectCodeFromPath(relativePath);
+    if (!code) continue;
+    if (code.toLowerCase() !== expected) {
+      mismatched.push({
+        relativePath,
+        fileName,
+        fileProjectCode: code,
+        expectedProjectCode: expected,
+      });
+    }
+  }
+  return mismatched;
+}
+
+/**
+ * Summary when the selection contains multiple distinct project codes.
+ * @returns {{ codes: { code: string, count: number }[] } | null}
+ */
+export function getMixedProjectCodesSummary(items) {
+  const counts = countProjectCodesInFiles(items);
+  if (counts.size <= 1) return null;
+  const codes = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([code, count]) => ({ code, count }));
+  return { codes };
+}
+
+/** Count NN-NNNNNN codes across selected files (filename or folder path). */
 function countProjectCodesInFiles(items) {
   const counts = new Map();
   for (const item of items) {
-    const name = getBaseName(item.relativePath || "");
-    const code = extractProjectCodeFromFileName(name);
+    const path = item.relativePath || item.file?.name || "";
+    const code = extractProjectCodeFromPath(path);
     if (code) counts.set(code, (counts.get(code) || 0) + 1);
   }
   return counts;
@@ -315,9 +379,10 @@ export function detectProjectIdMismatch(items, typedProjectId) {
 export function inferDominantManualCountProject(items) {
   const counts = new Map();
   for (const item of items) {
-    const name = getBaseName(item.relativePath || "");
+    const path = item.relativePath || item.file?.name || "";
+    const name = getBaseName(path);
     if (!name.toLowerCase().endsWith(".csv")) continue;
-    const code = extractProjectCodeFromFileName(name);
+    const code = extractProjectCodeFromPath(path);
     if (code) counts.set(code, (counts.get(code) || 0) + 1);
   }
   if (!counts.size) return null;

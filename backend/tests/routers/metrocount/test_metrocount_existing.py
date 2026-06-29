@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from starlette.requests import Request
 
 from app.routers import metrocount
-from app.processors.metrocount import MC_DIM_JOB_TRANS_SOURCES
+from app.metrocount.mc_parse import MC_DIM_JOB_TRANS_SOURCES
 
 
 def test_existing_check_matches_hash_stored_as_object_etag(monkeypatch) -> None:

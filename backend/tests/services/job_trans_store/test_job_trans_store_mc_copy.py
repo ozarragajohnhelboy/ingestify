@@ -6,9 +6,9 @@ import uuid
 from datetime import datetime
 from types import SimpleNamespace
 
-from app.models.generator import JobTrans
+from app.models.db import JobTrans
 from app.services import job_trans_store
-from app.services.metrocount_trans_object import metrocount_trans_object_mappings
+from app.metrocount.mc_trans_object import metrocount_trans_object_mappings
 
 
 class _Cursor:

@@ -5,15 +5,13 @@
 export const BT_DB_CHECK_ENABLED = true;
 export const BT_DATA_VISUAL_ENABLED = true;
 
+/** BT Validation Part 3 — Flow Compare (map + interval comparison). */
+export const BT_FLOW_COMPARE_ENABLED = false;
+
 /**
  * When true, re-uploads append to GCS as base(1).ext, base(2).ext, … (no blob replace).
  */
 export const BT_GCS_APPEND_ON_REUPLOAD = true;
-
-/**
- * MetroCount-style bulk plot: one async job per batch (COPY insert) instead of per-file /plot calls.
- */
-export const BT_BULK_PLOT_ENABLED = true;
 
 /** TRJ Analytics */
 export const TRJ_ANALYTICS_ENABLED = true;

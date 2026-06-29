@@ -145,6 +145,7 @@ function movementToDirectionToken(movement) {
   return token;
 }
 
+
 function fileDirectionToken(file) {
   const fromName = parseDirectionFileMeta(file?.file_name || file?.fileName)?.direction || "";
   if (fromName) return fromName;
@@ -179,6 +180,13 @@ function pickLatestFiles(files, keyFn) {
 function fileMatchesExportKind(file, selectedKind) {
   if (selectedKind === "all") return true;
   return inferMcFileKind(file) === selectedKind;
+}
+
+function reportKindLabel(kindValue) {
+  const normalized = String(kindValue || "").toLowerCase();
+  if (normalized === "class") return "Class Report";
+  if (normalized === "all") return "Class-Volume Report";
+  return "Volume Report";
 }
 
 function formatUploadCreatedAt(value) {
@@ -252,6 +260,8 @@ export default function McFilterBar({
   theme,
   analyticsRows,
   activeFile,
+  activeFileProjectId = "",
+  activeFileLocationId = "",
   kind,
   movementFilterOptions,
   lanes,
@@ -368,8 +378,22 @@ export default function McFilterBar({
     exportFormat === "json" ? ".json" :
     (exportFormat === "xlsx" || exportFormat === "excel" || useMultiSheetExport) ? ".xlsx" : ".csv";
 
-  const defaultFileBaseName = String(activeFile?.fileName || "metrocount-export")
-    .replace(/\.[^/.]+$/, "");
+  const defaultFileBaseName = (() => {
+    const projectId = String(activeFileProjectId || "").trim();
+    const locationId = String(activeFileLocationId || "").trim();
+    const reportLabel = reportKindLabel(resolvedExportKind);
+
+    if (useAllLocationsScope) {
+      return [projectId, reportLabel].filter(Boolean).join(" ").trim() || "metrocount-export";
+    }
+    if (useDirectionScope) {
+      const scopeLabel = projectId && locationId
+        ? `${projectId}-${locationId}`
+        : (projectId || locationId);
+      return [scopeLabel, reportLabel].filter(Boolean).join(" ").trim() || "metrocount-export";
+    }
+    return reportLabel;
+  })();
 
   // ── Active filter count badge ───────────────────────────────────────────────
   const activeFilterCount = [
@@ -430,8 +454,8 @@ export default function McFilterBar({
       await new Promise((r) => setTimeout(r, 100));
       const selectedFormat = isCsvOnlyMode ? "csv" : exportFormat;
       const filenameInput  = customFileName.trim();
-      const projectId      = String(activeFile?.projectId || "").trim();
-      const locationId     = String(activeFile?.locIndex  || "").trim();
+      const projectId = String(activeFileProjectId || "").trim();
+      const locationId = String(activeFileLocationId || "").trim();
       const locationKey    = normalizeLocationKey(locationId);
       const requestedKind  =
         resolvedExportKind === "all" ? "all"
@@ -543,7 +567,7 @@ export default function McFilterBar({
       const baseReport = {
         fileName: exportBase,
         projectId: projectId || "",
-        locId: activeFile?.locIndex ?? "",
+        locId: locationId,
         kind: requestedKind === "all" ? String(kind || "volume").toLowerCase() : requestedKind,
         exportKind: requestedKind,
         exportAllDirections: reportExportAllDirections,
@@ -577,11 +601,14 @@ export default function McFilterBar({
         }
         for (const locKey of locationKeys) {
           const locRows = byLocation.get(locKey) || [];
+          const perLocationName = filenameInput
+            ? `${filenameInput}_${locKey}`
+            : [`${projectId}-${locKey}`, reportKindLabel(requestedKind)].filter(Boolean).join(" ").trim();
           await runExport(locRows, {
             exportAllLocations: false,
             exportAllDirections: true,
             locId: locKey,
-          }, `${exportBase}_${locKey}`);
+          }, perLocationName || `${exportBase}_${locKey}`);
         }
       } else {
         await runExport(exportRows, {
@@ -600,8 +627,8 @@ export default function McFilterBar({
   const handleRawExport = async () => {
     setRawExportLoading(true);
     try {
-      const projectId = String(activeFile?.projectId || "").trim();
-      const locationId = String(activeFile?.locIndex || "").trim();
+      const projectId = String(activeFileProjectId || "").trim();
+      const locationId = String(activeFileLocationId || "").trim();
       const locationKey = normalizeLocationKey(locationId);
       const requestedKind =
         resolvedExportKind === "all" ? "all"

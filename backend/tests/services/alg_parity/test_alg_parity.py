@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from app.services.alg_parity import (
+from app.bt.bt_parse import (
     LOCATION_MOVEMENT_COLUMNS,
     apply_manual_count_folder_types,
     bike_entry_exit_from_movement,
@@ -177,7 +177,7 @@ def test_locations_list_uses_batch_csv_project_over_filename():
 
 
 def test_csv_uses_filename_project_when_path_differs():
-    from app.services.alg_parity import resolve_manual_count_project_code
+    from app.bt.bt_parse import resolve_manual_count_project_code
 
     code, warning = resolve_manual_count_project_code(
         "26-430064 Cars-001.csv",
@@ -214,7 +214,7 @@ def test_bikes_row_not_overwritten_by_cars_folder():
 
 
 def test_buses_csv_movements_get_bt_buses_not_bt_bikes():
-    from app.services.alg_parity import csv_count_type, infer_vehicle_types
+    from app.bt.bt_parse import csv_count_type, infer_vehicle_types
 
     vehicle_types = infer_vehicle_types(
         "26-430064 Buses-001.csv",

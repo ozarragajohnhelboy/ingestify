@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   buildBtDestinationPrefix,
+  extractProjectCodeFromPath,
+  findFilesWithProjectCodeMismatch,
+  getMixedProjectCodesSummary,
   isDecimalLocationIdInput,
   isBtFlowedCsvPath,
   isNumericProjectIdInput,
+  normalizeTypedProjectBase,
   parseProjectInput,
   sanitizeDecimalLocationIdInput,
   resolveBtManualCountCsvScope,
@@ -58,6 +62,67 @@ describe("isBtFlowedCsvPath", () => {
 
   it("rejects non-csv under Flowed", () => {
     expect(isBtFlowedCsvPath("26-430064/Flowed/notes/readme.txt")).toBe(false);
+  });
+});
+
+describe("normalizeTypedProjectBase", () => {
+  it("extracts base NN-NNNNNN from extended project id", () => {
+    expect(normalizeTypedProjectBase("26-430064-001")).toBe("26-430064");
+  });
+});
+
+describe("findFilesWithProjectCodeMismatch", () => {
+  it("flags files whose filename project code differs from typed id", () => {
+    const items = [
+      { relativePath: "26-450017 Cars-001.csv" },
+      { relativePath: "26-450017 Cars-002.csv" },
+      { relativePath: "25-140415 Bikes-001.csv" },
+    ];
+    const mismatched = findFilesWithProjectCodeMismatch(items, "26-450017");
+    expect(mismatched).toHaveLength(1);
+    expect(mismatched[0].fileName).toBe("25-140415 Bikes-001.csv");
+    expect(mismatched[0].fileProjectCode).toBe("25-140415");
+    expect(mismatched[0].expectedProjectCode).toBe("26-450017");
+  });
+
+  it("returns empty when all files match typed id", () => {
+    const items = [
+      { relativePath: "26-450017 Cars-001.csv" },
+      { relativePath: "26-450017 Bikes-001.csv" },
+    ];
+    expect(findFilesWithProjectCodeMismatch(items, "26-450017")).toEqual([]);
+  });
+
+  it("flags mismatched files in folder upload paths", () => {
+    const items = [
+      { relativePath: "26-450017/Cars/26-450017 Cars-001.csv" },
+      { relativePath: "26-450017/Bikes/25-140415 Bikes-001.csv" },
+    ];
+    const mismatched = findFilesWithProjectCodeMismatch(items, "26-450017");
+    expect(mismatched).toHaveLength(1);
+    expect(mismatched[0].fileProjectCode).toBe("25-140415");
+  });
+});
+
+describe("extractProjectCodeFromPath", () => {
+  it("reads project code from parent folder when filename has none", () => {
+    expect(extractProjectCodeFromPath("26-450017/Cars/data.csv")).toBe("26-450017");
+  });
+
+  it("prefers filename project code over folder", () => {
+    expect(extractProjectCodeFromPath("26-450017/Cars/25-140415 Bikes-001.csv")).toBe("25-140415");
+  });
+});
+
+describe("getMixedProjectCodesSummary", () => {
+  it("detects multiple project codes in one selection", () => {
+    const items = [
+      { relativePath: "26-450017 Cars-001.csv" },
+      { relativePath: "25-140415 Bikes-001.csv" },
+    ];
+    const summary = getMixedProjectCodesSummary(items);
+    expect(summary?.codes).toHaveLength(2);
+    expect(summary?.codes.map((row) => row.code).sort()).toEqual(["25-140415", "26-450017"]);
   });
 });
 

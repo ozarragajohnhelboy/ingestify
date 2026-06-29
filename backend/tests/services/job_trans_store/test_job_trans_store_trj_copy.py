@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from types import SimpleNamespace
 
-from app.models.generator import JobTrans
+from app.models.db import JobTrans
 from app.services import job_trans_store
 from app.services.trans_object_store import trans_object_mappings_from_rows, type_tokens
 

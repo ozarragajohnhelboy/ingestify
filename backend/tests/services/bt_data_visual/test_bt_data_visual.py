@@ -1,4 +1,4 @@
-﻿from app.services.bt_data_visual import _detect_sudden_drops
+﻿from app.bt.bt_data_visual import _detect_sudden_drops
 
 
 def test_sudden_drop_flags_v_shaped_spike() -> None:

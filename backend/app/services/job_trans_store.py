@@ -16,10 +16,15 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models.generator import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
+from app.models.db import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
 from app.services.project_identity import parse_project_code
-from app.services.metrocount_trans_object import insert_metrocount_trans_objects
-from app.services.trans_object_store import insert_trans_object_mappings, type_tokens
+from app.metrocount.mc_trans_object import insert_metrocount_trans_objects
+from app.services.trans_object_store import (
+    _dialect_name,
+    _raw_connection,
+    insert_trans_object_mappings,
+    type_tokens,
+)
 from app.services.vehicle_type_lookup import VehicleTypeResolver
 
 
@@ -75,6 +80,10 @@ _JOB_TRANS_COLUMN_PAYLOAD_KEYS = {
 _TRJ_BULK_INSERT_CHUNK_SIZE = 1000
 _TRJ_COPY_INSERT_CHUNK_SIZE = 5000
 _MC_COPY_INSERT_CHUNK_SIZE = 5000
+
+#BT COPY INSERT CHUNK SIZE
+_BT_COPY_INSERT_CHUNK_SIZE = 5000
+
 _TRJ_TRANS_OBJECT_FIELDS = {
     "entry_name",
     "exit_name",
@@ -135,7 +144,7 @@ def _is_bikes_row(row: dict) -> bool:
 
 
 def _tmc_entry_exit_from_movement(movement: str | None) -> dict[str, str] | None:
-    from app.services.csv_movement_columns import tmc_base_movement
+    from app.bt.bt_movement_columns import tmc_base_movement
 
     movement = str(movement or "").strip().upper()
     base = tmc_base_movement(movement) or movement
@@ -147,7 +156,7 @@ def _bike_entry_exit_from_movement(movement: str | None) -> dict[str, str] | Non
 
 
 def _is_peds_movement_row(row: dict) -> bool:
-    from app.services.csv_movement_columns import is_peds_movement
+    from app.bt.bt_movement_columns import is_peds_movement
 
     movement = str(row.get("movement") or "").strip().upper()
     if is_peds_movement(movement):
@@ -172,7 +181,7 @@ def apply_csv_entry_exit_for_row(
     entry_name = row.get("entry_name")
     exit_name = row.get("exit_name")
     if not _is_peds_movement_row(row):
-        from app.services.csv_movement_columns import parse_manual_count_movement
+        from app.bt.bt_movement_columns import parse_manual_count_movement
 
         parsed = parse_manual_count_movement(movement) or {}
         # Extra-leg columns already encode explicit approach/turn legs.
@@ -432,7 +441,7 @@ def create_mc_dim_job_trans(
     created_by: str | None = None,
 ) -> DimJobTrans:
     """One dim_job_trans row per MetroCount file (source=mc, trans_type=source_file)."""
-    from app.processors.metrocount import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
+    from app.metrocount.mc_parse import MC_DIM_JOB_TRANS_SOURCE, MC_DIM_JOB_TRANS_TYPE
 
     project = ensure_project(db, project_ref, created_by=created_by)
     row = DimJobTrans(
@@ -473,8 +482,8 @@ def ensure_mc_loc_id_for_file(
     """Ensure dim_loc for MetroCount site prefix; return (loc_id, loc_index)."""
     if not dim.proj_id or not filename:
         return None, None
-    from app.processors.metrocount import extract_mc_loc_index_from_filename
-    from app.services.db_plotter import ensure_dim_loc_for_metrocount
+    from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
+    from app.bt.bt_persist import ensure_dim_loc_for_metrocount
 
     loc_index = extract_mc_loc_index_from_filename(filename)
     if not loc_index:
@@ -1181,3 +1190,233 @@ def insert_mc_txt_transactions_bulk(
     inserted = _insert_mc_with_bulk_mappings(db, mappings)
     insert_metrocount_trans_objects(db, mappings)
     return inserted
+
+
+# ── BT manual-count CSV (same pattern as TRJ / MetroCount) ───────────────────
+
+_BT_TRANS_OBJECT_FIELDS = _TRJ_TRANS_OBJECT_FIELDS
+
+
+def _bt_movement_fallback(entry_name: str | None, exit_name: str | None) -> str | None:
+    entry = str(entry_name or "").strip().upper()
+    exit_ = str(exit_name or "").strip().upper()
+    mapping = {
+        ("N", "S"): "ST",
+        ("S", "N"): "NT",
+        ("E", "W"): "WT",
+        ("W", "E"): "ET",
+        ("N", "E"): "NL",
+        ("S", "W"): "SL",
+        ("E", "S"): "EL",
+        ("W", "N"): "WL",
+        ("N", "W"): "NR",
+        ("S", "E"): "SR",
+        ("E", "N"): "ER",
+        ("W", "S"): "WR",
+        ("N", "N"): "NU",
+        ("S", "S"): "SU",
+        ("E", "E"): "EU",
+        ("W", "W"): "WU",
+    }
+    return mapping.get((entry, exit_))
+
+
+def _ensure_bt_row_ids(batch: list[dict[str, Any]]) -> None:
+    for row in batch:
+        if not row.get("id"):
+            row["id"] = str(uuid.uuid4())
+
+
+def _bt_row_mapping(
+    *,
+    target: Any,
+    trans_id: str,
+    loc_id: str | None,
+    row: dict[str, Any],
+    sequence_index: int,
+    object_name: str,
+    created_by: str | None,
+    resolver: VehicleTypeResolver,
+) -> dict[str, Any]:
+    from app.bt.bt_parse import prepare_csv_row_for_insert
+
+    row_types, vehicle_type_id = resolver.resolve(row, object_name=object_name)
+    prepared = prepare_csv_row_for_insert(
+        row,
+        resolved_types=row_types,
+        object_name=object_name,
+    )
+    return {
+        "trans_id": trans_id,
+        "loc_id": loc_id,
+        "vehicle_type_id": vehicle_type_id,
+        "seq_idx": sequence_index,
+        "start_frame": prepared.get("start_frame"),
+        "end_frame": prepared.get("end_frame"),
+        "entry_name": prepared.get("entry_name"),
+        "exit_name": prepared.get("exit_name"),
+        "types": json.dumps(row_types) if row_types else None,
+        "interval_start": prepared.get("interval_start"),
+        "movement": prepared.get("movement")
+        or _bt_movement_fallback(prepared.get("entry_name"), prepared.get("exit_name")),
+        "count_value": prepared.get("count_value"),
+        "payload": json.dumps(prepared.get("payload"), default=str) if prepared.get("payload") else None,
+        "created_by": created_by,
+    }
+
+
+def build_bt_csv_mappings(
+    target: Any,
+    *,
+    trans_id: str,
+    loc_id: str | None,
+    rows: list[dict[str, Any]],
+    object_name: str,
+    created_by: str | None = None,
+) -> list[dict[str, Any]]:
+    """Build tbl_job_trans-ready rows for one parsed BT CSV file."""
+    resolver = VehicleTypeResolver(target, auto_register_bt_csv=True)
+    resolver.set_default_from_object_name(object_name)
+    return [
+        _bt_row_mapping(
+            target=target,
+            trans_id=trans_id,
+            loc_id=loc_id,
+            row=row,
+            sequence_index=idx,
+            object_name=object_name,
+            created_by=created_by,
+            resolver=resolver,
+        )
+        for idx, row in enumerate(rows)
+    ]
+
+
+def _insert_bt_with_copy(target: Any, batch: list[dict[str, Any]]) -> int:
+    if not batch or _dialect_name(target) != "postgresql":
+        return 0
+    raw_conn = _raw_connection(target)
+    if raw_conn is None:
+        return 0
+
+    copy_sql = (
+        "COPY tbl_job_trans "
+        "(job_txn_id, trans_id, loc_id, created_by, sequence_index, "
+        "start_frame, end_frame, interval_start, payload) "
+        "FROM STDIN WITH (FORMAT csv, NULL '', QUOTE '\"', ESCAPE '\"')"
+    )
+    inserted = 0
+    for start in range(0, len(batch), _BT_COPY_INSERT_CHUNK_SIZE):
+        chunk = batch[start : start + _BT_COPY_INSERT_CHUNK_SIZE]
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        for row in chunk:
+            interval_start = row.get("interval_start")
+            writer.writerow(
+                [
+                    str(row["id"]),
+                    str(row["trans_id"]),
+                    str(row["loc_id"]) if row.get("loc_id") else "",
+                    row.get("created_by") or "",
+                    row.get("seq_idx"),
+                    row.get("start_frame") if row.get("start_frame") is not None else "",
+                    row.get("end_frame") if row.get("end_frame") is not None else "",
+                    interval_start.isoformat() if interval_start else "",
+                    row.get("payload") or "",
+                ]
+            )
+        buffer.seek(0)
+        cursor = raw_conn.cursor()
+        try:
+            if not hasattr(cursor, "copy_expert"):
+                return 0
+            cursor.copy_expert(copy_sql, buffer)
+        finally:
+            cursor.close()
+        inserted += len(chunk)
+    return inserted
+
+
+def _insert_bt_with_execute(target: Any, batch: list[dict[str, Any]]) -> int:
+    if not batch or not hasattr(target, "execute"):
+        return 0
+    target.execute(
+        text("""
+            INSERT INTO tbl_job_trans (
+                job_txn_id, trans_id, loc_id, sequence_index,
+                start_frame, end_frame,
+                interval_start, payload, created_by
+            ) VALUES (
+                CAST(:id AS uuid),
+                CAST(:trans_id AS uuid),
+                CAST(:loc_id AS uuid),
+                :seq_idx,
+                :start_frame,
+                :end_frame,
+                :interval_start,
+                CAST(:payload AS jsonb),
+                :created_by
+            )
+        """),
+        batch,
+    )
+    return len(batch)
+
+
+def insert_bt_csv_transactions_batch(target: Any, batch: list[dict[str, Any]]) -> int:
+    """Insert pre-built BT CSV rows into tbl_job_trans + tbl_trans_object."""
+    if not batch:
+        return 0
+    _ensure_bt_row_ids(batch)
+    inserted = _insert_bt_with_copy(target, batch)
+    if inserted == len(batch):
+        insert_trans_object_mappings(target, batch)
+        return inserted
+
+    inserted = _insert_bt_with_execute(target, batch)
+    insert_trans_object_mappings(target, batch)
+    return inserted
+
+
+def insert_bt_csv_transactions(
+    target: Any,
+    *,
+    trans_id: str,
+    loc_id: str | None,
+    rows: list[dict[str, Any]],
+    object_name: str,
+    created_by: str | None = None,
+) -> int:
+    """Parse-ready BT row dicts → mappings → tbl_job_trans + trans_object (single file)."""
+    batch = build_bt_csv_mappings(
+        target,
+        trans_id=trans_id,
+        loc_id=loc_id,
+        rows=rows,
+        object_name=object_name,
+        created_by=created_by,
+    )
+    return insert_bt_csv_transactions_batch(target, batch)
+
+
+def insert_bt_csv_transactions_bulk(
+    target: Any,
+    *,
+    groups: list[tuple[str, str | None, list[dict[str, Any]], str]],
+    created_by: str | None = None,
+) -> int:
+    """Bulk BT CSV plot: merge many files into one COPY (MetroCount bulk pattern)."""
+    batch: list[dict[str, Any]] = []
+    for trans_id, loc_id, rows, object_name in groups:
+        if rows:
+            batch.extend(
+                build_bt_csv_mappings(
+                    target,
+                    trans_id=trans_id,
+                    loc_id=loc_id,
+                    rows=rows,
+                    object_name=object_name,
+                    created_by=created_by,
+                )
+            )
+    return insert_bt_csv_transactions_batch(target, batch)

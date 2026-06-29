@@ -1,43 +1,38 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
 import logging
+import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response, StreamingResponse
 from google.api_core.exceptions import NotFound
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.db import get_db
+from app.db import get_db, get_session_factory
 from app.rate_limit import limiter
 from app.config import get_settings
-from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
-from app.services.async_jobs import (
-    build_idempotency_key,
-    create_async_job,
-    find_async_job_by_idempotency_key,
-    request_async_job_abandon_for_retry,
-    set_async_job_status,
-)
 from app.services.gcs_client import get_gcs_client
-from app.services.rabbitmq_client import publish_message
-from app.services.raw_ingest import validate_trj_payload_schema
-from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
-from app.services.trj_report_export import (
+from app.trj.trj_parse import validate_trj_payload_schema
+from app.trj.trj_validate import validate_latest_trj_job_trans
+from app.trj.trj_export import (
     build_trj_class_report,
     build_trj_speed_report,
     build_trj_volume_report,
 )
-from app.services.trj_ingest import (
+from app.trj.trj_jobs import (
     build_trj_source_prefix,
     find_trj_blobs,
-    ingest_trj_files_to_database,
     load_trj_payload_from_blob,
     no_trj_files_message,
     trj_blobs_exist,
 )
+from app.trj.ingestify.jobs import ingest_trj_files_async
 
 router = APIRouter(prefix="/api/trj-ingest", tags=["trj-ingest"])
 logger = logging.getLogger(__name__)
@@ -64,10 +59,6 @@ class TrjIngestRequest(BaseModel):
     location_id: str = Field(..., min_length=1)
     source_prefix: str | None = None
     source_prefixes: list[str] | None = None
-    # Set by an explicit client retry: abandon any in-flight run that shares this
-    # idempotency key and start a brand new transaction from zero, rather than
-    # resuming the existing one.
-    force_new: bool = False
 
 """
 Description: Response model returned by the TRJ ingest endpoint.
@@ -150,6 +141,9 @@ class TrjExportRequest(BaseModel):
     location_id: str = ""
     run_trans_id: str | None = None
     kind: str = "volume"
+    # Bikes are non-FHWA and excluded from exports by default; True folds bicycle
+    # counts into Volume/Class and keeps bicycle rows in the Speed listing.
+    include_bikes: bool = False
 
 
 class TrjValidationIssueItem(BaseModel):
@@ -405,6 +399,7 @@ def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
             project_code=str(body.project_id or "").strip(),
             location_id=str(body.location_id or "").strip(),
             run_trans_id=body.run_trans_id,
+            include_bikes=bool(body.include_bikes),
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -417,7 +412,8 @@ def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
-            "Access-Control-Expose-Headers": "Content-Disposition",
+            "Content-Length": str(len(content)),
+            "Access-Control-Expose-Headers": "Content-Disposition, Content-Length",
         },
     )
 
@@ -450,11 +446,12 @@ Output:
 """
 @router.post("", response_model=TrjIngestResponse)
 @limiter.limit(_RL_TRJ_INGEST)
-def ingest_trj_endpoint(
+async def ingest_trj_endpoint(
     request: Request,
     body: TrjIngestRequest,
     db: Session = Depends(get_db),
 ) -> TrjIngestResponse:
+    del db
     logger.info(
         "TRJ ingest requested: project_id=%s location_id=%s source_prefix=%s",
         body.project_id,
@@ -463,15 +460,18 @@ def ingest_trj_endpoint(
     )
 
     try:
-        result = ingest_trj_files_to_database(
-            db,
+        startup_error = getattr(request.app.state, "ingestify_startup_error", None)
+        if startup_error:
+            raise HTTPException(status_code=503, detail=f"TRJ ingest unavailable: {startup_error}")
+        runtime = getattr(request.app.state, "ingestify_runtime", None)
+        result = await ingest_trj_files_async(
             project_id=body.project_id,
             location_id=body.location_id,
             source_prefix=body.source_prefix,
             source_prefixes=body.source_prefixes,
+            created_by=getattr(request.state, "created_by", None),
+            runtime=runtime,
         )
-
-        db.commit()
 
         logger.info(
             "TRJ ingest completed: files=%s rows=%s source_prefix=%s",
@@ -483,22 +483,106 @@ def ingest_trj_endpoint(
         return TrjIngestResponse(**result)
 
     except FileNotFoundError as exc:
-        db.rollback()
         logger.warning("TRJ ingest failed, no files found: %s", exc)
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     except ValueError as exc:
-        db.rollback()
         logger.warning("TRJ ingest validation failed: %s", exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     except Exception as exc:
-        db.rollback()
         logger.exception("TRJ ingest failed")
         raise HTTPException(
             status_code=500,
             detail=f"TRJ ingest failed: {exc}",
         ) from exc
+
+
+@router.post("/stream")
+@limiter.limit(_RL_TRJ_INGEST)
+async def ingest_trj_stream_endpoint(
+    request: Request,
+    body: TrjIngestRequest,
+) -> StreamingResponse:
+    """Stream TRJ ingest progress as NDJSON, then the final result."""
+    startup_error = getattr(request.app.state, "ingestify_startup_error", None)
+    if startup_error:
+        raise HTTPException(status_code=503, detail=f"TRJ ingest unavailable: {startup_error}")
+    runtime = getattr(request.app.state, "ingestify_runtime", None)
+
+    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+    disconnected = {"flag": False}
+
+    def progress_callback(progress: dict[str, Any]) -> None:
+        queue.put_nowait(("progress", progress))
+
+    async def watch_disconnect() -> None:
+        while not disconnected["flag"]:
+            if await request.is_disconnected():
+                disconnected["flag"] = True
+                return
+            await asyncio.sleep(0.5)
+
+    async def run_ingest() -> None:
+        try:
+            result = await ingest_trj_files_async(
+                project_id=body.project_id,
+                location_id=body.location_id,
+                source_prefix=body.source_prefix,
+                source_prefixes=body.source_prefixes,
+                created_by=getattr(request.state, "created_by", None),
+                runtime=runtime,
+                progress_callback=progress_callback,
+                cancel_check=lambda: disconnected["flag"],
+            )
+            await queue.put(("result", result))
+        except InterruptedError:
+            await queue.put(("error", {"status": 499, "detail": "TRJ ingest canceled by user."}))
+        except FileNotFoundError as exc:
+            await queue.put(("error", {"status": 404, "detail": str(exc)}))
+        except ValueError as exc:
+            await queue.put(("error", {"status": 400, "detail": str(exc)}))
+        except Exception as exc:
+            logger.exception("TRJ stream ingest failed")
+            await queue.put(("error", {"status": 500, "detail": f"TRJ ingest failed: {exc}"}))
+
+    async def event_generator():
+        disconnect_task = asyncio.create_task(watch_disconnect())
+        ingest_task = asyncio.create_task(run_ingest())
+        try:
+            while True:
+                if disconnected["flag"]:
+                    ingest_task.cancel()
+                    break
+                try:
+                    event_type, payload = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    if ingest_task.done():
+                        break
+                    continue
+                line = json.dumps({"event": event_type, "data": payload}, default=str)
+                yield f"{line}\n"
+                if event_type in {"result", "error"}:
+                    break
+        finally:
+            disconnected["flag"] = True
+            disconnect_task.cancel()
+            if not ingest_task.done():
+                ingest_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await disconnect_task
+            with contextlib.suppress(asyncio.CancelledError):
+                await ingest_task
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/detect", response_model=TrjDetectResponse)
@@ -567,114 +651,116 @@ def detect_trj_files_endpoint(
     )
 
 
-@router.post("/async", response_model=AsyncJobAcceptedResponse, status_code=202)
+class TrjFileUploadResponse(BaseModel):
+    accepted: int
+    trans_id: str
+    file_type: str = "trj"
+    source_file: str
+    written_job_rows: int
+    message: str
+
+
+@router.post("/upload/trj", response_model=TrjFileUploadResponse)
 @limiter.limit(_RL_TRJ_INGEST)
-def ingest_trj_endpoint_async(
+async def upload_trj_file_endpoint(
     request: Request,
-    body: TrjIngestRequest,
-    db: Session = Depends(get_db),
-) -> AsyncJobAcceptedResponse:
-    source_prefixes = body.source_prefixes or ([body.source_prefix] if body.source_prefix else [])
-    if not source_prefixes:
-        source_prefixes = [
-            build_trj_source_prefix(
-                project_id=body.project_id,
-                location_id=body.location_id,
-            )
-        ]
-    source_prefixes = [str(p or "").strip() for p in source_prefixes if str(p or "").strip()]
-    idempotency_payload = {
-        "project_id": body.project_id,
-        "location_id": body.location_id,
-        "source_prefix": body.source_prefix,
-        "source_prefixes": source_prefixes,
-    }
-    idempotency_key = build_idempotency_key(AsyncJobType.TRJ_INGEST, idempotency_payload)
-    existing_job = find_async_job_by_idempotency_key(db, idempotency_key=idempotency_key)
-    if existing_job is not None:
-        try:
-            existing_status = AsyncJobStatus(existing_job.status)
-        except ValueError:
-            existing_status = None
-        active = existing_status not in {None, AsyncJobStatus.COMPLETED, AsyncJobStatus.FAILED, AsyncJobStatus.CANCELED}
-        if active and body.force_new:
-            # Explicit retry: stop the in-flight run (the worker treats FAILED like
-            # a cancel and bails) so a fresh transaction is created below. This
-            # covers the case where the client never learned the job id because the
-            # original accept response was lost with the dropped connection.
-            request_async_job_abandon_for_retry(
-                db,
-                job_id=str(existing_job.trans_id),
-                reason="Abandoned by client retry so a fresh TRJ run can start.",
-            )
-            db.commit()
-        elif active:
-            return AsyncJobAcceptedResponse(
-                job_id=str(existing_job.trans_id),
-                status=existing_status,
-                queue=settings.queue_db,
-                request_id=getattr(request.state, "correlation_id", "unknown"),
-            )
-    # Cheap existence probe only — the worker does the one authoritative listing.
-    # Avoids materializing every object under the folder on the request path.
-    if not trj_blobs_exist(source_prefixes=source_prefixes):
-        raise HTTPException(
-            status_code=404,
-            detail=no_trj_files_message(
-                project_id=body.project_id,
-                location_id=body.location_id,
-                source_prefix=";".join(source_prefixes),
-            ),
+    file: UploadFile = File(...),
+    created_by: str = Form(default="trj_api"),
+    trans_id: str | None = Form(default=None),
+    include_raw_segment_b64: bool = Form(default=False),
+    project_id: str = Form(default=""),
+    location_id: str = Form(default=""),
+) -> TrjFileUploadResponse:
+    """Single-file TRJ upload."""
+    startup_error = getattr(request.app.state, "ingestify_startup_error", None)
+    if startup_error:
+        raise HTTPException(status_code=503, detail=f"TRJ ingest unavailable: {startup_error}")
+
+    filename = (file.filename or "").strip()
+    if not filename.lower().endswith(".trj"):
+        raise HTTPException(status_code=400, detail="Only .trj files are supported")
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Empty file")
+
+    from app.trj.ingestify.runtime import build_trj_form_from_bytes_worker, get_ingestify_runtime
+    from app.trj.ingestify.dimension_context import prepare_trj_dimension_context
+    from app.trj.ingestify.trj_publish import publish_trj_upload_form
+    from app.trj.ingestify.jobs import _create_trj_ingest_run, _finalize_trj_ingest_run
+
+    runtime = getattr(request.app.state, "ingestify_runtime", None) or get_ingestify_runtime()
+    loop = asyncio.get_running_loop()
+    upload_form = await loop.run_in_executor(
+        runtime.parse_pool,
+        build_trj_form_from_bytes_worker,
+        filename,
+        file_bytes,
+        created_by,
+        include_raw_segment_b64,
+    )
+    if not upload_form.validation_status:
+        raise HTTPException(status_code=400, detail="; ".join(upload_form.validation_errors))
+
+    session = get_session_factory()()
+    try:
+        dim_context = prepare_trj_dimension_context(
+            session,
+            form=upload_form,
+            created_by=created_by,
+            project_id=project_id,
+            location_id=location_id,
+        )
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+    resolved_trans_id = uuid.UUID(trans_id) if trans_id else uuid.uuid4()
+
+    # Parent the file to a trj_ingest_run row so DB validation / export / analytics
+    # (all keyed on parent_trans_id / trans_type='trj_ingest_run') can find it.
+    # Only meaningful when a project + location were provided to resolve a run.
+    parent_run_id = None
+    if project_id.strip() and location_id.strip():
+        parent_run_id = _create_trj_ingest_run(
+            get_session_factory(),
+            project_id=project_id.strip(),
+            location_id=location_id.strip(),
+            source_prefix=filename,
+            total_files=1,
+            created_by=created_by,
         )
 
-    run = create_async_job(
-        db,
-        job_type=AsyncJobType.TRJ_INGEST,
-        correlation_id=getattr(request.state, "correlation_id", "unknown"),
-        idempotency_key=idempotency_key,
-        payload={
-            "project_id": body.project_id,
-            "location_id": body.location_id,
-            "source_prefix": body.source_prefix,
-            "source_prefixes": source_prefixes,
-        },
-        project_ref=body.project_id,
-        created_by=getattr(request.state, "created_by", None),
+    write_result = publish_trj_upload_form(
+        form=upload_form,
+        pubsub=runtime.pubsub,
+        trans_id=resolved_trans_id,
+        parent_trans_id=parent_run_id,
+        created_by=created_by,
+        wait_for_ack=True,
+        loc_id=dim_context["loc_id"],
+        proj_id=dim_context["proj_id"],
+        project_code=dim_context["project_code"],
+        vehicle_type_ids=dim_context["vehicle_type_ids"],
     )
-    envelope = AsyncJobEnvelope(
-        job_id=str(run.trans_id),
-        job_type=AsyncJobType.TRJ_INGEST,
-        correlation_id=getattr(request.state, "correlation_id", "unknown"),
-        idempotency_key=idempotency_key,
-    )
-    try:
-        # TRJ ingest is processed by the DB worker; publish straight to the DB
-        # queue instead of routing through the transaction worker (which only
-        # forwards TRJ jobs), removing one queue hop from the 0% startup window.
-        set_async_job_status(db, job_id=str(run.trans_id), status=AsyncJobStatus.DB_QUEUED)
-        db.commit()
-        publish_message(settings.queue_db, envelope.model_dump(mode="json"))
-    except Exception as exc:
-        db.rollback()
-        try:
-            set_async_job_status(
-                db,
-                job_id=str(run.trans_id),
-                status=AsyncJobStatus.FAILED,
-                error=f"Queue unavailable for async processing: {exc}",
-                error_stage="enqueue",
-                error_code="QUEUE_CONNECTION_ERROR",
-            )
-            db.commit()
-        except Exception:
-            db.rollback()
-            logger.exception("TRJ async enqueue failure status update failed")
-        logger.exception("TRJ async enqueue failed")
-        raise HTTPException(status_code=503, detail=f"Queue unavailable for async processing: {exc}") from exc
 
-    return AsyncJobAcceptedResponse(
-        job_id=str(run.trans_id),
-        status=AsyncJobStatus.DB_QUEUED,
-        queue=settings.queue_db,
-        request_id=getattr(request.state, "correlation_id", "unknown"),
+    if parent_run_id is not None:
+        _finalize_trj_ingest_run(
+            get_session_factory(),
+            run_id=parent_run_id,
+            status="completed",
+            trj_file_count=1,
+            trajectory_count=int(write_result.get("job_rows") or 0),
+            skipped_file_count=0,
+        )
+
+    return TrjFileUploadResponse(
+        accepted=1,
+        trans_id=str(resolved_trans_id),
+        source_file=filename,
+        written_job_rows=int(write_result.get("job_rows") or 0),
+        message=f"Queued {write_result.get('job_rows', 0)} trajectory rows.",
     )

@@ -13,26 +13,22 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.rate_limit import limiter
-from app.services.async_contracts import AsyncJobAcceptedResponse, AsyncJobEnvelope, AsyncJobStatus, AsyncJobType
-from app.services.async_jobs import build_idempotency_key, create_async_job, set_async_job_status
 from app.services.gcs_client import (
     create_resumable_upload_session_url,
     ensure_bucket_exists,
     upload_blob,
 )
-from app.services.bt_upload_paths import (
+from app.bt.bt_paths import (
     is_valid_bt_csv_validation_path,
     is_plottable_csv_object_path,
     normalize_plottable_object_path,
 )
-from app.services.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
-from app.services.bt_job_trans_validate import validate_job_trans_batch
-from app.services.bt_data_visual import get_data_visual_series
-from app.services.bt_plot_bulk import execute_bt_plot_bulk
-from app.services.upload_plot_jobs import execute_plot_job
+from app.bt.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
+from app.bt.bt_validate import validate_job_trans_batch
+from app.bt.bt_data_visual import get_data_visual_series
+from app.bt.ingestify.plot_jobs import execute_bt_plot_bulk_async
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
-from app.services.rabbitmq_client import publish_message
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 settings = get_settings()
@@ -105,28 +101,6 @@ class ResumableInitResponse(BaseModel):
     object_name: str
     gcs_uri: str
     max_file_bytes: int
-    request_id: str
-
-
-class PlotRequest(BaseModel):
-    gcs_uri: str = Field(..., description="Full gs:// URI of the uploaded object")
-    object_name: str = Field(..., description="Relative path used during upload, e.g. Manual-counts/Cars/file.csv")
-    destination_prefix: str = Field("", description="GCS prefix without leading/trailing slashes")
-    plot_project_code: str | None = Field(
-        None,
-        description="Optional NN-NNNNNN project for Locations List dim_loc (dominant CSV project in batch)",
-    )
-    content_b64: str | None = Field(
-        None,
-        description="Optional file bytes (base64). When set, plot uses these bytes instead of downloading from GCS.",
-    )
-
-
-class PlotResponse(BaseModel):
-    plotted: bool
-    table: str | None
-    rows_inserted: int
-    skipped_reason: str | None
     request_id: str
 
 
@@ -250,6 +224,9 @@ class JobTransFileIssues(BaseModel):
     negative_count_cells: list[JobTransIssueItem] = Field(default_factory=list)
     invalid_numeric_cells: list[JobTransIssueItem] = Field(default_factory=list)
     invalid_time_rows: list[JobTransIssueItem] = Field(default_factory=list)
+    unknown_columns: list[JobTransIssueItem] = Field(default_factory=list)
+    duplicate_time_rows: list[JobTransIssueItem] = Field(default_factory=list)
+    duplicate_column_headers: list[JobTransIssueItem] = Field(default_factory=list)
     null_count_values: list[JobTransIssueItem] = Field(default_factory=list)
     db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
     validation_incomplete: list[JobTransIssueItem] = Field(default_factory=list)
@@ -696,108 +673,6 @@ async def upload_files(
     )
 
 
-@router.post("/plot", response_model=PlotResponse)
-@limiter.limit(_RL_PLOT)
-async def plot_uploaded_file(request: Request, body: PlotRequest) -> PlotResponse:
-    """
-    Download a just-uploaded file from GCS and plot its data to the database.
-
-    Called by the frontend after each eligible file finishes uploading.
-    GCS errors or DB errors are returned as plotted=False (never raise 5xx).
-    """
-    plot_bytes: bytes | None = None
-    if body.content_b64:
-        try:
-            plot_bytes = decode_validation_b64(body.content_b64)
-        except ValueError as exc:
-            raise _err(400, "INVALID_PLOT_CONTENT", str(exc), request) from exc
-
-    outcome = execute_plot_job(
-        gcs_uri=body.gcs_uri,
-        object_name=body.object_name,
-        destination_prefix=body.destination_prefix,
-        plot_project_code=body.plot_project_code,
-        created_by=getattr(request.state, "created_by", None),
-        file_bytes=plot_bytes,
-    )
-    _log_event(
-        request,
-        "plot_done",
-        object_name=body.object_name,
-        plot_type=outcome.get("plot_type"),
-        plotted=outcome["plotted"],
-        table=outcome.get("table"),
-        rows_inserted=outcome.get("rows_inserted", 0),
-        skipped_reason=outcome.get("skipped_reason"),
-        duration_ms=outcome.get("duration_ms"),
-        fast_path=outcome.get("fast_path", False),
-    )
-    return PlotResponse(
-        plotted=outcome["plotted"],
-        table=outcome.get("table"),
-        rows_inserted=outcome.get("rows_inserted", 0),
-        skipped_reason=outcome.get("skipped_reason"),
-        request_id=_cid(request),
-    )
-
-
-@router.post("/plot/async", response_model=AsyncJobAcceptedResponse, status_code=202)
-@limiter.limit(_RL_PLOT)
-async def plot_uploaded_file_async(
-    request: Request,
-    body: PlotRequest,
-    db: Session = Depends(get_db),
-) -> AsyncJobAcceptedResponse:
-    plot_payload = {
-        "gcs_uri": body.gcs_uri,
-        "object_name": body.object_name,
-        "destination_prefix": body.destination_prefix,
-        "plot_project_code": body.plot_project_code,
-    }
-    run = create_async_job(
-        db,
-        job_type=AsyncJobType.UPLOAD_PLOT,
-        correlation_id=_cid(request),
-        idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT, plot_payload),
-        payload=plot_payload,
-        created_by=getattr(request.state, "created_by", None),
-    )
-    envelope = AsyncJobEnvelope(
-        job_id=str(run.trans_id),
-        job_type=AsyncJobType.UPLOAD_PLOT,
-        correlation_id=_cid(request),
-        idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT, plot_payload),
-        payload=plot_payload,
-    )
-    try:
-        db.commit()
-        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
-    except Exception as exc:
-        db.rollback()
-        try:
-            set_async_job_status(
-                db,
-                job_id=str(run.trans_id),
-                status=AsyncJobStatus.FAILED,
-                error=f"Queue unavailable for async processing: {exc}",
-                error_stage="enqueue",
-                error_code="QUEUE_CONNECTION_ERROR",
-            )
-            db.commit()
-        except Exception:
-            db.rollback()
-            logger.exception("Upload plot async enqueue failure status update failed")
-        logger.exception("Upload plot async enqueue failed")
-        raise _err(503, "QUEUE_UNAVAILABLE", f"Queue unavailable for async processing: {exc}", request) from exc
-
-    return AsyncJobAcceptedResponse(
-        job_id=str(run.trans_id),
-        status=AsyncJobStatus.QUEUED,
-        queue=settings.queue_transaction,
-        request_id=_cid(request),
-    )
-
-
 def _plot_bulk_payload(body: PlotBulkRequest) -> dict[str, Any]:
     return {
         "destination_prefix": body.destination_prefix,
@@ -809,12 +684,17 @@ def _plot_bulk_payload(body: PlotBulkRequest) -> dict[str, Any]:
 @router.post("/plot/bulk", response_model=PlotBulkResponse)
 @limiter.limit(_RL_PLOT)
 async def plot_uploaded_files_bulk(request: Request, body: PlotBulkRequest) -> PlotBulkResponse:
-    """Plot many BT files in one request (MetroCount-style batch + COPY for CSV rows)."""
-    outcome = execute_bt_plot_bulk(
+    """Plot many BT files in one sync request (ingestify InsertPubSub for CSV rows)."""
+    startup_error = getattr(request.app.state, "ingestify_startup_error", None)
+    if startup_error:
+        raise _err(503, "INGEST_UNAVAILABLE", f"BT plot unavailable: {startup_error}", request)
+    runtime = getattr(request.app.state, "ingestify_runtime", None)
+    outcome = await execute_bt_plot_bulk_async(
         items=_plot_bulk_payload(body)["items"],
         destination_prefix=body.destination_prefix,
         plot_project_code=body.plot_project_code,
         created_by=getattr(request.state, "created_by", None),
+        runtime=runtime,
     )
     _log_event(
         request,
@@ -832,58 +712,5 @@ async def plot_uploaded_files_bulk(request: Request, body: PlotBulkRequest) -> P
         total_inserted=outcome["total_inserted"],
         files=[PlotBulkFileResult(**row) for row in outcome["files"]],
         duration_ms=outcome.get("duration_ms", 0),
-        request_id=_cid(request),
-    )
-
-
-@router.post("/plot/bulk/async", response_model=AsyncJobAcceptedResponse, status_code=202)
-@limiter.limit(_RL_PLOT)
-async def plot_uploaded_files_bulk_async(
-    request: Request,
-    body: PlotBulkRequest,
-    db: Session = Depends(get_db),
-) -> AsyncJobAcceptedResponse:
-    """Queue one async job for an entire BT plot batch (MetroCount bulk/async pattern)."""
-    bulk_payload = _plot_bulk_payload(body)
-    run = create_async_job(
-        db,
-        job_type=AsyncJobType.UPLOAD_PLOT_BULK,
-        correlation_id=_cid(request),
-        idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT_BULK, bulk_payload),
-        payload=bulk_payload,
-        created_by=getattr(request.state, "created_by", None),
-    )
-    envelope = AsyncJobEnvelope(
-        job_id=str(run.trans_id),
-        job_type=AsyncJobType.UPLOAD_PLOT_BULK,
-        correlation_id=_cid(request),
-        idempotency_key=build_idempotency_key(AsyncJobType.UPLOAD_PLOT_BULK, bulk_payload),
-        payload=bulk_payload,
-    )
-    try:
-        db.commit()
-        publish_message(settings.queue_transaction, envelope.model_dump(mode="json"))
-    except Exception as exc:
-        db.rollback()
-        try:
-            set_async_job_status(
-                db,
-                job_id=str(run.trans_id),
-                status=AsyncJobStatus.FAILED,
-                error=f"Queue unavailable for async processing: {exc}",
-                error_stage="enqueue",
-                error_code="QUEUE_CONNECTION_ERROR",
-            )
-            db.commit()
-        except Exception:
-            db.rollback()
-            logger.exception("Upload plot bulk async enqueue failure status update failed")
-        logger.exception("Upload plot bulk async enqueue failed")
-        raise _err(503, "QUEUE_UNAVAILABLE", f"Queue unavailable for async processing: {exc}", request) from exc
-
-    return AsyncJobAcceptedResponse(
-        job_id=str(run.trans_id),
-        status=AsyncJobStatus.QUEUED,
-        queue=settings.queue_transaction,
         request_id=_cid(request),
     )

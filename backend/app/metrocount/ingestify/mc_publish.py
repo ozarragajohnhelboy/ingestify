@@ -1,0 +1,74 @@
+"""Publish MetroCount plot rows to InsertPubSub (ingestify_v2 parity)."""
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any
+
+from app.services.job_trans_store import _ensure_bt_row_ids
+from app.trj.ingestify.copy_models import TblJobTransCopy, TblTransObject
+
+
+def _as_uuid(value: Any) -> uuid.UUID | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    return uuid.UUID(str(value))
+
+
+def _payload_value(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
+def mc_mappings_to_copy_models(
+    batch: list[dict[str, Any]],
+) -> tuple[list[TblJobTransCopy], list[TblTransObject]]:
+    _ensure_bt_row_ids(batch)
+    parents: list[TblJobTransCopy] = []
+    children: list[TblTransObject] = []
+    for row in batch:
+        job_id = _as_uuid(row["id"])
+        if job_id is None:
+            raise ValueError("MetroCount mapping row missing job id")
+        parent = TblJobTransCopy(
+            trans_id=_as_uuid(row["trans_id"]),
+            job_txn_id=job_id,
+            loc_id=_as_uuid(row.get("loc_id")),
+            sequence_index=row.get("sequence_index"),
+            interval_start=row.get("interval_start"),
+            lane=row.get("lane"),
+            payload=_payload_value(row.get("payload")),
+            created_by=row.get("created_by"),
+        )
+        child = TblTransObject(
+            job_txn_id=job_id,
+            entry_name=row.get("entry_name"),
+            exit_name=row.get("exit_name"),
+            movement=row.get("movement"),
+            types=row.get("types"),
+            count_value=row.get("count_value"),
+            vehicle_type_id=_as_uuid(row.get("vehicle_type_id")),
+        )
+        parents.append(parent)
+        children.append(child)
+    return parents, children
+
+
+def publish_mc_batch(pubsub: Any, batch: list[dict[str, Any]]) -> int:
+    if not batch:
+        return 0
+    parents, children = mc_mappings_to_copy_models(batch)
+    pubsub.publish_many(parents, block=False, with_ack=False)
+    pubsub.publish_many(children, block=False, with_ack=False)
+    return len(parents)

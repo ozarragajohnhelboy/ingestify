@@ -20,6 +20,7 @@ import {
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
+  resolveActiveFileScopeIds,
 } from "./utils.js";
 
 const QUALITY_CATEGORIES = [
@@ -432,6 +433,10 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     () => analyticsRows.find((f) => f.id === fileId) ?? analyticsRows[0],
     [analyticsRows, fileId],
   );
+  const { projectId: activeFileProjectId, locationId: activeFileLocationId } = useMemo(
+    () => resolveActiveFileScopeIds(activeFile),
+    [activeFile],
+  );
   const activeTransId = String(
     activeFile?.transId
     || activeFile?.source_trans_id
@@ -458,7 +463,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     () => [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort(),
     [rawRows],
   );
-  const movementFilterOptions = fileHasDirectionToken ? ["all"] : (movements.length > 1 ? ["all", ...movements] : []);
+  const movementFilterOptions = (fileHasDirectionToken || movements.length <= 1)
+    ? []
+    : ["all", ...movements];
   const lanes = useMemo(
     () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
     [rawRows],
@@ -946,8 +953,8 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [rows, kind, intervalMinutes]);
 
   const dailyStatistics = useMemo(
-    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes }),
-    [rows, minIntervalMinutes],
+    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes, kind }),
+    [rows, minIntervalMinutes, kind],
   );
 
   const dataQuality = useMemo(() => {
@@ -999,7 +1006,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     dateRangeEnd, setDateRangeEnd,
     volumeRange, setVolumeRange,
     showAnomaliesOnly, setShowAnomaliesOnly,
-    activeFile, kind, rawRows, fileHasDirectionToken,
+    activeFile, activeFileProjectId, activeFileLocationId, kind, rawRows, fileHasDirectionToken,
     movements, movementFilterOptions, lanes, hideLaneFilter, directions, availableDates,
     rows, stats, timeData, classData, classTotalCount,
     heatmap, classTypeHourHeatmap, directionComparisonData, dayOfWeekData, peakHoursData, hourlyVolumeData,

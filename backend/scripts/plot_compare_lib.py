@@ -149,7 +149,7 @@ def parsed_csv_counts(
     object_name: str,
     filename: str,
 ) -> dict[tuple[str, str], int]:
-    from app.services.alg_parity import parse_csv_for_plot
+    from app.bt.bt_parse import parse_csv_for_plot
 
     _, rows = parse_csv_for_plot(file_bytes, object_name=object_name, filename=filename)
     return {count_key(r["interval_start"], r["movement"]): int(r.get("count_value") or 0) for r in rows}

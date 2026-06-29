@@ -32,7 +32,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import get_engine
-from app.models.generator import JobTrans, TransObject
+from app.models.db import JobTrans, TransObject
 from app.services.vehicle_type_seed import ensure_vehicle_type_schema
 
 

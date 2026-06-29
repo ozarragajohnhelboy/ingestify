@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { Brush, XAxis, YAxis } from "recharts";
 import {
   BT_LINE_CHART_LAYOUT,
@@ -35,15 +36,79 @@ export function BtLineChartYAxis({ axisColor }) {
   );
 }
 
-export function BtLineChartBrush({ accentStroke, d }) {
+export function BtLineChartBrush({
+  accentStroke,
+  d,
+  data = [],
+  startIndex = 0,
+  endIndex,
+  onChange,
+}) {
+  const orderRef = useRef(0);
+  const boundsRef = useRef({ min: Infinity, max: -Infinity });
+  const resolvedEndIndex = endIndex ?? Math.max(data.length - 1, 0);
+
+  orderRef.current = 0;
+  boundsRef.current = { min: Infinity, max: -Infinity };
+
+  const renderTraveller = (props) => {
+    const { x, y, width, height } = props;
+    const isStart = orderRef.current++ % 2 === 0;
+
+    const bounds = boundsRef.current;
+    bounds.min = Math.min(bounds.min, x);
+    bounds.max = Math.max(bounds.max, x + width);
+
+    const idx = isStart ? startIndex : resolvedEndIndex;
+    const label = data[Math.min(Math.max(idx, 0), Math.max(data.length - 1, 0))]?.label ?? "";
+
+    const pad = 4;
+    const leftRoom = x - bounds.min;
+    const rightRoom = bounds.max - (x + width);
+    const toRight = rightRoom >= leftRoom;
+
+    return (
+      <g>
+        <rect
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          rx={2}
+          fill={d ? "#0f172a" : "#f8fafc"}
+          stroke={accentStroke}
+          strokeWidth={1}
+        />
+        {label ? (
+          <text
+            x={toRight ? x + width + pad : x - pad}
+            y={y + height / 2}
+            textAnchor={toRight ? "start" : "end"}
+            dominantBaseline="central"
+            fontSize={10}
+            fill={accentStroke}
+            style={{ pointerEvents: "none" }}
+          >
+            {label}
+          </text>
+        ) : null}
+      </g>
+    );
+  };
+
   return (
     <Brush
+      className="bt-line-chart-brush"
       dataKey="label"
       height={BT_LINE_CHART_LAYOUT.brush.height}
       y={lineChartBrushY()}
       stroke={accentStroke}
       travellerWidth={8}
       fill={d ? "#0f172a" : "#f8fafc"}
+      startIndex={startIndex}
+      endIndex={resolvedEndIndex}
+      onChange={onChange}
+      traveller={renderTraveller}
     />
   );
 }

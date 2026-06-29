@@ -10,21 +10,16 @@ from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.db import get_engine
-from app.services.rabbitmq_admin import queue_health
-from app.services.bt_data_visual import get_data_visual_series
-from app.processors.metrocount import extract_mc_loc_index_from_filename
-from app.services.trj_job_trans_validate import validate_latest_trj_job_trans
-from app.services.metrocount_trans_object import fetch_metrocount_analytics_rows
+from app.bt.bt_data_visual import get_data_visual_series
+from app.bt.bt_paths import is_bt_flowed_csv_path, normalize_plot_object_name
+from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
+from app.trj.trj_validate import validate_latest_trj_job_trans
+from app.metrocount.mc_trans_object import fetch_metrocount_analytics_rows
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 settings = get_settings()
-
-
-class QueueHealthResponse(BaseModel):
-    broker: str
-    available: bool
-    errors: list[str]
-    queues: list[dict]
+_ANALYTICS_EXPLORER_FILE_LIMIT = 5000
+_ANALYTICS_EXPLORER_RECENT_FILE_LIMIT = 60
 
 
 class AppInfoResponse(BaseModel):
@@ -134,29 +129,96 @@ def _normalize_source(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
-def _available_upload_sources(conn: Any, *, proj_id: Any, loc_id: Any, loc_index: str) -> list[str]:
+def _available_upload_sources(
+    conn: Any,
+    *,
+    proj_id: Any,
+    project_code: str,
+    loc_id: Any,
+    loc_index: str,
+) -> list[str]:
+    path_fragment = f"{project_code}/{loc_index}/".lower()
     rows = conn.execute(
         text(
             """
-            SELECT DISTINCT LOWER(COALESCE(d.source, '')) AS source
-            FROM dim_job_trans d
-            WHERE d.proj_id = :proj_id
-              AND d.trans_type = 'source_file'
-              AND (
-                EXISTS (
-                  SELECT 1
-                  FROM tbl_job_trans t
-                  WHERE t.trans_id = d.trans_id
-                    AND t.loc_id = :loc_id
-                  LIMIT 1
+            WITH source_file_sources AS (
+              SELECT DISTINCT LOWER(COALESCE(d.source, '')) AS source
+              FROM dim_job_trans d
+              WHERE d.proj_id = :proj_id
+                AND d.trans_type = 'source_file'
+                AND (
+                  EXISTS (
+                    SELECT 1
+                    FROM tbl_job_trans t
+                    WHERE t.trans_id = d.trans_id
+                      AND t.loc_id = :loc_id
+                    LIMIT 1
+                  )
+                  OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
+                  OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
                 )
-                OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
-              )
+            ),
+            trj_run_sources AS (
+              SELECT 'trj' AS source
+              FROM dim_job_trans d
+              WHERE d.proj_id = :proj_id
+                AND d.trans_type = 'trj_ingest_run'
+                AND d.source = 'trj_upload_app'
+                AND COALESCE(d.payload->'extra_params'->>'project_id', :project_code) = :project_code
+                AND (
+                  d.payload->>'status' = 'completed'
+                  OR EXISTS (
+                    SELECT 1
+                    FROM dim_job_trans f
+                    JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                    WHERE f.parent_trans_id = d.trans_id
+                      AND f.trans_type = 'source_file'
+                      AND f.source = 'trj'
+                    LIMIT 1
+                  )
+                )
+                AND (
+                  d.payload->'extra_params'->>'location_id' = :loc_index
+                  OR POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(d.payload->>'source_prefix', ''), '\\', '/'))) > 0
+                  OR EXISTS (
+                    SELECT 1
+                    FROM dim_job_trans f
+                    JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                    WHERE f.parent_trans_id = d.trans_id
+                      AND f.trans_type = 'source_file'
+                      AND f.source = 'trj'
+                      AND t.loc_id = :loc_id
+                    LIMIT 1
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM dim_job_trans f
+                    WHERE f.parent_trans_id = d.trans_id
+                      AND f.trans_type = 'source_file'
+                      AND f.source = 'trj'
+                      AND POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                    LIMIT 1
+                  )
+                )
+              LIMIT 1
+            )
+            SELECT DISTINCT source
+            FROM (
+              SELECT source FROM source_file_sources
+              UNION ALL
+              SELECT source FROM trj_run_sources
+            ) sources
+            WHERE source <> ''
             ORDER BY source
             """
         ),
-        {"proj_id": proj_id, "loc_id": loc_id, "loc_index": loc_index},
+        {
+            "proj_id": proj_id,
+            "project_code": project_code,
+            "loc_id": loc_id,
+            "loc_index": loc_index,
+            "path_fragment": path_fragment,
+        },
     ).fetchall()
     return [source for (source,) in rows if source]
 
@@ -239,7 +301,11 @@ def _metrocount_dashboard_payload(
                 "loc_id": loc_id,
                 "loc_index": loc_index,
                 "include_all_locations": include_all_locations,
-                "row_limit": 2000 if include_all_locations else (500 if include_all_direction_files else 6),
+                "row_limit": (
+                    _ANALYTICS_EXPLORER_FILE_LIMIT
+                    if include_all_locations or include_all_direction_files
+                    else _ANALYTICS_EXPLORER_RECENT_FILE_LIMIT
+                ),
             },
         ).fetchall()
 
@@ -279,7 +345,40 @@ def _metrocount_dashboard_payload(
     }
 
 
-def _bt_dashboard_payload(*, project_code: str, proj_id: Any, loc_id: Any, loc_index: str) -> dict[str, Any]:
+def _bt_plottable_source_files(rows: list[tuple[Any, ...]]) -> list[tuple[str, str]]:
+    """Deduplicate latest BT CSV source objects and apply Flowed/csv-first scope."""
+    source_files: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for row in rows:
+        object_name = str(row[0] if row else "").strip()
+        trans_id = str(row[1] if row and len(row) > 1 else "").strip()
+        if not object_name or not trans_id:
+            continue
+        normalized = normalize_plot_object_name(object_name)
+        if not normalized.lower().endswith(".csv"):
+            continue
+        key = normalized.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        source_files.append((normalized, trans_id))
+
+    flowed = [row for row in source_files if is_bt_flowed_csv_path(row[0])]
+    return flowed or source_files
+
+
+def _bt_plottable_object_names(rows: list[tuple[Any, ...]]) -> list[str]:
+    return [object_name for object_name, _trans_id in _bt_plottable_source_files(rows)]
+
+
+def _bt_dashboard_payload(
+    *,
+    project_code: str,
+    proj_id: Any,
+    loc_id: Any,
+    loc_index: str,
+    include_all_direction_files: bool = False,
+) -> dict[str, Any]:
     engine = get_engine()
     if engine is None:
         return {"ok": False, "files": [], "error": "Database is not configured."}
@@ -287,8 +386,9 @@ def _bt_dashboard_payload(*, project_code: str, proj_id: Any, loc_id: Any, loc_i
         rows = conn.execute(
             text(
                 """
-                SELECT DISTINCT
-                  COALESCE(d.payload->>'object_name', d.file_name) AS object_name
+                SELECT
+                  COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
+                  d.trans_id::text
                 FROM dim_job_trans d
                 WHERE d.proj_id = :proj_id
                   AND d.source = 'csv'
@@ -305,31 +405,31 @@ def _bt_dashboard_payload(*, project_code: str, proj_id: Any, loc_id: Any, loc_i
                     OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
                     OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.payload->>'object_name', ''))) > 0
                   )
-                ORDER BY object_name
-                LIMIT 20
+                ORDER BY d.created_at DESC
+                LIMIT :row_limit
                 """
             ),
-            {"proj_id": proj_id, "loc_id": loc_id, "loc_index": loc_index},
+            {
+                "proj_id": proj_id,
+                "loc_id": loc_id,
+                "loc_index": loc_index,
+                "row_limit": (
+                    _ANALYTICS_EXPLORER_FILE_LIMIT
+                    if include_all_direction_files
+                    else _ANALYTICS_EXPLORER_RECENT_FILE_LIMIT
+                ),
+            },
         ).fetchall()
-    object_names = [str(row[0]) for row in rows if row and row[0]]
+    source_files = _bt_plottable_source_files(rows)
+    object_names = [object_name for object_name, _trans_id in source_files]
     if not object_names:
         return {"ok": False, "files": [], "error": "No matching BT uploads found."}
     return get_data_visual_series(
         project_code=project_code,
         destination_prefix="",
         object_names=object_names,
+        trans_ids_by_object_name={object_name: trans_id for object_name, trans_id in source_files},
     )
-
-
-@router.get("/queue-health", response_model=QueueHealthResponse)
-def read_queue_health() -> QueueHealthResponse:
-    queues = [
-        settings.queue_transaction,
-        settings.queue_db,
-        settings.queue_status,
-    ]
-    payload = queue_health(queues)
-    return QueueHealthResponse(**payload)
 
 
 @router.get("/auth-status")
@@ -388,7 +488,13 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
         proj_id, project_code, loc_id, loc_index = _resolve_project_and_location(
             conn, project_id=project_id, location_id=location_id
         )
-        available_sources = _available_upload_sources(conn, proj_id=proj_id, loc_id=loc_id, loc_index=loc_index)
+        available_sources = _available_upload_sources(
+            conn,
+            proj_id=proj_id,
+            project_code=project_code,
+            loc_id=loc_id,
+            loc_index=loc_index,
+        )
 
     available_upload_types = _available_upload_types_from_sources(available_sources)
 
@@ -416,7 +522,13 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
 
     if "bt" in available_upload_types:
         try:
-            bt = _bt_dashboard_payload(project_code=project_code, proj_id=proj_id, loc_id=loc_id, loc_index=loc_index)
+            bt = _bt_dashboard_payload(
+                project_code=project_code,
+                proj_id=proj_id,
+                loc_id=loc_id,
+                loc_index=loc_index,
+                include_all_direction_files=include_all_direction_files,
+            )
         except Exception as exc:
             bt = {"ok": False, "files": [], "error": f"BT analytics lookup failed: {exc}"}
     else:

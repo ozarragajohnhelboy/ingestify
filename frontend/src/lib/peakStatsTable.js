@@ -69,6 +69,43 @@ export const PEAK_BOUND_COLORS = {
 };
 
 const ALL_MOVEMENT_CODES = PEAK_STATS_DIRECTION_GROUPS.flatMap((g) => g.movements.map((m) => m.code));
+const KNOWN_MOVEMENT_CODES = new Set(ALL_MOVEMENT_CODES);
+
+/**
+ * Group and order turning movements N → S → E → W for line-graph direction pickers.
+ * @param {string[]} movements — movement codes present in the file
+ * @returns {{ groups: { id: string, label: string, options: { value: string, label: string }[] }[], ordered: string[] }}
+ */
+export function groupMovementsNsew(movements) {
+  const available = new Set(movements || []);
+  const groups = [];
+  const ordered = [];
+
+  PEAK_STATS_DIRECTION_GROUPS.forEach((group) => {
+    const codes = group.movements
+      .map((m) => m.code)
+      .filter((code) => available.has(code));
+    if (!codes.length) return;
+    groups.push({
+      id: group.id,
+      label: PEAK_BOUND_LABELS[group.id] || group.label,
+      options: codes.map((code) => ({ value: code, label: code })),
+    });
+    ordered.push(...codes);
+  });
+
+  const extra = (movements || []).filter((code) => !KNOWN_MOVEMENT_CODES.has(code) && available.has(code));
+  if (extra.length) {
+    groups.push({
+      id: "OTHER",
+      label: "Other",
+      options: extra.map((code) => ({ value: code, label: code })),
+    });
+    ordered.push(...extra);
+  }
+
+  return { groups, ordered };
+}
 
 export function formatIntervalClock12(label) {
   const text = String(label || "").trim();
@@ -250,4 +287,252 @@ export function buildPeakBoundSeries(table) {
   });
 
   return { intervals, bounds };
+}
+
+const BT_PEAK_HOUR_BLOCKS = [
+  { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 7 * 60, end: 9 * 60 },
+  { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 16 * 60, end: 18 * 60 },
+];
+const BT_PEAK_WINDOW_SLOTS = 4;
+
+function periodPeakBlock(periodId) {
+  if (periodId === "AM") return BT_PEAK_HOUR_BLOCKS.find((b) => b.key === "amPeak");
+  if (periodId === "PM") return BT_PEAK_HOUR_BLOCKS.find((b) => b.key === "pmPeak");
+  if (periodId === "NOON") {
+    return { key: "noon", label: "Noon", note: "11 AM – 1 PM", start: 11 * 60, end: 13 * 60 };
+  }
+  return null;
+}
+
+function filterRowsByPeriod(intervalRows, periodId) {
+  const preset = PERIOD_DEFAULTS[periodId];
+  if (!preset || !intervalRows?.length) return [];
+  const start = Math.min(preset.from, preset.to);
+  const end = Math.max(preset.from, preset.to);
+  return intervalRows.filter(
+    (row) => row.minutes != null && row.minutes >= start && row.minutes <= end,
+  );
+}
+
+function boundTotalAtRow(row, group) {
+  return sumRowCells(row, group.movements.map((m) => m.code));
+}
+
+function columnValueAtRow(row, colId, groups) {
+  if (colId === "TOTAL") return row.rowTotal;
+  const group = groups.find((g) => g.id === colId);
+  return group ? boundTotalAtRow(row, group) : null;
+}
+
+function bestPeakFifteenMin(inRange, colId, groups) {
+  let bestVal = -1;
+  let bestLabel = null;
+  inRange.forEach((row) => {
+    const v = columnValueAtRow(row, colId, groups);
+    if (v != null && v > bestVal) {
+      bestVal = v;
+      bestLabel = row.label;
+    }
+  });
+  if (bestLabel == null) return { peakFifteenMin: null, peakFifteenVol: null };
+  return {
+    peakFifteenMin: formatIntervalClock12(bestLabel),
+    peakFifteenVol: bestVal,
+  };
+}
+
+function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin) {
+  const inRange = intervalRows.filter(
+    (row) => row.minutes != null && row.minutes >= startMin && row.minutes < endMin,
+  );
+  const covered = inRange.length > 0;
+  if (!covered) {
+    return { covered: false, cols: {} };
+  }
+
+  const cols = {};
+  colIds.forEach((colId) => {
+    const volume = sumNumbers(inRange.map((row) => columnValueAtRow(row, colId, groups)));
+    let bestSum = -1;
+    let bestStart = -1;
+    if (inRange.length < BT_PEAK_WINDOW_SLOTS) {
+      bestStart = -1;
+      bestSum = -1;
+    } else {
+      for (let i = 0; i <= inRange.length - BT_PEAK_WINDOW_SLOTS; i += 1) {
+        const window = inRange.slice(i, i + BT_PEAK_WINDOW_SLOTS);
+        const sum = sumNumbers(window.map((row) => columnValueAtRow(row, colId, groups)));
+        if (sum > bestSum) {
+          bestSum = sum;
+          bestStart = i;
+        }
+      }
+    }
+    const peakFifteen = bestPeakFifteenMin(inRange, colId, groups);
+    const hasPeakHour = bestStart >= 0 && bestSum > 0;
+    cols[colId] = {
+      volume,
+      peakHour: hasPeakHour ? formatIntervalClock12(inRange[bestStart].label) : null,
+      peakVolume: hasPeakHour ? bestSum : null,
+      peakStart: hasPeakHour ? inRange[bestStart].index : null,
+      ...peakFifteen,
+    };
+  });
+
+  return { covered: true, cols };
+}
+
+/**
+ * Peak-hours model for BT Data Visual — scoped to the selected AM / Noon / PM period.
+ * @param {object} file — data-visual file payload
+ * @param {"AM"|"NOON"|"PM"} periodId
+ */
+export function buildBtPeakHoursModel(file, periodId = "AM") {
+  const intervals = file?.intervals || [];
+  const series = file?.series || {};
+  const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
+  const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => ({
+    ...group,
+    movements: group.movements.filter((m) => activeMovements.includes(m.code)),
+  })).filter((g) => g.movements.length > 0);
+
+  const intervalRows = intervals
+    .map((label, index) => {
+      const cells = {};
+      let rowTotal = 0;
+      let hasAny = false;
+      activeMovements.forEach((code) => {
+        const v = cellValue(series, code, index);
+        cells[code] = v;
+        if (v != null) {
+          rowTotal += v;
+          hasAny = true;
+        }
+      });
+      const minutes = intervalMinutes(label);
+      if (minutes == null) return null;
+      return {
+        label,
+        index,
+        minutes,
+        cells,
+        rowTotal: hasAny ? rowTotal : null,
+      };
+    })
+    .filter(Boolean);
+
+  const periodRows = filterRowsByPeriod(intervalRows, periodId);
+  const blockDef = periodPeakBlock(periodId);
+  const colIds = [...groups.map((g) => g.id), "TOTAL"];
+
+  const blocks = [];
+  if (blockDef) {
+    const { covered, cols } = computeBtPeakBlockCols(
+      intervalRows,
+      groups,
+      colIds,
+      blockDef.start,
+      blockDef.end,
+    );
+    const totalCol = cols.TOTAL;
+    const peakStart = Number.isInteger(totalCol?.peakStart) ? totalCol.peakStart : null;
+    blocks.push({
+      ...blockDef,
+      covered,
+      cols,
+      peakStart,
+      peakEnd: peakStart != null ? peakStart + BT_PEAK_WINDOW_SLOTS : null,
+    });
+  }
+
+  const peakWindow = computePeakHourWindow(
+    periodRows.map((row) => ({
+      label: row.label,
+      index: row.index,
+      rowTotal: row.rowTotal,
+      cells: row.cells,
+    })),
+  );
+
+  const peakChartStart = peakWindow.startIndex >= 0 ? peakWindow.startIndex : -1;
+  const peakChartEnd = peakWindow.endIndex >= 0 ? peakWindow.endIndex : -1;
+
+  let peakFifteenIdx = -1;
+  let peakFifteenVal = -1;
+  periodRows.forEach((row, chartIdx) => {
+    const v = row.rowTotal;
+    if (v != null && v > peakFifteenVal) {
+      peakFifteenVal = v;
+      peakFifteenIdx = chartIdx;
+    }
+  });
+
+  const chartIntervals = periodRows.map((row, chartIdx) => ({
+    label: formatIntervalClock12(row.label),
+    fullLabel: row.label,
+    total: row.rowTotal ?? 0,
+    missing: row.rowTotal == null,
+    isPeakBar:
+      peakChartStart >= 0
+      && chartIdx >= peakChartStart
+      && chartIdx <= peakChartEnd,
+    isPeakFifteenBar: chartIdx === peakFifteenIdx,
+  }));
+
+  const peakSummary = peakWindow.startIndex >= 0
+    ? {
+        hour: peakWindow.label,
+        vol: peakWindow.volume,
+      }
+    : null;
+
+  const peakFifteenSummary = peakFifteenIdx >= 0
+    ? {
+        hour: formatIntervalClock12(periodRows[peakFifteenIdx]?.label),
+        vol: peakFifteenVal,
+      }
+    : null;
+
+  const periodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === periodId)?.label || periodId;
+  const periodTotal = sumNumbers(periodRows.map((row) => row.rowTotal));
+  const presentIntervals = periodRows.filter((row) => row.rowTotal != null).length;
+  const missingIntervalCount = periodRows.length - presentIntervals;
+  const avgPerInterval = presentIntervals > 0
+    ? Math.round(periodTotal / presentIntervals)
+    : null;
+  const directionShares = groups
+    .map((group) => {
+      const vol = sumNumbers(
+        periodRows.map((row) => boundTotalAtRow(row, group)),
+      );
+      return {
+        id: group.id,
+        volume: vol,
+        pct: periodTotal > 0 && vol > 0 ? (vol / periodTotal) * 100 : null,
+      };
+    })
+    .filter((share) => share.volume > 0)
+    .sort((a, b) => b.volume - a.volume);
+
+  return {
+    fileName: file?.file_name || "Survey",
+    periodId,
+    periodLabel,
+    cols: colIds,
+    colLabels: Object.fromEntries(
+      colIds.map((id) => [id, id === "TOTAL" ? "Total" : id]),
+    ),
+    groups,
+    blocks,
+    peakSummary,
+    peakFifteenSummary,
+    chartIntervals,
+    periodTotal,
+    periodIntervalCount: periodRows.length,
+    presentIntervals,
+    missingIntervalCount,
+    avgPerInterval,
+    directionShares,
+    hasIntervals: chartIntervals.length > 0,
+  };
 }

@@ -5,6 +5,7 @@ import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { fetchUnifiedAnalytics } from "../api/ops.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
+import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
 
 const TAB_META = {
   metrocount: { id: "metrocount", label: "Metrocount", badge: "MC" },
@@ -30,6 +31,8 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       const createdAt = file.created_at || null;
       const hasClassTypes = rows.some((row) => Array.isArray(row.types) && row.types.length > 0);
       const resolvedKind = String(file.kind || "").toLowerCase();
+      const resolvedProjectId = String(result?.project_id || "").trim();
+      const resolvedLocationId = String(file.loc_index || result?.location_id || "").trim();
       return {
         id: `mc-${transId || index}`,
         transId,
@@ -38,33 +41,27 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         kind: resolvedKind === "class" || resolvedKind === "volume"
           ? resolvedKind.toUpperCase()
           : (hasClassTypes ? "CLASS" : "VOLUME"),
-        projectId: result?.project_id || "",
-        locIndex: file.loc_index || result?.location_id || "",
+        projectId: resolvedProjectId,
+        projectCode: resolvedProjectId,
+        project_id: resolvedProjectId,
+        locIndex: resolvedLocationId,
+        loc_index: resolvedLocationId,
+        location_id: resolvedLocationId,
         rows: rows.map((row) => ({
           ...row,
           __sourceTransId: transId,
           __uploadCreatedAt: createdAt,
           __sourceFileName: file.file_name || "",
         })),
+        run_trans_id: transId,
+        source_trans_id: transId,
         validation_report: file.validation_report || null,
       };
     });
   }, [result]);
 
   const trjAnalyticsRows = useMemo(() => {
-    const payload = result?.trj;
-    const files = Array.isArray(payload?.results) ? payload.results : [];
-    const rows = files
-      .filter((file) => Array.isArray(file.rows) && file.rows.length > 0)
-      .map((file, index) => ({
-        id: `trj-${file.trans_id || index}`,
-        fileName: file.file_name || `TRJ file ${index + 1}`,
-        kind: "volume",
-        rows: file.rows || [],
-        run_trans_id: payload?.run_trans_id || null,
-        source_trans_id: file.trans_id || null,
-      }));
-    return rows;
+    return buildTrjAnalyticsRows(result?.trj);
   }, [result]);
 
   const availableTabs = useMemo(() => {
