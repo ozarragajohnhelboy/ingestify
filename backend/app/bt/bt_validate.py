@@ -18,6 +18,7 @@ from app.bt.bt_parse import (
     count_cell_text,
     find_duplicate_time_rows,
     find_unknown_count_column_headers,
+    find_unknown_count_column_issues,
     find_unparseable_time_rows,
     floor_to_15_min,
     get_manual_count_project_base,
@@ -463,7 +464,7 @@ def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
         time_val = str(item.get("time") or "").strip()
         if not time_val:
             continue
-        issue: dict[str, str] = {"time": time_val}
+        issue: dict[str, str] = {"time": time_val, "column": "TIME"}
         if line is not None:
             issue["line"] = int(line)
         out.append(issue)
@@ -473,10 +474,12 @@ def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
 def _unknown_columns_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
     return [
         {
-            "column": column,
+            "column": str(item.get("column") or "").strip(),
+            "line": int(item["line"]),
             "detail": "Unknown column (not plotted to database)",
         }
-        for column in find_unknown_count_column_headers(file_bytes)[:_MAX_ISSUES_PER_FILE]
+        for item in find_unknown_count_column_issues(file_bytes)[:_MAX_ISSUES_PER_FILE]
+        if str(item.get("column") or "").strip() and item.get("line") is not None
     ]
 
 
@@ -485,6 +488,7 @@ def _duplicate_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
     for item in find_duplicate_time_rows(file_bytes)[:_MAX_ISSUES_PER_FILE]:
         issue: dict[str, str] = {
             "time": str(item.get("time") or "").strip(),
+            "column": "TIME",
             "detail": str(item.get("detail") or "Duplicate TIME (not plotted to database)").strip(),
         }
         line = item.get("line")
@@ -573,7 +577,7 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
     rows = conn.execute(
         text(
             f"""
-            SELECT t.interval_start, {movement_sql} AS movement
+            SELECT t.interval_start, {movement_sql} AS movement, t.payload
             FROM tbl_job_trans t
             {BT_JOB_TRANS_OBJECT_JOIN}
             WHERE t.trans_id = CAST(:tid AS uuid)
@@ -585,18 +589,24 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
         {"tid": trans_id, "limit": _MAX_ISSUES_PER_FILE},
     ).fetchall()
     out: list[dict[str, str]] = []
-    for interval_start, movement in rows:
+    for interval_start, movement, payload_raw in rows:
         if not movement:
             continue
+        payload = _parse_tbl_payload(payload_raw)
         ts = interval_start
         if isinstance(ts, datetime) and ts.tzinfo is not None:
             ts = ts.replace(tzinfo=None)
-        out.append(
-            {
-                "interval": ts.strftime("%m/%d/%Y %H:%M") if isinstance(ts, datetime) else str(ts),
-                "column": str(movement).strip().upper(),
-            }
-        )
+        interval_label = ts.strftime("%m/%d/%Y %H:%M") if isinstance(ts, datetime) else str(ts)
+        time_label = str(payload.get("time") or "").strip() or interval_label
+        issue: dict[str, Any] = {
+            "interval": interval_label,
+            "time": time_label,
+            "column": str(movement).strip().upper(),
+        }
+        line = _source_line_from_payload(payload)
+        if line is not None:
+            issue["line"] = line
+        out.append(issue)
     return out
 
 

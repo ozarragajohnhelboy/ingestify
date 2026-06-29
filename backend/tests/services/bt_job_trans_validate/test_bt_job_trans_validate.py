@@ -158,6 +158,7 @@ def test_invalid_time_rows_from_bytes_includes_line_numbers() -> None:
     assert len(issues) == 1
     assert issues[0]["time"] == "bad-time"
     assert issues[0]["line"] == 3
+    assert issues[0]["column"] == "TIME"
 
 
 def test_merge_cell_issue_lists_dedupes() -> None:
@@ -269,7 +270,7 @@ def test_unknown_columns_from_csv_bytes() -> None:
         b"01/01/2024 08:00,1,23\r\n"
     ).replace(b"\r\n", b"\n")
     issues = _unknown_columns_from_bytes(csv_bytes)
-    assert issues == [{"column": "A+B", "detail": "Unknown column (not plotted to database)"}]
+    assert issues == [{"column": "A+B", "line": 1, "detail": "Unknown column (not plotted to database)"}]
 
 
 def test_find_duplicate_time_rows() -> None:
@@ -300,6 +301,7 @@ def test_duplicate_time_rows_from_csv_bytes() -> None:
     assert len(issues) == 1
     assert issues[0]["time"] == "12/04/2023 07:00"
     assert issues[0]["line"] == 2
+    assert issues[0]["column"] == "TIME"
     assert "Duplicate TIME" in issues[0]["detail"]
 
 

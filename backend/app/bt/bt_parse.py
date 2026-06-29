@@ -549,20 +549,27 @@ def iter_manual_count_csv_cells(
 
 def find_unknown_count_column_headers(file_bytes: bytes) -> list[str]:
     """Column headers after TIME that are not plottable TMC/peds movements (e.g. A+B)."""
+    return [str(item.get("column") or "").strip() for item in find_unknown_count_column_issues(file_bytes) if item.get("column")]
+
+
+def find_unknown_count_column_issues(file_bytes: bytes) -> list[dict[str, Any]]:
+    """Unknown headers after TIME with the 1-based spreadsheet line of the TIME row."""
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
+    line_no = 0
     for raw_row in reader:
+        line_no += 1
         if not raw_row:
             continue
         if (raw_row[0] or "").strip().upper() != "TIME":
             continue
-        unknown: list[str] = []
+        unknown: list[dict[str, Any]] = []
         for cell in raw_row[1:]:
             key = (cell or "").strip().upper()
             if not key:
                 continue
             if not is_plottable_manual_count_column(key):
-                unknown.append(key)
+                unknown.append({"column": key, "line": line_no})
         return unknown
     return []
 
