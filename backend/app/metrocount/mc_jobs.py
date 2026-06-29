@@ -23,6 +23,7 @@ from app.metrocount.mc_parse import (
     parse_mc_txt_file,
     process_mc_txt_file,
     validate_mc_filename,
+    validate_mc_preupload_file,
     validate_mc_upload_file,
 )
 from app.metrocount.mc_project import effective_metrocount_project_ref as _effective_metrocount_project_ref
@@ -324,12 +325,18 @@ def process_metrocount_payload(
 
     try:
         _report_progress("parsing", 10)
-        validation_errors, validation_warnings, detected_kind = validate_mc_upload_file(
+        preupload_errors, detected_kind = validate_mc_preupload_file(
             tmp_path,
             original_filename=filename,
         )
-        if validation_errors:
-            raise ValueError(validation_errors[0])
+        if preupload_errors:
+            raise ValueError(preupload_errors[0])
+
+        validation_errors, validation_warnings, upload_kind = validate_mc_upload_file(
+            tmp_path,
+            original_filename=filename,
+        )
+        detected_kind = detected_kind or upload_kind
 
         filename_movement = extract_mc_movement_from_filename(filename)
         class_movement_pair: str | None = None

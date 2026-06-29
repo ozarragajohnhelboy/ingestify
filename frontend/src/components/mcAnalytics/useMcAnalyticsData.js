@@ -458,7 +458,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     () => [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort(),
     [rawRows],
   );
-  const movementFilterOptions = fileHasDirectionToken ? ["all"] : (movements.length > 1 ? ["all", ...movements] : []);
+  const movementFilterOptions = (fileHasDirectionToken || movements.length <= 1)
+    ? []
+    : ["all", ...movements];
   const lanes = useMemo(
     () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
     [rawRows],
@@ -946,8 +948,8 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [rows, kind, intervalMinutes]);
 
   const dailyStatistics = useMemo(
-    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes }),
-    [rows, minIntervalMinutes],
+    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes, kind }),
+    [rows, minIntervalMinutes, kind],
   );
 
   const dataQuality = useMemo(() => {

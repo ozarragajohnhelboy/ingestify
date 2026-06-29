@@ -227,7 +227,7 @@ def test_preupload_rejects_non_numeric_class_header(tmp_path) -> None:
 
 
 def test_preupload_rejects_out_of_order_class_intervals(tmp_path) -> None:
-    from app.metrocount.mc_parse import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file, validate_mc_upload_file
 
     counts = " ".join(["0000"] * 13)
     path = tmp_path / "00004785.txt"
@@ -244,13 +244,17 @@ def test_preupload_rejects_out_of_order_class_intervals(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    errors, kind = validate_mc_preupload_file(path, original_filename="00004785.txt")
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="00004785.txt")
+    assert pre_kind == "class"
+    assert not any("Interval sequence gap" in message for message in pre_errors)
+
+    _, warnings, kind = validate_mc_upload_file(path, original_filename="00004785.txt")
     assert kind == "class"
-    assert any("Interval sequence gap" in message for message in errors)
+    assert any("Interval sequence gap" in message for message in warnings)
 
 
 def test_preupload_rejects_non_chronological_class_row_order(tmp_path) -> None:
-    from app.metrocount.mc_parse import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file, validate_mc_upload_file
 
     counts = " ".join(["0000"] * 13)
     path = tmp_path / "00004785.txt"
@@ -277,13 +281,17 @@ def test_preupload_rejects_non_chronological_class_row_order(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    errors, kind = validate_mc_preupload_file(path, original_filename="00004785.txt")
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="00004785.txt")
+    assert pre_kind == "class"
+    assert not any("Intervals out of order" in message for message in pre_errors)
+
+    _, warnings, kind = validate_mc_upload_file(path, original_filename="00004785.txt")
     assert kind == "class"
-    assert any("Intervals out of order" in message for message in errors)
+    assert any("Intervals out of order" in message for message in warnings)
 
 
 def test_preupload_rejects_volume_direction_mismatch(tmp_path) -> None:
-    from app.metrocount.mc_parse import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file, validate_mc_upload_file
 
     path = tmp_path / "000328386NB.txt"
     path.write_text(
@@ -302,13 +310,17 @@ def test_preupload_rejects_volume_direction_mismatch(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    errors, kind = validate_mc_preupload_file(path, original_filename="000328386NB.txt")
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="000328386NB.txt")
+    assert pre_kind == "volume"
+    assert not any("conflicts with direction indicated in file" in message for message in pre_errors)
+
+    errors, _, kind = validate_mc_upload_file(path, original_filename="000328386NB.txt")
     assert kind == "volume"
     assert any("conflicts with direction indicated in file" in message for message in errors)
 
 
 def test_preupload_rejects_negative_class_datetime_tokens(tmp_path) -> None:
-    from app.metrocount.mc_parse import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file, validate_mc_upload_file
 
     path = tmp_path / "00004785.txt"
     path.write_text(
@@ -324,14 +336,19 @@ def test_preupload_rejects_negative_class_datetime_tokens(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    errors, kind = validate_mc_preupload_file(path, original_filename="00004785.txt")
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="00004785.txt")
+    assert pre_kind == "class"
+    assert not any("Negative date token in class row" in message for message in pre_errors)
+    assert not any("Negative time token in class row" in message for message in pre_errors)
+
+    errors, _, kind = validate_mc_upload_file(path, original_filename="00004785.txt")
     assert kind == "class"
     assert any("Negative date token in class row" in message for message in errors)
     assert any("Negative time token in class row" in message for message in errors)
 
 
 def test_preupload_rejects_malformed_volume_datetime_tokens(tmp_path) -> None:
-    from app.metrocount.mc_parse import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file, validate_mc_upload_file
 
     path = tmp_path / "000328386.txt"
     path.write_text(
@@ -350,14 +367,19 @@ def test_preupload_rejects_malformed_volume_datetime_tokens(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    errors, kind = validate_mc_preupload_file(path, original_filename="000328386.txt")
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="000328386.txt")
+    assert pre_kind == "volume"
+    assert not any("Invalid date token in volume row" in message for message in pre_errors)
+    assert not any("Invalid time token in volume row" in message for message in pre_errors)
+
+    errors, _, kind = validate_mc_upload_file(path, original_filename="000328386.txt")
     assert kind == "volume"
     assert any("Invalid date token in volume row" in message for message in errors)
     assert any("Invalid time token in volume row" in message for message in errors)
 
 
 def test_preupload_rejects_negative_two_tube_time_token(tmp_path) -> None:
-    from app.metrocount.mc_parse import validate_mc_preupload_file
+    from app.metrocount.mc_parse import validate_mc_preupload_file, validate_mc_upload_file
 
     path = tmp_path / "00038275.prn"
     path.write_text(
@@ -374,7 +396,11 @@ def test_preupload_rejects_negative_two_tube_time_token(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    errors, kind = validate_mc_preupload_file(path, original_filename="00038275.prn")
+    pre_errors, pre_kind = validate_mc_preupload_file(path, original_filename="00038275.prn")
+    assert pre_kind == "volume"
+    assert not any("Negative time token in two-tube row" in message for message in pre_errors)
+
+    errors, _, kind = validate_mc_upload_file(path, original_filename="00038275.prn")
     assert kind == "volume"
     assert any("Negative time token in two-tube row" in message for message in errors)
 

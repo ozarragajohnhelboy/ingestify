@@ -1948,7 +1948,7 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && u.metrocountAnyPrevalidationChecking && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled while pre-upload validation checks acceptable MetroCount format and empty-count files.
+                    Upload stays disabled while pre-upload validation checks MetroCount file type, format, and DB schema compatibility.
                   </p>
                 )}
                 {u.isMetrocountUpload && !u.metrocountAllBucketsPrevalidationReady && (
