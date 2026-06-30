@@ -70,7 +70,7 @@ _HAS_XLRD = importlib.util.find_spec("xlrd") is not None
 
 
 def _ensure_project(conn: Any, project_code: str, created_by: str | None = None) -> str:
-    """Return dim_proj.proj_id; insert project row when missing."""
+    """Return dim_proj.proj_id; insert project row when missing (safe under concurrent plot)."""
     row = conn.execute(
         text("SELECT proj_id::text FROM dim_proj WHERE project_code = :code"),
         {"code": project_code},
@@ -82,8 +82,8 @@ def _ensure_project(conn: Any, project_code: str, created_by: str | None = None)
     conn.execute(
         text("""
             INSERT INTO dim_proj (proj_id, project_code, status, active_flag, created_by)
-            SELECT CAST(:id AS uuid), :code, 'active', true, :created_by
-            WHERE NOT EXISTS (SELECT 1 FROM dim_proj WHERE project_code = :code)
+            VALUES (CAST(:id AS uuid), :code, 'active', true, :created_by)
+            ON CONFLICT (project_code) DO NOTHING
         """),
         {"id": new_id, "code": project_code, "created_by": created_by},
     )
@@ -91,7 +91,9 @@ def _ensure_project(conn: Any, project_code: str, created_by: str | None = None)
         text("SELECT proj_id::text FROM dim_proj WHERE project_code = :code"),
         {"code": project_code},
     ).fetchone()
-    return row[0] if row else new_id
+    if not row:
+        raise RuntimeError(f"Could not resolve dim_proj for project_code={project_code!r}")
+    return row[0]
 
 
 def refresh_dim_loc_schema_cache() -> frozenset[str]:
