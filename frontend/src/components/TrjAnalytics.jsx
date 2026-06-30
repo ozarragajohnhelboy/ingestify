@@ -811,6 +811,12 @@ function fmtQuarterRange(slot) {
   return `${fmtClock(start)} - ${fmtClock(start + 15)}`;
 }
 
+function fmtTimeSlotLabel(slot, slotMinutes) {
+  const start = slot * slotMinutes;
+  if (slotMinutes >= 60) return fmtHour(Math.floor(start / 60) % 24);
+  return fmtClock(start);
+}
+
 function fmtIntervalLabel(ts, includeDate = false) {
   const match = String(ts || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
   if (!match) return String(ts || "");
@@ -1161,11 +1167,12 @@ function ShareTip({ active, payload, d }) {
 /**
  * DayFilterPills — "All" + one pill per day, used to filter the Distribution
  * tab charts by a single date. Mirrors the Peak Hours "Time of Day
- * Distribution" filter. Renders nothing for single-day uploads (nothing to
- * filter). `days` is the dailyStatistics array ({ dayKey, shortLabel }).
+ * Distribution" filter. By default, renders nothing for single-day uploads
+ * unless showSingleDay is set. `days` is the dailyStatistics array
+ * ({ dayKey, shortLabel }).
  */
-function DayFilterPills({ days, value, onChange, d }) {
-  if (!days || days.length < 2) return null;
+function DayFilterPills({ days, value, onChange, d, showSingleDay = false }) {
+  if (!days || days.length === 0 || (!showSingleDay && days.length < 2)) return null;
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
       {[{ dayKey: "all", shortLabel: "All" }, ...days].map((dd) => {
@@ -1219,6 +1226,11 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [statDayKey, setStatDayKey] = useState(null);
   // Selected day for the Time of Day Distribution chart ("all" = every day).
   const [todDayKey, setTodDayKey] = useState("all");
+  // Selected day for the Peak Hours class interval chart ("all" = every day).
+  const [peakClassDayKey, setPeakClassDayKey] = useState("all");
+  const [hoverPeakClassKey, setHoverPeakClassKey] = useState(null);
+  const [pinnedPeakClassKey, setPinnedPeakClassKey] = useState(null);
+  const [activePeakClassSlot, setActivePeakClassSlot] = useState(null);
   // Shared selected day for the Distribution tab's Class / Speed / Movement
   // charts ("all" = every day). Date Distribution is intentionally unaffected.
   const [distDayKey, setDistDayKey] = useState("all");
@@ -1791,6 +1803,120 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     });
   }, [rows, includeBikes]);
 
+  const peakClassIntervalModel = useMemo(() => {
+    const slotMinutes = timeMode === "raw" ? 15 : 60;
+    if (classTypeKeys.length === 0) {
+      return { slotMinutes, rowsBySlot: [], series: [] };
+    }
+
+    const slotsPerDay = 1440 / slotMinutes;
+    const rowsBySlot = Array.from({ length: slotsPerDay }, (_, slot) => {
+      const row = { slot, label: fmtTimeSlotLabel(slot, slotMinutes) };
+      classTypeKeys.forEach((key) => {
+        row[key] = 0;
+      });
+      return row;
+    });
+    const visibleClassKeys = new Set(classTypeKeys);
+
+    for (const r of rows) {
+      if (peakClassDayKey !== "all" && String(r.interval_start).slice(0, 10) !== peakClassDayKey) continue;
+      const match = String(r.interval_start || "").match(/T(\d{2}):(\d{2})/);
+      if (!match) continue;
+      let hour = Number(match[1]);
+      const minute = Number(match[2]);
+      if (!Number.isFinite(hour) || !Number.isFinite(minute)) continue;
+      const slot = Math.floor(((hour * 60) + minute) / slotMinutes);
+      if (slot < 0 || slot >= slotsPerDay) continue;
+
+      for (const type of new Set(r.types || [])) {
+        const key = trjClassKey(type, includeBikes);
+        if (!key || !visibleClassKeys.has(key)) continue;
+        rowsBySlot[slot][key] += Number(r.count_value) || 0;
+      }
+    }
+
+    const series = classTypeKeys
+      .map((key, idx) => {
+        const color = key === BIKE_CLASS_KEY
+          ? (d ? "#22d3ee" : "#0891b2")
+          : (SPEED_CLASS_COLORS[idx % SPEED_CLASS_COLORS.length] || (d ? "#60a5fa" : "#3b82f6"));
+        let totalCount = 0;
+        let peakCount = 0;
+        let peakLabel = "-";
+        let peakSlot = -1;
+        rowsBySlot.forEach((slotRow) => {
+          const value = Number(slotRow[key]) || 0;
+          totalCount += value;
+          if (value > peakCount) {
+            peakCount = value;
+            peakLabel = slotRow.label;
+            peakSlot = slotRow.slot;
+          }
+        });
+        return {
+          key,
+          label: trjClassLabel(key),
+          color,
+          totalCount,
+          peakCount,
+          peakLabel,
+          peakSlot,
+        };
+      })
+      .filter((item) => item.totalCount > 0);
+
+    return { slotMinutes, rowsBySlot, series };
+  }, [timeMode, classTypeKeys, rows, includeBikes, peakClassDayKey, d]);
+
+  const focusedPeakClassKey = pinnedPeakClassKey || hoverPeakClassKey;
+  const focusedPeakClass = peakClassIntervalModel.series.find((series) => series.key === focusedPeakClassKey) || null;
+  const activePeakClassKey = focusedPeakClass?.key || null;
+
+  const peakClassChartMaxY = useMemo(() => {
+    if (!peakClassIntervalModel.rowsBySlot.length) return 10;
+    if (activePeakClassKey) {
+      const maxFocused = peakClassIntervalModel.rowsBySlot.reduce(
+        (mx, row) => Math.max(mx, Number(row[activePeakClassKey]) || 0),
+        0,
+      );
+      return Math.max(5, Math.ceil(maxFocused * 1.2));
+    }
+    const maxAll = peakClassIntervalModel.rowsBySlot.reduce((mx, row) => {
+      const local = peakClassIntervalModel.series.reduce(
+        (sMax, series) => Math.max(sMax, Number(row[series.key]) || 0),
+        0,
+      );
+      return Math.max(mx, local);
+    }, 0);
+    return Math.max(5, Math.ceil(maxAll * 1.15));
+  }, [peakClassIntervalModel.rowsBySlot, peakClassIntervalModel.series, activePeakClassKey]);
+
+  const peakClassTooltip = ({ active, payload, label }) => {
+    if (!active || !payload?.length) return null;
+    const items = payload
+      .map((entry) => ({
+        key: entry.dataKey,
+        label: peakClassIntervalModel.series.find((series) => series.key === entry.dataKey)?.label || entry.dataKey,
+        value: Number(entry.value) || 0,
+        color: entry.color,
+      }))
+      .filter((entry) => entry.value > 0)
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 8);
+    if (!items.length) return null;
+    return (
+      <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+        <p className={`font-semibold mb-1 ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
+        {items.map((item) => (
+          <p key={item.key} style={{ color: item.color }}>
+            <strong>{item.label}</strong>: {item.value.toLocaleString()}
+          </p>
+        ))}
+      </div>
+    );
+  };
+
   const classTimeData = useMemo(() => {
     const byTs = new Map();
     for (const r of rows) {
@@ -2306,6 +2432,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         return { dayKey, label, shortLabel, cols, blocks, intervals, peaks, dailyTotal, missingCount };
       });
   }, [rows, kind, missingFileKeys]);
+
+  // Keep the Peak Hours date filter valid when the loaded date list changes.
+  useEffect(() => {
+    if (peakClassDayKey === "all") return;
+    if (!dailyStatistics.some((day) => day.dayKey === peakClassDayKey)) {
+      setPeakClassDayKey("all");
+    }
+  }, [dailyStatistics, peakClassDayKey]);
 
   // ── Traffic Summary Metrics (Details) ──────────────────────────────
   const summaryMetrics = useMemo(() => {
@@ -2901,6 +3035,18 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const labelColor = d ? "#cbd5e1" : "#475569";
   const gridColor = d ? "rgba(71,85,105,0.2)" : "rgba(148,163,184,0.15)";
   const secTitle = `text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-500" : "text-slate-400"}`;
+  const peakTop10 = peakHoursData.slice(0, 10);
+  const peakTop10Total = peakTop10.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
+  const peakRankColor = (idx) => {
+    if (idx === 0) return { bg: "#EEEDFE", color: "#3C3489" };
+    if (idx === 1) return { bg: "#E6F1FB", color: "#0C447C" };
+    if (idx === 2) return { bg: "#E1F5EE", color: "#085041" };
+    return { bg: d ? "rgba(71,85,105,0.25)" : "rgba(226,232,240,0.7)", color: d ? "#94a3b8" : "#64748b" };
+  };
+  const mutedLabel = d ? "text-slate-500" : "text-slate-400";
+  const strongText = d ? "text-slate-100" : "text-slate-900";
+  const peakRowBorder = d ? "border-slate-700/40" : "border-slate-100";
+  const peakThClass = `pb-2 text-[10px] font-bold uppercase tracking-wider ${mutedLabel}`;
 
   // Custom Brush traveller for the Volume Over Time chart. Recharts draws the
   // start/end time labels outward from each handle, so they clip against the
@@ -4232,6 +4378,43 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
+
+              {/* Time of Day Distribution (24-hour volume profile) */}
+              <div className={`${card} p-4 lg:col-span-2 flex flex-col`}>
+                <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
+                  <p className={`${secTitle} !mb-0`}>Time of Day Distribution</p>
+                  <DayFilterPills days={dailyStatistics} value={todDayKey} onChange={setTodDayKey} d={d} />
+                </div>
+                <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={hourOfDayDistribution} margin={{ top: 30, right: 4, bottom: 16, left: -10 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: axisColor, fontSize: 9 }}
+                        tickLine={false}
+                        axisLine={false}
+                        interval={0}
+                        angle={-45}
+                        textAnchor="end"
+                        height={44}
+                      />
+                      <YAxis
+                        tick={{ fill: axisColor, fontSize: 10 }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
+                      <Bar dataKey="count" name="vehicles" fill={d ? "#f59e0b" : "#d97706"} radius={[3, 3, 0, 0]}>
+                        <LabelList
+                          dataKey="count"
+                          content={makePctLabel(hourOfDayDistribution.reduce((s, x) => s + x.count, 0), labelColor)}
+                        />
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
             </div>
           )}
 
@@ -4316,113 +4499,207 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           {/* ── Details Tab ──────────────────────────────────────────── */}
           {chartTab === "details" && (
             <div className="space-y-4">
-              {/* Traffic Summary Metrics */}
-              <div className={`${card} p-4`}>
-                <p className={secTitle}>Traffic Summary</p>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                  <StatCard label="Total" value={summaryMetrics.total.toLocaleString()} d={d} />
-                  <StatCard label="Days" value={summaryMetrics.dayCount.toLocaleString()} d={d} />
-                  <StatCard label="Avg / Day" value={summaryMetrics.dailyAvg.toLocaleString()} d={d} />
-                  <StatCard
-                    label="AM Peak"
-                    value={summaryMetrics.amPeak.count > 0 ? fmtHour(summaryMetrics.amPeak.hour) : "—"}
-                    sub={summaryMetrics.amPeak.count > 0 ? `${summaryMetrics.amPeak.count.toLocaleString()} veh` : undefined}
-                    d={d}
-                  />
-                  <StatCard
-                    label="PM Peak"
-                    value={summaryMetrics.pmPeak.count > 0 ? fmtHour(summaryMetrics.pmPeak.hour) : "—"}
-                    sub={summaryMetrics.pmPeak.count > 0 ? `${summaryMetrics.pmPeak.count.toLocaleString()} veh` : undefined}
-                    d={d}
-                  />
-                  <StatCard
-                    label="Peak Hour Factor"
-                    value={summaryMetrics.phf != null ? summaryMetrics.phf.toFixed(2) : "—"}
-                    sub={summaryMetrics.peakHourVolume ? `${summaryMetrics.peakHourVolume.toLocaleString()} veh/hr` : undefined}
-                    d={d}
-                  />
+              {/* Peak Hours + Class Type by Time Interval */}
+              <div className="flex flex-col lg:flex-row items-stretch gap-3">
+                <div
+                  className={`${card} flex flex-col min-w-0 p-4 w-full ${peakClassIntervalModel.series.length > 0 ? "lg:w-[20%] shrink-0" : "lg:w-full"}`}
+                  data-trj-chart-export="Top 10 Peak Hours"
+                >
+                  <p className={`${secTitle} mb-3 flex items-center gap-1.5`}>
+                    {timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}
+                  </p>
+                  <div className="overflow-x-auto flex-1">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr>
+                          <th className={`${peakThClass} w-8 text-center whitespace-nowrap`}>#</th>
+                          <th className={`${peakThClass} text-left whitespace-nowrap`}>{timeMode === "raw" ? "Interval" : "Hour"}</th>
+                          <th className={`${peakThClass} text-right whitespace-nowrap`}>Vehicles</th>
+                          <th className={`${peakThClass} text-right whitespace-nowrap`}>Share</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {peakTop10.map((item, idx) => {
+                          const count = Number(item.count) || 0;
+                          const share = peakTop10Total > 0 ? Math.round((count / peakTop10Total) * 100) : 0;
+                          const { bg, color } = peakRankColor(idx);
+                          return (
+                            <tr key={`${item.hour}-${idx}`} className={`border-t ${peakRowBorder}`}>
+                              <td className={`py-2 text-center tabular-nums ${mutedLabel}`}>{idx + 1}</td>
+                              <td className="py-2 whitespace-nowrap">
+                                <span
+                                  className="inline-block rounded-md px-1.5 py-0.5 text-[10px] font-bold leading-4 tracking-wide whitespace-nowrap"
+                                  style={{ background: bg, color }}
+                                >
+                                  {item.hour}
+                                </span>
+                              </td>
+                              <td className={`py-2 text-right tabular-nums font-semibold ${strongText}`}>{count.toLocaleString()}</td>
+                              <td className={`py-2 text-right tabular-nums ${mutedLabel}`}>{share}%</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
 
-              {/* Peak Hours + Time of Day Distribution side by side */}
-              <div className="flex flex-col lg:flex-row gap-4">
-                {/* Peak Hours Analysis */}
-                <div className={`${card} p-4 w-full lg:w-[20%]`}>
-                <p className={secTitle}>{timeMode === "raw" ? "Top 10 Peak Intervals" : "Top 10 Peak Hours"}</p>
-                <div className="space-y-2">
-                    {peakHoursData.slice(0, 10).map((item, idx) => (
-                      <div key={idx} className="grid grid-cols-[2rem_minmax(0,1fr)] items-start gap-2">
-                        <div className={`text-[11px] font-semibold text-right pt-0.5 ${d ? "text-slate-400" : "text-slate-500"}`}>
-                          #{idx + 1}
-                        </div>
-                        <div className="min-w-0">
-                          <div className={`text-[11px] font-medium leading-tight ${d ? "text-slate-300" : "text-slate-700"}`}>
-                          {item.hour}
-                        </div>
-                          <div className={`mt-0.5 text-[11px] font-semibold tabular-nums ${d ? "text-slate-100" : "text-slate-900"}`}>
-                            {item.count.toLocaleString()} vehicles
-                          </div>
-                        </div>
+                {peakClassIntervalModel.series.length > 0 && (
+                  <div className={`${card} flex flex-col min-w-0 p-4 w-full lg:w-[80%]`} data-trj-chart-export="Class Type by Time Interval">
+                    <div className="flex flex-1 min-h-0 flex-col gap-3">
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <p className={`${secTitle} !mb-0`}>Class Type by Time Interval</p>
+                        <DayFilterPills
+                          days={dailyStatistics}
+                          value={peakClassDayKey}
+                          onChange={setPeakClassDayKey}
+                          d={d}
+                          showSingleDay
+                        />
                       </div>
-                    ))}
-                </div>
-              </div>
-
-              {/* Time of Day Distribution (24-hour volume profile) */}
-                <div className={`${card} p-4 w-full lg:w-[80%] flex flex-col`}>
-                  <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
-                    <p className={`${secTitle} !mb-0`}>Time of Day Distribution</p>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {[{ dayKey: "all", shortLabel: "All" }, ...dailyStatistics].map((dd) => {
-                        const active = dd.dayKey === todDayKey
-                          || (todDayKey !== "all" && !dailyStatistics.some((x) => x.dayKey === todDayKey) && dd.dayKey === "all");
-                        return (
-                          <button
-                            key={dd.dayKey}
-                            type="button"
-                            onClick={() => setTodDayKey(dd.dayKey)}
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors duration-150 ${
-                              active
-                                ? (d ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40" : "bg-sky-100 text-sky-700 ring-1 ring-sky-300")
-                                : (d ? "bg-slate-700/40 text-slate-400 hover:bg-slate-700/70 hover:text-slate-200" : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700")
-                            }`}
+                      <p className={`text-[10px] ${mutedLabel}`}>
+                        Default view shows all class counts per {peakClassIntervalModel.slotMinutes >= 60 ? "hour" : "15-min interval"}.
+                      </p>
+                      <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
+                        {peakClassIntervalModel.series.map((series) => {
+                          const slotValue = activePeakClassSlot == null
+                            ? null
+                            : Number(peakClassIntervalModel.rowsBySlot[activePeakClassSlot]?.[series.key]) || 0;
+                          const pinned = pinnedPeakClassKey === series.key;
+                          const active = activePeakClassKey === series.key;
+                          return (
+                            <button
+                              key={series.key}
+                              type="button"
+                              onMouseEnter={() => setHoverPeakClassKey(series.key)}
+                              onMouseLeave={() => setHoverPeakClassKey(null)}
+                              onClick={() => {
+                                setPinnedPeakClassKey((prev) => (prev === series.key ? null : series.key));
+                                setHoverPeakClassKey(null);
+                              }}
+                              className={`rounded-md border px-2 py-1.5 text-left transition-all ${
+                                active
+                                  ? d ? "bg-slate-700/60 border-slate-500" : "bg-slate-100 border-slate-300"
+                                  : d ? "bg-slate-800/45 border-slate-700/60 hover:bg-slate-700/40" : "bg-white border-slate-200 hover:bg-slate-50"
+                              }`}
+                            >
+                              <p className="text-[10px] font-bold leading-tight" style={{ color: series.color }}>{series.label}</p>
+                              <p className={`text-[9px] leading-tight ${d ? "text-slate-300" : "text-slate-600"}`}>Total: {series.totalCount.toLocaleString()}</p>
+                              <p className={`text-[9px] leading-tight ${d ? "text-slate-400" : "text-slate-500"}`}>Peak: {series.peakLabel}</p>
+                              {pinned && <p className={`text-[9px] font-semibold leading-tight ${d ? "text-sky-300" : "text-sky-700"}`}>Pinned</p>}
+                              {slotValue != null && <p className={`text-[9px] font-semibold leading-tight ${d ? "text-slate-200" : "text-slate-700"}`}>Hover: {slotValue.toLocaleString()}</p>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex-1 min-h-[280px]">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <LineChart
+                            data={peakClassIntervalModel.rowsBySlot}
+                            margin={{ top: 8, right: 8, bottom: 0, left: -8 }}
+                            onMouseMove={(state) => {
+                              if (Number.isInteger(state?.activeTooltipIndex)) setActivePeakClassSlot(state.activeTooltipIndex);
+                            }}
+                            onMouseLeave={() => setActivePeakClassSlot(null)}
                           >
-                            {dd.shortLabel}
-                          </button>
-                        );
-                      })}
+                            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                            <XAxis
+                              dataKey="label"
+                              tick={{ fill: axisColor, fontSize: 9 }}
+                              tickLine={false}
+                              axisLine={false}
+                              interval={peakClassIntervalModel.slotMinutes >= 60 ? 1 : 7}
+                            />
+                            <YAxis
+                              tick={{ fill: axisColor, fontSize: 10 }}
+                              tickLine={false}
+                              axisLine={false}
+                              domain={[0, peakClassChartMaxY]}
+                              allowDecimals={false}
+                            />
+                            <Tooltip isAnimationActive={false} content={peakClassTooltip} />
+                            {focusedPeakClass && focusedPeakClass.peakCount > 0 && (
+                              <ReferenceLine
+                                x={focusedPeakClass.peakLabel}
+                                stroke={focusedPeakClass.color}
+                                strokeDasharray="4 4"
+                                strokeWidth={1.6}
+                                ifOverflow="extendDomain"
+                                label={{
+                                  value: `${focusedPeakClass.label} peak`,
+                                  position: "insideTopRight",
+                                  fill: focusedPeakClass.color,
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                }}
+                              />
+                            )}
+                            {peakClassIntervalModel.series.map((series) => {
+                              const hasFocus = Boolean(activePeakClassKey);
+                              const focused = activePeakClassKey === series.key;
+                              const focusedLabelFill = d ? "#e2e8f0" : "#334155";
+                              return (
+                                <Line
+                                  key={series.key}
+                                  type="monotone"
+                                  dataKey={series.key}
+                                  name={series.label}
+                                  stroke={series.color}
+                                  strokeWidth={focused ? 2.8 : 1.4}
+                                  strokeOpacity={hasFocus ? (focused ? 1 : 0.18) : 0.62}
+                                  dot={focused ? ({ cx, cy, payload, value }) => {
+                                    const numeric = Number(value) || 0;
+                                    if (numeric <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+                                    const isPeak = payload?.slot === focusedPeakClass?.peakSlot;
+                                    if (!isPeak) {
+                                      return <circle cx={cx} cy={cy} r={1.8} fill={series.color} fillOpacity={0.9} />;
+                                    }
+                                    return (
+                                      <g>
+                                        <circle cx={cx} cy={cy} r={9} fill={series.color} fillOpacity={0.16} />
+                                        <circle cx={cx} cy={cy} r={5} fill={series.color} stroke={d ? "#f8fafc" : "#0f172a"} strokeWidth={1.8} />
+                                        <text
+                                          x={cx}
+                                          y={cy - 14}
+                                          textAnchor="middle"
+                                          fontSize={10}
+                                          fontWeight={700}
+                                          fill={d ? "#cbd5e1" : "#334155"}
+                                        >
+                                          {numeric.toLocaleString()}
+                                        </text>
+                                      </g>
+                                    );
+                                  } : false}
+                                  label={focused ? ({ x, y, value, payload }) => {
+                                    const numeric = Number(value);
+                                    if (!Number.isFinite(numeric) || numeric <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+                                    if (payload?.slot === focusedPeakClass?.peakSlot) return null;
+                                    return (
+                                      <text
+                                        x={(x || 0) + 4}
+                                        y={(y || 0) - 6}
+                                        textAnchor="middle"
+                                        fontSize={9}
+                                        fontWeight={700}
+                                        fill={focusedLabelFill}
+                                      >
+                                        {numeric.toLocaleString()}
+                                      </text>
+                                    );
+                                  } : false}
+                                  activeDot={focused ? { r: 5, strokeWidth: 2 } : false}
+                                  isAnimationActive
+                                  animationDuration={260}
+                                />
+                              );
+                            })}
+                          </LineChart>
+                        </ResponsiveContainer>
+                      </div>
                     </div>
                   </div>
-                  <div className="flex-1 min-h-0" style={{ minHeight: 240 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={hourOfDayDistribution} margin={{ top: 30, right: 4, bottom: 16, left: -10 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fill: axisColor, fontSize: 9 }}
-                        tickLine={false}
-                        axisLine={false}
-                        interval={0}
-                        angle={-45}
-                        textAnchor="end"
-                        height={44}
-                      />
-                      <YAxis
-                        tick={{ fill: axisColor, fontSize: 10 }}
-                        tickLine={false}
-                        axisLine={false}
-                      />
-                      <Tooltip isAnimationActive={false} content={(props) => <ChartTip {...props} d={d} />} />
-                      <Bar dataKey="count" name="vehicles" fill={d ? "#f59e0b" : "#d97706"} radius={[3, 3, 0, 0]}>
-                        <LabelList
-                          dataKey="count"
-                          content={makePctLabel(hourOfDayDistribution.reduce((s, x) => s + x.count, 0), labelColor)}
-                        />
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* ── Statistics per Day ──────────────────────────────── */}

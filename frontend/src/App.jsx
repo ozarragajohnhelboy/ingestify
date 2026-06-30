@@ -267,7 +267,7 @@ export default function App() {
 
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
-  useEffect(() => { setTrjResultTab("results"); }, [u.dbValidationResult]);
+  useEffect(() => { setTrjResultTab("results"); }, [u.result]);
   useEffect(() => {
     if (!TRJ_ANALYTICS_ENABLED && trjResultTab === "analytics") setTrjResultTab("results");
   }, [trjResultTab]);

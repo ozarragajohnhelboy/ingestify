@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -28,11 +29,29 @@ from app.trj.trj_jobs import (
 
 logger = logging.getLogger(__name__)
 
+_TRJ_DIM_LOCK_TIMEOUT_MS = 5000
+_TRJ_DIM_STATEMENT_TIMEOUT_MS = 120000
+
 
 def _blob_bytes(blob: Any) -> bytes:
     if hasattr(blob, "download_as_bytes"):
         return blob.download_as_bytes()
     raise AttributeError("GCS blob does not support download_as_bytes")
+
+
+def _set_postgres_local_timeouts(
+    session: Session,
+    *,
+    lock_timeout_ms: int = _TRJ_DIM_LOCK_TIMEOUT_MS,
+    statement_timeout_ms: int = _TRJ_DIM_STATEMENT_TIMEOUT_MS,
+) -> None:
+    bind = session.get_bind()
+    if getattr(getattr(bind, "dialect", None), "name", "") != "postgresql":
+        return
+    lock_timeout_ms = max(1, int(lock_timeout_ms))
+    statement_timeout_ms = max(lock_timeout_ms, int(statement_timeout_ms))
+    session.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
+    session.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))
 
 
 def _create_trj_ingest_run(
@@ -53,6 +72,7 @@ def _create_trj_ingest_run(
     run_id = uuid.uuid4()
     session = session_factory()
     try:
+        _set_postgres_local_timeouts(session)
         project = job_trans_store.ensure_project(session, project_id, created_by=created_by)
         run = DimJobTrans(
             trans_id=run_id,
@@ -78,6 +98,37 @@ def _create_trj_ingest_run(
     finally:
         session.close()
     return run_id
+
+
+def _prepare_trj_base_dimension_context(
+    session_factory: Any,
+    *,
+    project_id: str,
+    location_id: str,
+    created_by: str | None,
+) -> dict[str, Any]:
+    """Ensure run-level TRJ dimensions once, before per-file workers fan out."""
+    session = session_factory()
+    try:
+        _set_postgres_local_timeouts(session)
+        project = job_trans_store.ensure_project(session, project_id, created_by=created_by)
+        loc_id = job_trans_store.ensure_trj_loc_id(
+            session,
+            project_ref=project.proj_id if project else project_id,
+            location_index=location_id,
+        )
+        session.commit()
+        return {
+            "project_code": project_id,
+            "location_id": location_id,
+            "proj_id": project.proj_id if project else None,
+            "loc_id": loc_id,
+        }
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 
 
 def _finalize_trj_ingest_run(
@@ -163,6 +214,12 @@ async def ingest_trj_files_async(
         total_files=len(blobs),
         created_by=created_by,
     )
+    base_dim_context = _prepare_trj_base_dimension_context(
+        session_factory,
+        project_id=project_id,
+        location_id=location_id,
+        created_by=created_by,
+    )
 
     ingested_objects: list[str] = []
     skipped_objects: list[str] = []
@@ -235,6 +292,7 @@ async def ingest_trj_files_async(
                 t0 = time.perf_counter()
                 session = session_factory()
                 try:
+                    _set_postgres_local_timeouts(session)
                     dim_context = await asyncio.to_thread(
                         prepare_trj_dimension_context,
                         session,
@@ -242,6 +300,7 @@ async def ingest_trj_files_async(
                         created_by=created_by,
                         project_id=project_id,
                         location_id=location_id,
+                        base_context=base_dim_context,
                     )
                     session.commit()
                 except Exception:

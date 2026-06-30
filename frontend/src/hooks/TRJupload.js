@@ -642,7 +642,6 @@ export function useTrjUpload({
       setDbValidationResult(data);
     } catch (err) {
       if (gen !== dbValidationGen.current) return;
-      setDbValidationResult(null);
       setDbValidationError(friendlyTopLevelApiError(err, requestId));
     } finally {
       if (gen === dbValidationGen.current) setDbValidationLoading(false);
@@ -652,7 +651,7 @@ export function useTrjUpload({
   const onToggleDbValidation = () => {
     const next = !dbValidationOpen;
     setDbValidationOpen(next);
-    if (next && !dbValidationLoading) void runTrjDbValidation();
+    if (next && !dbValidationLoading && !dbValidationResult) void runTrjDbValidation();
   };
 
   const onCloseDbValidation = () => setDbValidationOpen(false);
