@@ -16,6 +16,7 @@ from app.bt.bt_parse import (
     resolve_manual_count_project_code,
     get_project_base,
 )
+from app.bt.bt_validate import _interval_time_from_payload, _parse_tbl_payload
 from app.bt.bt_trans_object import (
     BT_JOB_TRANS_OBJECT_JOIN,
     sql_coalesce_count_value,
@@ -128,7 +129,7 @@ def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         text(
             f"""
-            SELECT t.interval_start, {movement_sql} AS movement, {count_sql} AS count_value
+            SELECT t.interval_start, t.payload, {movement_sql} AS movement, {count_sql} AS count_value
             FROM tbl_job_trans t
             {BT_JOB_TRANS_OBJECT_JOIN}
             WHERE t.trans_id = CAST(:tid AS uuid)
@@ -141,11 +142,13 @@ def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
         {"tid": trans_id, "lim": _MAX_INTERVALS * 20},
     ).fetchall()
     out = []
-    for interval_start, movement, count_value in rows:
+    for interval_start, payload_raw, movement, count_value in rows:
         if not movement:
             continue
+        payload = _parse_tbl_payload(payload_raw)
+        display_interval = _interval_time_from_payload(payload, interval_start)
         out.append({
-            "interval_start": _norm(interval_start) if isinstance(interval_start, datetime) else None,
+            "interval_start": display_interval,
             "movement": str(movement).strip().upper(),
             "count_value": int(count_value) if count_value is not None else None,
         })

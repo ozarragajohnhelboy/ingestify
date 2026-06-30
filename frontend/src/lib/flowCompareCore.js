@@ -431,7 +431,10 @@ export function resolveFileForPin(name, selectedType, files) {
 }
 
 export function intervalMinutes(label) {
-  const m = String(label || "").match(/(\d{1,2}):(\d{2})/);
+  const text = String(label || "").trim();
+  if (!text) return null;
+  const timePart = text.includes(" ") ? text.split(" ").pop() : text;
+  const m = timePart.match(/^(\d{1,2}):(\d{2})$/);
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
 }
 
