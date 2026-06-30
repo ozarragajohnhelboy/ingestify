@@ -523,10 +523,8 @@ export function useBtUpload(shell = {}) {
 
   const filesMissingProjectCode = useMemo(
     () =>
-      isBtUpload && filePickMode === "files" && fileItems.length > 0
-        ? findFilesWithoutProjectCode(fileItems)
-        : [],
-    [isBtUpload, filePickMode, fileItems]
+      isBtUpload && fileItems.length > 0 ? findFilesWithoutProjectCode(fileItems) : [],
+    [isBtUpload, fileItems]
   );
   const filesProjectCodeMismatch = useMemo(
     () =>
@@ -1803,11 +1801,13 @@ export function useBtUpload(shell = {}) {
       }
 
       const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const plotTypeFn =
+        isBtUpload && tasks.length > 0 ? createBtDbPlotTypeFn(tasks) : btPlotTypeFn ?? dbPlotType;
       const btUploadConfig = {
         onNetworkWait,
         ...(isBtUpload
           ? {
-              plotTypeFn: btPlotTypeFn ?? dbPlotType,
+              plotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
             }
           : {}),
@@ -1864,6 +1864,27 @@ export function useBtUpload(shell = {}) {
             summary: `Locations List was not saved to dim_loc: ${locFail.reason}`,
             technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
           });
+        } else {
+          const expectedCsvPlots = filterBtPlottableCsvUploads(uploaded).length;
+          if (expectedCsvPlots > 0 && plotStats.plotted < expectedCsvPlots) {
+            const failedLines = (plotStats.failures || [])
+              .slice(0, 5)
+              .map((f) => {
+                const name = f.object_name?.split("/").pop() || f.object_name;
+                return f.reason ? `${name}: ${f.reason}` : name;
+              })
+              .join("\n");
+            const more =
+              (plotStats.failures?.length || 0) > 5
+                ? `\n(+${plotStats.failures.length - 5} more)`
+                : "";
+            setBannerAlert({
+              summary: `Only ${plotStats.plotted} of ${expectedCsvPlots} CSV file(s) were saved to the database. Re-upload the folder or check DB Check for details.`,
+              technical: failedLines
+                ? `${failedLines}${more}\nRequest id: ${requestId}`
+                : `Request id: ${requestId}`,
+            });
+          }
         }
         void runDbValidation(uploaded);
       } else {
@@ -1992,11 +2013,15 @@ export function useBtUpload(shell = {}) {
       }
 
       const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const retryPlotTypeFn =
+        isBtUpload && retryRows.length > 0
+          ? createBtDbPlotTypeFn(retryRows)
+          : btPlotTypeFn ?? dbPlotType;
       const btRetryConfig = {
         onNetworkWait,
         ...(isBtUpload
           ? {
-              plotTypeFn: btPlotTypeFn ?? dbPlotType,
+              plotTypeFn: retryPlotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
             }
           : {}),

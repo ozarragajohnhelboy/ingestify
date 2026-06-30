@@ -392,3 +392,12 @@ def test_duplicate_column_headers_from_bytes() -> None:
     assert len(issues) == 1
     assert issues[0]["column"] == "SU"
     assert issues[0]["line"] == 1
+
+
+def test_ensure_project_insert_is_concurrency_safe() -> None:
+    import inspect
+
+    from app.bt.bt_persist import _ensure_project
+
+    src = inspect.getsource(_ensure_project)
+    assert "ON CONFLICT (project_code) DO NOTHING" in src

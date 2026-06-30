@@ -33,11 +33,13 @@ from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.db import get_engine
+from app.services.db_schema_migrate import schema_name
 
 get_settings.cache_clear()
 get_engine.cache_clear()
 settings = get_settings()
 engine = get_engine()
+db_schema = schema_name()
 if engine is None:
     raise SystemExit(
         "No database connection. Set DATABASE_URL or DB_SECRET_NAME in .env "
@@ -59,15 +61,18 @@ print(f"host:     {url.host}")
 print(f"port:     {url.port}")
 print(f"database: {url.database}")
 print(f"user:     {url.username}")
+print(f"schema:   {db_schema}")
 print(f"source:   {source}")
 print()
 
 with engine.connect() as conn:
+    conn.execute(text(f'SET search_path TO "{db_schema}"'))
     exists = conn.execute(
-        text("SELECT to_regclass('public.tbl_trans_object') IS NOT NULL")
+        text("SELECT to_regclass(:name) IS NOT NULL"),
+        {"name": f"{db_schema}.tbl_trans_object"},
     ).scalar()
     if not exists:
-        print("tbl_trans_object: MISSING (run reset_all_tables.py or migrations)")
+        print("tbl_trans_object: MISSING (run: python backend/scripts/migrate.py)")
         raise SystemExit(1)
 
     cols = conn.execute(
@@ -75,10 +80,11 @@ with engine.connect() as conn:
             """
             SELECT column_name
             FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = 'tbl_trans_object'
+            WHERE table_schema = :schema AND table_name = 'tbl_trans_object'
             ORDER BY ordinal_position
             """
-        )
+        ),
+        {"schema": db_schema},
     ).fetchall()
     col_names = [c[0] for c in cols]
     print("tbl_trans_object columns:", col_names)
@@ -94,7 +100,7 @@ with engine.connect() as conn:
     if "trans_obj_id" not in col_names:
         print()
         print("MISSING trans_obj_id column — run:")
-        print("  python backend/scripts/migrate_primary_key_names.py")
+        print("  python backend/scripts/migrate.py")
         raise SystemExit(2)
 
     missing = expected - set(col_names)

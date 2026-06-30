@@ -453,10 +453,8 @@ export function buildGeneratedUploadPlan(items) {
 
 /** @returns {"excel" | "csv" | null} */
 export function dbPlotType(generatedPath) {
-  if (isLocationsListPlotPath(generatedPath)) return "excel";
-  const folders = MANUAL_COUNT_FOLDERS.join("|");
-  if (new RegExp(`^Manual-counts\\/(${folders})\\/.+\\.csv$`, "i").test(generatedPath)) return "csv";
-  return null;
+  // Flowed-first / all-csv scope (single-path). Covers CSV/Class N/… and other preserved folder trees.
+  return btDbPlotType(generatedPath);
 }
 
 /** @param {{ filename?: string }[] | undefined} uploaded */
