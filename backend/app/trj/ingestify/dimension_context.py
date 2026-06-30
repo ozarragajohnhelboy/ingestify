@@ -17,6 +17,7 @@ def prepare_trj_dimension_context(
     created_by: str,
     project_id: str | None = None,
     location_id: str | None = None,
+    base_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     project_code = (project_id or "").strip()
     location_code = (location_id or "").strip()
@@ -35,13 +36,17 @@ def prepare_trj_dimension_context(
             "vehicle_type_ids": vehicle_type_ids,
         }
 
-    project = job_trans_store.ensure_project(db, project_code, created_by=created_by)
-    proj_id = project.proj_id if project else None
-    loc_id = job_trans_store.ensure_trj_loc_id(
-        db,
-        project_ref=project_code,
-        location_index=location_code,
-    )
+    if base_context:
+        proj_id = base_context.get("proj_id")
+        loc_id = base_context.get("loc_id")
+    else:
+        project = job_trans_store.ensure_project(db, project_code, created_by=created_by)
+        proj_id = project.proj_id if project else None
+        loc_id = job_trans_store.ensure_trj_loc_id(
+            db,
+            project_ref=project_code,
+            location_index=location_code,
+        )
 
     zone_names: set[str] = set()
     for row in form.parsed_rows:
