@@ -98,9 +98,13 @@ async function runBtPlotSettlement({
   requestId,
   isBtUpload,
   onProgress,
+  uploadLimits,
 }) {
   if (isBtUpload && plotItems?.length) {
-    return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, { onProgress });
+    return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, {
+      onProgress,
+      plotBulkMaxItems: uploadLimits?.plot_bulk_max_items,
+    });
   }
   return { plotted: 0, failed: 0, failures: [] };
 }
@@ -1846,6 +1850,7 @@ export function useBtUpload(shell = {}) {
           requestId,
           isBtUpload,
           onProgress: reportProgress || undefined,
+          uploadLimits: limits,
         });
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
@@ -2089,6 +2094,7 @@ export function useBtUpload(shell = {}) {
           requestId,
           isBtUpload,
           onProgress: reportProgress || undefined,
+          uploadLimits: limits,
         });
         if (reportProgress) {
           await animateProgressToFull(reportProgress);

@@ -84,6 +84,7 @@ class UploadLimitsResponse(BaseModel):
     max_file_mb: int
     max_total_mb: int
     max_concurrent_resumable: int
+    plot_bulk_max_items: int
     bucket: str
 
 
@@ -123,7 +124,7 @@ class PlotBulkRequest(BaseModel):
         None,
         description="Default project for Locations List rows in this batch",
     )
-    items: list[PlotBulkItem] = Field(..., min_length=1, max_length=50)
+    items: list[PlotBulkItem] = Field(..., min_length=1, max_length=100)
 
 
 class PlotBulkFileResult(BaseModel):
@@ -360,6 +361,7 @@ async def upload_limits(request: Request) -> UploadLimitsResponse:
         max_file_mb=int(settings.upload_max_file_mb),
         max_total_mb=int(settings.upload_max_total_mb),
         max_concurrent_resumable=int(settings.upload_max_concurrent_resumable),
+        plot_bulk_max_items=max(1, int(settings.plot_bulk_max_items)),
         bucket=settings.gcs_bucket_name,
     )
 
@@ -689,6 +691,14 @@ async def plot_uploaded_files_bulk(request: Request, body: PlotBulkRequest) -> P
     if startup_error:
         raise _err(503, "INGEST_UNAVAILABLE", f"BT plot unavailable: {startup_error}", request)
     runtime = getattr(request.app.state, "ingestify_runtime", None)
+    max_items = max(1, int(settings.plot_bulk_max_items))
+    if len(body.items) > max_items:
+        raise _err(
+            400,
+            "PLOT_BULK_TOO_LARGE",
+            f"At most {max_items} files per plot batch (received {len(body.items)}).",
+            request,
+        )
     outcome = await execute_bt_plot_bulk_async(
         items=_plot_bulk_payload(body)["items"],
         destination_prefix=body.destination_prefix,
