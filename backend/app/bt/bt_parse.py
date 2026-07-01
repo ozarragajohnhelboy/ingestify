@@ -310,6 +310,13 @@ def infer_vehicle_types(
         if folder_code:
             return [folder_code]
 
+    name = filename or Path(object_name).name
+    token = parse_vehicle_type_token_from_filename(name)
+    if token:
+        code = vehicle_type_code_from_filename_token(token)
+        if code:
+            return [code]
+
     hint_parts = [
         Path(filename).stem if filename else "",
         str(header_meta.get("title") or ""),
@@ -402,14 +409,85 @@ _MANUAL_COUNT_FOLDER_ALIASES = {
     **{f"CLASS {n}": f"CLASS-{n}" for n in range(1, 14)},
     **{f"CLASS{n}": f"CLASS-{n}" for n in range(1, 14)},
     **{f"CLASS-{n}": f"CLASS-{n}" for n in range(1, 14)},
+    "PEDS_PEDS": "PEDS",
 }
+
+_GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
+_MANUAL_COUNT_STEM_TYPE_RE = re.compile(r"^(\d{2}-\d{6})\s+(.+)-(\d{3})$")
+_MANUAL_COUNT_PROJECT_LOC_ONLY_RE = re.compile(r"^(\d{2}-\d{6})-(\d{3})$")
+_BT_TYPE_CODE_MAX_LEN = 32
+
+
+def _strip_manual_count_stem_suffix(stem: str) -> str:
+    """Remove GCS re-upload suffix e.g. Cars-001(9) → Cars-001."""
+    return _GCS_APPEND_SUFFIX_RE.sub("", stem or "").strip()
+
+
+def _normalize_bt_type_code(raw: str | None) -> str | None:
+    """Map a raw token to dim_vehicle_type.type_code (BT-NAME)."""
+    text_value = str(raw or "").strip()
+    if not text_value:
+        return None
+    upper = text_value.upper()
+    body = upper[3:] if upper.startswith("BT-") else upper
+    body = re.sub(r"[^A-Z0-9]+", "-", body).strip("-")
+    if not body:
+        return None
+    return f"BT-{body}"[:_BT_TYPE_CODE_MAX_LEN]
+
+
+def parse_vehicle_type_token_from_filename(filename: str) -> str | None:
+    """
+    Extract the vehicle-type segment from a manual-count CSV basename.
+
+    Examples:
+        26-450017 Cars-001.csv → Cars
+        26-450017 Single unit-001.csv → Single unit
+        26-430064 HT-001.csv → HT
+        26-040072-003.csv → None
+    """
+    if not filename:
+        return None
+    stem = _strip_manual_count_stem_suffix(Path(filename).stem)
+    if _MANUAL_COUNT_PROJECT_LOC_ONLY_RE.fullmatch(stem):
+        return None
+    match = _MANUAL_COUNT_STEM_TYPE_RE.match(stem)
+    if not match:
+        return None
+    token = match.group(2).strip()
+    return token or None
+
+
+def canonical_manual_count_folder_from_token(token: str) -> str:
+    """Map a filename type token to a manual_count_folder key."""
+    normalized_dash = re.sub(r"[^A-Z0-9]+", "-", token.strip().upper()).strip("-")
+    normalized_under = normalized_dash.replace("-", "_")
+    for key in (normalized_under, normalized_dash):
+        alias = _MANUAL_COUNT_FOLDER_ALIASES.get(key)
+        if alias:
+            return alias
+    return normalized_dash
+
+
+def vehicle_type_code_from_filename_token(token: str) -> str | None:
+    """Map a filename type token to dim_vehicle_type.type_code (BT-*)."""
+    if not token:
+        return None
+    folder_key = canonical_manual_count_folder_from_token(token)
+    known = csv_type_code_for_folder(folder_key)
+    if known:
+        return known
+    return _normalize_bt_type_code(token)
 
 
 def csv_type_code_for_folder(folder: str | None) -> str | None:
     if not folder:
         return None
     key = _MANUAL_COUNT_FOLDER_ALIASES.get(str(folder).strip().upper(), str(folder).strip().upper())
-    return MANUAL_COUNT_FOLDER_BT.get(key)
+    known = MANUAL_COUNT_FOLDER_BT.get(key)
+    if known:
+        return known
+    return _normalize_bt_type_code(folder)
 
 
 def manual_count_folder_from_object_name(object_name: str) -> str | None:
@@ -425,6 +503,10 @@ def manual_count_folder_from_object_name(object_name: str) -> str | None:
         candidate = _MANUAL_COUNT_FOLDER_ALIASES.get(part)
         if candidate:
             return candidate
+    basename = Path(norm).name
+    token = parse_vehicle_type_token_from_filename(basename)
+    if token:
+        return canonical_manual_count_folder_from_token(token)
     stem_searchable = re.sub(r"[^a-z0-9]+", " ", Path(norm).stem.lower())
     filename_rules = (
         (r"\bttst\b", "TTST"),
@@ -821,14 +903,6 @@ def get_project_base(project_id: str) -> str:
     formatted = normalize_project_id(project_id)
     match = re.search(r"\d{2}-\d{6}", formatted)
     return match.group(0) if match else formatted
-
-
-_GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
-
-
-def _strip_manual_count_stem_suffix(stem: str) -> str:
-    """Remove GCS re-upload suffix e.g. Cars-001(9) → Cars-001."""
-    return _GCS_APPEND_SUFFIX_RE.sub("", stem or "").strip()
 
 
 def parse_location_index(value: Any, *, fallback_index: int | None = None) -> str | None:
