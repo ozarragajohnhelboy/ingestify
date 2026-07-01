@@ -158,6 +158,15 @@ export function formatIntervalGranularityLabel(intervalMinutes = 15) {
   return `${mins}-min`;
 }
 
+/** Label for peak hour: first–last included interval start times (matches rows users sum). */
+export function formatPeakHourWindowLabel(startRow, endRow, windowSlots) {
+  if (!startRow?.label || !endRow?.label) {
+    return "—";
+  }
+  const slotNote = windowSlots > 1 ? ` (${windowSlots} intervals)` : "";
+  return `${formatIntervalClock12(startRow.label)} – ${formatIntervalClock12(endRow.label)}${slotNote}`;
+}
+
 /** Consecutive intervals with highest row total over a 60-minute window. */
 export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
   const windowSlots = peakWindowSlots(intervalMinutes);
@@ -166,11 +175,8 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
   }
   if (intervalRows.length < windowSlots) {
     const volume = sumNumbers(intervalRows.map((r) => r.rowTotal));
-    const start = intervalRows[0];
-    const startMin = intervalMinutes(start?.label);
-    const label = startMin != null
-      ? `${formatIntervalClock12(start.label)} – ${formatEndClock(startMin + 60)}`
-      : "—";
+    const endRow = intervalRows[intervalRows.length - 1];
+    const label = formatPeakHourWindowLabel(intervalRows[0], endRow, intervalRows.length);
     return { startIndex: 0, endIndex: intervalRows.length - 1, volume, label };
   }
   let bestStart = 0;
@@ -182,25 +188,14 @@ export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
       bestStart = i;
     }
   }
-  const startLabel = intervalRows[bestStart]?.label;
-  const startMin = intervalMinutes(startLabel);
-  const label = startMin != null
-    ? `${formatIntervalClock12(startLabel)} – ${formatEndClock(startMin + 60)}`
-    : "—";
+  const endRow = intervalRows[bestStart + windowSlots - 1];
+  const label = formatPeakHourWindowLabel(intervalRows[bestStart], endRow, windowSlots);
   return {
     startIndex: bestStart,
     endIndex: bestStart + windowSlots - 1,
     volume: bestSum,
     label,
   };
-}
-
-function formatEndClock(totalMinutes) {
-  const h24 = Math.floor(totalMinutes / 60) % 24;
-  const mm = totalMinutes % 60;
-  const ampm = h24 >= 12 ? "pm" : "am";
-  const h12 = h24 % 12 || 12;
-  return `${h12}:${String(mm).padStart(2, "0")} ${ampm}`;
 }
 
 /**

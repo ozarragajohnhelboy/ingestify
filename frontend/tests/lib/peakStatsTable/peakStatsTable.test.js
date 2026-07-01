@@ -69,6 +69,22 @@ describe("peakStatsTable", () => {
     expect(computePeakHourWindow(rows).volume).toBe(200);
   });
 
+  it("labels peak hour with last included interval start, not window end time", () => {
+    const rows = [
+      { label: "01/01/2024 07:15", rowTotal: 362 },
+      { label: "01/01/2024 07:30", rowTotal: 324 },
+      { label: "01/01/2024 07:45", rowTotal: 236 },
+      { label: "01/01/2024 08:00", rowTotal: 227 },
+      { label: "01/01/2024 08:15", rowTotal: 239 },
+    ];
+    const peak = computePeakHourWindow(rows, 15);
+    expect(peak.volume).toBe(1149);
+    expect(peak.label).toMatch(/7:15 am/i);
+    expect(peak.label).toMatch(/8:00 am/i);
+    expect(peak.label).not.toMatch(/8:15 am/i);
+    expect(peak.label).toMatch(/4 intervals/i);
+  });
+
   it("builds per-bound interval series for line graph", () => {
     const table = buildPeakStatsTable(sampleFile, "AM");
     const chart = buildPeakBoundSeries(table);
