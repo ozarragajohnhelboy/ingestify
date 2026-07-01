@@ -1,0 +1,11 @@
+{
+  "kind": "storage#object",
+  "id": "example-bucket/moved-from-storage/26-040010/001/trajectories/20260702_120000.trj/1234567890",
+  "name": "moved-from-storage/26-040010/001/trajectories/20260702_120000.trj",
+  "bucket": "example-bucket",
+  "contentType": "application/octet-stream",
+  "size": "12345",
+  "timeCreated": "2026-07-02T12:00:00.000Z",
+  "updated": "2026-07-02T12:00:00.000Z",
+  "etag": "abc123"
+}

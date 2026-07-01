@@ -20,9 +20,10 @@ from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
 from app.bt.bt_parse import (
     build_dim_csv_payload,
     find_duplicate_time_rows,
-    floor_to_15_min,
     get_project_base,
+    normalize_interval_datetime,
     parse_interval_start,
+    DEFAULT_INTERVAL_MINUTES,
     locations_dim_loc_payload,
     locations_result_payload,
     locations_result_to_dim_loc_fields,
@@ -43,8 +44,7 @@ logger = logging.getLogger(__name__)
 
 
 def _norm_interval(dt: datetime) -> datetime:
-    ts = floor_to_15_min(dt)
-    return ts.replace(tzinfo=None) if ts.tzinfo else ts
+    return normalize_interval_datetime(dt)
 
 
 def _parse_row_payload(payload_raw: Any) -> dict:
@@ -1095,6 +1095,7 @@ def persist_csv_plot(
         interval_count=len(data_rows),
         object_name=object_name,
         project_code=project_code,
+        interval_minutes=int(header_meta.get("interval_minutes") or DEFAULT_INTERVAL_MINUTES),
     )
     norm_object = normalize_plot_object_name(object_name)
     logical_object = logical_plot_object_name(object_name)

@@ -1,6 +1,6 @@
-﻿from datetime import datetime
+from datetime import datetime
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from app.bt.bt_parse import (
     build_merged_manual_count_row,
@@ -22,6 +22,8 @@ from app.bt.bt_validate import (
     _merge_cell_issue_lists,
     _parse_tbl_payload,
     _raw_cell_from_payload,
+    validate_job_trans_file,
+    _bt_db_check_issue_counts,
 )
 
 
@@ -30,8 +32,38 @@ def test_find_missing_intervals_returns_gap() -> None:
         datetime(2024, 1, 1, 8, 0),
         datetime(2024, 1, 1, 8, 30),
     ]
-    missing = _find_missing_intervals(times)
+    missing = _find_missing_intervals(times, interval_minutes=15)
     assert missing == ["01/01/2024 08:15"]
+
+
+def test_find_duplicate_time_rows_allows_five_minute_intervals() -> None:
+    csv_bytes = (
+        b"TIME,NL,NT\r\n"
+        b"4/14/2026 7:15,0,0\r\n"
+        b"4/14/2026 7:20,0,0\r\n"
+        b"4/14/2026 7:25,0,0\r\n"
+        b"4/14/2026 7:30,1,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert find_duplicate_time_rows(csv_bytes) == []
+
+
+def test_infer_interval_minutes_from_csv_bytes() -> None:
+    from app.bt.bt_parse import infer_interval_minutes_from_csv_bytes
+
+    five_min_csv = (
+        b"TIME,NL\r\n"
+        b"4/14/2026 7:15,0\r\n"
+        b"4/14/2026 7:20,0\r\n"
+        b"4/14/2026 7:25,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert infer_interval_minutes_from_csv_bytes(five_min_csv) == 5
+
+    fifteen_min_csv = (
+        b"TIME,NL\r\n"
+        b"12/04/2023 07:00,1\r\n"
+        b"12/04/2023 07:15,2\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert infer_interval_minutes_from_csv_bytes(fifteen_min_csv) == 15
 
 
 def test_classify_count_cell_integer() -> None:
@@ -429,3 +461,97 @@ def test_ensure_project_insert_is_concurrency_safe() -> None:
 
     src = inspect.getsource(_ensure_project)
     assert "ON CONFLICT (project_code) DO NOTHING" in src
+
+
+def test_validate_job_trans_file_skips_when_no_database_plot() -> None:
+    conn = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
+    engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+
+    with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
+        "app.bt.bt_validate._find_trans_id", return_value=None
+    ):
+        result = validate_job_trans_file(
+            project_code="26-450017",
+            destination_prefix="moved-from-storage/26-450017/001",
+            object_name="Manual-counts/Cars/26-450017 Cars-001.csv",
+        )
+
+    assert result["skipped"] is True
+    assert result["skip_reason"] == "No database plot found for this file yet."
+    assert result["issues"] == {}
+
+
+def test_validate_job_trans_file_db_only_uses_plot_rows_not_gcs() -> None:
+    conn = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
+    engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+
+    plot_rows = [
+        {
+            "interval_start": datetime(2024, 1, 1, 8, 0),
+            "movement": "NL",
+            "payload": {
+                "time": "01/01/2024 08:00",
+                "source_cell": "abc",
+                "source_line": 5,
+            },
+        }
+    ]
+    cell_issues = (
+        [],
+        [],
+        [],
+        [{"time": "01/01/2024 08:00", "column": "NL", "value": "abc", "line": 5}],
+        [],
+    )
+
+    with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
+        "app.bt.bt_validate._find_trans_id", return_value="trans-1"
+    ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=True), patch(
+        "app.bt.bt_validate._interval_minutes_for_trans", return_value=15
+    ), patch(
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=plot_rows
+    ) as mock_rows, patch(
+        "app.bt.bt_validate._cell_issues_from_plot_rows", return_value=cell_issues
+    ) as mock_cell_issues, patch(
+        "app.bt.bt_validate._db_unknown_movements", return_value=[]
+    ), patch("app.bt.bt_validate._db_null_counts", return_value=[]), patch(
+        "app.bt.bt_validate._csv_missing_intervals_from_db_payload", return_value=[]
+    ):
+        result = validate_job_trans_file(
+            project_code="26-450017",
+            destination_prefix="moved-from-storage/26-450017/001",
+            object_name="Manual-counts/Cars/26-450017 Cars-001.csv",
+        )
+
+    mock_rows.assert_called_once_with(conn, "trans-1")
+    mock_cell_issues.assert_called_once_with(plot_rows)
+    assert result["skipped"] is False
+    assert result["trans_id"] == "trans-1"
+    assert result["ok"] is False
+    assert len(result["issues"]["invalid_numeric_cells"]) == 1
+    assert result["issues"]["invalid_time_rows"] == []
+    assert result["issues"]["duplicate_time_rows"] == []
+    assert result["issue_counts"].get("missing_intervals") is None
+
+
+def test_bt_db_check_issue_counts_ignore_interval_gap_buckets() -> None:
+    issues = {
+        "missing_intervals": [{"interval": "01/01/2024 08:15"}] * 40,
+        "db_missing_intervals": [{"interval": "01/01/2024 08:30"}] * 40,
+        "empty_cells": [{"time": "08:00", "column": "NL"}],
+        "decimal_count_cells": [],
+        "negative_count_cells": [],
+        "invalid_numeric_cells": [],
+        "invalid_time_rows": [],
+        "unknown_columns": [],
+        "duplicate_time_rows": [],
+        "duplicate_column_headers": [],
+        "null_count_values": [],
+    }
+    counts = _bt_db_check_issue_counts(issues)
+    assert sum(counts.values()) == 1
+    assert counts["empty_cells"] == 1

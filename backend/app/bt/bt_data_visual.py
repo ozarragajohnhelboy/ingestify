@@ -11,12 +11,17 @@ from sqlalchemy import text
 
 from app.db import get_engine
 from app.bt.bt_parse import (
-    floor_to_15_min,
+    DEFAULT_INTERVAL_MINUTES,
+    normalize_interval_datetime,
     get_manual_count_project_base,
     resolve_manual_count_project_code,
     get_project_base,
 )
-from app.bt.bt_validate import _interval_time_from_payload, _parse_tbl_payload
+from app.bt.bt_validate import (
+    _interval_minutes_for_trans,
+    _interval_time_from_payload,
+    _parse_tbl_payload,
+)
 from app.bt.bt_trans_object import (
     BT_JOB_TRANS_OBJECT_JOIN,
     sql_coalesce_count_value,
@@ -32,8 +37,7 @@ _MAX_INTERVALS = 2000        # hard cap to keep response small
 
 
 def _norm(dt: datetime) -> datetime:
-    ts = floor_to_15_min(dt)
-    return ts.replace(tzinfo=None) if ts.tzinfo else ts
+    return normalize_interval_datetime(dt)
 
 
 def _fmt(dt: datetime) -> str:
@@ -260,6 +264,7 @@ def get_data_visual_series(
                 "object_name": object_name,
                 "file_name": file_name,
                 "trans_id": trans_id,
+                "interval_minutes": _interval_minutes_for_trans(conn, trans_id),
                 "intervals": [_fmt(iv) for iv in intervals_sorted],
                 "movements": movements,
                 "series": series,
