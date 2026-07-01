@@ -81,6 +81,12 @@ def test_file_pick_manual_count_csv_by_filename() -> None:
     assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
 
 
+def test_file_pick_single_unit_csv_by_filename() -> None:
+    path = "26-450017 Single unit-001.csv"
+    assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
+    assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
+
+
 def test_nested_folder_cars_csv_all_csv_scope() -> None:
     path = "25-150018/25-150018 Cars-001.csv"
     assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"

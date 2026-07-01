@@ -129,6 +129,28 @@ def test_resolver_without_auto_register_keeps_null_vehicle_type_id(_mock_ready):
 
 
 @patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_resolver_auto_registers_single_unit_from_filename(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-uuid-cars", "BT-CARS", "Cars", ["CARS"]),
+    ]
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = ("vt-single-unit", "BT-SINGLE-UNIT")
+    conn.execute.side_effect = [load_result, insert_result]
+
+    resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
+    resolver.set_default_from_object_name("26-450017 Single unit-001.csv")
+    types, vehicle_type_id = resolver.resolve(
+        {"types": ["BT-SINGLE-UNIT"], "movement": "NT"},
+        object_name="26-450017 Single unit-001.csv",
+    )
+
+    assert types == ["BT-SINGLE-UNIT"]
+    assert vehicle_type_id == "vt-single-unit"
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
 def test_register_bt_csv_vehicle_type_inserts_bt_prefix(_mock_ready):
     conn = MagicMock()
     insert_result = MagicMock()
