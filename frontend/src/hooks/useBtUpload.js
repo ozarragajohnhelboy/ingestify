@@ -76,6 +76,7 @@ import {
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
 import { METROCOUNT_NETWORK_WAIT_TIMEOUT_MS } from "../lib/uploadTimeouts.js";
+import { countBtDisplayedIssues } from "../lib/btDbValidationModel.js";
 
 function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
   const incoming = String(uploadHash || "").trim().toLowerCase();
@@ -628,11 +629,8 @@ export function useBtUpload(shell = {}) {
 
   const buildDbValidationSummary = (fileResults, totalFiles) => {
     const checked = fileResults.filter((file) => !file.skipped);
-    const filesWithIssues = checked.filter((file) => !file.ok).length;
-    const totalIssues = checked.reduce(
-      (sum, file) => sum + Object.values(file.issue_counts || {}).reduce((a, b) => a + b, 0),
-      0
-    );
+    const filesWithIssues = checked.filter((file) => countBtDisplayedIssues(file) > 0).length;
+    const totalIssues = checked.reduce((sum, file) => sum + countBtDisplayedIssues(file), 0);
     return {
       ok: checked.length > 0 && filesWithIssues === 0,
       project_code: projectPathSegments?.join("-") || "",

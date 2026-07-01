@@ -11,7 +11,6 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_parse import (
     classify_count_cell,
@@ -37,10 +36,27 @@ from app.bt.bt_trans_object import (
 )
 from app.bt.bt_paths import normalize_plot_object_name
 from app.bt.bt_persist import find_csv_trans_id_by_object_for_project
-from app.services.upload_paths import blob_name_for_upload
 
 
 _MAX_ISSUES_PER_FILE = 40
+
+# Keys surfaced in BT DB Check UI (btDbValidationModel.js BT_ISSUE_SECTIONS).
+_BT_DB_CHECK_ISSUE_KEYS = (
+    "empty_cells",
+    "decimal_count_cells",
+    "negative_count_cells",
+    "invalid_numeric_cells",
+    "invalid_time_rows",
+    "unknown_columns",
+    "duplicate_time_rows",
+    "duplicate_column_headers",
+    "null_count_values",
+    "validation_incomplete",
+)
+
+
+def _bt_db_check_issue_counts(issues: dict[str, list]) -> dict[str, int]:
+    return {key: len(issues.get(key) or []) for key in _BT_DB_CHECK_ISSUE_KEYS}
 
 
 def _interval_step_minutes(interval_minutes: int | None = None) -> timedelta:
@@ -632,44 +648,35 @@ def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
     return out
 
 
-def _try_gcs_csv_bytes(*, destination_prefix: str, object_name: str) -> bytes | None:
-    from app.services.gcs_client import download_blob_bytes
-
-    settings = get_settings()
-    bucket = (settings.gcs_bucket_name or "").strip()
-    if not bucket:
-        return None
-    blob_name = blob_name_for_upload(destination_prefix, object_name)
-    try:
-        return download_blob_bytes(bucket, blob_name, for_bt_upload=True)
-    except Exception:
-        return None
-
-
-def _try_gcs_csv_issues(*, destination_prefix: str, object_name: str) -> dict[str, list[dict[str, str]]] | None:
-    file_bytes = _try_gcs_csv_bytes(destination_prefix=destination_prefix, object_name=object_name)
-    if file_bytes is None:
-        return None
-    try:
-        empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = _cell_issues_from_csv_bytes(
-            file_bytes, object_name=object_name
+def _db_plot_rows_for_validation(conn: Any, trans_id: str) -> list[dict[str, Any]]:
+    """Load plotted tbl_job_trans rows for DB-only cell / interval validation."""
+    movement_sql = sql_coalesce_movement()
+    rows = conn.execute(
+        text(
+            f"""
+            SELECT t.interval_start, {movement_sql} AS movement, t.payload
+            FROM tbl_job_trans t
+            {BT_JOB_TRANS_OBJECT_JOIN}
+            WHERE t.trans_id = CAST(:tid AS uuid)
+            ORDER BY t.interval_start, movement
+            LIMIT 5000
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for interval_start, movement, payload_raw in rows:
+        movement_key = str(movement or "").strip().upper()
+        if not movement_key:
+            continue
+        out.append(
+            {
+                "interval_start": interval_start,
+                "movement": movement_key,
+                "payload": _parse_tbl_payload(payload_raw),
+            }
         )
-        invalid_time_rows = _invalid_time_rows_from_bytes(file_bytes)
-        unknown_columns = _unknown_columns_from_bytes(file_bytes)
-        duplicate_time_rows = _duplicate_time_rows_from_bytes(file_bytes)
-        duplicate_column_headers = _duplicate_column_headers_from_bytes(file_bytes)
-    except Exception:
-        return None
-    return {
-        "empty_cells": empty_cells,
-        "decimal_count_cells": decimal_count_cells,
-        "negative_count_cells": negative_count_cells,
-        "invalid_numeric_cells": invalid_numeric_cells,
-        "invalid_time_rows": invalid_time_rows,
-        "unknown_columns": unknown_columns,
-        "duplicate_time_rows": duplicate_time_rows,
-        "duplicate_column_headers": duplicate_column_headers,
-    }
+    return out
 
 
 def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
@@ -829,7 +836,7 @@ def validate_job_trans_file(
     destination_prefix: str,
     object_name: str,
 ) -> dict[str, Any]:
-    """Validate one plotted manual-count file (tbl_job_trans; GCS fallback for legacy plots)."""
+    """Validate one plotted manual-count file using tbl_job_trans rows only (TRJ parity)."""
     name = Path(object_name.replace("\\", "/")).name
     if not name.lower().endswith(".csv"):
         return {
@@ -862,101 +869,49 @@ def validate_job_trans_file(
             object_name=object_name,
             destination_prefix=destination_prefix,
         )
-        gcs_issues = _try_gcs_csv_issues(
-            destination_prefix=destination_prefix,
-            object_name=object_name,
-        )
 
         if not trans_id:
-            if not gcs_issues:
-                return {
-                    "object_name": object_name,
-                    "file_name": name,
-                    "ok": False,
-                    "skipped": True,
-                    "skip_reason": "No database plot found for this file yet.",
-                    "issues": {},
-                    "issue_counts": {},
-                }
-            issues = {
-                "missing_intervals": [],
-                "empty_cells": list(gcs_issues.get("empty_cells") or []),
-                "decimal_count_cells": list(gcs_issues.get("decimal_count_cells") or []),
-                "negative_count_cells": list(gcs_issues.get("negative_count_cells") or []),
-                "invalid_numeric_cells": list(gcs_issues.get("invalid_numeric_cells") or []),
-                "invalid_time_rows": list(gcs_issues.get("invalid_time_rows") or []),
-                "unknown_columns": list(gcs_issues.get("unknown_columns") or []),
-                "duplicate_time_rows": list(gcs_issues.get("duplicate_time_rows") or []),
-                "duplicate_column_headers": list(gcs_issues.get("duplicate_column_headers") or []),
-                "null_count_values": [],
-                "db_missing_intervals": [],
-            }
-            issue_counts = {key: len(val) for key, val in issues.items()}
-            total_issues = sum(issue_counts.values())
             return {
                 "object_name": object_name,
                 "file_name": name,
-                "trans_id": None,
-                "ok": total_issues == 0,
-                "skipped": False,
-                "issues": issues,
-                "issue_counts": issue_counts,
+                "ok": False,
+                "skipped": True,
+                "skip_reason": "No database plot found for this file yet.",
+                "issues": {},
+                "issue_counts": {},
             }
 
-        db_empty, db_decimal, db_negative, db_invalid = _db_payload_cell_issues(conn, trans_id)
         has_db_source = _db_plot_has_source_cells(conn, trans_id)
 
-        if gcs_issues:
-            empty_cells = _merge_cell_issue_lists(db_empty, gcs_issues.get("empty_cells") or [])
-            decimal_count_cells = _merge_cell_issue_lists(
-                db_decimal, gcs_issues.get("decimal_count_cells") or []
-            )
-            negative_count_cells = _merge_cell_issue_lists(
-                db_negative, gcs_issues.get("negative_count_cells") or []
-            )
-            invalid_numeric_cells = _merge_cell_issue_lists(
-                db_invalid, gcs_issues.get("invalid_numeric_cells") or []
-            )
-            cell_validation_available = True
-        elif has_db_source:
-            empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = (
-                db_empty,
-                db_decimal,
-                db_negative,
-                db_invalid,
-            )
-            cell_validation_available = True
+        if has_db_source:
+            plot_rows = _db_plot_rows_for_validation(conn, trans_id)
+            (
+                empty_cells,
+                decimal_count_cells,
+                negative_count_cells,
+                invalid_numeric_cells,
+                _plot_missing_intervals,
+            ) = _cell_issues_from_plot_rows(plot_rows)
+            del _plot_missing_intervals
+            cell_validation_available = bool(plot_rows)
         else:
             empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = (
-                db_empty,
-                db_decimal,
-                db_negative,
-                db_invalid,
+                _db_payload_cell_issues(conn, trans_id)
             )
             cell_validation_available = False
 
-        invalid_time_rows: list[dict[str, str]] = []
-        unknown_columns: list[dict[str, str]] = []
-        duplicate_time_rows: list[dict[str, str]] = []
-        duplicate_column_headers: list[dict[str, str]] = []
-        if gcs_issues:
-            invalid_time_rows = list(gcs_issues.get("invalid_time_rows") or [])
-            unknown_columns = list(gcs_issues.get("unknown_columns") or [])
-            duplicate_time_rows = list(gcs_issues.get("duplicate_time_rows") or [])
-            duplicate_column_headers = list(gcs_issues.get("duplicate_column_headers") or [])
-        elif has_db_source:
-            unknown_columns = _db_unknown_movements(conn, trans_id)
-
+        # BT manual-count CSVs often have intentional time gaps; interval-gap checks are
+        # not surfaced in DB Check yet (kept empty for parity with pre-DB-only behavior).
         issues = {
             "missing_intervals": [],
             "empty_cells": empty_cells,
             "decimal_count_cells": decimal_count_cells,
             "negative_count_cells": negative_count_cells,
             "invalid_numeric_cells": invalid_numeric_cells,
-            "invalid_time_rows": invalid_time_rows,
-            "unknown_columns": unknown_columns,
-            "duplicate_time_rows": duplicate_time_rows,
-            "duplicate_column_headers": duplicate_column_headers,
+            "invalid_time_rows": [],
+            "unknown_columns": _db_unknown_movements(conn, trans_id),
+            "duplicate_time_rows": [],
+            "duplicate_column_headers": [],
             "null_count_values": _db_null_counts(conn, trans_id),
             "db_missing_intervals": [],
         }
@@ -964,13 +919,13 @@ def validate_job_trans_file(
             issues["validation_incomplete"] = [
                 {
                     "detail": (
-                        "Could not read uploaded CSV cell data for validation "
-                        "(re-upload or check GCS access)."
+                        "Could not read source cell metadata from the database for this plot "
+                        "(re-upload this file)."
                     )
                 }
             ]
 
-    issue_counts = {key: len(val) for key, val in issues.items()}
+    issue_counts = _bt_db_check_issue_counts(issues)
     total_issues = sum(issue_counts.values())
     return {
         "object_name": object_name,
