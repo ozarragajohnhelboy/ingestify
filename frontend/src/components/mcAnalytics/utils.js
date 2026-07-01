@@ -762,13 +762,23 @@ export function buildMissingFileSpans(data, labelKey = "label", missingKey = "mi
 export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return null;
-  const classOffsetMs = String(kind || "").toLowerCase() === "class" ? 60 * 60 * 1000 : 0;
+  const isClass = String(kind || "").toLowerCase() === "class";
+  const classOffsetMs = isClass ? 60 * 60 * 1000 : 0;
   const clock = new Date(dt.getTime() + classOffsetMs);
-  return {
-    dayKey: clock.toISOString().slice(0, 10),
-    hour: clock.getUTCHours(),
-    minute: clock.getUTCMinutes(),
-  };
+
+  let dayKey = clock.toISOString().slice(0, 10);
+  let hour = clock.getUTCHours();
+  let minute = clock.getUTCMinutes();
+
+  // Class file token YYMMDD 2400 stores interval_start at 23:00 UTC that same day.
+  // The operator-facing clock is 24:00 on the survey date, not 00:00 on the next day.
+  if (isClass && dt.getUTCHours() === 23 && hour === 0 && minute === 0) {
+    dayKey = dt.toISOString().slice(0, 10);
+    hour = 24;
+    minute = 0;
+  }
+
+  return { dayKey, hour, minute };
 }
 
 /**
@@ -803,8 +813,9 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
     const clock = utcClockPartsFromInterval(r.interval_start, { kind });
     if (!clock) continue;
 
-    const slot = clock.hour * 4 + Math.floor(clock.minute / slotMinutes);
-    if (slot < 0 || slot >= slotsPerDay) continue;
+    const slotRaw = clock.hour * 4 + Math.floor(clock.minute / slotMinutes);
+    const slot = slotRaw >= slotsPerDay ? slotsPerDay - 1 : slotRaw;
+    if (slot < 0) continue;
 
     let day = days.get(clock.dayKey);
     if (!day) {
