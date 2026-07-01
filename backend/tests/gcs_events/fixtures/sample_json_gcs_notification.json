@@ -1,0 +1,10 @@
+{
+  "kind": "storage#object",
+  "name": "moved-from-storage/test/test/exports/sample_external_export.json",
+  "bucket": "ndsdata-video-auto-processing",
+  "contentType": "application/json",
+  "size": "0",
+  "timeCreated": "2026-07-02T12:00:00.000Z",
+  "updated": "2026-07-02T12:00:00.000Z",
+  "etag": "sample-external-export-test"
+}
