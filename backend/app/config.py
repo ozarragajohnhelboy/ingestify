@@ -84,7 +84,8 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
     upload_max_file_mb: int = 100
     upload_max_total_mb: int = 500
-    upload_max_concurrent_resumable: int = 4
+    upload_max_concurrent_resumable: int = 8
+    plot_bulk_max_items: int = 50
 
     # Per-IP requests per minute (SlowAPI). Override via env e.g. RATE_LIMIT_RESUMABLE_INIT_PER_MIN=400
     rate_limit_resumable_init_per_min: int = 300

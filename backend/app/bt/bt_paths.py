@@ -134,9 +134,27 @@ def is_legacy_locations_list_path(path: str) -> bool:
     return is_locations_list_excel(name, ext)
 
 
+_GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
+
+
 def normalize_plot_object_name(object_name: str) -> str:
     """Normalize a plotted CSV object path for dim_job_trans.payload.object_name lookups."""
     return normalize_object_path(object_name).lstrip("/")
+
+
+def logical_plot_object_name(object_name: str) -> str:
+    """Strip GCS re-upload suffix e.g. Cars-001(2).csv → Cars-001.csv for DB identity."""
+    norm = normalize_plot_object_name(object_name)
+    slash = norm.rfind("/")
+    if slash >= 0:
+        dir_part, filename = norm[:slash], norm[slash + 1 :]
+    else:
+        dir_part, filename = "", norm
+    stem = Path(filename).stem
+    ext = Path(filename).suffix
+    logical_stem = _GCS_APPEND_SUFFIX_RE.sub("", stem)
+    logical_filename = f"{logical_stem}{ext}"
+    return f"{dir_part}/{logical_filename}" if dir_part else logical_filename
 
 
 def is_bt_export_csv_path(path: str) -> bool:
