@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import {
-  applyTrjIngestProgress,
   detectTrjFiles,
   ingestTrjFromGcs,
   validateTrjJobTransData,
@@ -680,6 +679,37 @@ export function useTrjUpload({
     });
   };
 
+  const handleTrjProgressStatus = (status) => {
+    const p = status?.progress || status || {};
+    const stage = String(p.stage || "");
+    const total = Number(p.total_files || 0);
+    const processed = Number(p.processed_files || 0);
+    const current = p.current_file;
+
+    if (stage === "preparing") {
+      setTrjStatusLabel(p.message || "Preparing...");
+    } else if (stage === "reading" && current) {
+      setTrjStatusLabel(`Reading ${current} from GCS...`);
+    } else if (stage === "parsing" && current) {
+      setTrjStatusLabel(`Parsing ${current}...`);
+    } else if (stage === "writing" && current) {
+      setTrjStatusLabel(`Saving ${current} to database...`);
+    } else if (stage === "completed") {
+      setTrjStatusLabel("Finishing up...");
+    } else if (total > 0) {
+      setTrjStatusLabel(
+        `Processing ${processed.toLocaleString()} / ${total.toLocaleString()} files...`
+      );
+    } else {
+      setTrjStatusLabel("Finding TRJ files...");
+    }
+
+    const percent = Number(p.percent);
+    if (Number.isFinite(percent)) {
+      setTrjProgress(Math.min(99, Math.max(0, percent)));
+    }
+  };
+
   const handleTrjIngestSuccess = async (data) => {
     setTrjRetryContext(null);
     setResult({
@@ -834,12 +864,11 @@ export function useTrjUpload({
 
     try {
       setTrjStatusLabel("Reading TRJ files from GCS...");
-      setTrjProgress(0);
       const data = await ingestTrjFromGcs(
         requestPayload,
         requestId,
         waitController.signal,
-        (progress) => applyTrjIngestProgress(progress, setTrjProgress, setTrjStatusLabel),
+        (progress) => handleTrjProgressStatus(progress),
       );
       if (waitGeneration !== trjWaitGenerationRef.current) return;
       await handleTrjIngestSuccess(data);
