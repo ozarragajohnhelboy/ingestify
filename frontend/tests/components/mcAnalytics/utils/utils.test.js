@@ -204,6 +204,22 @@ describe("computeMcDailyStatistics", () => {
     expect(amPeak?.cols?.TOTAL?.volume).toBeGreaterThan(0);
   });
 
+  it("keeps class 2400 rows on the survey day, not the next calendar day", () => {
+    const rows = [
+      {
+        interval_start: "2025-11-19T23:00:00.000Z",
+        count_value: 83,
+        movement: "NT",
+      },
+    ];
+    const stats = computeMcDailyStatistics(rows, { intervalMinutes: 60, kind: "class" });
+
+    expect(stats).toHaveLength(1);
+    expect(stats[0].dayKey).toBe("2025-11-19");
+    expect(stats[0].intervals[0].total).toBe(0);
+    expect(stats[0].intervals.at(-1).total).toBe(83);
+  });
+
   it("computes PHF for volume 15-minute data on the UTC grid", () => {
     const rows = [];
     for (let h = 7; h <= 9; h += 1) {
