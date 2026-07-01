@@ -672,6 +672,9 @@ def iter_csv_count_rows_from_bytes(
         kind = classify_count_cell(source_cell)
         if kind == "empty":
             count_value = None
+        elif kind == "decimal":
+            # Store like blank cells: row in DB with null count; validation flags decimal_count_cells.
+            count_value = None
         elif kind in ("integer", "negative"):
             count_value = parse_plottable_int(source_cell)
             if count_value is None:

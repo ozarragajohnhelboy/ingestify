@@ -186,7 +186,7 @@ def test_parse_tbl_payload_accepts_text_json_and_dict() -> None:
     assert _parse_tbl_payload("not-json") == {}
 
 
-def test_parse_csv_for_plot_skips_decimal_and_invalid_count_cells() -> None:
+def test_parse_csv_for_plot_stores_decimal_count_as_null() -> None:
     csv_bytes = (
         b"Unit Type:,Cars\r\n"
         b"Start Date:,01/01/2024\r\n"
@@ -200,8 +200,13 @@ def test_parse_csv_for_plot_skips_decimal_and_invalid_count_cells() -> None:
         object_name="26-450017/Manual-counts/Cars/26-450017 Cars-001.csv",
         filename="26-450017 Cars-001.csv",
     )
-    assert len(rows) == 4
+    assert len(rows) == 5
+    nl_decimal = next(
+        r for r in rows if r["movement"] == "NL" and r["payload"]["source_cell"] == "3.5"
+    )
+    assert nl_decimal["count_value"] is None
     assert {(r["movement"], r["count_value"]) for r in rows} == {
+        ("NL", None),
         ("NL", 1),
         ("NT", 2),
         ("ST", 0),
@@ -211,6 +216,29 @@ def test_parse_csv_for_plot_skips_decimal_and_invalid_count_cells() -> None:
         r for r in rows if r["movement"] == "NT" and r["payload"]["source_cell"] == "-2"
     )
     assert nt_negative["count_value"] == -2
+
+
+def test_parse_csv_for_plot_stores_tester_decimal_nr_as_null() -> None:
+    """Van case: 2.5 in NR at 12/4/2025 7:00 — row kept with null count."""
+    csv_bytes = (
+        b"Unit Type:,MICROTALLY\r\n"
+        b"Location:,25-140415-001\r\n"
+        b"TIME,NL,NT,NR,SL,ST,SR\r\n"
+        b"12/4/2025 7:00,0,0,2.5,0,0,0\r\n"
+        b"12/4/2025 7:15,0,0,0,0,0,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    _header, rows = parse_csv_for_plot(
+        csv_bytes,
+        object_name="25-140415/Manual-counts/Cars/25-140415 Cars-001.csv",
+        filename="25-140415 Cars-001.csv",
+    )
+    nr_decimal = next(
+        r for r in rows
+        if r["movement"] == "NR" and r["payload"]["time"] == "12/4/2025 7:00"
+    )
+    assert nr_decimal["count_value"] is None
+    assert nr_decimal["payload"]["source_cell"] == "2.5"
+    assert len([r for r in rows if r["payload"]["time"] == "12/4/2025 7:00"]) == 6
 
 
 def test_parse_csv_for_plot_stores_negative_whole_numbers() -> None:
