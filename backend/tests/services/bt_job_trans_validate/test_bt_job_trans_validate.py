@@ -30,8 +30,38 @@ def test_find_missing_intervals_returns_gap() -> None:
         datetime(2024, 1, 1, 8, 0),
         datetime(2024, 1, 1, 8, 30),
     ]
-    missing = _find_missing_intervals(times)
+    missing = _find_missing_intervals(times, interval_minutes=15)
     assert missing == ["01/01/2024 08:15"]
+
+
+def test_find_duplicate_time_rows_allows_five_minute_intervals() -> None:
+    csv_bytes = (
+        b"TIME,NL,NT\r\n"
+        b"4/14/2026 7:15,0,0\r\n"
+        b"4/14/2026 7:20,0,0\r\n"
+        b"4/14/2026 7:25,0,0\r\n"
+        b"4/14/2026 7:30,1,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert find_duplicate_time_rows(csv_bytes) == []
+
+
+def test_infer_interval_minutes_from_csv_bytes() -> None:
+    from app.bt.bt_parse import infer_interval_minutes_from_csv_bytes
+
+    five_min_csv = (
+        b"TIME,NL\r\n"
+        b"4/14/2026 7:15,0\r\n"
+        b"4/14/2026 7:20,0\r\n"
+        b"4/14/2026 7:25,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert infer_interval_minutes_from_csv_bytes(five_min_csv) == 5
+
+    fifteen_min_csv = (
+        b"TIME,NL\r\n"
+        b"12/04/2023 07:00,1\r\n"
+        b"12/04/2023 07:15,2\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert infer_interval_minutes_from_csv_bytes(fifteen_min_csv) == 15
 
 
 def test_classify_count_cell_integer() -> None:

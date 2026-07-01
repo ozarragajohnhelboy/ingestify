@@ -144,12 +144,27 @@ function sumNumbers(values) {
   return values.reduce((acc, v) => acc + (v ?? 0), 0);
 }
 
-/** Four consecutive 15-min intervals with highest row total. */
-export function computePeakHourWindow(intervalRows) {
+/** Number of consecutive intervals that make up one peak hour (60 minutes). */
+export function peakWindowSlots(intervalMinutes = 15) {
+  const mins = Number(intervalMinutes) || 15;
+  return Math.max(1, Math.round(60 / mins));
+}
+
+export function formatIntervalGranularityLabel(intervalMinutes = 15) {
+  const mins = Number(intervalMinutes) || 15;
+  if (mins === 1) return "1-min";
+  if (mins === 5) return "5-min";
+  if (mins === 15) return "15-min";
+  return `${mins}-min`;
+}
+
+/** Consecutive intervals with highest row total over a 60-minute window. */
+export function computePeakHourWindow(intervalRows, intervalMinutes = 15) {
+  const windowSlots = peakWindowSlots(intervalMinutes);
   if (!intervalRows?.length) {
     return { startIndex: -1, endIndex: -1, volume: 0, label: "—" };
   }
-  if (intervalRows.length < 4) {
+  if (intervalRows.length < windowSlots) {
     const volume = sumNumbers(intervalRows.map((r) => r.rowTotal));
     const start = intervalRows[0];
     const startMin = intervalMinutes(start?.label);
@@ -160,8 +175,8 @@ export function computePeakHourWindow(intervalRows) {
   }
   let bestStart = 0;
   let bestSum = -1;
-  for (let i = 0; i <= intervalRows.length - 4; i += 1) {
-    const windowSum = intervalRows.slice(i, i + 4).reduce((s, row) => s + row.rowTotal, 0);
+  for (let i = 0; i <= intervalRows.length - windowSlots; i += 1) {
+    const windowSum = intervalRows.slice(i, i + windowSlots).reduce((s, row) => s + row.rowTotal, 0);
     if (windowSum > bestSum) {
       bestSum = windowSum;
       bestStart = i;
@@ -174,7 +189,7 @@ export function computePeakHourWindow(intervalRows) {
     : "—";
   return {
     startIndex: bestStart,
-    endIndex: bestStart + 3,
+    endIndex: bestStart + windowSlots - 1,
     volume: bestSum,
     label,
   };
@@ -236,7 +251,7 @@ export function buildPeakStatsTable(file, periodId) {
   });
 
   const grandTotal = sumNumbers(intervalRows.map((r) => r.rowTotal));
-  const peakHour = computePeakHourWindow(intervalRows);
+  const peakHour = computePeakHourWindow(intervalRows, Number(file?.interval_minutes) || 15);
 
   return {
     periodId,
@@ -293,7 +308,6 @@ const BT_PEAK_HOUR_BLOCKS = [
   { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 7 * 60, end: 9 * 60 },
   { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 16 * 60, end: 18 * 60 },
 ];
-const BT_PEAK_WINDOW_SLOTS = 4;
 
 function periodPeakBlock(periodId) {
   if (periodId === "AM") return BT_PEAK_HOUR_BLOCKS.find((b) => b.key === "amPeak");
@@ -341,7 +355,8 @@ function bestPeakFifteenMin(inRange, colId, groups) {
   };
 }
 
-function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin) {
+function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin, intervalMinutes = 15) {
+  const windowSlots = peakWindowSlots(intervalMinutes);
   const inRange = intervalRows.filter(
     (row) => row.minutes != null && row.minutes >= startMin && row.minutes < endMin,
   );
@@ -355,12 +370,12 @@ function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin) 
     const volume = sumNumbers(inRange.map((row) => columnValueAtRow(row, colId, groups)));
     let bestSum = -1;
     let bestStart = -1;
-    if (inRange.length < BT_PEAK_WINDOW_SLOTS) {
+    if (inRange.length < windowSlots) {
       bestStart = -1;
       bestSum = -1;
     } else {
-      for (let i = 0; i <= inRange.length - BT_PEAK_WINDOW_SLOTS; i += 1) {
-        const window = inRange.slice(i, i + BT_PEAK_WINDOW_SLOTS);
+      for (let i = 0; i <= inRange.length - windowSlots; i += 1) {
+        const window = inRange.slice(i, i + windowSlots);
         const sum = sumNumbers(window.map((row) => columnValueAtRow(row, colId, groups)));
         if (sum > bestSum) {
           bestSum = sum;
@@ -390,6 +405,8 @@ function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin) 
 export function buildBtPeakHoursModel(file, periodId = "AM") {
   const intervals = file?.intervals || [];
   const series = file?.series || {};
+  const fileIntervalMinutes = Number(file?.interval_minutes) || 15;
+  const windowSlots = peakWindowSlots(fileIntervalMinutes);
   const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
   const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => ({
     ...group,
@@ -433,6 +450,7 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
       colIds,
       blockDef.start,
       blockDef.end,
+      fileIntervalMinutes,
     );
     const totalCol = cols.TOTAL;
     const peakStart = Number.isInteger(totalCol?.peakStart) ? totalCol.peakStart : null;
@@ -441,7 +459,7 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
       covered,
       cols,
       peakStart,
-      peakEnd: peakStart != null ? peakStart + BT_PEAK_WINDOW_SLOTS : null,
+      peakEnd: peakStart != null ? peakStart + windowSlots : null,
     });
   }
 
@@ -452,6 +470,7 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
       rowTotal: row.rowTotal,
       cells: row.cells,
     })),
+    fileIntervalMinutes,
   );
 
   const peakChartStart = peakWindow.startIndex >= 0 ? peakWindow.startIndex : -1;
@@ -518,6 +537,8 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
     fileName: file?.file_name || "Survey",
     periodId,
     periodLabel,
+    intervalMinutes: fileIntervalMinutes,
+    intervalGranularityLabel: formatIntervalGranularityLabel(fileIntervalMinutes),
     cols: colIds,
     colLabels: Object.fromEntries(
       colIds.map((id) => [id, id === "TOTAL" ? "Total" : id]),

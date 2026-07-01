@@ -14,6 +14,7 @@ import {
 import {
   buildPeakStatsTable,
   formatIntervalClock12,
+  formatIntervalGranularityLabel,
   groupMovementsNsew,
   PEAK_STATS_PERIOD_OPTIONS,
 } from "../lib/peakStatsTable.js";
@@ -785,6 +786,8 @@ export function BtDataVisualPanel({
 
   const peakPeriodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === peakPeriod)?.label || peakPeriod;
 
+  const intervalLabel = formatIntervalGranularityLabel(file?.interval_minutes || 15);
+
   return (
     <div className="flex flex-col gap-5">
       {/* Header */}
@@ -792,7 +795,7 @@ export function BtDataVisualPanel({
         <div>
           <h3 className={`text-base font-bold ${theme.text}`}>Data Visual</h3>
           <p className={`text-xs mt-0.5 ${theme.textSub}`}>
-            Vehicle counts · 15-min intervals · per direction
+            Vehicle counts · {intervalLabel} intervals · per direction
           </p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">

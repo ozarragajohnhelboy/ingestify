@@ -21,10 +21,11 @@ from app.bt.bt_parse import (
     find_unknown_count_column_headers,
     find_unknown_count_column_issues,
     find_unparseable_time_rows,
-    floor_to_15_min,
+    DEFAULT_INTERVAL_MINUTES,
     get_manual_count_project_base,
     get_project_base,
     iter_manual_count_csv_cells,
+    normalize_interval_datetime,
     parse_interval_start,
     resolve_manual_count_project_code,
 )
@@ -38,33 +39,39 @@ from app.bt.bt_paths import normalize_plot_object_name
 from app.bt.bt_persist import find_csv_trans_id_by_object_for_project
 from app.services.upload_paths import blob_name_for_upload
 
-_INTERVAL_STEP = timedelta(minutes=15)
+
 _MAX_ISSUES_PER_FILE = 40
 
 
+def _interval_step_minutes(interval_minutes: int | None = None) -> timedelta:
+    step = int(interval_minutes or DEFAULT_INTERVAL_MINUTES)
+    return timedelta(minutes=max(1, step))
+
+
 def _norm_interval(dt: datetime) -> datetime:
-    ts = floor_to_15_min(dt)
-    if ts.tzinfo is not None:
-        ts = ts.replace(tzinfo=None)
-    return ts
+    return normalize_interval_datetime(dt)
 
 
 def _fmt_interval(dt: datetime) -> str:
     return _norm_interval(dt).strftime("%m/%d/%Y %H:%M")
 
 
-def _find_missing_intervals(times: list[datetime]) -> list[str]:
+def _find_missing_intervals(
+    times: list[datetime],
+    interval_minutes: int | None = None,
+) -> list[str]:
     if len(times) < 2:
         return []
+    step = _interval_step_minutes(interval_minutes)
     ordered = sorted({_norm_interval(t) for t in times})
     missing: list[str] = []
     for idx in range(len(ordered) - 1):
         cur = ordered[idx]
         nxt = ordered[idx + 1]
-        expected = cur + _INTERVAL_STEP
+        expected = cur + step
         while expected < nxt:
             missing.append(_fmt_interval(expected))
-            expected += _INTERVAL_STEP
+            expected += step
     return missing
 
 
@@ -163,9 +170,66 @@ def _db_distinct_intervals(conn: Any, trans_id: str) -> list[datetime]:
     return out
 
 
-def _db_missing_interval_gaps(conn: Any, trans_id: str) -> list[dict[str, str]]:
+def _db_missing_interval_gaps(
+    conn: Any,
+    trans_id: str,
+    interval_minutes: int | None = None,
+) -> list[dict[str, str]]:
     times = _db_distinct_intervals(conn, trans_id)
-    return [{"interval": gap} for gap in _find_missing_intervals(times)[:_MAX_ISSUES_PER_FILE]]
+    resolved = interval_minutes or _interval_minutes_for_trans(conn, trans_id)
+    return [
+        {"interval": gap}
+        for gap in _find_missing_intervals(times, resolved)[:_MAX_ISSUES_PER_FILE]
+    ]
+
+
+def _interval_minutes_for_trans(conn: Any, trans_id: str) -> int:
+    row = conn.execute(
+        text(
+            """
+            SELECT payload
+            FROM dim_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+            LIMIT 1
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchone()
+    if row:
+        payload = _parse_tbl_payload(row[0])
+        header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
+        for candidate in (
+            payload.get("interval_minutes"),
+            header.get("interval_minutes"),
+        ):
+            try:
+                mins = int(candidate)
+                if mins > 0:
+                    return mins
+            except (TypeError, ValueError):
+                continue
+
+    sample = conn.execute(
+        text(
+            """
+            SELECT payload
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+              AND payload IS NOT NULL
+            LIMIT 1
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchone()
+    if sample:
+        payload = _parse_tbl_payload(sample[0])
+        try:
+            mins = int(payload.get("interval_minutes"))
+            if mins > 0:
+                return mins
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_INTERVAL_MINUTES
 
 
 def _interval_time_from_payload(payload: dict, interval_start: Any) -> datetime | None:
@@ -182,8 +246,12 @@ def _interval_time_from_payload(payload: dict, interval_start: Any) -> datetime 
     return None
 
 
-def _csv_missing_intervals_from_db_payload(conn: Any, trans_id: str) -> list[dict[str, str]]:
-    """15-minute gaps between distinct CSV TIME values stored in plotted payloads."""
+def _csv_missing_intervals_from_db_payload(
+    conn: Any,
+    trans_id: str,
+    interval_minutes: int | None = None,
+) -> list[dict[str, str]]:
+    """Gaps between distinct CSV TIME values stored in plotted payloads."""
     rows = conn.execute(
         text(
             """
@@ -214,7 +282,11 @@ def _csv_missing_intervals_from_db_payload(conn: Any, trans_id: str) -> list[dic
         if ts is not None:
             times.append(ts)
 
-    return [{"interval": gap} for gap in _find_missing_intervals(times)[:_MAX_ISSUES_PER_FILE]]
+    resolved = interval_minutes or _interval_minutes_for_trans(conn, trans_id)
+    return [
+        {"interval": gap}
+        for gap in _find_missing_intervals(times, resolved)[:_MAX_ISSUES_PER_FILE]
+    ]
 
 
 def _parse_tbl_payload(raw: Any) -> dict:
@@ -382,6 +454,17 @@ def _cell_issues_from_plot_rows(data_rows: list[dict[str, Any]]) -> tuple[
     interval_times: list[datetime] = []
     seen_intervals: set[datetime] = set()
 
+    interval_minutes = DEFAULT_INTERVAL_MINUTES
+    for row in data_rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        try:
+            mins = int(payload.get("interval_minutes"))
+            if mins > 0:
+                interval_minutes = mins
+                break
+        except (TypeError, ValueError):
+            continue
+
     for row in data_rows:
         payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
         movement_key = str(row.get("movement") or "").strip().upper()
@@ -454,7 +537,10 @@ def _cell_issues_from_plot_rows(data_rows: list[dict[str, Any]]) -> tuple[
             seen_intervals.add(ts)
             interval_times.append(ts)
 
-    missing_intervals = [{"interval": gap} for gap in _find_missing_intervals(interval_times)[:_MAX_ISSUES_PER_FILE]]
+    missing_intervals = [
+        {"interval": gap}
+        for gap in _find_missing_intervals(interval_times, interval_minutes)[:_MAX_ISSUES_PER_FILE]
+    ]
     return empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells, missing_intervals
 
 
