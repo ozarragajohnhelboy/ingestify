@@ -28,6 +28,30 @@ def test_insert_bt_csv_transactions_batch_inserts_job_trans_before_trans_object(
     ]
     job_trans_store.insert_bt_csv_transactions_batch(MagicMock(), batch)
     assert calls == ["tbl_job_trans", "trans_object"]
+
+
+def test_insert_bt_csv_transactions_batch_partial_copy_inserts_remainder_only(monkeypatch) -> None:
+    copy_calls: list[int] = []
+    execute_calls: list[int] = []
+
+    def _partial_copy(_target, batch):
+        copy_calls.append(len(batch))
+        return 1
+
+    def _execute(_target, batch):
+        execute_calls.append(len(batch))
+        return len(batch)
+
+    monkeypatch.setattr(job_trans_store, "_insert_bt_with_copy", _partial_copy)
+    monkeypatch.setattr(job_trans_store, "_insert_bt_with_execute", _execute)
+    monkeypatch.setattr(job_trans_store, "insert_trans_object_mappings", lambda *_a, **_k: None)
+
+    batch = [{"trans_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"} for _ in range(3)]
+    inserted = job_trans_store.insert_bt_csv_transactions_batch(MagicMock(), batch)
+
+    assert inserted == 3
+    assert copy_calls == [3]
+    assert execute_calls == [2]
     assert batch[0]["id"]
 
 
