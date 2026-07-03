@@ -783,13 +783,15 @@ export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
 
 /**
  * Per-day AM/PM period statistics on a 15-minute UTC grid.
- * PHF = peak 60-min volume / (4 × busiest 15-min in that hour). Movement columns: NT, ST, ET, WT.
+ * PHF = peak 60-min volume / (n × busiest sub-hour interval in that hour).
+ * For hourly-or-coarser files (no sub-hour detail), PHF is null (not applicable).
+ * Movement columns: NT, ST, ET, WT.
  */
 export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "volume" } = {}) {
-  const slotMinutes = 15;
-  const slotsPerDay = 96;
-  const windowSlots = 4;
   const nativeSlotMinutes = intervalMinutes >= 60 ? 60 : 15;
+  const slotMinutes = nativeSlotMinutes;
+  const slotsPerDay = Math.round((24 * 60) / slotMinutes);
+  const windowSlots = Math.max(1, Math.round(60 / slotMinutes));
 
   const BOUND_OF = { N: "NT", S: "ST", E: "ET", W: "WT" };
   const ALL_BOUNDS = ["NT", "ST", "ET", "WT"];
@@ -813,7 +815,7 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
     const clock = utcClockPartsFromInterval(r.interval_start, { kind });
     if (!clock) continue;
 
-    const slotRaw = clock.hour * 4 + Math.floor(clock.minute / slotMinutes);
+    const slotRaw = Math.floor((clock.hour * 60 + clock.minute) / slotMinutes);
     const slot = slotRaw >= slotsPerDay ? slotsPerDay - 1 : slotRaw;
     if (slot < 0) continue;
 
@@ -847,23 +849,35 @@ export function computeMcDailyStatistics(rows, { intervalMinutes = 15, kind = "v
   const computeCol = (arr, startSlot, endSlot, labels) => {
     let volume = 0;
     for (let s = startSlot; s < endSlot; s++) volume += arr[s];
+    const nativeSlots = Math.max(1, Math.round(nativeSlotMinutes / slotMinutes));
+    const useAlignedStarts = nativeSlotMinutes >= 60;
+    const firstStart = useAlignedStarts
+      ? Math.ceil(startSlot / nativeSlots) * nativeSlots
+      : startSlot;
+    const startStep = useAlignedStarts ? nativeSlots : 1;
     let bestSum = -1;
     let bestStart = -1;
-    for (let s = startSlot; s + windowSlots <= endSlot; s++) {
-      const sum = arr[s] + arr[s + 1] + arr[s + 2] + arr[s + 3];
+    for (let s = firstStart; s + windowSlots <= endSlot; s += startStep) {
+      let sum = 0;
+      for (let i = 0; i < windowSlots; i += 1) {
+        sum += arr[s + i] ?? 0;
+      }
       if (sum > bestSum) { bestSum = sum; bestStart = s; }
     }
     if (bestStart < 0 || bestSum <= 0) {
       return { volume, peakHour: null, peakVolume: bestStart < 0 ? null : 0, peakStart: null, phf: null };
     }
-    const peak15 = Math.max(
-      arr[bestStart],
-      arr[bestStart + 1],
-      arr[bestStart + 2],
-      arr[bestStart + 3],
-    );
+    let peakSubHour = 0;
+    for (let i = 0; i < windowSlots; i += 1) {
+      peakSubHour = Math.max(peakSubHour, arr[bestStart + i] ?? 0);
+    }
     const peakLabel = labels[bestStart] || fmtMinuteOfDay(bestStart * slotMinutes);
-    const phf = peak15 > 0 ? Number((bestSum / (4 * peak15)).toFixed(3)) : null;
+    const subHourFactor = nativeSlotMinutes < 60 && 60 % nativeSlotMinutes === 0
+      ? 60 / nativeSlotMinutes
+      : null;
+    const phf = subHourFactor && peakSubHour > 0
+      ? Number((bestSum / (subHourFactor * peakSubHour)).toFixed(3))
+      : null;
     return {
       volume,
       peakHour: peakLabel,
