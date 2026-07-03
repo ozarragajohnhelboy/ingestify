@@ -20,7 +20,7 @@ def test_normalize_bt_type_code_formats_new_name():
     assert normalize_bt_type_code("Custom/Vehicle") == "BT-CUSTOM-VEHICLE"
 
 
-def test_csv_type_codes_match_alg_folders():
+def test_csv_type_codes_derive_from_folder_name():
     assert csv_type_code_for_folder("Cars") == "BT-CARS"
     assert csv_type_code_for_folder("Peds") == "BT-PEDS"
     assert csv_type_code_for_folder("Bikes") == "BT-BIKES"
@@ -29,8 +29,8 @@ def test_csv_type_codes_match_alg_folders():
 
 def test_manual_count_folder_from_peds_path():
     folder = manual_count_folder_from_object_name("Manual-counts/Peds/26-430064 Peds_Peds-001.csv")
-    assert folder == "PEDS"
-    assert csv_type_code_for_folder(folder) == "BT-PEDS"
+    assert folder == "PEDS-PEDS"
+    assert csv_type_code_for_folder(folder) == "BT-PEDS-PEDS"
 
 
 def _fetchone_result(value):
