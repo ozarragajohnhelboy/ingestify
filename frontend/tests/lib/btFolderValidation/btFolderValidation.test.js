@@ -87,6 +87,23 @@ describe("validateBtFolderStructure", () => {
     expect(result.ok).toBe(true);
     expect(result.plottableCsv).toBe(1);
   });
+
+  it("rejects folder with no plottable manual-count csv", () => {
+    const result = validateBtFolderStructure([
+      { relativePath: "26-430064/readme.txt", file: { name: "readme.txt" } },
+      { relativePath: "26-430064/Locations List.xlsx", file: { name: "Locations List.xlsx" } },
+    ]);
+    expect(result.ok).toBe(false);
+    expect(result.summary).toMatch(/No manual-count CSV/i);
+  });
+
+  it("rejects folder when csv files are not plottable", () => {
+    const result = validateBtFolderStructure([
+      { relativePath: "26-430064/random/export.csv", file: { name: "export.csv" } },
+    ]);
+    expect(result.ok).toBe(false);
+    expect(result.summary).toMatch(/none are valid manual-count CSVs/i);
+  });
 });
 
 describe("formatLocalCsvValidationAlert", () => {

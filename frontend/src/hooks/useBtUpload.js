@@ -988,8 +988,7 @@ export function useBtUpload(shell = {}) {
     const structural = validateBtFolderStructure(items, { filePickMode });
     if (!structural.ok) return;
     if (structural.plottableCsv === 0) {
-      // No Flowed/csv/ (or fallback) plottable CSV files to validate — upload is still allowed.
-      setCsvValidationOk(true);
+      setCsvValidationOk(false);
       setCsvValidating(false);
       return;
     }
