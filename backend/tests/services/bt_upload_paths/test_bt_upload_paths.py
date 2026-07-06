@@ -81,13 +81,23 @@ def test_file_pick_manual_count_csv_by_filename() -> None:
     assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
 
 
+def test_file_pick_single_unit_csv_by_filename() -> None:
+    path = "26-450017 Single unit-001.csv"
+    assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
+    assert is_plottable_csv_object_path(path, selection_object_names=[path]) is True
+
+
 def test_nested_folder_cars_csv_all_csv_scope() -> None:
     path = "25-150018/25-150018 Cars-001.csv"
     assert classify_bt_plot_path(path, selection_object_names=[path]) == "csv"
 
 
 def test_normalize_plot_object_name() -> None:
-    from app.bt.bt_paths import normalize_plot_object_name
+    from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
 
     assert normalize_plot_object_name("\\FolderA\\file.csv") == "FolderA/file.csv"
     assert normalize_plot_object_name("/Flowed/csv/Bikes/file.csv") == "Flowed/csv/Bikes/file.csv"
+    assert (
+        logical_plot_object_name("Manual-counts/Cars/26-450017 Cars-001(1).csv")
+        == "Manual-counts/Cars/26-450017 Cars-001.csv"
+    )

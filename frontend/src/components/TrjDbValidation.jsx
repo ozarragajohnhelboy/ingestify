@@ -288,18 +288,27 @@ export function TrjDbValidationPanel({ result, loading, error, onClose, onRechec
         </div>
       </div>
 
-      {loading ? <p className={`text-sm ${theme.textMuted}`}>Checking latest TRJ database records...</p> : null}
+      {loading ? (
+        <p className={`text-sm ${theme.textMuted}`}>
+          {result ? "Refreshing TRJ database records..." : "Checking latest TRJ database records..."}
+        </p>
+      ) : null}
 
       {error ? (
         <div className={`rounded-lg border px-3 py-2 text-sm ${theme.errBox}`}>
           <p>{error.summary}</p>
+          {result ? (
+            <p className={`mt-1 text-xs ${theme.textMuted}`}>
+              Showing the last successful File Results below.
+            </p>
+          ) : null}
           {error.technical ? (
             <pre className={`mt-2 whitespace-pre-wrap text-xs font-mono ${theme.textMuted}`}>{error.technical}</pre>
           ) : null}
         </div>
       ) : null}
 
-      {!loading && !error && result ? (
+      {result ? (
         <>
           <div className={`rounded-lg border px-3 py-2 text-sm ${result.ok ? theme.success : theme.warning}`}>
             {result.ok ? (

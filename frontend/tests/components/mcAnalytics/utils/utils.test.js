@@ -183,13 +183,13 @@ describe("expandMissingIntervalDetailRows", () => {
 });
 
 describe("computeMcDailyStatistics", () => {
-  it("computes PHF for class hourly data on the UTC grid", () => {
+  it("returns null PHF for class hourly data on the UTC grid", () => {
     const rows = [];
     for (let h = 7; h <= 9; h += 1) {
       for (let c = 1; c <= 13; c += 1) {
         rows.push({
           interval_start: `2026-05-04T${String(h - 1).padStart(2, "0")}:00:00.000Z`,
-          count_value: 10 + c,
+          count_value: 10 + c + (h === 8 ? 40 : 0),
           movement: "NT",
           lane: 1,
           types: [`FHWA${c}`],
@@ -200,8 +200,25 @@ describe("computeMcDailyStatistics", () => {
     const amPeak = stats[0]?.blocks?.find((block) => block.key === "amPeak");
 
     expect(amPeak?.covered).toBe(true);
-    expect(amPeak?.cols?.TOTAL?.phf).toBe(0.25);
+    expect(amPeak?.cols?.TOTAL?.peakHour).toBe("8am");
+    expect(amPeak?.cols?.TOTAL?.phf).toBeNull();
     expect(amPeak?.cols?.TOTAL?.volume).toBeGreaterThan(0);
+  });
+
+  it("keeps class 2400 rows on the survey day, not the next calendar day", () => {
+    const rows = [
+      {
+        interval_start: "2025-11-19T23:00:00.000Z",
+        count_value: 83,
+        movement: "NT",
+      },
+    ];
+    const stats = computeMcDailyStatistics(rows, { intervalMinutes: 60, kind: "class" });
+
+    expect(stats).toHaveLength(1);
+    expect(stats[0].dayKey).toBe("2025-11-19");
+    expect(stats[0].intervals[0].total).toBe(0);
+    expect(stats[0].intervals.at(-1).total).toBe(83);
   });
 
   it("computes PHF for volume 15-minute data on the UTC grid", () => {

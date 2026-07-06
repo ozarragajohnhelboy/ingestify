@@ -81,10 +81,19 @@ class Settings(BaseSettings):
     # Host path to SA JSON (docker-compose mounts this into gcs_key_file inside the container).
     gcs_key_file_host_path: str = ""
     gcs_project_id: str = ""
+    # GCS Pub/Sub push worker (optional — disabled by default; used only by pubsub-worker).
+    gcs_pubsub_enabled: bool = False
+    gcp_project_id: str = ""
+    gcs_pubsub_subscription: str = "trj-ingest-sub"
+    gcs_pubsub_push_port: int = 8001
+    gcs_pubsub_push_audience: str = ""
+    gcs_pubsub_verify_jwt: bool = False
+    gcs_pubsub_created_by: str = "gcs_pubsub_ingest"
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
     upload_max_file_mb: int = 100
     upload_max_total_mb: int = 500
-    upload_max_concurrent_resumable: int = 4
+    upload_max_concurrent_resumable: int = 8
+    plot_bulk_max_items: int = 50
 
     # Per-IP requests per minute (SlowAPI). Override via env e.g. RATE_LIMIT_RESUMABLE_INIT_PER_MIN=400
     rate_limit_resumable_init_per_min: int = 300
@@ -102,6 +111,7 @@ class Settings(BaseSettings):
     db_secret_name: str = ""
     database_url: str = ""
     db_schema: str = "public"
+    deliverables_schema: str = "deliverables"
     database_pool_size: int = 100
     database_max_overflow: int = 20
     database_pool_timeout_sec: int = 60

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from app.metrocount.mc_parse import (
+    _detect_prn_time_semantics,
+    _prn_last_start_slot_hhmm,
     build_mc_process_result,
     detect_mc_txt_kind,
     mc_volume_direction_resolved,
@@ -644,6 +646,16 @@ def test_two_tube_prn_always_maps_end_time_rows_to_interval_start(tmp_path) -> N
     assert rows[0]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:00"
     assert rows[1]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:15"
     assert rows[2]["interval_start"].strftime("%m%d%y %H:%M") == "081225 00:30"
+
+
+def test_detect_prn_time_semantics_uses_last_row_end_slot() -> None:
+    assert _prn_last_start_slot_hhmm(60) == "2300"
+    assert _prn_last_start_slot_hhmm(15) == "2345"
+    assert _detect_prn_time_semantics(None, "0100", "2400", interval_minutes=60) == "end_time"
+    assert _detect_prn_time_semantics(None, "2400", "2300", interval_minutes=60) == "start_time"
+    assert _detect_prn_time_semantics(None, "2400", "2345", interval_minutes=15) == "start_time"
+    assert _detect_prn_time_semantics(None, "2400", "0030", interval_minutes=15) == "start_time"
+    assert _detect_prn_time_semantics(None, "0015", "0030", interval_minutes=15) == "end_time"
 
 
 def test_two_tube_prn_starting_on_0015_uses_end_time_semantics(tmp_path) -> None:

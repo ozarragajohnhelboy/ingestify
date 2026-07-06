@@ -14,6 +14,7 @@ import {
   boundsFromCoords,
   isPointInBounds,
   inferPeriodFromRange,
+  intervalMinutes,
   nextPinCode,
   recyclePinCode,
   resolveFileForPin,
@@ -44,6 +45,12 @@ describe("flowCompareCore", () => {
 
   it("computes flow comparison text", () => {
     expect(flowCompare("100", "120").text).toBe("20% | 20 | -17%");
+  });
+
+  it("parses minutes from date+time interval labels", () => {
+    expect(intervalMinutes("1/21/2026 7:00")).toBe(7 * 60);
+    expect(intervalMinutes("1/21/2026 16:45")).toBe(16 * 60 + 45);
+    expect(intervalMinutes("16:45")).toBe(16 * 60 + 45);
   });
 
   it("auto-increments pin codes", () => {

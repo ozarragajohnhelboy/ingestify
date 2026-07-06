@@ -76,6 +76,7 @@ import {
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
 import { METROCOUNT_NETWORK_WAIT_TIMEOUT_MS } from "../lib/uploadTimeouts.js";
+import { countBtDisplayedIssues } from "../lib/btDbValidationModel.js";
 
 function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
   const incoming = String(uploadHash || "").trim().toLowerCase();
@@ -98,9 +99,13 @@ async function runBtPlotSettlement({
   requestId,
   isBtUpload,
   onProgress,
+  uploadLimits,
 }) {
   if (isBtUpload && plotItems?.length) {
-    return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, { onProgress });
+    return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, {
+      onProgress,
+      plotBulkMaxItems: uploadLimits?.plot_bulk_max_items,
+    });
   }
   return { plotted: 0, failed: 0, failures: [] };
 }
@@ -624,11 +629,8 @@ export function useBtUpload(shell = {}) {
 
   const buildDbValidationSummary = (fileResults, totalFiles) => {
     const checked = fileResults.filter((file) => !file.skipped);
-    const filesWithIssues = checked.filter((file) => !file.ok).length;
-    const totalIssues = checked.reduce(
-      (sum, file) => sum + Object.values(file.issue_counts || {}).reduce((a, b) => a + b, 0),
-      0
-    );
+    const filesWithIssues = checked.filter((file) => countBtDisplayedIssues(file) > 0).length;
+    const totalIssues = checked.reduce((sum, file) => sum + countBtDisplayedIssues(file), 0);
     return {
       ok: checked.length > 0 && filesWithIssues === 0,
       project_code: projectPathSegments?.join("-") || "",
@@ -986,8 +988,7 @@ export function useBtUpload(shell = {}) {
     const structural = validateBtFolderStructure(items, { filePickMode });
     if (!structural.ok) return;
     if (structural.plottableCsv === 0) {
-      // No Flowed/csv/ (or fallback) plottable CSV files to validate — upload is still allowed.
-      setCsvValidationOk(true);
+      setCsvValidationOk(false);
       setCsvValidating(false);
       return;
     }
@@ -1803,11 +1804,13 @@ export function useBtUpload(shell = {}) {
       }
 
       const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const plotTypeFn =
+        isBtUpload && tasks.length > 0 ? createBtDbPlotTypeFn(tasks) : btPlotTypeFn ?? dbPlotType;
       const btUploadConfig = {
         onNetworkWait,
         ...(isBtUpload
           ? {
-              plotTypeFn: btPlotTypeFn ?? dbPlotType,
+              plotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
             }
           : {}),
@@ -1844,6 +1847,7 @@ export function useBtUpload(shell = {}) {
           requestId,
           isBtUpload,
           onProgress: reportProgress || undefined,
+          uploadLimits: limits,
         });
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
@@ -1864,6 +1868,27 @@ export function useBtUpload(shell = {}) {
             summary: `Locations List was not saved to dim_loc: ${locFail.reason}`,
             technical: `File: ${locFail.object_name}. Request id: ${requestId}`,
           });
+        } else {
+          const expectedCsvPlots = filterBtPlottableCsvUploads(uploaded).length;
+          if (expectedCsvPlots > 0 && plotStats.plotted < expectedCsvPlots) {
+            const failedLines = (plotStats.failures || [])
+              .slice(0, 5)
+              .map((f) => {
+                const name = f.object_name?.split("/").pop() || f.object_name;
+                return f.reason ? `${name}: ${f.reason}` : name;
+              })
+              .join("\n");
+            const more =
+              (plotStats.failures?.length || 0) > 5
+                ? `\n(+${plotStats.failures.length - 5} more)`
+                : "";
+            setBannerAlert({
+              summary: `Only ${plotStats.plotted} of ${expectedCsvPlots} CSV file(s) were saved to the database. Re-upload the folder or check DB Check for details.`,
+              technical: failedLines
+                ? `${failedLines}${more}\nRequest id: ${requestId}`
+                : `Request id: ${requestId}`,
+            });
+          }
         }
         void runDbValidation(uploaded);
       } else {
@@ -1992,11 +2017,15 @@ export function useBtUpload(shell = {}) {
       }
 
       const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const retryPlotTypeFn =
+        isBtUpload && retryRows.length > 0
+          ? createBtDbPlotTypeFn(retryRows)
+          : btPlotTypeFn ?? dbPlotType;
       const btRetryConfig = {
         onNetworkWait,
         ...(isBtUpload
           ? {
-              plotTypeFn: btPlotTypeFn ?? dbPlotType,
+              plotTypeFn: retryPlotTypeFn,
               isLocationsListFn: isBtLocationsListPath,
             }
           : {}),
@@ -2062,6 +2091,7 @@ export function useBtUpload(shell = {}) {
           requestId,
           isBtUpload,
           onProgress: reportProgress || undefined,
+          uploadLimits: limits,
         });
         if (reportProgress) {
           await animateProgressToFull(reportProgress);

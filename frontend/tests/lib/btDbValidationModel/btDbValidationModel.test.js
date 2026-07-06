@@ -47,4 +47,27 @@ describe("buildBtDataQualityModel", () => {
     expect(model.qualityScore).toBe(100);
     expect(model.categoriesAffected).toBe(0);
   });
+
+  it("ignores hidden backend-only issue buckets in totals", () => {
+    const model = buildBtDataQualityModel({
+      files_checked: 1,
+      total_issues: 99,
+      results: [
+        {
+          ok: false,
+          file_name: "a.csv",
+          issue_counts: { missing_intervals: 50, db_missing_intervals: 49, empty_cells: 1 },
+          issues: {
+            missing_intervals: Array.from({ length: 50 }, () => ({ interval: "01/01/2024 08:15" })),
+            db_missing_intervals: Array.from({ length: 49 }, () => ({ interval: "01/01/2024 08:30" })),
+            empty_cells: [{ line: 10, time: "08:00", column: "NL" }],
+          },
+        },
+      ],
+    });
+
+    expect(model.totalIssues).toBe(1);
+    expect(model.categoriesAffected).toBe(1);
+    expect(model.validationStatus).toBe("WARNING");
+  });
 });

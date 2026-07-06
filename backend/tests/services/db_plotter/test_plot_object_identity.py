@@ -23,6 +23,7 @@ def test_find_existing_trans_id_by_object_matches_path() -> None:
     assert "payload->>'object_name' = :obj" in sql
     params = conn.execute.call_args[0][1]
     assert params["obj"] == "FolderA/26-120066 Bikes-001.csv"
+    assert params["logical"] == "FolderA/26-120066 Bikes-001.csv"
 
 
 def test_find_existing_trans_id_by_object_returns_none_when_missing() -> None:

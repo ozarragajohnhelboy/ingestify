@@ -5,6 +5,21 @@ name: bt-upload-app
 # Ingest (TRJ/BT/MetroCount) runs in-process via InsertPubSub inside backend — no RabbitMQ workers.
 
 services:
+  migrate:
+    profiles: ["migrate"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
+    volumes:
+      - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    command: ["python", "scripts/migrate.py"]
+    restart: "no"
+
   backend:
     build:
       context: ./backend
@@ -34,6 +49,39 @@ services:
       timeout: 5s
       retries: 12
       start_period: 25s
+    restart: unless-stopped
+
+  # Optional: GCS Pub/Sub push worker — REST API (does not start with default `docker compose up`).
+  pubsub-worker:
+    profiles: ["pubsub"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "${PUBSUB_WORKER_PORT:-8001}:8001"
+    env_file:
+      - .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs-key.json
+      GCS_KEY_FILE: /run/secrets/gcs-key.json
+      GCS_PUBSUB_ENABLED: "true"
+      GCS_PUBSUB_PUSH_PORT: "8001"
+      GCS_PUBSUB_VERIFY_JWT: "${GCS_PUBSUB_VERIFY_JWT:-false}"
+    volumes:
+      - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
+    command: ["python", "-m", "app.gcs_events.worker"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/gcs-events/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     restart: unless-stopped
 
   auth-server:

@@ -126,6 +126,22 @@ describe("getMixedProjectCodesSummary", () => {
   });
 });
 
+describe("folder upload without embedded project codes", () => {
+  const items = [
+    { relativePath: "manual-counts/Manual-counts/Cars/Cars-001.csv" },
+    { relativePath: "manual-counts/Data Archive BT/Export/report.xlsx" },
+    { relativePath: "manual-counts/screenshots/site.jpg" },
+  ];
+
+  it("does not flag mismatch when files lack NN-NNNNNN in path", () => {
+    expect(findFilesWithProjectCodeMismatch(items, "26-430064")).toEqual([]);
+  });
+
+  it("does not report mixed codes when no file embeds a project id", () => {
+    expect(getMixedProjectCodesSummary(items)).toBeNull();
+  });
+});
+
 describe("resolveBtManualCountCsvScope", () => {
   it("prefers flowed scope when Flowed/csv present", () => {
     expect(
