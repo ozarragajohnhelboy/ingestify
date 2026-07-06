@@ -44,7 +44,6 @@ from app.config import get_settings
 from app.db import get_engine
 from app.services.db_schema_migrate import (
     apply_schema_migrations,
-    deliverables_schema_name,
     schema_name,
     wait_for_db,
 )
@@ -70,7 +69,7 @@ def main() -> None:
     url = make_url(str(engine.url))
     print(
         f"[schema] Target: {url.host}:{url.port}/{url.database} "
-        f"(user={url.username}, schema={schema_name()}, deliverables_schema={deliverables_schema_name()})",
+        f"(user={url.username}, schema={schema_name()})",
         flush=True,
     )
 
