@@ -27,6 +27,9 @@ export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 /** Top-level unified DB analytics explorer tab. */
 export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
 
+/** Final deliverable upload tab (files only → tbl_deliverable). */
+export const DELIVERABLE_UPLOAD_ENABLED = true;
+
 /**
  * MetroCount analytics export formats.
  * - "csvonly": only CSV is selectable in the export tab

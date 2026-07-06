@@ -14,10 +14,12 @@ import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.js
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
+import { useDeliverableUpload } from "./hooks/useDeliverableUpload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import {
   DATA_ANALYTICS_EXPLORER_ENABLED,
+  DELIVERABLE_UPLOAD_ENABLED,
   METROCOUNT_ANALYTICS_ENABLED,
   TRJ_ANALYTICS_ENABLED,
   TRJ_INGEST_TIMINGS_ENABLED,
@@ -247,14 +249,25 @@ export default function App() {
     onSwitchUploadTab: btUpload.onSwitchUploadTab,
     selectedUploadType: btUpload.selectedUploadType,
   });
-  const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
+  const deliverableUpload = useDeliverableUpload({
+    isDarkMode: btUpload.isDarkMode,
+    setIsDarkMode: btUpload.setIsDarkMode,
+    activeUploadTab: btUpload.activeUploadTab,
+    onSwitchUploadTab: btUpload.onSwitchUploadTab,
+    selectedUploadType: btUpload.selectedUploadType,
+  });
+  const u =
+    btUpload.activeUploadTab === "trj"
+      ? trjUpload
+      : btUpload.activeUploadTab === "deliverable"
+        ? deliverableUpload
+        : btUpload;
   const isUnifiedAnalyticsTab =
     DATA_ANALYTICS_EXPLORER_ENABLED && u.activeUploadTab === "analytics";
-  const visibleUploadTabs = DATA_ANALYTICS_EXPLORER_ENABLED
-    ? UPLOAD_TABS
-    : UPLOAD_TABS.filter((tab) => tab.id !== "analytics");
+  const visibleUploadTabs = (DATA_ANALYTICS_EXPLORER_ENABLED ? UPLOAD_TABS : UPLOAD_TABS.filter((tab) => tab.id !== "analytics"))
+    .filter((tab) => DELIVERABLE_UPLOAD_ENABLED || tab.id !== "deliverable");
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(
-    btUpload.hasActiveSession || trjUpload.hasActiveSession,
+    btUpload.hasActiveSession || trjUpload.hasActiveSession || deliverableUpload.hasActiveSession,
   );
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
@@ -806,6 +819,12 @@ export default function App() {
               </>
             ) : u.isTrjUpload ? (
               <>Select the GCS folder that contains the TRJ files.</>
+            ) : u.isDeliverableUpload ? (
+              <>
+                Piliin ang <strong className={u.theme.text}>Project ID</strong>, mag-upload ng file(s), at
+                awtomatikong i-parse at i-plot ng backend ang deliverable metadata sa{" "}
+                <strong className={u.theme.text}>tbl_deliverable</strong>.
+              </>
             ) : (
               <>
                 Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
@@ -1109,6 +1128,75 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {u.isDeliverableUpload && (
+            <div>
+              <label className={u.labelCls}>Deliverable file(s)</label>
+              <input ref={u.fileInputRef} type="file" multiple className="hidden" onChange={u.onPickFilesLegacy} />
+              <button
+                type="button"
+                onClick={u.onSelectFiles}
+                aria-label="Choose deliverable files or drag files here"
+                className={`${PICK_AREA_CLASS} ${
+                  u.folderDragActive
+                    ? u.d
+                      ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
+                      : "border-blue-500 bg-blue-50 ring-2 ring-blue-400/50"
+                    : u.d
+                      ? "border-[#1e3052] hover:border-blue-500/50 hover:bg-[#0a1525]/40"
+                      : "border-slate-300 hover:border-slate-400 hover:bg-slate-50/80"
+                }`}
+                onDragEnter={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  u.setFolderDragActive(true);
+                }}
+                onDragOver={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  u.setFolderDragActive(true);
+                }}
+                onDragLeave={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const next = ev.relatedTarget;
+                  if (next instanceof Node && ev.currentTarget.contains(next)) return;
+                  u.setFolderDragActive(false);
+                }}
+                onDrop={u.onFilesDrop}
+              >
+                <p className={`text-base font-bold ${u.theme.text}`}>Choose file(s)</p>
+                <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
+                  Click to browse, or drag files here. Folders are not supported on this tab.
+                </p>
+              </button>
+              {u.fileItems.length > 0 && (
+                <div
+                  className={`mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 ${
+                    u.d ? "border-[#1e3052] bg-[#0a1525]/50" : "border-slate-200 bg-slate-50"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-sm font-semibold truncate ${u.theme.text}`}>
+                      {u.folderLabel || "Selected files"}
+                    </p>
+                    <p className={`text-xs ${u.theme.textSub}`}>
+                      {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"} selected
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={u.onClearSelection}
+                    className={`flex-shrink-0 text-xs font-semibold transition-colors ${
+                      u.d ? "text-red-400 hover:text-red-300" : "text-red-600 hover:text-red-700"
+                    }`}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+            )}
 
             {u.isMetrocountUpload && !u.postUploadMinimalUi && (
             <div>
@@ -1898,10 +1986,18 @@ export default function App() {
                     Process stays disabled until invalid TRJ files are removed or replaced.
                   </p>
                 )}
-                {!u.isTrjUpload && !u.isBtUpload && !u.isMetrocountUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
+                {!u.isTrjUpload && !u.isBtUpload && !u.isMetrocountUpload && !u.isDeliverableUpload && !u.destinationReady && (u.projectId.trim() || u.locationId?.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
                   </p>
+                )}
+                {u.isDeliverableUpload && !u.destinationReady && u.projectId.trim() && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
+                  </p>
+                )}
+                {u.isDeliverableUpload && u.destinationReady && !u.fileItems.length && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select one or more files to upload.</p>
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -1934,18 +2030,19 @@ export default function App() {
                     {u.filesMissingProjectCode.length} file{u.filesMissingProjectCode.length === 1 ? "" : "s"} missing).
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && u.btFolderValid && (
+                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && u.btFolderValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until at least one file is ready to upload.
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && u.fileItems.length > 0 && u.csvValidating && (
+                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.fileItems.length > 0 && u.csvValidating && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Checking manual-count CSV files for empty or corrupted data…
                   </p>
                 )}
                 {!u.isMetrocountUpload &&
                   !u.isTrjUpload &&
+                  !u.isDeliverableUpload &&
                   u.fileItems.length > 0 &&
                   !u.csvValidating &&
                   !u.csvValidationOk && (
@@ -1953,7 +2050,7 @@ export default function App() {
                       Upload stays disabled until all manual-count CSV files contain valid count data.
                     </p>
                   )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && !u.fileItems.length && (
+                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.destinationReady && !u.fileItems.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select a folder to upload first.</p>
                 )}
                 {u.isMetrocountUpload && !u.metrocountAllPlan.tasks.length && (
@@ -2065,7 +2162,45 @@ export default function App() {
               </p>
             )}
 
-            {u.result.uploaded?.length > 0 && !u.isMetrocountUpload && (
+            {u.isDeliverableUpload && u.result.registered?.length > 0 && (
+              <div className={`rounded-xl border p-4 ${u.theme.success}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">
+                  Parsed and saved to tbl_deliverable
+                </p>
+                <ul className="space-y-2 text-sm">
+                  {u.result.registered.map((row) => (
+                    <li key={row.deliv_id || row.uploaded_filename} className={`rounded-lg border px-3 py-2 ${u.theme.cardInner}`}>
+                      <p className={`font-mono break-all ${u.theme.text}`}>{row.uploaded_filename}</p>
+                      <p className={`mt-1 text-xs ${u.theme.textSub}`}>
+                        {row.deliv_type_name || "Deliverable"}
+                        {row.location_index ? ` · loc ${row.location_index}` : ""}
+                        {row.movement_count != null ? ` · ${row.movement_count} movement(s)` : ""}
+                      </p>
+                      <p className={`text-xs ${u.theme.textMuted}`}>
+                        {row.parsed_format ? `format: ${row.parsed_format}` : null}
+                        {row.deliv_id ? ` · deliv_id: ${row.deliv_id}` : null}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {u.isDeliverableUpload && u.result.parseErrors?.length > 0 && (
+              <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">Parse failures</p>
+                <ul className="space-y-2 text-sm">
+                  {u.result.parseErrors.map((row) => (
+                    <li key={row.uploaded_filename}>
+                      <span className="font-mono">{row.uploaded_filename}</span>
+                      {": "}
+                      {row.error}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {u.result.uploaded?.length > 0 && !u.isMetrocountUpload && !u.isDeliverableUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
                   {u.isMetrocountUpload ? "Saved to database" : "Uploaded file types"}

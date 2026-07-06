@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.db import Base
 from app.models import db as _models  # noqa: F401
 from app.services.job_trans_indexes import ensure_job_trans_indexes
+from app.services.deliverable_bin_type import deliverable_bin_seed_rows, seed_deliverable_bin_types
 from app.services.vehicle_type_seed import ensure_vehicle_type_schema, ensure_vehicle_types_seeded
 
 logger = logging.getLogger(__name__)
@@ -356,15 +357,39 @@ def _seed_deliverable_dimensions(conn: Connection, *, schema: str) -> None:
     )
 
     direction_rows = [
-        ("NB", "Northbound"),
-        ("SB", "Southbound"),
-        ("EB", "Eastbound"),
-        ("WB", "Westbound"),
-        ("NB2", "Northbound 2"),
-        ("SB2", "Southbound 2"),
-        ("EB2", "Eastbound 2"),
-        ("WB2", "Westbound 2"),
+        ("4 Entries", "Standard 4-leg intersection movements (NL/NT/NR, SL/ST/SR, EL/ET/ER, WL/WT/WR)"),
+        ("Extra Legs", "Extra approach or turn legs only (E2L, NL2, …)"),
+        ("4 Entries with Extra Legs", "Standard 4-leg movements plus extra-leg columns"),
     ]
+    legacy_cardinal = (
+        "NB", "SB", "EB", "WB",
+        "NB2", "SB2", "EB2", "WB2",
+        "Northbound", "Southbound", "Eastbound", "Westbound",
+    )
+    if table_exists(conn, "tbl_deliverable", schema) and table_exists(conn, "dim_deliv_direction", schema):
+        conn.execute(
+            text(
+                f"""
+                UPDATE {_qname(schema, "tbl_deliverable")}
+                SET direction_id = NULL
+                WHERE direction_id IN (
+                    SELECT direction_id
+                    FROM {_qname(schema, "dim_deliv_direction")}
+                    WHERE direction_name = ANY(:legacy_names)
+                )
+                """
+            ),
+            {"legacy_names": list(legacy_cardinal)},
+        )
+        conn.execute(
+            text(
+                f"""
+                DELETE FROM {_qname(schema, "dim_deliv_direction")}
+                WHERE direction_name = ANY(:legacy_names)
+                """
+            ),
+            {"legacy_names": list(legacy_cardinal)},
+        )
     conn.execute(
         text(
             f"""
@@ -419,17 +444,40 @@ def _seed_deliverable_dimensions(conn: Connection, *, schema: str) -> None:
         ("speed", "65-70 mph"),
         ("speed", "70+ mph"),
     ]
+    seen_bins = {(category, name) for category, name in bin_rows}
+    desc_by_key = {
+        (category, name): desc for category, name, desc in deliverable_bin_seed_rows()
+    }
+    for category, name, desc in deliverable_bin_seed_rows():
+        key = (category, name)
+        if key not in seen_bins:
+            bin_rows.append(key)
+            seen_bins.add(key)
+            desc_by_key[key] = desc
     conn.execute(
         text(
             f"""
             INSERT INTO {_qname(schema, "dim_deliv_bin_type")}
-                (bin_category, bin_name)
-            VALUES (:bin_category, :bin_name)
+                (bin_category, bin_name, description)
+            VALUES (:bin_category, :bin_name, :description)
             ON CONFLICT (bin_category, bin_name) DO NOTHING
             """
         ),
-        [{"bin_category": category, "bin_name": name} for category, name in bin_rows],
+        [
+            {
+                "bin_category": category,
+                "bin_name": name,
+                "description": desc_by_key.get((category, name)),
+            }
+            for category, name in bin_rows
+        ],
     )
+
+
+def seed_deliverable_dimensions(conn: Connection, *, schema: str | None = None) -> None:
+    """Idempotent seed for dim_deliv_* lookup tables (safe after TRUNCATE)."""
+    _seed_deliverable_dimensions(conn, schema=schema)
+    seed_deliverable_bin_types(conn, schema=schema)
 
 
 def ensure_deliverable_schema(
