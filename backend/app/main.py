@@ -18,7 +18,7 @@ from app.middleware.proxy_auth import ProxyAuthMiddleware
 from app.middleware.ntlm_auth import PurePythonNtlmMiddleware
 from app.middleware.jwt_auth import JwtAuthMiddleware
 from app.rate_limit import limiter
-from app.routers import gcs_list, metrocount, ops, trj_ingest, upload
+from app.routers import gcs_list, metrocount, ops, trj_ingest, upload, deliverable
 from app.routers import ad as ad_router
 
 logging.basicConfig(
@@ -98,6 +98,7 @@ elif _auth_method == "ntlm":
 else:
     app.add_middleware(ProxyAuthMiddleware)
 app.include_router(upload.router)
+app.include_router(deliverable.router)
 app.include_router(gcs_list.router)
 app.include_router(metrocount.router)
 app.include_router(trj_ingest.router)

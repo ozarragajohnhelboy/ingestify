@@ -1,0 +1,34 @@
+import { api } from "./client.js";
+import { formatApiError } from "./upload.js";
+
+/** @param {string | undefined} requestId */
+function correlationHeaders(requestId) {
+  return requestId ? { "X-Request-ID": requestId } : {};
+}
+
+/**
+ * @param {File[]} files
+ * @param {{ project_code?: string }} options
+ * @param {string | undefined} requestId
+ */
+export async function uploadDeliverableFiles(files, { project_code = "" } = {}, requestId) {
+  const form = new FormData();
+  if (project_code.trim()) {
+    form.append("project_code", project_code.trim());
+  }
+  for (const file of files) {
+    form.append("files", file, file.name);
+  }
+  try {
+    const { data } = await api.post("/deliverable/upload", form, {
+      headers: {
+        ...correlationHeaders(requestId),
+        "Content-Type": "multipart/form-data",
+      },
+      timeout: 120000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
