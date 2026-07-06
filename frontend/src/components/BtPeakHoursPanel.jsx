@@ -132,7 +132,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                 {model.peakFifteenSummary ? (
                   <tr>
                     <td className={`${footerPad} pr-2 truncate ${d ? "text-slate-400" : "text-slate-500"}`}>
-                      Peak 15-min
+                      Peak {model.intervalGranularityLabel || "15-min"}
                     </td>
                     <td colSpan={model.cols.length} className={`${footerPad} text-right font-medium tabular-nums truncate`}>
                       {model.peakFifteenSummary.hour} · {fmtV(model.peakFifteenSummary.vol)}
@@ -182,7 +182,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
         <div className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col flex-1 min-w-0 min-h-[280px] ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
           <div className="flex items-center justify-between mb-2 gap-2 flex-wrap shrink-0">
             <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
-              Volume by 15-min · {model.periodLabel}
+              Volume by {model.intervalGranularityLabel || "15-min"} · {model.periodLabel}
             </p>
             {model.peakSummary ? (
               <span className="inline-flex items-center gap-2 text-[10px] flex-wrap justify-end">
@@ -208,7 +208,7 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                       }}
                     />
                     <span className={d ? "text-slate-300" : "text-slate-600"}>
-                      Peak 15-min {model.peakFifteenSummary.hour}
+                      Peak {model.intervalGranularityLabel || "15-min"} {model.peakFifteenSummary.hour}
                     </span>
                   </span>
                 ) : null}

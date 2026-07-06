@@ -1,0 +1,201 @@
+"""Ingest other-team JSON export documents into tbl_job_trans."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+
+from app.db import get_session_factory
+from app.gcs_events.json_export.idempotency import is_transaction_already_ingested
+from app.gcs_events.json_export.mapper import build_header_copy, build_job_and_object_copies
+from app.gcs_events.json_export.models import (
+    ExternalExportDocument,
+    GcsJsonIngestEvent,
+    JsonIngestResult,
+    parse_export_document_bytes,
+    primary_location_id,
+)
+from app.gcs_events.json_export.publish import content_sha256, publish_json_export_batch
+from app.gcs_events.models import decode_gcs_notification_bytes
+from app.services.gcs_client import download_blob_bytes
+from app.services import job_trans_store
+from app.trj.ingestify.runtime import IngestifyRuntime
+
+logger = logging.getLogger(__name__)
+
+JSON_EXPORT_CREATED_BY = "gcs_json_export_ingest"
+
+
+def try_build_json_event_from_notification_bytes(data: bytes) -> GcsJsonIngestEvent | None:
+    notification = decode_gcs_notification_bytes(data)
+    object_name = notification.name.replace("\\", "/").strip()
+    if not object_name.lower().endswith(".json"):
+        return None
+    bucket = notification.bucket.strip()
+    return GcsJsonIngestEvent(
+        bucket=bucket,
+        object_name=object_name,
+        gcs_uri=f"gs://{bucket}/{object_name}",
+    )
+
+
+def _resolve_created_by(created_by: str | None) -> str:
+    return (created_by or JSON_EXPORT_CREATED_BY).strip()
+
+
+async def ingest_json_export_document(
+    document: ExternalExportDocument,
+    *,
+    runtime: IngestifyRuntime,
+    object_name: str,
+    created_by: str | None = None,
+    content_hash: str | None = None,
+) -> JsonIngestResult:
+    created_by = _resolve_created_by(created_by)
+    transaction_id = document.transaction.transaction_id
+    session_factory = get_session_factory()
+    if session_factory is None:
+        return JsonIngestResult(
+            object_name=object_name,
+            transaction_id=transaction_id,
+            ingested=False,
+            skipped_reason="DATABASE_URL not configured",
+        )
+
+    with session_factory() as session:
+        if is_transaction_already_ingested(session, transaction_id=transaction_id):
+            return JsonIngestResult(
+                object_name=object_name,
+                transaction_id=transaction_id,
+                ingested=False,
+                skipped=True,
+                skipped_reason=f"Already ingested transaction_id={transaction_id}",
+            )
+
+    try:
+        trans_id = uuid.UUID(transaction_id)
+    except ValueError:
+        trans_id = uuid.uuid4()
+
+    project_code = document.transaction.project_id.strip()
+    location_code = primary_location_id(document.transaction.location_id)
+
+    session = session_factory()
+    try:
+        project = job_trans_store.ensure_project(session, project_code, created_by=created_by)
+        proj_id = project.proj_id if project else None
+        loc_id = job_trans_store.ensure_trj_loc_id(
+            session,
+            project_ref=project_code,
+            location_index=location_code,
+        )
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+    header = build_header_copy(
+        document,
+        trans_id=trans_id,
+        proj_id=proj_id,
+        object_name=object_name,
+        created_by=created_by,
+        content_sha256=content_hash,
+    )
+    parents, children = build_job_and_object_copies(
+        document,
+        trans_id=trans_id,
+        loc_id=loc_id,
+        created_by=created_by,
+    )
+    write_result = publish_json_export_batch(
+        runtime.pubsub,
+        header=header,
+        parents=parents,
+        children=children,
+        wait_for_ack=True,
+    )
+
+    logger.info(
+        "JSON export ingest OK %s transaction_id=%s job_rows=%s",
+        object_name,
+        transaction_id,
+        write_result.get("job_rows"),
+    )
+    return JsonIngestResult(
+        object_name=object_name,
+        transaction_id=transaction_id,
+        ingested=True,
+        trans_id=str(trans_id),
+        job_rows=int(write_result.get("job_rows") or 0),
+        object_rows=int(write_result.get("object_rows") or 0),
+    )
+
+
+async def ingest_json_export_from_gcs_event(
+    event: GcsJsonIngestEvent,
+    *,
+    runtime: IngestifyRuntime,
+    created_by: str | None = None,
+) -> JsonIngestResult:
+    try:
+        file_bytes = await asyncio.to_thread(
+            download_blob_bytes,
+            event.bucket,
+            event.object_name,
+            for_bt_upload=False,
+        )
+    except Exception as exc:
+        logger.exception("GCS download failed for %s", event.object_name)
+        return JsonIngestResult(
+            object_name=event.object_name,
+            transaction_id="",
+            ingested=False,
+            skipped_reason=f"GCS download failed: {exc}",
+        )
+
+    if not file_bytes:
+        return JsonIngestResult(
+            object_name=event.object_name,
+            transaction_id="",
+            ingested=False,
+            skipped_reason="Empty JSON export file",
+        )
+
+    try:
+        document = parse_export_document_bytes(file_bytes)
+    except Exception as exc:
+        return JsonIngestResult(
+            object_name=event.object_name,
+            transaction_id="",
+            ingested=False,
+            skipped=True,
+            skipped_reason=f"Invalid JSON export: {exc}",
+        )
+
+    return await ingest_json_export_document(
+        document,
+        runtime=runtime,
+        object_name=event.object_name,
+        created_by=created_by,
+        content_hash=content_sha256(file_bytes),
+    )
+
+
+async def ingest_json_export_from_bytes(
+    data: bytes,
+    *,
+    runtime: IngestifyRuntime,
+    object_name: str,
+    created_by: str | None = None,
+) -> JsonIngestResult:
+    document = parse_export_document_bytes(data)
+    return await ingest_json_export_document(
+        document,
+        runtime=runtime,
+        object_name=object_name,
+        created_by=created_by,
+        content_hash=content_sha256(data),
+    )

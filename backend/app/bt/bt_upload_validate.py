@@ -28,7 +28,7 @@ def validate_manual_count_csv_bytes(
 
     Pre-upload check: corruption only (binary, UTF-8, malformed CSV syntax).
     Unplottable data (invalid TIME, no count rows) is allowed here and surfaced
-    later in DB Check (validate-job-trans) when rows were plotted.
+    later in DB Check (validate-job-trans) from tbl_job_trans when rows were plotted.
     """
     name = Path(object_name).name
     if not name.lower().endswith(".csv"):

@@ -6,7 +6,9 @@ import {
   findCardinalNeighborPairs,
   FLOW_COMPARE_PERIOD_OPTIONS,
   FLOW_COMPARE_SKIP_TYPES,
+  intervalMinutes,
   locationLabel,
+  minutesToHHMM,
   nearestAvailableTime,
   newMapPinId,
   PERIOD_DEFAULTS,
@@ -134,19 +136,6 @@ function isFlowCompareFile(file) {
   if (isPedsMovementFile(file)) return false;
   if (isPedsFileName(file?.file_name)) return false;
   return true;
-}
-
-function intervalMinutes(label) {
-  const m = String(label || "").match(/(\d{1,2}):(\d{2})/);
-  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
-}
-
-function minutesToHHMM(mins) {
-  const h = Math.floor(mins / 60);
-  const mm = mins % 60;
-  const ampm = h >= 12 ? "pm" : "am";
-  const h12 = h % 12 === 0 ? 12 : h % 12;
-  return `${h12}:${String(mm).padStart(2, "0")} ${ampm}`;
 }
 
 function parseCount(raw) {

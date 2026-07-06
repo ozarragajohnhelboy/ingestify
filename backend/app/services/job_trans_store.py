@@ -1396,6 +1396,13 @@ def insert_bt_csv_transactions_batch(target: Any, batch: list[dict[str, Any]]) -
         insert_trans_object_mappings(target, batch)
         return inserted
 
+    if inserted > 0:
+        remainder = batch[inserted:]
+        if remainder:
+            _insert_bt_with_execute(target, remainder)
+        insert_trans_object_mappings(target, batch)
+        return len(batch)
+
     inserted = _insert_bt_with_execute(target, batch)
     insert_trans_object_mappings(target, batch)
     return inserted

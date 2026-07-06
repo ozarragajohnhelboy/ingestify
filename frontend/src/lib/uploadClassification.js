@@ -163,7 +163,7 @@ export function isBtAnyCsvPath(generatedPath) {
 /**
  * Flowed/csv-first manual-count CSV scope for a folder/file selection.
  * - "flowed"  →  at least one CSV under Flowed/csv/; only those CSVs are plotted
- * - "all-csv" →  no Flowed/csv/ CSV; every .csv in the selection is plotted
+ * - "all-csv" →  no Flowed/csv/ CSV; plottable manual-count CSVs only
  *
  * @param {string[]} generatedPaths
  * @returns {"flowed" | "all-csv"}
@@ -180,7 +180,7 @@ export function resolveBtManualCountCsvScope(generatedPaths) {
  */
 export function isBtManualCountCsvInScope(generatedPath, scope) {
   if (scope === "flowed") return isBtFlowedCsvPath(generatedPath);
-  return isBtAnyCsvPath(generatedPath);
+  return isBtPlottableManualCountCsvPath(generatedPath);
 }
 
 /**
@@ -453,10 +453,8 @@ export function buildGeneratedUploadPlan(items) {
 
 /** @returns {"excel" | "csv" | null} */
 export function dbPlotType(generatedPath) {
-  if (isLocationsListPlotPath(generatedPath)) return "excel";
-  const folders = MANUAL_COUNT_FOLDERS.join("|");
-  if (new RegExp(`^Manual-counts\\/(${folders})\\/.+\\.csv$`, "i").test(generatedPath)) return "csv";
-  return null;
+  // Flowed-first / all-csv scope (single-path). Covers CSV/Class N/… and other preserved folder trees.
+  return btDbPlotType(generatedPath);
 }
 
 /** @param {{ filename?: string }[] | undefined} uploaded */

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -28,11 +29,29 @@ from app.trj.trj_jobs import (
 
 logger = logging.getLogger(__name__)
 
+_TRJ_DIM_LOCK_TIMEOUT_MS = 5000
+_TRJ_DIM_STATEMENT_TIMEOUT_MS = 120000
+
 
 def _blob_bytes(blob: Any) -> bytes:
     if hasattr(blob, "download_as_bytes"):
         return blob.download_as_bytes()
     raise AttributeError("GCS blob does not support download_as_bytes")
+
+
+def _set_postgres_local_timeouts(
+    session: Session,
+    *,
+    lock_timeout_ms: int = _TRJ_DIM_LOCK_TIMEOUT_MS,
+    statement_timeout_ms: int = _TRJ_DIM_STATEMENT_TIMEOUT_MS,
+) -> None:
+    bind = session.get_bind()
+    if getattr(getattr(bind, "dialect", None), "name", "") != "postgresql":
+        return
+    lock_timeout_ms = max(1, int(lock_timeout_ms))
+    statement_timeout_ms = max(lock_timeout_ms, int(statement_timeout_ms))
+    session.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
+    session.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))
 
 
 def _create_trj_ingest_run(
@@ -53,6 +72,7 @@ def _create_trj_ingest_run(
     run_id = uuid.uuid4()
     session = session_factory()
     try:
+        _set_postgres_local_timeouts(session)
         project = job_trans_store.ensure_project(session, project_id, created_by=created_by)
         run = DimJobTrans(
             trans_id=run_id,
@@ -78,6 +98,37 @@ def _create_trj_ingest_run(
     finally:
         session.close()
     return run_id
+
+
+def _prepare_trj_base_dimension_context(
+    session_factory: Any,
+    *,
+    project_id: str,
+    location_id: str,
+    created_by: str | None,
+) -> dict[str, Any]:
+    """Ensure run-level TRJ dimensions once, before per-file workers fan out."""
+    session = session_factory()
+    try:
+        _set_postgres_local_timeouts(session)
+        project = job_trans_store.ensure_project(session, project_id, created_by=created_by)
+        loc_id = job_trans_store.ensure_trj_loc_id(
+            session,
+            project_ref=project.proj_id if project else project_id,
+            location_index=location_id,
+        )
+        session.commit()
+        return {
+            "project_code": project_id,
+            "location_id": location_id,
+            "proj_id": project.proj_id if project else None,
+            "loc_id": loc_id,
+        }
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 
 
 def _finalize_trj_ingest_run(
@@ -137,6 +188,19 @@ async def ingest_trj_files_async(
     source_prefix_values = list(dict.fromkeys(source_prefix_values))
     final_source_prefix = source_prefix_values[0] if len(source_prefix_values) == 1 else ";".join(source_prefix_values)
 
+    if progress_callback:
+        progress_callback(
+            {
+                "stage": "preparing",
+                "message": "Listing TRJ files in GCS...",
+                "processed_files": 0,
+                "total_files": 0,
+                "trajectory_count": 0,
+                "skipped_file_count": 0,
+                "percent": 0,
+            }
+        )
+
     blobs_by_name: dict[str, Any] = {}
     for prefix in source_prefix_values:
         for blob in find_trj_blobs(source_prefix=prefix):
@@ -163,6 +227,12 @@ async def ingest_trj_files_async(
         total_files=len(blobs),
         created_by=created_by,
     )
+    base_dim_context = _prepare_trj_base_dimension_context(
+        session_factory,
+        project_id=project_id,
+        location_id=location_id,
+        created_by=created_by,
+    )
 
     ingested_objects: list[str] = []
     skipped_objects: list[str] = []
@@ -182,10 +252,18 @@ async def ingest_trj_files_async(
             False,
         )
 
-    def _emit_progress(*, current_file: str | None = None, phase: str = "processing", percent: float | None = None) -> None:
+    def _emit_progress(
+        *,
+        current_file: str | None = None,
+        phase: str = "processing",
+        percent: float | None = None,
+    ) -> None:
         if not progress_callback:
             return
         processed = len(ingested_objects) + len(skipped_objects)
+        if percent is None:
+            percent = (processed / len(blobs)) * 100 if blobs else 0
+        percent = max(0.0, min(100.0, percent))
         progress_callback(
             {
                 "stage": phase,
@@ -194,9 +272,7 @@ async def ingest_trj_files_async(
                 "current_file": current_file,
                 "trajectory_count": total_rows,
                 "skipped_file_count": len(skipped_objects),
-                "percent": round(percent if percent is not None else ((processed / len(blobs)) * 100), 2)
-                if blobs
-                else 0,
+                "percent": round(percent, 2) if blobs else 0,
             }
         )
 
@@ -209,19 +285,13 @@ async def ingest_trj_files_async(
         async with sem:
             read_s = parse_s = db_s = 0.0
             try:
-                if progress_callback:
-                    _emit_progress(current_file=file_label, phase="reading")
                 t0 = time.perf_counter()
                 file_bytes = await asyncio.to_thread(_blob_bytes, blob)
                 read_s = time.perf_counter() - t0
-                if len(blobs) == 1:
-                    _emit_progress(current_file=file_label, phase="parsing", percent=35)
 
                 t0 = time.perf_counter()
                 upload_form = await _parse_form(file_bytes, object_name)
                 parse_s = time.perf_counter() - t0
-                if len(blobs) == 1:
-                    _emit_progress(current_file=file_label, phase="writing", percent=70)
 
                 if not upload_form.validation_status:
                     async with result_lock:
@@ -229,12 +299,16 @@ async def ingest_trj_files_async(
                         stage_totals_s["read"] += read_s
                         stage_totals_s["parse"] += parse_s
                         timed_file_count += 1
-                    _emit_progress(current_file=file_label)
+                    _emit_progress(
+                        current_file=file_label,
+                        phase="processing",
+                    )
                     return
 
                 t0 = time.perf_counter()
                 session = session_factory()
                 try:
+                    _set_postgres_local_timeouts(session)
                     dim_context = await asyncio.to_thread(
                         prepare_trj_dimension_context,
                         session,
@@ -242,6 +316,7 @@ async def ingest_trj_files_async(
                         created_by=created_by,
                         project_id=project_id,
                         location_id=location_id,
+                        base_context=base_dim_context,
                     )
                     session.commit()
                 except Exception:
@@ -272,7 +347,10 @@ async def ingest_trj_files_async(
                     stage_totals_s["parse"] += parse_s
                     stage_totals_s["db"] += db_s
                     timed_file_count += 1
-                _emit_progress(current_file=file_label)
+                _emit_progress(
+                    current_file=file_label,
+                    phase="processing",
+                )
             except InterruptedError:
                 raise
             except Exception as exc:
@@ -283,7 +361,10 @@ async def ingest_trj_files_async(
                     stage_totals_s["parse"] += parse_s
                     stage_totals_s["db"] += db_s
                     timed_file_count += 1
-                _emit_progress(current_file=file_label)
+                _emit_progress(
+                    current_file=file_label,
+                    phase="processing",
+                )
 
     if progress_callback:
         progress_callback(

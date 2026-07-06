@@ -1,4 +1,5 @@
 import { api } from "./client.js";
+import { chunkPlotItems, DEFAULT_PLOT_BULK_MAX_ITEMS } from "../lib/plotBulkChunks.js";
 import { withNetworkRetryWindow, isRetryableNetworkError } from "../lib/networkRetry.js";
 
 /** @param {string | undefined} requestId */
@@ -26,7 +27,7 @@ export function formatApiError(err) {
 
 /**
  * @param {string | undefined} requestId
- * @returns {Promise<{ max_file_mb: number; max_total_mb: number; max_concurrent_resumable: number; bucket: string }>}
+ * @returns {Promise<{ max_file_mb: number; max_total_mb: number; max_concurrent_resumable: number; plot_bulk_max_items: number; bucket: string }>}
  */
 export async function fetchUploadLimits(requestId) {
   const { data } = await api.get("/upload/limits", { headers: correlationHeaders(requestId) });
@@ -248,11 +249,12 @@ export async function plotUploadedFilesBulk(payload, requestId) {
 }
 
 /**
- * Plot many BT files after upload (single sync bulk request).
+ * Plot many BT files after upload (chunked sync bulk requests).
  * @param {object[]} plotItems
  * @param {string} destinationPrefix
  * @param {string | null} plotProjectCode
  * @param {string | undefined} requestId
+ * @param {{ onProgress?: Function; plotBulkMaxItems?: number }} [options]
  */
 export async function settleBulkPlotItems(
   plotItems,
@@ -266,30 +268,47 @@ export async function settleBulkPlotItems(
     return { plotted: 0, failed: 0, failures: [] };
   }
 
-  onProgress?.({ reading: 100, parsing: 40, writing: 0 });
-  const data = await plotUploadedFilesBulk(
-    {
-      destination_prefix: destinationPrefix,
-      plot_project_code: plotProjectCode || null,
-      items: plotItems,
-    },
-    requestId
-  );
-  onProgress?.({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
+  const chunkSize = options.plotBulkMaxItems ?? DEFAULT_PLOT_BULK_MAX_ITEMS;
+  const chunks = chunkPlotItems(plotItems, chunkSize);
 
-  const files = Array.isArray(data?.files) ? data.files : [];
   let plotted = 0;
   let failed = 0;
   const failures = [];
-  for (const row of files) {
-    if (row?.plotted) plotted += 1;
-    else {
-      failed += 1;
-      if (row?.skipped_reason) {
-        failures.push({ object_name: row.object_name, reason: row.skipped_reason });
+
+  for (let i = 0; i < chunks.length; i++) {
+    const batch = chunks[i];
+    const parseStart = 40 + Math.round((i / chunks.length) * 55);
+    const parseEnd = 40 + Math.round(((i + 1) / chunks.length) * 55);
+    onProgress?.({ reading: 100, parsing: parseStart, writing: 0 });
+
+    const data = await plotUploadedFilesBulk(
+      {
+        destination_prefix: destinationPrefix,
+        plot_project_code: plotProjectCode || null,
+        items: batch,
+      },
+      requestId
+    );
+
+    onProgress?.({
+      reading: 100,
+      parsing: Math.min(99, parseEnd),
+      writing: Math.round(((i + 1) / chunks.length) * 40),
+    });
+
+    const files = Array.isArray(data?.files) ? data.files : [];
+    for (const row of files) {
+      if (row?.plotted) plotted += 1;
+      else {
+        failed += 1;
+        if (row?.skipped_reason) {
+          failures.push({ object_name: row.object_name, reason: row.skipped_reason });
+        }
       }
     }
   }
+
+  onProgress?.({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
   return { plotted, failed, failures };
 }
 

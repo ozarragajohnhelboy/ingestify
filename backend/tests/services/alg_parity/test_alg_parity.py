@@ -7,6 +7,7 @@ from app.bt.bt_parse import (
     apply_manual_count_folder_types,
     bike_entry_exit_from_movement,
     build_locations_result,
+    csv_type_code_for_folder,
     infer_vehicle_types,
     locations_dim_loc_payload,
     locations_result_to_dim_loc_fields,
@@ -16,6 +17,7 @@ from app.bt.bt_parse import (
     parse_locations_list_bytes,
     parse_locations_list_location_number,
     parse_manual_count_location_index,
+    parse_vehicle_type_token_from_filename,
     prepare_csv_row_for_insert,
     resolve_locations_list_project_code,
 )
@@ -356,3 +358,28 @@ def test_golf_cart_filename_maps_to_golf_cart_folder_and_bt_golf_cart():
     assert infer_vehicle_types("26-430064 Golf-cart-001.csv", {}, object_name=path) == [
         "BT-GOLF-CART"
     ]
+
+
+def test_single_unit_filename_maps_to_dynamic_bt_type():
+    filename = "26-450017 Single unit-001.csv"
+    assert parse_vehicle_type_token_from_filename(filename) == "Single unit"
+    assert manual_count_folder_from_object_name(filename) == "SINGLE-UNIT"
+    assert infer_vehicle_types(filename, {}) == ["BT-SINGLE-UNIT"]
+    assert csv_type_code_for_folder("SINGLE-UNIT") == "BT-SINGLE-UNIT"
+
+
+def test_single_unit_filename_with_gcs_suffix():
+    filename = "26-450017 Single unit-001(2).csv"
+    assert parse_vehicle_type_token_from_filename(filename) == "Single unit"
+    assert infer_vehicle_types(filename, {}) == ["BT-SINGLE-UNIT"]
+
+
+def test_project_location_only_filename_has_no_type_token():
+    assert parse_vehicle_type_token_from_filename("26-040072-003.csv") is None
+    assert manual_count_folder_from_object_name("26-040072-003.csv") is None
+
+
+def test_peds_peds_filename_token_maps_to_peds():
+    filename = "26-430064 Peds_Peds-001.csv"
+    assert parse_vehicle_type_token_from_filename(filename) == "Peds_Peds"
+    assert infer_vehicle_types(filename, {}) == ["BT-PEDS"]

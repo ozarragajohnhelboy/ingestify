@@ -9,27 +9,6 @@ _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
 _FLOWED_CSV_FOLDER_RE = re.compile(r"/flowed/csv/", re.IGNORECASE)
 _PROJECT_CODE_RE = re.compile(r"\d{2}-\d{6}")
-_MANUAL_COUNT_FILENAME_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bttst\b", re.IGNORECASE), "TTST"),
-    (re.compile(r"\bduals?\b", re.IGNORECASE), "DUALS"),
-    (re.compile(r"\b(?:trucks?|ht)\b", re.IGNORECASE), "TRUCKS"),
-    (re.compile(r"\bbus(?:es)?\b", re.IGNORECASE), "BUSES"),
-    (re.compile(r"\b(?:peds?|pedestrian)\b", re.IGNORECASE), "PEDS"),
-    (re.compile(r"\bbikes?\b", re.IGNORECASE), "BIKES"),
-    (re.compile(r"\bcars?\b", re.IGNORECASE), "CARS"),
-    (re.compile(r"\btotals?\b", re.IGNORECASE), "TOTALS"),
-    (re.compile(r"\brtor\b", re.IGNORECASE), "RTOR"),
-    (re.compile(r"\bc[\s-]?e[\s-]?scooter\b", re.IGNORECASE), "C-E-SCOOTER"),
-    (re.compile(r"\bc[\s-]?scooter\b", re.IGNORECASE), "C-SCOOTER"),
-    (re.compile(r"\be[\s-]?scooter\b", re.IGNORECASE), "E-SCOOTER"),
-    (re.compile(r"\bscooter\b", re.IGNORECASE), "SCOOTER"),
-    (re.compile(r"\bgolf[\s-]?cart\b", re.IGNORECASE), "GOLF-CART"),
-    (re.compile(r"\bothers?\b", re.IGNORECASE), "OTHERS"),
-    *(
-        (re.compile(rf"\bclass\s*{n}\b", re.IGNORECASE), f"CLASS-{n}")
-        for n in range(1, 14)
-    ),
-)
 
 
 def normalize_object_path(object_name: str) -> str:
@@ -49,11 +28,9 @@ def manual_count_folder_from_filename(file_name: str) -> str | None:
         return None
     if not _PROJECT_CODE_RE.search(file_name):
         return None
-    searchable = re.sub(r"[^a-z0-9]+", " ", Path(file_name).stem.lower())
-    for pattern, folder in _MANUAL_COUNT_FILENAME_RULES:
-        if pattern.search(searchable):
-            return folder
-    return None
+    from app.bt.bt_parse import manual_count_folder_from_object_name
+
+    return manual_count_folder_from_object_name(file_name)
 
 
 def is_bt_flowed_csv_path(path: str) -> bool:
@@ -134,9 +111,27 @@ def is_legacy_locations_list_path(path: str) -> bool:
     return is_locations_list_excel(name, ext)
 
 
+_GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
+
+
 def normalize_plot_object_name(object_name: str) -> str:
     """Normalize a plotted CSV object path for dim_job_trans.payload.object_name lookups."""
     return normalize_object_path(object_name).lstrip("/")
+
+
+def logical_plot_object_name(object_name: str) -> str:
+    """Strip GCS re-upload suffix e.g. Cars-001(2).csv → Cars-001.csv for DB identity."""
+    norm = normalize_plot_object_name(object_name)
+    slash = norm.rfind("/")
+    if slash >= 0:
+        dir_part, filename = norm[:slash], norm[slash + 1 :]
+    else:
+        dir_part, filename = "", norm
+    stem = Path(filename).stem
+    ext = Path(filename).suffix
+    logical_stem = _GCS_APPEND_SUFFIX_RE.sub("", stem)
+    logical_filename = f"{logical_stem}{ext}"
+    return f"{dir_part}/{logical_filename}" if dir_part else logical_filename
 
 
 def is_bt_export_csv_path(path: str) -> bool:

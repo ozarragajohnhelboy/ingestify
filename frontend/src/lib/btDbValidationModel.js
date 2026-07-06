@@ -58,7 +58,7 @@ export const BT_ISSUE_SECTIONS = [
   {
     key: "validation_incomplete",
     label: "Validation could not run",
-    detail: (item) => item.detail || "Could not read uploaded CSV cell data.",
+    detail: (item) => item.detail || "Could not read source cell metadata from the database.",
   },
 ];
 
@@ -147,16 +147,21 @@ function issueToTableRow(fileName, sectionKey, item) {
   return { fileName, line, time, column, detail, badge, badgeTone };
 }
 
+export function countBtDisplayedIssues(file) {
+  let total = 0;
+  for (const section of BT_ISSUE_SECTIONS) {
+    total += (file.issues?.[section.key] || []).length;
+  }
+  return total;
+}
+
 /**
  * Aggregate validate-job-trans API result into MetroCount-style data quality model.
  */
 export function buildBtDataQualityModel(result) {
   const files = result?.results || [];
   const filesChecked = result?.files_checked ?? files.length;
-  const filesWithIssues = files.filter((f) => !f.ok).length;
-  const totalIssues =
-    result?.total_issues ??
-    files.reduce((sum, file) => sum + Object.values(file.issue_counts || {}).reduce((a, b) => a + b, 0), 0);
+  const filesWithIssues = files.filter((f) => countBtDisplayedIssues(f) > 0).length;
 
   const issueBreakdown = [];
   const detailRowsByKey = {};
@@ -177,6 +182,7 @@ export function buildBtDataQualityModel(result) {
     });
   }
 
+  const totalIssues = issueBreakdown.reduce((sum, item) => sum + item.count, 0);
   const categoriesAffected = issueBreakdown.filter((item) => item.count > 0).length;
   const validationStatus = totalIssues === 0 && filesChecked > 0 ? "PASSED" : totalIssues > 0 ? "WARNING" : "PASSED";
   const qualityScore =

@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import uuid
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -15,11 +16,14 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import get_engine
-from app.bt.bt_paths import normalize_plot_object_name
+from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
 from app.bt.bt_parse import (
     build_dim_csv_payload,
     find_duplicate_time_rows,
     get_project_base,
+    normalize_interval_datetime,
+    parse_interval_start,
+    DEFAULT_INTERVAL_MINUTES,
     locations_dim_loc_payload,
     locations_result_payload,
     locations_result_to_dim_loc_fields,
@@ -32,10 +36,60 @@ from app.bt.bt_parse import (
     resolve_manual_count_project_code,
 )
 from app.bt.bt_records import upload_to_bt_row
+from app.bt.bt_trans_object import BT_JOB_TRANS_OBJECT_JOIN, sql_coalesce_movement
 from app.models.upload.records import UploadJobTrans
 from app.services import job_trans_store
 
 logger = logging.getLogger(__name__)
+
+
+def _norm_interval(dt: datetime) -> datetime:
+    return normalize_interval_datetime(dt)
+
+
+def _parse_row_payload(payload_raw: Any) -> dict:
+    if isinstance(payload_raw, dict):
+        return payload_raw
+    if isinstance(payload_raw, str):
+        try:
+            parsed = json.loads(payload_raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def _interval_key_from_parts(payload: dict, interval_start: Any, movement: str | None) -> tuple[datetime, str] | None:
+    time_text = str(payload.get("time") or "").strip()
+    ts: datetime | None = None
+    if time_text:
+        parsed = parse_interval_start(time_text)
+        if parsed is not None:
+            ts = _norm_interval(parsed)
+    if ts is None and isinstance(interval_start, datetime):
+        raw = interval_start
+        if raw.tzinfo is not None:
+            raw = raw.replace(tzinfo=None)
+        ts = _norm_interval(raw)
+    movement_key = str(movement or "").strip().upper()
+    if ts is None or not movement_key:
+        return None
+    return ts, movement_key
+
+
+def _interval_key_from_upload_row(row: UploadJobTrans) -> tuple[datetime, str] | None:
+    payload = row.payload if isinstance(row.payload, dict) else {}
+    movement = None
+    if row.trans_objects:
+        movement = row.trans_objects[0].movement
+    return _interval_key_from_parts(payload, row.interval_start, movement)
+
+
+def _interval_key_from_bt_row(row: dict[str, Any]) -> tuple[datetime, str] | None:
+    payload = row.get("payload")
+    if not isinstance(payload, dict):
+        payload = _parse_row_payload(payload)
+    return _interval_key_from_parts(payload, row.get("interval_start"), row.get("movement"))
 
 
 def _movement(entry_name: str | None, exit_name: str | None) -> str | None:
@@ -70,7 +124,7 @@ _HAS_XLRD = importlib.util.find_spec("xlrd") is not None
 
 
 def _ensure_project(conn: Any, project_code: str, created_by: str | None = None) -> str:
-    """Return dim_proj.proj_id; insert project row when missing."""
+    """Return dim_proj.proj_id; insert project row when missing (safe under concurrent plot)."""
     row = conn.execute(
         text("SELECT proj_id::text FROM dim_proj WHERE project_code = :code"),
         {"code": project_code},
@@ -82,8 +136,8 @@ def _ensure_project(conn: Any, project_code: str, created_by: str | None = None)
     conn.execute(
         text("""
             INSERT INTO dim_proj (proj_id, project_code, status, active_flag, created_by)
-            SELECT CAST(:id AS uuid), :code, 'active', true, :created_by
-            WHERE NOT EXISTS (SELECT 1 FROM dim_proj WHERE project_code = :code)
+            VALUES (CAST(:id AS uuid), :code, 'active', true, :created_by)
+            ON CONFLICT (project_code) DO NOTHING
         """),
         {"id": new_id, "code": project_code, "created_by": created_by},
     )
@@ -91,7 +145,9 @@ def _ensure_project(conn: Any, project_code: str, created_by: str | None = None)
         text("SELECT proj_id::text FROM dim_proj WHERE project_code = :code"),
         {"code": project_code},
     ).fetchone()
-    return row[0] if row else new_id
+    if not row:
+        raise RuntimeError(f"Could not resolve dim_proj for project_code={project_code!r}")
+    return row[0]
 
 
 def refresh_dim_loc_schema_cache() -> frozenset[str]:
@@ -796,8 +852,9 @@ def _build_csv_tbl_batch(
 
 
 def _find_existing_trans_id_by_object(conn: Any, proj_id: str, object_name: str) -> str | None:
-    """Find the latest plot for the same project + GCS object path (newest created_at)."""
+    """Find the latest plot for the same project + logical GCS object path (newest created_at)."""
     norm_object = normalize_plot_object_name(object_name)
+    logical_object = logical_plot_object_name(object_name)
     row = conn.execute(
         text(
             """
@@ -806,14 +863,53 @@ def _find_existing_trans_id_by_object(conn: Any, proj_id: str, object_name: str)
             WHERE proj_id = CAST(:pid AS uuid)
               AND source = 'csv'
               AND trans_type = 'source_file'
-              AND payload->>'object_name' = :obj
+              AND (
+                payload->>'object_name' = :obj
+                OR payload->>'object_name' = :logical
+                OR regexp_replace(payload->>'object_name', '\\(\\d+\\)(\\.[^.]+)$', '\\1') = :logical
+              )
             ORDER BY created_at DESC
             LIMIT 1
             """
         ),
-        {"pid": proj_id, "obj": norm_object},
+        {"pid": proj_id, "obj": norm_object, "logical": logical_object},
     ).fetchone()
     return row[0] if row else None
+
+
+def _existing_csv_row_keys(conn: Any, trans_id: str) -> set[tuple[datetime, str]]:
+    """Distinct (interval, movement) keys already stored for one plotted CSV."""
+    movement_sql = sql_coalesce_movement()
+    rows = conn.execute(
+        text(
+            f"""
+            SELECT t.interval_start, t.payload, {movement_sql} AS movement
+            FROM tbl_job_trans t
+            {BT_JOB_TRANS_OBJECT_JOIN}
+            WHERE t.trans_id = CAST(:tid AS uuid)
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchall()
+    keys: set[tuple[datetime, str]] = set()
+    for interval_start, payload_raw, movement in rows:
+        payload = _parse_row_payload(payload_raw)
+        key = _interval_key_from_parts(payload, interval_start, movement)
+        if key is not None:
+            keys.add(key)
+    return keys
+
+
+def _filter_new_upload_rows(
+    data_rows: list[UploadJobTrans],
+    existing_keys: set[tuple[datetime, str]],
+) -> list[UploadJobTrans]:
+    out: list[UploadJobTrans] = []
+    for row in data_rows:
+        key = _interval_key_from_upload_row(row)
+        if key is None or key not in existing_keys:
+            out.append(row)
+    return out
 
 
 def find_csv_trans_id_by_object_for_project(
@@ -824,6 +920,7 @@ def find_csv_trans_id_by_object_for_project(
 ) -> str | None:
     """Resolve dim_job_trans.trans_id for one plotted CSV path under a project."""
     norm_object = normalize_plot_object_name(object_name)
+    logical_object = logical_plot_object_name(object_name)
     row = conn.execute(
         text(
             """
@@ -833,12 +930,16 @@ def find_csv_trans_id_by_object_for_project(
             WHERE p.project_code = :code
               AND d.source = 'csv'
               AND d.trans_type = 'source_file'
-              AND d.payload->>'object_name' = :obj
+              AND (
+                d.payload->>'object_name' = :obj
+                OR d.payload->>'object_name' = :logical
+                OR regexp_replace(d.payload->>'object_name', '\\(\\d+\\)(\\.[^.]+)$', '\\1') = :logical
+              )
             ORDER BY d.created_at DESC
             LIMIT 1
             """
         ),
-        {"code": project_code, "obj": norm_object},
+        {"code": project_code, "obj": norm_object, "logical": logical_object},
     ).fetchone()
     return row[0] if row else None
 
@@ -994,16 +1095,58 @@ def persist_csv_plot(
         interval_count=len(data_rows),
         object_name=object_name,
         project_code=project_code,
+        interval_minutes=int(header_meta.get("interval_minutes") or DEFAULT_INTERVAL_MINUTES),
     )
-    trans_id = str(uuid.uuid4())
-    _insert_dim_job_trans_source(
-        conn,
-        trans_id=trans_id,
-        proj_id=proj_id,
-        file_name=file_name,
-        dim_payload=dim_payload,
-        created_by=created_by,
-    )
+    norm_object = normalize_plot_object_name(object_name)
+    logical_object = logical_plot_object_name(object_name)
+    is_gcs_append = norm_object != logical_object
+    prior_trans_id = _find_existing_trans_id_by_object(conn, proj_id, object_name)
+
+    replaced_existing = False
+    appended_new_source = False
+    prior_trans_id_out: str | None = None
+
+    if prior_trans_id and is_gcs_append:
+        # GCS append re-upload: new dim_job_trans (new trans_id), insert all rows from this file.
+        trans_id = str(uuid.uuid4())
+        appended_new_source = True
+        prior_trans_id_out = prior_trans_id
+        dim_payload["logical_object_name"] = logical_object
+        dim_payload["prior_trans_id"] = prior_trans_id
+        dim_payload["appended"] = True
+        _insert_dim_job_trans_source(
+            conn,
+            trans_id=trans_id,
+            proj_id=proj_id,
+            file_name=file_name,
+            dim_payload=dim_payload,
+            created_by=created_by,
+        )
+    elif prior_trans_id and not is_gcs_append:
+        # Same GCS path overwrite: replace rows on the existing transaction.
+        trans_id = prior_trans_id
+        replaced_existing = True
+        _delete_tbl_job_trans_for_trans(conn, trans_id)
+        _update_dim_job_trans_source(
+            conn,
+            trans_id=trans_id,
+            proj_id=proj_id,
+            file_name=file_name,
+            dim_payload=dim_payload,
+            created_by=created_by,
+        )
+    else:
+        trans_id = str(uuid.uuid4())
+        if is_gcs_append:
+            dim_payload["logical_object_name"] = logical_object
+        _insert_dim_job_trans_source(
+            conn,
+            trans_id=trans_id,
+            proj_id=proj_id,
+            file_name=file_name,
+            dim_payload=dim_payload,
+            created_by=created_by,
+        )
     if location_index and not loc_id:
         logger.warning(
             "csv_loc_id_unresolved: project=%s location_index=%s file=%s",
@@ -1027,8 +1170,9 @@ def persist_csv_plot(
             "skipped_reason": None,
             "loc_id": loc_id,
             "location_index": location_index,
-            "replaced_existing": False,
-            "appended_new_source": True,
+            "replaced_existing": replaced_existing,
+            "appended_new_source": appended_new_source,
+            "prior_trans_id": prior_trans_id_out,
             "trans_id": trans_id,
         },
         batch,

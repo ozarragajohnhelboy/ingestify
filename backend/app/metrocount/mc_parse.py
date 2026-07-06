@@ -602,13 +602,37 @@ def _advance_mmddyy(mmddyy: str) -> str | None:
     return (base + timedelta(days=1)).strftime("%m%d%y")
 
 
+def _prn_last_start_slot_hhmm(interval_minutes: int) -> str:
+    """HHMM token for the final interval-start row on a full start-time PRN day."""
+    minutes = (24 * 60 - max(1, interval_minutes)) % (24 * 60)
+    if minutes == 0:
+        return "2400"
+    return f"{minutes // 60:02d}{minutes % 60:02d}"
+
+
 def _detect_prn_time_semantics(
     header_range: dict[str, Any] | None,
     first_row_hhmm: str | None,
+    last_row_hhmm: str | None,
+    *,
+    interval_minutes: int = 60,
 ) -> str:
-    """Return 'start_time' when the survey opens on 2400, else PRN end-time rows."""
+    """Detect whether PRN row clocks are interval starts or interval ends.
+
+    Volume TXT always stores interval_start. Class TXT always stores the interval
+    end (handled in ``_parse_class_dt``). PRN volume exports vary:
+    - last row ``2400`` -> end-of-interval clocks (subtract one survey step)
+    - last row at the day's final start slot (e.g. ``2300`` hourly, ``2345`` @ 15 min)
+      -> interval_start clocks
+    - first row ``2400`` with later rows -> survey opens at midnight on start-time clocks
+    - otherwise default to end-of-interval (most common PRN export)
+    """
     _ = header_range
-    if first_row_hhmm == "2400":
+    if first_row_hhmm == "2400" and last_row_hhmm != "2400":
+        return "start_time"
+    if last_row_hhmm == "2400":
+        return "end_time"
+    if last_row_hhmm == _prn_last_start_slot_hhmm(interval_minutes):
         return "start_time"
     return "end_time"
 
@@ -926,8 +950,10 @@ def parse_mc_volume_two_tube_file(path: str | Path) -> dict[str, Any] | None:
     detected_time_semantics = _detect_prn_time_semantics(
         header_range,
         parsed_data_rows[0][0],
+        parsed_data_rows[-1][0],
+        interval_minutes=interval_minutes,
     )
-    # Most PRN rows are end times; surveys that open on 2400 use start-time semantics.
+    # Most PRN rows are end times; midnight-opening or end-of-day start-slot rows use start-time semantics.
     time_semantics = detected_time_semantics
     current_date = date_token
     prev_hhmm: str | None = None

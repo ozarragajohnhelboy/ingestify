@@ -135,6 +135,7 @@ def build_dim_csv_payload(
     interval_count: int,
     object_name: str,
     project_code: str | None,
+    interval_minutes: int | None = None,
 ) -> dict:
     """JSON payload stored on dim_job_trans for one uploaded CSV file."""
     merged = clean_dim_payload(
@@ -145,33 +146,114 @@ def build_dim_csv_payload(
     ) or {}
     merged["status"] = "downloaded"
     merged["object_name"] = object_name
+    if interval_minutes is not None:
+        merged["interval_minutes"] = interval_minutes
     if project_code:
         merged["project_code"] = project_code
         merged["project_name"] = project_code
     return merged
 
 
-def floor_to_15_min(dt: datetime) -> datetime:
-    return dt.replace(minute=(dt.minute // 15) * 15, second=0, microsecond=0)
+SUPPORTED_INTERVAL_MINUTES = (1, 5, 15)
+DEFAULT_INTERVAL_MINUTES = 15
+
+_TIME_PARSE_FORMATS = (
+    "%m/%d/%Y %H:%M",
+    "%m/%d/%Y %I:%M %p",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d %H:%M",
+)
 
 
-def parse_interval_start(value: str) -> datetime | None:
+def parse_raw_datetime(value: str) -> datetime | None:
+    """Parse a CSV TIME cell to exact minute precision (no interval flooring)."""
     value = (value or "").strip()
-    for fmt in (
-        "%m/%d/%Y %H:%M",
-        "%m/%d/%Y %I:%M %p",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",
-    ):
+    for fmt in _TIME_PARSE_FORMATS:
         try:
-            return floor_to_15_min(datetime.strptime(value, fmt))
+            return datetime.strptime(value, fmt).replace(second=0, microsecond=0)
         except ValueError:
             continue
     return None
 
 
+def normalize_interval_datetime(dt: datetime) -> datetime:
+    ts = dt.replace(second=0, microsecond=0)
+    if ts.tzinfo is not None:
+        ts = ts.replace(tzinfo=None)
+    return ts
+
+
+def floor_to_interval_minutes(dt: datetime, interval_minutes: int) -> datetime:
+    step = max(1, int(interval_minutes))
+    if step == 1:
+        return normalize_interval_datetime(dt)
+    minute = (dt.minute // step) * step
+    return dt.replace(minute=minute, second=0, microsecond=0)
+
+
+def floor_to_15_min(dt: datetime) -> datetime:
+    return floor_to_interval_minutes(dt, 15)
+
+
+def snap_interval_minutes(inferred: int) -> int:
+    if inferred <= 0:
+        return DEFAULT_INTERVAL_MINUTES
+    return min(SUPPORTED_INTERVAL_MINUTES, key=lambda x: abs(x - inferred))
+
+
+def infer_interval_minutes(times: list[datetime | None]) -> int:
+    """Infer the dominant interval in minutes from consecutive timestamps."""
+    deltas: list[int] = []
+    prev: datetime | None = None
+    for current in times:
+        if current is None:
+            continue
+        if prev is not None:
+            mins = int((current - prev).total_seconds() // 60)
+            if mins > 0:
+                deltas.append(mins)
+        prev = current
+    if not deltas:
+        return DEFAULT_INTERVAL_MINUTES
+    freq: dict[int, int] = {}
+    for delta in deltas:
+        freq[delta] = freq.get(delta, 0) + 1
+    inferred = sorted(freq.items(), key=lambda x: (-x[1], x[0]))[0][0]
+    return snap_interval_minutes(inferred)
+
+
+def collect_csv_time_values(file_bytes: bytes) -> list[datetime]:
+    values: list[datetime] = []
+    text_data = file_bytes.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text_data))
+    headers: list[str] | None = None
+    for raw_row in reader:
+        if not raw_row:
+            continue
+        if headers is None:
+            if (raw_row[0] or "").strip().upper() == "TIME":
+                headers = [(cell or "").strip().upper() for cell in raw_row]
+            continue
+        time_val = (raw_row[0] if raw_row else "").strip()
+        if not time_val:
+            continue
+        parsed = parse_raw_datetime(time_val)
+        if parsed is not None:
+            values.append(parsed)
+    return values
+
+
+def infer_interval_minutes_from_csv_bytes(file_bytes: bytes) -> int:
+    return infer_interval_minutes(collect_csv_time_values(file_bytes))
+
+
+def parse_interval_start(value: str) -> datetime | None:
+    """Parse CSV TIME to the exact timestamp stored on tbl_job_trans.interval_start."""
+    return parse_raw_datetime(value)
+
+
 def find_duplicate_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
-    """Spreadsheet rows that share the same parsed TIME interval (duplicate timestamps)."""
+    """Spreadsheet rows that share the same parsed TIME value (duplicate timestamps)."""
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
     headers: list[str] | None = None
@@ -190,10 +272,10 @@ def find_duplicate_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
         time_val = (raw_row[0] if raw_row else "").strip()
         if not time_val:
             continue
-        interval_start = parse_interval_start(time_val)
+        interval_start = parse_raw_datetime(time_val)
         if interval_start is None:
             continue
-        norm = interval_start.replace(tzinfo=None) if interval_start.tzinfo else interval_start
+        norm = normalize_interval_datetime(interval_start)
         by_interval.setdefault(norm, []).append((line_no, time_val))
 
     issues: list[dict[str, Any]] = []
@@ -233,7 +315,7 @@ def find_unparseable_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
         time_val = (raw_row[0] if raw_row else "").strip()
         if not time_val:
             continue
-        if parse_interval_start(time_val) is None:
+        if parse_raw_datetime(time_val) is None:
             issues.append({"line": line_no, "time": time_val})
 
     return issues
@@ -309,6 +391,13 @@ def infer_vehicle_types(
         folder_code = csv_type_code_for_folder(folder)
         if folder_code:
             return [folder_code]
+
+    name = filename or Path(object_name).name
+    token = parse_vehicle_type_token_from_filename(name)
+    if token:
+        code = vehicle_type_code_from_filename_token(token)
+        if code:
+            return [code]
 
     hint_parts = [
         Path(filename).stem if filename else "",
@@ -402,14 +491,85 @@ _MANUAL_COUNT_FOLDER_ALIASES = {
     **{f"CLASS {n}": f"CLASS-{n}" for n in range(1, 14)},
     **{f"CLASS{n}": f"CLASS-{n}" for n in range(1, 14)},
     **{f"CLASS-{n}": f"CLASS-{n}" for n in range(1, 14)},
+    "PEDS_PEDS": "PEDS",
 }
+
+_GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
+_MANUAL_COUNT_STEM_TYPE_RE = re.compile(r"^(\d{2}-\d{6})\s+(.+)-(\d{3})$")
+_MANUAL_COUNT_PROJECT_LOC_ONLY_RE = re.compile(r"^(\d{2}-\d{6})-(\d{3})$")
+_BT_TYPE_CODE_MAX_LEN = 32
+
+
+def _strip_manual_count_stem_suffix(stem: str) -> str:
+    """Remove GCS re-upload suffix e.g. Cars-001(9) → Cars-001."""
+    return _GCS_APPEND_SUFFIX_RE.sub("", stem or "").strip()
+
+
+def _normalize_bt_type_code(raw: str | None) -> str | None:
+    """Map a raw token to dim_vehicle_type.type_code (BT-NAME)."""
+    text_value = str(raw or "").strip()
+    if not text_value:
+        return None
+    upper = text_value.upper()
+    body = upper[3:] if upper.startswith("BT-") else upper
+    body = re.sub(r"[^A-Z0-9]+", "-", body).strip("-")
+    if not body:
+        return None
+    return f"BT-{body}"[:_BT_TYPE_CODE_MAX_LEN]
+
+
+def parse_vehicle_type_token_from_filename(filename: str) -> str | None:
+    """
+    Extract the vehicle-type segment from a manual-count CSV basename.
+
+    Examples:
+        26-450017 Cars-001.csv → Cars
+        26-450017 Single unit-001.csv → Single unit
+        26-430064 HT-001.csv → HT
+        26-040072-003.csv → None
+    """
+    if not filename:
+        return None
+    stem = _strip_manual_count_stem_suffix(Path(filename).stem)
+    if _MANUAL_COUNT_PROJECT_LOC_ONLY_RE.fullmatch(stem):
+        return None
+    match = _MANUAL_COUNT_STEM_TYPE_RE.match(stem)
+    if not match:
+        return None
+    token = match.group(2).strip()
+    return token or None
+
+
+def canonical_manual_count_folder_from_token(token: str) -> str:
+    """Map a filename type token to a manual_count_folder key."""
+    normalized_dash = re.sub(r"[^A-Z0-9]+", "-", token.strip().upper()).strip("-")
+    normalized_under = normalized_dash.replace("-", "_")
+    for key in (normalized_under, normalized_dash):
+        alias = _MANUAL_COUNT_FOLDER_ALIASES.get(key)
+        if alias:
+            return alias
+    return normalized_dash
+
+
+def vehicle_type_code_from_filename_token(token: str) -> str | None:
+    """Map a filename type token to dim_vehicle_type.type_code (BT-*)."""
+    if not token:
+        return None
+    folder_key = canonical_manual_count_folder_from_token(token)
+    known = csv_type_code_for_folder(folder_key)
+    if known:
+        return known
+    return _normalize_bt_type_code(token)
 
 
 def csv_type_code_for_folder(folder: str | None) -> str | None:
     if not folder:
         return None
     key = _MANUAL_COUNT_FOLDER_ALIASES.get(str(folder).strip().upper(), str(folder).strip().upper())
-    return MANUAL_COUNT_FOLDER_BT.get(key)
+    known = MANUAL_COUNT_FOLDER_BT.get(key)
+    if known:
+        return known
+    return _normalize_bt_type_code(folder)
 
 
 def manual_count_folder_from_object_name(object_name: str) -> str | None:
@@ -425,6 +585,10 @@ def manual_count_folder_from_object_name(object_name: str) -> str | None:
         candidate = _MANUAL_COUNT_FOLDER_ALIASES.get(part)
         if candidate:
             return candidate
+    basename = Path(norm).name
+    token = parse_vehicle_type_token_from_filename(basename)
+    if token:
+        return canonical_manual_count_folder_from_token(token)
     stem_searchable = re.sub(r"[^a-z0-9]+", " ", Path(norm).stem.lower())
     filename_rules = (
         (r"\bttst\b", "TTST"),
@@ -613,7 +777,7 @@ def iter_manual_count_csv_cells(
             continue
 
         merged_row, unique_movements = build_merged_manual_count_row(headers or [], raw_row)
-        interval_start = parse_interval_start(merged_row.get("TIME", ""))
+        interval_start = parse_raw_datetime(merged_row.get("TIME", ""))
         if interval_start is None:
             continue
 
@@ -660,9 +824,15 @@ def iter_csv_count_rows_from_bytes(
     vehicle_types: list[str],
     *,
     object_name: str = "",
+    interval_minutes: int | None = None,
 ) -> list[dict]:
     """One output row per TIME interval × movement column (NL, NT, ST, …)."""
     rows: list[dict] = []
+    resolved_interval_minutes = (
+        int(interval_minutes)
+        if interval_minutes is not None
+        else int(header_meta.get("interval_minutes") or infer_interval_minutes_from_csv_bytes(file_bytes))
+    )
 
     for line_no, time_str, interval_start, movement, source_cell, source_row, headers in iter_manual_count_csv_cells(
         file_bytes
@@ -671,6 +841,9 @@ def iter_csv_count_rows_from_bytes(
             continue
         kind = classify_count_cell(source_cell)
         if kind == "empty":
+            count_value = None
+        elif kind == "decimal":
+            # Store like blank cells: row in DB with null count; validation flags decimal_count_cells.
             count_value = None
         elif kind in ("integer", "negative"):
             count_value = parse_plottable_int(source_cell)
@@ -706,6 +879,7 @@ def iter_csv_count_rows_from_bytes(
                     "source_row": source_row,
                     "source_line": line_no,
                     "time_source": "csv_time_column",
+                    "interval_minutes": resolved_interval_minutes,
                     "header": header_meta,
                 },
             }
@@ -732,10 +906,15 @@ def parse_csv_transactions(
     """Typed CSV parse output for the persist layer."""
     parsed_header = parse_csv_header_from_bytes(file_bytes)
     safe_header = json_safe_header(parsed_header)
+    safe_header["interval_minutes"] = infer_interval_minutes_from_csv_bytes(file_bytes)
     name = filename or Path(object_name).name
     vehicle_types = infer_vehicle_types(name, safe_header, object_name=object_name)
     rows = iter_csv_count_rows_from_bytes(
-        file_bytes, safe_header, vehicle_types, object_name=object_name
+        file_bytes,
+        safe_header,
+        vehicle_types,
+        object_name=object_name,
+        interval_minutes=safe_header["interval_minutes"],
     )
     rows = apply_manual_count_folder_types(rows, object_name)
     return safe_header, [bt_row_to_upload(row) for row in rows]
@@ -818,14 +997,6 @@ def get_project_base(project_id: str) -> str:
     formatted = normalize_project_id(project_id)
     match = re.search(r"\d{2}-\d{6}", formatted)
     return match.group(0) if match else formatted
-
-
-_GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
-
-
-def _strip_manual_count_stem_suffix(stem: str) -> str:
-    """Remove GCS re-upload suffix e.g. Cars-001(9) → Cars-001."""
-    return _GCS_APPEND_SUFFIX_RE.sub("", stem or "").strip()
 
 
 def parse_location_index(value: Any, *, fallback_index: int | None = None) -> str | None:

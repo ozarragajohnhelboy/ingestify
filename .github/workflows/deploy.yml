@@ -2,7 +2,7 @@ name: Remote Docker Deploy
 
 on:
   push:
-    branches: [main]
+    branches: [prod, main, Dev]
   workflow_dispatch:
     inputs:
       target:
@@ -16,9 +16,31 @@ on:
           - test
 
 jobs:
+  set-environments:
+    runs-on: ubuntu-latest
+    outputs:
+      environments: ${{ steps.set.outputs.environments }}
+    steps:
+      - id: set
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo 'environments=["${{ github.event.inputs.target }}"]' >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref_name }}" = "prod" ]; then
+            echo 'environments=["prod"]' >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref_name }}" = "main" ]; then
+            echo 'environments=["uat"]' >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref_name }}" = "Dev" ]; then
+            echo 'environments=["dev","test"]' >> "$GITHUB_OUTPUT"
+          fi
+
   deploy:
+    needs: set-environments
     runs-on: self-hosted
-    environment: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.target || 'dev' }}
+    strategy:
+      matrix:
+        environment: ${{ fromJson(needs.set-environments.outputs.environments) }}
+      fail-fast: false
+    environment: ${{ matrix.environment }}
     env:
       DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
@@ -28,7 +50,7 @@ jobs:
       - name: Validate environment variables
         run: |
           if [ -z "${DEPLOY_SSH_HOST}" ] || [ -z "${DEPLOY_APP_DIR}" ]; then
-            echo "::error::Set Variables DEPLOY_SSH_HOST and DEPLOY_APP_DIR on this GitHub Environment (${{ github.event_name == 'workflow_dispatch' && github.event.inputs.target || 'dev' }})."
+            echo "::error::Set Variables DEPLOY_SSH_HOST and DEPLOY_APP_DIR on this GitHub Environment (${{ matrix.environment }})."
             exit 1
           fi
 
