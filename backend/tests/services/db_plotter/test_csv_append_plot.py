@@ -32,7 +32,7 @@ def test_persist_csv_plot_gcs_append_creates_new_trans_with_all_rows(monkeypatch
     )
     monkeypatch.setattr(
         "app.bt.bt_persist._build_csv_tbl_batch",
-        lambda *_a, **kwargs: captured.setdefault("batch_rows", len(kwargs["data_rows"])) or [],
+        lambda *_a, **kwargs: captured.update({"batch_rows": len(kwargs["data_rows"])}) or [],
     )
     monkeypatch.setattr(
         "app.bt.bt_persist._update_dim_job_trans_source",
@@ -84,7 +84,7 @@ def test_persist_csv_plot_overwrite_reuses_trans_and_replaces_rows(monkeypatch) 
     )
     monkeypatch.setattr(
         "app.bt.bt_persist._build_csv_tbl_batch",
-        lambda *_a, **kwargs: captured.setdefault("batch_rows", len(kwargs["data_rows"])) or [],
+        lambda *_a, **kwargs: captured.update({"batch_rows": len(kwargs["data_rows"])}) or [],
     )
     monkeypatch.setattr(
         "app.bt.bt_persist._insert_dim_job_trans_source",

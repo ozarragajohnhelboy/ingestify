@@ -10,8 +10,8 @@ from pathlib import Path
 THRESHOLD = 70.0
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 COVERAGE_JSON_CANDIDATES = (
-    BACKEND_ROOT / ".pytest_cache" / "coverage.json",
     BACKEND_ROOT / "coverage.json",
+    BACKEND_ROOT / ".pytest_cache" / "coverage.json",
 )
 
 

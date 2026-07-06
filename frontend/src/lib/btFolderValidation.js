@@ -142,6 +142,21 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     else if (isBtLocationsListPath(row.generatedPath)) plottableExcel += 1;
   }
 
+  if (plottableCsv === 0) {
+    const csvHint =
+      csvFiles > 0
+        ? `${csvFiles} CSV file(s) were found, but none are valid manual-count CSVs for BT Upload.`
+        : "No manual-count CSV files were found in this folder.";
+    return {
+      ok: false,
+      summary: `${csvHint} Add at least one valid manual-count CSV (e.g. under Manual-counts/ or Flowed/csv/) before uploading.`,
+      plottableCsv: 0,
+      plottableExcel,
+      csvFiles,
+      plan,
+    };
+  }
+
   return {
     ok: true,
     summary: null,
