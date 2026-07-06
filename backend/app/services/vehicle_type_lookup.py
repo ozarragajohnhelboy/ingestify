@@ -23,6 +23,30 @@ logger = logging.getLogger(__name__)
 _BT_TYPE_CODE_MAX_LEN = 32
 _AUTO_DISCOVERED_SORT_ORDER = 999
 
+_FOLDER_TITLE = {
+    "CARS": "Cars",
+    "BIKES": "Bikes",
+    "PEDS": "Peds",
+    "TRUCKS": "Trucks",
+    "HT": "Trucks",
+    "BUSES": "Buses",
+    "DUALS": "Duals",
+    "TTST": "TTST",
+    "TOTALS": "Totals",
+    "RTOR": "RTOR",
+    "C-E-SCOOTER": "C-E-scooter",
+    "C-SCOOTER": "C-scooter",
+    "E-SCOOTER": "E-scooter",
+    "SCOOTER": "Scooter",
+    "OTHERS": "Others",
+    "GOLF-CART": "Golf-cart",
+    **{f"CLASS-{n}": f"Class {n}" for n in range(1, 14)},
+}
+
+
+def _normalize_token(value: str | None) -> str:
+    return str(value or "").strip().upper()
+
 
 def primary_type_token(types: list | None) -> str | None:
     if not types:
@@ -200,6 +224,8 @@ class VehicleTypeResolver:
             self._by_token[str(type_code).upper()] = entry
             if folder:
                 self._by_token[str(folder).upper()] = entry
+                key = _FOLDER_TITLE.get(_normalize_token(folder), folder)
+                self._by_token[key.upper()] = entry
             if legacy_codes:
                 for legacy in legacy_codes:
                     self._by_token[str(legacy).upper()] = entry
@@ -232,7 +258,7 @@ class VehicleTypeResolver:
             return self._by_token[token]
 
         if folder:
-            folder_key = str(folder).strip().upper()
+            folder_key = _FOLDER_TITLE.get(_normalize_token(folder), folder).upper()
             if folder_key in self._by_token:
                 return self._by_token[folder_key]
             code = csv_type_code_for_folder(folder)
@@ -265,6 +291,8 @@ class VehicleTypeResolver:
         self._by_token[type_code.upper()] = entry
         if folder:
             self._by_token[str(folder).upper()] = entry
+            folder_key = _FOLDER_TITLE.get(_normalize_token(folder), folder)
+            self._by_token[str(folder_key).upper()] = entry
         for legacy in legacy_tokens or []:
             self._by_token[str(legacy).upper()] = entry
         return entry
