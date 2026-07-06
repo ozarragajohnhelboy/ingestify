@@ -163,7 +163,7 @@ export function isBtAnyCsvPath(generatedPath) {
 /**
  * Flowed/csv-first manual-count CSV scope for a folder/file selection.
  * - "flowed"  →  at least one CSV under Flowed/csv/; only those CSVs are plotted
- * - "all-csv" →  no Flowed/csv/ CSV; every .csv in the selection is plotted
+ * - "all-csv" →  no Flowed/csv/ CSV; plottable manual-count CSVs only
  *
  * @param {string[]} generatedPaths
  * @returns {"flowed" | "all-csv"}
@@ -180,7 +180,7 @@ export function resolveBtManualCountCsvScope(generatedPaths) {
  */
 export function isBtManualCountCsvInScope(generatedPath, scope) {
   if (scope === "flowed") return isBtFlowedCsvPath(generatedPath);
-  return isBtAnyCsvPath(generatedPath);
+  return isBtPlottableManualCountCsvPath(generatedPath);
 }
 
 /**
