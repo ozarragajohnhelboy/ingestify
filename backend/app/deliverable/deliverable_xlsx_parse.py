@@ -144,6 +144,14 @@ def _truncate_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bo
     return rows[:_MAX_APPENDIX_ROWS], True
 
 
+def _workbook_row_schema(fields: dict[str, str]) -> dict[str, str]:
+    return {
+        "sheet": "Workbook sheet name",
+        "source_row": "1-based Excel row number from the source sheet",
+        **fields,
+    }
+
+
 def _deliv_type_from_filename(filename: str) -> str:
     lowered = filename.lower()
     if "speed" in lowered:
@@ -178,6 +186,67 @@ def _load_openpyxl(payload: bytes):
     import openpyxl
 
     return openpyxl.load_workbook(io.BytesIO(payload), data_only=True, read_only=True)
+
+
+class _MatrixSheet:
+    def __init__(self, rows: list[list[Any]]) -> None:
+        self._rows = rows
+
+    def iter_rows(self, values_only: bool = True):
+        return (tuple(row) for row in self._rows)
+
+
+class _MatrixWorkbook:
+    def __init__(self, sheets: dict[str, list[list[Any]]]) -> None:
+        self.sheetnames = list(sheets)
+        self._sheets = {name: _MatrixSheet(rows) for name, rows in sheets.items()}
+
+    def __getitem__(self, sheet_name: str) -> _MatrixSheet:
+        return self._sheets[sheet_name]
+
+    def close(self) -> None:
+        return None
+
+
+def _xlrd_cell_value(cell: Any, *, datemode: int) -> Any:
+    import xlrd
+
+    if cell.ctype in {xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK}:
+        return None
+    if cell.ctype == xlrd.XL_CELL_DATE:
+        try:
+            year, month, day, hour, minute, second = xlrd.xldate_as_tuple(cell.value, datemode)
+        except Exception:
+            return cell.value
+        if year == 0 and month == 0 and day == 0:
+            return time(hour, minute, second)
+        return datetime(year, month, day, hour, minute, second)
+    if cell.ctype == xlrd.XL_CELL_NUMBER and float(cell.value).is_integer():
+        return int(cell.value)
+    return cell.value
+
+
+def _load_xlrd_as_matrix_workbook(payload: bytes) -> _MatrixWorkbook | None:
+    try:
+        import xlrd
+    except Exception:
+        return None
+    try:
+        wb = xlrd.open_workbook(file_contents=payload)
+    except Exception:
+        return None
+    sheets: dict[str, list[list[Any]]] = {}
+    for sheet in wb.sheets():
+        matrix: list[list[Any]] = []
+        for row_idx in range(sheet.nrows):
+            matrix.append(
+                [
+                    _xlrd_cell_value(sheet.cell(row_idx, col_idx), datemode=wb.datemode)
+                    for col_idx in range(sheet.ncols)
+                ]
+            )
+        sheets[sheet.name] = matrix
+    return _MatrixWorkbook(sheets)
 
 
 def _sheet_matrix(ws) -> list[list[Any]]:
@@ -258,7 +327,7 @@ def _parse_alg_channel_matrix(
     interval_rows: list[dict[str, Any]] = []
     first_interval: datetime | None = None
 
-    for row in rows[header_row_idx + 1 :]:
+    for source_row, row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
         if not row or all(cell in (None, "") for cell in row):
             continue
         interval = _combine_date_time(
@@ -285,6 +354,7 @@ def _parse_alg_channel_matrix(
             interval_rows.append(
                 {
                     "sheet": sheet_name,
+                    "source_row": source_row,
                     "interval": _serialize_cell(interval),
                     "channel": channel or None,
                     "values": values,
@@ -312,6 +382,14 @@ def _parse_alg_channel_matrix(
             "row_count": len(interval_rows),
             "rows": rows_out,
             "rows_truncated": truncated,
+            "row_schema": _workbook_row_schema(
+                {
+                    "interval": "ISO timestamp for the interval start",
+                    "channel": "Source channel number or label",
+                    "values": "Volume or class count map from the row",
+                    "row_total": "Sum of row count fields",
+                }
+            ),
             "class_totals": dict(sorted(class_totals.items())) if class_totals else None,
         },
     )
@@ -465,7 +543,7 @@ def _parse_tmc_data_total(
         if period and period not in periods_seen:
             periods_seen.append(period)
 
-        for row in rows[header_row_idx + 1 :]:
+        for source_row, row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
             if not row or all(cell in (None, "") for cell in row):
                 continue
             first_cell = _clean_header(row[0] if row else "")
@@ -498,6 +576,7 @@ def _parse_tmc_data_total(
                 interval_rows.append(
                     {
                         "sheet": sheet_name,
+                        "source_row": source_row,
                         "period": period,
                         "interval": _serialize_cell(interval_dt or time_val),
                         "counts": counts,
@@ -536,6 +615,14 @@ def _parse_tmc_data_total(
             "row_count": len(interval_rows),
             "rows": rows_out,
             "rows_truncated": truncated,
+            "row_schema": _workbook_row_schema(
+                {
+                    "period": "AM/NOON/PM/other period label when available",
+                    "interval": "ISO timestamp or original interval value",
+                    "counts": "Turning-movement count map",
+                    "row_total": "Sum of row count fields",
+                }
+            ),
         },
     )
 
@@ -562,14 +649,11 @@ def _parse_generic_matrix(
 
     data_rows: list[dict[str, Any]] = []
     first_interval: datetime | None = None
-    for row in rows[header_row_idx + 1 :]:
+    for source_row, row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
         if not row or all(cell in (None, "") for cell in row):
             continue
-        payload = {
-            headers[i]: _serialize_cell(row[i] if i < len(row) else None)
-            for i in range(len(headers))
-            if headers[i]
-        }
+        cells = [_serialize_cell(row[i] if i < len(row) else None) for i in range(len(headers))]
+        payload = {headers[i]: cells[i] for i in range(len(headers)) if headers[i]}
         if not any(v not in (None, "") for v in payload.values()):
             continue
         for key in ("TIME", "Date", "DATE", "Interval", "interval"):
@@ -579,7 +663,14 @@ def _parse_generic_matrix(
                     dt = _coerce_datetime(payload.get(match_key))
                     if dt and first_interval is None:
                         first_interval = dt
-        data_rows.append(payload)
+        data_rows.append(
+            {
+                "sheet": sheet_name,
+                "source_row": source_row,
+                "cells": cells,
+                "values": payload,
+            }
+        )
 
     if not data_rows:
         return None
@@ -597,6 +688,12 @@ def _parse_generic_matrix(
             "row_count": len(data_rows),
             "rows": rows_out,
             "rows_truncated": truncated,
+            "row_schema": _workbook_row_schema(
+                {
+                    "cells": "Cell values in original column order",
+                    "values": "Column-name to cell-value map from the detected header row",
+                }
+            ),
             "note": "Generic tabular capture; add a dedicated parser if this layout is common.",
         },
     )
@@ -647,7 +744,7 @@ def _parse_totals_matrix(
     interval_rows: list[dict[str, Any]] = []
     first_interval: datetime | None = None
 
-    for row in rows[header_row_idx + 1 :]:
+    for source_row, row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
         if not row or all(cell in (None, "") for cell in row):
             continue
         label = _clean_upper(row[time_col] if time_col < len(row) else "")
@@ -667,6 +764,7 @@ def _parse_totals_matrix(
             interval_rows.append(
                 {
                     "sheet": sheet_name,
+                    "source_row": source_row,
                     "interval": _serialize_cell(interval),
                     "counts": counts,
                     "row_total": sum(counts.values()),
@@ -694,6 +792,13 @@ def _parse_totals_matrix(
             "row_count": len(interval_rows),
             "rows": rows_out,
             "rows_truncated": truncated,
+            "row_schema": _workbook_row_schema(
+                {
+                    "interval": "ISO timestamp for the interval start",
+                    "counts": "Movement count map",
+                    "row_total": "Sum of row count fields",
+                }
+            ),
         },
     )
 
@@ -733,7 +838,7 @@ def _parse_synchro_matrix(
     time_col = col_map.get("TIME")
     intid_col = col_map.get("INTID")
 
-    for row in rows[header_row_idx + 1 :]:
+    for source_row, row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
         if not row or all(cell in (None, "") for cell in row):
             continue
         intid = _clean_header(row[intid_col] if intid_col is not None and intid_col < len(row) else "")
@@ -757,9 +862,11 @@ def _parse_synchro_matrix(
         if interval is not None or counts:
             row_payload = {
                 "sheet": sheet_name,
+                "source_row": source_row,
                 "intid": intid or None,
                 "interval": _serialize_cell(interval),
                 "counts": counts,
+                "row_total": sum(counts.values()),
             }
             interval_rows.append(row_payload)
 
@@ -784,6 +891,14 @@ def _parse_synchro_matrix(
             "row_count": len(interval_rows),
             "rows": rows_out,
             "rows_truncated": truncated,
+            "row_schema": _workbook_row_schema(
+                {
+                    "intid": "Intersection/location id from the source row",
+                    "interval": "ISO timestamp for the interval start",
+                    "counts": "Synchro movement count map",
+                    "row_total": "Sum of row count fields",
+                }
+            ),
         },
     )
 
@@ -842,6 +957,14 @@ def _build_class_deliverable(
         "row_count": len(interval_rows),
         "rows": rows_out,
         "rows_truncated": truncated,
+        "row_schema": _workbook_row_schema(
+            {
+                "movement": "Direction or movement represented by this row",
+                "interval": "ISO timestamp for the interval start",
+                "class_counts": "Vehicle class count map",
+                "row_total": "Sum of row count fields",
+            }
+        ),
     }
     if metadata:
         summary["metadata"] = metadata
@@ -886,7 +1009,7 @@ def _parse_fhwa_class_workbook(wb, *, filename: str, project_hint: str | None) -
             for class_name in class_cols
         }
 
-        for row in rows[header_row_idx + 1 :]:
+        for source_row, row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
             if not row or all(cell in (None, "") for cell in row):
                 continue
             label = _clean_upper(row[time_col] if time_col < len(row) else "")
@@ -909,6 +1032,7 @@ def _parse_fhwa_class_workbook(wb, *, filename: str, project_hint: str | None) -
                 interval_rows.append(
                     {
                         "sheet": sheet_name,
+                        "source_row": source_row,
                         "movement": movement,
                         "interval": _serialize_cell(interval),
                         "class_counts": class_counts,
@@ -997,7 +1121,7 @@ def _parse_nds_class_workbook(wb, *, filename: str, project_hint: str | None) ->
             metadata_by_sheet[sheet_name] = metadata
         sheets_parsed.append(sheet_name)
 
-        for row in rows[detail_start_idx:]:
+        for source_row, row in enumerate(rows[detail_start_idx:], start=detail_start_idx + 1):
             label = _clean_upper(row[1] if len(row) > 1 else "")
             if label in {"TOTALS", "% OF TOTALS"}:
                 break
@@ -1020,6 +1144,7 @@ def _parse_nds_class_workbook(wb, *, filename: str, project_hint: str | None) ->
                 interval_rows.append(
                     {
                         "sheet": sheet_name,
+                        "source_row": source_row,
                         "movement": movement,
                         "interval": _serialize_cell(interval),
                         "class_counts": class_counts,
@@ -1093,7 +1218,7 @@ def _parse_nyc_vehicle_class_workbook(wb, *, filename: str, project_hint: str | 
             metadata_by_sheet[sheet_name] = metadata
         sheets_parsed.append(sheet_name)
 
-        for row in rows[header_idx + 2 :]:
+        for source_row, row in enumerate(rows[header_idx + 2 :], start=header_idx + 3):
             if not row or all(cell in (None, "") for cell in row):
                 continue
             interval = _combine_date_time(
@@ -1116,6 +1241,7 @@ def _parse_nyc_vehicle_class_workbook(wb, *, filename: str, project_hint: str | 
             interval_rows.append(
                 {
                     "sheet": sheet_name,
+                    "source_row": source_row,
                     "movement": direction,
                     "interval": _serialize_cell(interval),
                     "class_counts": class_counts,
@@ -1182,7 +1308,7 @@ def _parse_speed_sheet(
     trajectory_rows: list[dict[str, Any]] = []
     first_interval: datetime | None = None
 
-    for row in rows[header_row_idx + 1 :]:
+    for source_row, row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
         if not row or all(cell in (None, "") for cell in row):
             continue
         entry_time = _coerce_datetime(row[col_map["entry time"]] if col_map["entry time"] < len(row) else None)
@@ -1199,6 +1325,8 @@ def _parse_speed_sheet(
             speed_bins[bucket] += 1
         trajectory_rows.append(
             {
+                "sheet": sheet_name,
+                "source_row": source_row,
                 "object_class": _serialize_cell(row[col_map.get("object class", 0)] if "object class" in col_map else None),
                 "entry": _serialize_cell(row[col_map.get("entry", 1)] if "entry" in col_map else None),
                 "exit": _serialize_cell(row[col_map.get("exit", 2)] if "exit" in col_map else None),
@@ -1233,6 +1361,17 @@ def _parse_speed_sheet(
             "row_count": len(trajectory_rows),
             "rows": rows_out,
             "rows_truncated": truncated,
+            "row_schema": _workbook_row_schema(
+                {
+                    "object_class": "Object/vehicle class from the source row",
+                    "entry": "Entry label from the source row",
+                    "exit": "Exit label from the source row",
+                    "lane": "Lane value from the source row",
+                    "entry_time": "ISO timestamp for entry time",
+                    "exit_time": "ISO timestamp for exit time",
+                    "speed": "Observed speed value",
+                }
+            ),
         },
     )
 
@@ -1293,6 +1432,15 @@ def _parse_locations_list(
             "row_count": len(appendix_locations),
             "rows": rows_out,
             "rows_truncated": truncated,
+            "row_schema": {
+                "location_number": "Location index from the source workbook",
+                "project_id": "Project/location id from the source workbook",
+                "location": "Location description",
+                "city": "City from the source workbook",
+                "control": "Control type from the source workbook",
+                "date": "Study date from the source workbook",
+                "movements": "Movement count map",
+            },
         },
     )
 
@@ -1375,6 +1523,12 @@ def parse_deliverable_xlsx(
             return loc
 
     if ext == ".xls":
+        wb = _load_xlrd_as_matrix_workbook(payload)
+        if wb:
+            parsed = _try_parse_workbook(wb, filename=filename, project_hint=hint)
+            if parsed:
+                return parsed
+
         from app.deliverable.deliverable_generic_parse import try_generic_capture
 
         return try_generic_capture(filename=filename, payload=payload, project_code_hint=hint)

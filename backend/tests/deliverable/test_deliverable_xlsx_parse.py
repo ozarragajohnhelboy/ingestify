@@ -222,6 +222,11 @@ def test_unknown_xlsx_uses_generic_capture():
     )
     assert parsed.parse_summary["format"] == "xlsx_generic"
     assert parsed.parse_summary["row_count"] == 1
+    assert parsed.parse_summary["row_schema"]["source_row"]
+    assert parsed.parse_summary["rows"][0]["sheet"] == "Sheet"
+    assert parsed.parse_summary["rows"][0]["source_row"] == 2
+    assert parsed.parse_summary["rows"][0]["cells"] == ["foo", "bar"]
+    assert parsed.parse_summary["rows"][0]["values"]["Random"] == "foo"
 
 
 def test_parse_tmc_data_total_xlsx():
