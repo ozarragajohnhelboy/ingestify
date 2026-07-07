@@ -13,6 +13,7 @@ from app.deliverable.deliverable_parse import (
     ParsedDeliverable,
     _interval_type_name,
     _movement_payload,
+    _truncate_appendix_rows,
     decode_deliverable_text,
 )
 from app.services.project_identity import parse_project_code
@@ -91,6 +92,7 @@ def _parse_traffix_lisp(text: str, *, filename: str) -> ParsedDeliverable | None
                 {
                     "node": node_id,
                     "period": period,
+                    "raw_text": volume_block,
                     "counts": counts,
                     "row_total": sum(counts.values()),
                 }
@@ -100,6 +102,7 @@ def _parse_traffix_lisp(text: str, *, filename: str) -> ParsedDeliverable | None
         return None
 
     layout = classify_intersection_layout(movement_totals.keys())
+    rows_out, truncated = _truncate_appendix_rows(interval_rows)
     return ParsedDeliverable(
         deliv_type_name="Traffix",
         project_code=parse_project_code(filename),
@@ -116,7 +119,15 @@ def _parse_traffix_lisp(text: str, *, filename: str) -> ParsedDeliverable | None
             "interval_type_name": _interval_type_name(60),
             "intersection_layout": layout,
             "row_count": len(interval_rows),
-            "rows": interval_rows,
+            "rows": rows_out,
+            "rows_truncated": truncated,
+            "row_schema": {
+                "node": "Traffix node id",
+                "period": "AM/NOON/PM/other period label when available",
+                "raw_text": "Original Traffix volume block for this row",
+                "counts": "Turning-movement count map",
+                "row_total": "Sum of row count fields",
+            },
         },
     )
 
@@ -126,7 +137,7 @@ def _parse_traffix_alt_rows(text: str, *, filename: str) -> ParsedDeliverable | 
     interval_rows: list[dict[str, Any]] = []
     period = _period_from_filename(filename)
 
-    for line in text.splitlines():
+    for source_line, line in enumerate(text.splitlines(), start=1):
         match = _SYNCHRO_ROW_RE.match(line)
         if not match:
             continue
@@ -142,6 +153,8 @@ def _parse_traffix_alt_rows(text: str, *, filename: str) -> ParsedDeliverable | 
         if counts:
             interval_rows.append(
                 {
+                    "source_line": source_line,
+                    "raw_text": line.strip(),
                     "node": node_id,
                     "period": period,
                     "counts": counts,
@@ -153,6 +166,7 @@ def _parse_traffix_alt_rows(text: str, *, filename: str) -> ParsedDeliverable | 
         return None
 
     layout = classify_intersection_layout(movement_totals.keys())
+    rows_out, truncated = _truncate_appendix_rows(interval_rows)
     return ParsedDeliverable(
         deliv_type_name="Traffix",
         project_code=parse_project_code(filename),
@@ -169,7 +183,16 @@ def _parse_traffix_alt_rows(text: str, *, filename: str) -> ParsedDeliverable | 
             "interval_type_name": _interval_type_name(60),
             "intersection_layout": layout,
             "row_count": len(interval_rows),
-            "rows": interval_rows,
+            "rows": rows_out,
+            "rows_truncated": truncated,
+            "row_schema": {
+                "source_line": "1-based line number from the original text file",
+                "raw_text": "Original source line text",
+                "node": "Traffix node id",
+                "period": "AM/NOON/PM/other period label when available",
+                "counts": "Turning-movement count map",
+                "row_total": "Sum of row count fields",
+            },
         },
     )
 

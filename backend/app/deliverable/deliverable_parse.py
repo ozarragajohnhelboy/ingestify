@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,8 @@ _INTERVAL_TYPE_BY_MINUTES = {
     60: "Hourly",
     1440: "Daily",
 }
+_MAX_APPENDIX_ROWS = 2000
+_PRN_DATA_ROW_RE = re.compile(r"^\d{2}\s+\d{2}\s+\d\s+\d{4}(?:\s+-?\d{4})+\s*$")
 
 
 def decode_deliverable_text(payload: bytes) -> str:
@@ -77,6 +80,20 @@ def _interval_type_name(minutes: int | None) -> str | None:
     if minutes in _INTERVAL_TYPE_BY_MINUTES:
         return _INTERVAL_TYPE_BY_MINUTES[minutes]
     return "Timestamp"
+
+
+def _serialize_json_value(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.replace(microsecond=0).isoformat()
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    return value
+
+
+def _truncate_appendix_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    if len(rows) <= _MAX_APPENDIX_ROWS:
+        return rows, False
+    return rows[:_MAX_APPENDIX_ROWS], True
 
 
 _APPROACH_PREFIXES = ("NB", "SB", "EB", "WB")
@@ -211,7 +228,7 @@ def _parse_synchro_csv(filename: str, payload: bytes, project_hint: str | None) 
     intid_values: set[str] = set()
     interval_rows: list[dict[str, Any]] = []
 
-    for row in reader:
+    for source_row, row in enumerate(reader, start=start_idx + 2):
         intid = str(row.get("INTID") or row.get("intid") or "").strip()
         if intid:
             intid_values.add(intid)
@@ -236,13 +253,16 @@ def _parse_synchro_csv(filename: str, payload: bytes, project_hint: str | None) 
         if row_interval is not None or counts:
             interval_rows.append(
                 {
+                    "source_row": source_row,
                     "intid": intid or None,
                     "interval": row_interval.isoformat() if row_interval else None,
                     "counts": counts,
+                    "row_total": sum(counts.values()),
                 }
             )
 
     deliv_type_name = "Synchro" if "synchro" in filename.lower() else "Turning Movement Count"
+    rows_out, truncated = _truncate_appendix_rows(interval_rows)
     return ParsedDeliverable(
         deliv_type_name=deliv_type_name,
         project_code=parse_project_code(project_hint or filename),
@@ -258,7 +278,15 @@ def _parse_synchro_csv(filename: str, payload: bytes, project_hint: str | None) 
             "interval_type_name": _interval_type_name(interval_minutes),
             "intersection_layout": _layout_direction_name(movement_totals),
             "row_count": len(interval_rows),
-            "rows": interval_rows,
+            "rows": rows_out,
+            "rows_truncated": truncated,
+            "row_schema": {
+                "source_row": "1-based CSV row number from the source file",
+                "intid": "Intersection/location id from the source row",
+                "interval": "ISO timestamp for the interval start",
+                "counts": "Synchro movement count map",
+                "row_total": "Sum of row count fields",
+            },
         },
     )
 
@@ -268,7 +296,7 @@ def _parse_bt_manual_csv(filename: str, payload: bytes, project_hint: str | None
     movement_totals: dict[str, int] = defaultdict(int)
     first_interval: datetime | None = None
     interval_rows: list[dict[str, Any]] = []
-    for txn in transactions:
+    for source_row, txn in enumerate(transactions, start=1):
         if txn.interval_start and first_interval is None:
             first_interval = txn.interval_start
         movement = None
@@ -285,9 +313,11 @@ def _parse_bt_manual_csv(filename: str, payload: bytes, project_hint: str | None
             movement_totals[str(movement).upper()] += count_val
         interval_rows.append(
             {
+                "source_row": source_row,
                 "interval": txn.interval_start.isoformat() if txn.interval_start else None,
                 "movement": str(movement).upper() if movement else None,
                 "count": count_val,
+                "row_total": count_val,
             }
         )
 
@@ -299,6 +329,7 @@ def _parse_bt_manual_csv(filename: str, payload: bytes, project_hint: str | None
     elif any(token in lowered for token in ("bike", "ped", "scooter")):
         deliv_type_name = "Bikes and Peds"
 
+    rows_out, truncated = _truncate_appendix_rows(interval_rows)
     return ParsedDeliverable(
         deliv_type_name=deliv_type_name,
         project_code=parse_project_code(project_hint or filename),
@@ -314,7 +345,15 @@ def _parse_bt_manual_csv(filename: str, payload: bytes, project_hint: str | None
             "intersection_layout": _layout_direction_name(movement_totals),
             "header": header,
             "row_count": len(interval_rows),
-            "rows": interval_rows,
+            "rows": rows_out,
+            "rows_truncated": truncated,
+            "row_schema": {
+                "source_row": "1-based parsed transaction row number",
+                "interval": "ISO timestamp for the interval start",
+                "movement": "Movement code from the source row",
+                "count": "Count value for the movement",
+                "row_total": "Sum of row count fields",
+            },
         },
     )
 
@@ -335,24 +374,63 @@ def _parse_metrocount(filename: str, payload: bytes, project_hint: str | None) -
     kind = str(parsed.get("kind") or "volume").lower()
     movement_totals: dict[str, int] = defaultdict(int)
     first_interval: datetime | None = None
+    interval_rows: list[dict[str, Any]] = []
+    class_totals: dict[str, int] = defaultdict(int)
     for row in parsed.get("rows") or []:
         ts = row.get("interval_start")
         if isinstance(ts, datetime) and first_interval is None:
             first_interval = ts
         if kind == "class":
             direction = str(row.get("direction") or "").strip()
+            class_counts = {
+                f"FHWA{idx}": int(count or 0)
+                for idx, count in enumerate(row.get("class_counts") or [], start=1)
+            }
+            for class_name, count in class_counts.items():
+                class_totals[class_name] += count
             if direction:
-                movement_totals[f"DIR_{direction}"] += sum(int(v) for v in row.get("class_counts") or [])
+                movement_totals[f"DIR_{direction}"] += sum(class_counts.values())
+            interval_rows.append(
+                {
+                    "interval": _serialize_json_value(ts),
+                    "direction": direction or None,
+                    "class_counts": class_counts,
+                    "row_total": sum(class_counts.values()),
+                }
+            )
         else:
-            movement_totals["CHANNEL_A"] += int(row.get("channel_a") or 0)
-            movement_totals["CHANNEL_B"] += int(row.get("channel_b") or 0)
+            counts: dict[str, int] = {}
+            for source_key, output_key in (
+                ("channel_a", "channel_a"),
+                ("channel_b", "channel_b"),
+                ("lane_1", "lane_1"),
+                ("lane_2", "lane_2"),
+            ):
+                if source_key not in row:
+                    continue
+                count = int(row.get(source_key) or 0)
+                counts[output_key] = count
+                movement_totals[output_key.upper()] += count
+            interval_rows.append(
+                {
+                    "interval": _serialize_json_value(ts),
+                    "time_token": row.get("time_str"),
+                    "counts": counts,
+                    "row_total": sum(counts.values()),
+                }
+            )
+
+    rows_out, truncated = _truncate_appendix_rows(interval_rows)
+    interval_minutes = int(parsed.get("interval_minutes") or 15)
 
     return ParsedDeliverable(
         deliv_type_name="PRN",
         project_code=parse_project_code(project_hint or filename),
         study_date=first_interval,
         interval=first_interval,
-        interval_minutes=15,
+        interval_minutes=interval_minutes,
+        bin_category="fhwa" if kind == "class" else None,
+        bin_name=_top_prn_class_bin(class_totals),
         direction_name=None,
         direction_json=_movement_payload(movement_totals),
         parse_summary={
@@ -363,7 +441,204 @@ def _parse_metrocount(filename: str, payload: bytes, project_hint: str | None) -
                 for key in ("site_id", "site_name", "source_file")
                 if parsed.get(key) is not None
             },
-            "interval_type_name": _interval_type_name(15),
+            "interval_type_name": _interval_type_name(interval_minutes),
+            "row_count": len(interval_rows),
+            "rows": rows_out,
+            "rows_truncated": truncated,
+            "class_totals": dict(sorted(class_totals.items())) if class_totals else None,
+            "row_schema": _prn_row_schema(kind),
+        },
+    )
+
+
+def _top_prn_class_bin(class_totals: dict[str, int]) -> str | None:
+    if not class_totals:
+        return None
+    top = max(class_totals.items(), key=lambda item: int(item[1] or 0))[0]
+    match = re.fullmatch(r"FHWA(\d{1,2})", top.upper())
+    if match:
+        return f"FHWA {int(match.group(1))}"
+    return top
+
+
+def _prn_row_schema(kind: str) -> dict[str, Any]:
+    common = {
+        "source_line": "1-based source line number when captured",
+        "raw_text": "Original PRN source row text when captured",
+        "interval": "ISO timestamp for the normalized interval start",
+        "interval_end": "ISO timestamp for the normalized interval end when captured",
+        "time_token": "Original PRN HHMM token when captured",
+        "channel": "PRN channel token when captured",
+        "direction": "PRN direction code when captured",
+        "lane_code": "PRN lane code when captured",
+        "row_total": "Sum of row count fields",
+    }
+    if kind == "class":
+        return {**common, "class_counts": "FHWA class count map"}
+    return {**common, "counts": "PRN lane/channel count map"}
+
+
+def _parse_prn_date_token(token: str) -> date | None:
+    text = str(token or "").strip()
+    if not re.fullmatch(r"\d{6}", text):
+        return None
+    try:
+        return datetime.strptime(text, "%m%d%y").date()
+    except ValueError:
+        return None
+
+
+def _parse_prn_hhmm_on_date(base_date: date, hhmm: str) -> datetime | None:
+    text = str(hhmm or "").strip()
+    if not re.fullmatch(r"\d{4}", text):
+        return None
+    if text == "2400":
+        return datetime.combine(base_date + timedelta(days=1), time.min)
+    hour = int(text[:2])
+    minute = int(text[2:])
+    if hour > 23 or minute > 59:
+        return None
+    return datetime.combine(base_date, time(hour, minute))
+
+
+def _extract_prn_class_labels(lines: list[str]) -> list[str] | None:
+    for line in lines[:10]:
+        tokens = line.split()
+        if len(tokens) < 5:
+            continue
+        if not all(token.lstrip("-").isdigit() for token in tokens):
+            continue
+        try:
+            count = int(tokens[1])
+            labels = [f"FHWA{int(token)}" for token in tokens[2:]]
+        except ValueError:
+            continue
+        if count >= 3 and len(labels) == count:
+            return labels
+    return None
+
+
+def _parse_fixed_width_prn(filename: str, payload: bytes, project_hint: str | None) -> ParsedDeliverable | None:
+    text = decode_deliverable_text(payload)
+    lines = [line.rstrip("\r\n") for line in text.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+
+    header_tokens = lines[0].split()
+    if len(header_tokens) < 8:
+        return None
+    start_date = _parse_prn_date_token(header_tokens[4])
+    if start_date is None:
+        return None
+    try:
+        interval_minutes = int(header_tokens[7])
+    except ValueError:
+        interval_minutes = 15
+    if interval_minutes <= 0:
+        interval_minutes = 15
+
+    class_labels = _extract_prn_class_labels(lines)
+    interval_rows: list[dict[str, Any]] = []
+    movement_totals: dict[str, int] = defaultdict(int)
+    class_totals: dict[str, int] = defaultdict(int)
+    first_interval: datetime | None = None
+    current_date = start_date
+    previous_end: datetime | None = None
+
+    for source_line, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not _PRN_DATA_ROW_RE.match(stripped):
+            continue
+        tokens = stripped.split()
+        if len(tokens) < 5:
+            continue
+        values = [int(token) for token in tokens[4:]]
+        interval_end = _parse_prn_hhmm_on_date(current_date, tokens[3])
+        if interval_end is None:
+            continue
+        if previous_end is not None and interval_end <= previous_end:
+            current_date = current_date + timedelta(days=1)
+            interval_end = _parse_prn_hhmm_on_date(current_date, tokens[3])
+            if interval_end is None:
+                continue
+        previous_end = interval_end
+        interval_start = interval_end - timedelta(minutes=interval_minutes)
+        if first_interval is None:
+            first_interval = interval_start
+
+        if class_labels and len(values) == len(class_labels):
+            class_counts = {
+                class_name: count
+                for class_name, count in zip(class_labels, values)
+            }
+            for class_name, count in class_counts.items():
+                class_totals[class_name] += count
+            direction = tokens[1]
+            row_total = sum(class_counts.values())
+            movement_totals[f"DIR_{direction}"] += row_total
+            interval_rows.append(
+                {
+                    "source_line": source_line,
+                    "raw_text": stripped,
+                    "interval": _serialize_json_value(interval_start),
+                    "interval_end": _serialize_json_value(interval_end),
+                    "time_token": tokens[3],
+                    "channel": tokens[0],
+                    "direction": direction,
+                    "lane_code": tokens[2],
+                    "class_counts": class_counts,
+                    "row_total": row_total,
+                }
+            )
+        elif len(values) in {1, 2}:
+            counts = {f"lane_{idx}": count for idx, count in enumerate(values, start=1)}
+            row_total = sum(counts.values())
+            for key, count in counts.items():
+                movement_totals[key.upper()] += count
+            interval_rows.append(
+                {
+                    "source_line": source_line,
+                    "raw_text": stripped,
+                    "interval": _serialize_json_value(interval_start),
+                    "interval_end": _serialize_json_value(interval_end),
+                    "time_token": tokens[3],
+                    "channel": tokens[0],
+                    "direction": tokens[1],
+                    "lane_code": tokens[2],
+                    "counts": counts,
+                    "row_total": row_total,
+                }
+            )
+
+    if not interval_rows:
+        return None
+
+    kind = "class" if class_totals else "volume"
+    rows_out, truncated = _truncate_appendix_rows(interval_rows)
+    return ParsedDeliverable(
+        deliv_type_name="PRN",
+        project_code=parse_project_code(project_hint or filename),
+        study_date=first_interval,
+        interval=first_interval,
+        interval_minutes=interval_minutes,
+        bin_category="fhwa" if class_totals else None,
+        bin_name=_top_prn_class_bin(class_totals),
+        direction_json=_movement_payload(movement_totals),
+        parse_summary={
+            "format": f"prn_fixed_width_{kind}",
+            "kind": kind,
+            "meta": {
+                "source_file": filename,
+                "site_id": header_tokens[0],
+                "site_name": header_tokens[1] if len(header_tokens) > 1 else None,
+                "header": header_tokens,
+            },
+            "interval_type_name": _interval_type_name(interval_minutes),
+            "row_count": len(interval_rows),
+            "rows": rows_out,
+            "rows_truncated": truncated,
+            "class_totals": dict(sorted(class_totals.items())) if class_totals else None,
+            "row_schema": _prn_row_schema(kind),
         },
     )
 
@@ -418,6 +693,10 @@ def parse_deliverable_file(
             return _parse_metrocount(name, payload, hint)
         except ValueError:
             pass
+        if ext == ".prn":
+            parsed_prn = _parse_fixed_width_prn(name, payload, hint)
+            if parsed_prn:
+                return parsed_prn
 
     if ext in {".xlsx", ".xls", ".xlsm"}:
         from app.deliverable.deliverable_xlsx_parse import parse_deliverable_xlsx
