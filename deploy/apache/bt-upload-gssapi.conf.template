@@ -14,6 +14,19 @@
     ProxyTimeout 600
     LimitRequestBody 0
 
+    # Pub/Sub push uses Google JWT — not Kerberos.
+    SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+    RequestHeader set Authorization "%{HTTP_AUTHORIZATION}e" env=HTTP_AUTHORIZATION
+
+    <Location /api/gcs-events>
+        AuthType None
+        Require all granted
+    </Location>
+
+    # GCS Pub/Sub push worker (must be before /api/ backend proxy)
+    ProxyPass /api/gcs-events/ http://pubsub-worker:8001/api/gcs-events/
+    ProxyPassReverse /api/gcs-events/ http://pubsub-worker:8001/api/gcs-events/
+
     # API direct to backend (forwards X-Remote-User)
     ProxyPass /api/ http://backend:8000/api/
     ProxyPassReverse /api/ http://backend:8000/api/
