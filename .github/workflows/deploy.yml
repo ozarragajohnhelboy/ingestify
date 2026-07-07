@@ -94,7 +94,7 @@ jobs:
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
             cd ${DEPLOY_APP_DIR}
-            docker compose -f docker-compose.yml down --remove-orphans --timeout 20 || true
+            docker compose -f docker-compose.yml --profile pubsub down --remove-orphans --timeout 20 || true
           EOF
 
       - name: Docker Compose up on server
@@ -103,7 +103,7 @@ jobs:
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
             cd ${DEPLOY_APP_DIR}
-            docker compose -f docker-compose.yml up -d --build
+            docker compose -f docker-compose.yml --profile pubsub up -d --build
             docker image prune -f
           EOF
 
@@ -116,6 +116,9 @@ jobs:
             grep -E '^AUTH_METHOD=' .env || echo "AUTH_METHOD not set in .env (defaults to proxy)"
             echo "===== backend auth-status ====="
             curl -fsS http://127.0.0.1:10010/api/ops/auth-status || curl -fsS http://127.0.0.1/api/ops/auth-status
+            echo "===== pubsub-worker health ====="
+            PUBSUB_PORT=\$(grep -E '^PUBSUB_WORKER_PORT=' .env 2>/dev/null | cut -d= -f2- | tr -d '"' || echo 8001)
+            curl -fsS "http://127.0.0.1:\${PUBSUB_PORT:-8001}/api/gcs-events/health" || echo "pubsub-worker health check failed (set GCS_PUBSUB_ENABLED=true in BT_UPLOAD_APP_ENV)"
           EOF
 
       - name: Collect Docker diagnostics from server
@@ -126,10 +129,10 @@ jobs:
             cd ${DEPLOY_APP_DIR} || exit 0
 
             echo "===== docker compose ps ====="
-            docker compose -f docker-compose.yml ps || true
+            docker compose -f docker-compose.yml --profile pubsub ps || true
 
             echo "===== docker compose logs (last 300 lines per service) ====="
-            docker compose -f docker-compose.yml logs --no-color --tail=300 || true
+            docker compose -f docker-compose.yml --profile pubsub logs --no-color --tail=300 || true
           EOF
 
       - name: Run migration profile if available
