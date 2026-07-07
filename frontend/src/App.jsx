@@ -736,9 +736,8 @@ export default function App() {
               <>Select the GCS folder that contains the TRJ files.</>
             ) : u.isDeliverableUpload ? (
               <>
-                Piliin ang <strong className={u.theme.text}>Project ID</strong>, mag-upload ng file(s), at
-                awtomatikong i-parse at i-plot ng backend ang deliverable metadata sa{" "}
-                <strong className={u.theme.text}>tbl_deliverable</strong>.
+                Select the <strong className={u.theme.text}>Project ID</strong>, upload the file(s), and
+                automatically parse and plot the deliverable metadata in the database.
               </>
             ) : (
               <>
