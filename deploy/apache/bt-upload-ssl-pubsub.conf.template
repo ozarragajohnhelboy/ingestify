@@ -1,4 +1,6 @@
-# HTTPS vhost for GCS Pub/Sub push (Google Bearer JWT — no Kerberos).
+# HTTPS listener + vhost for GCS Pub/Sub push (Google Bearer JWT — no Kerberos).
+Listen 443 https
+
 <VirtualHost *:443>
     ServerName ${APACHE_SERVER_NAME}
 
