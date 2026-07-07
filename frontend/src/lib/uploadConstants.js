@@ -16,10 +16,10 @@ export const GENERATED_FOLDERS = [
 
 export const UPLOAD_TABS = [
   { id: "bt", label: "BT Upload", short: "BT", subtitle: "" },
-  { id: "deliverable", label: "Final Deliverable Upload", short: "Deliverable", subtitle: "" },
   { id: "trj", label: "TRJ Upload", short: "TRJ", subtitle: "" },
   { id: "metrocount", label: "Tube count .txt /.prn Upload", short: "PRN / TXT", subtitle: "" },
-  { id: "analytics", label: "View and Analyze Data", short: "Data Analytics Explorer", subtitle: "" },
+  { id: "deliverable", label: "Final Deliverable Upload", short: "Deliverable", subtitle: "" },
+  { id: "analytics", label: "Data Analytics Explorer", short: "Data Analytics", subtitle: "" },
 ];
 
 /** dim_proj.project_code placeholder when MetroCount upload has loc_index only (no project ID). */
@@ -37,6 +37,13 @@ export function metrocountUploadScopeKey(projectRef, fileName) {
   const project = String(projectRef || "").trim() || METROCOUNT_NO_PROJECT_ID;
   const name = String(fileName || "").trim().toLowerCase();
   return name ? `${project}:${name}` : "";
+}
+
+/** Scope key for unchanged content within a project (hash duplicate under a different filename). */
+export function metrocountUploadContentScopeKey(projectRef, contentHash) {
+  const project = String(projectRef || "").trim() || METROCOUNT_NO_PROJECT_ID;
+  const hash = String(contentHash || "").trim().toLowerCase();
+  return hash ? `${project}:hash:${hash}` : "";
 }
 
 export function isMetrocountLocationOnlyGroup(projectId, projectIdNotApplicable = false) {

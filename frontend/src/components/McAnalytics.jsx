@@ -8,6 +8,7 @@ import McDistributionTab from "./mcAnalytics/McDistributionTab.jsx";
 import McComparisonTab from "./mcAnalytics/McComparisonTab.jsx";
 import McPeakHoursTab from "./mcAnalytics/McPeakHoursTab.jsx";
 import McDataQualityTab from "./mcAnalytics/McDataQualityTab.jsx";
+import SegmentedTabs from "./SegmentedTabs.jsx";
 import { MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED } from "../lib/featureFlags.js";
 import { useEffect } from "react";
 
@@ -144,21 +145,7 @@ export default function McAnalytics({ analyticsRows, d }) {
             <StatCard label="Date Range" value={stats.dateRange} d={d} />
           </div>
 
-          <div className={`flex gap-1 rounded-xl border overflow-hidden ${d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}>
-            {tabs.map((tab) => (
-              <button key={tab.id} onClick={() => setChartTab(tab.id)}
-                className={`flex-1 px-4 py-2 text-xs font-semibold transition-all duration-150 relative ${
-                  chartTab === tab.id
-                    ? d ? "bg-slate-700 text-slate-100" : "bg-white text-slate-900 shadow-sm"
-                    : d ? "text-slate-400 hover:text-slate-200" : "text-slate-600 hover:text-slate-900"
-                }`}>
-                {tab.label}
-                {tab.badge != null && (
-                  <span className={`ml-1.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold ${d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-700"}`}>{tab.badge}</span>
-                )}
-              </button>
-            ))}
-          </div>
+          <SegmentedTabs tabs={tabs} activeId={chartTab} onChange={setChartTab} d={d} />
 
           {chartTab === "overview" && (
             <McOverviewTab

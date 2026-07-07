@@ -7,6 +7,8 @@ import { sha256HexOfFiles } from "../lib/fileHash.js";
 import {
   METROCOUNT_NO_PROJECT_ID,
   metrocountProjectDisplayLabel,
+  metrocountUploadContentScopeKey,
+  metrocountUploadScopeKey,
   resolveMetrocountProjectRef,
 } from "../lib/uploadConstants.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
@@ -28,9 +30,73 @@ const TWO_TUBE_ROW_ZERO_RE = /^\d{2}\s+\d{2}\s+0\s+\d{4}\s+\d+\s*$/;
 const TWO_TUBE_DATA_ROW_RE = /^\d{2}\s+\d{2}\s+[02]\s+\d{4}\s+\d+(?:\s+\d+)?\s*$/;
 const MC_BULK_MAX_FILES_PER_REQUEST = 24;
 const MC_BULK_GROUP_CONCURRENCY = 3;
+const MC_BULK_GROUP_CONCURRENCY_FORCE_NEW = 1;
 const MC_PROGRESS_HOLD_PCT = 97;
 const MC_PROGRESS_FINAL_TICK_MS = 40;
 const MC_PROGRESS_FINAL_PAUSE_MS = 140;
+
+export function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
+  const incoming = String(uploadHash || "").trim().toLowerCase();
+  const stored = String(row?.stored_file_hash || "").trim().toLowerCase();
+  const changesFound =
+    Boolean(row?.changes_found) ||
+    Boolean(incoming && stored && incoming !== stored);
+  return {
+    ...row,
+    filename_conflict: Boolean(row?.filename_conflict),
+    changes_found: changesFound,
+    upload_hash: incoming || null,
+    project_ref: projectRef,
+  };
+}
+
+/** True when the row is an unchanged duplicate (safe to skip on "Skip existing files"). */
+export function metrocountExistingRowIsUnchanged(row) {
+  return !Boolean(row?.changes_found);
+}
+
+export function metrocountExistingScopeKeys(existingFiles) {
+  const keys = new Set();
+  for (const row of existingFiles || []) {
+    if (!metrocountExistingRowIsUnchanged(row)) continue;
+    const scopeKey = metrocountUploadScopeKey(row.project_ref, row.file_name);
+    if (scopeKey) keys.add(scopeKey);
+    const contentScope = metrocountUploadContentScopeKey(row.project_ref, row.upload_hash);
+    if (contentScope) keys.add(contentScope);
+  }
+  return keys;
+}
+
+export function filterMetrocountBucketItems(
+  items,
+  projectId,
+  projectIdNotApplicable,
+  skipScopeKeys,
+  uploadHashByFileName = null,
+) {
+  if (!skipScopeKeys?.size) {
+    return { items, userSkipped: [] };
+  }
+  const projectRef = resolveMetrocountProjectRef(projectId, projectIdNotApplicable);
+  const hashByName = uploadHashByFileName instanceof Map ? uploadHashByFileName : null;
+  const kept = [];
+  const userSkipped = [];
+  for (const item of items || []) {
+    const fileName = getBaseName(item.relativePath || item.fileName || item.file?.name || item.name || "");
+    const scopeKey = metrocountUploadScopeKey(projectRef, fileName);
+    const uploadHash = hashByName?.get(String(fileName || "").trim().toLowerCase()) || "";
+    const contentScope = metrocountUploadContentScopeKey(projectRef, uploadHash);
+    if (
+      (scopeKey && skipScopeKeys.has(scopeKey))
+      || (contentScope && skipScopeKeys.has(contentScope))
+    ) {
+      userSkipped.push(`${fileName}: skipped (already exists in database)`);
+    } else {
+      kept.push(item);
+    }
+  }
+  return { items: kept, userSkipped };
+}
 
 function normalizeUploadFileName(name) {
   return String(name || "").trim().toLowerCase();
@@ -668,6 +734,8 @@ export async function uploadMetrocountQueue({
   onNetworkIssueChange = null,
   shouldAbort = null,
   isRetry = false,
+  forceNewVersion = false,
+  userSkippedExisting = [],
 }) {
   const throwIfAborted = () => {
     if (typeof shouldAbort === "function" && shouldAbort()) {
@@ -727,7 +795,7 @@ export async function uploadMetrocountQueue({
   setRetryQueue([]);
   setUploadProgress(null);
   const txtItems = metrocountPlan.tasks;
-  const skipped = [...metrocountPlan.skipped];
+  const skipped = [...metrocountPlan.skipped, ...(userSkippedExisting || [])];
   const totalBytes = txtItems.reduce((acc, item) => acc + item.file.size, 0);
   let doneBytes = 0;
   const completedItems = new Set();
@@ -824,8 +892,11 @@ export async function uploadMetrocountQueue({
       }
     }
 
+    const bulkConcurrency = forceNewVersion
+      ? MC_BULK_GROUP_CONCURRENCY_FORCE_NEW
+      : MC_BULK_GROUP_CONCURRENCY;
     let cursor = 0;
-    const workers = Array.from({ length: Math.min(MC_BULK_GROUP_CONCURRENCY, groupTasks.length) }, async () => {
+    const workers = Array.from({ length: Math.min(bulkConcurrency, groupTasks.length) }, async () => {
       while (true) {
         throwIfAborted();
         const at = cursor;
@@ -837,7 +908,13 @@ export async function uploadMetrocountQueue({
         try {
           throwIfAborted();
           for (const item of task.items) markItemReading(item, 20);
-          const bulk = await processMetrocountBulk(files, projectRef, requestId, task.movementOverride);
+          const bulk = await processMetrocountBulk(
+            files,
+            projectRef,
+            requestId,
+            task.movementOverride,
+            { forceNewVersion },
+          );
           setNetworkIssue(false);
           for (const item of task.items) markItemProcessing(item, 90);
           const byFileName = bulkRowByFileName(Array.isArray(bulk?.files) ? bulk.files : []);
@@ -861,7 +938,13 @@ export async function uploadMetrocountQueue({
             try {
               throwIfAborted();
               markItemReading(item, 20);
-              const single = await processMetrocountBulk([item.file], projectRef, requestId, task.movementOverride);
+              const single = await processMetrocountBulk(
+                [item.file],
+                projectRef,
+                requestId,
+                task.movementOverride,
+                { forceNewVersion },
+              );
               setNetworkIssue(false);
               markItemProcessing(item, 90);
               const row = Array.isArray(single?.files) ? single.files[0] : null;
