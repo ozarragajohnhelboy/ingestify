@@ -155,6 +155,217 @@ def test_process_metrocount_payload_skips_duplicate_when_unchanged(
     assert result["run_trans_id"] == "existing-trans-id"
 
 
+def test_process_metrocount_payload_force_new_version_creates_new_entry(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    path = _class_gap_fixture(tmp_path)
+    payload = path.read_bytes()
+    content_hash = hashlib.sha256(payload).hexdigest()
+    ingest_calls: list[str] = []
+    created_dims: list[str] = []
+
+    existing_dim = type(
+        "Dim",
+        (),
+        {
+            "trans_id": "existing-trans-id",
+            "project_code": "NO_PROJ_ID",
+            "payload": {
+                "content_hash": content_hash,
+                "class_movement_selection": "pair:NT/ST",
+                "loc_index": "00004785",
+            },
+            "file_name": "00004785.txt",
+            "capture_date": None,
+            "parsing_method": "",
+            "status": "",
+            "object_name": "00004785.txt",
+            "object_etag": content_hash,
+            "file_size_bytes": len(payload),
+            "parse_date": None,
+        },
+    )()
+    existing_dim._payload_get = lambda key, default=None: (existing_dim.payload or {}).get(key, default)  # noqa: ARG005
+    existing_dim._payload_set = lambda key, value: existing_dim.payload.__setitem__(key, value)  # noqa: ARG005
+
+    new_dim = type(
+        "Dim",
+        (),
+        {
+            "trans_id": "new-trans-id",
+            "project_code": "NO_PROJ_ID",
+            "payload": {},
+            "file_name": "00004785.txt",
+            "capture_date": None,
+            "parsing_method": "",
+            "status": "",
+            "object_name": "00004785.txt",
+            "object_etag": content_hash,
+            "file_size_bytes": len(payload),
+            "parse_date": None,
+        },
+    )()
+    new_dim._payload_get = lambda key, default=None: (new_dim.payload or {}).get(key, default)  # noqa: ARG005
+    new_dim._payload_set = lambda key, value: new_dim.payload.__setitem__(key, value)  # noqa: ARG005
+
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", lambda *_a, **_k: ingest_calls.append("called") or 9)
+    monkeypatch.setattr(
+        mc_jobs,
+        "_find_unchanged_upload",
+        lambda *_args, **_kwargs: existing_dim,
+    )
+    monkeypatch.setattr(
+        mc_jobs,
+        "_find_latest_prior_upload",
+        lambda *_args, **_kwargs: existing_dim,
+    )
+    monkeypatch.setattr(
+        mc_jobs.job_trans_store,
+        "create_mc_dim_job_trans",
+        lambda *_args, **_kwargs: created_dims.append("created") or new_dim,
+    )
+    monkeypatch.setattr(
+        mc_jobs.job_trans_store,
+        "ensure_project",
+        lambda *_args, **_kwargs: type("Proj", (), {"proj_id": "no-proj-uuid"})(),
+    )
+
+    class FakeSession:
+        def commit(self) -> None:
+            return None
+
+        def rollback(self) -> None:
+            return None
+
+        def delete(self, _obj) -> None:
+            return None
+
+    result = mc_jobs.process_metrocount_payload(
+        FakeSession(),
+        filename="00004785.txt",
+        payload=payload,
+        project_ref=None,
+        movement_dir_1="NT",
+        movement_dir_2="ST",
+        movement_override=None,
+        request_id="test-request",
+        force_new_version=True,
+    )
+
+    assert created_dims == ["created"]
+    assert ingest_calls == ["called"]
+    assert result["duplicate_skipped"] is False
+    assert result["db_saved"] is True
+    assert result["appended"] is True
+    assert result["run_trans_id"] == "new-trans-id"
+
+
+def test_process_metrocount_payload_force_new_version_creates_new_entry_for_different_filename(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    path = _class_gap_fixture(tmp_path)
+    payload = path.read_bytes()
+    content_hash = hashlib.sha256(payload).hexdigest()
+    ingest_calls: list[str] = []
+    created_dims: list[str] = []
+
+    existing_dim = type(
+        "Dim",
+        (),
+        {
+            "trans_id": "existing-trans-id",
+            "project_code": "NO_PROJ_ID",
+            "payload": {
+                "content_hash": content_hash,
+                "class_movement_selection": "pair:NT/ST",
+                "loc_index": "00004785",
+            },
+            "file_name": "403186 S.txt",
+            "capture_date": None,
+            "parsing_method": "",
+            "status": "",
+            "object_name": "403186 S.txt",
+            "object_etag": content_hash,
+            "file_size_bytes": len(payload),
+            "parse_date": None,
+        },
+    )()
+    existing_dim._payload_get = lambda key, default=None: (existing_dim.payload or {}).get(key, default)  # noqa: ARG005
+    existing_dim._payload_set = lambda key, value: existing_dim.payload.__setitem__(key, value)  # noqa: ARG005
+
+    new_dim = type(
+        "Dim",
+        (),
+        {
+            "trans_id": "alias-trans-id",
+            "project_code": "NO_PROJ_ID",
+            "payload": {},
+            "file_name": "40185 S.txt",
+            "capture_date": None,
+            "parsing_method": "",
+            "status": "",
+            "object_name": "40185 S.txt",
+            "object_etag": content_hash,
+            "file_size_bytes": len(payload),
+            "parse_date": None,
+        },
+    )()
+    new_dim._payload_get = lambda key, default=None: (new_dim.payload or {}).get(key, default)  # noqa: ARG005
+    new_dim._payload_set = lambda key, value: new_dim.payload.__setitem__(key, value)  # noqa: ARG005
+
+    monkeypatch.setattr(mc_jobs, "_publish_mc_normalized_rows", lambda *_a, **_k: ingest_calls.append("called") or 9)
+    monkeypatch.setattr(
+        mc_jobs,
+        "_find_unchanged_upload",
+        lambda *_args, **_kwargs: existing_dim,
+    )
+    monkeypatch.setattr(
+        mc_jobs,
+        "_find_latest_prior_upload",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        mc_jobs.job_trans_store,
+        "create_mc_dim_job_trans",
+        lambda *_args, **_kwargs: created_dims.append("created") or new_dim,
+    )
+    monkeypatch.setattr(
+        mc_jobs.job_trans_store,
+        "ensure_project",
+        lambda *_args, **_kwargs: type("Proj", (), {"proj_id": "no-proj-uuid"})(),
+    )
+
+    class FakeSession:
+        def commit(self) -> None:
+            return None
+
+        def rollback(self) -> None:
+            return None
+
+        def delete(self, _obj) -> None:
+            return None
+
+    result = mc_jobs.process_metrocount_payload(
+        FakeSession(),
+        filename="40185 S.txt",
+        payload=payload,
+        project_ref=None,
+        movement_dir_1="NT",
+        movement_dir_2="ST",
+        movement_override=None,
+        request_id="test-request",
+        force_new_version=True,
+    )
+
+    assert created_dims == ["created"]
+    assert ingest_calls == ["called"]
+    assert result["duplicate_skipped"] is False
+    assert result["db_saved"] is True
+    assert result["run_trans_id"] == "alias-trans-id"
+
+
 def test_process_metrocount_payload_skips_duplicate_preserves_async_job_dim(
     tmp_path,
     monkeypatch,

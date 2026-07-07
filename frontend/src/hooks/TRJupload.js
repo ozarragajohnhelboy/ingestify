@@ -1076,6 +1076,7 @@ export function useTrjUpload({
     onConfirmUpload: () => {},
     onCancelMetrocountExistingConfirm: () => {},
     onConfirmMetrocountExisting: () => {},
+    onSkipMetrocountExisting: () => {},
     onRetryFailed: () => {},
     result,
     uploadedByExtension: [],

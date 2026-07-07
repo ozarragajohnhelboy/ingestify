@@ -3,6 +3,7 @@ import McAnalytics from "./McAnalytics.jsx";
 import TrjAnalytics from "./TrjAnalytics.jsx";
 import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
+import SegmentedTabs from "./SegmentedTabs.jsx";
 import { fetchUnifiedAnalytics } from "../api/ops.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
@@ -151,34 +152,15 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
             </div>
 
             {availableTabs.length > 0 ? (
-              <div className={`flex rounded-xl border overflow-hidden ${theme.card}`}>
-                {availableTabs.map((tabId) => {
+              <SegmentedTabs
+                tabs={availableTabs.map((tabId) => {
                   const tab = TAB_META[tabId];
-                  const active = activeTab === tabId;
-                  return (
-                    <button
-                      key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
-                      className={`flex-1 text-xs sm:text-sm font-semibold py-2.5 px-3 transition-colors ${
-                        active
-                          ? d
-                            ? "bg-sky-500/20 text-sky-300"
-                            : "bg-blue-50 text-blue-700"
-                          : d
-                            ? "text-slate-400 hover:text-slate-200"
-                            : "text-slate-500 hover:text-slate-700"
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-2 justify-center">
-                        <span className={`rounded-md px-1.5 py-0.5 text-[10px] ${active ? (d ? "bg-sky-500/30" : "bg-blue-100") : (d ? "bg-[#142640]" : "bg-slate-100")}`}>
-                          {tab.badge}
-                        </span>
-                        {tab.label}
-                      </span>
-                    </button>
-                  );
+                  return { id: tab.id, label: tab.label, badge: tab.badge };
                 })}
-              </div>
+                activeId={activeTab}
+                onChange={setActiveTab}
+                d={d}
+              />
             ) : (
               <p className={`text-sm ${theme.textSub}`}>No source-file analytics found for this project/location.</p>
             )}

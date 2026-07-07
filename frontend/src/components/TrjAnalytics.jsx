@@ -22,6 +22,7 @@ import {
   Legend,
   LabelList,
 } from "recharts";
+import SegmentedTabs from "./SegmentedTabs.jsx";
 
 const FHWA_NAMES = [
   "Motorcycles", "Passenger Cars", "Pickups & Vans", "Buses",
@@ -3691,76 +3692,36 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           </div>
 
           {/* ── Chart View Tabs ────────────────────────────────────────── */}
-          <div className={`flex gap-1 rounded-xl border overflow-hidden ${d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}>
-            {[
+          <SegmentedTabs
+            tabs={[
               { id: "overview", label: "Overview" },
               { id: "distribution", label: "Distribution" },
               ...(kind === "class" && direction === "all" ? [{ id: "comparison", label: "Dir Comparison" }] : []),
               { id: "details", label: "Peak Hours" },
               { id: "quality", label: "Data Quality", badge: displayedTotalIssues > 0 ? displayedTotalIssues : null },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => {
-                  // Returning to Overview re-mounts the Volume Over Time chart, so
-                  // re-arm the reveal animation to play again on the way back in.
-                  if (tab.id === "overview") setVolumeAnimate(true);
-                  setChartTab(tab.id);
-                }}
-                className={`flex-1 px-4 py-2 text-xs font-semibold transition-all duration-150 relative ${
-                  chartTab === tab.id
-                    ? d
-                      ? "bg-slate-700 text-slate-100"
-                      : "bg-white text-slate-900 shadow-sm"
-                    : d
-                    ? "text-slate-400 hover:text-slate-200"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {tab.label}
-                {tab.badge != null && (
-                  <span className={`ml-1.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
-                    d ? "bg-red-500/20 text-red-300" : "bg-red-100 text-red-700"
-                  }`}>
-                    {tab.badge}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
+            ]}
+            activeId={chartTab}
+            onChange={(tabId) => {
+              if (tabId === "overview") setVolumeAnimate(true);
+              setChartTab(tabId);
+            }}
+            d={d}
+          />
 
           {/* ── Overview Tab ──────────────────────────────────────────── */}
           {chartTab === "overview" && (
             <div className="space-y-4">
-              <div className={`flex gap-1 rounded-xl border overflow-hidden ${d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}>
-                {[
-                  { id: "volume", label: "Volume", enabled: true },
-                  { id: "class", label: "Class", enabled: classTypeKeys.length > 0 },
-                  { id: "speed", label: "Speed", enabled: speedDistHeatmap.rows.length > 0 },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    disabled={!tab.enabled}
-                    onClick={() => tab.enabled && setOverviewTab(tab.id)}
-                    className={`flex-1 px-4 py-2 text-xs font-semibold transition-all duration-150 ${
-                      overviewTab === tab.id
-                        ? d
-                          ? "bg-slate-700 text-slate-100"
-                          : "bg-white text-slate-900 shadow-sm"
-                        : tab.enabled
-                        ? d
-                          ? "text-slate-400 hover:text-slate-200"
-                          : "text-slate-600 hover:text-slate-900"
-                        : d
-                        ? "text-slate-600 cursor-not-allowed"
-                        : "text-slate-300 cursor-not-allowed"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedTabs
+                tabs={[
+                  { id: "volume", label: "Volume" },
+                  { id: "class", label: "Class", disabled: classTypeKeys.length === 0 },
+                  { id: "speed", label: "Speed", disabled: speedDistHeatmap.rows.length === 0 },
+                ]}
+                activeId={overviewTab}
+                onChange={setOverviewTab}
+                d={d}
+                size="xs"
+              />
 
               {overviewTab === "volume" && (
                 <>

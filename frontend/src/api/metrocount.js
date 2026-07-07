@@ -30,14 +30,17 @@ export async function processMetrocountBulk(files, projectRef, requestId, moveme
   const {
     maxAttempts = 4,
     initialBackoffMs = 500,
+    forceNewVersion = false,
   } = options;
 
   const form = new FormData();
+  // Append scalar fields before files so multipart parsers always see them.
+  if (forceNewVersion) form.append("force_new_version", "true");
+  if (projectRef) form.append("project_ref", projectRef);
+  applyMovementFields(form, movementOverride);
   for (const file of files || []) {
     form.append("files", file);
   }
-  if (projectRef) form.append("project_ref", projectRef);
-  applyMovementFields(form, movementOverride);
 
   let attempt = 0;
   while (attempt < maxAttempts) {

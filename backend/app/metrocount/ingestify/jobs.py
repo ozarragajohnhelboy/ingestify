@@ -24,6 +24,7 @@ async def process_metrocount_bulk_async(
     created_by: str | None = None,
     request_id: str = "",
     runtime: IngestifyRuntime | None = None,
+    force_new_version: bool = False,
 ) -> dict[str, Any]:
     if not files:
         return {"total_files": 0, "processed_files": 0, "total_inserted": 0, "files": []}
@@ -53,7 +54,9 @@ async def process_metrocount_bulk_async(
             ],
         }
 
-    ingest_concurrency = max(1, int(ingest_config.INGEST_CONCURRENCY))
+    # Serialize ingest when forcing new versions so concurrent sessions cannot
+    # observe half-committed rows and treat another queued file as unchanged.
+    ingest_concurrency = 1 if force_new_version else max(1, int(ingest_config.INGEST_CONCURRENCY))
     sem = asyncio.Semaphore(ingest_concurrency)
     result_lock = asyncio.Lock()
     file_results: list[dict[str, Any]] = []
@@ -73,6 +76,7 @@ async def process_metrocount_bulk_async(
                             movement_override=movement_override,
                             request_id=request_id,
                             created_by=created_by,
+                            force_new_version=force_new_version,
                         )
                         session.commit()
                         return result

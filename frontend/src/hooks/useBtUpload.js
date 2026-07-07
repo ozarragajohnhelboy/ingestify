@@ -18,6 +18,9 @@ import {
   uploadMetrocountQueue,
   createMetrocountBucket,
   findMetrocountCrossGroupDuplicateFiles,
+  metrocountExistingRowFromCheck,
+  metrocountExistingScopeKeys,
+  filterMetrocountBucketItems,
 } from "./metrocountUpload.js";
 import {
   collectFilesFromDirectoryHandle,
@@ -39,6 +42,7 @@ import {
   getMixedProjectCodesSummary,
   findFilesWithoutProjectCode,
   getExtension,
+  getBaseName,
   isBtLocationsListPath,
   inferDominantManualCountProject,
   isSafePathSegment,
@@ -77,20 +81,6 @@ import {
 } from "../lib/btFolderValidation.js";
 import { METROCOUNT_NETWORK_WAIT_TIMEOUT_MS } from "../lib/uploadTimeouts.js";
 import { countBtDisplayedIssues } from "../lib/btDbValidationModel.js";
-
-function metrocountExistingRowFromCheck(row, uploadHash, projectRef) {
-  const incoming = String(uploadHash || "").trim().toLowerCase();
-  const stored = String(row?.stored_file_hash || "").trim().toLowerCase();
-  const changesFound =
-    Boolean(row?.changes_found) ||
-    Boolean(incoming && stored && incoming !== stored);
-  return {
-    ...row,
-    filename_conflict: Boolean(row?.filename_conflict),
-    changes_found: changesFound,
-    project_ref: projectRef,
-  };
-}
 
 async function runBtPlotSettlement({
   plotItems,
@@ -172,6 +162,8 @@ export function useBtUpload(shell = {}) {
    * being committed asynchronously).
    */
   const lastMcUploadedNamesRef = useRef(new Set());
+  const metrocountPrepareInFlightRef = useRef(false);
+  const metrocountPendingExistingPromptRef = useRef(null);
 
   /** Pre-upload completeness check modal (BT only). */
   /** Whether the BT upload review modal is open. */
@@ -315,6 +307,12 @@ export function useBtUpload(shell = {}) {
   const isMetrocountUpload = activeUploadTab === "metrocount";
   const isTrjUpload = activeUploadTab === "trj";
   const isBtUpload = activeUploadTab === "bt";
+
+  useEffect(() => {
+    if (isMetrocountUpload) return;
+    setShowMetrocountExistingModal(false);
+    setMetrocountExistingFiles([]);
+  }, [isMetrocountUpload]);
   const uploadTabKey = isMetrocountUpload ? "metrocount" : "bt";
   const result = resultByTab[uploadTabKey] ?? null;
   const postUploadMinimalUi = postUploadMinimalUiByTab[uploadTabKey] ?? false;
@@ -582,7 +580,7 @@ export function useBtUpload(shell = {}) {
     if (projectId.trim() || locationId.trim()) return true;
     if (resultByTab.bt || resultByTab.metrocount) return true;
     if (retryQueue.length > 0) return true;
-    if (showConfirmModal || showMetrocountExistingModal) return true;
+    if (showConfirmModal || (isMetrocountUpload && showMetrocountExistingModal)) return true;
     if (metrocountAnyPrevalidationChecking) return true;
     return false;
   }, [
@@ -1416,7 +1414,8 @@ export function useBtUpload(shell = {}) {
   };
 
   const onPrepareMetrocountUpload = async () => {
-    if (!metrocountAllPlan.tasks.length || loading) return;
+    if (!isMetrocountUpload) return;
+    if (!metrocountAllPlan.tasks.length || loading || metrocountPrepareInFlightRef.current) return;
     if (metrocountBucketsMissingProjectId > 0) {
       setBannerAlert({
         summary: "Enter a valid Project ID for each upload group, or check Project ID not applicable.",
@@ -1460,6 +1459,7 @@ export function useBtUpload(shell = {}) {
     }
     uploadResultTabRef.current = "metrocount";
     const requestId = newRequestId();
+    metrocountPrepareInFlightRef.current = true;
     setLoading(true);
     setBannerAlert(null);
     setResult(null);
@@ -1486,6 +1486,7 @@ export function useBtUpload(shell = {}) {
       }
 
       const existingByScope = new Map();
+      const uploadHashByScopeKey = new Map();
       const uploadBuckets = metrocountBuckets.filter((bucket) => bucket.items.length > 0);
 
       for (const bucket of uploadBuckets) {
@@ -1502,6 +1503,12 @@ export function useBtUpload(shell = {}) {
         const fileNames = namedTasks.map((t) => t.name);
         const fileHashes = await sha256HexOfFiles(namedTasks.map((t) => t.file));
         const projectRef = resolveMetrocountProjectRef(bucket.projectId, bucket.projectIdNotApplicable);
+        for (let index = 0; index < namedTasks.length; index += 1) {
+          const task = namedTasks[index];
+          const scopeKey = metrocountUploadScopeKey(projectRef, task.name);
+          const hash = String(fileHashes[index] || "").trim().toLowerCase();
+          if (scopeKey && hash) uploadHashByScopeKey.set(scopeKey, hash);
+        }
 
         const localConflictScopes = new Set(
           namedTasks
@@ -1571,10 +1578,15 @@ export function useBtUpload(shell = {}) {
 
       const existing = [...existingByScope.values()];
       if (existing.length > 0) {
+        metrocountPendingExistingPromptRef.current = {
+          existingFiles: existing,
+          uploadHashByScopeKey,
+        };
         setMetrocountExistingFiles(existing);
         setShowMetrocountExistingModal(true);
         return;
       }
+      metrocountPendingExistingPromptRef.current = null;
       runUploadStarted = true;
       await _runUpload();
     } catch (err) {
@@ -1586,6 +1598,7 @@ export function useBtUpload(shell = {}) {
         technical,
       });
     } finally {
+      metrocountPrepareInFlightRef.current = false;
       if (!runUploadStarted) {
         setLoading(false);
         setUploadProgress(null);
@@ -1594,24 +1607,49 @@ export function useBtUpload(shell = {}) {
   };
 
   const onCancelMetrocountExistingConfirm = () => {
+    if (!isMetrocountUpload) return;
+    metrocountPendingExistingPromptRef.current = null;
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
   };
 
-  const onConfirmMetrocountExisting = async () => {
+  const runMetrocountUploadAfterExistingPrompt = async ({
+    forceNewVersion = false,
+    skipExisting = false,
+  } = {}) => {
+    if (!isMetrocountUpload) return;
+    const pendingPrompt = metrocountPendingExistingPromptRef.current;
+    const existingSnapshot = pendingPrompt?.existingFiles ?? metrocountExistingFiles;
+    const skipScopeKeys = skipExisting ? metrocountExistingScopeKeys(existingSnapshot) : null;
+    metrocountPendingExistingPromptRef.current = null;
     setShowMetrocountExistingModal(false);
     setMetrocountExistingFiles([]);
     setLoading(true);
     try {
-      await _runUpload();
+      await _runUpload({
+        metrocountForceNewVersion: forceNewVersion,
+        metrocountSkipExistingScopeKeys: skipScopeKeys,
+        metrocountUploadHashByScopeKey: pendingPrompt?.uploadHashByScopeKey ?? null,
+      });
     } finally {
       setLoading(false);
       setUploadProgress(null);
     }
   };
 
+  const onConfirmMetrocountExisting = () => {
+    void runMetrocountUploadAfterExistingPrompt({ forceNewVersion: true });
+  };
+
+  const onSkipMetrocountExisting = () => {
+    void runMetrocountUploadAfterExistingPrompt({ skipExisting: true });
+  };
+
   const _runUpload = async (reviewChoices = null) => {
     if (isMetrocountUpload) {
+      const skipScopeKeys = reviewChoices?.metrocountSkipExistingScopeKeys;
+      const forceNewVersion = Boolean(reviewChoices?.metrocountForceNewVersion);
+      const uploadHashByScopeKey = reviewChoices?.metrocountUploadHashByScopeKey;
       // Intercept setResult so we can record uploaded filenames before the
       // queue is cleared. lastMcUploadedNamesRef is NOT reset by
       // resetUploadSession, so it stays available when the user immediately
@@ -1663,6 +1701,8 @@ export function useBtUpload(shell = {}) {
 
       const uploadBuckets = metrocountBuckets.filter((bucket) => bucket.items.length > 0);
       let abortedForRetry = false;
+      let userSkippedExisting = [];
+      let queuedTaskCount = 0;
       metrocountAbortRequestedRef.current = false;
       try {
         for (let i = 0; i < uploadBuckets.length; i += 1) {
@@ -1671,8 +1711,36 @@ export function useBtUpload(shell = {}) {
             break;
           }
           const bucket = uploadBuckets[i];
-          const plan = computeMetrocountPlan(bucket.items);
+          const bucketProjectRef = resolveMetrocountProjectRef(
+            bucket.projectId,
+            bucket.projectIdNotApplicable,
+          );
+          const uploadHashByFileName = new Map();
+          if (skipScopeKeys?.size && uploadHashByScopeKey instanceof Map) {
+            for (const item of bucket.items) {
+              const fileName = getBaseName(
+                item.relativePath || item.fileName || item.file?.name || item.name || "",
+              );
+              const scopeKey = metrocountUploadScopeKey(bucketProjectRef, fileName);
+              const hash = scopeKey ? uploadHashByScopeKey.get(scopeKey) : "";
+              if (fileName && hash) {
+                uploadHashByFileName.set(String(fileName).trim().toLowerCase(), hash);
+              }
+            }
+          }
+          const { items: filteredItems, userSkipped } = filterMetrocountBucketItems(
+            bucket.items,
+            bucket.projectId,
+            bucket.projectIdNotApplicable,
+            skipScopeKeys,
+            uploadHashByFileName,
+          );
+          userSkippedExisting = [...userSkippedExisting, ...userSkipped];
+          if (!filteredItems.length) continue;
+
+          const plan = computeMetrocountPlan(filteredItems);
           if (!plan.tasks.length) continue;
+          queuedTaskCount += plan.tasks.length;
           const outcome = await uploadMetrocountQueue({
             metrocountPlan: plan,
             projectId: bucket.projectId,
@@ -1688,6 +1756,8 @@ export function useBtUpload(shell = {}) {
             keepLoading: i < uploadBuckets.length - 1,
             onNetworkIssueChange: handleMetrocountNetworkIssueChange,
             shouldAbort: () => metrocountAbortRequestedRef.current,
+            forceNewVersion,
+            userSkippedExisting: userSkipped,
           });
           if (outcome?.aborted) {
             abortedForRetry = true;
@@ -1702,6 +1772,20 @@ export function useBtUpload(shell = {}) {
         setMetrocountNetworkRetryReady(false);
       }
       if (abortedForRetry) {
+        return;
+      }
+      if (queuedTaskCount === 0 && userSkippedExisting.length > 0) {
+        setResult({
+          uploaded: [],
+          skipped: userSkippedExisting,
+          errorItems: [],
+          dbRows: [],
+          total_files: userSkippedExisting.length,
+          bucket: "database",
+        });
+        setBannerAlert({
+          summary: "All selected files were skipped because they already exist in the database.",
+        });
         return;
       }
       resetMetrocountBucketsState();
@@ -2297,6 +2381,7 @@ export function useBtUpload(shell = {}) {
     onConfirmUpload,
     onCancelMetrocountExistingConfirm,
     onConfirmMetrocountExisting,
+    onSkipMetrocountExisting,
     onRetryFailed,
     result,
     uploadedByExtension,
