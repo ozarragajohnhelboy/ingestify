@@ -53,14 +53,14 @@ services:
       start_period: 25s
     restart: unless-stopped
 
-  # Optional: GCS Pub/Sub push worker — REST API (does not start with default `docker compose up`).
+  # GCS Pub/Sub push worker — internal :8001; public HTTPS via Apache :443 /api/gcs-events/
   pubsub-worker:
     profiles: ["pubsub"]
     build:
       context: ./backend
       dockerfile: Dockerfile
-    ports:
-      - "${PUBSUB_WORKER_PORT:-8001}:8001"
+    expose:
+      - "8001"
     env_file:
       - .env
     environment:
