@@ -70,6 +70,8 @@ import {
 import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
 import {
   formatCsvValidationAlert,
+  formatDuplicateContentAlert,
+  findDuplicateContentGroupsAmongPlottableCsvs,
   formatLocalCsvValidationAlert,
   validateAllPlottableCsvs,
   validateBtFolderStructure,
@@ -1013,10 +1015,15 @@ export function useBtUpload(shell = {}) {
       if (alert) {
         setCsvValidationOk(false);
         setBannerAlert(alert);
-      } else {
-        setCsvValidationOk(true);
-        setBannerAlert(null);
+        return;
       }
+
+      const duplicateGroups = await findDuplicateContentGroupsAmongPlottableCsvs(items, {
+        filePickMode,
+      });
+      if (gen !== csvValidationGen.current) return;
+      setCsvValidationOk(true);
+      setBannerAlert(formatDuplicateContentAlert(duplicateGroups));
     } catch (err) {
       if (gen !== csvValidationGen.current) return;
       setCsvValidationOk(false);

@@ -295,6 +295,50 @@ def find_duplicate_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
     return issues
 
 
+def find_out_of_order_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
+    """TIME rows whose parsed timestamp is earlier than a prior TIME row in file order."""
+    text_data = file_bytes.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text_data))
+    headers: list[str] | None = None
+    line_no = 0
+    issues: list[dict[str, Any]] = []
+    prev_interval: datetime | None = None
+    prev_time_label: str | None = None
+
+    for raw_row in reader:
+        line_no += 1
+        if not raw_row:
+            continue
+        if headers is None:
+            if (raw_row[0] or "").strip().upper() == "TIME":
+                headers = [(cell or "").strip().upper() for cell in raw_row]
+            continue
+
+        time_val = (raw_row[0] if raw_row else "").strip()
+        if not time_val:
+            continue
+        interval_start = parse_raw_datetime(time_val)
+        if interval_start is None:
+            continue
+        norm = normalize_interval_datetime(interval_start)
+        if prev_interval is not None and norm < prev_interval:
+            issues.append(
+                {
+                    "time": time_val,
+                    "line": line_no,
+                    "column": "TIME",
+                    "detail": (
+                        f"Out of chronological order (follows {prev_time_label}; "
+                        "plotted to database)"
+                    ),
+                }
+            )
+        prev_interval = norm
+        prev_time_label = time_val
+
+    return issues
+
+
 def find_unparseable_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
     """Spreadsheet rows after the TIME header whose TIME cell does not parse."""
     issues: list[dict[str, Any]] = []

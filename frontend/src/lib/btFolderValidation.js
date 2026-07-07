@@ -11,6 +11,7 @@ import {
   resolveBtManualCountCsvScope,
 } from "./uploadClassification.js";
 import { validateUploadCsvs } from "../api/upload.js";
+import { sha256HexOfFiles } from "./fileHash.js";
 
 /** Video extensions not allowed in BT Upload folder selection. */
 const BLOCKED_VIDEO_EXTENSIONS = new Set([
@@ -237,6 +238,62 @@ export function formatLocalCsvValidationAlert(failures) {
   return {
     summary: `${failures.length} manual-count CSV file(s) are empty or corrupted.${more}`,
     technical: lines.join("\n"),
+  };
+}
+
+/**
+ * Group plottable CSVs that share identical raw bytes (SHA-256) but different paths/names.
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @returns {Promise<{ files: string[]; content_hash: string }[]>}
+ */
+export async function findDuplicateContentGroupsAmongPlottableCsvs(fileItems, options = {}) {
+  const rows = plottableCsvUploadRows(fileItems, options);
+  if (rows.length < 2) return [];
+
+  const hashes = await sha256HexOfFiles(rows.map((row) => row.file));
+  const byHash = new Map();
+
+  for (let index = 0; index < rows.length; index += 1) {
+    const hash = String(hashes[index] || "").trim().toLowerCase();
+    if (!hash) continue;
+    const row = rows[index];
+    const label =
+      getBaseName(row.generatedPath || "") ||
+      getBaseName(row.relativePath || "") ||
+      row.generatedPath ||
+      "CSV file";
+    const bucket = byHash.get(hash) || [];
+    if (!bucket.some((entry) => entry.toLowerCase() === label.toLowerCase())) {
+      bucket.push(label);
+    }
+    byHash.set(hash, bucket);
+  }
+
+  const groups = [];
+  for (const [content_hash, files] of byHash.entries()) {
+    if (files.length < 2) continue;
+    groups.push({ files: [...files].sort((a, b) => a.localeCompare(b)), content_hash });
+  }
+  groups.sort((a, b) => a.files[0].localeCompare(b.files[0]));
+  return groups;
+}
+
+/**
+ * @param {{ files: string[]; content_hash?: string }[]} groups
+ */
+export function formatDuplicateContentAlert(groups) {
+  if (!groups?.length) return null;
+  const lines = groups.slice(0, 6).map((group) => {
+    const [first, ...rest] = group.files;
+    return rest.length ? `${rest.join(", ")} — same content as ${first}` : first;
+  });
+  const more = groups.length > 6 ? `\n(+${groups.length - 6} more groups)` : "";
+  const fileCount = groups.reduce((sum, group) => sum + group.files.length, 0);
+  const groupLabel = groups.length === 1 ? "1 set" : `${groups.length} sets`;
+  return {
+    severity: "warning",
+    summary: `${fileCount} manual-count CSV file(s) in ${groupLabel} share the same data under different filenames.`,
+    technical: `${lines.join("\n")}${more}`,
   };
 }
 
