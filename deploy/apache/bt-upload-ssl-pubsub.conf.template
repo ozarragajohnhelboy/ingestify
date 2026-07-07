@@ -1,0 +1,19 @@
+# HTTPS vhost for GCS Pub/Sub push (Google Bearer JWT — no Kerberos).
+<VirtualHost *:443>
+    ServerName ${APACHE_SERVER_NAME}
+
+    SSLEngine on
+    SSLCertificateFile /etc/httpd/ssl/server.crt
+    SSLCertificateKeyFile /etc/httpd/ssl/server.key
+
+    ProxyPreserveHost On
+    ProxyTimeout 600
+    LimitRequestBody 0
+
+    # Forward Authorization for Pub/Sub push JWT verification.
+    SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+    RequestHeader set Authorization "%{HTTP_AUTHORIZATION}e" env=HTTP_AUTHORIZATION
+
+    ProxyPass /api/gcs-events/ http://pubsub-worker:8001/api/gcs-events/
+    ProxyPassReverse /api/gcs-events/ http://pubsub-worker:8001/api/gcs-events/
+</VirtualHost>
