@@ -17,6 +17,7 @@ from app.bt.bt_parse import (
     count_cell_text,
     find_duplicate_column_header_issues,
     find_duplicate_time_rows,
+    find_out_of_order_time_rows,
     find_unknown_count_column_headers,
     find_unknown_count_column_issues,
     find_unparseable_time_rows,
@@ -49,6 +50,7 @@ _BT_DB_CHECK_ISSUE_KEYS = (
     "invalid_time_rows",
     "unknown_columns",
     "duplicate_time_rows",
+    "out_of_order_time_rows",
     "duplicate_column_headers",
     "null_count_values",
     "validation_incomplete",
@@ -614,6 +616,79 @@ def _duplicate_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
     return out
 
 
+def _out_of_order_time_rows_from_plot_rows(
+    plot_rows: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """TIME rows plotted out of chronological file order (source_line metadata)."""
+    by_line: dict[int, dict[str, Any]] = {}
+    for row in plot_rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        line_raw = payload.get("source_line")
+        if line_raw is None:
+            continue
+        try:
+            line_no = int(line_raw)
+        except (TypeError, ValueError):
+            continue
+        if line_no in by_line:
+            continue
+
+        interval_start = row.get("interval_start")
+        if not isinstance(interval_start, datetime):
+            interval_start = parse_interval_start(str(payload.get("time") or ""))
+        if interval_start is None:
+            continue
+
+        time_label = str(payload.get("time") or "").strip() or _fmt_interval(interval_start)
+        by_line[line_no] = {
+            "line": line_no,
+            "time": time_label,
+            "interval_start": _norm_interval(interval_start),
+        }
+
+    ordered = [by_line[key] for key in sorted(by_line)]
+    out: list[dict[str, str]] = []
+    prev_interval: datetime | None = None
+    prev_time_label: str | None = None
+    for entry in ordered:
+        interval_start = entry["interval_start"]
+        if prev_interval is not None and interval_start < prev_interval:
+            out.append(
+                {
+                    "line": entry["line"],
+                    "time": entry["time"],
+                    "column": "TIME",
+                    "detail": (
+                        f"Out of chronological order (follows {prev_time_label}; "
+                        "plotted to database)"
+                    ),
+                }
+            )
+            if len(out) >= _MAX_ISSUES_PER_FILE:
+                break
+        prev_interval = interval_start
+        prev_time_label = entry["time"]
+    return out
+
+
+def _out_of_order_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in find_out_of_order_time_rows(file_bytes)[:_MAX_ISSUES_PER_FILE]:
+        issue: dict[str, str] = {
+            "time": str(item.get("time") or "").strip(),
+            "column": "TIME",
+            "detail": str(
+                item.get("detail") or "Out of chronological order (plotted to database)"
+            ).strip(),
+        }
+        line = item.get("line")
+        if line is not None:
+            issue["line"] = int(line)
+        if issue["time"]:
+            out.append(issue)
+    return out
+
+
 def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
     movement_sql = sql_coalesce_movement()
     rows = conn.execute(
@@ -893,11 +968,13 @@ def validate_job_trans_file(
                 _plot_missing_intervals,
             ) = _cell_issues_from_plot_rows(plot_rows)
             del _plot_missing_intervals
+            out_of_order_time_rows = _out_of_order_time_rows_from_plot_rows(plot_rows)
             cell_validation_available = bool(plot_rows)
         else:
             empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = (
                 _db_payload_cell_issues(conn, trans_id)
             )
+            out_of_order_time_rows = []
             cell_validation_available = False
 
         # BT manual-count CSVs often have intentional time gaps; interval-gap checks are
@@ -911,6 +988,7 @@ def validate_job_trans_file(
             "invalid_time_rows": [],
             "unknown_columns": _db_unknown_movements(conn, trans_id),
             "duplicate_time_rows": [],
+            "out_of_order_time_rows": out_of_order_time_rows,
             "duplicate_column_headers": [],
             "null_count_values": _db_null_counts(conn, trans_id),
             "db_missing_intervals": [],

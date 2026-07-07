@@ -3,7 +3,9 @@ import {
   blockedMediaKind,
   buildCsvValidationPayload,
   findBlockedMediaInSelection,
+  findDuplicateContentGroupsAmongPlottableCsvs,
   formatCsvValidationAlert,
+  formatDuplicateContentAlert,
   formatLocalCsvValidationAlert,
   plottableCsvUploadRows,
   readFileBase64Limited,
@@ -103,6 +105,56 @@ describe("validateBtFolderStructure", () => {
     ]);
     expect(result.ok).toBe(false);
     expect(result.summary).toMatch(/none are valid manual-count CSVs/i);
+  });
+});
+
+describe("duplicate content among plottable CSVs", () => {
+  it("returns no groups when all plottable CSVs differ", async () => {
+    const groups = await findDuplicateContentGroupsAmongPlottableCsvs([
+      {
+        relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+        file: new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+      },
+      {
+        relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-002.csv",
+        file: new File(["TIME,NL\n1/1/2024 8:15,2"], "26-430064 Cars-002.csv", { type: "text/csv" }),
+      },
+    ]);
+    expect(groups).toEqual([]);
+  });
+
+  it("groups plottable CSVs with identical bytes and different filenames", async () => {
+    const bytes = "TIME,NL\n12/4/2023 7:00,0\n";
+    const groups = await findDuplicateContentGroupsAmongPlottableCsvs([
+      {
+        relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-001.csv",
+        file: new File([bytes], "25-140415 Bikes-001.csv", { type: "text/csv" }),
+      },
+      {
+        relativePath: "26-430064/Flowed/csv/Bikes/25-140415 Bikes-001_Copyy.csv",
+        file: new File([bytes], "25-140415 Bikes-001_Copyy.csv", { type: "text/csv" }),
+      },
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].files).toEqual([
+      "25-140415 Bikes-001.csv",
+      "25-140415 Bikes-001_Copyy.csv",
+    ]);
+    expect(groups[0].content_hash).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("formats duplicate-content warning without blocking upload", () => {
+    const alert = formatDuplicateContentAlert([
+      {
+        files: ["25-140415 Bikes-001.csv", "25-140415 Bikes-001_Copyy.csv"],
+        content_hash: "abc",
+      },
+    ]);
+    expect(alert.severity).toBe("warning");
+    expect(alert.summary).toMatch(/share the same data under different filenames/i);
+    expect(alert.technical).toContain(
+      "25-140415 Bikes-001_Copyy.csv — same content as 25-140415 Bikes-001.csv"
+    );
   });
 });
 
