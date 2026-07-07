@@ -78,6 +78,88 @@ def test_parse_class_xlsx():
     assert parsed.parse_summary["rows"][0]["class_counts"]["FHWA1"] == 1
 
 
+def test_parse_nds_class_xlsx_uses_15_minute_breakdown():
+    def row(*pairs):
+        values = [None] * 44
+        for idx, value in pairs:
+            values[idx] = value
+        return values
+
+    def build(wb):
+        ws = wb.active
+        ws.title = "CLS Tue May-05-2026"
+        ws.append(row((0, "Prepared by National Data & Surveying Services")))
+        ws.append(row((0, "CLASSIFICATION")))
+        ws.append(row((0, "Mary L Ct E/O 2nd St")))
+        ws.append(row((1, "Day:"), (2, "Tuesday"), (40, "City:"), (41, "Biggs")))
+        ws.append(row((1, "Date:"), (2, datetime(2026, 5, 5)), (40, "Project #:"), (41, "CA26_100004_001")))
+        ws.append(row())
+        ws.append(row((0, "Time"), (2, "EASTBOUND"), (15, "Total"), (16, "WESTBOUND"), (29, "Total"), (30, "TOTALS"), (43, "Total")))
+        class_labels = []
+        for offset in range(13):
+            label = f"#{offset + 1}"
+            class_labels.extend([(2 + offset, label), (16 + offset, label), (30 + offset, label)])
+        ws.append(row(*class_labels))
+        ws.append(row((0, "HOURLY BREAKDOWN"), (1, "00:00:00"), (2, 99)))
+        ws.append(row((1, "Totals"), (2, 99)))
+        ws.append(row())
+        ws.append(row((0, "15-MINUTE BREAKDOWN"), (1, "08:00:00"), (2, 1), (3, 2), (16, 3), (17, 4)))
+        ws.append(row((1, "08:15:00"), (4, 5)))
+        ws.append(row((1, "Totals"), (2, 1), (3, 2), (4, 5), (16, 3), (17, 4)))
+
+    parsed = parse_deliverable_file(
+        filename="26-100004-001_Class_Mary L Ct EO 2nd St.xlsx",
+        payload=_workbook_bytes(build),
+    )
+    assert parsed.deliv_type_name == "ATR Volume"
+    assert parsed.parse_summary["format"] == "xlsx_nds_class"
+    assert parsed.parse_summary["row_count"] == 4
+    assert parsed.parse_summary["class_totals"]["FHWA1"] == 4
+    assert parsed.parse_summary["class_totals"]["FHWA2"] == 6
+    assert parsed.direction_json["total_volume"] == 15
+    assert parsed.parse_summary["rows"][0]["interval"] == "2026-05-05T08:00:00"
+    assert parsed.parse_summary["rows"][0]["movement"] == "EB"
+    assert parsed.parse_summary["rows"][0]["class_counts"]["FHWA1"] == 1
+
+
+def test_parse_nyc_vehicle_class_xlsx():
+    def build(wb):
+        ws = wb.active
+        ws.title = "WB"
+        ws.append(["COUNT TYPE:", "VEHICLE CLASSIFICATION"])
+        ws.append(["SEGMENT ID:", "190799"])
+        ws.append(["STATION ID:", None])
+        ws.append(["LOCATION1 (ON):", "New England Thruway WB"])
+        ws.append(["LOCATION2 (FROM):", "Bet Edgemere St"])
+        ws.append(["LOCATION3 (TO):", "Oak Ln"])
+        ws.append(["DIRECTION:", "WB"])
+        ws.append(["FHWA CODE:", 7])
+        ws.append(["BOROUGH CODE:", 2])
+        ws.append(["START DATE:", datetime(2026, 3, 3)])
+        ws.append(["START TIME:", "00:00:00"])
+        ws.append(["END DATE:", datetime(2026, 3, 3)])
+        ws.append(["END TIME:", "23:59:59"])
+        ws.append(["INTERVAL (Min):", "15 MIN"])
+        ws.append([])
+        ws.append([None, None, "VEHICLE CLASSIFICATION COUNTS"])
+        ws.append([])
+        ws.append(["Date", "Start Time", "Class"])
+        ws.append([None, None, "Autos", "Taxi", "Commercial Vehicle"])
+        ws.append([datetime(2026, 3, 3), "08:00:00", 2, 1, 3])
+
+    parsed = parse_deliverable_file(
+        filename="26-360032-163993 Day 1.xlsx",
+        payload=_workbook_bytes(build),
+    )
+    assert parsed.deliv_type_name == "ATR Volume"
+    assert parsed.parse_summary["format"] == "xlsx_nyc_vehicle_class"
+    assert parsed.parse_summary["row_count"] == 1
+    assert parsed.parse_summary["class_totals"]["Autos"] == 2
+    assert parsed.parse_summary["rows"][0]["movement"] == "WB"
+    assert parsed.parse_summary["rows"][0]["class_counts"]["Commercial Vehicle"] == 3
+    assert parsed.bin_category == "class"
+
+
 def test_parse_speed_xlsx():
     def build(wb):
         ws = wb.active
@@ -110,6 +192,21 @@ def test_parse_alg_channel_volume_xlsx():
     assert parsed.parse_summary["format"] == "xlsx_alg_channel_volume"
     assert parsed.parse_summary["row_count"] == 2
     assert parsed.parse_summary["rows"][0]["values"]["VOLUME"] == 12
+
+
+def test_parse_alg_channel_class_xlsx_uses_atr_volume_type():
+    def build(wb):
+        ws = wb.active
+        ws.append(["Date", "Time", "Channel", "Class 1", "Class 2"])
+        ws.append(["01/06/2025", "08:00", 1, 0, 12])
+
+    parsed = parse_deliverable_file(
+        filename="520041000000_E11.xlsx",
+        payload=_workbook_bytes(build),
+    )
+    assert parsed.deliv_type_name == "ATR Volume"
+    assert parsed.parse_summary["format"] == "xlsx_alg_channel_class"
+    assert parsed.bin_category == "class"
 
 
 def test_unknown_xlsx_uses_generic_capture():
