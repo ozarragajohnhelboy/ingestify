@@ -1,4 +1,4 @@
-﻿import { Fragment, useEffect, useState } from "react";
+﻿import { Fragment, useEffect, useMemo, useState } from "react";
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
@@ -7,10 +7,12 @@ import McUploadProgressPanel from "./components/McUploadProgressPanel.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { AuthCredentialsModal } from "./components/AuthCredentialsModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
+import { MetrocountExistingModal } from "./components/MetrocountExistingModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
+import SegmentedTabs from "./components/SegmentedTabs.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
@@ -48,7 +50,6 @@ const APP_SHELL = "w-[75%] max-w-[1500px] min-w-[min(100%,320px)] mx-auto px-4 s
 const PICK_AREA_CLASS =
   "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
 const APP_VERSION = appPackage.version || "unknown";
-
 function formatDurationMs(value) {
   const ms = Number(value) || 0;
   if (ms < 1000) return `${ms} ms`;
@@ -57,79 +58,6 @@ function formatDurationMs(value) {
   const minutes = Math.floor(seconds / 60);
   const remaining = seconds - minutes * 60;
   return `${minutes}m ${remaining.toFixed(1)}s`;
-}
-
-function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
-  const preview = existingFiles.slice(0, 10);
-  const remaining = Math.max(0, existingFiles.length - preview.length);
-  const projectLabel = (row) =>
-    row.project_ref ? metrocountProjectDisplayLabel(row.project_ref) : null;
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center px-4"
-      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
-      onClick={onCancel}
-    >
-      <div
-        className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 className={`text-base font-bold ${theme.text}`}>Existing MetroCount files detected</h2>
-        <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-          The following files already exist in the database. Continuing will add a new
-          version transaction for each file.
-        </p>
-        <ul className={`max-h-52 overflow-y-auto text-xs space-y-1.5 rounded-xl border p-3 ${theme.cardInner}`}>
-          {preview.map((row, index) => (
-            <li key={`${row.file_name}-${index}`} className={`flex flex-wrap items-center gap-2 ${theme.text}`}>
-              <span className="font-mono break-all">{row.file_name}</span>
-              {projectLabel(row) ? (
-                <span className={`text-[10px] ${theme.textMuted}`}>({projectLabel(row)})</span>
-              ) : null}
-              {row.filename_conflict ? (
-                <span className="rounded-full border border-sky-400/60 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
-                  Existing filename
-                </span>
-              ) : null}
-              {row.matched_file_name ? (
-                <span className="rounded-full border border-violet-400/60 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-300">
-                  Duplicate content (matches {row.matched_file_name})
-                </span>
-              ) : null}
-              {row.changes_found ? (
-                <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  Content changed
-                </span>
-              ) : null}
-            </li>
-          ))}
-          {remaining > 0 ? (
-            <li className={`${theme.textMuted}`}>and {remaining} more...</li>
-          ) : null}
-        </ul>
-        <div className="flex gap-3 pt-2">
-          <button
-            type="button"
-            onClick={onConfirm}
-            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
-          >
-            Continue upload
-          </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
-              d
-                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
-                : "border-slate-300 text-slate-600 hover:border-slate-400"
-            }`}
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d, theme }) {
@@ -604,13 +532,15 @@ export default function App() {
               const matched = raw.match(/^([^:]+):\s*(.+)$/);
               const fileName = matched?.[1]?.trim() || `validation-${i + 1}`;
               const reason = matched?.[2]?.trim() || raw || "Validation failed.";
+              const isExistingSkip = reason.includes("already exists in database");
               return {
                 id: `skip-${fileName}-${i}`,
                 fileName,
-                status: "Validation failed",
+                status: isExistingSkip ? "Skipped" : "Validation failed",
                 kind: "UNKNOWN",
                 sourceFormat: metrocountSourceFormat(fileName),
-                isFailed: true,
+                isFailed: !isExistingSkip,
+                isSkippedExisting: isExistingSkip,
                 validation: null,
                 error: reason,
                 technical: "",
@@ -647,6 +577,7 @@ export default function App() {
         <MetrocountExistingModal
           existingFiles={u.metrocountExistingFiles}
           onConfirm={u.onConfirmMetrocountExisting}
+          onSkip={u.onSkipMetrocountExisting}
           onCancel={u.onCancelMetrocountExistingConfirm}
           d={u.d}
           theme={u.theme}
@@ -698,23 +629,22 @@ export default function App() {
         } shadow-sm`}
       >
         <div className={`${APP_SHELL} h-14 flex items-center justify-between`}>
-          <div>
-            <span className={`text-sm font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</span>
-            <span className={`ml-2 text-xs ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
+          <div className="min-w-0 flex items-baseline gap-2">
+            <span className={`text-sm font-bold truncate ${u.theme.text}`}>{u.selectedUploadType.label}</span>
+            <span className={`hidden sm:inline text-xs truncate ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-shrink-0">
             {adUser?.created_by && (
               <span
                 className={`hidden sm:inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border ${
-                  u.d
-                    ? "bg-[#0a1525] border-[#1e3052] text-slate-400"
-                    : "bg-slate-100 border-slate-200 text-slate-500"
+                  u.d ? "bg-[#0a1525] border-[#1e3052] text-slate-400" : "bg-slate-100 border-slate-200 text-slate-500"
                 }`}
                 title={adUser.sam_account_name || adUser.remote_user}
               >
                 {adUser.created_by}
               </span>
             )}
+            <div className={`h-4 w-px ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`} />
             <button
               type="button"
               onClick={() => u.setIsDarkMode((v) => !v)}
@@ -732,33 +662,18 @@ export default function App() {
       </header>
 
       <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
-        <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
-          <div className="flex items-stretch gap-2">
-            {visibleUploadTabs.map((tab) => {
-              const active = tab.id === u.activeUploadTab;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => u.onSwitchUploadTab(tab.id)}
-                  className={`flex-1 min-w-0 rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
-                    active
-                      ? u.d
-                        ? "border-blue-500 bg-blue-950/40"
-                        : "border-blue-500 bg-blue-50"
-                      : u.d
-                        ? "border-[#1e3052] hover:border-blue-500/60"
-                        : "border-slate-200 hover:border-blue-300"
-                  }`}
-                  aria-pressed={active}
-                >
-                  <p className={`text-sm font-bold ${u.theme.text}`}>{tab.short}</p>
-                  <p className={`text-xs mt-1 ${u.theme.textSub}`}>{tab.label}</p>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+      <section className={`rounded-2xl border p-3 transition-all duration-200 ${u.theme.card}`}>
+        <SegmentedTabs
+          tabs={visibleUploadTabs.map((tab) => ({
+            id: tab.id,
+            label: tab.short,
+            title: tab.label,
+          }))}
+          activeId={u.activeUploadTab}
+          onChange={u.onSwitchUploadTab}
+          d={u.d}
+        />
+      </section>
 
         <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
           {isUnifiedAnalyticsTab ? (
@@ -2268,35 +2183,20 @@ export default function App() {
 
             {u.isTrjUpload && u.dbValidationOpen ? (
               <div className="space-y-3">
-                <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
-                  {[
+                <SegmentedTabs
+                  tabs={[
                     { id: "results", label: "File Results" },
-                    { id: "analytics", label: "Analytics", disabled: !showTrjAnalytics },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      disabled={tab.disabled}
-                      onClick={() => setTrjResultTab(tab.id)}
-                      className={`flex-1 text-xs font-semibold py-2 px-3 transition-colors ${
-                        tab.disabled
-                          ? u.d ? "text-slate-600 cursor-not-allowed" : "text-slate-300 cursor-not-allowed"
-                          : trjResultTab === tab.id
-                            ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
-                            : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                      }`}
-                    >
-                      {tab.label}
-                      {tab.id === "analytics" && showTrjAnalytics && (
-                        <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
-                          trjResultTab === "analytics"
-                            ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
-                            : u.d ? "border-slate-600/50 text-slate-500" : "border-slate-200 text-slate-400"
-                        }`}>{trjAnalyticsRows.length}</span>
-                      )}
-                    </button>
-                  ))}
-                </div>
+                    {
+                      id: "analytics",
+                      label: "Analytics",
+                      disabled: !showTrjAnalytics,
+                      badge: showTrjAnalytics ? trjAnalyticsRows.length : null,
+                    },
+                  ]}
+                  activeId={trjResultTab}
+                  onChange={setTrjResultTab}
+                  d={u.d}
+                />
 
                 {trjResultTab === "results" || !showTrjAnalytics ? (
                   <TrjDbValidationPanel
@@ -2327,36 +2227,20 @@ export default function App() {
                     </div>
                   ) : null}
                   {/* Results / Analytics tab selector */}
-                  <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
-                    {[
+                  <SegmentedTabs
+                    tabs={[
                       { id: "results", label: "File Results" },
-                      { id: "analytics", label: "Analytics", disabled: !showAnalytics },
-                    ].map((tab) => (
-                      <button
-                        key={tab.id}
-                        disabled={tab.disabled}
-                        onClick={() => setMcResultTab(tab.id)}
-                        className={`flex-1 text-xs font-semibold py-2 px-3 transition-colors ${
-                          tab.disabled
-                            ? u.d ? "text-slate-600 cursor-not-allowed" : "text-slate-300 cursor-not-allowed"
-                            : mcResultTab === tab.id
-                              ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
-                              : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                        }`}
-                      >
-                        {tab.label}
-                        {tab.id === "analytics" && showAnalytics && (
-                          <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
-                            mcResultTab === "analytics"
-                              ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
-                              : u.d ? "border-slate-600/50 text-slate-500" : "border-slate-200 text-slate-400"
-                          }`}>
-                            {analyticsRows.length}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
+                      {
+                        id: "analytics",
+                        label: "Analytics",
+                        disabled: !showAnalytics,
+                        badge: showAnalytics ? analyticsRows.length : null,
+                      },
+                    ]}
+                    activeId={mcResultTab}
+                    onChange={setMcResultTab}
+                    d={u.d}
+                  />
 
                   {/* ── Results tab ─────────────────────────────────────── */}
                   {mcResultTab === "results" && (

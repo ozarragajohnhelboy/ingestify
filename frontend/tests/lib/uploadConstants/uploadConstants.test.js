@@ -3,6 +3,7 @@ import {
   METROCOUNT_NO_PROJECT_ID,
   isMetrocountLocationOnlyGroup,
   metrocountProjectDisplayLabel,
+  metrocountUploadContentScopeKey,
   metrocountUploadScopeKey,
   resolveMetrocountProjectRef,
 } from "@/lib/uploadConstants.js";
@@ -28,6 +29,12 @@ describe("metrocountUploadScopeKey", () => {
 
   it("returns empty string without filename", () => {
     expect(metrocountUploadScopeKey("26-430064", "")).toBe("");
+  });
+});
+
+describe("metrocountUploadContentScopeKey", () => {
+  it("scopes unchanged content by project and hash", () => {
+    expect(metrocountUploadContentScopeKey("NO_PROJ_ID", "AbC123")).toBe("NO_PROJ_ID:hash:abc123");
   });
 });
 
