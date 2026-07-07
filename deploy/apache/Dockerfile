@@ -8,8 +8,6 @@ RUN dnf install -y epel-release \
         mod_auth_gssapi \
         krb5-workstation \
         gettext \
-        openssl \
-        curl \
     && dnf clean all \
     && mkdir -p /etc/httpd/conf/keytabs /etc/httpd/templates /etc/httpd/ssl /var/log/httpd
 
