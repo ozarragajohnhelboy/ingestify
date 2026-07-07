@@ -154,14 +154,15 @@ def infer_deliv_bin_from_filename(filename: str) -> tuple[str, str] | None:
 
 
 def _normalize_fhwa_bin_name(raw: str) -> tuple[str, str]:
-    text_value = str(raw or "").strip().upper()
+    raw_text = str(raw or "").strip()
+    text_value = raw_text.upper().replace("_", " ")
     match = re.fullmatch(r"FHWA\s*(\d{1,2})", text_value)
     if match:
         return "fhwa", f"FHWA {int(match.group(1))}"
     match = re.fullmatch(r"CLASS\s*(\d{1,2})", text_value)
     if match:
         return "class", f"Class {int(match.group(1))}"
-    return "fhwa", text_value.title()
+    return "class", raw_text.replace("_", " ").title()
 
 
 def register_bins_from_parse_summary(conn: Any, parse_summary: dict[str, Any] | None) -> None:

@@ -26,6 +26,8 @@ services:
       dockerfile: Dockerfile
     ports:
       - "${BACKEND_PORT:-10010}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       - .env
     environment:

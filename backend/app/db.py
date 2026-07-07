@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -13,13 +15,45 @@ class Base(DeclarativeBase):
     pass
 
 
+def _running_in_container() -> bool:
+    return Path("/.dockerenv").exists()
+
+
+def _rewrite_container_localhost(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.hostname not in {"localhost", "127.0.0.1"}:
+        return url
+    if not _running_in_container():
+        return url
+
+    userinfo = ""
+    if parsed.username:
+        userinfo = parsed.username
+        if parsed.password:
+            userinfo += f":{parsed.password}"
+        userinfo += "@"
+    host = "host.docker.internal"
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    return urlunsplit(
+        (
+            parsed.scheme,
+            f"{userinfo}{host}",
+            parsed.path,
+            parsed.query,
+            parsed.fragment,
+        )
+    )
+
+
 def _normalize_database_url(url: str) -> str:
     value = url.strip()
     if value.startswith("postgres://"):
-        return "postgresql+psycopg2://" + value[len("postgres://") :]
+        value = "postgresql+psycopg2://" + value[len("postgres://") :]
+        return _rewrite_container_localhost(value)
     if value.startswith("postgresql://") and "+" not in value.split("://", 1)[0]:
-        return "postgresql+psycopg2://" + value[len("postgresql://") :]
-    return value
+        value = "postgresql+psycopg2://" + value[len("postgresql://") :]
+    return _rewrite_container_localhost(value)
 
 
 @lru_cache

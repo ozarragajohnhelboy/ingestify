@@ -33,6 +33,7 @@ _MOVEMENT_LIKE = re.compile(
     re.IGNORECASE,
 )
 _CLASS_COL_RE = re.compile(r"^class\s*(\d{1,2})$", re.IGNORECASE)
+_HASH_CLASS_RE = re.compile(r"^#\s*(\d{1,2})$", re.IGNORECASE)
 _TMC_PERIOD_LABELS = frozenset({"AM", "NOON", "PM", "MD", "MIDNIGHT"})
 _TMC_METADATA_LABELS = {
     "project id": "project_id",
@@ -43,6 +44,16 @@ _TMC_METADATA_LABELS = {
     "ns/ew streets": "streets",
 }
 _TIME_ONLY_RE = re.compile(r"^\d{1,2}:\d{2}(:\d{2})?$")
+_DIRECTION_LABELS = {
+    "NORTHBOUND": "NB",
+    "SOUTHBOUND": "SB",
+    "EASTBOUND": "EB",
+    "WESTBOUND": "WB",
+    "NB": "NB",
+    "SB": "SB",
+    "EB": "EB",
+    "WB": "WB",
+}
 
 
 def _clean_header(value: Any) -> str:
@@ -51,6 +62,15 @@ def _clean_header(value: Any) -> str:
 
 def _clean_upper(value: Any) -> str:
     return _clean_header(value).upper()
+
+
+def _metadata_key(value: Any) -> str:
+    return _clean_header(value).rstrip(":").strip().lower()
+
+
+def _normalize_direction_label(value: Any) -> str | None:
+    label = _clean_upper(value).strip(":")
+    return _DIRECTION_LABELS.get(label)
 
 
 def _serialize_cell(value: Any) -> Any:
@@ -157,7 +177,7 @@ def _project_code(filename: str, hint: str | None) -> str | None:
 def _load_openpyxl(payload: bytes):
     import openpyxl
 
-    return openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
+    return openpyxl.load_workbook(io.BytesIO(payload), data_only=True, read_only=True)
 
 
 def _sheet_matrix(ws) -> list[list[Any]]:
@@ -277,7 +297,7 @@ def _parse_alg_channel_matrix(
 
     rows_out, truncated = _truncate_rows(interval_rows)
     return ParsedDeliverable(
-        deliv_type_name=_deliv_type_from_filename(filename),
+        deliv_type_name="ATR Volume" if is_class else _deliv_type_from_filename(filename),
         project_code=_project_code(filename, project_hint),
         study_date=_norm_study_date(first_interval),
         interval=_norm_study_date(first_interval),
@@ -321,6 +341,38 @@ def _extract_tmc_metadata(rows: list[list[Any]], *, max_rows: int = 30) -> dict[
                     metadata[field] = _serialize_cell(value)
                     break
     return metadata
+
+
+def _extract_adjacent_metadata(rows: list[list[Any]], *, max_rows: int = 20) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    for row in rows[:max_rows]:
+        for col_idx, cell in enumerate(row):
+            label = _metadata_key(cell)
+            if not label:
+                continue
+            if col_idx + 1 >= len(row):
+                continue
+            value = row[col_idx + 1]
+            if value in (None, ""):
+                continue
+            metadata[label] = _serialize_cell(value)
+    return metadata
+
+
+def _metadata_value(metadata: dict[str, Any], *labels: str) -> Any:
+    for label in labels:
+        value = metadata.get(label)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _interval_minutes_from_metadata(value: Any, default: int = 15) -> int:
+    text = _clean_header(value)
+    match = re.search(r"\d+", text)
+    if match:
+        return int(match.group(0))
+    return default
 
 
 def _find_tmc_movement_header_rows(rows: list[list[Any]]) -> list[tuple[int, dict[str, int]]]:
@@ -749,7 +801,65 @@ def _find_fhwa_header(rows: list[list[Any]]) -> tuple[int, int, list[str]] | Non
     return None
 
 
-def _parse_class_workbook(wb, *, filename: str, project_hint: str | None) -> ParsedDeliverable | None:
+def _class_primary_bin(class_totals: dict[str, int], *, default_category: str = "fhwa") -> tuple[str, str | None]:
+    if not class_totals:
+        return default_category, None
+    top_class = max(class_totals.items(), key=lambda item: int(item[1] or 0))[0]
+    upper = top_class.upper().replace("_", " ")
+    match = re.fullmatch(r"FHWA\s*(\d{1,2})", upper)
+    if match:
+        return "fhwa", f"FHWA {int(match.group(1))}"
+    match = re.fullmatch(r"CLASS\s*(\d{1,2})", upper)
+    if match:
+        return "class", f"Class {int(match.group(1))}"
+    return default_category, top_class.replace("_", " ").title()
+
+
+def _build_class_deliverable(
+    *,
+    filename: str,
+    project_hint: str | None,
+    format_name: str,
+    interval_rows: list[dict[str, Any]],
+    movement_totals: dict[str, int],
+    class_totals: dict[str, int],
+    first_interval: datetime | None,
+    interval_minutes: int,
+    sheets_parsed: list[str],
+    metadata: dict[str, Any] | None = None,
+    bin_category: str = "fhwa",
+) -> ParsedDeliverable:
+    rows_out, truncated = _truncate_rows(interval_rows)
+    primary_bin_category, primary_bin_name = _class_primary_bin(
+        class_totals,
+        default_category=bin_category,
+    )
+    summary: dict[str, Any] = {
+        "format": format_name,
+        "sheets": sheets_parsed,
+        "class_totals": dict(sorted(class_totals.items())),
+        "interval_type_name": _interval_type_name(interval_minutes),
+        "row_count": len(interval_rows),
+        "rows": rows_out,
+        "rows_truncated": truncated,
+    }
+    if metadata:
+        summary["metadata"] = metadata
+    return ParsedDeliverable(
+        deliv_type_name="ATR Volume",
+        project_code=_project_code(filename, project_hint),
+        study_date=_norm_study_date(first_interval),
+        interval=_norm_study_date(first_interval),
+        interval_minutes=interval_minutes,
+        bin_category=primary_bin_category,
+        bin_name=primary_bin_name,
+        direction_name=_layout_direction_name(movement_totals),
+        direction_json=_movement_payload(movement_totals),
+        parse_summary=summary,
+    )
+
+
+def _parse_fhwa_class_workbook(wb, *, filename: str, project_hint: str | None) -> ParsedDeliverable | None:
     movement_totals: dict[str, int] = defaultdict(int)
     class_totals: dict[str, int] = defaultdict(int)
     interval_rows: list[dict[str, Any]] = []
@@ -809,31 +919,234 @@ def _parse_class_workbook(wb, *, filename: str, project_hint: str | None) -> Par
     if not sheets_parsed:
         return None
 
-    rows_out, truncated = _truncate_rows(interval_rows)
-    primary_bin_name: str | None = None
-    if class_totals:
-        top_class = max(class_totals.items(), key=lambda item: int(item[1] or 0))[0]
-        primary_bin_name = f"FHWA {top_class.replace('FHWA', '').strip()}" if "FHWA" in top_class.upper() else top_class.title()
-    return ParsedDeliverable(
-        deliv_type_name=_deliv_type_from_filename(filename),
-        project_code=_project_code(filename, project_hint),
-        study_date=_norm_study_date(first_interval),
-        interval=_norm_study_date(first_interval),
+    return _build_class_deliverable(
+        filename=filename,
+        project_hint=project_hint,
+        format_name="xlsx_class",
+        interval_rows=interval_rows,
+        movement_totals=movement_totals,
+        class_totals=class_totals,
+        first_interval=first_interval,
         interval_minutes=15,
+        sheets_parsed=sheets_parsed,
         bin_category="fhwa",
-        bin_name=primary_bin_name,
-        direction_name=_layout_direction_name(movement_totals),
-        direction_json=_movement_payload(movement_totals),
-        parse_summary={
-            "format": "xlsx_class",
-            "sheets": sheets_parsed,
-            "class_totals": dict(sorted(class_totals.items())),
-            "interval_type_name": _interval_type_name(15),
-            "row_count": len(interval_rows),
-            "rows": rows_out,
-            "rows_truncated": truncated,
-        },
     )
+
+
+def _find_nds_class_blocks(rows: list[list[Any]]) -> tuple[int, list[tuple[str, dict[str, int]]]] | None:
+    for row_idx, row in enumerate(rows[:15]):
+        if row_idx + 1 >= len(rows):
+            continue
+        labels = [_clean_header(cell) for cell in row]
+        class_row = rows[row_idx + 1]
+        blocks: list[tuple[str, dict[str, int]]] = []
+        for col_idx, label in enumerate(labels):
+            direction = _normalize_direction_label(label)
+            if not direction:
+                continue
+            class_cols: dict[str, int] = {}
+            for class_col_idx in range(col_idx, len(class_row)):
+                match = _HASH_CLASS_RE.match(_clean_header(class_row[class_col_idx]))
+                if not match:
+                    if class_cols:
+                        break
+                    continue
+                class_cols[f"FHWA{int(match.group(1))}"] = class_col_idx
+            if class_cols:
+                blocks.append((direction, class_cols))
+        if blocks:
+            return row_idx, blocks
+    return None
+
+
+def _first_time_value(row: list[Any]) -> Any:
+    for value in row[:3]:
+        if _is_time_only_value(value):
+            return value
+    return None
+
+
+def _parse_nds_class_workbook(wb, *, filename: str, project_hint: str | None) -> ParsedDeliverable | None:
+    movement_totals: dict[str, int] = defaultdict(int)
+    class_totals: dict[str, int] = defaultdict(int)
+    interval_rows: list[dict[str, Any]] = []
+    first_interval: datetime | None = None
+    sheets_parsed: list[str] = []
+    metadata_by_sheet: dict[str, dict[str, Any]] = {}
+
+    for sheet_name in wb.sheetnames:
+        rows = _sheet_matrix(wb[sheet_name])
+        header = _find_nds_class_blocks(rows)
+        if not header:
+            continue
+        _, class_blocks = header
+        detail_start_idx = next(
+            (
+                idx
+                for idx, row in enumerate(rows)
+                if _clean_upper(row[0] if row else "") == "15-MINUTE BREAKDOWN"
+            ),
+            None,
+        )
+        if detail_start_idx is None:
+            continue
+
+        metadata = _extract_adjacent_metadata(rows)
+        sheet_date = _coerce_datetime(_metadata_value(metadata, "date"))
+        if metadata:
+            metadata_by_sheet[sheet_name] = metadata
+        sheets_parsed.append(sheet_name)
+
+        for row in rows[detail_start_idx:]:
+            label = _clean_upper(row[1] if len(row) > 1 else "")
+            if label in {"TOTALS", "% OF TOTALS"}:
+                break
+            time_val = _first_time_value(row)
+            if time_val is None:
+                continue
+            interval = _combine_date_time(sheet_date, time_val) if sheet_date else _coerce_datetime(time_val)
+            if interval and first_interval is None:
+                first_interval = interval
+            for movement, class_cols in class_blocks:
+                class_counts: dict[str, int] = {}
+                row_total = 0
+                for class_name, col_idx in class_cols.items():
+                    count = _int_count(row[col_idx] if col_idx < len(row) else None)
+                    if count:
+                        class_counts[class_name] = count
+                        class_totals[class_name] += count
+                        row_total += count
+                movement_totals[movement] += row_total
+                interval_rows.append(
+                    {
+                        "sheet": sheet_name,
+                        "movement": movement,
+                        "interval": _serialize_cell(interval),
+                        "class_counts": class_counts,
+                        "row_total": row_total,
+                    }
+                )
+
+    if not sheets_parsed:
+        return None
+
+    return _build_class_deliverable(
+        filename=filename,
+        project_hint=project_hint,
+        format_name="xlsx_nds_class",
+        interval_rows=interval_rows,
+        movement_totals=movement_totals,
+        class_totals=class_totals,
+        first_interval=first_interval,
+        interval_minutes=15,
+        sheets_parsed=sheets_parsed,
+        metadata={"sheets": metadata_by_sheet} if metadata_by_sheet else None,
+        bin_category="fhwa",
+    )
+
+
+def _parse_nyc_vehicle_class_workbook(wb, *, filename: str, project_hint: str | None) -> ParsedDeliverable | None:
+    movement_totals: dict[str, int] = defaultdict(int)
+    class_totals: dict[str, int] = defaultdict(int)
+    interval_rows: list[dict[str, Any]] = []
+    first_interval: datetime | None = None
+    sheets_parsed: list[str] = []
+    metadata_by_sheet: dict[str, dict[str, Any]] = {}
+    interval_minutes = 15
+
+    for sheet_name in wb.sheetnames:
+        rows = _sheet_matrix(wb[sheet_name])
+        metadata = _extract_adjacent_metadata(rows)
+        if _clean_upper(_metadata_value(metadata, "count type")) != "VEHICLE CLASSIFICATION":
+            continue
+
+        header_idx = None
+        date_col = time_col = None
+        class_cols: list[tuple[int, str]] = []
+        for row_idx, row in enumerate(rows):
+            uppers = [_clean_upper(cell) for cell in row]
+            if "DATE" not in uppers or "START TIME" not in uppers or "CLASS" not in uppers:
+                continue
+            if row_idx + 1 >= len(rows):
+                continue
+            date_col = uppers.index("DATE")
+            time_col = uppers.index("START TIME")
+            class_col = uppers.index("CLASS")
+            class_cols = [
+                (col_idx, _clean_header(value))
+                for col_idx, value in enumerate(rows[row_idx + 1][class_col:], start=class_col)
+                if _clean_header(value)
+            ]
+            if class_cols:
+                header_idx = row_idx
+                break
+
+        if header_idx is None or date_col is None or time_col is None or not class_cols:
+            continue
+
+        direction = _normalize_direction_label(_metadata_value(metadata, "direction")) or _clean_upper(sheet_name)
+        interval_minutes = _interval_minutes_from_metadata(
+            _metadata_value(metadata, "interval (min)"),
+            default=interval_minutes,
+        )
+        if metadata:
+            metadata_by_sheet[sheet_name] = metadata
+        sheets_parsed.append(sheet_name)
+
+        for row in rows[header_idx + 2 :]:
+            if not row or all(cell in (None, "") for cell in row):
+                continue
+            interval = _combine_date_time(
+                row[date_col] if date_col < len(row) else None,
+                row[time_col] if time_col < len(row) else None,
+            )
+            if interval is None:
+                continue
+            if first_interval is None:
+                first_interval = interval
+            class_counts: dict[str, int] = {}
+            row_total = 0
+            for col_idx, class_name in class_cols:
+                count = _int_count(row[col_idx] if col_idx < len(row) else None)
+                if count:
+                    class_counts[class_name] = count
+                    class_totals[class_name] += count
+                    row_total += count
+            movement_totals[direction] += row_total
+            interval_rows.append(
+                {
+                    "sheet": sheet_name,
+                    "movement": direction,
+                    "interval": _serialize_cell(interval),
+                    "class_counts": class_counts,
+                    "row_total": row_total,
+                }
+            )
+
+    if not sheets_parsed:
+        return None
+
+    return _build_class_deliverable(
+        filename=filename,
+        project_hint=project_hint,
+        format_name="xlsx_nyc_vehicle_class",
+        interval_rows=interval_rows,
+        movement_totals=movement_totals,
+        class_totals=class_totals,
+        first_interval=first_interval,
+        interval_minutes=interval_minutes,
+        sheets_parsed=sheets_parsed,
+        metadata={"sheets": metadata_by_sheet} if metadata_by_sheet else None,
+        bin_category="class",
+    )
+
+
+def _parse_class_workbook(wb, *, filename: str, project_hint: str | None) -> ParsedDeliverable | None:
+    for parser in (_parse_fhwa_class_workbook, _parse_nds_class_workbook, _parse_nyc_vehicle_class_workbook):
+        parsed = parser(wb, filename=filename, project_hint=project_hint)
+        if parsed:
+            return parsed
+    return None
 
 
 def _is_speed_sheet(rows: list[list[Any]]) -> bool:
