@@ -1787,7 +1787,11 @@ export default function App() {
             )}
 
             {u.bannerAlert && (
-              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.errBox}`}>
+              <div
+                className={`rounded-xl border px-4 py-3 text-sm ${
+                  u.bannerAlert.severity === "warning" ? u.theme.warning : u.theme.errBox
+                }`}
+              >
                 <div className="flex gap-2">
                   <span className="font-bold flex-shrink-0">!</span>
                   <div className="min-w-0 flex-1 space-y-2">
