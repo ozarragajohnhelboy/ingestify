@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.deliverable.deliverable_parse import parse_deliverable_file
+from app.deliverable.deliverable_row_capture import capture_appendix_rows
 from app.models.db import (
     CfgDeliverableConfig,
     DimDelivDirection,
@@ -194,6 +195,7 @@ def plot_deliverable_files(
         register_bins_from_parse_summary(db.connection(), parsed.parse_summary)
         bin_category, bin_name = resolve_deliv_bin(parsed, filename=name)
         bin_type_id = _lookup_bin_type_id(db, bin_category, bin_name)
+        row_capture = capture_appendix_rows(filename=name, payload=payload)
 
         appendix_json = {
             "size_bytes": len(payload),
@@ -201,7 +203,19 @@ def plot_deliverable_files(
             "request_id": request_id,
             "location_index": parsed.location_index,
             "parse": parsed.parse_summary,
-            "rows": (parsed.parse_summary or {}).get("rows"),
+            "row_standard": {
+                "version": 1,
+                "description": "Universal source-row capture. Each row uses the same keys across deliverable types.",
+                "schema": row_capture.get("row_schema"),
+            },
+            "row_capture": {
+                "format": row_capture.get("format"),
+                "row_count": row_capture.get("row_count"),
+                "sheet_count": row_capture.get("sheet_count"),
+                "sheets": row_capture.get("sheets"),
+                "note": row_capture.get("note"),
+            },
+            "rows": row_capture.get("rows"),
             "direction": parsed.direction_json,
         }
 
