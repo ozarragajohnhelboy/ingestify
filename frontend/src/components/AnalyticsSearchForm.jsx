@@ -11,8 +11,9 @@ export default function AnalyticsSearchForm({
   theme,
   showLocationId = true,
   title = "Data Analytics Explorer",
-  subtitle = "Search by project id and location id:",
+  subtitle = "Search by project id and location/custom id:",
   projectPlaceholder = "26-430064",
+  locationLabel = "Location ID",
   locationPlaceholder = "001",
   buttonLabel = "Search Analytics",
 }) {
@@ -56,7 +57,7 @@ export default function AnalyticsSearchForm({
         </div>
         {showLocationId ? (
           <div className="sm:col-span-1">
-            <p className={`text-xs font-semibold uppercase tracking-wider mb-1 ${theme.textMuted}`}>Location ID</p>
+            <p className={`text-xs font-semibold uppercase tracking-wider mb-1 ${theme.textMuted}`}>{locationLabel}</p>
             <input
               value={locationId}
               onChange={(event) => onLocationIdChange?.(event.target.value)}

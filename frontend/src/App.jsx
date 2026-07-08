@@ -34,8 +34,8 @@ import {
 import { extractMcLocIndexFromFilename } from "./components/mcAnalytics/utils.js";
 import {
   parseProjectInput,
-  sanitizeDecimalLocationIdInput,
   sanitizeProjectIdInput,
+  sanitizeTrjIdInput,
 } from "./lib/uploadClassification.js";
 import { buildTrjAnalyticsRows } from "./lib/trjAnalyticsRows.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
@@ -977,8 +977,12 @@ export default function App() {
                 <input
                   type="text"
                   value={u.projectId}
-                  onChange={(e) => u.setProjectId(sanitizeProjectIdInput(e.target.value))}
-                  placeholder="e.g. 26-360050"
+                  onChange={(e) => u.setProjectId(
+                    u.isTrjUpload
+                      ? sanitizeTrjIdInput(e.target.value)
+                      : sanitizeProjectIdInput(e.target.value)
+                  )}
+                  placeholder={u.isTrjUpload ? "e.g. 26-360050 or ABC-123" : "e.g. 26-360050"}
                   className={`${u.inputCls} ${
                     u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
                   }`}
@@ -993,9 +997,17 @@ export default function App() {
                 )}
                 {u.projectId.trim() && !u.projectIdValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Use digits only: <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                    <span className="font-mono">26-360050</span>) or{" "}
-                    <span className="font-mono">26-360050-001</span> with a numeric extension. No letters.
+                    {u.isTrjUpload ? (
+                      <>
+                        Use letters, numbers, and hyphens only.
+                      </>
+                    ) : (
+                      <>
+                        Use digits only: <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
+                        <span className="font-mono">26-360050</span>) or{" "}
+                        <span className="font-mono">26-360050-001</span> with a numeric extension. No letters.
+                      </>
+                    )}
                   </p>
                 )}
               </div>
@@ -1008,10 +1020,8 @@ export default function App() {
                   <input
                     type="text"
                     value={u.locationId}
-                    onChange={(e) => u.setLocationId(sanitizeDecimalLocationIdInput(e.target.value))}
-                    placeholder="e.g. 360050 or 001"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
+                    onChange={(e) => u.setLocationId(sanitizeTrjIdInput(e.target.value))}
+                    placeholder="e.g. 001 or LOC-ABC"
                     className={`${u.inputCls} ${
                       u.loading ? "cursor-not-allowed opacity-60" : ""
                     }`}
@@ -1020,7 +1030,7 @@ export default function App() {
                   />
                   {u.locationId.trim() && !u.locationIdValid && (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                      Use decimal digits only, for example <span className="font-mono">001</span>.
+                      Use letters, numbers, and hyphens only.
                     </p>
                   )}
                 </div>
@@ -2076,7 +2086,7 @@ export default function App() {
                 )}
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Process stays disabled until Project ID is valid and Location / Custom ID contains digits only.
+                    Process stays disabled until Project ID and Location / Custom ID use only letters, numbers, and hyphens.
                   </p>
                 )}
                 {u.isTrjUpload && u.destinationReady && !u.trjSourceReady && (

@@ -26,6 +26,7 @@ from app.trj.trj_jobs import (
     find_trj_blobs,
     no_trj_files_message,
 )
+from app.trj.trj_identity import validate_trj_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,12 @@ def _create_trj_ingest_run(
     session = session_factory()
     try:
         _set_postgres_local_timeouts(session)
-        project = job_trans_store.ensure_project(session, project_id, created_by=created_by)
+        project = job_trans_store.ensure_project(
+            session,
+            project_id,
+            created_by=created_by,
+            parse_project_ref=False,
+        )
         run = DimJobTrans(
             trans_id=run_id,
             parent_trans_id=None,
@@ -111,7 +117,12 @@ def _prepare_trj_base_dimension_context(
     session = session_factory()
     try:
         _set_postgres_local_timeouts(session)
-        project = job_trans_store.ensure_project(session, project_id, created_by=created_by)
+        project = job_trans_store.ensure_project(
+            session,
+            project_id,
+            created_by=created_by,
+            parse_project_ref=False,
+        )
         loc_id = job_trans_store.ensure_trj_loc_id(
             session,
             project_ref=project.proj_id if project else project_id,
@@ -171,12 +182,8 @@ async def ingest_trj_files_async(
 ) -> dict[str, Any]:
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
-    project_id = str(project_id or "").strip()
-    location_id = str(location_id or "").strip()
-    if not project_id:
-        raise ValueError("Project ID is required.")
-    if not location_id:
-        raise ValueError("Location / Custom ID is required.")
+    project_id = validate_trj_identifier(project_id, "Project ID")
+    location_id = validate_trj_identifier(location_id, "Location / Custom ID")
 
     source_prefix_values = [
         _normalize_prefix(p)
