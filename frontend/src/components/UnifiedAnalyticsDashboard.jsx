@@ -136,9 +136,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         loading={loading}
         d={d}
         theme={theme}
-        projectPlaceholder="26-430064 or ABC-123"
+        projectPlaceholder="26-360050 or 26-NYS72"
         locationLabel="Location / Custom ID"
-        locationPlaceholder="001 or LOC-ABC"
+        locationPlaceholder="001"
       />
 
       {error ? (
