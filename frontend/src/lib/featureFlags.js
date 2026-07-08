@@ -28,7 +28,7 @@ export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 export const DATA_ANALYTICS_EXPLORER_ENABLED = false;
 
 /** Final deliverable upload tab (files only → tbl_deliverable). */
-export const DELIVERABLE_UPLOAD_ENABLED = true;
+export const DELIVERABLE_UPLOAD_ENABLED = false;
 
 /**
  * MetroCount analytics export formats.
