@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildBtDestinationPrefix,
+  extractMalformedProjectIdToken,
   extractProjectCodeFromPath,
+  findCsvFilesWithMalformedProjectId,
   findFilesWithProjectCodeMismatch,
   getMixedProjectCodesSummary,
   isDecimalLocationIdInput,
@@ -111,6 +113,30 @@ describe("extractProjectCodeFromPath", () => {
 
   it("prefers filename project code over folder", () => {
     expect(extractProjectCodeFromPath("26-450017/Cars/25-140415 Bikes-001.csv")).toBe("25-140415");
+  });
+});
+
+describe("malformed project id detection", () => {
+  it("flags project ids with too few digits", () => {
+    expect(extractMalformedProjectIdToken("26-30014 Bikes-001.csv")).toBe("26-30014");
+  });
+
+  it("flags project ids with letters", () => {
+    // Prefer shortest invalid YY-N... token when mixed digits+letters are present.
+    expect(extractMalformedProjectIdToken("26-0234JI Bikes-001.csv")).toBe("26-0234");
+  });
+
+  it("ignores valid project ids", () => {
+    expect(extractMalformedProjectIdToken("26-430064 Bikes-001.csv")).toBeNull();
+  });
+
+  it("finds csv files with malformed project ids in a folder selection", () => {
+    const rows = findCsvFilesWithMalformedProjectId([
+      { relativePath: "26-30014/Cars/26-30014 Bikes-001.csv" },
+      { relativePath: "26-430064/Cars/26-430064 Bikes-001.csv" },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].projectIdHint).toBe("26-30014");
   });
 });
 

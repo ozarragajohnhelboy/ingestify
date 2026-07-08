@@ -285,6 +285,7 @@ def process_metrocount_payload(
     created_by: str | None = None,
     job_trans_id: str | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    force_new_version: bool = False,
 ) -> dict[str, Any]:
     def _report_progress(phase: str, percent: int) -> None:
         if progress_callback is None:
@@ -450,7 +451,7 @@ def process_metrocount_payload(
             selection_signature=selection_signature,
             exclude_trans_id=exclude_trans_id,
         )
-        if unchanged_upload is not None:
+        if unchanged_upload is not None and not force_new_version:
             response = _duplicate_response(
                 db=db,
                 result=result,
@@ -474,6 +475,8 @@ def process_metrocount_payload(
             content_hash=content_hash,
             selection_signature=selection_signature,
         )
+        if force_new_version and prior_upload is not None and not appended:
+            appended = True
 
         source = {
             "object_name": filename,

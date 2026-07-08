@@ -16,3 +16,6 @@ auth-server/coverage/
 .DS_Store
 deploy/apache/keytab/*.keytab
 deploy/apache/krb5.conf
+deploy/apache/ssl/*.crt
+deploy/apache/ssl/*.key
+!deploy/apache/ssl/.gitkeep

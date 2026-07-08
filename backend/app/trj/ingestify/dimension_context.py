@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.services import job_trans_store
+from app.trj.trj_identity import normalize_trj_identifier, validate_trj_identifier
 from app.trj.ingestify.trj_parser import TrjUploadForm
 
 
@@ -19,8 +20,8 @@ def prepare_trj_dimension_context(
     location_id: str | None = None,
     base_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    project_code = (project_id or "").strip()
-    location_code = (location_id or "").strip()
+    project_code = normalize_trj_identifier(project_id)
+    location_code = normalize_trj_identifier(location_id)
     zone_ids: dict[str, uuid.UUID] = {}
     vehicle_type_ids: dict[str, uuid.UUID] = {}
     proj_id: uuid.UUID | None = None
@@ -40,11 +41,18 @@ def prepare_trj_dimension_context(
         proj_id = base_context.get("proj_id")
         loc_id = base_context.get("loc_id")
     else:
-        project = job_trans_store.ensure_project(db, project_code, created_by=created_by)
+        project_code = validate_trj_identifier(project_code, "Project ID")
+        location_code = validate_trj_identifier(location_code, "Location / Custom ID")
+        project = job_trans_store.ensure_project(
+            db,
+            project_code,
+            created_by=created_by,
+            parse_project_ref=False,
+        )
         proj_id = project.proj_id if project else None
         loc_id = job_trans_store.ensure_trj_loc_id(
             db,
-            project_ref=project_code,
+            project_ref=project.proj_id if project else project_code,
             location_index=location_code,
         )
 

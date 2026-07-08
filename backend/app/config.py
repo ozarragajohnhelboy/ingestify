@@ -111,7 +111,7 @@ class Settings(BaseSettings):
     db_secret_name: str = ""
     database_url: str = ""
     db_schema: str = "public"
-    deliverables_schema: str = "deliverables"
+    deliverables_schema: str = ""  # unused; deliverables live in db_schema
     database_pool_size: int = 100
     database_max_overflow: int = 20
     database_pool_timeout_sec: int = 60

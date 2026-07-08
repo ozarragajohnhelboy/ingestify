@@ -18,6 +18,7 @@ from google.api_core.exceptions import NotFound
 
 from app.config import get_settings
 from app.services.gcs_client import get_gcs_client
+from app.trj.trj_identity import normalize_trj_identifier
 from app.trj.trj_parse import load_trj_payload, load_trj_payload_stream
 
 logger = logging.getLogger(__name__)
@@ -31,8 +32,8 @@ def build_trj_source_prefix(*, project_id: str, location_id: str) -> str:
     settings = get_settings()
     base_prefix = str(settings.gcs_moved_from_prefix or "moved-from-storage/").strip()
     base_prefix = base_prefix.replace("\\", "/").strip("/")
-    project_id = str(project_id or "").strip().strip("/")
-    location_id = str(location_id or "").strip().strip("/")
+    project_id = normalize_trj_identifier(project_id).strip("/")
+    location_id = normalize_trj_identifier(location_id).strip("/")
     return f"{base_prefix}/{project_id}/{location_id}"
 
 

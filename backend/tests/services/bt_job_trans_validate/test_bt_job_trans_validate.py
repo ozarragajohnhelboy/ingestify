@@ -7,6 +7,7 @@ from app.bt.bt_parse import (
     classify_count_cell,
     find_duplicate_column_header_issues,
     find_duplicate_time_rows,
+    find_out_of_order_time_rows,
     find_unparseable_time_rows,
     merge_duplicate_header_cell_values,
     parse_csv_for_plot,
@@ -20,6 +21,8 @@ from app.bt.bt_validate import (
     _find_missing_intervals,
     _invalid_time_rows_from_bytes,
     _merge_cell_issue_lists,
+    _out_of_order_time_rows_from_bytes,
+    _out_of_order_time_rows_from_plot_rows,
     _parse_tbl_payload,
     _raw_cell_from_payload,
     validate_job_trans_file,
@@ -555,3 +558,112 @@ def test_bt_db_check_issue_counts_ignore_interval_gap_buckets() -> None:
     counts = _bt_db_check_issue_counts(issues)
     assert sum(counts.values()) == 1
     assert counts["empty_cells"] == 1
+
+
+def test_find_out_of_order_time_rows_detects_tsn28_pattern() -> None:
+    csv_bytes = (
+        b"Unit Type:,MICROTALLY\r\n"
+        b"Location:,25-140415-001\r\n"
+        b"TIME,NL,NT,NR\r\n"
+        b"12/4/2023 7:00,0,0,0\r\n"
+        b"12/4/2023 7:15,0,0,0\r\n"
+        b"12/4/2023 7:30,0,0,0\r\n"
+        b"12/5/2023 7:45,0,0,0\r\n"
+        b"12/5/2023 8:00,0,0,0\r\n"
+        b"12/4/2023 8:15,0,0,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = find_out_of_order_time_rows(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["time"] == "12/4/2023 8:15"
+    assert "Out of chronological order" in issues[0]["detail"]
+    assert "12/5/2023 8:00" in issues[0]["detail"]
+
+
+def test_out_of_order_time_rows_from_plot_rows_uses_source_line_order() -> None:
+    rows = [
+        {
+            "interval_start": datetime(2023, 12, 4, 7, 0),
+            "movement": "NL",
+            "payload": {"time": "12/4/2023 7:00", "source_line": 11, "source_cell": "0"},
+        },
+        {
+            "interval_start": datetime(2023, 12, 5, 8, 0),
+            "movement": "NL",
+            "payload": {"time": "12/5/2023 8:00", "source_line": 15, "source_cell": "0"},
+        },
+        {
+            "interval_start": datetime(2023, 12, 4, 8, 15),
+            "movement": "NL",
+            "payload": {"time": "12/4/2023 8:15", "source_line": 16, "source_cell": "0"},
+        },
+    ]
+    issues = _out_of_order_time_rows_from_plot_rows(rows)
+    assert len(issues) == 1
+    assert issues[0]["line"] == 16
+    assert issues[0]["time"] == "12/4/2023 8:15"
+
+
+def test_plot_csv_file_mappings_allows_out_of_order_unique_times(monkeypatch) -> None:
+    csv_bytes = (
+        b"TIME,NL\r\n"
+        b"12/4/2023 7:30,1\r\n"
+        b"12/5/2023 8:00,2\r\n"
+        b"12/4/2023 8:15,3\r\n"
+    ).replace(b"\r\n", b"\n")
+    monkeypatch.setattr("app.bt.bt_persist._ensure_project", lambda *_a, **_k: "proj-id")
+    monkeypatch.setattr("app.bt.bt_persist._ensure_loc_id_for_csv", lambda *_a, **_k: "loc-id")
+    monkeypatch.setattr("app.bt.bt_persist._find_existing_trans_id_by_object", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.bt.bt_persist._insert_dim_job_trans_source", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "app.bt.bt_persist._build_csv_tbl_batch",
+        lambda *_a, **kwargs: list(range(len(kwargs["data_rows"]))),
+    )
+
+    outcome, batch = plot_csv_file_mappings(
+        MagicMock(),
+        csv_bytes,
+        "25-140415 Bikes-001.csv",
+        "25-140415/Manual-counts/Bikes/25-140415 Bikes-001.csv",
+        "25-140415/Manual-counts/Bikes",
+    )
+    assert outcome["plotted"] is True
+    assert outcome["rows_inserted"] == 3
+    assert len(batch) == 3
+
+
+def test_validate_job_trans_file_surfaces_out_of_order_time_rows() -> None:
+    conn = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__.return_value = conn
+    plot_rows = [
+        {
+            "interval_start": datetime(2023, 12, 5, 8, 0),
+            "movement": "NL",
+            "payload": {"time": "12/5/2023 8:00", "source_line": 15, "source_cell": "0"},
+        },
+        {
+            "interval_start": datetime(2023, 12, 4, 8, 15),
+            "movement": "NL",
+            "payload": {"time": "12/4/2023 8:15", "source_line": 16, "source_cell": "0"},
+        },
+    ]
+
+    with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
+        "app.bt.bt_validate._find_trans_id", return_value="trans-1"
+    ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=True), patch(
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=plot_rows
+    ), patch(
+        "app.bt.bt_validate._cell_issues_from_plot_rows",
+        return_value=([], [], [], [], []),
+    ), patch(
+        "app.bt.bt_validate._db_unknown_movements", return_value=[]
+    ), patch("app.bt.bt_validate._db_null_counts", return_value=[]):
+        result = validate_job_trans_file(
+            project_code="25-140415",
+            destination_prefix="moved-from-storage/25-140415/001",
+            object_name="Manual-counts/Bikes/25-140415 Bikes-001.csv",
+        )
+
+    assert result["ok"] is False
+    assert len(result["issues"]["out_of_order_time_rows"]) == 1
+    assert result["issue_counts"]["out_of_order_time_rows"] == 1

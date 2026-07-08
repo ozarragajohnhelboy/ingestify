@@ -260,13 +260,15 @@ def ensure_project(
     project_name: str | None = None,
     *,
     created_by: str | None = None,
+    parse_project_ref: bool = True,
 ) -> DimProj | None:
     if not project_ref:
         return None
     if isinstance(project_ref, UUID):
         return db.get(DimProj, project_ref)
 
-    project_code = parse_project_code(project_ref) or str(project_ref)
+    raw_project_ref = str(project_ref).strip()
+    project_code = (parse_project_code(raw_project_ref) if parse_project_ref else raw_project_ref) or raw_project_ref
     existing = db.scalars(select(DimProj).where(DimProj.project_code == project_code)).first()
     if existing:
         return existing

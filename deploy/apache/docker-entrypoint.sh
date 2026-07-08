@@ -24,4 +24,21 @@ else
     < /etc/httpd/templates/bt-upload-dev.conf.template > "$OUT"
 fi
 
+if [ "${APACHE_SSL_ENABLED:-true}" = "true" ]; then
+  SSL_DIR="/etc/httpd/ssl"
+  mkdir -p "$SSL_DIR"
+  if [ -s "$SSL_DIR/server.crt" ] && [ -s "$SSL_DIR/server.key" ]; then
+    echo "Apache: using TLS cert from $SSL_DIR"
+  else
+    echo "Apache: generating self-signed TLS cert for ${APACHE_SERVER_NAME}"
+    openssl req -x509 -nodes -days 825 -newkey rsa:2048 \
+      -keyout "$SSL_DIR/server.key" \
+      -out "$SSL_DIR/server.crt" \
+      -subj "/CN=${APACHE_SERVER_NAME}"
+  fi
+  envsubst '${APACHE_SERVER_NAME}' \
+    < /etc/httpd/templates/bt-upload-ssl-pubsub.conf.template >> "$OUT"
+  echo "Apache: HTTPS :443 enabled for /api/gcs-events/ (Pub/Sub push)"
+fi
+
 exec /usr/sbin/httpd -DFOREGROUND

@@ -1,4 +1,4 @@
-﻿import { Fragment, useEffect, useState } from "react";
+﻿import { Fragment, useEffect, useMemo, useState } from "react";
 import { BtDbValidationPanel, BtDbValidationTab } from "./components/BtDbValidation.jsx";
 import { BtDataVisualPanel, BtDataVisualTab } from "./components/BtDataVisual.jsx";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
@@ -7,17 +7,21 @@ import McUploadProgressPanel from "./components/McUploadProgressPanel.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { AuthCredentialsModal } from "./components/AuthCredentialsModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
+import { MetrocountExistingModal } from "./components/MetrocountExistingModal.jsx";
 import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
+import SegmentedTabs from "./components/SegmentedTabs.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
+import { useDeliverableUpload } from "./hooks/useDeliverableUpload.js";
 import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import {
   DATA_ANALYTICS_EXPLORER_ENABLED,
+  DELIVERABLE_UPLOAD_ENABLED,
   METROCOUNT_ANALYTICS_ENABLED,
   TRJ_ANALYTICS_ENABLED,
   TRJ_INGEST_TIMINGS_ENABLED,
@@ -30,8 +34,8 @@ import {
 import { extractMcLocIndexFromFilename } from "./components/mcAnalytics/utils.js";
 import {
   parseProjectInput,
-  sanitizeDecimalLocationIdInput,
   sanitizeProjectIdInput,
+  sanitizeTrjIdInput,
 } from "./lib/uploadClassification.js";
 import { buildTrjAnalyticsRows } from "./lib/trjAnalyticsRows.js";
 import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
@@ -46,7 +50,6 @@ const APP_SHELL = "w-[75%] max-w-[1500px] min-w-[min(100%,320px)] mx-auto px-4 s
 const PICK_AREA_CLASS =
   "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
 const APP_VERSION = appPackage.version || "unknown";
-
 function formatDurationMs(value) {
   const ms = Number(value) || 0;
   if (ms < 1000) return `${ms} ms`;
@@ -55,79 +58,6 @@ function formatDurationMs(value) {
   const minutes = Math.floor(seconds / 60);
   const remaining = seconds - minutes * 60;
   return `${minutes}m ${remaining.toFixed(1)}s`;
-}
-
-function MetrocountExistingModal({ existingFiles, onConfirm, onCancel, d, theme }) {
-  const preview = existingFiles.slice(0, 10);
-  const remaining = Math.max(0, existingFiles.length - preview.length);
-  const projectLabel = (row) =>
-    row.project_ref ? metrocountProjectDisplayLabel(row.project_ref) : null;
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center px-4"
-      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
-      onClick={onCancel}
-    >
-      <div
-        className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 className={`text-base font-bold ${theme.text}`}>Existing MetroCount files detected</h2>
-        <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-          The following files already exist in the database. Continuing will add a new
-          version transaction for each file.
-        </p>
-        <ul className={`max-h-52 overflow-y-auto text-xs space-y-1.5 rounded-xl border p-3 ${theme.cardInner}`}>
-          {preview.map((row, index) => (
-            <li key={`${row.file_name}-${index}`} className={`flex flex-wrap items-center gap-2 ${theme.text}`}>
-              <span className="font-mono break-all">{row.file_name}</span>
-              {projectLabel(row) ? (
-                <span className={`text-[10px] ${theme.textMuted}`}>({projectLabel(row)})</span>
-              ) : null}
-              {row.filename_conflict ? (
-                <span className="rounded-full border border-sky-400/60 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
-                  Existing filename
-                </span>
-              ) : null}
-              {row.matched_file_name ? (
-                <span className="rounded-full border border-violet-400/60 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-300">
-                  Duplicate content (matches {row.matched_file_name})
-                </span>
-              ) : null}
-              {row.changes_found ? (
-                <span className="rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  Content changed
-                </span>
-              ) : null}
-            </li>
-          ))}
-          {remaining > 0 ? (
-            <li className={`${theme.textMuted}`}>and {remaining} more...</li>
-          ) : null}
-        </ul>
-        <div className="flex gap-3 pt-2">
-          <button
-            type="button"
-            onClick={onConfirm}
-            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
-          >
-            Continue upload
-          </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
-              d
-                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
-                : "border-slate-300 text-slate-600 hover:border-slate-400"
-            }`}
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d, theme }) {
@@ -142,9 +72,9 @@ function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d,
         onClick={(e) => e.stopPropagation()}
       >
         <div className="space-y-2">
-          <h2 className={`text-base font-bold ${theme.text}`}>Confirm TRJ database IDs</h2>
+          <h2 className={`text-base font-bold ${theme.text}`}>Confirm TRJ details</h2>
           <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-            Are you sure these are the correct values for the database records?
+            Are you sure these are the correct values for these records?
           </p>
         </div>
         <div className={`space-y-3 rounded-xl border p-4 ${theme.cardInner}`}>
@@ -202,7 +132,7 @@ function TrjCancelConfirmModal({ onConfirm, onCancel, d, theme }) {
           </p>
         </div>
         <div className={`rounded-xl border p-4 text-sm leading-relaxed ${theme.cardInner} ${theme.textSub}`}>
-          Files already committed in completed batches will stay in the database. The current unfinished batch will stop.
+          Files already committed in completed batches will stay in the system. The current unfinished batch will stop.
         </div>
         <div className="flex gap-3 pt-2">
           <button
@@ -231,6 +161,55 @@ function TrjCancelConfirmModal({ onConfirm, onCancel, d, theme }) {
   );
 }
 
+function DeliverableDuplicateConfirmModal({ files, onConfirm, onCancel, d, theme }) {
+  const count = Array.isArray(files) ? files.length : 0;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
+      onClick={onCancel}
+    >
+      <div
+        className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className={`text-base font-bold ${theme.text}`}>Previously uploaded files detected</h2>
+        <p className={`text-sm leading-relaxed ${theme.textSub}`}>
+          The following {count} file{count === 1 ? "" : "s"} in this upload batch match earlier uploads. Confirm to upload them again as new entries.
+        </p>
+        <ul className={`max-h-52 overflow-y-auto space-y-1 text-xs rounded-lg border p-3 ${theme.cardInner}`}>
+          {files.map((item) => (
+            <li key={item.itemKey} className={theme.textSub}>
+              <span className={`font-mono ${theme.text}`}>{item.relativePath}</span>
+              {item.existingCount > 0 ? ` (${item.existingCount} previous match${item.existingCount === 1 ? "" : "es"})` : ""}
+            </li>
+          ))}
+        </ul>
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
+              d
+                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                : "border-slate-300 text-slate-600 hover:border-slate-400"
+            }`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
+          >
+            Confirm upload
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [activeUploadTab, setActiveUploadTab] = useState("bt");
@@ -247,14 +226,25 @@ export default function App() {
     onSwitchUploadTab: btUpload.onSwitchUploadTab,
     selectedUploadType: btUpload.selectedUploadType,
   });
-  const u = btUpload.activeUploadTab === "trj" ? trjUpload : btUpload;
+  const deliverableUpload = useDeliverableUpload({
+    isDarkMode: btUpload.isDarkMode,
+    setIsDarkMode: btUpload.setIsDarkMode,
+    activeUploadTab: btUpload.activeUploadTab,
+    onSwitchUploadTab: btUpload.onSwitchUploadTab,
+    selectedUploadType: btUpload.selectedUploadType,
+  });
+  const u =
+    btUpload.activeUploadTab === "trj"
+      ? trjUpload
+      : btUpload.activeUploadTab === "deliverable"
+        ? deliverableUpload
+        : btUpload;
   const isUnifiedAnalyticsTab =
     DATA_ANALYTICS_EXPLORER_ENABLED && u.activeUploadTab === "analytics";
-  const visibleUploadTabs = DATA_ANALYTICS_EXPLORER_ENABLED
-    ? UPLOAD_TABS
-    : UPLOAD_TABS.filter((tab) => tab.id !== "analytics");
+  const visibleUploadTabs = (DATA_ANALYTICS_EXPLORER_ENABLED ? UPLOAD_TABS : UPLOAD_TABS.filter((tab) => tab.id !== "analytics"))
+    .filter((tab) => DELIVERABLE_UPLOAD_ENABLED || tab.id !== "deliverable");
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(
-    btUpload.hasActiveSession || trjUpload.hasActiveSession,
+    btUpload.hasActiveSession || trjUpload.hasActiveSession || deliverableUpload.hasActiveSession,
   );
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
@@ -591,13 +581,15 @@ export default function App() {
               const matched = raw.match(/^([^:]+):\s*(.+)$/);
               const fileName = matched?.[1]?.trim() || `validation-${i + 1}`;
               const reason = matched?.[2]?.trim() || raw || "Validation failed.";
+              const isExistingSkip = reason.includes("already exists in database");
               return {
                 id: `skip-${fileName}-${i}`,
                 fileName,
-                status: "Validation failed",
+                status: isExistingSkip ? "Skipped" : "Validation failed",
                 kind: "UNKNOWN",
                 sourceFormat: metrocountSourceFormat(fileName),
-                isFailed: true,
+                isFailed: !isExistingSkip,
+                isSkippedExisting: isExistingSkip,
                 validation: null,
                 error: reason,
                 technical: "",
@@ -634,6 +626,7 @@ export default function App() {
         <MetrocountExistingModal
           existingFiles={u.metrocountExistingFiles}
           onConfirm={u.onConfirmMetrocountExisting}
+          onSkip={u.onSkipMetrocountExisting}
           onCancel={u.onCancelMetrocountExistingConfirm}
           d={u.d}
           theme={u.theme}
@@ -663,6 +656,15 @@ export default function App() {
           theme={u.theme}
         />
       )}
+      {u.isDeliverableUpload && u.showDuplicateConfirm && (
+        <DeliverableDuplicateConfirmModal
+          files={u.duplicateFiles}
+          onConfirm={u.onConfirmDuplicateUpload}
+          onCancel={u.onCancelDuplicateUpload}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       {showReloadConfirm && (
         <ReloadConfirmModal
           onConfirm={confirmReload}
@@ -685,23 +687,22 @@ export default function App() {
         } shadow-sm`}
       >
         <div className={`${APP_SHELL} h-14 flex items-center justify-between`}>
-          <div>
-            <span className={`text-sm font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</span>
-            <span className={`ml-2 text-xs ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
+          <div className="min-w-0 flex items-baseline gap-2">
+            <span className={`text-sm font-bold truncate ${u.theme.text}`}>{u.selectedUploadType.label}</span>
+            <span className={`hidden sm:inline text-xs truncate ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-shrink-0">
             {adUser?.created_by && (
               <span
                 className={`hidden sm:inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border ${
-                  u.d
-                    ? "bg-[#0a1525] border-[#1e3052] text-slate-400"
-                    : "bg-slate-100 border-slate-200 text-slate-500"
+                  u.d ? "bg-[#0a1525] border-[#1e3052] text-slate-400" : "bg-slate-100 border-slate-200 text-slate-500"
                 }`}
                 title={adUser.sam_account_name || adUser.remote_user}
               >
                 {adUser.created_by}
               </span>
             )}
+            <div className={`h-4 w-px ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`} />
             <button
               type="button"
               onClick={() => u.setIsDarkMode((v) => !v)}
@@ -719,33 +720,18 @@ export default function App() {
       </header>
 
       <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
-        <section className={`rounded-2xl border p-2 transition-all duration-200 ${u.theme.card}`}>
-          <div className="flex items-stretch gap-2">
-            {visibleUploadTabs.map((tab) => {
-              const active = tab.id === u.activeUploadTab;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => u.onSwitchUploadTab(tab.id)}
-                  className={`flex-1 min-w-0 rounded-xl border px-4 py-3 text-left transition-all duration-150 ${
-                    active
-                      ? u.d
-                        ? "border-blue-500 bg-blue-950/40"
-                        : "border-blue-500 bg-blue-50"
-                      : u.d
-                        ? "border-[#1e3052] hover:border-blue-500/60"
-                        : "border-slate-200 hover:border-blue-300"
-                  }`}
-                  aria-pressed={active}
-                >
-                  <p className={`text-sm font-bold ${u.theme.text}`}>{tab.short}</p>
-                  <p className={`text-xs mt-1 ${u.theme.textSub}`}>{tab.label}</p>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+      <section className={`rounded-2xl border p-3 transition-all duration-200 ${u.theme.card}`}>
+        <SegmentedTabs
+          tabs={visibleUploadTabs.map((tab) => ({
+            id: tab.id,
+            label: tab.short,
+            title: tab.label,
+          }))}
+          activeId={u.activeUploadTab}
+          onChange={u.onSwitchUploadTab}
+          d={u.d}
+        />
+      </section>
 
         <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
           {isUnifiedAnalyticsTab ? (
@@ -806,6 +792,11 @@ export default function App() {
               </>
             ) : u.isTrjUpload ? (
               <>Select the GCS folder that contains the TRJ files.</>
+            ) : u.isDeliverableUpload ? (
+              <>
+                Select the <strong className={u.theme.text}>Project ID</strong>, add deliverable files to the
+                queue, review auto-detected dimensions per file, adjust as needed, then upload.
+              </>
             ) : (
               <>
                 Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
@@ -974,7 +965,7 @@ export default function App() {
             {u.isTrjUpload && (
               <p className={`text-sm ${u.theme.textSub}`}>
                 Enter <strong className={u.theme.text}>Project ID</strong> and{" "}
-                <strong className={u.theme.text}>Location / Custom ID</strong> for the database records.
+                <strong className={u.theme.text}>Location / Custom ID</strong> for the records.
               </p>
             )}
             <div className="grid gap-4 sm:grid-cols-2">
@@ -986,8 +977,12 @@ export default function App() {
                 <input
                   type="text"
                   value={u.projectId}
-                  onChange={(e) => u.setProjectId(sanitizeProjectIdInput(e.target.value))}
-                  placeholder="e.g. 26-360050"
+                  onChange={(e) => u.setProjectId(
+                    u.isTrjUpload
+                      ? sanitizeTrjIdInput(e.target.value)
+                      : sanitizeProjectIdInput(e.target.value)
+                  )}
+                  placeholder={u.isTrjUpload ? "e.g. 26-360050 or 26-NYS72" : "e.g. 26-360050"}
                   className={`${u.inputCls} ${
                     u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
                   }`}
@@ -1002,9 +997,17 @@ export default function App() {
                 )}
                 {u.projectId.trim() && !u.projectIdValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Use digits only: <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                    <span className="font-mono">26-360050</span>) or{" "}
-                    <span className="font-mono">26-360050-001</span> with a numeric extension. No letters.
+                    {u.isTrjUpload ? (
+                      <>
+                        Use letters, numbers, and hyphens only.
+                      </>
+                    ) : (
+                      <>
+                        Use digits only: <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
+                        <span className="font-mono">26-360050</span>) or{" "}
+                        <span className="font-mono">26-360050-001</span> with a numeric extension. No letters.
+                      </>
+                    )}
                   </p>
                 )}
               </div>
@@ -1017,10 +1020,8 @@ export default function App() {
                   <input
                     type="text"
                     value={u.locationId}
-                    onChange={(e) => u.setLocationId(sanitizeDecimalLocationIdInput(e.target.value))}
-                    placeholder="e.g. 360050 or 001"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
+                    onChange={(e) => u.setLocationId(sanitizeTrjIdInput(e.target.value))}
+                    placeholder="e.g. 001"
                     className={`${u.inputCls} ${
                       u.loading ? "cursor-not-allowed opacity-60" : ""
                     }`}
@@ -1029,7 +1030,7 @@ export default function App() {
                   />
                   {u.locationId.trim() && !u.locationIdValid && (
                     <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                      Use decimal digits only, for example <span className="font-mono">001</span>.
+                      Use letters, numbers, and hyphens only.
                     </p>
                   )}
                 </div>
@@ -1109,6 +1110,206 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {u.isDeliverableUpload && (
+            <div>
+              <label className={u.labelCls}>Deliverable file(s)</label>
+              <input ref={u.fileInputRef} type="file" multiple className="hidden" onChange={u.onPickFilesLegacy} />
+              <button
+                type="button"
+                onClick={u.onSelectFiles}
+                aria-label="Choose deliverable files or drag files here"
+                className={`${PICK_AREA_CLASS} ${
+                  u.folderDragActive
+                    ? u.d
+                      ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
+                      : "border-blue-500 bg-blue-50 ring-2 ring-blue-400/50"
+                    : u.d
+                      ? "border-[#1e3052] hover:border-blue-500/50 hover:bg-[#0a1525]/40"
+                      : "border-slate-300 hover:border-slate-400 hover:bg-slate-50/80"
+                }`}
+                onDragEnter={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  u.setFolderDragActive(true);
+                }}
+                onDragOver={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  u.setFolderDragActive(true);
+                }}
+                onDragLeave={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const next = ev.relatedTarget;
+                  if (next instanceof Node && ev.currentTarget.contains(next)) return;
+                  u.setFolderDragActive(false);
+                }}
+                onDrop={u.onFilesDrop}
+              >
+                <p className={`text-base font-bold ${u.theme.text}`}>Choose file(s)</p>
+                <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
+                  Click to browse, or drag files here. Each file is added to the queue with auto-detected
+                  dimensions you can edit before upload.
+                </p>
+              </button>
+
+              {u.dimensionsError ? (
+                <p className={`mt-3 text-sm ${u.d ? "text-red-300" : "text-red-600"}`}>{u.dimensionsError}</p>
+              ) : null}
+
+              {u.fileItems.length > 0 && (
+                <div className={`mt-4 rounded-xl border px-4 py-4 ${u.theme.cardInner}`}>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                        Upload queue
+                      </p>
+                      <p className={`text-sm ${u.theme.textSub}`}>
+                        {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
+                        {u.queueDetecting || u.detecting ? " · detecting dimensions…" : ""}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={u.onClearSelection}
+                      className={`text-xs font-semibold transition-colors ${
+                        u.d ? "text-red-400 hover:text-red-300" : "text-red-600 hover:text-red-700"
+                      }`}
+                    >
+                      Clear queue
+                    </button>
+                  </div>
+
+                  <ul className="space-y-3 max-h-[32rem] overflow-y-auto">
+                    {u.fileItems.map((item, index) => (
+                      <li
+                        key={item.itemKey}
+                        className={`rounded-lg border px-3 py-3 ${u.theme.cardInner}`}
+                      >
+                        <div className="flex items-start gap-2">
+                          <span className={`text-xs tabular-nums w-6 pt-0.5 ${u.theme.textMuted}`}>
+                            {index + 1}.
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-3">
+                            <div>
+                              <p className={`text-xs font-mono break-all ${u.theme.text}`}>{item.relativePath}</p>
+                              {item.detectStatus === "loading" ? (
+                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>Detecting dimensions…</p>
+                              ) : item.detectStatus === "error" ? (
+                                <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
+                                  {item.detectError || "Detection failed."}
+                                </p>
+                              ) : (
+                                <>
+                                  <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
+                                    Detected: {item.detectedSummary || "None"}
+                                  </p>
+                                  {item.isPreviouslyUploaded ? (
+                                    <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
+                                      Matched previous upload (same file content).
+                                    </p>
+                                  ) : null}
+                                </>
+                              )}
+                            </div>
+
+                            {!u.dimensionsLoading && !u.dimensionsError ? (
+                              <div className="grid gap-2 sm:grid-cols-2">
+                                <div>
+                                  <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
+                                    Deliverable type
+                                  </label>
+                                  <select
+                                    value={item.delivTypeId}
+                                    onChange={(e) =>
+                                      u.setQueueDimension(item.itemKey, "delivTypeId", e.target.value)
+                                    }
+                                    className={u.compactSelectCls}
+                                  >
+                                    <option value="">Not applicable (auto-detect)</option>
+                                    {u.dimensions.deliv_types.map((row) => (
+                                      <option key={row.deliv_type_id} value={String(row.deliv_type_id)}>
+                                        {row.deliv_type_name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
+                                    Interval type
+                                  </label>
+                                  <select
+                                    value={item.intervalTypeId}
+                                    onChange={(e) =>
+                                      u.setQueueDimension(item.itemKey, "intervalTypeId", e.target.value)
+                                    }
+                                    className={u.compactSelectCls}
+                                  >
+                                    <option value="">Not applicable</option>
+                                    {u.dimensions.interval_types.map((row) => (
+                                      <option key={row.interval_type_id} value={String(row.interval_type_id)}>
+                                        {row.interval_type_name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
+                                    Bin type
+                                  </label>
+                                  <select
+                                    value={item.binTypeId}
+                                    onChange={(e) =>
+                                      u.setQueueDimension(item.itemKey, "binTypeId", e.target.value)
+                                    }
+                                    className={u.compactSelectCls}
+                                  >
+                                    <option value="">Not applicable</option>
+                                    {u.dimensions.bin_types.map((row) => (
+                                      <option key={row.bin_type_id} value={String(row.bin_type_id)}>
+                                        {row.bin_category} / {row.bin_name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
+                                    Direction
+                                  </label>
+                                  <select
+                                    value={item.directionId}
+                                    onChange={(e) =>
+                                      u.setQueueDimension(item.itemKey, "directionId", e.target.value)
+                                    }
+                                    className={u.compactSelectCls}
+                                  >
+                                    <option value="">Not applicable</option>
+                                    {u.dimensions.directions.map((row) => (
+                                      <option key={row.direction_id} value={String(row.direction_id)}>
+                                        {row.direction_name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+                            ) : null}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => u.removeQueueItem(item.itemKey)}
+                            className="text-[11px] font-semibold text-red-400 hover:text-red-300"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+            )}
 
             {u.isMetrocountUpload && !u.postUploadMinimalUi && (
             <div>
@@ -1785,7 +1986,11 @@ export default function App() {
             )}
 
             {u.bannerAlert && (
-              <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.errBox}`}>
+              <div
+                className={`rounded-xl border px-4 py-3 text-sm ${
+                  u.bannerAlert.severity === "warning" ? u.theme.warning : u.theme.errBox
+                }`}
+              >
                 <div className="flex gap-2">
                   <span className="font-bold flex-shrink-0">!</span>
                   <div className="min-w-0 flex-1 space-y-2">
@@ -1815,15 +2020,19 @@ export default function App() {
                   <button
                     type="button"
                     disabled={!u.canUpload}
-                    onClick={u.isTrjUpload ? () => setShowTrjProcessConfirm(true) : u.onUpload}
+                    onClick={
+                      u.isTrjUpload
+                        ? () => setShowTrjProcessConfirm(true)
+                        : () => void u.onUpload()
+                    }
                     className={`flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
                       u.canUpload ? u.theme.btn : u.theme.btnDisabled
                     }`}
                   >
-                    {u.loading ? (
+                    {u.loading || u.checkingDuplicates ? (
                       <>
                         <Spinner size={15} />
-                        {u.isTrjUpload ? "Processing…" : "Uploading…"}
+                        {u.checkingDuplicates ? "Checking…" : u.isTrjUpload ? "Processing…" : "Uploading…"}
                       </>
                     ) : (
                       u.isTrjUpload ? "Process" : "Upload"
@@ -1877,7 +2086,7 @@ export default function App() {
                 )}
                 {u.isTrjUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Process stays disabled until Project ID is valid and Location / Custom ID contains digits only.
+                    Process stays disabled until Project ID and Location / Custom ID use only letters, numbers, and hyphens.
                   </p>
                 )}
                 {u.isTrjUpload && u.destinationReady && !u.trjSourceReady && (
@@ -1898,9 +2107,22 @@ export default function App() {
                     Process stays disabled until invalid TRJ files are removed or replaced.
                   </p>
                 )}
-                {!u.isTrjUpload && !u.isBtUpload && !u.isMetrocountUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
+                {!u.isTrjUpload && !u.isBtUpload && !u.isMetrocountUpload && !u.isDeliverableUpload && !u.destinationReady && (u.projectId.trim() || u.locationId?.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
+                  </p>
+                )}
+                {u.isDeliverableUpload && !u.destinationReady && u.projectId.trim() && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
+                  </p>
+                )}
+                {u.isDeliverableUpload && u.destinationReady && !u.fileItems.length && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Add one or more files to the upload queue.</p>
+                )}
+                {u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && (u.queueDetecting || u.detecting) && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until dimension detection finishes for all queued files.
                   </p>
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
@@ -1934,18 +2156,19 @@ export default function App() {
                     {u.filesMissingProjectCode.length} file{u.filesMissingProjectCode.length === 1 ? "" : "s"} missing).
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && u.btFolderValid && (
+                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && !u.generatedPlanReady && u.btFolderValid && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until at least one file is ready to upload.
                   </p>
                 )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && u.fileItems.length > 0 && u.csvValidating && (
+                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.fileItems.length > 0 && u.csvValidating && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Checking manual-count CSV files for empty or corrupted data…
                   </p>
                 )}
                 {!u.isMetrocountUpload &&
                   !u.isTrjUpload &&
+                  !u.isDeliverableUpload &&
                   u.fileItems.length > 0 &&
                   !u.csvValidating &&
                   !u.csvValidationOk && (
@@ -1953,7 +2176,7 @@ export default function App() {
                       Upload stays disabled until all manual-count CSV files contain valid count data.
                     </p>
                   )}
-                {!u.isMetrocountUpload && !u.isTrjUpload && u.destinationReady && !u.fileItems.length && (
+                {!u.isMetrocountUpload && !u.isTrjUpload && !u.isDeliverableUpload && u.destinationReady && !u.fileItems.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Select a folder to upload first.</p>
                 )}
                 {u.isMetrocountUpload && !u.metrocountAllPlan.tasks.length && (
@@ -1984,7 +2207,7 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && u.metrocountAnyPrevalidationChecking && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled while pre-upload validation checks MetroCount file type, format, and DB schema compatibility.
+                    Upload stays disabled while pre-upload validation checks MetroCount file type, format, and expected compatibility.
                   </p>
                 )}
                 {u.isMetrocountUpload && !u.metrocountAllBucketsPrevalidationReady && (
@@ -2065,10 +2288,48 @@ export default function App() {
               </p>
             )}
 
-            {u.result.uploaded?.length > 0 && !u.isMetrocountUpload && (
+            {u.isDeliverableUpload && u.result.registered?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
-                  {u.isMetrocountUpload ? "Saved to database" : "Uploaded file types"}
+                  Processed successfully
+                </p>
+                <ul className="space-y-2 text-sm">
+                  {u.result.registered.map((row) => (
+                    <li key={row.deliv_id || row.uploaded_filename} className={`rounded-lg border px-3 py-2 ${u.theme.cardInner}`}>
+                      <p className={`font-mono break-all ${u.theme.text}`}>{row.uploaded_filename}</p>
+                      <p className={`mt-1 text-xs ${u.theme.textSub}`}>
+                        {row.deliv_type_name || "Deliverable"}
+                        {row.location_index ? ` · loc ${row.location_index}` : ""}
+                        {row.movement_count != null ? ` · ${row.movement_count} movement(s)` : ""}
+                      </p>
+                      <p className={`text-xs ${u.theme.textMuted}`}>
+                        {row.parsed_format ? `format: ${row.parsed_format}` : null}
+                        {row.deliv_id ? ` · Reference: ${row.deliv_id}` : null}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {u.isDeliverableUpload && u.result.parseErrors?.length > 0 && (
+              <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">Parse failures</p>
+                <ul className="space-y-2 text-sm">
+                  {u.result.parseErrors.map((row) => (
+                    <li key={row.uploaded_filename}>
+                      <span className="font-mono">{row.uploaded_filename}</span>
+                      {": "}
+                      {row.error}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {u.result.uploaded?.length > 0 && !u.isMetrocountUpload && !u.isDeliverableUpload && (
+              <div className={`rounded-xl border p-4 ${u.theme.success}`}>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">
+                  {u.isMetrocountUpload ? "Saved successfully" : "Uploaded file types"}
                 </p>
                 <UploadedFilesByType
                   groups={u.uploadedByExtension}
@@ -2129,35 +2390,20 @@ export default function App() {
 
             {u.isTrjUpload && u.dbValidationOpen ? (
               <div className="space-y-3">
-                <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
-                  {[
+                <SegmentedTabs
+                  tabs={[
                     { id: "results", label: "File Results" },
-                    { id: "analytics", label: "Analytics", disabled: !showTrjAnalytics },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      disabled={tab.disabled}
-                      onClick={() => setTrjResultTab(tab.id)}
-                      className={`flex-1 text-xs font-semibold py-2 px-3 transition-colors ${
-                        tab.disabled
-                          ? u.d ? "text-slate-600 cursor-not-allowed" : "text-slate-300 cursor-not-allowed"
-                          : trjResultTab === tab.id
-                            ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
-                            : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                      }`}
-                    >
-                      {tab.label}
-                      {tab.id === "analytics" && showTrjAnalytics && (
-                        <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
-                          trjResultTab === "analytics"
-                            ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
-                            : u.d ? "border-slate-600/50 text-slate-500" : "border-slate-200 text-slate-400"
-                        }`}>{trjAnalyticsRows.length}</span>
-                      )}
-                    </button>
-                  ))}
-                </div>
+                    {
+                      id: "analytics",
+                      label: "Analytics",
+                      disabled: !showTrjAnalytics,
+                      badge: showTrjAnalytics ? trjAnalyticsRows.length : null,
+                    },
+                  ]}
+                  activeId={trjResultTab}
+                  onChange={setTrjResultTab}
+                  d={u.d}
+                />
 
                 {trjResultTab === "results" || !showTrjAnalytics ? (
                   <TrjDbValidationPanel
@@ -2188,36 +2434,20 @@ export default function App() {
                     </div>
                   ) : null}
                   {/* Results / Analytics tab selector */}
-                  <div className={`flex rounded-xl border overflow-hidden ${u.theme.cardInner}`}>
-                    {[
+                  <SegmentedTabs
+                    tabs={[
                       { id: "results", label: "File Results" },
-                      { id: "analytics", label: "Analytics", disabled: !showAnalytics },
-                    ].map((tab) => (
-                      <button
-                        key={tab.id}
-                        disabled={tab.disabled}
-                        onClick={() => setMcResultTab(tab.id)}
-                        className={`flex-1 text-xs font-semibold py-2 px-3 transition-colors ${
-                          tab.disabled
-                            ? u.d ? "text-slate-600 cursor-not-allowed" : "text-slate-300 cursor-not-allowed"
-                            : mcResultTab === tab.id
-                              ? u.d ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-blue-700"
-                              : u.d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                        }`}
-                      >
-                        {tab.label}
-                        {tab.id === "analytics" && showAnalytics && (
-                          <span className={`ml-1.5 text-[10px] rounded-full border px-1.5 ${
-                            mcResultTab === "analytics"
-                              ? u.d ? "border-sky-500/50 text-sky-400" : "border-blue-300 text-blue-500"
-                              : u.d ? "border-slate-600/50 text-slate-500" : "border-slate-200 text-slate-400"
-                          }`}>
-                            {analyticsRows.length}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
+                      {
+                        id: "analytics",
+                        label: "Analytics",
+                        disabled: !showAnalytics,
+                        badge: showAnalytics ? analyticsRows.length : null,
+                      },
+                    ]}
+                    activeId={mcResultTab}
+                    onChange={setMcResultTab}
+                    d={u.d}
+                  />
 
                   {/* ── Results tab ─────────────────────────────────────── */}
                   {mcResultTab === "results" && (
@@ -2405,7 +2635,7 @@ export default function App() {
                             ) : row.isDuplicateSkipped ? (
                               <div className={`px-4 py-3 ${u.d ? "bg-amber-950/25" : "bg-amber-50/70"}`}>
                                 <p className={`text-xs leading-relaxed ${u.d ? "text-amber-200" : "text-amber-800"}`}>
-                                  This file has already been uploaded and its data is already present in the database. No new rows were inserted.
+                                  This file has already been uploaded and its data is already present in the system. No new rows were inserted.
                                   {row.existing_trans_id && (
                                     <span className={`ml-1 font-mono ${u.d ? "text-amber-300" : "text-amber-700"}`}>
                                       (Existing transaction: {row.existing_trans_id})

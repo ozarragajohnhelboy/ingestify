@@ -36,6 +36,33 @@ describe("buildBtDataQualityModel", () => {
     expect(model.issueBreakdown.find((item) => item.key === "duplicate_time_rows")?.count).toBe(1);
   });
 
+  it("includes out-of-order TIME rows in displayed totals", () => {
+    const model = buildBtDataQualityModel({
+      files_checked: 1,
+      total_issues: 1,
+      results: [
+        {
+          ok: false,
+          file_name: "bikes.csv",
+          issue_counts: { out_of_order_time_rows: 1 },
+          issues: {
+            out_of_order_time_rows: [
+              {
+                line: 16,
+                time: "12/4/2023 8:15",
+                detail: "Out of chronological order (follows 12/5/2023 8:00; plotted to database)",
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    expect(model.totalIssues).toBe(1);
+    expect(model.issueBreakdown.find((item) => item.key === "out_of_order_time_rows")?.count).toBe(1);
+    expect(model.detailRowsByKey.out_of_order_time_rows[0].badge.label).toBe("Out of order");
+  });
+
   it("returns PASSED when no issues", () => {
     const model = buildBtDataQualityModel({
       files_checked: 1,

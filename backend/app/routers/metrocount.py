@@ -254,6 +254,7 @@ async def process_txt_files_bulk(
     movement_dir_1: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
     movement_dir_2: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
     movement_override: Annotated[Literal["NT", "ST", "ET", "WT"] | None, Form()] = None,
+    force_new_version: Annotated[bool, Form()] = False,
 ) -> MetroCountBulkProcessResponse:
     """Process many MetroCount TXT files in one sync request (ingestify InsertPubSub)."""
     if not files:
@@ -289,6 +290,7 @@ async def process_txt_files_bulk(
             created_by=created_by,
             request_id=correlation_id,
             runtime=runtime,
+            force_new_version=force_new_version,
         )
         processed_rows.extend(outcome.get("files") or [])
 

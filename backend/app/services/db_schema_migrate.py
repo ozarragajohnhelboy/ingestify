@@ -1,7 +1,6 @@
 """In-place PostgreSQL schema upgrades for bt-upload-app (models + legacy renames)."""
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
@@ -13,6 +12,7 @@ from app.config import get_settings
 from app.db import Base
 from app.models import db as _models  # noqa: F401
 from app.services.job_trans_indexes import ensure_job_trans_indexes
+from app.services.deliverable_bin_type import deliverable_bin_seed_rows, seed_deliverable_bin_types
 from app.services.vehicle_type_seed import ensure_vehicle_type_schema, ensure_vehicle_types_seeded
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,15 @@ _APP_TABLES = (
     "cfg_template_asset",
 )
 
+_DELIVERABLE_TABLES = (
+    "cfg_deliverable_config",
+    "tbl_deliverable",
+    "dim_deliv_direction",
+    "dim_deliv_bin_type",
+    "dim_deliv_interval_type",
+    "dim_deliv_type",
+)
+
 # Generic id -> named PK columns (legacy SQLAlchemy default column names).
 _PRIMARY_KEY_RENAMES = (
     ("tbl_trans_object", "id", "trans_obj_id"),
@@ -49,6 +58,19 @@ _TRANS_OBJECT_LEGACY_RENAMES = (
 
 def schema_name() -> str:
     return (get_settings().db_schema or "").strip() or "public"
+
+
+def deliverables_schema_name() -> str:
+    """Deliverables use the main app schema (public by default)."""
+    return schema_name()
+
+
+def _ident(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _qname(schema: str, table: str) -> str:
+    return f"{_ident(schema)}.{_ident(table)}"
 
 
 def _qualified(schema: str, table: str) -> str:
@@ -218,6 +240,401 @@ def upgrade_dim_loc_schema(conn: Connection, *, schema: str | None = None) -> No
     )
 
 
+def drop_deliverable_tables(
+    conn: Connection,
+    *,
+    schema: str | None = None,
+) -> None:
+    schema = schema or schema_name()
+    for table in _DELIVERABLE_TABLES:
+        conn.execute(text(f"DROP TABLE IF EXISTS {_qname(schema, table)} CASCADE"))
+
+
+def _is_current_tbl_deliverable(conn: Connection, schema: str) -> bool:
+    return table_exists(conn, "tbl_deliverable", schema) and column_exists(
+        conn, "tbl_deliverable", "appendix_json", schema
+    ) and not column_exists(conn, "tbl_deliverable", "ingest_status", schema)
+
+
+def drop_legacy_deliverable_tables(
+    conn: Connection,
+    *,
+    schema: str | None = None,
+) -> None:
+    """Remove superseded deliverable layouts before creating tbl_deliverable / dim_deliv_*."""
+    schema = schema or schema_name()
+    for table in (
+        "cfg_deliverable_file",
+        "tbl_deliverable_data",
+        "fact_deliverable",
+        "deliverable_config",
+        "dim_deliv_interval",
+        "dim_direction",
+        "dim_bin_type",
+        "dim_interval_type",
+    ):
+        if table_exists(conn, table, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))
+
+    if table_exists(conn, "tbl_deliverable", schema) and not _is_current_tbl_deliverable(conn, schema):
+        conn.execute(text(f"DROP TABLE {_qname(schema, 'tbl_deliverable')} CASCADE"))
+
+    if table_exists(conn, "dim_deliv_type", schema) and column_exists(
+        conn, "dim_deliv_type", "type_code", schema
+    ):
+        conn.execute(text(f"DROP TABLE {_qname(schema, 'dim_deliv_type')} CASCADE"))
+
+    for table, legacy_column in (
+        ("dim_deliv_direction", "direction_code"),
+        ("dim_deliv_bin_type", "bin_type_code"),
+    ):
+        if table_exists(conn, table, schema) and column_exists(conn, table, legacy_column, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))
+
+    # Tables created in the old separate deliverables schema.
+    old_schema = (get_settings().deliverables_schema or "").strip()
+    if old_schema and old_schema != schema:
+        for table in _DELIVERABLE_TABLES + (
+            "fact_deliverable",
+            "deliverable_config",
+            "dim_direction",
+            "dim_bin_type",
+            "dim_interval_type",
+            "cfg_deliverable_file",
+            "tbl_deliverable_data",
+            "tbl_deliverable",
+            "dim_deliv_direction",
+            "dim_deliv_bin_type",
+            "dim_deliv_interval",
+            "dim_deliv_type",
+        ):
+            if table_exists(conn, table, old_schema):
+                conn.execute(text(f"DROP TABLE {_qname(old_schema, table)} CASCADE"))
+        conn.execute(text(f"DROP SCHEMA IF EXISTS {_ident(old_schema)} CASCADE"))
+
+
+def _seed_deliverable_dimensions(conn: Connection, *, schema: str) -> None:
+    deliv_type_rows = [
+        {"deliv_type_name": "ATR Volume", "description": "category: atr"},
+        {"deliv_type_name": "ATR Speed", "description": "category: atr"},
+        {"deliv_type_name": "Turning Movement Count", "description": "category: intersection"},
+        {"deliv_type_name": "Bikes and Peds", "description": "category: multimodal"},
+        {"deliv_type_name": "Parking", "description": "category: parking"},
+        {"deliv_type_name": "Drone", "description": "category: video"},
+        {"deliv_type_name": "Synchro", "description": "category: traffic_model"},
+        {"deliv_type_name": "Traffix", "description": "category: traffic_model"},
+        {"deliv_type_name": "PRN", "description": "category: counter_export"},
+        {"deliv_type_name": "Other Final Deliverable", "description": "category: other"},
+    ]
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO {_qname(schema, "dim_deliv_type")}
+                (deliv_type_name, description)
+            VALUES (:deliv_type_name, :description)
+            ON CONFLICT (deliv_type_name) DO NOTHING
+            """
+        ),
+        deliv_type_rows,
+    )
+
+    interval_type_rows = [
+        {"interval_type_name": "Timestamp"},
+        {"interval_type_name": "15-minute"},
+        {"interval_type_name": "Hourly"},
+        {"interval_type_name": "Daily"},
+    ]
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO {_qname(schema, "dim_deliv_interval_type")}
+                (interval_type_name)
+            VALUES (:interval_type_name)
+            ON CONFLICT (interval_type_name) DO NOTHING
+            """
+        ),
+        interval_type_rows,
+    )
+
+    direction_rows = [
+        ("4 Entries", "Standard 4-leg intersection movements (NL/NT/NR, SL/ST/SR, EL/ET/ER, WL/WT/WR)"),
+        ("Extra Legs", "Extra approach or turn legs only (E2L, NL2, …)"),
+        ("4 Entries with Extra Legs", "Standard 4-leg movements plus extra-leg columns"),
+    ]
+    legacy_cardinal = (
+        "NB", "SB", "EB", "WB",
+        "NB2", "SB2", "EB2", "WB2",
+        "Northbound", "Southbound", "Eastbound", "Westbound",
+    )
+    if table_exists(conn, "tbl_deliverable", schema) and table_exists(conn, "dim_deliv_direction", schema):
+        conn.execute(
+            text(
+                f"""
+                UPDATE {_qname(schema, "tbl_deliverable")}
+                SET direction_id = NULL
+                WHERE direction_id IN (
+                    SELECT direction_id
+                    FROM {_qname(schema, "dim_deliv_direction")}
+                    WHERE direction_name = ANY(:legacy_names)
+                )
+                """
+            ),
+            {"legacy_names": list(legacy_cardinal)},
+        )
+        conn.execute(
+            text(
+                f"""
+                DELETE FROM {_qname(schema, "dim_deliv_direction")}
+                WHERE direction_name = ANY(:legacy_names)
+                """
+            ),
+            {"legacy_names": list(legacy_cardinal)},
+        )
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO {_qname(schema, "dim_deliv_direction")}
+                (direction_name, description)
+            VALUES (:direction_name, :description)
+            ON CONFLICT (direction_name) DO NOTHING
+            """
+        ),
+        [{"direction_name": name, "description": desc} for name, desc in direction_rows],
+    )
+
+    bin_rows = [
+        ("class", "Class 1"),
+        ("class", "Class 2"),
+        ("class", "Class 3"),
+        ("class", "Class 4"),
+        ("class", "Class 5"),
+        ("class", "Class 6"),
+        ("class", "Class 7"),
+        ("class", "Class 8"),
+        ("class", "Class 9"),
+        ("class", "Class 10"),
+        ("class", "Class 11"),
+        ("class", "Class 12"),
+        ("class", "Class 13"),
+        ("fhwa", "FHWA 1"),
+        ("fhwa", "FHWA 2"),
+        ("fhwa", "FHWA 3"),
+        ("fhwa", "FHWA 4"),
+        ("fhwa", "FHWA 5"),
+        ("fhwa", "FHWA 6"),
+        ("fhwa", "FHWA 7"),
+        ("fhwa", "FHWA 8"),
+        ("fhwa", "FHWA 9"),
+        ("fhwa", "FHWA 10"),
+        ("fhwa", "FHWA 11"),
+        ("fhwa", "FHWA 12"),
+        ("fhwa", "FHWA 13"),
+        ("speed", "<10 mph"),
+        ("speed", "5-15 mph"),
+        ("speed", "15-20 mph"),
+        ("speed", "20-25 mph"),
+        ("speed", "25-30 mph"),
+        ("speed", "30-35 mph"),
+        ("speed", "35-40 mph"),
+        ("speed", "40-45 mph"),
+        ("speed", "45-50 mph"),
+        ("speed", "50-55 mph"),
+        ("speed", "55-60 mph"),
+        ("speed", "60-65 mph"),
+        ("speed", "65-70 mph"),
+        ("speed", "70+ mph"),
+    ]
+    seen_bins = {(category, name) for category, name in bin_rows}
+    desc_by_key = {
+        (category, name): desc for category, name, desc in deliverable_bin_seed_rows()
+    }
+    for category, name, desc in deliverable_bin_seed_rows():
+        key = (category, name)
+        if key not in seen_bins:
+            bin_rows.append(key)
+            seen_bins.add(key)
+            desc_by_key[key] = desc
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO {_qname(schema, "dim_deliv_bin_type")}
+                (bin_category, bin_name, description)
+            VALUES (:bin_category, :bin_name, :description)
+            ON CONFLICT (bin_category, bin_name) DO NOTHING
+            """
+        ),
+        [
+            {
+                "bin_category": category,
+                "bin_name": name,
+                "description": desc_by_key.get((category, name)),
+            }
+            for category, name in bin_rows
+        ],
+    )
+
+
+def seed_deliverable_dimensions(conn: Connection, *, schema: str | None = None) -> None:
+    """Idempotent seed for dim_deliv_* lookup tables (safe after TRUNCATE)."""
+    _seed_deliverable_dimensions(conn, schema=schema)
+    seed_deliverable_bin_types(conn, schema=schema)
+
+
+def ensure_deliverable_schema(
+    conn: Connection,
+    *,
+    schema: str | None = None,
+) -> None:
+    """Create final-deliverable tables in the main app schema (public by default)."""
+    schema = schema or schema_name()
+
+    conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+    drop_legacy_deliverable_tables(conn, schema=schema)
+
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_type")} (
+                deliv_type_id SMALLSERIAL PRIMARY KEY,
+                deliv_type_name TEXT NOT NULL UNIQUE,
+                description TEXT
+            )
+            """
+        )
+    )
+
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_interval_type")} (
+                interval_type_id SMALLSERIAL PRIMARY KEY,
+                interval_type_name TEXT NOT NULL UNIQUE
+            )
+            """
+        )
+    )
+
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_bin_type")} (
+                bin_type_id SERIAL PRIMARY KEY,
+                bin_category TEXT NOT NULL,
+                bin_name TEXT NOT NULL,
+                description TEXT,
+                UNIQUE (bin_category, bin_name)
+            )
+            """
+        )
+    )
+
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_direction")} (
+                direction_id SMALLSERIAL PRIMARY KEY,
+                direction_name TEXT NOT NULL UNIQUE,
+                description TEXT
+            )
+            """
+        )
+    )
+
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_deliverable")} (
+                deliv_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                proj_id UUID NOT NULL
+                    REFERENCES {_qname(schema, "dim_proj")} (proj_id),
+                proj_date_id UUID NOT NULL
+                    REFERENCES {_qname(schema, "dim_proj_date")} (proj_date_id),
+                deliv_type_id SMALLINT NOT NULL
+                    REFERENCES {_qname(schema, "dim_deliv_type")} (deliv_type_id),
+                interval TIMESTAMPTZ,
+                interval_type_id SMALLINT
+                    REFERENCES {_qname(schema, "dim_deliv_interval_type")} (interval_type_id),
+                bin_type_id INTEGER
+                    REFERENCES {_qname(schema, "dim_deliv_bin_type")} (bin_type_id),
+                direction_id SMALLINT
+                    REFERENCES {_qname(schema, "dim_deliv_direction")} (direction_id),
+                direction_json JSONB,
+                uploaded_filename TEXT,
+                appendix_json JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
+    )
+
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "cfg_deliverable_config")} (
+                config_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                deliv_id UUID NOT NULL
+                    REFERENCES {_qname(schema, "tbl_deliverable")} (deliv_id)
+                    ON DELETE CASCADE,
+                config_name TEXT NOT NULL,
+                config_json JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
+    )
+
+    conn.execute(
+        text(
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_tbl_deliv_proj
+            ON {_qname(schema, "tbl_deliverable")} (proj_id)
+            """
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_tbl_deliv_proj_date
+            ON {_qname(schema, "tbl_deliverable")} (proj_date_id)
+            """
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_tbl_deliv_type
+            ON {_qname(schema, "tbl_deliverable")} (deliv_type_id)
+            """
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_tbl_deliv_interval
+            ON {_qname(schema, "tbl_deliverable")} (interval)
+            """
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_tbl_deliv_direction
+            ON {_qname(schema, "tbl_deliverable")} (direction_id)
+            """
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_tbl_deliv_bin
+            ON {_qname(schema, "tbl_deliverable")} (bin_type_id)
+            """
+        )
+    )
+
+    _seed_deliverable_dimensions(conn, schema=schema)
+
+
 def drop_app_tables(conn: Connection, *, schema: str | None = None) -> None:
     schema = schema or schema_name()
     for table in _APP_TABLES:
@@ -283,6 +700,20 @@ def print_schema_summary(conn: Connection, *, schema: str | None = None) -> None
         print(f"[schema] {table}: columns={[row[0] for row in cols]} pk={pk}", flush=True)
 
 
+def print_deliverable_schema_summary(
+    conn: Connection,
+    *,
+    schema: str | None = None,
+) -> None:
+    schema = schema or schema_name()
+    tables = [t for t in _DELIVERABLE_TABLES if table_exists(conn, t, schema)]
+    print(
+        f"[schema] deliverable tables in {schema} ({len(tables)}): "
+        + ", ".join(tables),
+        flush=True,
+    )
+
+
 def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
     schema = schema_name()
     print(f"[schema] Using search_path schema: {schema}", flush=True)
@@ -292,6 +723,7 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
 
         if reset:
             print("[schema] --reset: dropping app tables before recreate...", flush=True)
+            drop_deliverable_tables(conn, schema=schema)
             drop_app_tables(conn, schema=schema)
         else:
             print(
@@ -329,8 +761,12 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
         seeded = ensure_vehicle_types_seeded(conn)
         print(f"[schema] Seeded {seeded} new dim_vehicle_type row(s).", flush=True)
 
+        print("[schema] Ensuring final deliverable schema...", flush=True)
+        ensure_deliverable_schema(conn, schema=schema)
+
     with engine.connect() as conn:
         conn.execute(text(f'SET search_path TO "{schema}"'))
         print_schema_summary(conn, schema=schema)
+        print_deliverable_schema_summary(conn, schema=schema)
 
     print("[schema] Done.", flush=True)

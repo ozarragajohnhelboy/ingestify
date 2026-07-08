@@ -7,7 +7,7 @@ import {
 } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
-import { buildDestinationPrefix, isDecimalLocationIdInput, parseProjectInput } from "../lib/uploadClassification.js";
+import { buildDestinationPrefix, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
 
 const EMPTY_TRJ_DETECTION = {
   status: "idle",
@@ -164,13 +164,16 @@ export function useTrjUpload({
   const [dbValidationAck, setDbValidationAck] = useState({});
   const dbValidationGen = useRef(0);
 
-  const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
+  const projectPathSegments = useMemo(() => {
+    const trimmed = projectId.trim();
+    return isTrjIdInput(trimmed) ? [trimmed] : null;
+  }, [projectId]);
   const destinationPrefix = useMemo(
     () => buildDestinationPrefix(projectPathSegments, locationId),
     [projectPathSegments, locationId]
   );
   const projectIdValid = Boolean(projectPathSegments);
-  const locationIdValid = isDecimalLocationIdInput(locationId);
+  const locationIdValid = isTrjIdInput(locationId);
   const destinationReady = projectIdValid && locationIdValid;
   const trjSourceReady = trjSourcePrefixes.length > 0;
   const trjSourcePrefix = trjSourcePrefixes[0] || "";
@@ -607,7 +610,7 @@ export function useTrjUpload({
     )];
     const projectCode = selected.length === 1 ? extractProjectCodeFromTrjFolder(selected[0] || "") : "";
     setTrjSearchTerm("");
-    if (projectCode) setProjectId(projectCode);
+    if (projectCode) setProjectId(sanitizeTrjIdInput(projectCode));
     setTrjSourcePrefixes(selected);
     setTrjPendingFolderPrefixes([]);
     resetUploadSession();
@@ -1076,6 +1079,7 @@ export function useTrjUpload({
     onConfirmUpload: () => {},
     onCancelMetrocountExistingConfirm: () => {},
     onConfirmMetrocountExisting: () => {},
+    onSkipMetrocountExisting: () => {},
     onRetryFailed: () => {},
     result,
     uploadedByExtension: [],

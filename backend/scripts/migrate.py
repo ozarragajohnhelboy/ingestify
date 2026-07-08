@@ -42,7 +42,11 @@ from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.db import get_engine
-from app.services.db_schema_migrate import apply_schema_migrations, schema_name, wait_for_db
+from app.services.db_schema_migrate import (
+    apply_schema_migrations,
+    schema_name,
+    wait_for_db,
+)
 
 
 def main() -> None:
