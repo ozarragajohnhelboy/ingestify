@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 from app.metrocount.mc_parse import (
+    _class_direction_movements,
     _detect_prn_time_semantics,
+    _mc_volume_row_payload,
+    _parse_class_movement_pair,
     _prn_last_start_slot_hhmm,
     build_mc_process_result,
     detect_mc_txt_kind,
+    extract_mc_lane_from_filename,
+    extract_mc_movement_from_filename,
+    extract_mc_site_id_from_filename,
     mc_volume_direction_resolved,
     mc_volume_requires_direction_choice,
     normalize_mc_txt_rows,
     parse_mc_txt_file,
+    validate_mc_filename,
     validate_mc_preupload_file,
     validate_mc_upload_file,
 )
@@ -23,6 +30,70 @@ def test_extract_mc_loc_index_from_filename() -> None:
     assert extract_mc_loc_index_from_filename("123 SB.txt") == "123"
     assert extract_mc_loc_index_from_filename("123_NB.txt") == "123"
     assert extract_mc_loc_index_from_filename("123_SB.txt") == "123"
+
+
+def test_validate_mc_filename_rules() -> None:
+    assert validate_mc_filename("00004785.txt") is None
+    assert validate_mc_filename("00004785-EB.prn") is None
+    assert validate_mc_filename("00004785.csv") == "Filename must end in .txt or .prn"
+    assert (
+        validate_mc_filename("EB_00004785.txt")
+        == "Filename must begin with a numeric site ID (examples: 00004785.txt, 00004785_EB.txt, 00004785-EB.prn)"
+    )
+
+
+def test_extract_site_movement_lane_from_filename_variants() -> None:
+    assert extract_mc_site_id_from_filename("00004785_EB2.prn") == "4785"
+    assert extract_mc_site_id_from_filename(" EB2.prn") is None
+
+    assert extract_mc_movement_from_filename("00004785_EB2.prn") == "ET"
+    assert extract_mc_movement_from_filename("00004785WB1.prn") == "WT"
+    assert extract_mc_movement_from_filename("00004785.txt") is None
+
+    assert extract_mc_lane_from_filename("00004785_EB2.prn") == 2
+    assert extract_mc_lane_from_filename("00004785WB3.prn") == 3
+    assert extract_mc_lane_from_filename("00004785_WB0.prn") is None
+    assert extract_mc_lane_from_filename("00004785.prn") is None
+
+
+def test_class_movement_parsing_and_fallback_resolution() -> None:
+    assert _parse_class_movement_pair("nt/st") == ("NT", "ST")
+    assert _parse_class_movement_pair("ET-WT") == ("ET", "WT")
+    assert _parse_class_movement_pair("NT/ET") is None
+    assert _parse_class_movement_pair("NT") is None
+
+    # File movement wins and applies to both class directions.
+    assert _class_direction_movements(
+        file_movement="WT",
+        class_movement_pair="NT/ST",
+        class_movement_override="ET",
+    ) == {1: "WT", 2: "WT"}
+
+    # Explicit opposite pair is used when filename movement is absent.
+    assert _class_direction_movements(
+        file_movement=None,
+        class_movement_pair="ET/WT",
+        class_movement_override=None,
+    ) == {1: "ET", 2: "WT"}
+
+    # Legacy single-value override remains supported.
+    assert _class_direction_movements(
+        file_movement=None,
+        class_movement_pair=None,
+        class_movement_override="st",
+    ) == {1: "ST", 2: "NT"}
+
+    # Invalid inputs fall back to NT/ST default.
+    assert _class_direction_movements(
+        file_movement=None,
+        class_movement_pair="NT/ET",
+        class_movement_override="invalid",
+    ) == {1: "NT", 2: "ST"}
+
+
+def test_volume_row_payload_optional_channel_b() -> None:
+    assert _mc_volume_row_payload(channel_b=None) is None
+    assert _mc_volume_row_payload(channel_b=7) == {"channel_b": 7}
 
 
 def test_detects_volume_and_normalizes_rows(tmp_path) -> None:
