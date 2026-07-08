@@ -25,7 +25,7 @@ export const METROCOUNT_ANALYTICS_ENABLED = true;
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
 /** Top-level unified DB analytics explorer tab. */
-export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
+export const DATA_ANALYTICS_EXPLORER_ENABLED = false;
 
 /** Final deliverable upload tab (files only → tbl_deliverable). */
 export const DELIVERABLE_UPLOAD_ENABLED = true;
