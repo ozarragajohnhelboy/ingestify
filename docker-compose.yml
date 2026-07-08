@@ -1,6 +1,6 @@
 name: bt-upload-app
 
-# Public entry: apache :80 (Kerberos when deploy/apache/keytab/bt-upload.keytab exists).
+# Public entry: apache :80 and :443 (HTTPS Pub/Sub push on /api/gcs-events/).
 # LDAP display name → created_by via AD_* in .env. Local dev without keytab: WINDOWS_USER.
 # Ingest (TRJ/BT/MetroCount) runs in-process via InsertPubSub inside backend — no RabbitMQ workers.
 
@@ -53,14 +53,14 @@ services:
       start_period: 25s
     restart: unless-stopped
 
-  # Optional: GCS Pub/Sub push worker — REST API (does not start with default `docker compose up`).
+  # GCS Pub/Sub push worker — internal :8001; public HTTPS via Apache :443 /api/gcs-events/
   pubsub-worker:
     profiles: ["pubsub"]
     build:
       context: ./backend
       dockerfile: Dockerfile
-    ports:
-      - "${PUBSUB_WORKER_PORT:-8001}:8001"
+    expose:
+      - "8001"
     env_file:
       - .env
     environment:
@@ -133,8 +133,10 @@ services:
       dockerfile: Dockerfile
     ports:
       - "${APACHE_PORT:-80}:80"
+      - "${APACHE_SSL_PORT:-443}:443"
     environment:
       APACHE_SERVER_NAME: ${APACHE_SERVER_NAME:-localhost}
+      APACHE_SSL_ENABLED: ${APACHE_SSL_ENABLED:-true}
       KRB5_REALM: ${KRB5_REALM:-AD.ONE-NDS.NET}
       AUTH_SERVER_UPSTREAM: ${AUTH_SERVER_UPSTREAM:-auth-server:3001}
       # Pass auth method so entrypoint knows whether to use GSSAPI or plain proxy.
@@ -144,6 +146,7 @@ services:
     volumes:
       - ./deploy/apache/keytab:/etc/httpd/conf/keytabs:ro
       - ${APACHE_KRB5_CONF:-./deploy/apache/krb5.conf.example}:/etc/krb5.conf:ro
+      - ./deploy/apache/ssl:/etc/httpd/ssl
     depends_on:
       auth-server:
         condition: service_healthy

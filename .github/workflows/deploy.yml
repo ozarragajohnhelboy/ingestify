@@ -116,9 +116,8 @@ jobs:
             grep -E '^AUTH_METHOD=' .env || echo "AUTH_METHOD not set in .env (defaults to proxy)"
             echo "===== backend auth-status ====="
             curl -fsS http://127.0.0.1:10010/api/ops/auth-status || curl -fsS http://127.0.0.1/api/ops/auth-status
-            echo "===== pubsub-worker health ====="
-            PUBSUB_PORT=\$(grep -E '^PUBSUB_WORKER_PORT=' .env 2>/dev/null | cut -d= -f2- | tr -d '"' || echo 8001)
-            curl -fsS "http://127.0.0.1:\${PUBSUB_PORT:-8001}/api/gcs-events/health" || echo "pubsub-worker health check failed (set GCS_PUBSUB_ENABLED=true in BT_UPLOAD_APP_ENV)"
+            echo "===== pubsub-worker health (HTTPS :443 via Apache) ====="
+            curl -fsSk "https://127.0.0.1/api/gcs-events/health" || echo "HTTPS /api/gcs-events/ health check failed (rebuild apache after deploy)"
           EOF
 
       - name: Collect Docker diagnostics from server
