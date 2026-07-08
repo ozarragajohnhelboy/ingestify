@@ -5,6 +5,7 @@ import asyncio
 import logging
 import uuid
 
+from app.config import get_settings
 from app.db import get_session_factory
 from app.gcs_events.json_export.idempotency import is_transaction_already_ingested
 from app.gcs_events.json_export.mapper import build_header_copy, build_job_and_object_copies
@@ -57,6 +58,8 @@ async def ingest_json_export_document(
 ) -> JsonIngestResult:
     created_by = _resolve_created_by(created_by)
     transaction_id = document.transaction.transaction_id
+    settings = get_settings()
+    idempotency_enabled = settings.gcs_pubsub_json_idempotency
     session_factory = get_session_factory()
     if session_factory is None:
         return JsonIngestResult(
@@ -66,20 +69,27 @@ async def ingest_json_export_document(
             skipped_reason="DATABASE_URL not configured",
         )
 
-    with session_factory() as session:
-        if is_transaction_already_ingested(session, transaction_id=transaction_id):
-            return JsonIngestResult(
-                object_name=object_name,
-                transaction_id=transaction_id,
-                ingested=False,
-                skipped=True,
-                skipped_reason=f"Already ingested transaction_id={transaction_id}",
-            )
-
-    try:
-        trans_id = uuid.UUID(transaction_id)
-    except ValueError:
+    if idempotency_enabled:
+        with session_factory() as session:
+            if is_transaction_already_ingested(session, transaction_id=transaction_id):
+                return JsonIngestResult(
+                    object_name=object_name,
+                    transaction_id=transaction_id,
+                    ingested=False,
+                    skipped=True,
+                    skipped_reason=f"Already ingested transaction_id={transaction_id}",
+                )
+        try:
+            trans_id = uuid.UUID(transaction_id)
+        except ValueError:
+            trans_id = uuid.uuid4()
+    else:
         trans_id = uuid.uuid4()
+        logger.info(
+            "JSON export append mode: new trans_id=%s for transaction_id=%s",
+            trans_id,
+            transaction_id,
+        )
 
     project_code = document.transaction.project_id.strip()
     location_code = primary_location_id(document.transaction.location_id)
