@@ -57,12 +57,23 @@ export function sanitizeProjectIdInput(value) {
   return String(value ?? "").replace(/[^\d-]/g, "");
 }
 
-/** TRJ Location / Custom ID: decimal digits only, preserving leading zeroes. */
+/** TRJ Project ID and Location / Custom ID: letters, numbers, and hyphens only. */
+export function isTrjIdInput(value) {
+  const trimmed = String(value ?? "").trim();
+  return Boolean(trimmed) && isSafePathSegment(trimmed) && /^[A-Za-z0-9-]+$/.test(trimmed);
+}
+
+/** Uppercase letters and strip any special characters except hyphen for TRJ IDs. */
+export function sanitizeTrjIdInput(value) {
+  return String(value ?? "").replace(/[^A-Za-z0-9-]/g, "").toUpperCase();
+}
+
+/** Legacy decimal location helper, preserving leading zeroes. */
 export function isDecimalLocationIdInput(value) {
   return /^\d+$/.test(String(value ?? "").trim());
 }
 
-/** Strip non-digits while typing in the TRJ Location / Custom ID field. */
+/** Legacy decimal location sanitizer. */
 export function sanitizeDecimalLocationIdInput(value) {
   return String(value ?? "").replace(/\D/g, "");
 }
