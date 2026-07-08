@@ -1,6 +1,10 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchUploadLimits } from "../api/upload.js";
-import { uploadDeliverableFiles } from "../api/deliverable.js";
+import {
+  detectDeliverableFiles,
+  fetchDeliverableDimensions,
+  uploadDeliverableFiles,
+} from "../api/deliverable.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
@@ -10,6 +14,17 @@ import {
 } from "../lib/uploadClassification.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { DELIVERABLE_UPLOAD_ENABLED } from "../lib/featureFlags.js";
+
+const EMPTY_DIMENSIONS = {
+  deliv_types: [],
+  interval_types: [],
+  directions: [],
+  bin_types: [],
+};
+
+export function deliverableFileKey(file) {
+  return `${file.name}::${file.size}::${file.lastModified}`;
+}
 
 function deduplicateRelativePaths(items) {
   const countMap = new Map();
@@ -27,6 +42,52 @@ function deduplicateRelativePaths(items) {
   });
 }
 
+function dimensionId(value) {
+  return value == null || value === "" ? "" : String(value);
+}
+
+function createQueueItem(file, relativePath) {
+  return {
+    file,
+    relativePath,
+    itemKey: deliverableFileKey(file),
+    detectStatus: "loading",
+    detectError: null,
+    delivTypeId: "",
+    intervalTypeId: "",
+    binTypeId: "",
+    directionId: "",
+    detectedSummary: null,
+  };
+}
+
+function applyDetectResult(item, row) {
+  if (!row?.ok) {
+    return {
+      ...item,
+      detectStatus: "error",
+      detectError: row?.error || "Could not detect dimensions for this file.",
+      detectedSummary: null,
+    };
+  }
+  const summaryParts = [
+    row.deliv_type_name,
+    row.interval_type_name,
+    row.bin_type_label,
+    row.direction_name,
+  ].filter(Boolean);
+  return {
+    ...item,
+    detectStatus: "done",
+    detectError: null,
+    delivTypeId: dimensionId(row.deliv_type_id),
+    intervalTypeId: dimensionId(row.interval_type_id),
+    binTypeId: dimensionId(row.bin_type_id),
+    directionId: dimensionId(row.direction_id),
+    detectedSummary: summaryParts.length ? summaryParts.join(" · ") : "No dimensions detected",
+  };
+}
+
 export function useDeliverableUpload({
   isDarkMode,
   setIsDarkMode,
@@ -39,24 +100,40 @@ export function useDeliverableUpload({
   const theme = useMemo(() => getUploadTheme(d), [d]);
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
+  const selectCls = inputCls;
+  const compactSelectCls = `w-full rounded border px-1.5 py-1 text-[11px] focus:outline-none focus:ring-1 ${
+    d ? "bg-[#0a1525] border-[#2a3a57] text-slate-100 focus:ring-blue-500/40" : "bg-white border-slate-300 text-slate-900 focus:ring-blue-400/50"
+  }`;
 
   const [projectId, setProjectId] = useState("");
   const [fileItems, setFileItems] = useState([]);
   const [folderLabel, setFolderLabel] = useState("");
   const [folderDragActive, setFolderDragActive] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [detecting, setDetecting] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
+  const [dimensions, setDimensions] = useState(EMPTY_DIMENSIONS);
+  const [dimensionsLoading, setDimensionsLoading] = useState(false);
+  const [dimensionsError, setDimensionsError] = useState(null);
 
   const fileInputRef = useRef(null);
+  const detectRequestRef = useRef(0);
 
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const projectIdValid = Boolean(projectPathSegments);
   const destinationReady = projectIdValid;
+  const queueDetecting = fileItems.some((item) => item.detectStatus === "loading");
   const canUpload =
-    isDeliverableUpload && destinationReady && fileItems.length > 0 && !loading;
+    isDeliverableUpload &&
+    destinationReady &&
+    fileItems.length > 0 &&
+    !loading &&
+    !dimensionsLoading &&
+    !detecting &&
+    !queueDetecting;
 
   const hasActiveSession =
     isDeliverableUpload &&
@@ -68,29 +145,111 @@ export function useDeliverableUpload({
     setUploadProgress(null);
   }, []);
 
-  const applyPickedItems = (items, label) => {
-    setFileItems(items);
-    setFolderLabel(label);
-    setBannerAlert(null);
-  };
+  useEffect(() => {
+    if (!isDeliverableUpload) return;
+    let cancelled = false;
+    const requestId = newRequestId();
+    setDimensionsLoading(true);
+    setDimensionsError(null);
+    fetchDeliverableDimensions(requestId)
+      .then((data) => {
+        if (cancelled) return;
+        setDimensions({
+          deliv_types: data?.deliv_types ?? [],
+          interval_types: data?.interval_types ?? [],
+          directions: data?.directions ?? [],
+          bin_types: data?.bin_types ?? [],
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setDimensions(EMPTY_DIMENSIONS);
+        setDimensionsError(err?.message || "Could not load deliverable dimension values.");
+      })
+      .finally(() => {
+        if (!cancelled) setDimensionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDeliverableUpload]);
+
+  const runDetectForItems = useCallback(
+    async (items) => {
+      if (!items.length) return;
+      const requestId = newRequestId();
+      const requestToken = detectRequestRef.current + 1;
+      detectRequestRef.current = requestToken;
+      setDetecting(true);
+      try {
+        const detectResult = await detectDeliverableFiles(
+          items.map((item) => item.file),
+          { project_code: projectId.trim() },
+          requestId
+        );
+        if (detectRequestRef.current !== requestToken) return;
+        const rows = detectResult.files || [];
+        setFileItems((prev) =>
+          prev.map((item) => {
+            const index = items.findIndex((candidate) => candidate.itemKey === item.itemKey);
+            if (index < 0) return item;
+            return applyDetectResult(item, rows[index]);
+          })
+        );
+      } catch (err) {
+        if (detectRequestRef.current !== requestToken) return;
+        setFileItems((prev) =>
+          prev.map((item) => {
+            if (!items.some((candidate) => candidate.itemKey === item.itemKey)) return item;
+            return {
+              ...item,
+              detectStatus: "error",
+              detectError: err?.message || "Dimension detection failed.",
+            };
+          })
+        );
+      } finally {
+        if (detectRequestRef.current === requestToken) {
+          setDetecting(false);
+        }
+      }
+    },
+    [projectId]
+  );
+
+  const appendFilesToQueue = useCallback(
+    (files) => {
+      if (!files.length) return;
+      resetUploadSession();
+      const rawItems = files.map((file) => ({ file, relativePath: file.name }));
+      const deduped = deduplicateRelativePaths(rawItems);
+      const additions = [];
+      const seen = new Set(fileItems.map((item) => item.itemKey));
+      for (const item of deduped) {
+        const queueItem = createQueueItem(item.file, item.relativePath);
+        if (seen.has(queueItem.itemKey)) continue;
+        seen.add(queueItem.itemKey);
+        additions.push(queueItem);
+      }
+      if (!additions.length) return;
+      setFileItems((prev) => [...prev, ...additions]);
+      setFolderLabel(
+        files.length === 1 ? files[0].name : `${files.length} file(s) in queue`
+      );
+      setBannerAlert(null);
+      void runDetectForItems(additions);
+    },
+    [fileItems, resetUploadSession, runDetectForItems]
+  );
 
   const onPickFilesLegacy = (e) => {
     const list = Array.from(e.target.files || []);
     e.target.value = "";
-    resetUploadSession();
-    if (!list.length) {
-      setFolderLabel("");
-      setFileItems([]);
-      return;
-    }
-    const rawItems = list.map((f) => ({ file: f, relativePath: f.name }));
-    const items = deduplicateRelativePaths(rawItems);
-    const label = list.length === 1 ? list[0].name : `${list.length} files selected`;
-    applyPickedItems(items, label);
+    if (!list.length) return;
+    appendFilesToQueue(list);
   };
 
   const onSelectFiles = () => {
-    resetUploadSession();
     fileInputRef.current?.click();
   };
 
@@ -98,7 +257,6 @@ export function useDeliverableUpload({
     e.preventDefault();
     e.stopPropagation();
     setFolderDragActive(false);
-    resetUploadSession();
     const dtItems = [...e.dataTransfer.items];
     const files = dtItems
       .map((dt) => (typeof dt.getAsFile === "function" ? dt.getAsFile() : null))
@@ -107,17 +265,33 @@ export function useDeliverableUpload({
       setBannerAlert({ summary: "No files detected in the drop." });
       return;
     }
-    const rawItems = files.map((f) => ({ file: f, relativePath: f.name }));
-    const items = deduplicateRelativePaths(rawItems);
-    const label = files.length === 1 ? files[0].name : `${files.length} files selected`;
-    applyPickedItems(items, label);
+    appendFilesToQueue(files);
   };
 
   const onClearSelection = () => {
+    detectRequestRef.current += 1;
     setFolderLabel("");
     setFileItems([]);
     resetUploadSession();
   };
+
+  const removeQueueItem = useCallback((itemKey) => {
+    setFileItems((prev) => {
+      const next = prev.filter((item) => item.itemKey !== itemKey);
+      if (!next.length) {
+        setFolderLabel("");
+      }
+      return next;
+    });
+    resetUploadSession();
+  }, [resetUploadSession]);
+
+  const setQueueDimension = useCallback((itemKey, field, value) => {
+    setFileItems((prev) =>
+      prev.map((item) => (item.itemKey === itemKey ? { ...item, [field]: value } : item))
+    );
+    resetUploadSession();
+  }, [resetUploadSession]);
 
   const onUpload = async () => {
     if (!canUpload) return;
@@ -155,14 +329,22 @@ export function useDeliverableUpload({
       if (totalBytes > maxTotal) {
         setBannerAlert({
           summary: `This batch is too large (over ${limits.max_total_mb} MB).`,
-          technical: `Request id: ${requestId}`,
+          technical: `Reference: ${requestId}`,
         });
         return;
       }
 
       const uploadResult = await uploadDeliverableFiles(
         tasks.map((item) => item.file),
-        { project_code: projectId.trim() },
+        {
+          project_code: projectId.trim(),
+          file_dimensions: tasks.map((item) => ({
+            deliv_type_id: item.delivTypeId,
+            interval_type_id: item.intervalTypeId,
+            bin_type_id: item.binTypeId,
+            direction_id: item.directionId,
+          })),
+        },
         requestId
       );
 
@@ -178,8 +360,8 @@ export function useDeliverableUpload({
       });
       if (parseErrors.length) {
         setBannerAlert({
-          summary: `${registered.length} file(s) parsed and saved; ${parseErrors.length} failed.`,
-          technical: `Request id: ${requestId}`,
+          summary: `${registered.length} file(s) processed successfully; ${parseErrors.length} failed.`,
+          technical: `Reference: ${requestId}`,
         });
       }
     } catch (err) {
@@ -199,6 +381,8 @@ export function useDeliverableUpload({
     theme,
     inputCls,
     labelCls,
+    selectCls,
+    compactSelectCls,
     isDarkMode,
     setIsDarkMode,
     activeUploadTab,
@@ -225,6 +409,8 @@ export function useDeliverableUpload({
     onFilesDrop,
     onClearSelection,
     loading,
+    detecting,
+    queueDetecting,
     uploadProgress,
     bannerAlert,
     result,
@@ -236,5 +422,11 @@ export function useDeliverableUpload({
     showBtDataVisualTab: false,
     dbValidationOpen: false,
     dataVisualOpen: false,
+    dimensions,
+    dimensionsLoading,
+    dimensionsError,
+    deliverableFileKey,
+    removeQueueItem,
+    setQueueDimension,
   };
 }

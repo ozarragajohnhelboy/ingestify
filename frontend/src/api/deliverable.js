@@ -7,15 +7,66 @@ function correlationHeaders(requestId) {
 }
 
 /**
+ * @param {string | undefined} requestId
+ */
+export async function fetchDeliverableDimensions(requestId) {
+  try {
+    const { data } = await api.get("/deliverable/dimensions", {
+      headers: correlationHeaders(requestId),
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
  * @param {File[]} files
  * @param {{ project_code?: string }} options
  * @param {string | undefined} requestId
  */
-export async function uploadDeliverableFiles(files, { project_code = "" } = {}, requestId) {
+export async function detectDeliverableFiles(files, { project_code = "" } = {}, requestId) {
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
   }
+  for (const file of files) {
+    form.append("files", file, file.name);
+  }
+  try {
+    const { data } = await api.post("/deliverable/detect", form, {
+      headers: {
+        ...correlationHeaders(requestId),
+        "Content-Type": "multipart/form-data",
+      },
+      timeout: 120000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
+ * @param {File[]} files
+ * @param {{
+ *   project_code?: string,
+ *   file_dimensions?: Array<{
+ *     deliv_type_id?: string,
+ *     interval_type_id?: string,
+ *     bin_type_id?: string,
+ *     direction_id?: string,
+ *   }>,
+ * }} options
+ * @param {string | undefined} requestId
+ */
+export async function uploadDeliverableFiles(files, options = {}, requestId) {
+  const { project_code = "", file_dimensions = [] } = options;
+  const form = new FormData();
+  if (project_code.trim()) {
+    form.append("project_code", project_code.trim());
+  }
+  form.append("file_dimensions", JSON.stringify(file_dimensions));
   for (const file of files) {
     form.append("files", file, file.name);
   }
