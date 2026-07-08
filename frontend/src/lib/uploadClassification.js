@@ -264,11 +264,11 @@ export function extractMalformedProjectIdToken(text) {
   const value = String(text || "");
   if (!value || /\d{2}-\d{6}/.test(value)) return null;
 
-  const shortDigits = value.match(/\b(\d{2})-(\d{1,5})(?!\d)/);
-  if (shortDigits) return `${shortDigits[1]}-${shortDigits[2]}`;
-
   const withLetters = value.match(/\b(\d{2}-[0-9A-Za-z]*[A-Za-z][0-9A-Za-z]*)\b/);
   if (withLetters) return withLetters[1];
+
+  const shortDigits = value.match(/\b(\d{2})-(\d{1,5})(?!\d)/);
+  if (shortDigits) return `${shortDigits[1]}-${shortDigits[2]}`;
 
   return null;
 }
