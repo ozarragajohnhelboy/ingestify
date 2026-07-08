@@ -4,6 +4,7 @@
 
 import {
   buildBtGeneratedUploadPlan,
+  findCsvFilesWithMalformedProjectId,
   getBaseName,
   getExtension,
   isBtLocationsListPath,
@@ -91,6 +92,23 @@ export function findBlockedMediaInSelection(fileItems) {
 }
 
 /**
+ * @param {{ relativePath: string; fileName: string; projectIdHint: string }[]} rows
+ */
+export function formatMalformedProjectIdAlert(rows) {
+  if (!rows?.length) return null;
+  const preview = rows
+    .slice(0, 8)
+    .map((row) => `${row.fileName} (found ${row.projectIdHint})`)
+    .join("\n");
+  const more = rows.length > 8 ? `\n(+${rows.length - 8} more)` : "";
+  const fileLabel = rows.length === 1 ? "1 CSV file has" : `${rows.length} CSV files have`;
+  return {
+    summary: `${fileLabel} an invalid Project ID in the filename. Use YY-NNNNNN (2 digits, hyphen, 6 digits), for example 26-030014 — not 26-30014.`,
+    technical: `${preview}${more}`,
+  };
+}
+
+/**
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @param {{ filePickMode?: "folder" | "files" }} [options]
  */
@@ -144,6 +162,20 @@ export function validateBtFolderStructure(fileItems, options = {}) {
   }
 
   if (plottableCsv === 0) {
+    const malformedProjectIds = findCsvFilesWithMalformedProjectId(fileItems);
+    if (malformedProjectIds.length > 0) {
+      const alert = formatMalformedProjectIdAlert(malformedProjectIds);
+      return {
+        ok: false,
+        summary: alert.summary,
+        technical: alert.technical,
+        plottableCsv: 0,
+        plottableExcel,
+        csvFiles,
+        plan,
+      };
+    }
+
     const csvHint =
       csvFiles > 0
         ? `${csvFiles} CSV file(s) were found, but none are valid manual-count CSVs for BT Upload.`
