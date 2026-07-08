@@ -106,6 +106,19 @@ describe("validateBtFolderStructure", () => {
     expect(result.ok).toBe(false);
     expect(result.summary).toMatch(/none are valid manual-count CSVs/i);
   });
+
+  it("rejects folder when csv filenames use invalid project id format", () => {
+    const files = Array.from({ length: 8 }, (_, i) => ({
+      relativePath: `26-30014/Cars/26-30014 Bikes-00${i + 1}.csv`,
+      file: { name: `26-30014 Bikes-00${i + 1}.csv` },
+    }));
+    const result = validateBtFolderStructure(files);
+    expect(result.ok).toBe(false);
+    expect(result.summary).toMatch(/invalid Project ID/i);
+    expect(result.summary).toMatch(/YY-NNNNNN/i);
+    expect(result.summary).not.toMatch(/valid manual-count CSVs/i);
+    expect(result.technical).toContain("26-30014");
+  });
 });
 
 describe("duplicate content among plottable CSVs", () => {

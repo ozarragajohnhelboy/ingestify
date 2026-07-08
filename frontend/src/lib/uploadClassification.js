@@ -245,6 +245,74 @@ export function extractProjectCodeFromFileName(fileName) {
 }
 
 /**
+ * Project ID fragment in a filename or folder segment that looks like YY-… but is not YY-NNNNNN.
+ * @param {string} text
+ * @returns {string | null}
+ */
+export function extractMalformedProjectIdToken(text) {
+  const value = String(text || "");
+  if (!value || /\d{2}-\d{6}/.test(value)) return null;
+
+  const shortDigits = value.match(/\b(\d{2})-(\d{1,5})(?!\d)/);
+  if (shortDigits) return `${shortDigits[1]}-${shortDigits[2]}`;
+
+  const withLetters = value.match(/\b(\d{2}-[0-9A-Za-z]*[A-Za-z][0-9A-Za-z]*)\b/);
+  if (withLetters) return withLetters[1];
+
+  return null;
+}
+
+/**
+ * Collect malformed project ID tokens from a CSV path (basename and parent folders).
+ * @param {string} relativePath
+ * @returns {string[]}
+ */
+export function collectMalformedProjectIdHints(relativePath) {
+  const path = String(relativePath || "").replace(/\\/g, "/");
+  const fileName = getBaseName(path);
+  const hints = new Set();
+
+  if (!extractProjectCodeFromFileName(fileName)) {
+    const fileHint = extractMalformedProjectIdToken(fileName);
+    if (fileHint) hints.add(fileHint);
+  }
+
+  for (const segment of path.split("/").filter(Boolean)) {
+    if (segment === fileName) continue;
+    if (/^(\d{2}-\d{6})(?:-\d+)?$/i.test(segment)) continue;
+    const segmentHint = extractMalformedProjectIdToken(segment);
+    if (segmentHint) hints.add(segmentHint);
+  }
+
+  return [...hints];
+}
+
+/**
+ * CSV files whose path/filename contains a project ID that is not valid YY-NNNNNN.
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @returns {{ relativePath: string; fileName: string; projectIdHint: string }[]}
+ */
+export function findCsvFilesWithMalformedProjectId(fileItems) {
+  const results = [];
+  for (const item of fileItems || []) {
+    const relativePath = item.relativePath || item.file?.name || "";
+    const fileName = getBaseName(relativePath);
+    if (getExtension(fileName) !== ".csv") continue;
+    if (extractProjectCodeFromPath(relativePath)) continue;
+
+    const hints = collectMalformedProjectIdHints(relativePath);
+    if (!hints.length) continue;
+
+    results.push({
+      relativePath,
+      fileName,
+      projectIdHint: hints.join(", "),
+    });
+  }
+  return results;
+}
+
+/**
  * Project code from filename, or from a parent folder segment (e.g. 26-450017/Cars/file.csv).
  * @param {string} relativePath
  */
