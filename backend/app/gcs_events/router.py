@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from typing import Any
 
@@ -65,6 +66,14 @@ async def pubsub_push_endpoint(request: Request, envelope: PubSubPushEnvelope) -
     """
     verify_pubsub_push_request(request)
 
+    data_len = len((envelope.message.data or "").strip())
+    logger.info(
+        "Pub/Sub push received message_id=%s subscription=%s data_b64_len=%s",
+        envelope.message.message_id or "",
+        envelope.subscription or "",
+        data_len,
+    )
+
     runtime = getattr(request.app.state, "ingestify_runtime", None)
     startup_error = getattr(request.app.state, "ingestify_startup_error", None)
     if startup_error:
@@ -77,6 +86,17 @@ async def pubsub_push_endpoint(request: Request, envelope: PubSubPushEnvelope) -
     except Exception as exc:
         logger.warning("Invalid Pub/Sub push envelope: %s", exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    from app.gcs_events.models import payload_summary
+
+    try:
+        decoded_preview = json.loads(payload.decode("utf-8"))
+        if isinstance(decoded_preview, dict):
+            logger.info("Pub/Sub message.data decoded: %s", payload_summary(decoded_preview))
+        else:
+            logger.info("Pub/Sub message.data decoded non-object type=%s", type(decoded_preview).__name__)
+    except Exception as exc:
+        logger.warning("Pub/Sub message.data not JSON after base64 decode (%s); len=%s", exc, len(payload))
 
     settings = get_settings()
     trj_created_by = (settings.gcs_pubsub_created_by or "gcs_pubsub_ingest").strip()
