@@ -90,6 +90,9 @@ class DeliverableDetectResult(BaseModel):
     parsed_format: str | None = None
     location_index: str | None = None
     movement_count: int | None = None
+    file_hash_sha256: str | None = None
+    existing_count: int = 0
+    is_previously_uploaded: bool = False
     error: str | None = None
 
 
@@ -97,6 +100,31 @@ class DeliverableDetectResponse(BaseModel):
     files: list[DeliverableDetectResult]
     request_id: str
     total_files: int = Field(0, ge=0)
+
+
+class DeliverableDuplicateCheckResult(BaseModel):
+    ok: bool = True
+    uploaded_filename: str
+    size_bytes: int = 0
+    file_hash_sha256: str | None = None
+    existing_count: int = 0
+    is_previously_uploaded: bool = False
+    error: str | None = None
+
+
+class DeliverableDuplicateCheckResponse(BaseModel):
+    files: list[DeliverableDuplicateCheckResult]
+    request_id: str
+    total_files: int = Field(0, ge=0)
+
+
+class DeliverableDuplicateHashItem(BaseModel):
+    uploaded_filename: str
+    file_hash_sha256: str = ""
+
+
+class DeliverableDuplicateHashCheckRequest(BaseModel):
+    items: list[DeliverableDuplicateHashItem] = Field(default_factory=list)
 
 
 async def _read_upload_file(upload: UploadFile) -> tuple[str, bytes]:
@@ -186,6 +214,63 @@ async def detect_deliverable_files(
         files=[DeliverableDetectResult(**row) for row in detected],
         request_id=_cid(request),
         total_files=len(files),
+    )
+
+
+@router.post("/check-duplicates", response_model=DeliverableDuplicateCheckResponse)
+@limiter.limit(_RL_UPLOAD)
+async def check_deliverable_duplicates(
+    request: Request,
+    files: Annotated[list[UploadFile], File(...)],
+    db: Session = Depends(get_db),
+) -> DeliverableDuplicateCheckResponse:
+    """Check whether queued deliverable files already exist by content hash."""
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required.")
+    if len(files) > _MAX_FILES:
+        raise HTTPException(status_code=400, detail=f"Maximum {_MAX_FILES} files per request.")
+
+    payloads: list[tuple[str, bytes]] = []
+    total_bytes = 0
+    for upload in files:
+        filename, payload = await _read_upload_file(upload)
+        total_bytes += len(payload)
+        if total_bytes > _MAX_TOTAL_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Batch exceeds total upload limit ({settings.upload_max_total_mb} MB).",
+            )
+        payloads.append((filename, payload))
+
+    checked = deliverable_store.check_deliverable_duplicates(db, files=payloads)
+    return DeliverableDuplicateCheckResponse(
+        files=[DeliverableDuplicateCheckResult(**row) for row in checked],
+        request_id=_cid(request),
+        total_files=len(files),
+    )
+
+
+@router.post("/check-duplicates-by-hash", response_model=DeliverableDuplicateCheckResponse)
+@limiter.limit(_RL_READ)
+def check_deliverable_duplicates_by_hash(
+    request: Request,
+    payload: DeliverableDuplicateHashCheckRequest,
+    db: Session = Depends(get_db),
+) -> DeliverableDuplicateCheckResponse:
+    """Check queued deliverable file hashes against previously uploaded content."""
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="At least one file hash is required.")
+    if len(payload.items) > _MAX_FILES:
+        raise HTTPException(status_code=400, detail=f"Maximum {_MAX_FILES} files per request.")
+
+    checked = deliverable_store.check_deliverable_hashes(
+        db,
+        items=[item.model_dump() for item in payload.items],
+    )
+    return DeliverableDuplicateCheckResponse(
+        files=[DeliverableDuplicateCheckResult(**row) for row in checked],
+        request_id=_cid(request),
+        total_files=len(payload.items),
     )
 
 

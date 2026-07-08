@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchUploadLimits } from "../api/upload.js";
 import {
+  checkDeliverableDuplicatesByHash,
   detectDeliverableFiles,
   fetchDeliverableDimensions,
   uploadDeliverableFiles,
 } from "../api/deliverable.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
+import { sha256HexOfFiles } from "../lib/fileHash.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   isNumericProjectIdInput,
@@ -58,6 +60,9 @@ function createQueueItem(file, relativePath) {
     binTypeId: "",
     directionId: "",
     detectedSummary: null,
+    isPreviouslyUploaded: false,
+    existingCount: 0,
+    fileHashSha256: "",
   };
 }
 
@@ -85,7 +90,24 @@ function applyDetectResult(item, row) {
     binTypeId: dimensionId(row.bin_type_id),
     directionId: dimensionId(row.direction_id),
     detectedSummary: summaryParts.length ? summaryParts.join(" · ") : "No dimensions detected",
+    isPreviouslyUploaded: !!row.is_previously_uploaded,
+    existingCount: Number(row.existing_count || 0),
+    fileHashSha256: row.file_hash_sha256 || "",
   };
+}
+
+function applyDuplicateState(item, row) {
+  return {
+    ...item,
+    isPreviouslyUploaded: !!row?.is_previously_uploaded,
+    existingCount: Number(row?.existing_count || 0),
+    fileHashSha256: row?.file_hash_sha256 || item.fileHashSha256 || "",
+  };
+}
+
+function duplicateRowForTask(rows, task) {
+  const names = new Set([task.relativePath, task.file?.name].filter(Boolean));
+  return (rows || []).find((row) => names.has(row.uploaded_filename));
 }
 
 export function useDeliverableUpload({
@@ -118,9 +140,14 @@ export function useDeliverableUpload({
   const [dimensions, setDimensions] = useState(EMPTY_DIMENSIONS);
   const [dimensionsLoading, setDimensionsLoading] = useState(false);
   const [dimensionsError, setDimensionsError] = useState(null);
+  const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
+  const [duplicateFiles, setDuplicateFiles] = useState([]);
+  const [checkingDuplicates, setCheckingDuplicates] = useState(false);
 
   const fileInputRef = useRef(null);
   const detectRequestRef = useRef(0);
+  const uploadBusyRef = useRef(false);
+  const pendingUploadRef = useRef(null);
 
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const projectIdValid = Boolean(projectPathSegments);
@@ -131,6 +158,7 @@ export function useDeliverableUpload({
     destinationReady &&
     fileItems.length > 0 &&
     !loading &&
+    !checkingDuplicates &&
     !dimensionsLoading &&
     !detecting &&
     !queueDetecting;
@@ -293,88 +321,179 @@ export function useDeliverableUpload({
     resetUploadSession();
   }, [resetUploadSession]);
 
-  const onUpload = async () => {
-    if (!canUpload) return;
-    const requestId = newRequestId();
-    setLoading(true);
-    setBannerAlert(null);
-    setResult(null);
-    setUploadProgress({ done: 0, total: fileItems.length, phase: "parsing" });
-    try {
-      let limits = uploadLimits;
-      if (!limits) {
-        limits = await fetchUploadLimits(requestId);
-        setUploadLimits(limits);
-      }
-      const maxFile = limits.max_file_mb * 1024 * 1024;
-      const maxTotal = limits.max_total_mb * 1024 * 1024;
-      const tasks = [];
-      const skipped = [];
-      for (const item of fileItems) {
-        if (item.file.size > maxFile) {
-          skipped.push(`${item.relativePath}: exceeds per-file limit (${limits.max_file_mb} MB)`);
-          continue;
+  const executeUpload = useCallback(
+    async ({ tasks, skipped, requestId }) => {
+      setShowDuplicateConfirm(false);
+      pendingUploadRef.current = null;
+      setLoading(true);
+      setUploadProgress({ done: 0, total: tasks.length, phase: "parsing" });
+
+      try {
+        const uploadResult = await uploadDeliverableFiles(
+          tasks.map((item) => item.file),
+          {
+            project_code: projectId.trim(),
+            file_dimensions: tasks.map((item) => ({
+              deliv_type_id: item.delivTypeId,
+              interval_type_id: item.intervalTypeId,
+              bin_type_id: item.binTypeId,
+              direction_id: item.directionId,
+            })),
+          },
+          requestId
+        );
+
+        const registered = (uploadResult.registered || []).filter((row) => row.ok !== false);
+        const parseErrors = (uploadResult.registered || []).filter((row) => row.ok === false);
+        setUploadProgress({ done: tasks.length, total: tasks.length, phase: "done" });
+        setResult({
+          registered,
+          parseErrors,
+          skipped,
+          total_files: fileItems.length,
+          request_id: uploadResult.request_id || requestId,
+        });
+        if (parseErrors.length) {
+          setBannerAlert({
+            summary: `${registered.length} file(s) processed successfully; ${parseErrors.length} failed.`,
+            technical: `Reference: ${requestId}`,
+          });
         }
-        tasks.push(item);
-      }
-      const totalBytes = tasks.reduce((acc, item) => acc + item.file.size, 0);
-      if (!tasks.length) {
+      } catch (err) {
+        const { summary, technical } = friendlyTopLevelApiError(err, requestId);
         setBannerAlert({
-          summary: skipped.length
-            ? `No files meet the size limit (${limits.max_file_mb} MB per file).`
-            : "Nothing to upload.",
+          summary: `Deliverable upload failed. ${summary}`,
+          technical,
         });
-        return;
+      } finally {
+        setLoading(false);
+        setUploadProgress(null);
       }
-      if (totalBytes > maxTotal) {
-        setBannerAlert({
-          summary: `This batch is too large (over ${limits.max_total_mb} MB).`,
-          technical: `Reference: ${requestId}`,
-        });
-        return;
-      }
+    },
+    [fileItems.length, projectId]
+  );
 
-      const uploadResult = await uploadDeliverableFiles(
-        tasks.map((item) => item.file),
-        {
-          project_code: projectId.trim(),
-          file_dimensions: tasks.map((item) => ({
-            deliv_type_id: item.delivTypeId,
-            interval_type_id: item.intervalTypeId,
-            bin_type_id: item.binTypeId,
-            direction_id: item.directionId,
-          })),
-        },
-        requestId
-      );
+  const onUpload = useCallback(
+    async (forceDuplicateUpload = false) => {
+      const force = forceDuplicateUpload === true;
+      if ((!force && !canUpload) || uploadBusyRef.current) return;
 
-      const registered = (uploadResult.registered || []).filter((row) => row.ok !== false);
-      const parseErrors = (uploadResult.registered || []).filter((row) => row.ok === false);
-      setUploadProgress({ done: tasks.length, total: tasks.length, phase: "done" });
-      setResult({
-        registered,
-        parseErrors,
-        skipped,
-        total_files: fileItems.length,
-        request_id: uploadResult.request_id || requestId,
-      });
-      if (parseErrors.length) {
-        setBannerAlert({
-          summary: `${registered.length} file(s) processed successfully; ${parseErrors.length} failed.`,
-          technical: `Reference: ${requestId}`,
-        });
+      const requestId = newRequestId();
+      setBannerAlert(null);
+      setResult(null);
+
+      try {
+        let limits = uploadLimits;
+        if (!limits) {
+          limits = await fetchUploadLimits(requestId);
+          setUploadLimits(limits);
+        }
+        const maxFile = limits.max_file_mb * 1024 * 1024;
+        const maxTotal = limits.max_total_mb * 1024 * 1024;
+        const tasks = [];
+        const skipped = [];
+        for (const item of fileItems) {
+          if (item.file.size > maxFile) {
+            skipped.push(`${item.relativePath}: exceeds per-file limit (${limits.max_file_mb} MB)`);
+            continue;
+          }
+          tasks.push(item);
+        }
+        const totalBytes = tasks.reduce((acc, item) => acc + item.file.size, 0);
+        if (!tasks.length) {
+          setBannerAlert({
+            summary: skipped.length
+              ? `No files meet the size limit (${limits.max_file_mb} MB per file).`
+              : "Nothing to upload.",
+          });
+          return;
+        }
+        if (totalBytes > maxTotal) {
+          setBannerAlert({
+            summary: `This batch is too large (over ${limits.max_total_mb} MB).`,
+            technical: `Reference: ${requestId}`,
+          });
+          return;
+        }
+
+        if (!force) {
+          uploadBusyRef.current = true;
+          setCheckingDuplicates(true);
+          try {
+            const hashes = await sha256HexOfFiles(tasks.map((task) => task.file));
+            const checkItems = tasks.map((task, index) => ({
+              uploaded_filename: task.relativePath || task.file.name,
+              file_hash_sha256: hashes[index] || "",
+            }));
+            const duplicateCheck = await checkDeliverableDuplicatesByHash(checkItems, requestId);
+            const rows = duplicateCheck?.files || [];
+
+            setFileItems((prev) =>
+              prev.map((item) => {
+                const task = tasks.find((candidate) => candidate.itemKey === item.itemKey);
+                if (!task) return item;
+                return applyDuplicateState(item, duplicateRowForTask(rows, task));
+              })
+            );
+
+            const duplicateCandidates = tasks.filter((task) => {
+              const row = duplicateRowForTask(rows, task);
+              return !!row?.is_previously_uploaded;
+            });
+
+            if (duplicateCandidates.length) {
+              pendingUploadRef.current = { tasks, skipped, requestId };
+              setDuplicateFiles(
+                duplicateCandidates.map((item) => {
+                  const row = duplicateRowForTask(rows, item);
+                  return {
+                    itemKey: item.itemKey,
+                    relativePath: item.relativePath,
+                    existingCount: Number(row?.existing_count || 0),
+                  };
+                })
+              );
+              setShowDuplicateConfirm(true);
+              return;
+            }
+          } catch (err) {
+            setBannerAlert({
+              summary: "Could not verify whether these files were uploaded before.",
+              technical: err?.message || "",
+            });
+            return;
+          } finally {
+            setCheckingDuplicates(false);
+            uploadBusyRef.current = false;
+          }
+        }
+
+        uploadBusyRef.current = true;
+        await executeUpload({ tasks, skipped, requestId });
+      } finally {
+        uploadBusyRef.current = false;
       }
-    } catch (err) {
-      const { summary, technical } = friendlyTopLevelApiError(err, requestId);
-      setBannerAlert({
-        summary: `Deliverable upload failed. ${summary}`,
-        technical,
-      });
-    } finally {
-      setLoading(false);
-      setUploadProgress(null);
+    },
+    [canUpload, executeUpload, fileItems, uploadLimits]
+  );
+
+  const onConfirmDuplicateUpload = useCallback(() => {
+    const payload = pendingUploadRef.current;
+    setShowDuplicateConfirm(false);
+    if (!payload) {
+      void onUpload(true);
+      return;
     }
-  };
+    uploadBusyRef.current = true;
+    void executeUpload(payload).finally(() => {
+      uploadBusyRef.current = false;
+    });
+  }, [executeUpload, onUpload]);
+
+  const onCancelDuplicateUpload = useCallback(() => {
+    setShowDuplicateConfirm(false);
+    pendingUploadRef.current = null;
+  }, []);
 
   return {
     d,
@@ -410,6 +529,7 @@ export function useDeliverableUpload({
     onClearSelection,
     loading,
     detecting,
+    checkingDuplicates,
     queueDetecting,
     uploadProgress,
     bannerAlert,
@@ -425,6 +545,10 @@ export function useDeliverableUpload({
     dimensions,
     dimensionsLoading,
     dimensionsError,
+    showDuplicateConfirm,
+    duplicateFiles,
+    onConfirmDuplicateUpload,
+    onCancelDuplicateUpload,
     deliverableFileKey,
     removeQueueItem,
     setQueueDimension,

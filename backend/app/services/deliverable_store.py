@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.deliverable.deliverable_parse import parse_deliverable_file
@@ -41,6 +42,111 @@ def _parse_optional_dim_id(value: str | None, *, field_label: str) -> int | None
     if parsed <= 0:
         raise HTTPException(status_code=400, detail=f"Invalid {field_label}.")
     return parsed
+
+
+def _file_sha256_hex(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest().lower()
+
+
+def _existing_hash_count(db: Session, file_hash_sha256: str) -> int:
+    normalized = str(file_hash_sha256 or "").strip().lower()
+    if not normalized:
+        return 0
+    return int(
+        db.scalar(
+            text(
+                """
+                SELECT COUNT(*)
+                FROM tbl_deliverable
+                WHERE LOWER(COALESCE(appendix_json->>'file_hash_sha256', '')) = :file_hash
+                """
+            ),
+            {"file_hash": normalized},
+        )
+        or 0
+    )
+
+
+def check_deliverable_hashes(
+    db: Session,
+    *,
+    items: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for item in items:
+        name = str(item.get("uploaded_filename") or "").strip()
+        file_hash_sha256 = str(item.get("file_hash_sha256") or "").strip().lower()
+        if not name:
+            results.append(
+                {
+                    "uploaded_filename": "",
+                    "ok": False,
+                    "error": "Missing filename.",
+                }
+            )
+            continue
+        if not file_hash_sha256:
+            results.append(
+                {
+                    "ok": True,
+                    "uploaded_filename": name,
+                    "file_hash_sha256": "",
+                    "existing_count": 0,
+                    "is_previously_uploaded": False,
+                }
+            )
+            continue
+
+        existing_count = _existing_hash_count(db, file_hash_sha256)
+        results.append(
+            {
+                "ok": True,
+                "uploaded_filename": name,
+                "file_hash_sha256": file_hash_sha256,
+                "existing_count": existing_count,
+                "is_previously_uploaded": existing_count > 0,
+            }
+        )
+
+    return results
+
+
+def check_deliverable_duplicates(
+    db: Session,
+    *,
+    files: list[tuple[str, bytes]],
+) -> list[dict[str, Any]]:
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required.")
+
+    results: list[dict[str, Any]] = []
+    for filename, payload in files:
+        name = str(filename or "").strip()
+        if not name:
+            results.append(
+                {
+                    "uploaded_filename": "",
+                    "size_bytes": len(payload),
+                    "ok": False,
+                    "error": "Missing filename.",
+                }
+            )
+            continue
+
+        file_hash_sha256 = _file_sha256_hex(payload)
+        existing_count = _existing_hash_count(db, file_hash_sha256)
+        results.append(
+            {
+                "ok": True,
+                "uploaded_filename": name,
+                "size_bytes": len(payload),
+                "file_hash_sha256": file_hash_sha256,
+                "existing_count": existing_count,
+                "is_previously_uploaded": existing_count > 0,
+            }
+        )
+
+    return results
 
 
 def ensure_deliverable_dimensions_ready(db: Session) -> None:
@@ -239,6 +345,8 @@ def infer_deliverable_dimensions(
     project_code: str | None = None,
 ) -> dict[str, Any]:
     ensure_deliverable_dimensions_ready(db)
+    file_hash_sha256 = _file_sha256_hex(payload)
+    existing_count = _existing_hash_count(db, file_hash_sha256)
     parsed = parse_deliverable_file(
         filename=filename,
         payload=payload,
@@ -265,6 +373,9 @@ def infer_deliverable_dimensions(
         "parsed_format": (parsed.parse_summary or {}).get("format"),
         "location_index": parsed.location_index,
         "movement_count": (parsed.direction_json or {}).get("movement_count"),
+        "file_hash_sha256": file_hash_sha256,
+        "existing_count": existing_count,
+        "is_previously_uploaded": existing_count > 0,
     }
 
 
@@ -567,9 +678,11 @@ def plot_deliverable_files(
             batch_bin_type_id=batch_bin_type_id,
             batch_direction_id=batch_direction_id,
         )
+        file_hash_sha256 = _file_sha256_hex(payload)
         row_capture = capture_appendix_rows(filename=name, payload=payload)
 
         appendix_json = {
+            "file_hash_sha256": file_hash_sha256,
             "size_bytes": len(payload),
             "uploaded_by": created_by,
             "request_id": request_id,

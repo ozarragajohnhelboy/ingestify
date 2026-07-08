@@ -48,6 +48,23 @@ export async function detectDeliverableFiles(files, { project_code = "" } = {}, 
 }
 
 /**
+ * @param {Array<{ uploaded_filename: string, file_hash_sha256: string }>} items
+ * @param {string | undefined} requestId
+ */
+export async function checkDeliverableDuplicatesByHash(items, requestId) {
+  try {
+    const { data } = await api.post(
+      "/deliverable/check-duplicates-by-hash",
+      { items },
+      { headers: correlationHeaders(requestId) }
+    );
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
  * @param {File[]} files
  * @param {{
  *   project_code?: string,

@@ -161,6 +161,55 @@ function TrjCancelConfirmModal({ onConfirm, onCancel, d, theme }) {
   );
 }
 
+function DeliverableDuplicateConfirmModal({ files, onConfirm, onCancel, d, theme }) {
+  const count = Array.isArray(files) ? files.length : 0;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.55)", backdropFilter: "blur(3px)" }}
+      onClick={onCancel}
+    >
+      <div
+        className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className={`text-base font-bold ${theme.text}`}>Previously uploaded files detected</h2>
+        <p className={`text-sm leading-relaxed ${theme.textSub}`}>
+          The following {count} file{count === 1 ? "" : "s"} in this upload batch match earlier uploads. Confirm to upload them again as new entries.
+        </p>
+        <ul className={`max-h-52 overflow-y-auto space-y-1 text-xs rounded-lg border p-3 ${theme.cardInner}`}>
+          {files.map((item) => (
+            <li key={item.itemKey} className={theme.textSub}>
+              <span className={`font-mono ${theme.text}`}>{item.relativePath}</span>
+              {item.existingCount > 0 ? ` (${item.existingCount} previous match${item.existingCount === 1 ? "" : "es"})` : ""}
+            </li>
+          ))}
+        </ul>
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
+              d
+                ? "border-[#1e3052] text-slate-300 hover:border-blue-500/60"
+                : "border-slate-300 text-slate-600 hover:border-slate-400"
+            }`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
+          >
+            Confirm upload
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [activeUploadTab, setActiveUploadTab] = useState("bt");
@@ -603,6 +652,15 @@ export default function App() {
             void u.onCancelUpload();
           }}
           onCancel={() => setShowTrjCancelConfirm(false)}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
+      {u.isDeliverableUpload && u.showDuplicateConfirm && (
+        <DeliverableDuplicateConfirmModal
+          files={u.duplicateFiles}
+          onConfirm={u.onConfirmDuplicateUpload}
+          onCancel={u.onCancelDuplicateUpload}
           d={u.d}
           theme={u.theme}
         />
@@ -1133,9 +1191,16 @@ export default function App() {
                                   {item.detectError || "Detection failed."}
                                 </p>
                               ) : (
-                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
-                                  Detected: {item.detectedSummary || "None"}
-                                </p>
+                                <>
+                                  <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
+                                    Detected: {item.detectedSummary || "None"}
+                                  </p>
+                                  {item.isPreviouslyUploaded ? (
+                                    <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
+                                      Matched previous upload (same file content).
+                                    </p>
+                                  ) : null}
+                                </>
                               )}
                             </div>
 
@@ -1945,15 +2010,19 @@ export default function App() {
                   <button
                     type="button"
                     disabled={!u.canUpload}
-                    onClick={u.isTrjUpload ? () => setShowTrjProcessConfirm(true) : u.onUpload}
+                    onClick={
+                      u.isTrjUpload
+                        ? () => setShowTrjProcessConfirm(true)
+                        : () => void u.onUpload()
+                    }
                     className={`flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold shadow-sm transition-all duration-200 ${
                       u.canUpload ? u.theme.btn : u.theme.btnDisabled
                     }`}
                   >
-                    {u.loading ? (
+                    {u.loading || u.checkingDuplicates ? (
                       <>
                         <Spinner size={15} />
-                        {u.isTrjUpload ? "Processing…" : "Uploading…"}
+                        {u.checkingDuplicates ? "Checking…" : u.isTrjUpload ? "Processing…" : "Uploading…"}
                       </>
                     ) : (
                       u.isTrjUpload ? "Process" : "Upload"
