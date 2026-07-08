@@ -134,7 +134,8 @@ jobs:
             docker compose -f docker-compose.yml --profile pubsub logs --no-color --tail=300 || true
           EOF
 
-      - name: Run migration profile if available
+      - name: Run migration profile if enabled
+        if: ${{ vars.RUN_MIGRATIONS == 'true' }}
         run: |
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
@@ -145,3 +146,8 @@ jobs:
               echo "No migrate service found; skipping migration step."
             fi
           EOF
+
+      - name: Skip migration profile (disabled by RUN_MIGRATIONS)
+        if: ${{ vars.RUN_MIGRATIONS != 'true' }}
+        run: |
+          echo "RUN_MIGRATIONS is not 'true' for '${{ matrix.environment }}'; skipping migrations."
