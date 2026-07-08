@@ -27,7 +27,11 @@ JSON_EXPORT_CREATED_BY = "gcs_json_export_ingest"
 
 
 def try_build_json_event_from_notification_bytes(data: bytes) -> GcsJsonIngestEvent | None:
-    notification = decode_gcs_notification_bytes(data)
+    try:
+        notification = decode_gcs_notification_bytes(data)
+    except ValueError as exc:
+        logger.info("Not a JSON GCS notification: %s", exc)
+        return None
     object_name = notification.name.replace("\\", "/").strip()
     if not object_name.lower().endswith(".json"):
         return None
