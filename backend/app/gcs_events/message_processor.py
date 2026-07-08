@@ -24,6 +24,7 @@ async def process_gcs_notification_bytes(
     """
     Returns (ok, detail). ok=True means HTTP 200 (ack). ok=False means retry (HTTP 5xx).
     """
+    logger.info("Processing GCS notification payload (%s bytes)", len(data))
     json_event = try_build_json_event_from_notification_bytes(data)
     if json_event is not None:
         result = await ingest_json_export_from_gcs_event(
