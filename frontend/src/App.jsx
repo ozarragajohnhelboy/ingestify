@@ -982,7 +982,7 @@ export default function App() {
                       ? sanitizeTrjIdInput(e.target.value)
                       : sanitizeProjectIdInput(e.target.value)
                   )}
-                  placeholder={u.isTrjUpload ? "e.g. 26-360050 or ABC-123" : "e.g. 26-360050"}
+                  placeholder={u.isTrjUpload ? "e.g. 26-360050 or 26-NYS72" : "e.g. 26-360050"}
                   className={`${u.inputCls} ${
                     u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
                   }`}
@@ -1021,7 +1021,7 @@ export default function App() {
                     type="text"
                     value={u.locationId}
                     onChange={(e) => u.setLocationId(sanitizeTrjIdInput(e.target.value))}
-                    placeholder="e.g. 001 or LOC-ABC"
+                    placeholder="e.g. 001"
                     className={`${u.inputCls} ${
                       u.loading ? "cursor-not-allowed opacity-60" : ""
                     }`}
