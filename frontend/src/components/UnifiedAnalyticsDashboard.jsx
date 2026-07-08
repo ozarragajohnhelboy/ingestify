@@ -7,6 +7,7 @@ import SegmentedTabs from "./SegmentedTabs.jsx";
 import { fetchUnifiedAnalytics } from "../api/ops.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
+import { sanitizeTrjIdInput } from "../lib/uploadClassification.js";
 
 const TAB_META = {
   metrocount: { id: "metrocount", label: "Metrocount", badge: "MC" },
@@ -85,13 +86,21 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     }
   }, [activeTab, availableTabs]);
 
+  function onProjectIdInput(value) {
+    setProjectId(sanitizeTrjIdInput(value));
+  }
+
+  function onLocationIdInput(value) {
+    setLocationId(sanitizeTrjIdInput(value));
+  }
+
   async function onSearch() {
     const pid = projectIdNotApplicable
       ? METROCOUNT_NO_PROJECT_ID
-      : String(projectId || "").trim();
-    const lid = String(locationId || "").trim();
+      : sanitizeTrjIdInput(projectId).trim();
+    const lid = sanitizeTrjIdInput(locationId).trim();
     if (!pid || !lid) {
-      setError("Project ID and Location ID are required.");
+      setError("Project ID and Location / Custom ID are required.");
       return;
     }
     setLoading(true);
@@ -120,13 +129,16 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         projectId={projectId}
         projectIdNotApplicable={projectIdNotApplicable}
         locationId={locationId}
-        onProjectIdChange={setProjectId}
+        onProjectIdChange={onProjectIdInput}
         onProjectIdNotApplicableChange={setProjectIdNotApplicable}
-        onLocationIdChange={setLocationId}
+        onLocationIdChange={onLocationIdInput}
         onSearch={onSearch}
         loading={loading}
         d={d}
         theme={theme}
+        projectPlaceholder="26-360050 or 26-NYS72"
+        locationLabel="Location / Custom ID"
+        locationPlaceholder="001"
       />
 
       {error ? (

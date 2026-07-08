@@ -40,6 +40,7 @@ import {
   checkProjectIdMajorityMismatch,
   findFilesWithProjectCodeMismatch,
   getMixedProjectCodesSummary,
+  findCsvFilesWithMalformedProjectId,
   findFilesWithoutProjectCode,
   getExtension,
   getBaseName,
@@ -75,6 +76,7 @@ import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/upload
 import {
   formatCsvValidationAlert,
   formatDuplicateContentAlert,
+  formatMalformedProjectIdAlert,
   findDuplicateContentGroupsAmongPlottableCsvs,
   formatLocalCsvValidationAlert,
   validateAllPlottableCsvs,
@@ -1070,6 +1072,17 @@ export function useBtUpload(shell = {}) {
     const structural = validateBtFolderStructure(items, { filePickMode });
 
     if (isBtUpload && filePickMode === "files") {
+      const malformedProjectIds = findCsvFilesWithMalformedProjectId(items);
+      if (malformedProjectIds.length > 0) {
+        setFolderLabel(rootName);
+        setFileItems(items);
+        setClientHint("");
+        setBannerAlert(formatMalformedProjectIdAlert(malformedProjectIds));
+        setCsvValidationOk(false);
+        setCsvValidating(false);
+        return;
+      }
+
       const missingCode = findFilesWithoutProjectCode(items);
       if (missingCode.length > 0) {
         setFolderLabel(rootName);

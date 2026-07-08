@@ -32,6 +32,7 @@ from app.trj.trj_jobs import (
     no_trj_files_message,
     trj_blobs_exist,
 )
+from app.trj.trj_identity import validate_optional_trj_identifier, validate_trj_identifier
 from app.trj.ingestify.jobs import ingest_trj_files_async
 
 router = APIRouter(prefix="/api/trj-ingest", tags=["trj-ingest"])
@@ -335,12 +336,11 @@ def validate_trj_job_trans_endpoint(
     request: Request,
     body: TrjValidateJobTransRequest,
 ) -> TrjValidateJobTransResponse:
-    project_id = str(body.project_id or "").strip()
-    location_id = str(body.location_id or "").strip()
-    if not project_id:
-        raise HTTPException(status_code=400, detail="Project ID is required.")
-    if not location_id:
-        raise HTTPException(status_code=400, detail="Location / Custom ID is required.")
+    try:
+        project_id = validate_trj_identifier(body.project_id, "Project ID")
+        location_id = validate_trj_identifier(body.location_id, "Location / Custom ID")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
         payload = validate_latest_trj_job_trans(
@@ -395,9 +395,15 @@ def export_trj_endpoint(request: Request, body: TrjExportRequest) -> Response:
         raise HTTPException(status_code=400, detail=f"Export kind '{kind}' is not supported yet.")
 
     try:
+        project_id = validate_optional_trj_identifier(body.project_id, "Project ID")
+        location_id = validate_optional_trj_identifier(body.location_id, "Location / Custom ID")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
         filename, content, media_type = builder(
-            project_code=str(body.project_id or "").strip(),
-            location_id=str(body.location_id or "").strip(),
+            project_code=project_id,
+            location_id=location_id,
             run_trans_id=body.run_trans_id,
             include_bikes=bool(body.include_bikes),
         )
@@ -595,8 +601,11 @@ def detect_trj_files_endpoint(
     source_prefixes: list[str] = Query(default_factory=list),
 ) -> TrjDetectResponse:
     settings = get_settings()
-    project_id = str(project_id or "").strip()
-    location_id = str(location_id or "").strip()
+    try:
+        project_id = validate_optional_trj_identifier(project_id, "Project ID")
+        location_id = validate_optional_trj_identifier(location_id, "Location / Custom ID")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     source_prefix_values = [str(p or "").strip() for p in source_prefixes if str(p or "").strip()]
     source_prefix = str(source_prefix or "").strip() or None
     if source_prefix and not source_prefix_values:
@@ -684,6 +693,12 @@ async def upload_trj_file_endpoint(
     if not file_bytes:
         raise HTTPException(status_code=400, detail="Empty file")
 
+    try:
+        project_id = validate_optional_trj_identifier(project_id, "Project ID")
+        location_id = validate_optional_trj_identifier(location_id, "Location / Custom ID")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     from app.trj.ingestify.runtime import build_trj_form_from_bytes_worker, get_ingestify_runtime
     from app.trj.ingestify.dimension_context import prepare_trj_dimension_context
     from app.trj.ingestify.trj_publish import publish_trj_upload_form
@@ -724,11 +739,11 @@ async def upload_trj_file_endpoint(
     # (all keyed on parent_trans_id / trans_type='trj_ingest_run') can find it.
     # Only meaningful when a project + location were provided to resolve a run.
     parent_run_id = None
-    if project_id.strip() and location_id.strip():
+    if project_id and location_id:
         parent_run_id = _create_trj_ingest_run(
             get_session_factory(),
-            project_id=project_id.strip(),
-            location_id=location_id.strip(),
+            project_id=project_id,
+            location_id=location_id,
             source_prefix=filename,
             total_files=1,
             created_by=created_by,

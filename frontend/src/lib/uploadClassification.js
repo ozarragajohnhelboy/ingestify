@@ -57,12 +57,23 @@ export function sanitizeProjectIdInput(value) {
   return String(value ?? "").replace(/[^\d-]/g, "");
 }
 
-/** TRJ Location / Custom ID: decimal digits only, preserving leading zeroes. */
+/** TRJ Project ID and Location / Custom ID: letters, numbers, and hyphens only. */
+export function isTrjIdInput(value) {
+  const trimmed = String(value ?? "").trim();
+  return Boolean(trimmed) && isSafePathSegment(trimmed) && /^[A-Za-z0-9-]+$/.test(trimmed);
+}
+
+/** Uppercase letters and strip any special characters except hyphen for TRJ IDs. */
+export function sanitizeTrjIdInput(value) {
+  return String(value ?? "").replace(/[^A-Za-z0-9-]/g, "").toUpperCase();
+}
+
+/** Legacy decimal location helper, preserving leading zeroes. */
 export function isDecimalLocationIdInput(value) {
   return /^\d+$/.test(String(value ?? "").trim());
 }
 
-/** Strip non-digits while typing in the TRJ Location / Custom ID field. */
+/** Legacy decimal location sanitizer. */
 export function sanitizeDecimalLocationIdInput(value) {
   return String(value ?? "").replace(/\D/g, "");
 }
@@ -242,6 +253,74 @@ export function buildBtGeneratedUploadPlan(items) {
 export function extractProjectCodeFromFileName(fileName) {
   const match = fileName.match(/\d{2}-\d{6}/);
   return match ? match[0] : null;
+}
+
+/**
+ * Project ID fragment in a filename or folder segment that looks like YY-… but is not YY-NNNNNN.
+ * @param {string} text
+ * @returns {string | null}
+ */
+export function extractMalformedProjectIdToken(text) {
+  const value = String(text || "");
+  if (!value || /\d{2}-\d{6}/.test(value)) return null;
+
+  const shortDigits = value.match(/\b(\d{2})-(\d{1,5})(?!\d)/);
+  if (shortDigits) return `${shortDigits[1]}-${shortDigits[2]}`;
+
+  const withLetters = value.match(/\b(\d{2}-[0-9A-Za-z]*[A-Za-z][0-9A-Za-z]*)\b/);
+  if (withLetters) return withLetters[1];
+
+  return null;
+}
+
+/**
+ * Collect malformed project ID tokens from a CSV path (basename and parent folders).
+ * @param {string} relativePath
+ * @returns {string[]}
+ */
+export function collectMalformedProjectIdHints(relativePath) {
+  const path = String(relativePath || "").replace(/\\/g, "/");
+  const fileName = getBaseName(path);
+  const hints = new Set();
+
+  if (!extractProjectCodeFromFileName(fileName)) {
+    const fileHint = extractMalformedProjectIdToken(fileName);
+    if (fileHint) hints.add(fileHint);
+  }
+
+  for (const segment of path.split("/").filter(Boolean)) {
+    if (segment === fileName) continue;
+    if (/^(\d{2}-\d{6})(?:-\d+)?$/i.test(segment)) continue;
+    const segmentHint = extractMalformedProjectIdToken(segment);
+    if (segmentHint) hints.add(segmentHint);
+  }
+
+  return [...hints];
+}
+
+/**
+ * CSV files whose path/filename contains a project ID that is not valid YY-NNNNNN.
+ * @param {import("./uploadClassification.js").FileItem[]} fileItems
+ * @returns {{ relativePath: string; fileName: string; projectIdHint: string }[]}
+ */
+export function findCsvFilesWithMalformedProjectId(fileItems) {
+  const results = [];
+  for (const item of fileItems || []) {
+    const relativePath = item.relativePath || item.file?.name || "";
+    const fileName = getBaseName(relativePath);
+    if (getExtension(fileName) !== ".csv") continue;
+    if (extractProjectCodeFromPath(relativePath)) continue;
+
+    const hints = collectMalformedProjectIdHints(relativePath);
+    if (!hints.length) continue;
+
+    results.push({
+      relativePath,
+      fileName,
+      projectIdHint: hints.join(", "),
+    });
+  }
+  return results;
 }
 
 /**
