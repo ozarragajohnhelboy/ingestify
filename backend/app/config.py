@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     gcs_pubsub_push_audience: str = ""
     gcs_pubsub_verify_jwt: bool = False
     gcs_pubsub_created_by: str = "gcs_pubsub_ingest"
+    # When false, re-ingest same transaction_id as a new dim_job_trans row (append).
+    gcs_pubsub_json_idempotency: bool = True
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
     upload_max_file_mb: int = 100
     upload_max_total_mb: int = 500

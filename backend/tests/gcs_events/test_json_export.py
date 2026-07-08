@@ -81,3 +81,55 @@ def test_try_build_json_event_ignores_trj() -> None:
         }
     ).encode("utf-8")
     assert try_build_json_event_from_notification_bytes(body) is None
+
+
+@pytest.mark.asyncio
+async def test_ingest_append_mode_ignores_idempotency(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.gcs_events.json_export import handler as json_handler
+
+    document = parse_export_document_bytes(SAMPLE_JSON.read_bytes())
+    existing_trans_id = uuid.UUID(document.transaction.transaction_id)
+
+    class _Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, *args, **kwargs):
+            return SimpleNamespace(scalar=lambda: True)
+
+        def commit(self):
+            return None
+
+        def rollback(self):
+            return None
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(
+        json_handler,
+        "get_settings",
+        lambda: SimpleNamespace(gcs_pubsub_json_idempotency=False),
+    )
+    monkeypatch.setattr(json_handler, "get_session_factory", lambda: (lambda: _Session()))
+    monkeypatch.setattr(json_handler.job_trans_store, "ensure_project", lambda *a, **k: None)
+    monkeypatch.setattr(json_handler.job_trans_store, "ensure_trj_loc_id", lambda *a, **k: None)
+    monkeypatch.setattr(
+        json_handler,
+        "publish_json_export_batch",
+        lambda *a, **k: {"job_rows": 1, "object_rows": 1},
+    )
+
+    result = await json_handler.ingest_json_export_document(
+        document,
+        runtime=SimpleNamespace(pubsub=object()),
+        object_name="moved-from-storage/test/test/exports/sample.json",
+    )
+
+    assert result.ingested is True
+    assert result.trans_id != str(existing_trans_id)
