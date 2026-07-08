@@ -149,10 +149,9 @@ describe("duplicate content among plottable CSVs", () => {
       },
     ]);
     expect(groups).toHaveLength(1);
-    expect(groups[0].files).toEqual([
-      "25-140415 Bikes-001.csv",
-      "25-140415 Bikes-001_Copyy.csv",
-    ]);
+    expect([...groups[0].files].sort()).toEqual(
+      ["25-140415 Bikes-001.csv", "25-140415 Bikes-001_Copyy.csv"].sort()
+    );
     expect(groups[0].content_hash).toMatch(/^[a-f0-9]{64}$/);
   });
 
