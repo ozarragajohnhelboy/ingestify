@@ -241,7 +241,10 @@ async def _ingest_append_mode_ignores_idempotency(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         json_handler,
         "get_settings",
-        lambda: SimpleNamespace(gcs_pubsub_json_idempotency=False),
+        lambda: SimpleNamespace(
+            gcs_pubsub_json_idempotency=False,
+            gcs_pubsub_chunk_enabled=False,
+        ),
     )
     monkeypatch.setattr(json_handler, "get_session_factory", lambda: (lambda: _Session()))
     monkeypatch.setattr(json_handler.job_trans_store, "ensure_project", lambda *a, **k: None)

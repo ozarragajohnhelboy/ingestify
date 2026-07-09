@@ -26,6 +26,8 @@ class ExternalTransaction(BaseModel):
     received_at: str | None = None
     source_service_account_email: str | None = None
     chunk_count: str | int | None = None
+    chunk_index: int | None = None
+    total_chunks: int | None = None
     status: str | None = None
 
     @field_validator("transaction_id")
@@ -159,3 +161,31 @@ def primary_location_id(location_id: str) -> str:
     if not text:
         return text
     return text.split(",")[0].strip()
+
+
+def resolve_total_chunks(document: ExternalExportDocument) -> int | None:
+    tx = document.transaction
+    if tx.total_chunks is not None:
+        return int(tx.total_chunks)
+    if tx.chunk_count is not None:
+        try:
+            return int(tx.chunk_count)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def resolve_message_chunk_index(document: ExternalExportDocument) -> int:
+    tx = document.transaction
+    if tx.chunk_index is not None:
+        return int(tx.chunk_index)
+    if document.chunks:
+        return int(document.chunks[0].chunk_index)
+    if document.trajectories:
+        return int(document.trajectories[0].chunk_index)
+    return 0
+
+
+def is_multi_chunk_export(document: ExternalExportDocument) -> bool:
+    total = resolve_total_chunks(document)
+    return total is not None and total > 1
