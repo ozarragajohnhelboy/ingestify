@@ -345,26 +345,39 @@ def _metrocount_dashboard_payload(
     }
 
 
-def _bt_plottable_source_files(rows: list[tuple[Any, ...]]) -> list[tuple[str, str]]:
-    """Deduplicate latest BT CSV source objects and apply Flowed/csv-first scope."""
-    source_files: list[tuple[str, str]] = []
-    seen: set[str] = set()
+def _bt_plottable_source_file_versions(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    """Every BT CSV source-file version (newest first) within the Flowed/csv-first scope."""
+    versions: list[dict[str, Any]] = []
+    seen_trans: set[str] = set()
     for row in rows:
         object_name = str(row[0] if row else "").strip()
         trans_id = str(row[1] if row and len(row) > 1 else "").strip()
+        created_at = row[2] if row and len(row) > 2 else None
         if not object_name or not trans_id:
             continue
         normalized = normalize_plot_object_name(object_name)
         if not normalized.lower().endswith(".csv"):
             continue
-        key = normalized.lower()
+        if trans_id in seen_trans:
+            continue
+        seen_trans.add(trans_id)
+        versions.append({"object_name": normalized, "trans_id": trans_id, "created_at": created_at})
+
+    flowed = [version for version in versions if is_bt_flowed_csv_path(version["object_name"])]
+    return flowed or versions
+
+
+def _bt_plottable_source_files(rows: list[tuple[Any, ...]]) -> list[tuple[str, str]]:
+    """Deduplicate latest BT CSV source objects and apply Flowed/csv-first scope."""
+    source_files: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for version in _bt_plottable_source_file_versions(rows):
+        key = version["object_name"].lower()
         if key in seen:
             continue
         seen.add(key)
-        source_files.append((normalized, trans_id))
-
-    flowed = [row for row in source_files if is_bt_flowed_csv_path(row[0])]
-    return flowed or source_files
+        source_files.append((version["object_name"], version["trans_id"]))
+    return source_files
 
 
 def _bt_plottable_object_names(rows: list[tuple[Any, ...]]) -> list[str]:
@@ -388,7 +401,8 @@ def _bt_dashboard_payload(
                 """
                 SELECT
                   COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
-                  d.trans_id::text
+                  d.trans_id::text,
+                  d.created_at
                 FROM dim_job_trans d
                 WHERE d.proj_id = :proj_id
                   AND d.source = 'csv'
@@ -420,15 +434,14 @@ def _bt_dashboard_payload(
                 ),
             },
         ).fetchall()
-    source_files = _bt_plottable_source_files(rows)
-    object_names = [object_name for object_name, _trans_id in source_files]
-    if not object_names:
+    source_file_versions = _bt_plottable_source_file_versions(rows)
+    if not source_file_versions:
         return {"ok": False, "files": [], "error": "No matching BT uploads found."}
     return get_data_visual_series(
         project_code=project_code,
         destination_prefix="",
-        object_names=object_names,
-        trans_ids_by_object_name={object_name: trans_id for object_name, trans_id in source_files},
+        object_names=[version["object_name"] for version in source_file_versions],
+        source_files=source_file_versions,
     )
 
 
