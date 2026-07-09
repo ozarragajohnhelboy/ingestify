@@ -24,13 +24,11 @@ import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 
 const FLOW_COMPARE_HELP_LINES = [
-  "Search an address, then click Go (or pick a suggestion) to move the map.",
   "Use the Location dropdown to focus one site or fit all project locations on the map.",
   "Click the map to add pins — they auto-number as 001, 002, 003…",
   "Pins outside the All locations area are gray and do not load flow data.",
   "Pick Period (AM, Noon, PM, or Whole day) and Type to load flow values.",
   "Adjust From/To manually if needed — matching Period buttons turn blue (e.g. 8:00 am–12:00 pm highlights AM and Noon). Click a Period preset to select one only.",
-  "After searching a new address, click ↩ beside Go to restore the project location view.",
   "Click a pin to open its info panel; click the same pin again to close it. Multiple pins can stay open.",
   "Check two or more adjacent pins to open the Iterate panel (bottom-left).",
   "Colored badges between pins show match % · difference · reverse % (zoom in to see them).",
@@ -74,7 +72,6 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
   );
 }
 
-const MAP_LIBRARIES = ["places"];
 const MAP_MIN_HEIGHT_PX = 520;
 const MAP_HEIGHT_CSS = "min(520px, calc(92vh - 280px))";
 /** Comparison % badges only show at this zoom or closer (higher number = more zoomed in). */
@@ -596,130 +593,22 @@ function ProjectLocationSelect({
   );
 }
 
-function AddressSearchBar({
-  map,
+function FlowCompareMapToolbar({
   theme,
   d,
-  onNavigate,
-  onRequestClear,
-  canClear,
   projectId,
   projectLocations,
   selectedLocationKey,
   onLocationSelect,
-  locationSelectDisabled,
-  onSearchLocation,
-  onResetProjectLocation,
-  canResetProjectLocation,
-  searchResetSignal,
+  onRequestClear,
+  canClear,
 }) {
-  const inputRef = useRef(null);
-  const autocompleteRef = useRef(null);
-  const geocoderRef = useRef(null);
-  const skipGeocodeRef = useRef(false);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState("");
-
-  useEffect(() => {
-    if (inputRef.current) inputRef.current.value = "";
-    setSearchError("");
-  }, [searchResetSignal]);
-
-  const goToLocation = useCallback((lat, lng) => {
-    onNavigate?.(lat, lng, INTERSECTION_ZOOM);
-    map?.panTo({ lat, lng });
-    map?.setZoom(INTERSECTION_ZOOM);
-    setSearchError("");
-    onSearchLocation?.();
-  }, [map, onNavigate, onSearchLocation]);
-
-  const geocodeAddress = useCallback((queryOverride) => {
-    const query = (queryOverride ?? inputRef.current?.value ?? "").trim();
-    if (!query) { setSearchError("Enter an address to search."); return; }
-    if (!window.google?.maps) return;
-    if (!geocoderRef.current) geocoderRef.current = new window.google.maps.Geocoder();
-    setSearching(true);
-    setSearchError("");
-    geocoderRef.current.geocode({ address: query }, (results, status) => {
-      setSearching(false);
-      if (status !== "OK" || !results?.[0]?.geometry?.location) {
-        setSearchError("Address not found. Try a more specific search.");
-        return;
-      }
-      const result = results[0];
-      const loc = result.geometry.location;
-      goToLocation(loc.lat(), loc.lng());
-    });
-  }, [goToLocation]);
-
-  const bindAutocomplete = useCallback(() => {
-    if (!window.google?.maps?.places || !inputRef.current || autocompleteRef.current) return;
-    const ac = new window.google.maps.places.Autocomplete(inputRef.current, {
-      fields: ["geometry", "formatted_address", "name"],
-    });
-    ac.addListener("place_changed", () => {
-      const place = ac.getPlace();
-      const location = place?.geometry?.location;
-      if (location) {
-        skipGeocodeRef.current = true;
-        goToLocation(location.lat(), location.lng());
-        window.setTimeout(() => { skipGeocodeRef.current = false; }, 400);
-        return;
-      }
-      geocodeAddress();
-    });
-    autocompleteRef.current = ac;
-  }, [goToLocation, geocodeAddress]);
-
-  const btnCls = d
-    ? "border-blue-500/60 bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50"
-    : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50";
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
     : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
-  const resetCls = d
-    ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 hover:text-slate-100 disabled:opacity-40"
-    : "border-slate-300 text-slate-600 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40";
-
-  const handleResetProjectLocation = useCallback(() => {
-    if (!canResetProjectLocation) return;
-    onResetProjectLocation?.();
-  }, [canResetProjectLocation, onResetProjectLocation]);
 
   return (
     <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-1.5 ${theme.divider}`}>
-      <span className={`shrink-0 self-center text-[11px] font-semibold uppercase tracking-wide ${theme.textMuted}`}>Address</span>
-      <input
-        ref={(el) => { inputRef.current = el; if (el) bindAutocomplete(); }}
-        type="text"
-        placeholder="Search address…"
-        className={`w-1/4 min-w-[10rem] max-w-md self-center rounded-lg border px-3 py-2 text-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`}
-        onFocus={bindAutocomplete}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter") return;
-          e.preventDefault();
-          if (!skipGeocodeRef.current) geocodeAddress();
-        }}
-        aria-label="Search address"
-      />
-      <button
-        type="button"
-        onClick={() => geocodeAddress()}
-        disabled={searching}
-        className={`shrink-0 self-center rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed ${btnCls}`}
-      >
-        {searching ? "…" : "Go"}
-      </button>
-      <button
-        type="button"
-        onClick={handleResetProjectLocation}
-        disabled={!canResetProjectLocation}
-        title="Reset to project locations"
-        aria-label="Reset to project locations"
-        className={`flex h-9 w-9 shrink-0 items-center justify-center self-center rounded-full border text-base font-bold leading-none transition-colors disabled:cursor-not-allowed ${resetCls}`}
-      >
-        ↩
-      </button>
       <button
         type="button"
         onClick={onRequestClear}
@@ -736,13 +625,10 @@ function AddressSearchBar({
           onSelect={onLocationSelect}
           theme={theme}
           d={d}
-          disabled={locationSelectDisabled}
+          disabled={!projectLocations.length}
         />
         <FlowCompareHelp theme={theme} d={d} className="shrink-0" />
       </div>
-      {searchError ? (
-        <span className={`w-full text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{searchError}</span>
-      ) : null}
     </div>
   );
 }
@@ -783,8 +669,6 @@ export default function BtFlowCompareMap({
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(ALL_LOCATIONS_KEY);
-  const [locationMapMode, setLocationMapMode] = useState("project");
-  const [searchResetSignal, setSearchResetSignal] = useState(0);
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
   const locationScopeBoundsRef = useRef(null);
@@ -800,7 +684,6 @@ export default function BtFlowCompareMap({
   const { isLoaded, loadError } = useJsApiLoader({
     id: "bt-flow-compare-map",
     googleMapsApiKey: apiKey,
-    libraries: MAP_LIBRARIES,
   });
 
   const badges = useMemo(() => {
@@ -971,21 +854,8 @@ export default function BtFlowCompareMap({
 
   const handleLocationSelect = useCallback((key) => {
     setSelectedLocationKey(key);
-    setLocationMapMode("project");
-    setSearchResetSignal((n) => n + 1);
     focusProjectLocation(key);
   }, [focusProjectLocation]);
-
-  const handleResetProjectLocation = useCallback(() => {
-    if (!projectLocations.length) return;
-    setLocationMapMode("project");
-    setSelectedLocationKey(ALL_LOCATIONS_KEY);
-    setSearchResetSignal((n) => n + 1);
-    focusProjectLocation(ALL_LOCATIONS_KEY);
-  }, [focusProjectLocation, projectLocations.length]);
-
-  const canResetProjectLocation =
-    locationMapMode === "search" && projectLocations.length > 0;
 
   useEffect(() => {
     const pid = String(projectId || "").trim();
@@ -1006,7 +876,6 @@ export default function BtFlowCompareMap({
         const locations = mergeProjectLocations(apiLocations, fileIndexes);
         setProjectLocations(locations);
         setSelectedLocationKey(ALL_LOCATIONS_KEY);
-        setLocationMapMode("project");
         if (!locations.length) {
           locationCoordsByKeyRef.current = {};
           locationScopeBoundsRef.current = null;
@@ -1141,27 +1010,20 @@ export default function BtFlowCompareMap({
   if (loadError) {
     return (
       <p className={`p-4 text-sm ${d ? "text-red-300" : "text-red-700"}`}>
-        Failed to load Google Maps. Enable Maps JavaScript API and Places API for your key.
+        Failed to load Google Maps. Enable Maps JavaScript API for your key.
       </p>
     );
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <AddressSearchBar
-        map={map}
+      <FlowCompareMapToolbar
         theme={theme}
         d={d}
         projectId={projectId}
         projectLocations={projectLocations}
         selectedLocationKey={selectedLocationKey}
         onLocationSelect={handleLocationSelect}
-        locationSelectDisabled={locationMapMode === "search"}
-        onSearchLocation={() => setLocationMapMode("search")}
-        onResetProjectLocation={handleResetProjectLocation}
-        canResetProjectLocation={canResetProjectLocation}
-        searchResetSignal={searchResetSignal}
-        onNavigate={(lat, lng, nextZoom = INTERSECTION_ZOOM) => navigateMapTo(lat, lng, nextZoom)}
         onRequestClear={onRequestClear}
         canClear={canClear}
       />

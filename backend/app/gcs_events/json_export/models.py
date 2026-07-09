@@ -1,10 +1,14 @@
 """Pydantic models for other-team JSON export documents."""
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
+
+# Google Pub/Sub maximum message size (hard platform limit).
+PUBSUB_MAX_MESSAGE_BYTES = 10 * 1024 * 1024
 
 
 class ExternalTransaction(BaseModel):
@@ -76,9 +80,57 @@ class JsonIngestResult(BaseModel):
     object_rows: int = 0
 
 
-def parse_export_document_bytes(data: bytes) -> ExternalExportDocument:
-    import json
+def looks_like_inline_json_export_payload(payload: dict[str, Any]) -> bool:
+    """True when payload shape matches an external JSON export (Concept B)."""
+    transaction = payload.get("transaction")
+    trajectories = payload.get("trajectories")
+    return (
+        isinstance(transaction, dict)
+        and isinstance(trajectories, list)
+        and len(trajectories) > 0
+    )
 
+
+def try_parse_inline_json_export_payload(data: bytes) -> dict[str, Any] | None:
+    """Return the export dict when data is inline JSON export; otherwise None."""
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not looks_like_inline_json_export_payload(payload):
+        return None
+    return payload
+
+
+def inline_json_export_object_name(document: ExternalExportDocument) -> str:
+    """Logical object name for DB provenance when export arrived via Pub/Sub only."""
+    path = (document.transaction.storage_path or "").strip()
+    if path:
+        normalized = path.replace("\\", "/").strip("/")
+        if normalized.lower().endswith(".json"):
+            return normalized
+        return f"{normalized}/inline-export.json"
+    return f"pubsub/inline/{document.transaction.transaction_id}.json"
+
+
+def inline_json_export_object_name_from_payload(payload: dict[str, Any]) -> str:
+    transaction = payload.get("transaction")
+    if isinstance(transaction, dict):
+        transaction_id = str(transaction.get("transaction_id") or "").strip()
+        storage_path = str(transaction.get("storage_path") or "").strip()
+        if storage_path:
+            normalized = storage_path.replace("\\", "/").strip("/")
+            if normalized.lower().endswith(".json"):
+                return normalized
+            return f"{normalized}/inline-export.json"
+        if transaction_id:
+            return f"pubsub/inline/{transaction_id}.json"
+    return "pubsub/inline/unknown.json"
+
+
+def parse_export_document_bytes(data: bytes) -> ExternalExportDocument:
     payload = json.loads(data.decode("utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("JSON export must be an object")
