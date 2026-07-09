@@ -8,7 +8,10 @@ import {
   coverageSlotMinutesFromRows,
   expandMissingIntervalDetailRows,
   formatCoverageSlotTooltip,
+  formatMcQualityRowLabel,
   normalizeMcAnalyticsRows,
+  parseMcRawTextQualityIssues,
+  parseMcSourceQualityIssues,
   validationIntervalIso,
 } from "@/components/mcAnalytics/utils.js";
 
@@ -264,5 +267,73 @@ describe("computePeakHourEntries", () => {
     const peak = computePeakHourEntries(rows, 60, "class")[0];
     expect(peak.hour).toBe("8am");
     expect(peak.count).toBe(125);
+  });
+});
+
+describe("parseMcRawTextQualityIssues", () => {
+  it("detects duplicate class timestamps from raw source text", () => {
+    const rawText = [
+      "*BEGIN",
+      "251119 0100 1 0001 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+      "251119 0100 2 0002 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+      "251119 0100 1 0003 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+    ].join("\n");
+    const issues = parseMcRawTextQualityIssues(rawText, "class");
+    expect(issues.duplicateTimestamps).toHaveLength(1);
+    expect(issues.duplicateTimestamps[0].label).toBe("251119 0100");
+    expect(issues.duplicateTimestamps[0].lane).toBe(1);
+  });
+
+  it("classifies invalid date/time with counts as missing timestamps", () => {
+    const rawText = [
+      "*BEGIN",
+      "2511xx 0100 1 0001 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+      "251119 9999 2 0002 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+    ].join("\n");
+    const issues = parseMcRawTextQualityIssues(rawText, "class");
+    expect(issues.missingTimestampRows).toHaveLength(2);
+    expect(issues.missingDataRows).toHaveLength(0);
+  });
+
+  it("classifies valid date/time without counts as missing data", () => {
+    const rawText = [
+      "*BEGIN",
+      "251119 0100 1",
+      "251119 0200 2",
+    ].join("\n");
+    const issues = parseMcRawTextQualityIssues(rawText, "class");
+    expect(issues.missingTimestampRows).toHaveLength(0);
+    expect(issues.missingDataRows).toHaveLength(2);
+    expect(issues.missingDataRows[0].badge.label).toBe("Missing count");
+  });
+
+  it("detects duplicate volume timestamps and missing counts", () => {
+    const rawText = [
+      "2026-05-04,00:00, 5, 2",
+      "2026-05-04,00:00, 1, 1",
+      "2026-05-04,01:00, , ",
+    ].join("\n");
+    const issues = parseMcRawTextQualityIssues(rawText, "volume");
+    expect(issues.duplicateTimestamps).toHaveLength(1);
+    expect(issues.missingDataRows).toHaveLength(1);
+  });
+
+  it("merges validation duplicate messages with raw text parsing", () => {
+    const issues = parseMcSourceQualityIssues("", "class", {
+      messages: [{ message: "Duplicate class row: 251119 0100 direction 2" }],
+    });
+    expect(issues.duplicateTimestamps).toHaveLength(1);
+    expect(formatMcQualityRowLabel(issues.duplicateTimestamps[0])).toBe("251119 0100");
+    expect(issues.duplicateTimestamps[0].lane).toBe(2);
+  });
+
+  it("does not treat paired class directions at the same hour as duplicates", () => {
+    const rawText = [
+      "*BEGIN",
+      "251119 0100 1 0001 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+      "251119 0100 2 0002 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+    ].join("\n");
+    const issues = parseMcRawTextQualityIssues(rawText, "class");
+    expect(issues.duplicateTimestamps).toHaveLength(0);
   });
 });

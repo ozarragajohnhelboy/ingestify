@@ -20,11 +20,11 @@ import {
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
+  parseMcSourceQualityIssues,
   resolveActiveFileScopeIds,
 } from "./utils.js";
 
 const QUALITY_CATEGORIES = [
-  { key: "missing_timestamps", label: "Missing Timestamps" },
   { key: "missing_data", label: "Missing Data" },
   { key: "negative_values", label: "Negative Values" },
   { key: "sudden_rise", label: "Sudden Rise" },
@@ -80,7 +80,7 @@ function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") 
       || "active-trans",
     );
     const duplicateScope = kind === "class"
-      ? `${ts}|${String(mcClassDirectionFromRow(row) ?? "")}`
+      ? `${ts}|${String(mcClassDirectionFromRow(row) ?? "")}|${String(row.types?.[0] ?? "")}`
       : `${ts}`;
     const key = `${versionScope}|${duplicateScope}`;
     if (seenKeys.has(key)) {
@@ -155,17 +155,58 @@ function buildMissingDataRows(details, rowDetails, rawRows = []) {
   ];
 }
 
+function mergeQualityDetailRows(primary = [], secondary = [], keyFn) {
+  const seen = new Set();
+  const merged = [];
+  for (const row of [...primary, ...secondary]) {
+    const key = keyFn(row);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(row);
+  }
+  return merged;
+}
+
+function missingDataRowKey(row) {
+  return `${row.timestamp || row.label || ""}|${row.badge?.label || ""}`;
+}
+
+function includeMissingTimestampRowsInMissingData(missingDataRows, missingTimestampRows) {
+  const timestampRows = (missingTimestampRows || []).map((row) => ({
+    ...row,
+    badge: row.badge || { label: "Missing timestamp" },
+  }));
+  return mergeQualityDetailRows(missingDataRows, timestampRows, missingDataRowKey);
+}
+
 function buildDataQualityFromValidationReport(
   report,
   suddenShiftMetrics,
   rawRows = [],
   kind = "volume",
   activeTransId = "",
+  sourceQuality = null,
 ) {
+  const sourceIssues = sourceQuality || {
+    duplicateTimestamps: [],
+    missingTimestampRows: [],
+    missingDataRows: [],
+  };
   const rowDetails = extractRowQualityDetails(rawRows, kind, activeTransId);
   const suddenRiseCount = suddenShiftMetrics.rises.length;
   const suddenDropCount = suddenShiftMetrics.drops.length;
   const flatlineCount = suddenShiftMetrics.flatlines?.length || 0;
+
+  const duplicateTimestamps = mergeQualityDetailRows(
+    sourceIssues.duplicateTimestamps,
+    kind === "class" ? [] : rowDetails.duplicateTimestamps,
+    (row) => `${row.label || row.timestamp || ""}|${row.lane ?? ""}`,
+  );
+  const missingTimestampRows = mergeQualityDetailRows(
+    sourceIssues.missingTimestampRows,
+    rowDetails.missingTimestampRows,
+    (row) => row.label || row.timestamp || JSON.stringify(row),
+  );
 
   const emptyBreakdown = QUALITY_CATEGORIES.map((spec) => ({
     key: spec.key,
@@ -180,12 +221,10 @@ function buildDataQualityFromValidationReport(
   }));
 
   const fallback = {
-    missingTimestamps: 0,
-    missingTimestampRows: rowDetails.missingTimestampRows,
     missingDataRows: [],
     negativeValueRows: rowDetails.negativeValueRows,
     gapRanges: [],
-    duplicateTimestamps: rowDetails.duplicateTimestamps,
+    duplicateTimestamps,
     suddenRiseCount,
     suddenDropCount,
     flatlineCount,
@@ -200,23 +239,26 @@ function buildDataQualityFromValidationReport(
   };
 
   if (!report || typeof report !== "object") {
-    const duplicateFallbackCount = kind === "class" ? 0 : rowDetails.duplicateTimestamps.length;
-    const missingDataRows = buildMissingDataRows({}, rowDetails, rawRows);
+    const missingDataRows = includeMissingTimestampRowsInMissingData(
+      mergeQualityDetailRows(
+        sourceIssues.missingDataRows,
+        buildMissingDataRows({}, rowDetails, rawRows),
+        missingDataRowKey,
+      ),
+      missingTimestampRows,
+    );
     fallback.issueBreakdown = emptyBreakdown.map((item) => ({
       ...item,
-      count: item.key === "missing_timestamps"
-        ? rowDetails.missingTimestampRows.length
-        : item.key === "missing_data"
-          ? missingDataRows.length
-          : item.key === "negative_values"
-            ? rowDetails.negativeValueRows.length
-          : item.key === "duplicate_timestamps"
-            ? duplicateFallbackCount
-            : item.count,
+      count: item.key === "missing_data"
+        ? missingDataRows.length
+        : item.key === "negative_values"
+          ? rowDetails.negativeValueRows.length
+        : item.key === "duplicate_timestamps"
+          ? duplicateTimestamps.length
+          : item.count,
     }));
-    fallback.missingTimestamps = fallback.issueBreakdown.find((item) => item.key === "missing_timestamps")?.count || 0;
     fallback.missingDataRows = missingDataRows;
-    fallback.duplicateTimestamps = kind === "class" ? [] : rowDetails.duplicateTimestamps;
+    fallback.duplicateTimestamps = duplicateTimestamps;
     fallback.totalIssues = fallback.issueBreakdown.reduce((sum, item) => sum + item.count, 0);
     fallback.qualityScore = computeQualityScore(fallback.totalIssues, fallback.totalRows);
     fallback.validationStatus = deriveValidationStatus(report, fallback.totalIssues);
@@ -232,21 +274,29 @@ function buildDataQualityFromValidationReport(
 
   const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
   const reportDuplicateCount = Number(details.duplicate_timestamp_count);
-  const hasReportDuplicateCount = Number.isFinite(reportDuplicateCount);
-  const duplicateCount = hasReportDuplicateCount
-    ? reportDuplicateCount
-    : (kind === "class" ? 0 : rowDetails.duplicateTimestamps.length);
-  const missingTimestampCount = Number(details.missing_timestamp_count) || rowDetails.missingTimestampRows.length;
-  const missingDataRows = buildMissingDataRows(
-    { ...details, missing_interval_timestamps: missingIntervalTimestamps, gap_ranges: gapRanges },
-    rowDetails,
-    rawRows,
+  const duplicateCount = duplicateTimestamps.length > 0
+    ? duplicateTimestamps.length
+    : Math.max(
+      Number.isFinite(reportDuplicateCount) ? reportDuplicateCount : 0,
+      kind === "class" ? 0 : rowDetails.duplicateTimestamps.length,
+    );
+  const missingDataRows = includeMissingTimestampRowsInMissingData(
+    mergeQualityDetailRows(
+      sourceIssues.missingDataRows,
+      buildMissingDataRows(
+        { ...details, missing_interval_timestamps: missingIntervalTimestamps, gap_ranges: gapRanges },
+        rowDetails,
+        rawRows,
+      ),
+      missingDataRowKey,
+    ),
+    missingTimestampRows,
   );
+  // Keep breakdown counts aligned with rendered rows in the expanded table.
   const missingDataCount = missingDataRows.length;
   const negativeValueCount = Number(details.negative_count_values) || rowDetails.negativeValueRows.length;
 
   const countByKey = {
-    missing_timestamps: missingTimestampCount,
     missing_data: missingDataCount,
     negative_values: negativeValueCount,
     sudden_rise: suddenRiseCount,
@@ -266,6 +316,8 @@ function buildDataQualityFromValidationReport(
       ? countByKey[spec.key]
       : spec.key === "missing_data"
         ? missingDataCount
+        : spec.key === "duplicate_timestamps"
+          ? duplicateCount
         : Number(backendItem?.count ?? countByKey[spec.key]) || 0;
     return {
       key: spec.key,
@@ -278,12 +330,10 @@ function buildDataQualityFromValidationReport(
 
   return {
     ...fallback,
-    missingTimestamps: missingTimestampCount,
-    missingTimestampRows: rowDetails.missingTimestampRows,
     missingDataRows,
     negativeValueRows: rowDetails.negativeValueRows,
     gapRanges,
-    duplicateTimestamps: hasReportDuplicateCount ? [] : (kind === "class" ? [] : rowDetails.duplicateTimestamps),
+    duplicateTimestamps,
     issueBreakdown,
     totalIssues,
     qualityScore: computeQualityScore(totalIssues, fallback.totalRows),
@@ -961,14 +1011,20 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   );
 
   const dataQuality = useMemo(() => {
+    const sourceQuality = parseMcSourceQualityIssues(
+      activeFile?.raw_text,
+      kind,
+      activeFile?.validation_report,
+    );
     return buildDataQualityFromValidationReport(
       activeFile?.validation_report,
       suddenShiftMetrics,
       rawRows,
       kind,
       activeTransId,
+      sourceQuality,
     );
-  }, [activeFile?.validation_report, suddenShiftMetrics, rawRows, kind, activeTransId]);
+  }, [activeFile?.validation_report, activeFile?.raw_text, suddenShiftMetrics, rawRows, kind, activeTransId]);
 
   const coverageTimeline = useMemo(() => {
     const missingKeys = buildMissingIntervalKeys(activeFile?.validation_report, rawRows);

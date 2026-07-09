@@ -106,6 +106,10 @@ export default function McPeakHoursTab({
     () => classChartModel.series.find((series) => series.key === focusedClassKey) || null,
     [classChartModel.series, focusedClassKey],
   );
+  const isFocusedClassPeakPoint = (payload) => (
+    Boolean(focusedClassPeak?.peakCount)
+    && Number(payload?.slot) === Number(focusedClassPeak.peakSlot)
+  );
   const chartMaxY = useMemo(() => {
     if (!classChartModel.rowsBySlot.length) return 10;
     if (focusedClassKey) {
@@ -278,7 +282,7 @@ export default function McPeakHoursTab({
                           dot={focused ? ({ cx, cy, payload, value }) => {
                             const numeric = Number(value) || 0;
                             if (numeric <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
-                            const isPeak = payload?.slot === focusedClassPeak?.peakSlot;
+                            const isPeak = isFocusedClassPeakPoint(payload);
                             if (!isPeak) {
                               return <circle cx={cx} cy={cy} r={1.8} fill={series.color} fillOpacity={0.9} />;
                             }
@@ -286,23 +290,13 @@ export default function McPeakHoursTab({
                               <g>
                                 <circle cx={cx} cy={cy} r={9} fill={series.color} fillOpacity={0.16} />
                                 <circle cx={cx} cy={cy} r={5} fill={series.color} stroke={d ? "#f8fafc" : "#0f172a"} strokeWidth={1.8} />
-                                <text
-                                  x={cx}
-                                  y={cy - 14}
-                                  textAnchor="middle"
-                                  fontSize={10}
-                                  fontWeight={700}
-                                  fill={d ? "#cbd5e1" : "#334155"}
-                                >
-                                  {numeric.toLocaleString()}
-                                </text>
                               </g>
                             );
                           } : false}
                           label={focused ? ({ x, y, value, payload }) => {
                             const numeric = Number(value);
                             if (!Number.isFinite(numeric) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-                            if (payload?.slot === focusedClassPeak?.peakSlot) return null;
+                            if (isFocusedClassPeakPoint(payload)) return null;
                             return (
                               <text
                                 x={(x || 0) + 4}
