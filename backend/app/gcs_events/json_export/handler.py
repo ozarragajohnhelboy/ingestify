@@ -13,8 +13,13 @@ from app.gcs_events.json_export.models import (
     ExternalExportDocument,
     GcsJsonIngestEvent,
     JsonIngestResult,
+    PUBSUB_MAX_MESSAGE_BYTES,
+    inline_json_export_object_name,
+    inline_json_export_object_name_from_payload,
     parse_export_document_bytes,
+    parse_export_document_dict,
     primary_location_id,
+    try_parse_inline_json_export_payload,
 )
 from app.gcs_events.json_export.publish import content_sha256, publish_json_export_batch
 from app.gcs_events.models import decode_gcs_notification_bytes
@@ -206,6 +211,91 @@ async def ingest_json_export_from_bytes(
     created_by: str | None = None,
 ) -> JsonIngestResult:
     document = parse_export_document_bytes(data)
+    return await ingest_json_export_document(
+        document,
+        runtime=runtime,
+        object_name=object_name,
+        created_by=created_by,
+        content_hash=content_sha256(data),
+    )
+
+
+def _direct_json_max_bytes() -> int:
+    settings = get_settings()
+    configured = int(settings.gcs_pubsub_direct_json_max_mb) * 1024 * 1024
+    return min(configured, PUBSUB_MAX_MESSAGE_BYTES)
+
+
+async def ingest_inline_json_export_from_pubsub_bytes(
+    data: bytes,
+    *,
+    runtime: IngestifyRuntime,
+    created_by: str | None = None,
+) -> JsonIngestResult | None:
+    """
+    Concept B: message.data is the full JSON export document (no GCS download).
+
+    Returns None when the payload is not an inline export shape (Concept A path).
+    """
+    payload = try_parse_inline_json_export_payload(data)
+    if payload is None:
+        return None
+
+    object_name = inline_json_export_object_name_from_payload(payload)
+    transaction_id = ""
+    transaction = payload.get("transaction")
+    if isinstance(transaction, dict):
+        transaction_id = str(transaction.get("transaction_id") or "").strip()
+
+    settings = get_settings()
+    if not settings.gcs_pubsub_direct_json_enabled:
+        logger.info("Inline JSON export rejected (feature disabled): %s", object_name)
+        return JsonIngestResult(
+            object_name=object_name,
+            transaction_id=transaction_id,
+            ingested=False,
+            skipped=True,
+            skipped_reason="Direct JSON export in Pub/Sub is disabled",
+        )
+
+    max_bytes = _direct_json_max_bytes()
+    if len(data) > max_bytes:
+        logger.warning(
+            "Inline JSON export too large (%s bytes > %s): %s",
+            len(data),
+            max_bytes,
+            object_name,
+        )
+        return JsonIngestResult(
+            object_name=object_name,
+            transaction_id=transaction_id,
+            ingested=False,
+            skipped=True,
+            skipped_reason=(
+                f"Inline JSON export exceeds max size ({len(data)} > {max_bytes} bytes); "
+                "use GCS upload for large exports"
+            ),
+        )
+
+    try:
+        document = parse_export_document_dict(payload)
+    except Exception as exc:
+        logger.info("Invalid inline JSON export %s: %s", object_name, exc)
+        return JsonIngestResult(
+            object_name=object_name,
+            transaction_id=transaction_id,
+            ingested=False,
+            skipped=True,
+            skipped_reason=f"Invalid inline JSON export: {exc}",
+        )
+
+    object_name = inline_json_export_object_name(document)
+    logger.info(
+        "Inline JSON export detected (%s bytes, %s trajectories): %s",
+        len(data),
+        len(document.trajectories),
+        object_name,
+    )
     return await ingest_json_export_document(
         document,
         runtime=runtime,

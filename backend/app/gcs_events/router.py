@@ -61,7 +61,8 @@ async def pubsub_push_endpoint(request: Request, envelope: PubSubPushEnvelope) -
     """
     Google Pub/Sub push subscription target.
 
-    Flow: Pub/Sub POST → process GCS notification → download JSON/TRJ → InsertPubSub → DB.
+    Flow: Pub/Sub POST → decode message.data →
+    (A) inline JSON export ingest, or (B) GCS notification → download JSON/TRJ → DB.
     Return 200 to ack; 5xx triggers Pub/Sub retry.
     """
     verify_pubsub_push_request(request)
@@ -115,12 +116,15 @@ async def pubsub_push_endpoint(request: Request, envelope: PubSubPushEnvelope) -
     raise HTTPException(status_code=500, detail=detail)
 
 
-def envelope_from_gcs_notification_dict(payload: dict[str, Any]) -> PubSubPushEnvelope:
-    """Build a push envelope from a raw GCS notification object (for local replay)."""
-    import json
-
+def envelope_from_message_data_dict(payload: dict[str, Any]) -> PubSubPushEnvelope:
+    """Build a push envelope from decoded message.data (GCS notification or inline export)."""
     encoded = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
     return PubSubPushEnvelope(
         message=PubSubPushMessage(data=encoded, messageId="local-replay"),
         subscription="local-replay",
     )
+
+
+def envelope_from_gcs_notification_dict(payload: dict[str, Any]) -> PubSubPushEnvelope:
+    """Build a push envelope from a raw GCS notification object (for local replay)."""
+    return envelope_from_message_data_dict(payload)

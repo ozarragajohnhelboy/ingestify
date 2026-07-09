@@ -1,6 +1,7 @@
 """Tests for external JSON export ingest."""
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -83,8 +84,134 @@ def test_try_build_json_event_ignores_trj() -> None:
     assert try_build_json_event_from_notification_bytes(body) is None
 
 
-@pytest.mark.asyncio
-async def test_ingest_append_mode_ignores_idempotency(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_looks_like_inline_json_export_payload() -> None:
+    from app.gcs_events.json_export.models import looks_like_inline_json_export_payload
+
+    document = parse_export_document_bytes(SAMPLE_JSON.read_bytes())
+    assert looks_like_inline_json_export_payload(document.model_dump()) is True
+    assert looks_like_inline_json_export_payload({"transaction": {}, "trajectories": []}) is False
+    assert looks_like_inline_json_export_payload({"name": "x.json", "bucket": "b"}) is False
+
+
+def test_try_parse_inline_json_export_payload() -> None:
+    from app.gcs_events.json_export.models import try_parse_inline_json_export_payload
+
+    export_bytes = SAMPLE_JSON.read_bytes()
+    payload = try_parse_inline_json_export_payload(export_bytes)
+    assert payload is not None
+    assert payload["transaction"]["transaction_id"]
+    assert try_parse_inline_json_export_payload(b'{"name":"a.json","bucket":"b"}') is None
+
+
+async def _ingest_inline_json_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.gcs_events.json_export import handler as json_handler
+
+    document = parse_export_document_bytes(SAMPLE_JSON.read_bytes())
+    captured: dict[str, object] = {}
+
+    async def _fake_ingest(doc, *, runtime, object_name, created_by=None, content_hash=None):
+        captured["object_name"] = object_name
+        captured["transaction_id"] = doc.transaction.transaction_id
+        from app.gcs_events.json_export.models import JsonIngestResult
+
+        return JsonIngestResult(
+            object_name=object_name,
+            transaction_id=doc.transaction.transaction_id,
+            ingested=True,
+            trans_id="new-trans-id",
+            job_rows=1,
+            object_rows=1,
+        )
+
+    monkeypatch.setattr(json_handler, "get_settings", lambda: SimpleNamespace(
+        gcs_pubsub_direct_json_enabled=True,
+        gcs_pubsub_direct_json_max_mb=7,
+    ))
+    monkeypatch.setattr(json_handler, "ingest_json_export_document", _fake_ingest)
+
+    result = await json_handler.ingest_inline_json_export_from_pubsub_bytes(
+        SAMPLE_JSON.read_bytes(),
+        runtime=SimpleNamespace(pubsub=object()),
+    )
+
+    assert result is not None
+    assert result.ingested is True
+    assert captured["transaction_id"] == document.transaction.transaction_id
+    assert str(captured["object_name"]).endswith(".json") or str(captured["object_name"]).startswith("pubsub/inline/")
+
+
+def test_ingest_inline_json_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_ingest_inline_json_export(monkeypatch))
+
+
+async def _ingest_inline_json_export_rejects_oversized(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.gcs_events.json_export import handler as json_handler
+
+    monkeypatch.setattr(json_handler, "get_settings", lambda: SimpleNamespace(
+        gcs_pubsub_direct_json_enabled=True,
+        gcs_pubsub_direct_json_max_mb=7,
+    ))
+    monkeypatch.setattr(json_handler, "_direct_json_max_bytes", lambda: 100)
+
+    result = await json_handler.ingest_inline_json_export_from_pubsub_bytes(
+        SAMPLE_JSON.read_bytes(),
+        runtime=SimpleNamespace(pubsub=object()),
+    )
+
+    assert result is not None
+    assert result.ingested is False
+    assert result.skipped is True
+    assert "exceeds max size" in (result.skipped_reason or "")
+
+
+def test_ingest_inline_json_export_rejects_oversized(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_ingest_inline_json_export_rejects_oversized(monkeypatch))
+
+
+async def _process_message_prefers_inline_over_gcs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.gcs_events import message_processor
+    from app.gcs_events.json_export.models import JsonIngestResult
+
+    inline_called = {"value": False}
+
+    async def _inline(*args, **kwargs):
+        inline_called["value"] = True
+        return JsonIngestResult(
+            object_name="pubsub/inline/test.json",
+            transaction_id="tid",
+            ingested=True,
+            trans_id="inline-id",
+        )
+
+    monkeypatch.setattr(message_processor, "ingest_inline_json_export_from_pubsub_bytes", _inline)
+    monkeypatch.setattr(
+        message_processor,
+        "try_build_json_event_from_notification_bytes",
+        lambda data: (_ for _ in ()).throw(AssertionError("GCS path should not run")),
+    )
+
+    ok, detail = await message_processor.process_gcs_notification_bytes(
+        SAMPLE_JSON.read_bytes(),
+        runtime=SimpleNamespace(pubsub=object()),
+        trj_created_by="test",
+    )
+
+    assert inline_called["value"] is True
+    assert ok is True
+    assert detail == "json_inline_ingested:inline-id"
+
+
+def test_process_message_prefers_inline_over_gcs(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_process_message_prefers_inline_over_gcs(monkeypatch))
+
+
+async def _ingest_append_mode_ignores_idempotency(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
     from app.gcs_events.json_export import handler as json_handler
@@ -133,3 +260,7 @@ async def test_ingest_append_mode_ignores_idempotency(monkeypatch: pytest.Monkey
 
     assert result.ingested is True
     assert result.trans_id != str(existing_trans_id)
+
+
+def test_ingest_append_mode_ignores_idempotency(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_ingest_append_mode_ignores_idempotency(monkeypatch))
