@@ -72,9 +72,16 @@ def _build_inline_envelope(export_bytes: bytes) -> dict:
     }
 
 
-def _find_trajectory_count_for_target_mb(target_mb: float) -> int:
+# Headroom when generating inline Postman bodies so decoded size stays under GCS_PUBSUB_DIRECT_JSON_MAX_MB.
+INLINE_TARGET_SAFETY_MB = 0.75
+
+
+def _find_trajectory_count_for_target_mb(target_mb: float, *, inline: bool = False) -> int:
     """Largest trajectory count whose generated export is <= target_mb."""
-    target_bytes = int(target_mb * 1024 * 1024)
+    effective_mb = target_mb
+    if inline:
+        effective_mb = max(0.5, target_mb - INLINE_TARGET_SAFETY_MB)
+    target_bytes = int(effective_mb * 1024 * 1024)
     lo, hi = 1, 500_000
     best = 1
     while lo <= hi:
@@ -190,8 +197,14 @@ def main() -> None:
     if args.target_mb is not None:
         if args.count is not None:
             raise SystemExit("Use either --count or --target-mb, not both")
-        args.count = _find_trajectory_count_for_target_mb(args.target_mb)
-        print(f"Resolved --target-mb {args.target_mb} -> --count {args.count}")
+        args.count = _find_trajectory_count_for_target_mb(args.target_mb, inline=args.inline)
+        if args.inline:
+            print(
+                f"Resolved --target-mb {args.target_mb} "
+                f"(inline safety -{INLINE_TARGET_SAFETY_MB} MB) -> --count {args.count}"
+            )
+        else:
+            print(f"Resolved --target-mb {args.target_mb} -> --count {args.count}")
     elif args.count is None:
         args.count = 200_000
 
@@ -223,6 +236,13 @@ def main() -> None:
     envelope_path: Path | None = None
 
     if args.inline:
+        max_bytes = 7 * 1024 * 1024  # match default GCS_PUBSUB_DIRECT_JSON_MAX_MB
+        if size_bytes > max_bytes:
+            raise SystemExit(
+                f"Generated export is {size_bytes} bytes (> {max_bytes}). "
+                "Use a lower --target-mb or --count."
+            )
+        print(f"Inline export size check: {size_bytes} bytes (limit {max_bytes})")
         envelope = _build_inline_envelope(file_bytes)
         envelope_path = args.output_envelope
         if envelope_path is not None:
