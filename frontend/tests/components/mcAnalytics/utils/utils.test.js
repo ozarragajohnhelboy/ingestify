@@ -3,6 +3,7 @@ import {
   buildMissingIntervalKeys,
   computeIntervalCoverageTimeline,
   computeMcDailyStatistics,
+  computePeakHourEntries,
   coverageSlotColor,
   coverageSlotMinutesFromRows,
   expandMissingIntervalDetailRows,
@@ -200,7 +201,7 @@ describe("computeMcDailyStatistics", () => {
     const amPeak = stats[0]?.blocks?.find((block) => block.key === "amPeak");
 
     expect(amPeak?.covered).toBe(true);
-    expect(amPeak?.cols?.TOTAL?.peakHour).toBe("8am");
+    expect(amPeak?.cols?.TOTAL?.peakHour).toBe("7am");
     expect(amPeak?.cols?.TOTAL?.phf).toBeNull();
     expect(amPeak?.cols?.TOTAL?.volume).toBeGreaterThan(0);
   });
@@ -250,5 +251,18 @@ describe("computeMcDailyStatistics", () => {
     expect(day?.dayKey).toBe("2026-05-03");
     expect(day?.intervals?.[28]?.total ?? 0).toBe(0);
     expect(day?.intervals?.[92]?.total).toBe(42);
+  });
+});
+
+describe("computePeakHourEntries", () => {
+  it("uses interval start clock when ranking class peak hour", () => {
+    const rows = [
+      { interval_start: "2026-05-04T07:00:00.000Z", count_value: 50 },
+      { interval_start: "2026-05-04T08:00:00.000Z", count_value: 125 },
+      { interval_start: "2026-05-04T09:00:00.000Z", count_value: 60 },
+    ];
+    const peak = computePeakHourEntries(rows, 60, "class")[0];
+    expect(peak.hour).toBe("8am");
+    expect(peak.count).toBe(125);
   });
 });

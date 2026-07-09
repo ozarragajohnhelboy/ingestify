@@ -307,9 +307,10 @@ export default function McFilterBar({
 
   // ── Local UI state ──────────────────────────────────────────────────────────
   const [isCustomInterval,   setIsCustomInterval]   = useState(false);
-  const [customIntervalVal,  setCustomIntervalVal]  = useState(10);
+  const [customIntervalVal,  setCustomIntervalVal]  = useState("10");
   const [customIntervalUnit, setCustomIntervalUnit] = useState("min");
   const [showCustomHourRange, setShowCustomHourRange] = useState(false);
+  const selectColorScheme = { colorScheme: d ? "dark" : "light" };
 
   // ── Feature-flag: resolve allowed formats ───────────────────────────────────
   const exportFormats = MC_ANALYTICS_EXPORT_FORMATS === "csvonly"
@@ -411,7 +412,6 @@ export default function McFilterBar({
     raw: 0, "1m": 1, "5m": 5, "15m": 15, "30m": 30,
     "1h": 60, "2h": 120, "4h": 240, "6h": 360, "12h": 720, "24h": 1440,
   };
-  const customIntervalMin      = Math.max(1, minIntervalMinutes);
   const allowedIntervalPresets = INTERVAL_PRESETS.filter((opt) => {
     const mins = intervalPresetMinutes[opt.value] ?? 0;
     return mins === 0 || mins >= minIntervalMinutes;
@@ -443,8 +443,10 @@ export default function McFilterBar({
   };
 
   const applyCustomInterval = () => {
-    const rawMins = customIntervalUnit === "hr" ? customIntervalVal * 60 : customIntervalVal;
-    const mins    = Math.max(customIntervalMin, rawMins);
+    const parsed = Number.parseInt(String(customIntervalVal).trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 1) return;
+    const rawMins = customIntervalUnit === "hr" ? parsed * 60 : parsed;
+    const mins    = Math.max(1, rawMins);
     setTimeInterval?.(`custom:${mins}`);
   };
 
@@ -821,6 +823,7 @@ export default function McFilterBar({
                     d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
                       : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
                   }`}
+                  style={selectColorScheme}
                 >
                   {fileNameChoices.map((option) => (
                     <option key={option.fileName} value={option.fileName}>{option.fileName}</option>
@@ -841,6 +844,7 @@ export default function McFilterBar({
                       d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
                         : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
                     }`}
+                    style={selectColorScheme}
                   >
                     {activeFileVersions.map((version) => (
                       <option key={version.id} value={version.id}>
@@ -886,10 +890,15 @@ export default function McFilterBar({
             }`}>
               <input
                 type="number"
-                min={customIntervalMin}
-                max={1440}
-                value={Math.max(customIntervalVal, customIntervalMin)}
-                onChange={(e) => setCustomIntervalVal(Math.max(customIntervalMin, Number(e.target.value) || customIntervalMin))}
+                min={1}
+                step={1}
+                value={customIntervalVal}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (next === "" || /^\d+$/.test(next)) {
+                    setCustomIntervalVal(next);
+                  }
+                }}
                 className={`w-10 text-[11px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
                   d ? "text-slate-100" : "text-slate-800"
                 }`}
@@ -897,15 +906,19 @@ export default function McFilterBar({
               <select
                 value={customIntervalUnit}
                 onChange={(e) => setCustomIntervalUnit(e.target.value)}
-                className={`text-[10px] bg-transparent border-0 outline-none font-semibold cursor-pointer ${
-                  d ? "text-slate-300" : "text-slate-600"
+                className={`text-[10px] rounded-md border px-1.5 py-0.5 outline-none font-semibold cursor-pointer ${
+                  d
+                    ? "bg-slate-900 border-slate-600 text-slate-200"
+                    : "bg-white border-slate-300 text-slate-700"
                 }`}
+                style={selectColorScheme}
               >
                 <option value="min">min</option>
                 <option value="hr">hr</option>
               </select>
               <button
                 onClick={applyCustomInterval}
+                disabled={!/^[1-9]\d*$/.test(String(customIntervalVal))}
                 className="text-[10px] px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold transition-colors"
               >
                 Apply
@@ -971,6 +984,7 @@ export default function McFilterBar({
                 className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-36 ${
                   d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
                 }`}
+                style={selectColorScheme}
               >
                 <option value="all">All Dates</option>
                 {availableDates.map((dt) => (
@@ -994,6 +1008,7 @@ export default function McFilterBar({
                 className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-40 ${
                   d ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-300 text-slate-800"
                 }`}
+                style={selectColorScheme}
               >
                 <option value="all">All Classes</option>
                 {ALL_FHWA_CLASSES.map((ct) => <option key={ct} value={ct}>{ct}</option>)}

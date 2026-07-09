@@ -122,13 +122,17 @@ export function fmtWindowRange(startMin, endMin) {
 /**
  * Peak-hour entries sorted by count descending.
  * Hourly native data uses clock-hour totals; sub-hour raw data uses sliding 1-hour windows.
+ * Class files use the same +1h interval_start clock normalization as other peak charts.
  */
-export function computePeakHourEntries(rows, nativeIntervalMinutes = 60) {
+export function computePeakHourEntries(rows, nativeIntervalMinutes = 60, kind = "volume") {
   if (nativeIntervalMinutes >= 60) {
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
-      byHour[new Date(r.interval_start).getUTCHours()] += r.count_value ?? 0;
+      const clock = utcClockPartsFromInterval(r.interval_start, { kind });
+      if (!clock) continue;
+      const hourIndex = Math.min(23, Math.max(0, Number(clock.hour) || 0));
+      byHour[hourIndex] += r.count_value ?? 0;
     }
     return byHour
       .map((count, hourNum) => ({
@@ -152,9 +156,10 @@ export function computePeakHourEntries(rows, nativeIntervalMinutes = 60) {
   const byBucket = new Array(totalBuckets).fill(0);
   for (const r of rows) {
     if (!r.interval_start) continue;
-    const dt = new Date(r.interval_start);
-    const mins = dt.getUTCHours() * 60 + dt.getUTCMinutes();
-    const idx = Math.floor(mins / bucketMinutes);
+    const clock = utcClockPartsFromInterval(r.interval_start, { kind });
+    if (!clock) continue;
+    const mins = (Number(clock.hour) || 0) * 60 + (Number(clock.minute) || 0);
+    const idx = Math.min(totalBuckets - 1, Math.max(0, Math.floor(mins / bucketMinutes)));
     if (idx >= 0 && idx < totalBuckets) {
       byBucket[idx] += r.count_value ?? 0;
     }
@@ -758,27 +763,15 @@ export function buildMissingFileSpans(data, labelKey = "label", missingKey = "mi
   return spans;
 }
 
-/** UTC clock parts from normalized analytics interval_start; class rows are +1h. */
+/** UTC clock parts from normalized analytics interval_start. */
 export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return null;
-  const isClass = String(kind || "").toLowerCase() === "class";
-  const classOffsetMs = isClass ? 60 * 60 * 1000 : 0;
-  const clock = new Date(dt.getTime() + classOffsetMs);
-
-  let dayKey = clock.toISOString().slice(0, 10);
-  let hour = clock.getUTCHours();
-  let minute = clock.getUTCMinutes();
-
-  // Class file token YYMMDD 2400 stores interval_start at 23:00 UTC that same day.
-  // The operator-facing clock is 24:00 on the survey date, not 00:00 on the next day.
-  if (isClass && dt.getUTCHours() === 23 && hour === 0 && minute === 0) {
-    dayKey = dt.toISOString().slice(0, 10);
-    hour = 24;
-    minute = 0;
-  }
-
-  return { dayKey, hour, minute };
+  return {
+    dayKey: dt.toISOString().slice(0, 10),
+    hour: dt.getUTCHours(),
+    minute: dt.getUTCMinutes(),
+  };
 }
 
 /**

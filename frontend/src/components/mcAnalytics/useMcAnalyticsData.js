@@ -384,7 +384,11 @@ function detectNativeIntervalMinutes(rawRows) {
 
 function nearestAllowedIntervalMinutes(value, minIntervalMinutes) {
   const parsed = parseIntervalMinutes(value);
+  const raw = String(value || "").trim().toLowerCase();
   if (parsed === 0) return "raw";
+  if (raw.startsWith("custom:")) {
+    return `custom:${Math.max(1, parsed || 1)}`;
+  }
   if (parsed < minIntervalMinutes) {
     const nextPreset = Object.entries(INTERVAL_PRESET_MINUTES)
       .filter(([key, mins]) => key !== "raw" && mins >= minIntervalMinutes)
@@ -392,7 +396,6 @@ function nearestAllowedIntervalMinutes(value, minIntervalMinutes) {
     if (nextPreset) return nextPreset[0];
     return `custom:${minIntervalMinutes}`;
   }
-  if (String(value || "").startsWith("custom:")) return value;
   const presetEntry = Object.entries(INTERVAL_PRESET_MINUTES).find(([, mins]) => mins === parsed);
   return presetEntry?.[0] ?? `custom:${parsed}`;
 }
@@ -652,12 +655,12 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
           ? fmt(first, { month: "short", day: "numeric", year: "numeric" })
           : `${fmt(first, { month: "short", day: "numeric" })} - ${fmt(last, { month: "short", day: "numeric", year: "numeric" })}`
         : "—";
-    const peakEntries = computePeakHourEntries(rows, minIntervalMinutes);
+    const peakEntries = computePeakHourEntries(rows, minIntervalMinutes, kind);
     const topPeak = peakEntries[0];
     const peakCount = topPeak?.count ?? 0;
     const peakLabel = peakCount > 0 ? topPeak.hour : "—";
     return { total, avg, peakLabel, peakCount, dateRange };
-  }, [rows, intervalMinutes, minIntervalMinutes]);
+  }, [rows, intervalMinutes, minIntervalMinutes, kind]);
 
   const timeData = useMemo(() => {
     const byTs = new Map();
@@ -858,8 +861,8 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
   }, [rows, showAnomaliesOnly]);
 
   const peakHoursData = useMemo(
-    () => computePeakHourEntries(rows, minIntervalMinutes),
-    [rows, minIntervalMinutes],
+    () => computePeakHourEntries(rows, minIntervalMinutes, kind),
+    [rows, minIntervalMinutes, kind],
   );
 
   const hourlyVolumeData = useMemo(() => {

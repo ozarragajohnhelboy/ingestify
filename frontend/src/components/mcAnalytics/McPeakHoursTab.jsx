@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
 } from "recharts";
-import { chartIntervalBucketKey, fmtHour, fmtIntervalLabel } from "./utils.js";
+import { fmtHour, fmtIntervalLabel, utcClockPartsFromInterval } from "./utils.js";
 import { instantTooltipProps } from "./McChartPrimitives.jsx";
 import { Clock3, Moon, TrendingUp, TrendingDown } from "lucide-react";
 import McDailyStatisticsPanel from "./McDailyStatisticsPanel.jsx";
@@ -45,9 +45,10 @@ export default function McPeakHoursTab({
       const raw = String(row.types?.[0] ?? row.class_type ?? "").toUpperCase();
       const classNum = Number.parseInt(raw.replace(/^FHWA/, "").replace(/^C/, ""), 10);
       if (!Number.isFinite(classNum) || classNum < 1 || classNum > 13) continue;
-      const bucketedIso = chartIntervalBucketKey(row.interval_start, slotMinutes);
-      const bucketed = new Date(bucketedIso);
-      const slot = Math.floor((bucketed.getUTCHours() * 60 + bucketed.getUTCMinutes()) / slotMinutes);
+      const clock = utcClockPartsFromInterval(row.interval_start, { kind: "class" });
+      if (!clock) continue;
+      const slotRaw = Math.floor(((clock.hour * 60) + clock.minute) / slotMinutes);
+      const slot = slotRaw >= slotsPerDay ? slotsPerDay - 1 : slotRaw;
       if (slot < 0 || slot >= slotsPerDay) continue;
       rowsBySlot[slot][`C${classNum}`] += Number(row.count_value) || 0;
     }
@@ -253,7 +254,7 @@ export default function McPeakHoursTab({
                         strokeWidth={1.6}
                         ifOverflow="extendDomain"
                         label={{
-                          value: `${focusedClassPeak.key} peak`,
+                          value: focusedClassPeak.peakCount.toLocaleString(),
                           position: "insideTopRight",
                           fill: focusedClassPeak.color,
                           fontSize: 10,
