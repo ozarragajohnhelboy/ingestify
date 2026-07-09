@@ -62,10 +62,14 @@ def _build_envelope(*, bucket: str, object_name: str, size_bytes: int) -> dict:
 
 
 def _build_inline_envelope(export_bytes: bytes) -> dict:
-    from app.gcs_events.router import envelope_from_message_data_dict
+    import base64 as _b64
 
-    export_dict = json.loads(export_bytes.decode("utf-8"))
-    return envelope_from_message_data_dict(export_dict).model_dump(by_alias=True)
+    # Base64-encode the raw compact bytes directly (no re-serialization overhead).
+    encoded = _b64.b64encode(export_bytes).decode("ascii")
+    return {
+        "message": {"data": encoded, "messageId": "local-replay"},
+        "subscription": "local-replay",
+    }
 
 
 def _find_trajectory_count_for_target_mb(target_mb: float) -> int:

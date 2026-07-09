@@ -118,7 +118,7 @@ async def pubsub_push_endpoint(request: Request, envelope: PubSubPushEnvelope) -
 
 def envelope_from_message_data_dict(payload: dict[str, Any]) -> PubSubPushEnvelope:
     """Build a push envelope from decoded message.data (GCS notification or inline export)."""
-    encoded = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+    encoded = base64.b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii")
     return PubSubPushEnvelope(
         message=PubSubPushMessage(data=encoded, messageId="local-replay"),
         subscription="local-replay",
