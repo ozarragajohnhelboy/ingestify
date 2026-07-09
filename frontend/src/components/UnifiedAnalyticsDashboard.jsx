@@ -5,9 +5,16 @@ import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import { fetchUnifiedAnalytics } from "../api/ops.js";
+import { validateTrjJobTransData } from "../api/upload.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
 import { sanitizeTrjIdInput } from "../lib/uploadClassification.js";
+import {
+  buildUploadSnapshots,
+  filterFilesAsOfSnapshot,
+  formatUploadedAt,
+  uploadedAtEpoch,
+} from "../lib/uploadHistory.js";
 
 const TAB_META = {
   metrocount: { id: "metrocount", label: "Metrocount", badge: "MC" },
@@ -23,6 +30,10 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  // "Uploaded At" history selections (null = latest upload).
+  const [mcUploadedAt, setMcUploadedAt] = useState(null);
+  const [btUploadedAt, setBtUploadedAt] = useState(null);
+  const [trjRunSwitching, setTrjRunSwitching] = useState(false);
 
   const metrocountRows = useMemo(() => {
     const files = (Array.isArray(result?.metrocount?.files) ? result.metrocount.files : [])
@@ -65,6 +76,111 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   const trjAnalyticsRows = useMemo(() => {
     return buildTrjAnalyticsRows(result?.trj);
   }, [result]);
+
+  // ── Upload history ("Uploaded At") per source ───────────────────────────────
+  const mcSnapshots = useMemo(
+    () => buildUploadSnapshots(metrocountRows.map((row) => row.createdAt)),
+    [metrocountRows],
+  );
+  const mcSelectedUploadedAt = mcUploadedAt && mcSnapshots.some((s) => s.value === mcUploadedAt)
+    ? mcUploadedAt
+    : (mcSnapshots[0]?.value ?? "");
+  const mcVisibleRows = useMemo(() => {
+    if (!mcSnapshots.length) return metrocountRows;
+    const snapshot = mcSnapshots.find((s) => s.value === mcSelectedUploadedAt) || mcSnapshots[0];
+    return filterFilesAsOfSnapshot(metrocountRows, {
+      nameOf: (row) => row.fileName,
+      createdAtOf: (row) => row.createdAt,
+      snapshotEpoch: snapshot.epoch,
+    });
+  }, [metrocountRows, mcSnapshots, mcSelectedUploadedAt]);
+
+  const btFiles = useMemo(
+    () => (Array.isArray(result?.bt?.files) ? result.bt.files : []),
+    [result],
+  );
+  const btSnapshots = useMemo(
+    () => buildUploadSnapshots(btFiles.map((file) => file.created_at)),
+    [btFiles],
+  );
+  const btSelectedUploadedAt = btUploadedAt && btSnapshots.some((s) => s.value === btUploadedAt)
+    ? btUploadedAt
+    : (btSnapshots[0]?.value ?? "");
+  const btVisibleResult = useMemo(() => {
+    if (!result?.bt || !btSnapshots.length) return result?.bt;
+    const snapshot = btSnapshots.find((s) => s.value === btSelectedUploadedAt) || btSnapshots[0];
+    return {
+      ...result.bt,
+      files: filterFilesAsOfSnapshot(btFiles, {
+        nameOf: (file) => file.file_name,
+        createdAtOf: (file) => file.created_at,
+        snapshotEpoch: snapshot.epoch,
+      }),
+    };
+  }, [result, btFiles, btSnapshots, btSelectedUploadedAt]);
+
+  const trjRuns = useMemo(() => {
+    const runs = Array.isArray(result?.trj?.available_runs)
+      ? result.trj.available_runs.filter((run) => run?.run_trans_id)
+      : [];
+    const currentRunId = result?.trj?.run_trans_id;
+    if (currentRunId && !runs.some((run) => run.run_trans_id === currentRunId)) {
+      runs.push({ run_trans_id: currentRunId, created_at: result?.trj?.run_created_at || null });
+    }
+    return [...runs].sort((a, b) => uploadedAtEpoch(b.created_at) - uploadedAtEpoch(a.created_at));
+  }, [result]);
+
+  async function onSelectTrjRun(runTransId) {
+    if (!result || trjRunSwitching || runTransId === result?.trj?.run_trans_id) return;
+    setTrjRunSwitching(true);
+    try {
+      const trj = await validateTrjJobTransData({
+        project_id: result.project_id,
+        location_id: result.location_id,
+        run_trans_id: runTransId,
+      });
+      setResult((prev) => (prev ? { ...prev, trj } : prev));
+    } catch (err) {
+      window.alert(err?.response?.data?.detail || err?.message || "Failed to load the selected TRJ upload.");
+    } finally {
+      setTrjRunSwitching(false);
+    }
+  }
+
+  const uploadHistory = (() => {
+    if (!result) return null;
+    if (activeTab === "metrocount" && mcSnapshots.length > 1) {
+      return {
+        badge: TAB_META.metrocount.badge,
+        value: mcSelectedUploadedAt,
+        options: mcSnapshots.map((s) => ({ value: s.value, label: s.label })),
+        onChange: setMcUploadedAt,
+        busy: false,
+      };
+    }
+    if (activeTab === "trj" && trjRuns.length > 1) {
+      return {
+        badge: TAB_META.trj.badge,
+        value: result?.trj?.run_trans_id || "",
+        options: trjRuns.map((run) => ({
+          value: run.run_trans_id,
+          label: formatUploadedAt(run.created_at),
+        })),
+        onChange: onSelectTrjRun,
+        busy: trjRunSwitching,
+      };
+    }
+    if (activeTab === "bt" && btSnapshots.length > 1) {
+      return {
+        badge: TAB_META.bt.badge,
+        value: btSelectedUploadedAt,
+        options: btSnapshots.map((s) => ({ value: s.value, label: s.label })),
+        onChange: setBtUploadedAt,
+        busy: false,
+      };
+    }
+    return null;
+  })();
 
   const availableTabs = useMemo(() => {
     const serverTabs = Array.isArray(result?.available_upload_types)
@@ -115,6 +231,8 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         include_all_direction_files: true,
       });
       setResult(payload);
+      setMcUploadedAt(null);
+      setBtUploadedAt(null);
     } catch (err) {
       setError(err?.response?.data?.detail || err?.message || "Failed to load analytics.");
       setResult(null);
@@ -149,6 +267,38 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
 
       {result ? (
         <>
+          {uploadHistory ? (
+            <div className={`rounded-2xl border p-3 sm:p-4 ${theme.cardInner}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`text-xs font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+                  Uploaded At
+                </span>
+                <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${d ? "border-sky-700/50 bg-sky-900/30 text-sky-300" : "border-sky-200 bg-sky-50 text-sky-700"}`}>
+                  {uploadHistory.badge}
+                </span>
+                <select
+                  value={uploadHistory.value}
+                  onChange={(event) => uploadHistory.onChange(event.target.value)}
+                  disabled={uploadHistory.busy}
+                  className={`rounded-lg border px-2 py-1.5 text-xs font-medium outline-none transition-colors ${
+                    d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
+                  } ${uploadHistory.busy ? "opacity-60" : ""}`}
+                >
+                  {uploadHistory.options.map((option, index) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}{index === 0 ? " (latest)" : ""}
+                    </option>
+                  ))}
+                </select>
+                <span className={`text-xs ${theme.textSub}`}>
+                  {uploadHistory.busy
+                    ? "Loading selected upload…"
+                    : `${uploadHistory.options.length} uploads found — pick one to view its analytics.`}
+                </span>
+              </div>
+            </div>
+          ) : null}
+
           <div className={`rounded-2xl border p-3 sm:p-4 ${theme.cardInner}`}>
             <div className="flex flex-wrap items-center gap-2 mb-3">
               <span className={`text-xs font-semibold uppercase tracking-wider ${theme.textMuted}`}>Resolved</span>
@@ -179,10 +329,10 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
           </div>
 
           {activeTab === "metrocount" && availableTabs.includes("metrocount") ? (
-            metrocountRows.length > 0 ? (
+            mcVisibleRows.length > 0 ? (
               <McAnalytics
-                key={`${result?.project_id || "p"}-${result?.location_id || "l"}`}
-                analyticsRows={metrocountRows}
+                key={`${result?.project_id || "p"}-${result?.location_id || "l"}-${mcSelectedUploadedAt || "latest"}`}
+                analyticsRows={mcVisibleRows}
                 d={d}
               />
             ) : (
@@ -192,7 +342,12 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
 
           {activeTab === "trj" && availableTabs.includes("trj") ? (
             trjAnalyticsRows.length > 0 ? (
-              <TrjAnalytics analyticsRows={trjAnalyticsRows} d={d} validationResult={result.trj} />
+              <TrjAnalytics
+                key={result?.trj?.run_trans_id || "latest"}
+                analyticsRows={trjAnalyticsRows}
+                d={d}
+                validationResult={result.trj}
+              />
             ) : (
               <p className={`text-sm ${theme.textSub}`}>No TRJ DB rows found for this project/location.</p>
             )
@@ -201,7 +356,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
           {activeTab === "bt" && availableTabs.includes("bt") ? (
             <BtDataVisualPanel
               projectId={result.project_id}
-              result={result.bt}
+              result={btVisibleResult}
               loading={false}
               error={result.bt?.error || null}
               onClose={() => {}}

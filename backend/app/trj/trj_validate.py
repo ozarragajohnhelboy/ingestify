@@ -19,6 +19,7 @@ from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
 _INTERVAL_STEP = timedelta(minutes=15)
 _TRJ_FILE_STEP = timedelta(minutes=30)
 _MAX_ISSUES_PER_SECTION = 80
+_MAX_RUN_HISTORY = 50
 
 
 def _normalize_type_token(value: Any) -> str:
@@ -304,6 +305,110 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
     return {"trans_id": row[0], "created_at": row[1], "payload": row[2] or {}}
 
 
+def _trj_run_history(conn: Any, *, project_code: str, location_id: str) -> list[dict[str, Any]]:
+    """All completed TRJ ingest runs for this project/location, newest first."""
+    project_code = str(project_code or "").strip()
+    location_id = str(location_id or "").strip()
+    path_fragment = f"{project_code}/{location_id}/".lower()
+    params = {
+        "project_code": project_code,
+        "location_id": location_id,
+        "path_fragment": path_fragment,
+        "history_limit": _MAX_RUN_HISTORY,
+    }
+    rows = conn.execute(
+        text(
+            """
+            SELECT d.trans_id::text, d.created_at
+            FROM dim_job_trans d
+            JOIN dim_proj p ON p.proj_id = d.proj_id
+            WHERE p.project_code = :project_code
+              AND d.trans_type = 'trj_ingest_run'
+              AND d.source = 'trj_upload_app'
+              AND COALESCE(d.payload->'extra_params'->>'project_id', p.project_code) = :project_code
+              AND (
+                d.payload->>'status' = 'completed'
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_job_trans f
+                  JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                  WHERE f.parent_trans_id = d.trans_id
+                    AND f.trans_type = 'source_file'
+                    AND f.source = 'trj'
+                  LIMIT 1
+                )
+              )
+              AND (
+                EXISTS (
+                  SELECT 1
+                  FROM dim_job_trans f
+                  JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                  JOIN dim_loc l ON l.loc_id = t.loc_id
+                  WHERE f.parent_trans_id = d.trans_id
+                    AND f.trans_type = 'source_file'
+                    AND f.source = 'trj'
+                    AND l.proj_id = p.proj_id
+                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                  LIMIT 1
+                )
+                OR
+                d.payload->'extra_params'->>'location_id' = :location_id
+                OR POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(d.payload->>'source_prefix', ''), '\\', '/'))) > 0
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_job_trans f
+                  WHERE f.parent_trans_id = d.trans_id
+                    AND f.trans_type = 'source_file'
+                    AND f.source = 'trj'
+                    AND POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                  LIMIT 1
+                )
+              )
+            ORDER BY d.created_at DESC
+            LIMIT :history_limit
+            """
+        ),
+        params,
+    ).fetchall()
+    if not rows:
+        rows = conn.execute(
+            text(
+                """
+                SELECT d.trans_id::text, d.created_at
+                FROM dim_job_trans f
+                JOIN dim_job_trans d ON d.trans_id = f.parent_trans_id
+                JOIN dim_proj p ON p.proj_id = f.proj_id
+                WHERE p.project_code = :project_code
+                  AND f.trans_type = 'source_file'
+                  AND f.source = 'trj'
+                  AND (
+                    POSITION(:path_fragment IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))) > 0
+                    OR EXISTS (
+                      SELECT 1
+                      FROM tbl_job_trans t
+                      JOIN dim_loc l ON l.loc_id = t.loc_id
+                      WHERE t.trans_id = f.trans_id
+                        AND l.proj_id = p.proj_id
+                        AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                      LIMIT 1
+                    )
+                  )
+                GROUP BY d.trans_id, d.created_at
+                ORDER BY MAX(f.created_at) DESC, d.created_at DESC
+                LIMIT :history_limit
+                """
+            ),
+            params,
+        ).fetchall()
+    return [
+        {
+            "run_trans_id": str(trans_id),
+            "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        }
+        for trans_id, created_at in rows
+    ]
+
+
 def _trj_location_index_for_run(conn: Any, run_trans_id: str) -> str | None:
     row = conn.execute(
         text(
@@ -586,6 +691,7 @@ def validate_latest_trj_job_trans(
         raise RuntimeError("Database is not configured.")
 
     with engine.connect() as conn:
+        available_runs = _trj_run_history(conn, project_code=project_code, location_id=location_id)
         run = _trj_run_by_trans_id(conn, run_trans_id=run_trans_id) if run_trans_id else None
         if not run:
             run = _latest_trj_run(conn, project_code=project_code, location_id=location_id)
@@ -596,6 +702,7 @@ def validate_latest_trj_job_trans(
                 "location_id": location_id,
                 "run_trans_id": None,
                 "run_created_at": None,
+                "available_runs": available_runs,
                 "files_checked": 0,
                 "files_with_issues": 0,
                 "total_issues": 1,
@@ -675,6 +782,7 @@ def validate_latest_trj_job_trans(
         "location_id": run.get("location_id") or location_id,
         "run_trans_id": run["trans_id"],
         "run_created_at": run["created_at"],
+        "available_runs": available_runs,
         "files_checked": len(files),
         "files_with_issues": files_with_issues,
         "total_issues": file_issue_total + run_issue_total,
