@@ -20,6 +20,7 @@ from app.models.db.dim_proj import DimProj
 from app.models.db.dim_proj_date import DimProjDate
 from app.models.db.dim_vehicle_type import DimVehicleType
 from app.models.db.dim_zone import DimZone
+from app.models.db.json_export_chunk_session import JsonExportChunkReceipt, JsonExportChunkSession
 from app.models.db.tbl_deliverable import TblDeliverable
 from app.models.db.tbl_job_trans import JobTrans
 from app.models.db.tbl_proj_details import ProjDetails
@@ -40,6 +41,8 @@ __all__ = [
     "DimZone",
     "GeneratorTemplateAsset",
     "JobTrans",
+    "JsonExportChunkReceipt",
+    "JsonExportChunkSession",
     "ProjDetails",
     "TblDeliverable",
     "TransObject",

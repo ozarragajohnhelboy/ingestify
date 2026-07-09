@@ -64,11 +64,13 @@ def build_job_and_object_copies(
     trans_id: uuid.UUID,
     loc_id: uuid.UUID | None,
     created_by: str,
+    trajectory_index_start: int = 1,
 ) -> tuple[list[TblJobTransCopy], list[TblTransObject]]:
     parents: list[TblJobTransCopy] = []
     children: list[TblTransObject] = []
 
-    for index, trajectory in enumerate(document.trajectories, start=1):
+    for offset, trajectory in enumerate(document.trajectories):
+        index = trajectory_index_start + offset
         entry_name = (trajectory.entry_code or "").strip().upper() or None
         exit_name = (trajectory.exit_code or "").strip().upper() or None
         movement = _movement(entry_name, exit_name)

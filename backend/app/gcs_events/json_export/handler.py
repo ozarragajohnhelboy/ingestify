@@ -7,7 +7,18 @@ import uuid
 
 from app.config import get_settings
 from app.db import get_session_factory
-from app.gcs_events.json_export.idempotency import is_transaction_already_ingested
+from app.gcs_events.json_export.chunk_session import (
+    ChunkSessionState,
+    create_chunk_session,
+    is_chunk_already_received,
+    load_chunk_session,
+    mark_chunk_header_created,
+    record_chunk_receipt,
+)
+from app.gcs_events.json_export.idempotency import (
+    is_dim_job_trans_header_present,
+    is_transaction_already_ingested,
+)
 from app.gcs_events.json_export.mapper import build_header_copy, build_job_and_object_copies
 from app.gcs_events.json_export.models import (
     ExternalExportDocument,
@@ -16,12 +27,19 @@ from app.gcs_events.json_export.models import (
     PUBSUB_MAX_MESSAGE_BYTES,
     inline_json_export_object_name,
     inline_json_export_object_name_from_payload,
+    is_multi_chunk_export,
     parse_export_document_bytes,
     parse_export_document_dict,
     primary_location_id,
+    resolve_message_chunk_index,
+    resolve_total_chunks,
     try_parse_inline_json_export_payload,
 )
-from app.gcs_events.json_export.publish import content_sha256, publish_json_export_batch
+from app.gcs_events.json_export.publish import (
+    content_sha256,
+    publish_json_export_batch,
+    publish_json_export_rows,
+)
 from app.gcs_events.models import decode_gcs_notification_bytes
 from app.services.gcs_client import download_blob_bytes
 from app.services import job_trans_store
@@ -53,6 +71,200 @@ def _resolve_created_by(created_by: str | None) -> str:
     return (created_by or JSON_EXPORT_CREATED_BY).strip()
 
 
+def _resolve_trans_id_for_export(transaction_id: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(transaction_id).strip())
+    except ValueError:
+        return uuid.uuid4()
+
+
+def _validate_chunk_document(document: ExternalExportDocument) -> str | None:
+    total_chunks = resolve_total_chunks(document)
+    if total_chunks is None or total_chunks < 2:
+        return "Multi-chunk export requires total_chunks >= 2"
+    chunk_index = resolve_message_chunk_index(document)
+    if chunk_index < 0 or chunk_index >= total_chunks:
+        return f"Invalid chunk_index={chunk_index} for total_chunks={total_chunks}"
+    if not document.trajectories:
+        return "Chunk message requires at least one trajectory"
+    for trajectory in document.trajectories:
+        if int(trajectory.chunk_index) != chunk_index:
+            return (
+                f"Trajectory chunk_index={trajectory.chunk_index} "
+                f"does not match message chunk_index={chunk_index}"
+            )
+    return None
+
+
+async def ingest_json_export_chunk_document(
+    document: ExternalExportDocument,
+    *,
+    runtime: IngestifyRuntime,
+    object_name: str,
+    created_by: str | None = None,
+    content_hash: str | None = None,
+) -> JsonIngestResult:
+    created_by = _resolve_created_by(created_by)
+    transaction_id = document.transaction.transaction_id
+    chunk_index = resolve_message_chunk_index(document)
+    total_chunks = int(resolve_total_chunks(document) or 0)
+    validation_error = _validate_chunk_document(document)
+    if validation_error:
+        return JsonIngestResult(
+            object_name=object_name,
+            transaction_id=transaction_id,
+            ingested=False,
+            skipped=True,
+            skipped_reason=validation_error,
+        )
+
+    session_factory = get_session_factory()
+    if session_factory is None:
+        return JsonIngestResult(
+            object_name=object_name,
+            transaction_id=transaction_id,
+            ingested=False,
+            skipped_reason="DATABASE_URL not configured",
+        )
+
+    project_code = document.transaction.project_id.strip()
+    location_code = primary_location_id(document.transaction.location_id)
+    trajectory_count = len(document.trajectories)
+
+    with session_factory() as session:
+        if is_chunk_already_received(
+            session,
+            external_transaction_id=transaction_id,
+            chunk_index=chunk_index,
+        ):
+            existing = load_chunk_session(session, external_transaction_id=transaction_id)
+            return JsonIngestResult(
+                object_name=object_name,
+                transaction_id=transaction_id,
+                ingested=False,
+                skipped=True,
+                skipped_reason=f"Chunk already ingested transaction_id={transaction_id} chunk_index={chunk_index}",
+                trans_id=str(existing.trans_id) if existing else None,
+            )
+
+        chunk_session = load_chunk_session(session, external_transaction_id=transaction_id)
+        if chunk_session is None:
+            project = job_trans_store.ensure_project(session, project_code, created_by=created_by)
+            proj_id = project.proj_id if project else None
+            loc_id = job_trans_store.ensure_trj_loc_id(
+                session,
+                project_ref=project_code,
+                location_index=location_code,
+            )
+            trans_id = _resolve_trans_id_for_export(transaction_id)
+            chunk_session = create_chunk_session(
+                session,
+                external_transaction_id=transaction_id,
+                trans_id=trans_id,
+                total_chunks=total_chunks,
+                project_code=project_code,
+                location_index=location_code,
+                proj_id=proj_id,
+                loc_id=loc_id,
+                object_name=object_name,
+                created_by=created_by,
+            )
+            session.commit()
+        else:
+            if (
+                chunk_session.project_code
+                and chunk_session.project_code != project_code
+            ) or (
+                chunk_session.location_index
+                and chunk_session.location_index != location_code
+            ):
+                return JsonIngestResult(
+                    object_name=object_name,
+                    transaction_id=transaction_id,
+                    ingested=False,
+                    skipped=True,
+                    skipped_reason="Chunk project_id/location_id mismatch with existing session",
+                    trans_id=str(chunk_session.trans_id),
+                )
+            trans_id = chunk_session.trans_id
+            proj_id = chunk_session.proj_id
+            loc_id = chunk_session.loc_id
+
+        header_published = chunk_session.header_created or is_dim_job_trans_header_present(
+            session,
+            trans_id=trans_id,
+        )
+        if not header_published:
+            header = build_header_copy(
+                document,
+                trans_id=trans_id,
+                proj_id=proj_id,
+                object_name=object_name,
+                created_by=created_by,
+                content_sha256=content_hash,
+            )
+            publish_json_export_batch(
+                runtime.pubsub,
+                header=header,
+                parents=[],
+                children=[],
+                wait_for_ack=True,
+            )
+            mark_chunk_header_created(session, session_id=chunk_session.session_id)
+            session.commit()
+            chunk_session = load_chunk_session(session, external_transaction_id=transaction_id)
+            if chunk_session is None:
+                raise RuntimeError(f"Chunk session missing after header create: {transaction_id}")
+        elif not chunk_session.header_created:
+            mark_chunk_header_created(session, session_id=chunk_session.session_id)
+            session.commit()
+            chunk_session = load_chunk_session(session, external_transaction_id=transaction_id)
+            if chunk_session is None:
+                raise RuntimeError(f"Chunk session missing after header mark: {transaction_id}")
+
+        trajectory_index_start = chunk_session.trajectories_received + 1
+        parents, children = build_job_and_object_copies(
+            document,
+            trans_id=trans_id,
+            loc_id=loc_id,
+            created_by=created_by,
+            trajectory_index_start=trajectory_index_start,
+        )
+        write_result = publish_json_export_rows(
+            runtime.pubsub,
+            parents=parents,
+            children=children,
+            wait_for_ack=True,
+        )
+
+        record_chunk_receipt(
+            session,
+            chunk_session=chunk_session,
+            chunk_index=chunk_index,
+            trajectories_ingested=trajectory_count,
+        )
+        session.commit()
+        updated = load_chunk_session(session, external_transaction_id=transaction_id)
+
+    logger.info(
+        "JSON export chunk ingest OK %s transaction_id=%s chunk=%s/%s job_rows=%s status=%s",
+        object_name,
+        transaction_id,
+        chunk_index,
+        total_chunks,
+        write_result.get("job_rows"),
+        updated.status if updated else "unknown",
+    )
+    return JsonIngestResult(
+        object_name=object_name,
+        transaction_id=transaction_id,
+        ingested=True,
+        trans_id=str(trans_id),
+        job_rows=int(write_result.get("job_rows") or 0),
+        object_rows=int(write_result.get("object_rows") or 0),
+    )
+
+
 async def ingest_json_export_document(
     document: ExternalExportDocument,
     *,
@@ -64,6 +276,16 @@ async def ingest_json_export_document(
     created_by = _resolve_created_by(created_by)
     transaction_id = document.transaction.transaction_id
     settings = get_settings()
+
+    if settings.gcs_pubsub_chunk_enabled and is_multi_chunk_export(document):
+        return await ingest_json_export_chunk_document(
+            document,
+            runtime=runtime,
+            object_name=object_name,
+            created_by=created_by,
+            content_hash=content_hash,
+        )
+
     idempotency_enabled = settings.gcs_pubsub_json_idempotency
     session_factory = get_session_factory()
     if session_factory is None:
