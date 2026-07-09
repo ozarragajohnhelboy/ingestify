@@ -36,9 +36,9 @@ def test_capture_appendix_rows_covers_all_workbook_sheets():
     assert [sheet["name"] for sheet in captured["sheets"]] == ["Day 1", "Day 2"]
     assert captured["row_count"] == 4
     assert {row["sheet"] for row in captured["rows"]} == {"Day 1", "Day 2"}
-    assert all(set(row) == {"source_kind", "sheet", "source_row", "cells", "values", "raw_text"} for row in captured["rows"])
+    assert all(set(row) == {"source_kind", "sheet", "source_row", "cells", "raw_text"} for row in captured["rows"])
     assert captured["rows"][1]["cells"] == ["2026-01-02T08:00:00", 12]
-    assert captured["rows"][3]["values"] == {"col_1": "2026-01-03T08:00:00", "col_2": 14}
+    assert captured["rows"][3]["cells"] == ["2026-01-03T08:00:00", 14]
 
 
 def test_capture_appendix_rows_csv_uses_universal_row_shape():
@@ -54,7 +54,6 @@ def test_capture_appendix_rows_csv_uses_universal_row_shape():
         "sheet": None,
         "source_row": 1,
         "cells": ["Alpha", "Beta"],
-        "values": {"col_1": "Alpha", "col_2": "Beta"},
         "raw_text": None,
     }
     assert captured["rows"][1]["cells"] == ["1", "two"]
@@ -73,6 +72,5 @@ def test_capture_appendix_rows_prn_uses_universal_text_line_shape():
         "sheet": None,
         "source_row": 3,
         "cells": ["01 01 1 0100 0000 0024"],
-        "values": {"col_1": "01 01 1 0100 0000 0024"},
         "raw_text": "01 01 1 0100 0000 0024",
     }

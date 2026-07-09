@@ -42,10 +42,6 @@ def _trim_trailing_empty(cells: list[Any]) -> list[Any]:
     return cells[:end]
 
 
-def _row_values(cells: list[Any]) -> dict[str, Any]:
-    return {f"col_{idx}": value for idx, value in enumerate(cells, start=1)}
-
-
 def _append_row(
     rows: list[dict[str, Any]],
     *,
@@ -64,7 +60,6 @@ def _append_row(
             "sheet": sheet,
             "source_row": source_row,
             "cells": clean_cells,
-            "values": _row_values(clean_cells),
             "raw_text": raw_text,
         }
     )
@@ -288,7 +283,6 @@ def row_schema() -> dict[str, str]:
         "sheet": "Worksheet name for workbook rows; otherwise null",
         "source_row": "1-based worksheet row, CSV record number, or text line number",
         "cells": "Ordered row values with trailing blank cells removed",
-        "values": "col_1, col_2, ... map built from cells",
         "raw_text": "Original text line for text_line rows; otherwise null",
     }
 
