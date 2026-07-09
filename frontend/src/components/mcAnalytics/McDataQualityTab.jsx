@@ -1,12 +1,11 @@
 import { useState } from "react";
-import { fmtTs } from "./utils.js";
+import { formatMcQualityRowLabel } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
 import McIntervalCoveragePanel from "./McIntervalCoveragePanel.jsx";
 
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
 const CATEGORY_COLORS = {
-  missing_timestamps: { light: "#64748b", dark: "#94a3b8" },
   missing_data: { light: "#64748b", dark: "#94a3b8" },
   negative_values: { light: "#db2777", dark: "#ec4899" },
   sudden_rise: { light: RISE.solid, dark: RISE.solid },
@@ -192,7 +191,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
     cells: (row, dark) => (
       <>
         <span className={`font-mono font-medium leading-none truncate pr-3 ${dark ? "text-slate-200" : "text-slate-700"}`}>
-          {row.timestamp ? fmtTs(row.timestamp) : "—"}
+          {formatMcQualityRowLabel(row)}
         </span>
         <span className={`w-24 text-center ${dark ? "text-slate-400" : "text-slate-500"}`}>{row.movement ?? "—"}</span>
         <span className={`w-20 text-center ${dark ? "text-slate-400" : "text-slate-500"}`}>
@@ -270,15 +269,6 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
 
   const detailSections = [
     {
-      key: "missing_timestamps",
-      title: "Missing Timestamps",
-      rows: (dataQuality.missingTimestampRows || []).map((row) => ({
-        ...row,
-        badge: { label: "Missing timestamp" },
-      })),
-      columns: standardColumns,
-    },
-    {
       key: "missing_data",
       title: "Missing Data",
       rows: dataQuality.missingDataRows || [],
@@ -316,6 +306,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
       title: "Duplicate Timestamps",
       rows: (dataQuality.duplicateTimestamps || []).map((item) => ({
         timestamp: item.timestamp,
+        label: item.label,
         movement: item.movement,
         lane: item.lane,
         badge: { label: "Duplicate" },
@@ -390,7 +381,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
             const chipCls = issueChipCls(
               issue.count,
               d,
-              issue.key === "missing_timestamps" || issue.key === "missing_data" ? "missing" : "default",
+              issue.key === "missing_data" ? "missing" : "default",
             );
             const section = detailByKey[issue.key];
             const isExpanded = expandedKey === issue.key;

@@ -69,6 +69,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         run_trans_id: transId,
         source_trans_id: transId,
         validation_report: file.validation_report || null,
+        raw_text: file.raw_text || null,
       };
     });
   }, [result]);

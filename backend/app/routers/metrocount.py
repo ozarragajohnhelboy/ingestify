@@ -61,6 +61,7 @@ class MetroCountProcessResponse(BaseModel):
     existing_trans_id: str | None = None
     overwritten: bool = False
     validation_report: dict[str, Any] | None = None
+    raw_text: str | None = None
     error: str | None = None
 
 

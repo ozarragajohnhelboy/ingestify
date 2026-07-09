@@ -56,7 +56,7 @@ export function ChartTypeDropdown({ chartKey, value, onChange, d }) {
             : "bg-white border-slate-300 text-slate-700 hover:border-blue-400 focus:border-blue-500"
           }
         `}
-        style={{ backgroundImage: "none" }}
+        style={{ backgroundImage: "none", colorScheme: d ? "dark" : "light" }}
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>
