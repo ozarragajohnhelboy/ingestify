@@ -202,6 +202,7 @@ class TrjValidateJobTransResponse(BaseModel):
     location_id: str
     run_trans_id: str | None = None
     run_created_at: Any | None = None
+    available_runs: list[dict[str, Any]] = Field(default_factory=list)
     files_checked: int
     files_with_issues: int
     total_issues: int

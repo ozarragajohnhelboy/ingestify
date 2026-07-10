@@ -48,6 +48,22 @@ def _file_sha256_hex(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest().lower()
 
 
+def _compact_appendix_parse_summary(parse_summary: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep parse metadata in appendix_json without duplicating raw row capture."""
+    if not isinstance(parse_summary, dict):
+        return {}
+    compact = dict(parse_summary)
+    if "rows" in compact:
+        compact.pop("rows", None)
+        compact.pop("rows_truncated", None)
+        compact["rows_omitted"] = True
+        compact["rows_source"] = "appendix_json.rows"
+        compact["rows_omitted_reason"] = (
+            "Row-level parse details are omitted because raw source rows are stored in appendix_json.rows."
+        )
+    return compact
+
+
 def _existing_hash_count(db: Session, file_hash_sha256: str) -> int:
     normalized = str(file_hash_sha256 or "").strip().lower()
     if not normalized:
@@ -687,9 +703,9 @@ def plot_deliverable_files(
             "uploaded_by": created_by,
             "request_id": request_id,
             "location_index": parsed.location_index,
-            "parse": parsed.parse_summary,
+            "parse": _compact_appendix_parse_summary(parsed.parse_summary),
             "row_standard": {
-                "version": 1,
+                "version": 2,
                 "description": "Universal source-row capture. Each row uses the same keys across deliverable types.",
                 "schema": row_capture.get("row_schema"),
             },

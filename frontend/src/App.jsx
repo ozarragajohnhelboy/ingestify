@@ -554,6 +554,7 @@ export default function App() {
               error: "",
               rows: Array.isArray(row.rows) ? row.rows : [],
               validation_report: row.validation_report || null,
+              raw_text: row.raw_text || null,
               run_trans_id: row.run_trans_id || null,
               source_trans_id: row.source_trans_id || null,
               transId: row.source_trans_id || row.run_trans_id || null,

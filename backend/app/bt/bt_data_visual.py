@@ -201,20 +201,39 @@ def get_data_visual_series(
     destination_prefix: str,
     object_names: list[str],
     trans_ids_by_object_name: dict[str, str] | None = None,
+    source_files: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """Build chart series per source file.
+
+    `source_files` ({object_name, trans_id, created_at} dicts) may contain several
+    upload versions of the same object_name; unlike `trans_ids_by_object_name` it
+    preserves every version so the explorer can offer upload history.
+    """
     engine = get_engine()
     if engine is None:
         return {"ok": False, "error": "Database is not configured.", "files": []}
 
     with engine.connect() as conn:
-        trans_map = trans_ids_by_object_name or _find_trans_ids(
-            conn,
-            project_code=project_code,
-            object_names=object_names,
-            destination_prefix=destination_prefix,
-        )
+        if source_files is not None:
+            file_versions = [
+                (
+                    str(entry.get("object_name") or ""),
+                    str(entry.get("trans_id") or ""),
+                    entry.get("created_at"),
+                )
+                for entry in source_files
+                if entry.get("object_name") and entry.get("trans_id")
+            ]
+        else:
+            trans_map = trans_ids_by_object_name or _find_trans_ids(
+                conn,
+                project_code=project_code,
+                object_names=object_names,
+                destination_prefix=destination_prefix,
+            )
+            file_versions = [(object_name, trans_id, None) for object_name, trans_id in trans_map.items()]
 
-        if not trans_map:
+        if not file_versions:
             return {
                 "ok": False,
                 "error": "No database records found for the uploaded files.",
@@ -222,7 +241,7 @@ def get_data_visual_series(
             }
 
         files_out = []
-        for object_name, trans_id in trans_map.items():
+        for object_name, trans_id, created_at in file_versions:
             file_name = Path(object_name.replace("\\", "/")).name
             raw_rows = _get_series_for_trans(conn, trans_id)
             if not raw_rows:
@@ -264,6 +283,7 @@ def get_data_visual_series(
                 "object_name": object_name,
                 "file_name": file_name,
                 "trans_id": trans_id,
+                "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
                 "interval_minutes": _interval_minutes_for_trans(conn, trans_id),
                 "intervals": [_fmt(iv) for iv in intervals_sorted],
                 "movements": movements,
