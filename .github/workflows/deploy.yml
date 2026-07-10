@@ -140,7 +140,7 @@ jobs:
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
             cd ${DEPLOY_APP_DIR}
-            if docker compose -f docker-compose.yml config --services | grep -qx "migrate"; then
+            if docker compose -f docker-compose.yml --profile migrateconfig --services | grep -qx "migrate"; then
               docker compose -f docker-compose.yml --profile migrate run --rm --build migrate
             else
               echo "No migrate service found; skipping migration step."

@@ -23,7 +23,7 @@ from app.models.db import (
     TblDeliverable,
 )
 from app.services import job_trans_store
-from app.services.db_schema_migrate import schema_name, seed_deliverable_dimensions
+from app.services.db_schema_migrate import schema_name, seed_deliverable_dimensions_for_request
 from app.services.deliverable_bin_type import (
     ensure_bin_type_id,
     register_bins_from_parse_summary,
@@ -167,7 +167,7 @@ def check_deliverable_duplicates(
 
 def ensure_deliverable_dimensions_ready(db: Session) -> None:
     """Seed dim_deliv_* lookup tables and refresh the ORM session."""
-    seed_deliverable_dimensions(db.connection(), schema=schema_name())
+    seed_deliverable_dimensions_for_request(db.connection(), schema=schema_name())
     db.expire_all()
 
 
