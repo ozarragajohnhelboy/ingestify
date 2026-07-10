@@ -91,6 +91,12 @@ class Settings(BaseSettings):
     gcs_pubsub_created_by: str = "gcs_pubsub_ingest"
     # When false, re-ingest same transaction_id as a new dim_job_trans row (append).
     gcs_pubsub_json_idempotency: bool = True
+    # Concept B: full JSON export in Pub/Sub message.data (no GCS download).
+    gcs_pubsub_direct_json_enabled: bool = True
+    # Recommended safe limit; Pub/Sub hard cap is 10 MB per message.
+    gcs_pubsub_direct_json_max_mb: int = 7
+    # Multi-message chunk assembly for large inline exports.
+    gcs_pubsub_chunk_enabled: bool = True
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
     upload_max_file_mb: int = 100
     upload_max_total_mb: int = 500

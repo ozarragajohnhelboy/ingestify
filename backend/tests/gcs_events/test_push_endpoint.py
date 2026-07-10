@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.gcs_events.push_app import app
-from app.gcs_events.router import envelope_from_gcs_notification_dict
+from app.gcs_events.router import envelope_from_gcs_notification_dict, envelope_from_message_data_dict
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SAMPLE_GCS = FIXTURES / "sample_gcs_notification.json"
@@ -46,6 +46,22 @@ def test_pubsub_push_json_route(push_client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
     assert "json_ingested" in response.json()["detail"]
+
+
+def test_pubsub_push_inline_json_route(push_client: TestClient) -> None:
+    export = json.loads((FIXTURES / "sample_external_export.json").read_text(encoding="utf-8"))
+    export["trajectories"] = export["trajectories"][:1]
+    envelope = envelope_from_message_data_dict(export).model_dump(by_alias=True)
+
+    with patch(
+        "app.gcs_events.router.process_gcs_notification_bytes",
+        new=AsyncMock(return_value=(True, "json_inline_ingested:test-id")),
+    ):
+        response = push_client.post("/api/gcs-events/pubsub/push", json=envelope)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert "json_inline_ingested" in response.json()["detail"]
 
 
 def test_pubsub_push_returns_500_on_ingest_failure(push_client: TestClient) -> None:
