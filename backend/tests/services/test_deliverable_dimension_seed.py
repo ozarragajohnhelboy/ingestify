@@ -100,3 +100,26 @@ def test_insert_deliverable_dimension_rows_does_not_touch_fact_table(monkeypatch
     assert sql_calls
     assert not any("tbl_deliverable" in sql for sql in sql_calls)
     assert all("INSERT INTO" in sql for sql in sql_calls)
+
+
+def test_deliverable_dimension_seed_strings_are_ascii() -> None:
+    """psycopg2 executemany can fail when seed params contain non-ASCII text."""
+    conn = MagicMock()
+    captured_params: list[dict[str, str]] = []
+
+    def _capture_execute(statement, params=None, **_kwargs):
+        if isinstance(params, list):
+            captured_params.extend(params)
+        elif isinstance(params, dict):
+            captured_params.append(params)
+        result = MagicMock()
+        result.scalar.return_value = None
+        return result
+
+    conn.execute.side_effect = _capture_execute
+    migrate._insert_deliverable_dimension_rows(conn, schema="public")
+
+    for row in captured_params:
+        for value in row.values():
+            if isinstance(value, str):
+                value.encode("ascii")

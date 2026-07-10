@@ -17,7 +17,7 @@ from app.services.vehicle_type_seed import ensure_vehicle_type_schema, ensure_ve
 
 logger = logging.getLogger(__name__)
 
-# Drop order: children before parents (tbl_trans_object omitted from ALG list — added here).
+# Drop order: children before parents (tbl_trans_object omitted from ALG list - added here).
 _APP_TABLES = (
     "tbl_trans_object",
     "tbl_job_trans",
@@ -201,7 +201,7 @@ def promote_dim_job_trans_key(conn: Connection, *, schema: str | None = None) ->
 
 
 def rename_preserved_tables(conn: Connection, *, schema: str | None = None) -> None:
-    """tbl_generator_template_asset → cfg_template_asset when upgrading in place."""
+    """tbl_generator_template_asset -> cfg_template_asset when upgrading in place."""
     schema = schema or schema_name()
     old_name = _qualified(schema, "tbl_generator_template_asset")
     new_name = _qualified(schema, "cfg_template_asset")
@@ -436,7 +436,7 @@ def _insert_deliverable_dimension_rows(conn: Connection, *, schema: str) -> None
 
     direction_rows = [
         ("4 Entries", "Standard 4-leg intersection movements (NL/NT/NR, SL/ST/SR, EL/ET/ER, WL/WT/WR)"),
-        ("Extra Legs", "Extra approach or turn legs only (E2L, NL2, …)"),
+        ("Extra Legs", "Extra approach or turn legs only (E2L, NL2, ...)"),
         ("4 Entries with Extra Legs", "Standard 4-leg movements plus extra-leg columns"),
     ]
     conn.execute(
