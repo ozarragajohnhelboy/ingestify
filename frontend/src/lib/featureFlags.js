@@ -8,6 +8,9 @@ export const BT_DATA_VISUAL_ENABLED = true;
 /** BT Validation Part 3 — Flow Compare (map + interval comparison). */
 export const BT_FLOW_COMPARE_ENABLED = false;
 
+/** BT Data Visual — export originally uploaded CSVs, grouped by vehicle type. */
+export const BT_CSV_EXPORT_ENABLED = true;
+
 /**
  * When true, re-uploads append to GCS as base(1).ext, base(2).ext, … (no blob replace).
  */

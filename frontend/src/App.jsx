@@ -763,6 +763,7 @@ export default function App() {
           {u.showBtDataVisualTab && u.dataVisualOpen ? (
             <BtDataVisualPanel
               projectId={u.projectId}
+              destinationPrefix={u.destinationPrefix}
               result={u.dataVisualResult}
               loading={u.dataVisualLoading}
               error={u.dataVisualError}

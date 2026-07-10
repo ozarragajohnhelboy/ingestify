@@ -6,7 +6,7 @@ import mimetypes
 import time
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -26,6 +26,7 @@ from app.bt.bt_paths import (
 from app.bt.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
 from app.bt.bt_validate import validate_job_trans_batch
 from app.bt.bt_data_visual import get_data_visual_series
+from app.bt.bt_export import build_csv_export_zip, group_object_names_by_vehicle_type
 from app.bt.ingestify.plot_jobs import execute_bt_plot_bulk_async
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
@@ -290,6 +291,35 @@ class RemoveOrphansResponse(BaseModel):
     request_id: str
 
 
+class CsvExportGroupsRequest(BaseModel):
+    object_names: list[str] = Field(
+        ..., min_length=1, max_length=500, description="Uploaded CSV paths to group by vehicle type"
+    )
+
+
+class CsvExportGroup(BaseModel):
+    type_code: str
+    label: str
+    file_count: int
+    object_names: list[str]
+
+
+class CsvExportGroupsResponse(BaseModel):
+    groups: list[CsvExportGroup]
+    request_id: str
+
+
+class CsvExportRequest(BaseModel):
+    destination_prefix: str = Field(..., description="GCS prefix used for upload")
+    object_names: list[str] = Field(
+        ..., min_length=1, max_length=500, description="Uploaded CSV paths eligible for export"
+    )
+    type_codes: list[str] = Field(
+        ..., min_length=1, description="Vehicle type codes to include, e.g. BT-BIKES"
+    )
+    project_code: str = ""
+
+
 @router.post("/diff", response_model=UploadDiffResponse)
 @limiter.limit(_RL_DIFF)
 async def upload_diff(request: Request, body: UploadDiffRequest) -> UploadDiffResponse:
@@ -509,6 +539,89 @@ async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisu
         files=files_out,
         request_id=_cid(request),
     )
+
+
+@router.post("/csv-export-groups", response_model=CsvExportGroupsResponse)
+@limiter.limit(_RL_LIMITS)
+async def csv_export_groups(request: Request, body: CsvExportGroupsRequest) -> CsvExportGroupsResponse:
+    """
+    Group already-uploaded CSV paths by their derived BT-* vehicle type (folder in the
+    upload path, or the vehicle-name token in the filename). No hardcoded vehicle list —
+    the choices returned are whatever valid CSV names/folders were actually uploaded.
+    """
+    object_names = [
+        normalize_plottable_object_path(path)
+        for path in body.object_names
+        if not unsafe_relative_path(normalize_plottable_object_path(path))
+    ]
+    groups = group_object_names_by_vehicle_type(object_names)
+    return CsvExportGroupsResponse(
+        groups=[CsvExportGroup(**group) for group in groups],
+        request_id=_cid(request),
+    )
+
+
+@router.post("/csv-export")
+@limiter.limit(_RL_LIMITS)
+def csv_export(request: Request, body: CsvExportRequest) -> Response:
+    """
+    Download the originally uploaded CSVs for the selected vehicle type(s) as a ZIP.
+
+    Each file keeps its original relative path (folder) inside the ZIP, so files that
+    share a filename but were uploaded under different vehicle-type folders end up in
+    their own respective folders instead of colliding.
+    """
+    prefix = body.destination_prefix.strip().strip("/")
+    if unsafe_relative_path(prefix):
+        raise _err(400, "INVALID_PREFIX", "Invalid destination prefix.", request)
+
+    object_names = [
+        normalize_plottable_object_path(path)
+        for path in body.object_names
+        if not unsafe_relative_path(normalize_plottable_object_path(path))
+    ]
+    wanted_types = {t.strip().upper() for t in body.type_codes if t.strip()}
+    if not wanted_types:
+        raise _err(400, "NO_TYPES", "Select at least one vehicle type to export.", request)
+
+    groups = group_object_names_by_vehicle_type(object_names)
+    selected_object_names = [
+        name for group in groups if group["type_code"] in wanted_types for name in group["object_names"]
+    ]
+    if not selected_object_names:
+        raise _err(
+            404,
+            "NO_MATCHING_FILES",
+            "No uploaded CSV files match the selected vehicle type(s).",
+            request,
+        )
+
+    zip_bytes, included, skipped = build_csv_export_zip(
+        bucket_name=settings.gcs_bucket_name,
+        destination_prefix=prefix,
+        object_names=selected_object_names,
+    )
+    if not included:
+        raise _err(
+            502,
+            "EXPORT_DOWNLOAD_FAILED",
+            "Could not retrieve any of the selected files from storage.",
+            request,
+        )
+
+    project_code = (body.project_code or "").strip() or "BT"
+    sorted_types = sorted(wanted_types)
+    type_label = "-".join(sorted_types) if len(sorted_types) <= 3 else f"{len(sorted_types)}-types"
+    filename = f"{project_code} {type_label} Export.zip"
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Content-Length": str(len(zip_bytes)),
+        "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, X-Export-Skipped-Count",
+    }
+    if skipped:
+        headers["X-Export-Skipped-Count"] = str(len(skipped))
+    return Response(content=zip_bytes, media_type="application/zip", headers=headers)
 
 
 @router.post("/resumable/init", response_model=ResumableInitResponse)
