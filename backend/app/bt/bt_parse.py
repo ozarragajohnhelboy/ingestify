@@ -429,7 +429,8 @@ def infer_vehicle_types(
     *,
     object_name: str = "",
 ) -> list[str]:
-    """ALG csv_ingest._infer_vehicle_types — folder/filename/header → default BT code."""
+    """Infer BT-* type_code from upload path folder or filename token (no hardcoded aliases)."""
+    del header_meta  # reserved for future header hints; filename/path are authoritative
     folder = manual_count_folder_from_object_name(object_name or filename)
     if folder:
         folder_code = csv_type_code_for_folder(folder)
@@ -443,35 +444,15 @@ def infer_vehicle_types(
         if code:
             return [code]
 
-    hint_parts = [
-        Path(filename).stem if filename else "",
-        str(header_meta.get("title") or ""),
-        str(header_meta.get("comments") or ""),
-        str(header_meta.get("location_code") or ""),
-    ]
-    hint = " ".join(hint_parts).lower()
-
-    if any(token in hint for token in ("bike", "bikes", "bicycle", "cycl")):
-        return ["BT-BIKES"]
-    if any(token in hint for token in ("ped", "peds", "pedestrian")):
-        return ["BT-PEDS"]
-    if re.search(r"\bttst\b", hint):
-        return ["BT-TTST"]
-    if any(token in hint for token in ("bus", "buses")):
-        return ["BT-BUSES"]
-    if any(token in hint for token in ("dual", "duals")):
-        return ["BT-DUALS"]
-    if re.search(r"\bht\b", hint) or any(token in hint for token in ("heavy", "truck", "trucks")):
-        return ["BT-TRUCKS"]
-    if re.search(r"\bgolf[\s-]?cart\b", hint):
-        return ["BT-GOLF-CART"]
-    return ["BT-CARS"]
+    return []
 
 
 def csv_count_type(movement: str, vehicle_types: list[str]) -> list[str] | None:
     """
-    ALG csv_ingest._csv_count_type: TMC movement columns share NL/NT/… with bikes;
-    use folder-inferred vehicle_types, not hardcoded BT-BIKES.
+    ALG csv_ingest._csv_count_type: a pedestrian movement column (e.g. NEB) always counts
+    pedestrians regardless of the file's vehicle-type folder. TMC movement columns
+    (NL/NT/…) take on the CSV's own folder/filename-derived vehicle_types instead of a
+    hardcoded default.
     """
     if is_peds_movement(movement):
         return ["BT-PEDS"]
@@ -480,66 +461,10 @@ def csv_count_type(movement: str, vehicle_types: list[str]) -> list[str] | None:
     return None
 
 
-# Manual-count CSV subfolder → canonical BT type (ALG vehicle_type_store._CSV_BT_SEED).
-MANUAL_COUNT_FOLDER_BT: dict[str, str] = {
-    "CARS": "BT-CARS",
-    "BIKES": "BT-BIKES",
-    "PEDS": "BT-PEDS",
-    "BUSES": "BT-BUSES",
-    "DUALS": "BT-DUALS",
-    "TRUCKS": "BT-TRUCKS",
-    "TTST": "BT-TTST",
-    "TOTALS": "BT-TOTALS",
-    "RTOR": "BT-RTOR",
-    "C-E-SCOOTER": "BT-C-E-SCOOTER",
-    "C-SCOOTER": "BT-C-SCOOTER",
-    "E-SCOOTER": "BT-E-SCOOTER",
-    "SCOOTER": "BT-SCOOTER",
-    "OTHERS": "BT-OTHERS",
-    "GOLF-CART": "BT-GOLF-CART",
-    **{f"CLASS-{n}": f"BT-CLASS-{n:02d}" for n in range(1, 14)},
-}
-
-_MANUAL_COUNT_FOLDER_ALIASES = {
-    "CARS": "CARS",
-    "BIKES": "BIKES",
-    "BIKE": "BIKES",
-    "PEDS": "PEDS",
-    "PED": "PEDS",
-    "PEDESTRIANS": "PEDS",
-    "TRUCKS": "TRUCKS",
-    "TRUCK": "TRUCKS",
-    "HT": "TRUCKS",
-    "BUSES": "BUSES",
-    "BUS": "BUSES",
-    "DUALS": "DUALS",
-    "DUAL": "DUALS",
-    "TTST": "TTST",
-    "TOTALS": "TOTALS",
-    "TOTAL": "TOTALS",
-    "RTOR": "RTOR",
-    "C-E-SCOOTER": "C-E-SCOOTER",
-    "CE-SCOOTER": "C-E-SCOOTER",
-    "CESCOOTER": "C-E-SCOOTER",
-    "C-SCOOTER": "C-SCOOTER",
-    "CSCOOTER": "C-SCOOTER",
-    "E-SCOOTER": "E-SCOOTER",
-    "ESCOOTER": "E-SCOOTER",
-    "SCOOTER": "SCOOTER",
-    "OTHERS": "OTHERS",
-    "OTHER": "OTHERS",
-    "GOLF-CART": "GOLF-CART",
-    "GOLFCART": "GOLF-CART",
-    "GOLF CART": "GOLF-CART",
-    # Class 1-13: accept "CLASS 1", "CLASS1", "CLASS-1" → canonical "CLASS-1"
-    **{f"CLASS {n}": f"CLASS-{n}" for n in range(1, 14)},
-    **{f"CLASS{n}": f"CLASS-{n}" for n in range(1, 14)},
-    **{f"CLASS-{n}": f"CLASS-{n}" for n in range(1, 14)},
-    "PEDS_PEDS": "PEDS",
-}
-
 _GCS_APPEND_SUFFIX_RE = re.compile(r"\(\d+\)$")
-_MANUAL_COUNT_STEM_TYPE_RE = re.compile(r"^(\d{2}-\d{6})\s+(.+)-(\d{3})$")
+# <project> <VehicleName>-<location>[-<extra>]: capture only the vehicle name segment.
+# e.g. "26-450017 Cars-001" → Cars, "26-450017 Class 1-001" → Class 1, "26-450017 Bikes-001-6" → Bikes
+_MANUAL_COUNT_STEM_TYPE_RE = re.compile(r"^(\d{2}-\d{6})\s+(.+?)-(\d{1,3})(?:-\d+)*$")
 _MANUAL_COUNT_PROJECT_LOC_ONLY_RE = re.compile(r"^(\d{2}-\d{6})-(\d{3})$")
 _BT_TYPE_CODE_MAX_LEN = 32
 
@@ -568,7 +493,9 @@ def parse_vehicle_type_token_from_filename(filename: str) -> str | None:
 
     Examples:
         26-450017 Cars-001.csv → Cars
+        26-450017 Class 1-001.csv → Class 1
         26-450017 Single unit-001.csv → Single unit
+        26-450017 Bikes-001-6.csv → Bikes
         26-430064 HT-001.csv → HT
         26-040072-003.csv → None
     """
@@ -585,81 +512,45 @@ def parse_vehicle_type_token_from_filename(filename: str) -> str | None:
 
 
 def canonical_manual_count_folder_from_token(token: str) -> str:
-    """Map a filename type token to a manual_count_folder key."""
-    normalized_dash = re.sub(r"[^A-Z0-9]+", "-", token.strip().upper()).strip("-")
-    normalized_under = normalized_dash.replace("-", "_")
-    for key in (normalized_under, normalized_dash):
-        alias = _MANUAL_COUNT_FOLDER_ALIASES.get(key)
-        if alias:
-            return alias
-    return normalized_dash
+    """Normalize a filename or path folder segment to a manual_count_folder key."""
+    return re.sub(r"[^A-Z0-9]+", "-", token.strip().upper()).strip("-")
 
 
 def vehicle_type_code_from_filename_token(token: str) -> str | None:
     """Map a filename type token to dim_vehicle_type.type_code (BT-*)."""
-    if not token:
-        return None
-    folder_key = canonical_manual_count_folder_from_token(token)
-    known = csv_type_code_for_folder(folder_key)
-    if known:
-        return known
     return _normalize_bt_type_code(token)
 
 
 def csv_type_code_for_folder(folder: str | None) -> str | None:
-    if not folder:
-        return None
-    key = _MANUAL_COUNT_FOLDER_ALIASES.get(str(folder).strip().upper(), str(folder).strip().upper())
-    known = MANUAL_COUNT_FOLDER_BT.get(key)
-    if known:
-        return known
     return _normalize_bt_type_code(folder)
 
 
 def manual_count_folder_from_object_name(object_name: str) -> str | None:
-    """Extract Cars/Bikes/Peds/… from GCS path Manual-counts/<Folder>/… or filename token (e.g. HT)."""
+    """
+    Derive the vehicle-type key purely from the uploaded CSV's own name/path — no
+    hardcoded vehicle list. The filename token is authoritative (e.g.
+    ".../CSV/26-450017 Cars-001.csv" → CARS, never the whole filename); a real vehicle
+    sub-folder in the path (Manual-counts/<Folder>/… or CSV/<Folder>/…) is only used as
+    a fallback when the filename itself carries no recognizable vehicle-type token.
+    """
     norm = object_name.replace("\\", "/")
-    parts = [p.upper() for p in Path(norm).parts]
-    for idx, part in enumerate(parts):
-        if part in ("CSV", "MANUAL-COUNTS") and idx + 1 < len(parts):
-            candidate = _MANUAL_COUNT_FOLDER_ALIASES.get(parts[idx + 1].upper())
-            if candidate:
-                return candidate
-    for part in reversed(parts[:-1]):
-        candidate = _MANUAL_COUNT_FOLDER_ALIASES.get(part)
-        if candidate:
-            return candidate
     basename = Path(norm).name
     token = parse_vehicle_type_token_from_filename(basename)
     if token:
         return canonical_manual_count_folder_from_token(token)
-    stem_searchable = re.sub(r"[^a-z0-9]+", " ", Path(norm).stem.lower())
-    filename_rules = (
-        (r"\bttst\b", "TTST"),
-        (r"\bduals?\b", "DUALS"),
-        (r"\b(?:trucks?|ht)\b", "TRUCKS"),
-        (r"\bbus(?:es)?\b", "BUSES"),
-        (r"\b(?:peds?|pedestrian)\b", "PEDS"),
-        (r"\bbikes?\b", "BIKES"),
-        (r"\bcars?\b", "CARS"),
-        (r"\btotals?\b", "TOTALS"),
-        (r"\brtor\b", "RTOR"),
-        (r"\bc[\s-]?e[\s-]?scooter\b", "C-E-SCOOTER"),
-        (r"\bc[\s-]?scooter\b", "C-SCOOTER"),
-        (r"\be[\s-]?scooter\b", "E-SCOOTER"),
-        (r"\bscooter\b", "SCOOTER"),
-        (r"\bgolf[\s-]?cart\b", "GOLF-CART"),
-        (r"\bothers?\b", "OTHERS"),
-        *[(rf"\bclass\s*{n}\b", f"CLASS-{n}") for n in range(1, 14)],
-    )
-    for pattern, folder in filename_rules:
-        if re.search(pattern, stem_searchable):
-            return _MANUAL_COUNT_FOLDER_ALIASES.get(folder, folder)
+
+    parts = list(Path(norm).parts)
+    last_idx = len(parts) - 1
+    for idx, part in enumerate(parts):
+        if part.upper() in ("CSV", "MANUAL-COUNTS") and idx + 1 < last_idx:
+            folder = canonical_manual_count_folder_from_token(parts[idx + 1])
+            if folder:
+                return folder
     return None
 
 
 def apply_manual_count_folder_types(rows: list[dict], object_name: str) -> list[dict]:
-    """Stamp BT-* types and manual_count_folder from upload path when row has no type yet."""
+    """Stamp BT-* types and manual_count_folder derived from the CSV name/path."""
     folder = manual_count_folder_from_object_name(object_name)
     if not folder:
         return rows
@@ -670,9 +561,7 @@ def apply_manual_count_folder_types(rows: list[dict], object_name: str) -> list[
     for row in rows:
         updated = dict(row)
         movement = str(updated.get("movement") or "").strip().upper()
-        if is_peds_movement(movement):
-            updated["types"] = ["BT-PEDS"]
-        elif folder == "BIKES" and is_tmc_movement(movement):
+        if is_peds_movement(movement) or is_tmc_movement(movement):
             updated["types"] = [type_code]
         elif updated.get("types") is None:
             updated["types"] = [type_code]
