@@ -48,6 +48,10 @@ function dimensionId(value) {
   return value == null || value === "" ? "" : String(value);
 }
 
+function hasJwtToken() {
+  return typeof sessionStorage !== "undefined" && Boolean(sessionStorage.getItem("bt_jwt"));
+}
+
 function createQueueItem(file, relativePath) {
   return {
     file,
@@ -176,29 +180,46 @@ export function useDeliverableUpload({
   useEffect(() => {
     if (!isDeliverableUpload) return;
     let cancelled = false;
-    const requestId = newRequestId();
-    setDimensionsLoading(true);
-    setDimensionsError(null);
-    fetchDeliverableDimensions(requestId)
-      .then((data) => {
-        if (cancelled) return;
-        setDimensions({
-          deliv_types: data?.deliv_types ?? [],
-          interval_types: data?.interval_types ?? [],
-          directions: data?.directions ?? [],
-          bin_types: data?.bin_types ?? [],
+    const loadDimensions = () => {
+      if (!hasJwtToken()) return false;
+      const requestId = newRequestId();
+      setDimensionsLoading(true);
+      setDimensionsError(null);
+      fetchDeliverableDimensions(requestId)
+        .then((data) => {
+          if (cancelled) return;
+          setDimensions({
+            deliv_types: data?.deliv_types ?? [],
+            interval_types: data?.interval_types ?? [],
+            directions: data?.directions ?? [],
+            bin_types: data?.bin_types ?? [],
+          });
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setDimensions(EMPTY_DIMENSIONS);
+          setDimensionsError(err?.message || "Could not load deliverable dimension values.");
+        })
+        .finally(() => {
+          if (!cancelled) setDimensionsLoading(false);
         });
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setDimensions(EMPTY_DIMENSIONS);
-        setDimensionsError(err?.message || "Could not load deliverable dimension values.");
-      })
-      .finally(() => {
-        if (!cancelled) setDimensionsLoading(false);
-      });
+      return true;
+    };
+
+    if (!loadDimensions()) {
+      setDimensionsLoading(false);
+      setDimensionsError(null);
+      setDimensions(EMPTY_DIMENSIONS);
+    }
+
+    const onAuthReady = () => {
+      if (cancelled) return;
+      loadDimensions();
+    };
+    window.addEventListener("bt-auth-ready", onAuthReady);
     return () => {
       cancelled = true;
+      window.removeEventListener("bt-auth-ready", onAuthReady);
     };
   }, [isDeliverableUpload]);
 
