@@ -99,7 +99,7 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
         {"project_id": project_id},
     ).fetchone()
     if not project_row:
-        raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found in dim_proj.")
+        raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found.")
 
     location_row = conn.execute(
         text(
@@ -120,7 +120,7 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
     if not location_row:
         raise HTTPException(
             status_code=404,
-            detail=f"Location ID '{location_id}' was not found in dim_loc for project '{project_id}'.",
+            detail=f"Location ID '{location_id}' was not found for project '{project_id}'.",
         )
 
     return project_row[0], str(project_row[1]), location_row[0], str(location_row[1])
@@ -684,7 +684,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
             {"project_id": project_code},
         ).fetchone()
         if not project_row:
-            raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found in dim_proj.")
+            raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found.")
 
         rows = conn.execute(
             text(
@@ -775,7 +775,7 @@ def get_metrocount_raw_file(trans_id: str) -> McRawFileResponse:
     if not raw_text:
         raise HTTPException(
             status_code=404,
-            detail="Raw source text is not stored in dim_job_trans.payload for this file.",
+            detail="Raw source text is not available for this file.",
         )
     return McRawFileResponse(
         trans_id=str(row[0]),

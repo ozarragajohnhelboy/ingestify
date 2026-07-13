@@ -4,7 +4,7 @@ import TrjAnalytics from "./TrjAnalytics.jsx";
 import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
-import { fetchUnifiedAnalytics } from "../api/ops.js";
+import { fetchUnifiedAnalytics, fetchProjectLocations } from "../api/ops.js";
 import { validateTrjJobTransData } from "../api/upload.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
@@ -15,6 +15,13 @@ import {
   formatUploadedAt,
   uploadedAtEpoch,
 } from "../lib/uploadHistory.js";
+
+function toGeneralWarning(err, fallback) {
+  const status = err?.response?.status;
+  if (status === 404) return fallback;
+  if (status === 400) return "Please check the values entered and try again.";
+  return "Something went wrong loading analytics. Please try again.";
+}
 
 const TAB_META = {
   metrocount: { id: "metrocount", label: "Metrocount", badge: "MC" },
@@ -34,6 +41,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   const [mcUploadedAt, setMcUploadedAt] = useState(null);
   const [btUploadedAt, setBtUploadedAt] = useState(null);
   const [trjRunSwitching, setTrjRunSwitching] = useState(false);
+  const [locationOptions, setLocationOptions] = useState([]);
+  const [locationOptionsLoading, setLocationOptionsLoading] = useState(false);
+  const [locationOptionsProjectId, setLocationOptionsProjectId] = useState("");
 
   const metrocountRows = useMemo(() => {
     const files = (Array.isArray(result?.metrocount?.files) ? result.metrocount.files : [])
@@ -142,7 +152,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       });
       setResult((prev) => (prev ? { ...prev, trj } : prev));
     } catch (err) {
-      window.alert(err?.response?.data?.detail || err?.message || "Failed to load the selected TRJ upload.");
+      window.alert(toGeneralWarning(err, "The selected upload could not be found."));
     } finally {
       setTrjRunSwitching(false);
     }
@@ -204,7 +214,18 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   }, [activeTab, availableTabs]);
 
   function onProjectIdInput(value) {
-    setProjectId(sanitizeTrjIdInput(value));
+    const sanitized = sanitizeTrjIdInput(value);
+    setProjectId(sanitized);
+    if (sanitized.trim() !== locationOptionsProjectId) {
+      setLocationOptions([]);
+      setLocationOptionsProjectId("");
+    }
+  }
+
+  function onProjectIdNotApplicableInput(checked) {
+    setProjectIdNotApplicable(checked);
+    setLocationOptions([]);
+    setLocationOptionsProjectId("");
   }
 
   function onLocationIdInput(value) {
@@ -216,8 +237,35 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       ? METROCOUNT_NO_PROJECT_ID
       : sanitizeTrjIdInput(projectId).trim();
     const lid = sanitizeTrjIdInput(locationId).trim();
-    if (!pid || !lid) {
-      setError("Project ID and Location / Custom ID are required.");
+    if (!pid) {
+      setError("Project ID is required.");
+      return;
+    }
+    if (!lid) {
+      if (projectIdNotApplicable) {
+        setError("Location / Custom ID is required.");
+        return;
+      }
+      setLoading(true);
+      setError("");
+      setLocationOptionsLoading(true);
+      try {
+        const payload = await fetchProjectLocations(pid);
+        const options = Array.isArray(payload?.locations) ? payload.locations : [];
+        if (!options.length) {
+          setError(`No location IDs were found for project "${pid}".`);
+          setLocationOptions([]);
+          setLocationOptionsProjectId("");
+          return;
+        }
+        setLocationOptions(options);
+        setLocationOptionsProjectId(pid);
+      } catch (err) {
+        setError(toGeneralWarning(err, `No location IDs were found for project "${pid}".`));
+      } finally {
+        setLoading(false);
+        setLocationOptionsLoading(false);
+      }
       return;
     }
     setLoading(true);
@@ -235,11 +283,15 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       setMcUploadedAt(null);
       setBtUploadedAt(null);
     } catch (err) {
-      setError(err?.response?.data?.detail || err?.message || "Failed to load analytics.");
+      setError(toGeneralWarning(err, "No analytics were found for this project/location."));
       setResult(null);
     } finally {
       setLoading(false);
     }
+  }
+
+  function onSelectLocationOption(locIndex) {
+    setLocationId(sanitizeTrjIdInput(locIndex));
   }
 
   return (
@@ -249,7 +301,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         projectIdNotApplicable={projectIdNotApplicable}
         locationId={locationId}
         onProjectIdChange={onProjectIdInput}
-        onProjectIdNotApplicableChange={setProjectIdNotApplicable}
+        onProjectIdNotApplicableChange={onProjectIdNotApplicableInput}
         onLocationIdChange={onLocationIdInput}
         onSearch={onSearch}
         loading={loading}
@@ -258,7 +310,34 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         projectPlaceholder="26-360050 or 26-NYS72"
         locationLabel="Location / Custom ID"
         locationPlaceholder="001"
+        buttonLabel={locationOptionsLoading ? "Loading Locations..." : "Search Analytics"}
       />
+
+      {locationOptions.length > 0 ? (
+        <div className={`rounded-2xl border p-3 sm:p-4 ${theme.cardInner}`}>
+          <p className={`text-xs font-semibold uppercase tracking-wider mb-2 ${theme.textMuted}`}>
+            {locationOptions.length} location ID{locationOptions.length === 1 ? "" : "s"} found for this project — select one to apply
+          </p>
+          <select
+            value={locationOptions.some((loc) => loc.loc_index === locationId) ? locationId : ""}
+            onChange={(event) => {
+              if (event.target.value) onSelectLocationOption(event.target.value);
+            }}
+            className={`w-full sm:w-72 rounded-xl border px-3 py-2.5 text-sm outline-none transition-colors ${
+              d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
+            }`}
+          >
+            <option value="" disabled>
+              Select a Location ID…
+            </option>
+            {locationOptions.map((loc) => (
+              <option key={loc.loc_id || loc.loc_index} value={loc.loc_index}>
+                {loc.loc_index}{loc.address_label ? ` — ${loc.address_label}` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
 
       {error ? (
         <div className={`rounded-xl border px-3 py-2 text-sm ${d ? "border-red-700/50 bg-red-950/20 text-red-300" : "border-red-200 bg-red-50 text-red-700"}`}>
