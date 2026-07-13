@@ -122,13 +122,17 @@ export function fmtWindowRange(startMin, endMin) {
 /**
  * Peak-hour entries sorted by count descending.
  * Hourly native data uses clock-hour totals; sub-hour raw data uses sliding 1-hour windows.
+ * Class files use the same +1h interval_start clock normalization as other peak charts.
  */
-export function computePeakHourEntries(rows, nativeIntervalMinutes = 60) {
+export function computePeakHourEntries(rows, nativeIntervalMinutes = 60, kind = "volume") {
   if (nativeIntervalMinutes >= 60) {
     const byHour = new Array(24).fill(0);
     for (const r of rows) {
       if (!r.interval_start) continue;
-      byHour[new Date(r.interval_start).getUTCHours()] += r.count_value ?? 0;
+      const clock = utcClockPartsFromInterval(r.interval_start, { kind });
+      if (!clock) continue;
+      const hourIndex = Math.min(23, Math.max(0, Number(clock.hour) || 0));
+      byHour[hourIndex] += r.count_value ?? 0;
     }
     return byHour
       .map((count, hourNum) => ({
@@ -152,9 +156,10 @@ export function computePeakHourEntries(rows, nativeIntervalMinutes = 60) {
   const byBucket = new Array(totalBuckets).fill(0);
   for (const r of rows) {
     if (!r.interval_start) continue;
-    const dt = new Date(r.interval_start);
-    const mins = dt.getUTCHours() * 60 + dt.getUTCMinutes();
-    const idx = Math.floor(mins / bucketMinutes);
+    const clock = utcClockPartsFromInterval(r.interval_start, { kind });
+    if (!clock) continue;
+    const mins = (Number(clock.hour) || 0) * 60 + (Number(clock.minute) || 0);
+    const idx = Math.min(totalBuckets - 1, Math.max(0, Math.floor(mins / bucketMinutes)));
     if (idx >= 0 && idx < totalBuckets) {
       byBucket[idx] += r.count_value ?? 0;
     }
@@ -758,27 +763,15 @@ export function buildMissingFileSpans(data, labelKey = "label", missingKey = "mi
   return spans;
 }
 
-/** UTC clock parts from normalized analytics interval_start; class rows are +1h. */
+/** UTC clock parts from normalized analytics interval_start. */
 export function utcClockPartsFromInterval(iso, { kind = "volume" } = {}) {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return null;
-  const isClass = String(kind || "").toLowerCase() === "class";
-  const classOffsetMs = isClass ? 60 * 60 * 1000 : 0;
-  const clock = new Date(dt.getTime() + classOffsetMs);
-
-  let dayKey = clock.toISOString().slice(0, 10);
-  let hour = clock.getUTCHours();
-  let minute = clock.getUTCMinutes();
-
-  // Class file token YYMMDD 2400 stores interval_start at 23:00 UTC that same day.
-  // The operator-facing clock is 24:00 on the survey date, not 00:00 on the next day.
-  if (isClass && dt.getUTCHours() === 23 && hour === 0 && minute === 0) {
-    dayKey = dt.toISOString().slice(0, 10);
-    hour = 24;
-    minute = 0;
-  }
-
-  return { dayKey, hour, minute };
+  return {
+    dayKey: dt.toISOString().slice(0, 10),
+    hour: dt.getUTCHours(),
+    minute: dt.getUTCMinutes(),
+  };
 }
 
 /**
@@ -1347,4 +1340,287 @@ export function expandMissingIntervalDetailRows(labels, rawRows = [], gapRanges 
   }
 
   return rows;
+}
+
+const EMPTY_SOURCE_QUALITY = {
+  duplicateTimestamps: [],
+  missingTimestampRows: [],
+  missingDataRows: [],
+};
+
+function mergeQualityDetailRows(primary = [], secondary = [], keyFn) {
+  const seen = new Set();
+  const merged = [];
+  for (const row of [...primary, ...secondary]) {
+    const key = keyFn(row);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(row);
+  }
+  return merged;
+}
+
+function isValidClassDateToken(token) {
+  const value = String(token || "").trim();
+  if (!/^\d{6}$/.test(value)) return false;
+  const year = 2000 + Number(value.slice(0, 2));
+  const month = Number(value.slice(2, 4));
+  const day = Number(value.slice(4, 6));
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+}
+
+function isValidClassTimeToken(token) {
+  const value = String(token || "").trim();
+  if (!/^\d{4}$/.test(value)) return false;
+  if (value === "2400") return true;
+  const hour = Number(value.slice(0, 2));
+  const minute = Number(value.slice(2));
+  return Number.isFinite(hour) && Number.isFinite(minute) && minute === 0 && hour <= 23;
+}
+
+function isValidVolumeDateToken(token) {
+  const value = String(token || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+}
+
+function isValidVolumeTimeToken(token) {
+  const value = String(token || "").trim();
+  if (!/^\d{2}:\d{2}$/.test(value)) return false;
+  const [hour, minute] = value.split(":").map(Number);
+  return Number.isFinite(hour) && Number.isFinite(minute) && hour <= 23 && minute <= 59;
+}
+
+function classTokensToIso(dateToken, timeToken) {
+  if (!isValidClassDateToken(dateToken) || !isValidClassTimeToken(timeToken)) return null;
+  const year = 2000 + Number(dateToken.slice(0, 2));
+  const month = dateToken.slice(2, 4);
+  const day = dateToken.slice(4, 6);
+  if (timeToken === "2400") return `${year}-${month}-${day}T00:00:00`;
+  return `${year}-${month}-${day}T${timeToken.slice(0, 2)}:${timeToken.slice(2)}:00`;
+}
+
+function volumeTokensToIso(dateToken, timeToken) {
+  if (!isValidVolumeDateToken(dateToken) || !isValidVolumeTimeToken(timeToken)) return null;
+  return `${dateToken.trim()}T${timeToken.trim()}:00`;
+}
+
+function hasNumericCountContent(...tokens) {
+  return tokens.some((token) => {
+    const value = String(token ?? "").trim();
+    return value !== "" && /^-?\d+$/.test(value);
+  });
+}
+
+function countsSectionEmpty(countPart) {
+  const tokens = String(countPart || "").trim().split(/\s+/).filter(Boolean);
+  return tokens.length === 0;
+}
+
+function classSourceTimestampLabel(dateToken, timeToken) {
+  return `${String(dateToken || "").trim()} ${String(timeToken || "").trim()}`.trim();
+}
+
+function extractDuplicateTimestampsFromValidationReport(validationReport) {
+  const messages = Array.isArray(validationReport?.messages) ? validationReport.messages : [];
+  const duplicates = [];
+  const seen = new Set();
+
+  for (const item of messages) {
+    const msg = String(item?.message || "").trim();
+    if (!msg || !msg.toLowerCase().includes("duplicate")) continue;
+    if (/key\(s\) were detected/i.test(msg)) continue;
+
+    const timestampMatches = msg.match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/g) || [];
+    const classMatch = msg.match(/(\d{6})\s+(\d{4})/);
+    const dirMatch = msg.match(/direction\s+(\d+)/i);
+
+    if (timestampMatches.length > 0) {
+      for (const ts of timestampMatches) {
+        const normalized = ts.replace(" ", "T");
+        if (seen.has(normalized)) continue;
+        seen.add(normalized);
+        duplicates.push({ timestamp: normalized, label: normalized, movement: null, lane: null });
+      }
+      continue;
+    }
+
+    if (classMatch) {
+      const direction = dirMatch ? Number(dirMatch[1]) : null;
+      const label = classSourceTimestampLabel(classMatch[1], classMatch[2]);
+      const dedupeKey = `${label}|${direction ?? ""}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      duplicates.push({
+        timestamp: classTokensToIso(classMatch[1], classMatch[2]),
+        label,
+        movement: null,
+        lane: direction,
+      });
+    }
+  }
+
+  return duplicates;
+}
+
+function parseClassRawTextQuality(rawText) {
+  const duplicateTimestamps = [];
+  const missingTimestampRows = [];
+  const missingDataRows = [];
+  const seenKeys = new Set();
+
+  for (const line of String(rawText || "").split(/\r?\n/)) {
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith("*")) continue;
+
+    const candidate = stripped.match(/^(\S+)\s+(\S+)\s+([12])(?:\s+(.*))?$/);
+    if (!candidate) continue;
+
+    const dateToken = candidate[1];
+    const timeToken = candidate[2];
+    const direction = candidate[3];
+    const countPart = candidate[4] || "";
+    const dateValid = isValidClassDateToken(dateToken);
+    const timeValid = isValidClassTimeToken(timeToken);
+    const hasCounts = !countsSectionEmpty(countPart);
+    const timestampLabel = classSourceTimestampLabel(dateToken, timeToken);
+
+    if (!dateValid || !timeValid) {
+      if (hasCounts) {
+        missingTimestampRows.push({
+          timestamp: null,
+          label: timestampLabel,
+          movement: null,
+          lane: Number(direction),
+        });
+      }
+      continue;
+    }
+
+    if (!hasCounts) {
+      missingDataRows.push({
+        timestamp: classTokensToIso(dateToken, timeToken),
+        label: timestampLabel,
+        movement: null,
+        lane: Number(direction),
+        badge: { label: "Missing count" },
+      });
+      continue;
+    }
+
+    const dupKey = `${dateToken}|${timeToken}|${direction}`;
+    if (seenKeys.has(dupKey)) {
+      duplicateTimestamps.push({
+        timestamp: classTokensToIso(dateToken, timeToken),
+        label: timestampLabel,
+        movement: null,
+        lane: Number(direction),
+      });
+    } else {
+      seenKeys.add(dupKey);
+    }
+  }
+
+  return { duplicateTimestamps, missingTimestampRows, missingDataRows };
+}
+
+function parseVolumeRawTextQuality(rawText) {
+  const duplicateTimestamps = [];
+  const missingTimestampRows = [];
+  const missingDataRows = [];
+  const seenKeys = new Set();
+
+  for (const line of String(rawText || "").split(/\r?\n/)) {
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith("*") || !/^\d/.test(stripped)) continue;
+
+    const candidate = stripped.match(/^([^,]*),([^,]*),\s*([^,]*),\s*(.*)$/);
+    if (!candidate) continue;
+
+    const dateToken = candidate[1].trim();
+    const timeToken = candidate[2].trim();
+    const aToken = candidate[3].trim();
+    const bToken = candidate[4].trim();
+    const dateValid = isValidVolumeDateToken(dateToken);
+    const timeValid = isValidVolumeTimeToken(timeToken);
+    const hasCounts = hasNumericCountContent(aToken, bToken);
+    const label = `${dateToken || "—"},${timeToken || "—"}`;
+
+    if (!dateValid || !timeValid) {
+      if (hasCounts) {
+        missingTimestampRows.push({
+          timestamp: null,
+          label,
+          movement: null,
+          lane: null,
+        });
+      }
+      continue;
+    }
+
+    if (!hasCounts) {
+      missingDataRows.push({
+        timestamp: volumeTokensToIso(dateToken, timeToken),
+        label,
+        movement: null,
+        lane: null,
+        badge: { label: "Missing count" },
+      });
+      continue;
+    }
+
+    const iso = volumeTokensToIso(dateToken, timeToken);
+    if (seenKeys.has(iso)) {
+      duplicateTimestamps.push({
+        timestamp: iso,
+        label: iso.replace("T", " "),
+        movement: null,
+        lane: null,
+      });
+    } else {
+      seenKeys.add(iso);
+    }
+  }
+
+  return { duplicateTimestamps, missingTimestampRows, missingDataRows };
+}
+
+/** Parse MetroCount source text from dim_job_trans.payload.raw_text for row-level quality issues. */
+export function parseMcRawTextQualityIssues(rawText, kind = "volume") {
+  if (!rawText || typeof rawText !== "string") return { ...EMPTY_SOURCE_QUALITY };
+  const normalizedKind = String(kind || "volume").toLowerCase();
+  if (normalizedKind === "class") return parseClassRawTextQuality(rawText);
+  return parseVolumeRawTextQuality(rawText);
+}
+
+function duplicateTimestampRowKey(row) {
+  return `${row.label || row.timestamp || ""}|${row.lane ?? ""}`;
+}
+
+/** Combine raw_text parsing with validation report duplicate messages. */
+export function parseMcSourceQualityIssues(rawText, kind = "volume", validationReport = null) {
+  const fromRaw = parseMcRawTextQualityIssues(rawText, kind);
+  const fromMessages = extractDuplicateTimestampsFromValidationReport(validationReport);
+  return {
+    duplicateTimestamps: mergeQualityDetailRows(
+      fromRaw.duplicateTimestamps,
+      fromMessages,
+      duplicateTimestampRowKey,
+    ),
+    missingTimestampRows: fromRaw.missingTimestampRows,
+    missingDataRows: fromRaw.missingDataRows,
+  };
+}
+
+export function formatMcQualityRowLabel(row) {
+  if (row?.label) return row.label;
+  if (row?.timestamp) return fmtTs(row.timestamp);
+  return "—";
 }

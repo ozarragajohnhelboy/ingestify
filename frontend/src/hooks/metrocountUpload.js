@@ -164,6 +164,7 @@ function applyMetrocountBulkRow(item, row, displayProjectId, projectRef, uploade
     source_trans_id: row.source_trans_id,
     existing_trans_id: row.existing_trans_id,
     validation_report: row.validation_report || null,
+    raw_text: row.raw_text || null,
     rows: Array.isArray(row.rows) ? row.rows : [],
   });
 }

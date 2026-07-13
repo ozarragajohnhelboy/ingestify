@@ -189,25 +189,6 @@ function reportKindLabel(kindValue) {
   return "Volume Report";
 }
 
-function formatUploadCreatedAt(value) {
-  if (!value) return "Unknown upload time";
-  const dt = new Date(value);
-  if (Number.isNaN(dt.getTime())) return String(value);
-  const date = dt.toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
-  const time = dt.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-    timeZone: "UTC",
-  });
-  return `${date} ${time} UTC`;
-}
-
 // ─── Sub-components ────────────────────────────────────────────────────────────
 
 function FilterPanel({ d, title, badge, children }) {
@@ -345,10 +326,6 @@ export default function McFilterBar({
   }
   const fileNameChoices = [...latestByFileName.values()].sort((a, b) => a.fileName.localeCompare(b.fileName));
   const activeFileName = String(activeFile?.fileName || fileNameChoices[0]?.fileName || "");
-  const activeFileVersions = fileOptions
-    .filter((option) => option.fileName === activeFileName)
-    .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`));
-  const hasUploadVersions = activeFileVersions.length > 1;
   const defaultRawExt = String(activeFile?.fileName || "").match(/\.(txt|prn)$/i)?.[1]?.toLowerCase();
 
   const activeFileDirection  = parseDirectionFileMeta(activeFile?.fileName);
@@ -802,54 +779,29 @@ export default function McFilterBar({
               </span>
             </div>
           ) : analyticsRows.length > 1 ? (
-            <div className="flex items-end gap-2.5 min-w-0">
-              <div className="flex flex-col min-w-0">
-                <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">File</label>
-                <select
-                  value={activeFileName}
-                  onChange={(e) => {
-                    const selectedName = e.target.value;
-                    const firstVersion = fileOptions
-                      .filter((option) => option.fileName === selectedName)
-                      .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`))[0];
-                    if (!firstVersion) return;
-                    setFileId(firstVersion.id);
-                    setMovement("all"); setLane("all"); setClassType("all");
-                    setDirection("all"); setDateFilter("all");
-                  }}
-                  className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-40 ${
-                    d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
-                      : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
-                  }`}
-                >
-                  {fileNameChoices.map((option) => (
-                    <option key={option.fileName} value={option.fileName}>{option.fileName}</option>
-                  ))}
-                </select>
-              </div>
-              {hasUploadVersions && (
-                <div className="flex flex-col min-w-0">
-                  <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">Uploaded At</label>
-                  <select
-                    value={activeFile?.id ?? ""}
-                    onChange={(e) => {
-                      setFileId(e.target.value);
-                      setMovement("all"); setLane("all"); setClassType("all");
-                      setDirection("all"); setDateFilter("all");
-                    }}
-                    className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-52 ${
-                      d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
-                        : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
-                    }`}
-                  >
-                    {activeFileVersions.map((version) => (
-                      <option key={version.id} value={version.id}>
-                        {formatUploadCreatedAt(version.createdAt)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+            <div className="flex flex-col min-w-0">
+              <label className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">File</label>
+              <select
+                value={activeFileName}
+                onChange={(e) => {
+                  const selectedName = e.target.value;
+                  const firstVersion = fileOptions
+                    .filter((option) => option.fileName === selectedName)
+                    .sort((a, b) => compareVersionKey(`${b.createdAt || ""}|${b.id || ""}`, `${a.createdAt || ""}|${a.id || ""}`))[0];
+                  if (!firstVersion) return;
+                  setFileId(firstVersion.id);
+                  setMovement("all"); setLane("all"); setClassType("all");
+                  setDirection("all"); setDateFilter("all");
+                }}
+                className={`text-[11px] rounded-md border px-2 py-1 font-medium outline-none w-40 ${
+                  d ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500"
+                    : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
+                }`}
+              >
+                {fileNameChoices.map((option) => (
+                  <option key={option.fileName} value={option.fileName}>{option.fileName}</option>
+                ))}
+              </select>
             </div>
           ) : null}
 

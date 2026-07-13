@@ -23,7 +23,7 @@ from app.models.db import (
     TblDeliverable,
 )
 from app.services import job_trans_store
-from app.services.db_schema_migrate import schema_name, seed_deliverable_dimensions
+from app.services.db_schema_migrate import schema_name, seed_deliverable_dimensions_for_request
 from app.services.deliverable_bin_type import (
     ensure_bin_type_id,
     register_bins_from_parse_summary,
@@ -46,6 +46,22 @@ def _parse_optional_dim_id(value: str | None, *, field_label: str) -> int | None
 
 def _file_sha256_hex(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest().lower()
+
+
+def _compact_appendix_parse_summary(parse_summary: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep parse metadata in appendix_json without duplicating raw row capture."""
+    if not isinstance(parse_summary, dict):
+        return {}
+    compact = dict(parse_summary)
+    if "rows" in compact:
+        compact.pop("rows", None)
+        compact.pop("rows_truncated", None)
+        compact["rows_omitted"] = True
+        compact["rows_source"] = "appendix_json.rows"
+        compact["rows_omitted_reason"] = (
+            "Row-level parse details are omitted because raw source rows are stored in appendix_json.rows."
+        )
+    return compact
 
 
 def _existing_hash_count(db: Session, file_hash_sha256: str) -> int:
@@ -151,7 +167,7 @@ def check_deliverable_duplicates(
 
 def ensure_deliverable_dimensions_ready(db: Session) -> None:
     """Seed dim_deliv_* lookup tables and refresh the ORM session."""
-    seed_deliverable_dimensions(db.connection(), schema=schema_name())
+    seed_deliverable_dimensions_for_request(db.connection(), schema=schema_name())
     db.expire_all()
 
 
@@ -687,9 +703,9 @@ def plot_deliverable_files(
             "uploaded_by": created_by,
             "request_id": request_id,
             "location_index": parsed.location_index,
-            "parse": parsed.parse_summary,
+            "parse": _compact_appendix_parse_summary(parsed.parse_summary),
             "row_standard": {
-                "version": 1,
+                "version": 2,
                 "description": "Universal source-row capture. Each row uses the same keys across deliverable types.",
                 "schema": row_capture.get("row_schema"),
             },
