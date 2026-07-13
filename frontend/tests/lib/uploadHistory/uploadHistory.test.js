@@ -3,6 +3,7 @@ import {
   buildUploadSnapshots,
   filterFilesAsOfSnapshot,
   formatUploadedAt,
+  logicalUploadFileName,
   uploadedAtEpoch,
 } from "@/lib/uploadHistory.js";
 
@@ -19,6 +20,20 @@ describe("formatUploadedAt", () => {
   it("falls back for missing or invalid values", () => {
     expect(formatUploadedAt(null)).toBe("Unknown upload time");
     expect(formatUploadedAt("not-a-date")).toBe("not-a-date");
+  });
+});
+
+describe("logicalUploadFileName", () => {
+  it("strips GCS append suffixes from the stem", () => {
+    expect(logicalUploadFileName("26-450017 Cars-001(11).csv")).toBe("26-450017 Cars-001.csv");
+    expect(logicalUploadFileName("26-450017 Cars-001(10).csv")).toBe("26-450017 Cars-001.csv");
+    expect(logicalUploadFileName("Manual-counts/Cars/Cars-001(2).csv")).toBe(
+      "Manual-counts/Cars/Cars-001.csv",
+    );
+  });
+
+  it("leaves non-appended names unchanged", () => {
+    expect(logicalUploadFileName("26-450017 Cars-001.csv")).toBe("26-450017 Cars-001.csv");
   });
 });
 
@@ -81,5 +96,48 @@ describe("filterFilesAsOfSnapshot", () => {
     });
     expect(kept.map((f) => f.name)).toEqual(["NB.csv"]);
     expect(kept[0].created_at).toBe("2026-07-09T14:14:00+00:00");
+  });
+
+  it("does not collapse GCS append versions by default (MC/PRN/TRJ untouched)", () => {
+    const gcsFiles = [
+      { name: "26-450017 Cars-001(11).csv", created_at: "2026-07-14T03:28:00+08:00" },
+      { name: "26-450017 Cars-001(10).csv", created_at: "2026-07-13T02:00:00+08:00" },
+    ];
+    const latest = filterFilesAsOfSnapshot(gcsFiles, {
+      ...accessors,
+      snapshotEpoch: uploadedAtEpoch("2026-07-14T03:28:00+08:00"),
+    });
+    expect(latest.map((f) => f.name)).toEqual([
+      "26-450017 Cars-001(11).csv",
+      "26-450017 Cars-001(10).csv",
+    ]);
+  });
+
+  it("collapses GCS append versions only when enabled (BT CSV)", () => {
+    const gcsFiles = [
+      { name: "26-450017 Cars-001(11).csv", created_at: "2026-07-14T03:28:00+08:00" },
+      { name: "26-450017 Bikes-001(11).csv", created_at: "2026-07-14T03:28:05+08:00" },
+      { name: "26-450017 Cars-001(10).csv", created_at: "2026-07-13T02:00:00+08:00" },
+      { name: "26-450017 Bikes-001(10).csv", created_at: "2026-07-13T02:00:05+08:00" },
+    ];
+    const latest = filterFilesAsOfSnapshot(gcsFiles, {
+      ...accessors,
+      snapshotEpoch: uploadedAtEpoch("2026-07-14T03:28:05+08:00"),
+      collapseGcsAppend: true,
+    });
+    expect(latest.map((f) => f.name)).toEqual([
+      "26-450017 Cars-001(11).csv",
+      "26-450017 Bikes-001(11).csv",
+    ]);
+
+    const older = filterFilesAsOfSnapshot(gcsFiles, {
+      ...accessors,
+      snapshotEpoch: uploadedAtEpoch("2026-07-13T02:00:05+08:00"),
+      collapseGcsAppend: true,
+    });
+    expect(older.map((f) => f.name)).toEqual([
+      "26-450017 Cars-001(10).csv",
+      "26-450017 Bikes-001(10).csv",
+    ]);
   });
 });
