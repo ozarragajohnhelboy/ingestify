@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from "react";
+import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { BtVolumeLineChart } from "./BtVolumeLineChart.jsx";
 import { BtPeakHoursPanel } from "./BtPeakHoursPanel.jsx";
 import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
@@ -20,10 +20,7 @@ import {
 } from "../lib/peakStatsTable.js";
 import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED } from "../lib/featureFlags.js";
 import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
-
-const BtFlowCompareModal = BT_FLOW_COMPARE_ENABLED
-  ? lazy(() => import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal })))
-  : null;
+import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -931,7 +928,6 @@ export function BtDataVisualPanel({
   const [visualType, setVisualType] = useState("line");
   const [fromIdx, setFromIdx] = useState(null);
   const [toIdx, setToIdx] = useState(null);
-  const [flowCompareOpen, setFlowCompareOpen] = useState(false);
   const [peakPeriod, setPeakPeriod] = useState("AM");
 
   // Reset all selections when result changes
@@ -1029,16 +1025,7 @@ export function BtDataVisualPanel({
             d={d}
           />
           {BT_FLOW_COMPARE_ENABLED && files.length > 0 ? (
-            <button
-              onClick={() => setFlowCompareOpen(true)}
-              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-                d
-                  ? "border-violet-700/60 text-violet-300 hover:bg-violet-950/40"
-                  : "border-violet-300 text-violet-700 hover:bg-violet-50"
-              }`}
-            >
-              Flow Compare
-            </button>
+            <BtFlowCompareLauncher projectId={projectId} files={files} theme={theme} d={d} />
           ) : null}
           <button
             onClick={onRecheck}
@@ -1342,18 +1329,6 @@ export function BtDataVisualPanel({
         </div>
       )}
 
-      {BT_FLOW_COMPARE_ENABLED && flowCompareOpen && BtFlowCompareModal ? (
-        <Suspense fallback={null}>
-          <BtFlowCompareModal
-            open
-            onClose={() => setFlowCompareOpen(false)}
-            result={result}
-            projectId={projectId}
-            theme={theme}
-            d={d}
-          />
-        </Suspense>
-      ) : null}
     </div>
   );
 }

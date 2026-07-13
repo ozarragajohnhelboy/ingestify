@@ -175,6 +175,18 @@ export function normalizeLocIndex(raw) {
   return token;
 }
 
+/**
+ * True when at least one project location carries real street/address data.
+ * CSV-only stub rows (auto-created from filename index, no Locations List
+ * uploaded yet) always have null loc_street_ns / loc_street_ew.
+ */
+export function hasLocationsListStreetData(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  return rows.some(
+    (loc) => String(loc?.loc_street_ns || "").trim() || String(loc?.loc_street_ew || "").trim(),
+  );
+}
+
 /** Stable key per dim_loc row (prefer loc_id over loc_index). */
 export function locationRowKey(loc) {
   const id = String(loc?.loc_id || "").trim();

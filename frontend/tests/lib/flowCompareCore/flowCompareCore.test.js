@@ -8,6 +8,7 @@ import {
   buildGeocodeQuery,
   firstStreetSegment,
   extractLocIndexesFromFiles,
+  hasLocationsListStreetData,
   mergeProjectLocations,
   locationRowKey,
   normalizeLocIndex,
@@ -23,6 +24,26 @@ import {
 } from "@/lib/flowCompareCore.js";
 
 describe("flowCompareCore", () => {
+  it("detects Locations List street data among project locations", () => {
+    expect(hasLocationsListStreetData([])).toBe(false);
+    expect(hasLocationsListStreetData(null)).toBe(false);
+    expect(
+      hasLocationsListStreetData([
+        { loc_index: "001", loc_street_ns: null, loc_street_ew: null },
+        { loc_index: "002", loc_street_ns: null, loc_street_ew: null },
+      ]),
+    ).toBe(false);
+    expect(
+      hasLocationsListStreetData([
+        { loc_index: "001", loc_street_ns: null, loc_street_ew: null },
+        { loc_index: "002", loc_street_ns: "Main St", loc_street_ew: "Oak Ave" },
+      ]),
+    ).toBe(true);
+    expect(
+      hasLocationsListStreetData([{ loc_index: "001", loc_street_ns: "", loc_street_ew: "Oak Ave" }]),
+    ).toBe(true);
+  });
+
   it("detects flow types from filenames", () => {
     expect(detectFlowType("26-450017 Cars-001(3).csv")).toBe("Cars");
     expect(detectFlowType("26-450017 Bikes-002(3).csv")).toBe("Bikes");

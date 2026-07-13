@@ -602,33 +602,39 @@ function FlowCompareMapToolbar({
   onLocationSelect,
   onRequestClear,
   canClear,
+  locationsError,
 }) {
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
     : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
 
   return (
-    <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-1.5 ${theme.divider}`}>
-      <button
-        type="button"
-        onClick={onRequestClear}
-        disabled={!canClear}
-        className={`shrink-0 self-center rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed ${clearCls}`}
-      >
-        Clear
-      </button>
-      <div className="ml-auto flex min-w-0 items-center gap-4">
-        <ProjectLocationSelect
-          projectId={projectId}
-          locations={projectLocations}
-          selectedKey={selectedLocationKey}
-          onSelect={onLocationSelect}
-          theme={theme}
-          d={d}
-          disabled={!projectLocations.length}
-        />
-        <FlowCompareHelp theme={theme} d={d} className="shrink-0" />
+    <div className={`flex flex-col gap-1 border-b px-4 py-1.5 ${theme.divider}`}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <button
+          type="button"
+          onClick={onRequestClear}
+          disabled={!canClear}
+          className={`shrink-0 self-center rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed ${clearCls}`}
+        >
+          Clear
+        </button>
+        <div className="ml-auto flex min-w-0 items-center gap-4">
+          <ProjectLocationSelect
+            projectId={projectId}
+            locations={projectLocations}
+            selectedKey={selectedLocationKey}
+            onSelect={onLocationSelect}
+            theme={theme}
+            d={d}
+            disabled={!projectLocations.length}
+          />
+          <FlowCompareHelp theme={theme} d={d} className="shrink-0" />
+        </div>
       </div>
+      {locationsError ? (
+        <p className={`text-[11px] ${d ? "text-amber-300" : "text-amber-700"}`}>{locationsError}</p>
+      ) : null}
     </div>
   );
 }
@@ -655,6 +661,7 @@ export default function BtFlowCompareMap({
   canClear,
   projectId,
   fileLocIndexes = [],
+  fillViewport = false,
   theme,
   d,
 }) {
@@ -669,12 +676,15 @@ export default function BtFlowCompareMap({
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(ALL_LOCATIONS_KEY);
+  const [locationsError, setLocationsError] = useState("");
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
   const locationScopeBoundsRef = useRef(null);
   const selectedLocationKeyRef = useRef(ALL_LOCATIONS_KEY);
   const fitMapToCoordsRef = useRef(null);
   const navigateMapToRef = useRef(null);
+  /** Coords ready before GoogleMap onLoad — applied as soon as the map instance exists. */
+  const pendingFitCoordsRef = useRef(null);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "";
 
   useEffect(() => {
@@ -787,6 +797,12 @@ export default function BtFlowCompareMap({
     window.setTimeout(runResize, 50);
     window.setTimeout(runResize, 200);
     window.setTimeout(runResize, 500);
+
+    const pending = pendingFitCoordsRef.current;
+    if (pending?.length) {
+      window.requestAnimationFrame(() => fitMapToCoordsRef.current?.(pending));
+      window.setTimeout(() => fitMapToCoordsRef.current?.(pending), 120);
+    }
   }, [addPin, triggerMapResize, refreshOverlays]);
 
   const handleMapIdle = useCallback(() => {
@@ -802,20 +818,26 @@ export default function BtFlowCompareMap({
   }, []);
 
   const fitMapToCoords = useCallback((coords) => {
-    if (!mapRef.current || !coords.length || !window.google?.maps) return;
-    if (coords.length === 1) {
-      navigateMapTo(coords[0].lat, coords[0].lng, INTERSECTION_ZOOM);
+    const points = Array.isArray(coords) ? coords.filter(Boolean) : [];
+    if (!points.length) return;
+    if (!mapRef.current || !window.google?.maps) {
+      pendingFitCoordsRef.current = points;
+      return;
+    }
+    pendingFitCoordsRef.current = null;
+    if (points.length === 1) {
+      navigateMapTo(points[0].lat, points[0].lng, INTERSECTION_ZOOM);
       return;
     }
     const bounds = new window.google.maps.LatLngBounds();
-    coords.forEach((coord) => bounds.extend({ lat: coord.lat, lng: coord.lng }));
+    points.forEach((coord) => bounds.extend({ lat: coord.lat, lng: coord.lng }));
     mapRef.current.fitBounds(bounds, FIT_BOUNDS_PADDING);
     let mz = mapRef.current.getZoom();
     if (mz != null && mz < ALL_LOCATIONS_MIN_ZOOM) {
       mz = ALL_LOCATIONS_MIN_ZOOM;
       mapRef.current.setZoom(mz);
-      const lat = coords.reduce((sum, c) => sum + c.lat, 0) / coords.length;
-      const lng = coords.reduce((sum, c) => sum + c.lng, 0) / coords.length;
+      const lat = points.reduce((sum, c) => sum + c.lat, 0) / points.length;
+      const lng = points.reduce((sum, c) => sum + c.lng, 0) / points.length;
       mapRef.current.panTo({ lat, lng });
     }
     const mc = mapRef.current.getCenter();
@@ -869,6 +891,7 @@ export default function BtFlowCompareMap({
 
     (async () => {
       try {
+        setLocationsError("");
         const payload = await fetchProjectLocations(pid);
         if (cancelled || gen !== projectLocationsGen.current) return;
 
@@ -879,11 +902,16 @@ export default function BtFlowCompareMap({
         if (!locations.length) {
           locationCoordsByKeyRef.current = {};
           locationScopeBoundsRef.current = null;
+          pendingFitCoordsRef.current = null;
           onScopeBoundsUpdated?.(null);
+          setLocationsError("No project locations found. Upload a Locations List for this project first.");
           return;
         }
 
-        if (!window.google?.maps?.Geocoder) return;
+        if (!window.google?.maps?.Geocoder) {
+          setLocationsError("Google Maps geocoder is unavailable — cannot auto-locate sites.");
+          return;
+        }
         const geocoder = new window.google.maps.Geocoder();
         const coordsByKey = {};
         const geocoded = [];
@@ -918,23 +946,39 @@ export default function BtFlowCompareMap({
         const scopeBounds = boundsFromCoords(scopeCoords);
         locationScopeBoundsRef.current = scopeBounds;
         onScopeBoundsUpdated?.(scopeBounds);
+        if (!geocoded.length) {
+          setLocationsError("Could not geocode any locations — check street/city data in the Locations List.");
+          return;
+        }
         const activeKey = selectedLocationKeyRef.current;
         if (activeKey === ALL_LOCATIONS_KEY) {
-          if (geocoded.length) fitMapToCoordsRef.current?.(geocoded);
+          fitMapToCoordsRef.current?.(geocoded);
         } else {
           const coord = resolveCoordForKey(activeKey);
           if (coord) navigateMapToRef.current?.(coord.lat, coord.lng, INTERSECTION_ZOOM);
-          else if (geocoded.length) fitMapToCoordsRef.current?.(geocoded);
+          else fitMapToCoordsRef.current?.(geocoded);
         }
-      } catch {
-        if (!cancelled) locationCoordsByKeyRef.current = {};
+      } catch (err) {
+        if (!cancelled) {
+          locationCoordsByKeyRef.current = {};
+          pendingFitCoordsRef.current = null;
+          setProjectLocations([]);
+          const detail = err?.response?.data?.detail || err?.message || "Failed to load project locations.";
+          setLocationsError(
+            err?.response?.status === 401
+              ? "Session expired in this tab — close it and reopen All Flow from Analytics."
+              : String(detail),
+          );
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [projectId, isLoaded, fileLocIndexes, resolveCoordForKey, onScopeBoundsUpdated]);
+    // fileLocIndexes joined — avoid re-fetch loops from new array identity each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, isLoaded, fileLocIndexes.join("|")]);
 
   useEffect(() => {
     if (!map || !mapContainerRef.current) return undefined;
@@ -1026,11 +1070,16 @@ export default function BtFlowCompareMap({
         onLocationSelect={handleLocationSelect}
         onRequestClear={onRequestClear}
         canClear={canClear}
+        locationsError={locationsError}
       />
       <div
         ref={mapContainerRef}
         className="relative w-full flex-1"
-        style={{ height: MAP_HEIGHT_CSS, minHeight: MAP_MIN_HEIGHT_PX }}
+        style={
+          fillViewport
+            ? { height: "100%", minHeight: 0 }
+            : { height: MAP_HEIGHT_CSS, minHeight: MAP_MIN_HEIGHT_PX }
+        }
       >
         {!isLoaded ? (
           <div className={`flex h-full items-center justify-center text-sm ${theme.textSub}`}>
