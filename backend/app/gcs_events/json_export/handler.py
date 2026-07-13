@@ -9,11 +9,12 @@ from app.config import get_settings
 from app.db import get_session_factory
 from app.gcs_events.json_export.chunk_session import (
     ChunkSessionState,
-    create_chunk_session,
+    chunk_header_payload_fields,
+    count_trajectories,
     is_chunk_already_received,
     load_chunk_session,
-    mark_chunk_header_created,
     record_chunk_receipt,
+    resolve_trans_id,
 )
 from app.gcs_events.json_export.idempotency import (
     is_dim_job_trans_header_present,
@@ -148,6 +149,8 @@ async def ingest_json_export_chunk_document(
             )
 
         chunk_session = load_chunk_session(session, external_transaction_id=transaction_id)
+        trans_id = resolve_trans_id(transaction_id)
+
         if chunk_session is None:
             project = job_trans_store.ensure_project(session, project_code, created_by=created_by)
             proj_id = project.proj_id if project else None
@@ -155,19 +158,6 @@ async def ingest_json_export_chunk_document(
                 session,
                 project_ref=project_code,
                 location_index=location_code,
-            )
-            trans_id = _resolve_trans_id_for_export(transaction_id)
-            chunk_session = create_chunk_session(
-                session,
-                external_transaction_id=transaction_id,
-                trans_id=trans_id,
-                total_chunks=total_chunks,
-                project_code=project_code,
-                location_index=location_code,
-                proj_id=proj_id,
-                loc_id=loc_id,
-                object_name=object_name,
-                created_by=created_by,
             )
             session.commit()
         else:
@@ -190,7 +180,7 @@ async def ingest_json_export_chunk_document(
             proj_id = chunk_session.proj_id
             loc_id = chunk_session.loc_id
 
-        header_published = chunk_session.header_created or is_dim_job_trans_header_present(
+        header_published = chunk_session is not None or is_dim_job_trans_header_present(
             session,
             trans_id=trans_id,
         )
@@ -203,6 +193,16 @@ async def ingest_json_export_chunk_document(
                 created_by=created_by,
                 content_sha256=content_hash,
             )
+            payload = dict(header.payload or {})
+            payload.update(
+                chunk_header_payload_fields(
+                    external_transaction_id=transaction_id,
+                    total_chunks=total_chunks,
+                    project_code=project_code,
+                    location_index=location_code,
+                )
+            )
+            header.payload = payload
             publish_json_export_batch(
                 runtime.pubsub,
                 header=header,
@@ -210,19 +210,10 @@ async def ingest_json_export_chunk_document(
                 children=[],
                 wait_for_ack=True,
             )
-            mark_chunk_header_created(session, session_id=chunk_session.session_id)
             session.commit()
             chunk_session = load_chunk_session(session, external_transaction_id=transaction_id)
-            if chunk_session is None:
-                raise RuntimeError(f"Chunk session missing after header create: {transaction_id}")
-        elif not chunk_session.header_created:
-            mark_chunk_header_created(session, session_id=chunk_session.session_id)
-            session.commit()
-            chunk_session = load_chunk_session(session, external_transaction_id=transaction_id)
-            if chunk_session is None:
-                raise RuntimeError(f"Chunk session missing after header mark: {transaction_id}")
 
-        trajectory_index_start = chunk_session.trajectories_received + 1
+        trajectory_index_start = count_trajectories(session, trans_id=trans_id) + 1
         parents, children = build_job_and_object_copies(
             document,
             trans_id=trans_id,
@@ -237,14 +228,14 @@ async def ingest_json_export_chunk_document(
             wait_for_ack=True,
         )
 
-        record_chunk_receipt(
+        updated = record_chunk_receipt(
             session,
-            chunk_session=chunk_session,
+            trans_id=trans_id,
             chunk_index=chunk_index,
             trajectories_ingested=trajectory_count,
+            total_chunks=total_chunks,
         )
         session.commit()
-        updated = load_chunk_session(session, external_transaction_id=transaction_id)
 
     logger.info(
         "JSON export chunk ingest OK %s transaction_id=%s chunk=%s/%s job_rows=%s status=%s",

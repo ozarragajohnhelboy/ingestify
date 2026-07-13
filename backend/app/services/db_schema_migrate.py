@@ -635,6 +635,15 @@ def ensure_deliverable_schema(
     _seed_deliverable_dimensions(conn, schema=schema)
 
 
+def drop_legacy_json_export_chunk_tables(conn: Connection, *, schema: str | None = None) -> None:
+    """Remove deprecated chunk tracking tables (state now lives in dim_job_trans.payload)."""
+    schema = schema or schema_name()
+    for table in ("json_export_chunk_receipt", "json_export_chunk_session"):
+        if table_exists(conn, table, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))
+            print(f"[schema] Dropped legacy table {schema}.{table}", flush=True)
+
+
 def drop_app_tables(conn: Connection, *, schema: str | None = None) -> None:
     schema = schema or schema_name()
     for table in _APP_TABLES:
@@ -732,6 +741,7 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
             )
 
         rename_preserved_tables(conn, schema=schema)
+        drop_legacy_json_export_chunk_tables(conn, schema=schema)
 
     print("[schema] Creating / updating tables from SQLAlchemy models...", flush=True)
     Base.metadata.create_all(bind=engine)

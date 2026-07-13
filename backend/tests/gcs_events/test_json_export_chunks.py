@@ -106,12 +106,10 @@ def test_mapper_trajectory_index_start(start: int, expected: int) -> None:
 
 def test_chunk_ingest_reuses_session_and_offsets_trajectory_index(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.gcs_events.json_export.chunk_session import ChunkSessionState
-    from app.gcs_events.json_export.models import JsonIngestResult
 
     document = _chunk_document(chunk_index=1, trajectory_count=2)
     trans_id = uuid.uuid4()
     session_state = ChunkSessionState(
-        session_id=uuid.uuid4(),
         external_transaction_id=document.transaction.transaction_id,
         trans_id=trans_id,
         total_chunks=3,
@@ -142,15 +140,17 @@ def test_chunk_ingest_reuses_session_and_offsets_trajectory_index(monkeypatch: p
     monkeypatch.setattr(json_handler, "is_chunk_already_received", lambda *a, **k: False)
     monkeypatch.setattr(json_handler, "load_chunk_session", lambda *a, **k: session_state)
     monkeypatch.setattr(json_handler, "is_dim_job_trans_header_present", lambda *a, **k: True)
+    monkeypatch.setattr(json_handler, "count_trajectories", lambda *a, **k: 10)
     monkeypatch.setattr(
         json_handler,
         "publish_json_export_rows",
         lambda *a, **k: {"job_rows": 2, "object_rows": 2},
     )
 
-    def _record(session, *, chunk_session, chunk_index, trajectories_ingested):
+    def _record(session, *, trans_id, chunk_index, trajectories_ingested, total_chunks):
         captured["trajectories_ingested"] = trajectories_ingested
-        return chunk_session
+        captured["chunk_index"] = chunk_index
+        return session_state
 
     monkeypatch.setattr(json_handler, "record_chunk_receipt", _record)
 
@@ -172,6 +172,7 @@ def test_chunk_ingest_reuses_session_and_offsets_trajectory_index(monkeypatch: p
     assert result.trans_id == str(trans_id)
     assert captured["trajectory_index_start"] == 11
     assert captured["trajectories_ingested"] == 2
+    assert captured["chunk_index"] == 1
 
 
 def test_chunk_ingest_skips_duplicate_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
