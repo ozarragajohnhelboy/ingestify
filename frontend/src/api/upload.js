@@ -196,9 +196,8 @@ export async function fetchCsvExportGroups(payload, requestId) {
 }
 
 /**
- * Download the originally uploaded CSVs for the selected vehicle type(s) as a ZIP.
- * Each file keeps its original relative path (folder), so same-named files uploaded
- * under different vehicle-type folders land in their own folder inside the ZIP.
+ * Download the originally uploaded CSVs for the selected vehicle type(s) as a flat ZIP.
+ * Each CSV inside the ZIP is renamed to include that file's own header Start date.
  * @param {{ destination_prefix: string; object_names: string[]; type_codes: string[]; project_code?: string }} payload
  * @param {string | undefined} requestId
  * @param {{ onProgress?: (progress: { phase: string; loaded?: number; total?: number | null; percent?: number | null; lengthComputable?: boolean }) => void }} options
