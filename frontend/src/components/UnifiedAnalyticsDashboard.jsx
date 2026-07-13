@@ -116,6 +116,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         nameOf: (file) => file.file_name,
         createdAtOf: (file) => file.created_at,
         snapshotEpoch: snapshot.epoch,
+        // BT GCS re-uploads only: Cars-001(10)/(11) → keep one version per snapshot.
+        // Do not enable for MetroCount/PRN or TRJ.
+        collapseGcsAppend: true,
       }),
     };
   }, [result, btFiles, btSnapshots, btSelectedUploadedAt]);
