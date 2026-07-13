@@ -667,3 +667,57 @@ def test_validate_job_trans_file_surfaces_out_of_order_time_rows() -> None:
     assert result["ok"] is False
     assert len(result["issues"]["out_of_order_time_rows"]) == 1
     assert result["issue_counts"]["out_of_order_time_rows"] == 1
+
+
+def test_validate_job_trans_file_does_not_flag_incomplete_when_plotted_rows_exist() -> None:
+    """Older plots without source_cell metadata should still validate via count_value."""
+    conn = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
+    engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+
+    with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
+        "app.bt.bt_validate._find_trans_id", return_value="trans-1"
+    ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=False), patch(
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=[]
+    ), patch("app.bt.bt_validate._job_trans_row_count", return_value=12), patch(
+        "app.bt.bt_validate._db_payload_cell_issues",
+        return_value=([], [], [], []),
+    ), patch("app.bt.bt_validate._db_unknown_movements", return_value=[]), patch(
+        "app.bt.bt_validate._db_null_counts", return_value=[]
+    ):
+        result = validate_job_trans_file(
+            project_code="26-450017",
+            destination_prefix="moved-from-storage/26-450017/001",
+            object_name="Manual-counts/Cars/26-450017 Cars-001.csv",
+        )
+
+    assert result["skipped"] is False
+    assert result["ok"] is True
+    assert result["issues"].get("validation_incomplete") in (None, [])
+
+
+def test_validate_job_trans_file_flags_incomplete_only_when_plot_has_no_rows() -> None:
+    conn = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
+    engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+
+    with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
+        "app.bt.bt_validate._find_trans_id", return_value="trans-1"
+    ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=False), patch(
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=[]
+    ), patch("app.bt.bt_validate._job_trans_row_count", return_value=0), patch(
+        "app.bt.bt_validate._db_payload_cell_issues",
+        return_value=([], [], [], []),
+    ), patch("app.bt.bt_validate._db_unknown_movements", return_value=[]), patch(
+        "app.bt.bt_validate._db_null_counts", return_value=[]
+    ):
+        result = validate_job_trans_file(
+            project_code="26-450017",
+            destination_prefix="moved-from-storage/26-450017/001",
+            object_name="Manual-counts/Cars/26-450017 Cars-001.csv",
+        )
+
+    assert result["ok"] is False
+    assert len(result["issues"]["validation_incomplete"]) == 1

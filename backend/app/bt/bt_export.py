@@ -2,20 +2,24 @@
 BT manual-count CSV export.
 
 Groups already-uploaded CSV object_names by their derived BT-* vehicle type
-(folder-in-path first, then filename token — same rule used at upload/parse
-time in bt_parse.py) and rebuilds a ZIP of the original files, preserving
-each file's original relative path. Same-named files that were uploaded
-under different vehicle-type folders keep their own folder in the ZIP, so
-they never collide.
+(filename token — same rule used at upload/parse time in bt_parse.py) and
+rebuilds a flat ZIP of the original file bytes. Each CSV inside the ZIP is
+renamed to include that file's own header Start date.
 """
 from __future__ import annotations
 
 import io
 import logging
 import zipfile
+from datetime import date
+from pathlib import Path
 from typing import Any
 
-from app.bt.bt_parse import csv_type_code_for_folder, manual_count_folder_from_object_name
+from app.bt.bt_parse import (
+    csv_type_code_for_folder,
+    manual_count_folder_from_object_name,
+    parse_csv_header_from_bytes,
+)
 from app.services.gcs_client import download_blob_bytes
 from app.services.upload_paths import blob_name_for_upload
 from app.services.vehicle_type_lookup import bt_type_display_name
@@ -58,6 +62,61 @@ def group_object_names_by_vehicle_type(object_names: list[str]) -> list[dict[str
     return ordered
 
 
+def format_csv_start_date_for_filename(start_date: date | None) -> str | None:
+    """Format a CSV header Start date for use in an exported filename (MM-DD-YYYY)."""
+    if not isinstance(start_date, date):
+        return None
+    return start_date.strftime("%m-%d-%Y")
+
+
+def export_arcname_with_date(
+    object_name: str,
+    start_date: date | None,
+    used_names: set[str],
+) -> str:
+    """
+    Flat basename for the ZIP entry, with the CSV's own Start date in the name.
+
+    Example: ``26-450017 Bikes-001.csv`` + 2026-05-19 → ``26-450017 Bikes-001 05-19-2026.csv``
+    """
+    base = Path(object_name.replace("\\", "/")).name
+    path = Path(base)
+    stem = path.stem
+    ext = path.suffix or ".csv"
+    date_token = format_csv_start_date_for_filename(start_date)
+    candidate = f"{stem} {date_token}{ext}" if date_token else base
+
+    if candidate not in used_names:
+        used_names.add(candidate)
+        return candidate
+
+    counter = 2
+    while True:
+        dated_stem = f"{stem} {date_token}" if date_token else stem
+        next_name = f"{dated_stem} ({counter}){ext}"
+        if next_name not in used_names:
+            used_names.add(next_name)
+            return next_name
+        counter += 1
+
+
+def build_export_download_filename(
+    *,
+    project_code: str,
+    type_labels: list[str],
+) -> str:
+    """Build the browser download name, e.g. ``26-450017 BT BIKES Export.zip``."""
+    project = (project_code or "").strip() or "BT"
+    labels = [label.strip() for label in type_labels if label and label.strip()]
+    if len(labels) == 1:
+        type_part = labels[0]
+    elif len(labels) <= 3:
+        type_part = " + ".join(labels)
+    else:
+        type_part = f"{len(labels)} types"
+    return f"{project} {type_part} Export.zip"
+
+
 def build_csv_export_zip(
     *,
     bucket_name: str,
@@ -65,17 +124,17 @@ def build_csv_export_zip(
     object_names: list[str],
 ) -> tuple[bytes, list[str], list[str]]:
     """
-    Download each object_name's raw CSV bytes from GCS and bundle them into a ZIP.
+    Download each object_name's raw CSV bytes from GCS and bundle them into a flat ZIP.
 
-    The ZIP entry path is the file's original relative object_name — this is what
-    restores the original folder layout (and keeps same-named files from different
-    source folders apart) on export.
+    Each CSV is renamed to include its own header Start date. Duplicate names get
+    ``(2)``, ``(3)``, … suffixes.
 
     Returns (zip_bytes, included_object_names, skipped_object_names).
     """
     buffer = io.BytesIO()
     included: list[str] = []
     skipped: list[str] = []
+    used_arcnames: set[str] = set()
     with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for object_name in object_names:
             blob_name = blob_name_for_upload(destination_prefix, object_name)
@@ -90,7 +149,12 @@ def build_csv_export_zip(
                 )
                 skipped.append(object_name)
                 continue
-            arcname = object_name.replace("\\", "/").lstrip("/")
+
+            header = parse_csv_header_from_bytes(data)
+            parsed_date = header.get("start_date")
+            start_date = parsed_date if isinstance(parsed_date, date) else None
+
+            arcname = export_arcname_with_date(object_name, start_date, used_arcnames)
             zf.writestr(arcname, data)
             included.append(object_name)
     return buffer.getvalue(), included, skipped

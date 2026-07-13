@@ -33,7 +33,6 @@ from app.bt.bt_movement_columns import is_plottable_manual_count_column
 from app.bt.bt_trans_object import (
     BT_JOB_TRANS_OBJECT_JOIN,
     sql_coalesce_count_value,
-    sql_coalesce_movement,
 )
 from app.bt.bt_paths import normalize_plot_object_name
 from app.bt.bt_persist import find_csv_trans_id_by_object_for_project
@@ -59,6 +58,31 @@ _BT_DB_CHECK_ISSUE_KEYS = (
 
 def _bt_db_check_issue_counts(issues: dict[str, list]) -> dict[str, int]:
     return {key: len(issues.get(key) or []) for key in _BT_DB_CHECK_ISSUE_KEYS}
+
+
+def _validate_movement_sql() -> str:
+    """Movement for DB Check reads: trans_object first, then payload JSON fallback."""
+    # tbl_job_trans.payload is stored as text (JSON string) in production — cast before ->>.
+    return (
+        "COALESCE("
+        "NULLIF(TRIM(o.movement), ''), "
+        "NULLIF(TRIM((t.payload::jsonb)->>'movement'), '')"
+        ")"
+    )
+
+
+def _job_trans_row_count(conn: Any, trans_id: str) -> int:
+    row = conn.execute(
+        text(
+            """
+            SELECT COUNT(*)::int
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchone()
+    return int(row[0] or 0) if row else 0
 
 
 def _interval_step_minutes(interval_minutes: int | None = None) -> timedelta:
@@ -328,25 +352,25 @@ def _parse_tbl_payload(raw: Any) -> dict:
 
 
 def _db_plot_has_source_cells(conn: Any, trans_id: str) -> bool:
-    """True when plotted rows carry CSV source_row / source_cell in payload (text or jsonb)."""
-    rows = conn.execute(
+    """True when any plotted row carries CSV source_cell / source_row metadata."""
+    row = conn.execute(
         text(
             """
-            SELECT payload
-            FROM tbl_job_trans
-            WHERE trans_id = CAST(:tid AS uuid)
-              AND payload IS NOT NULL
-              AND btrim(payload::text) <> ''
-            LIMIT 200
+            SELECT 1
+            FROM tbl_job_trans t
+            WHERE t.trans_id = CAST(:tid AS uuid)
+              AND t.payload IS NOT NULL
+              AND btrim(t.payload::text) <> ''
+              AND (
+                t.payload::text LIKE '%"source_cell"%'
+                OR t.payload::text LIKE '%"source_row"%'
+              )
+            LIMIT 1
             """
         ),
         {"tid": trans_id},
-    ).fetchall()
-    for (payload_raw,) in rows:
-        payload = _parse_tbl_payload(payload_raw)
-        if "source_cell" in payload or payload.get("source_row"):
-            return True
-    return False
+    ).fetchone()
+    return row is not None
 
 
 def _source_line_from_payload(payload: dict) -> int | None:
@@ -690,7 +714,7 @@ def _out_of_order_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]
 
 
 def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
-    movement_sql = sql_coalesce_movement()
+    movement_sql = _validate_movement_sql()
     rows = conn.execute(
         text(
             f"""
@@ -725,7 +749,7 @@ def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
 
 def _db_plot_rows_for_validation(conn: Any, trans_id: str) -> list[dict[str, Any]]:
     """Load plotted tbl_job_trans rows for DB-only cell / interval validation."""
-    movement_sql = sql_coalesce_movement()
+    movement_sql = _validate_movement_sql()
     rows = conn.execute(
         text(
             f"""
@@ -741,21 +765,22 @@ def _db_plot_rows_for_validation(conn: Any, trans_id: str) -> list[dict[str, Any
     ).fetchall()
     out: list[dict[str, Any]] = []
     for interval_start, movement, payload_raw in rows:
-        movement_key = str(movement or "").strip().upper()
+        payload = _parse_tbl_payload(payload_raw)
+        movement_key = str(movement or payload.get("movement") or "").strip().upper()
         if not movement_key:
             continue
         out.append(
             {
                 "interval_start": interval_start,
                 "movement": movement_key,
-                "payload": _parse_tbl_payload(payload_raw),
+                "payload": payload,
             }
         )
     return out
 
 
 def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
-    movement_sql = sql_coalesce_movement()
+    movement_sql = _validate_movement_sql()
     count_sql = sql_coalesce_count_value()
     rows = conn.execute(
         text(
@@ -797,7 +822,7 @@ def _db_payload_cell_issues(
     conn: Any, trans_id: str
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
     """Empty / decimal / negative / non-numeric source cells from plotted payload (trans_object-aware)."""
-    movement_sql = sql_coalesce_movement()
+    movement_sql = _validate_movement_sql()
     count_sql = sql_coalesce_count_value()
     rows = conn.execute(
         text(
@@ -823,20 +848,9 @@ def _db_payload_cell_issues(
     seen_invalid: set[tuple[str, str]] = set()
 
     for interval_start, movement, count_value, payload_raw in rows:
-        movement_key = str(movement or "").strip().upper()
+        payload = _parse_tbl_payload(payload_raw)
+        movement_key = str(movement or payload.get("movement") or "").strip().upper()
         if not movement_key:
-            continue
-
-        payload = payload_raw
-        if isinstance(payload_raw, str):
-            try:
-                payload = json.loads(payload_raw)
-            except json.JSONDecodeError:
-                try:
-                    payload = ast.literal_eval(payload_raw)
-                except (SyntaxError, ValueError):
-                    payload = {}
-        if not isinstance(payload, dict):
             continue
 
         raw_cell = _raw_cell_from_payload(payload, movement_key)
@@ -957,9 +971,10 @@ def validate_job_trans_file(
             }
 
         has_db_source = _db_plot_has_source_cells(conn, trans_id)
+        plot_rows = _db_plot_rows_for_validation(conn, trans_id)
+        job_trans_count = _job_trans_row_count(conn, trans_id)
 
-        if has_db_source:
-            plot_rows = _db_plot_rows_for_validation(conn, trans_id)
+        if has_db_source and plot_rows:
             (
                 empty_cells,
                 decimal_count_cells,
@@ -969,13 +984,16 @@ def validate_job_trans_file(
             ) = _cell_issues_from_plot_rows(plot_rows)
             del _plot_missing_intervals
             out_of_order_time_rows = _out_of_order_time_rows_from_plot_rows(plot_rows)
-            cell_validation_available = bool(plot_rows)
         else:
             empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = (
                 _db_payload_cell_issues(conn, trans_id)
             )
-            out_of_order_time_rows = []
-            cell_validation_available = False
+            out_of_order_time_rows = (
+                _out_of_order_time_rows_from_plot_rows(plot_rows) if plot_rows else []
+            )
+
+        # Only flag incomplete when the plot truly has no tbl_job_trans rows yet.
+        cell_validation_available = job_trans_count > 0
 
         # BT manual-count CSVs often have intentional time gaps; interval-gap checks are
         # not surfaced in DB Check yet (kept empty for parity with pre-DB-only behavior).

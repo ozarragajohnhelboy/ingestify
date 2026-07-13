@@ -6,7 +6,7 @@ export const BT_DB_CHECK_ENABLED = true;
 export const BT_DATA_VISUAL_ENABLED = true;
 
 /** BT Validation Part 3 — Flow Compare (map + interval comparison). */
-export const BT_FLOW_COMPARE_ENABLED = false;
+export const BT_FLOW_COMPARE_ENABLED = true;
 
 /** BT Data Visual — export originally uploaded CSVs, grouped by vehicle type. */
 export const BT_CSV_EXPORT_ENABLED = true;

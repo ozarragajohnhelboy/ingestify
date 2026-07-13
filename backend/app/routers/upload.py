@@ -26,7 +26,11 @@ from app.bt.bt_paths import (
 from app.bt.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
 from app.bt.bt_validate import validate_job_trans_batch
 from app.bt.bt_data_visual import get_data_visual_series
-from app.bt.bt_export import build_csv_export_zip, group_object_names_by_vehicle_type
+from app.bt.bt_export import (
+    build_csv_export_zip,
+    build_export_download_filename,
+    group_object_names_by_vehicle_type,
+)
 from app.bt.ingestify.plot_jobs import execute_bt_plot_bulk_async
 from app.services.upload_paths import blob_name_for_upload, unsafe_relative_path
 from app.services.upload_sync import compute_upload_diff, remove_orphan_objects
@@ -565,11 +569,10 @@ async def csv_export_groups(request: Request, body: CsvExportGroupsRequest) -> C
 @limiter.limit(_RL_LIMITS)
 def csv_export(request: Request, body: CsvExportRequest) -> Response:
     """
-    Download the originally uploaded CSVs for the selected vehicle type(s) as a ZIP.
+    Download the originally uploaded CSVs for the selected vehicle type(s) as a flat ZIP.
 
-    Each file keeps its original relative path (folder) inside the ZIP, so files that
-    share a filename but were uploaded under different vehicle-type folders end up in
-    their own respective folders instead of colliding.
+    Each CSV inside the ZIP is renamed to include that file's own header Start date.
+    Files sit at the ZIP root (no folders).
     """
     prefix = body.destination_prefix.strip().strip("/")
     if unsafe_relative_path(prefix):
@@ -585,9 +588,8 @@ def csv_export(request: Request, body: CsvExportRequest) -> Response:
         raise _err(400, "NO_TYPES", "Select at least one vehicle type to export.", request)
 
     groups = group_object_names_by_vehicle_type(object_names)
-    selected_object_names = [
-        name for group in groups if group["type_code"] in wanted_types for name in group["object_names"]
-    ]
+    selected_groups = [group for group in groups if group["type_code"] in wanted_types]
+    selected_object_names = [name for group in selected_groups for name in group["object_names"]]
     if not selected_object_names:
         raise _err(
             404,
@@ -609,10 +611,10 @@ def csv_export(request: Request, body: CsvExportRequest) -> Response:
             request,
         )
 
-    project_code = (body.project_code or "").strip() or "BT"
-    sorted_types = sorted(wanted_types)
-    type_label = "-".join(sorted_types) if len(sorted_types) <= 3 else f"{len(sorted_types)}-types"
-    filename = f"{project_code} {type_label} Export.zip"
+    filename = build_export_download_filename(
+        project_code=(body.project_code or "").strip() or "BT",
+        type_labels=[group["label"] for group in selected_groups],
+    )
 
     headers = {
         "Content-Disposition": f'attachment; filename="{filename}"',
