@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 from app.bt import bt_persist as db_plotter
-from app.bt.bt_persist import _dim_loc_update_sets, ensure_dim_loc_for_metrocount
+from app.bt.bt_persist import _dim_loc_update_sets, ensure_dim_loc_for_csv, ensure_dim_loc_for_metrocount
 
 
 @patch("app.bt.bt_persist._dim_loc_has", return_value=False)
@@ -122,6 +122,9 @@ class _StatefulDimLocConn:
                     "loc_id": params["loc_id"],
                     "proj_id": params["proj_id"],
                     "loc_index": params.get("idx"),
+                    "loc_street_ns": params.get("ns"),
+                    "loc_street_ew": params.get("ew"),
+                    "loc_city": params.get("city"),
                     "payload": params.get("payload"),
                     "created_at": "",
                 }
@@ -134,6 +137,12 @@ class _StatefulDimLocConn:
                 if row["loc_id"] == loc_id:
                     if "idx" in params:
                         row["loc_index"] = params["idx"]
+                    if "ns" in params:
+                        row["loc_street_ns"] = params["ns"]
+                    if "ew" in params:
+                        row["loc_street_ew"] = params["ew"]
+                    if "city" in params:
+                        row["loc_city"] = params["city"]
                     if "payload" in params:
                         row["payload"] = params["payload"]
             return type("Result", (), {"fetchone": lambda self: None})()
@@ -255,3 +264,85 @@ def test_locations_list_without_index_dedupe_collapses_same_source_file(monkeypa
 
     assert len(conn.rows) == 1
     assert conn.rows[0]["loc_index"] == "002"
+
+
+def test_ensure_csv_dim_loc_creates_index_only_stub(monkeypatch):
+    conn = _StatefulDimLocConn()
+    proj_id = "11111111-1111-1111-1111-111111111111"
+    monkeypatch.setattr(db_plotter, "refresh_dim_loc_schema_cache", lambda: frozenset({"loc_index", "payload"}))
+    monkeypatch.setattr(db_plotter, "_dim_loc_has", lambda col: col in {"loc_index", "payload"})
+    monkeypatch.setattr(db_plotter, "_find_loc_id_by_source_file", lambda *_a, **_k: None)
+
+    loc_id = ensure_dim_loc_for_csv(
+        conn,
+        proj_id=proj_id,
+        location_index="001",
+        source_file="26-450017 Bikes-001.csv",
+    )
+
+    assert loc_id
+    assert len(conn.rows) == 1
+    row = conn.rows[0]
+    assert row["loc_index"] == "001"
+    assert row["loc_street_ns"] is None
+    assert row["loc_street_ew"] is None
+    assert row["loc_city"] is None
+    assert '"source": "csv"' in row["payload"]
+
+
+def test_ensure_csv_dim_loc_deduplicates_vehicle_types(monkeypatch):
+    conn = _StatefulDimLocConn()
+    proj_id = "11111111-1111-1111-1111-111111111111"
+    monkeypatch.setattr(db_plotter, "refresh_dim_loc_schema_cache", lambda: frozenset({"loc_index", "payload"}))
+    monkeypatch.setattr(db_plotter, "_dim_loc_has", lambda col: col in {"loc_index", "payload"})
+    monkeypatch.setattr(db_plotter, "_find_loc_id_by_source_file", lambda *_a, **_k: None)
+
+    loc_bikes = ensure_dim_loc_for_csv(
+        conn,
+        proj_id=proj_id,
+        location_index="001",
+        source_file="26-450017 Bikes-001.csv",
+    )
+    loc_cars = ensure_dim_loc_for_csv(
+        conn,
+        proj_id=proj_id,
+        location_index="001",
+        source_file="26-450017 Cars-001.csv",
+    )
+
+    assert loc_bikes == loc_cars
+    assert len(conn.rows) == 1
+
+
+def test_locations_list_enriches_csv_dim_loc_stub(monkeypatch):
+    conn = _StatefulDimLocConn()
+    proj_id = "11111111-1111-1111-1111-111111111111"
+    monkeypatch.setattr(db_plotter, "refresh_dim_loc_schema_cache", lambda: frozenset({"loc_index", "payload"}))
+    monkeypatch.setattr(db_plotter, "_dim_loc_has", lambda col: col in {"loc_index", "payload"})
+    monkeypatch.setattr(db_plotter, "_find_loc_id_by_source_file", lambda *_a, **_k: None)
+    monkeypatch.setattr(db_plotter, "_find_loc_id_by_streets", lambda *_a, **_k: None)
+
+    stub_id = ensure_dim_loc_for_csv(
+        conn,
+        proj_id=proj_id,
+        location_index="001",
+        source_file="26-450017 Bikes-001.csv",
+    )
+    enriched_id = db_plotter._ensure_dim_loc_location_index(
+        conn,
+        proj_id=proj_id,
+        location_index="001",
+        ns="Main St",
+        ew="Oak Ave",
+        city="Springfield",
+        source_file="26-450017 Locations List.xls",
+        dim_payload={"location_index": "001", "source": "locations_list", "source_file": "26-450017 Locations List.xls"},
+        dedupe_by_index_only=True,
+    )
+
+    assert stub_id == enriched_id
+    assert len(conn.rows) == 1
+    row = conn.rows[0]
+    assert row["loc_street_ns"] == "Main St"
+    assert row["loc_street_ew"] == "Oak Ave"
+    assert row["loc_city"] == "Springfield"

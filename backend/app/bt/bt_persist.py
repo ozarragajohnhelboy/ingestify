@@ -19,6 +19,7 @@ from app.db import get_engine
 from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
 from app.bt.bt_parse import (
     build_dim_csv_payload,
+    build_dim_loc_payload,
     find_duplicate_time_rows,
     get_project_base,
     normalize_interval_datetime,
@@ -502,6 +503,41 @@ def ensure_dim_loc_for_metrocount(
     )
 
 
+def ensure_dim_loc_for_csv(
+    conn: Any,
+    *,
+    proj_id: str,
+    location_index: str,
+    source_file: str | None = None,
+) -> str | None:
+    """
+    Ensure dim_loc exists for a manual-count CSV location index.
+
+    Inserts a minimal dim_loc row (index only; streets/city/county null) when none
+    exists. Multiple vehicle-type CSVs sharing the same index (e.g. Bikes-001 and
+    Cars-001) dedupe to one row. Locations List upload later enriches the same row.
+    """
+    refresh_dim_loc_schema_cache()
+    canonical_index = _canonical_location_index(location_index)
+    if not canonical_index:
+        return None
+    return _ensure_dim_loc_location_index(
+        conn,
+        proj_id=proj_id,
+        location_index=canonical_index,
+        ns="",
+        ew="",
+        city=None,
+        source_file=source_file,
+        dim_payload=build_dim_loc_payload(
+            canonical_index,
+            source="csv",
+            source_file=source_file,
+        ),
+        dedupe_by_index_only=True,
+    )
+
+
 def _ensure_loc_id_for_csv(
     conn: Any,
     proj_id: str,
@@ -509,17 +545,15 @@ def _ensure_loc_id_for_csv(
     *,
     source_file: str,
 ) -> str | None:
-    """
-    Resolve dim_loc for any manual-count CSV (Cars, Bikes, Peds, Class, etc.).
-
-    Lookup only — never inserts dim_loc. New dim_loc rows come only from
-    plot_locations_list() (Locations List Excel). If no match, returns None and
-    tbl_job_trans rows are stored with loc_id NULL.
-    """
+    """Resolve or create dim_loc for a manual-count CSV by location index."""
     if not location_index:
         return None
-    normalized = parse_location_index(location_index) or location_index.strip()
-    return _resolve_loc_id(conn, proj_id, normalized)
+    return ensure_dim_loc_for_csv(
+        conn,
+        proj_id=proj_id,
+        location_index=location_index,
+        source_file=source_file,
+    )
 
 
 def _resolve_backfill_project_code(
