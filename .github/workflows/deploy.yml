@@ -89,6 +89,14 @@ jobs:
           printf '%s\n' "$BT_UPLOAD_APP_ENV" | ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
             "cat > ${DEPLOY_APP_DIR}/.env && chmod 600 ${DEPLOY_APP_DIR}/.env"
 
+      - name: Run database migrations
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
+            set -euo pipefail
+            cd ${DEPLOY_APP_DIR}
+            docker compose -f docker-compose.yml --profile migrate run --rm --build migrate
+          EOF
+
       - name: Stop existing stack and free ports
         run: |
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
@@ -133,21 +141,3 @@ jobs:
             echo "===== docker compose logs (last 300 lines per service) ====="
             docker compose -f docker-compose.yml --profile pubsub logs --no-color --tail=300 || true
           EOF
-
-      - name: Run migration profile if enabled
-        if: ${{ vars.RUN_MIGRATIONS == 'true' }}
-        run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
-            set -euo pipefail
-            cd ${DEPLOY_APP_DIR}
-            if docker compose -f docker-compose.yml --profile migrate config --services | grep -qx "migrate"; then
-              docker compose -f docker-compose.yml --profile migrate run --rm --build migrate
-            else
-              echo "No migrate service found; skipping migration step."
-            fi
-          EOF
-
-      - name: Skip migration profile (disabled by RUN_MIGRATIONS)
-        if: ${{ vars.RUN_MIGRATIONS != 'true' }}
-        run: |
-          echo "RUN_MIGRATIONS is not 'true' for '${{ matrix.environment }}'; skipping migrations."
