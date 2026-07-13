@@ -313,6 +313,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         buttonLabel={locationOptionsLoading ? "Loading Locations..." : "Search Analytics"}
         locationOptions={locationOptions}
         onSelectLocationOption={onSelectLocationOption}
+        notice="Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."
       />
 
       {error ? (

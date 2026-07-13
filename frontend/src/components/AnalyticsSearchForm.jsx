@@ -88,6 +88,7 @@ export default function AnalyticsSearchForm({
   buttonLabel = "Search Analytics",
   locationOptions = [],
   onSelectLocationOption,
+  notice = null,
 }) {
   const resolvedSubtitle = showLocationId
     ? subtitle
@@ -98,7 +99,10 @@ export default function AnalyticsSearchForm({
       <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div>
           <h2 className={`text-base sm:text-lg font-bold ${theme.text}`}>{title}</h2>
-          <p className={`text-xs sm:text-sm mt-1 ${theme.textSub}`}>{resolvedSubtitle}</p>
+          {notice ? (
+            <p className={`text-xs mt-1 italic ${theme.textMuted}`}>{notice}</p>
+          ) : null}
+          <p className={`text-xs sm:text-sm mt-2 ${theme.textSub}`}>{resolvedSubtitle}</p>
         </div>
       </div>
 
