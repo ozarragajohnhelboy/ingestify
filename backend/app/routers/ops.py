@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from ipaddress import ip_address
 from typing import Any
 
@@ -129,6 +130,36 @@ def _normalize_source(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def filename_matches_loc_index(file_name: str | None, loc_index: str | None) -> bool:
+    """
+    True when loc_index appears as a location token in the filename.
+
+    Matches: Cars-001.csv, Cars-001(9).csv, 26-450017-001.csv, 123 NB.txt
+    Avoids: 26-450017 Cars-002.csv matching loc_index 001 via project digits (450017).
+    """
+    name = str(file_name or "").strip().lower()
+    idx = str(loc_index or "").strip().lower()
+    if not name or not idx:
+        return False
+    # BT / Locations List style: …-001.csv or …-001(9).csv
+    if re.search(rf"-{re.escape(idx)}(?:\(|\.|$)", name):
+        return True
+    # MetroCount style: loc_index as leading site prefix (123 NB.txt, 123.txt)
+    if re.search(rf"^{re.escape(idx)}(?:[^0-9]|$)", name):
+        return True
+    return False
+
+
+def _sql_filename_matches_loc_index(column_sql: str) -> str:
+    """SQL fragment: loc_index as filename token (not bare substring)."""
+    return (
+        f"("
+        f"LOWER(COALESCE({column_sql}, '')) ~ ('-' || LOWER(:loc_index) || E'(\\\\(|\\\\.|$)') "
+        f"OR LOWER(COALESCE({column_sql}, '')) ~ ('^' || LOWER(:loc_index) || E'([^0-9]|$)')"
+        f")"
+    )
+
+
 def _available_upload_sources(
     conn: Any,
     *,
@@ -138,9 +169,10 @@ def _available_upload_sources(
     loc_index: str,
 ) -> list[str]:
     path_fragment = f"{project_code}/{loc_index}/".lower()
+    file_name_match = _sql_filename_matches_loc_index("d.file_name")
     rows = conn.execute(
         text(
-            """
+            f"""
             WITH source_file_sources AS (
               SELECT DISTINCT LOWER(COALESCE(d.source, '')) AS source
               FROM dim_job_trans d
@@ -155,7 +187,7 @@ def _available_upload_sources(
                     LIMIT 1
                   )
                   OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                  OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
+                  OR {file_name_match}
                 )
             ),
             trj_run_sources AS (
@@ -252,9 +284,10 @@ def _metrocount_dashboard_payload(
     if engine is None:
         return {"ok": False, "files": [], "error": "Database is not configured."}
     with engine.connect() as conn:
+        file_name_match = _sql_filename_matches_loc_index("d.file_name")
         rows = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                   d.trans_id::text,
                   d.file_name,
@@ -294,7 +327,7 @@ def _metrocount_dashboard_payload(
                         LIMIT 1
                       )
                       OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                      OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
+                      OR {file_name_match}
                     )
                   )
                 ORDER BY d.created_at DESC
@@ -402,9 +435,11 @@ def _bt_dashboard_payload(
     if engine is None:
         return {"ok": False, "files": [], "error": "Database is not configured."}
     with engine.connect() as conn:
+        file_name_match = _sql_filename_matches_loc_index("d.file_name")
+        object_name_match = _sql_filename_matches_loc_index("d.payload->>'object_name'")
         rows = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                   COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
                   d.trans_id::text,
@@ -422,8 +457,8 @@ def _bt_dashboard_payload(
                       LIMIT 1
                     )
                     OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                    OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
-                    OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.payload->>'object_name', ''))) > 0
+                    OR {file_name_match}
+                    OR {object_name_match}
                   )
                 ORDER BY d.created_at DESC
                 LIMIT :row_limit
