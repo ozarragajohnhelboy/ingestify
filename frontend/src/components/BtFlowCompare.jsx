@@ -606,7 +606,8 @@ function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
 
 
 /* ─── Modal ─────────────────────────────────────────────────────────── */
-export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d }) {
+export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d, variant = "modal" }) {
+  const isPage = variant === "page";
   const files = useMemo(() => result?.files || [], [result]);
 
   const availableTimes = useMemo(() => {
@@ -980,101 +981,94 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60"
     : "border-slate-300 text-slate-600 hover:bg-slate-100";
 
-  return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
-      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
-    >
-      <div
-        className={`flex h-[92vh] w-full max-w-[1600px] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className={`flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4 ${theme.divider}`}>
-          <div>
-            <h2 className={`text-base font-bold ${theme.text}`}>Flow Comparison</h2>
-            <p className={`mt-0.5 text-xs ${theme.textSub}`}>
-              Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
-            </p>
+  const shell = (
+    <>
+      <div className={`flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4 ${theme.divider}`}>
+        <div>
+          <h2 className={`text-base font-bold ${theme.text}`}>Flow Comparison</h2>
+          <p className={`mt-0.5 text-xs ${theme.textSub}`}>
+            Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
+          </p>
+        </div>
+        <button type="button" onClick={onClose}
+          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${btnGhost}`}>
+          {isPage ? "Close tab" : "Close"}
+        </button>
+      </div>
+
+      <div className={`flex flex-wrap items-end gap-3 border-b px-5 py-3 ${theme.divider}`}>
+        <div className="flex flex-col gap-1">
+          <span className={`text-[11px] font-semibold ${theme.textSub}`}>Period</span>
+          <div className={`flex overflow-hidden rounded-lg border ${d ? "border-[#1e3052]" : "border-slate-300"}`}>
+            {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => (
+              <button key={p.id} type="button" onClick={() => applyPeriodPreset(p.id)}
+                className={`px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  activePeriods.includes(p.id) ? "bg-blue-600 text-white"
+                    : d ? "text-slate-300 hover:bg-[#1e3052]/60" : "text-slate-600 hover:bg-slate-100"
+                }`}>
+                {p.label}
+              </button>
+            ))}
           </div>
-          <button type="button" onClick={onClose}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${btnGhost}`}>
-            Close
-          </button>
         </div>
 
-        <div className={`flex flex-wrap items-end gap-3 border-b px-5 py-3 ${theme.divider}`}>
-          <div className="flex flex-col gap-1">
-            <span className={`text-[11px] font-semibold ${theme.textSub}`}>Period</span>
-            <div className={`flex overflow-hidden rounded-lg border ${d ? "border-[#1e3052]" : "border-slate-300"}`}>
-              {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => (
-                <button key={p.id} type="button" onClick={() => applyPeriodPreset(p.id)}
-                  className={`px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    activePeriods.includes(p.id) ? "bg-blue-600 text-white"
-                      : d ? "text-slate-300 hover:bg-[#1e3052]/60" : "text-slate-600 hover:bg-slate-100"
-                  }`}>
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
+        <label className="flex flex-col gap-1">
+          <span className={`text-[11px] font-semibold ${theme.textSub}`}>From</span>
+          <select className={selectCls} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
+            {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
+          </select>
+        </label>
 
-          <label className="flex flex-col gap-1">
-            <span className={`text-[11px] font-semibold ${theme.textSub}`}>From</span>
-            <select className={selectCls} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
-              {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
-            </select>
-          </label>
+        <label className="flex flex-col gap-1">
+          <span className={`text-[11px] font-semibold ${theme.textSub}`}>To</span>
+          <select className={selectCls} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
+            {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
+          </select>
+        </label>
 
-          <label className="flex flex-col gap-1">
-            <span className={`text-[11px] font-semibold ${theme.textSub}`}>To</span>
-            <select className={selectCls} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
-              {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
-            </select>
-          </label>
+        <label className="flex flex-col gap-1">
+          <span className={`text-[11px] font-semibold ${theme.textSub}`}>Type</span>
+          <select className={selectCls} value={selectedType ?? ""}
+            onChange={(e) => handleTypeChange(e.target.value)}>
+            {types.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+      </div>
 
-          <label className="flex flex-col gap-1">
-            <span className={`text-[11px] font-semibold ${theme.textSub}`}>Type</span>
-            <select className={selectCls} value={selectedType ?? ""}
-              onChange={(e) => handleTypeChange(e.target.value)}>
-              {types.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-          </label>
-        </div>
-
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          {!nodes.length ? (
-            <p className={`px-5 py-5 text-sm ${theme.textSub}`}>
-              No locations found for the selected type. Upload manual-count CSVs and run DB Check first.
-            </p>
-          ) : (
-            <BtFlowCompareMap
-              key={mapSessionKey}
-              pins={mapPins}
-              setPins={setMapPins}
-              cells={cells}
-              nodeSlots={nodeSlots}
-              labels={labels}
-              pinDisplayNames={pinDisplayNames}
-              setLabels={setLabels}
-              setCells={setCells}
-              setNodeSlots={setNodeSlots}
-              setNodeKeys={setNodeKeys}
-              selectedKeys={selectedKeys}
-              toggleNodeSelection={toggleNodeSelection}
-              onAddPin={handleAddPin}
-              onScopeBoundsUpdated={handleScopeBoundsUpdated}
-              onRemovePin={handleRemovePin}
-              onPinNameChange={handlePinNameChange}
-              iteratePairs={iteratePairs}
-              onRequestClear={() => setShowClearConfirm(true)}
-              canClear={mapPins.length > 0}
-              projectId={projectId}
-              fileLocIndexes={fileLocIndexes}
-              theme={theme}
-              d={d}
-            />
-          )}
-        </div>
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {!nodes.length ? (
+          <p className={`px-5 py-5 text-sm ${theme.textSub}`}>
+            No locations found for the selected type. Upload manual-count CSVs and run DB Check first.
+          </p>
+        ) : (
+          <BtFlowCompareMap
+            key={mapSessionKey}
+            pins={mapPins}
+            setPins={setMapPins}
+            cells={cells}
+            nodeSlots={nodeSlots}
+            labels={labels}
+            pinDisplayNames={pinDisplayNames}
+            setLabels={setLabels}
+            setCells={setCells}
+            setNodeSlots={setNodeSlots}
+            setNodeKeys={setNodeKeys}
+            selectedKeys={selectedKeys}
+            toggleNodeSelection={toggleNodeSelection}
+            onAddPin={handleAddPin}
+            onScopeBoundsUpdated={handleScopeBoundsUpdated}
+            onRemovePin={handleRemovePin}
+            onPinNameChange={handlePinNameChange}
+            iteratePairs={iteratePairs}
+            onRequestClear={() => setShowClearConfirm(true)}
+            canClear={mapPins.length > 0}
+            projectId={projectId}
+            fileLocIndexes={fileLocIndexes}
+            fillViewport={isPage}
+            theme={theme}
+            d={d}
+          />
+        )}
       </div>
 
       {showClearConfirm && (
@@ -1088,6 +1082,28 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d 
           }}
         />
       )}
+    </>
+  );
+
+  if (isPage) {
+    return (
+      <div className={`flex h-screen w-screen flex-col overflow-hidden ${theme.bg}`}>
+        {shell}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden p-4 sm:p-6"
+      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(3px)" }}
+    >
+      <div
+        className={`flex h-[92vh] w-full max-w-[1600px] flex-col overflow-hidden rounded-2xl border shadow-2xl ${theme.card}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {shell}
+      </div>
     </div>
   );
 }
