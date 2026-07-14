@@ -1,4 +1,6 @@
 import { extractProjectCodeFromFileName, getExtension, isLocationsListExcel } from "./uploadClassification.js";
+import { fetchBtAllFlow } from "../api/ops.js";
+import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 
 /**
  * Validate a picked/dropped file for the Locations List upload modal.
@@ -106,6 +108,47 @@ export function applyBtFlowCompareAuth(authToken) {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Keep the latest GCS-append version of each logical CSV (Cars-001(11) over (10)).
+ * @param {object[]} files
+ */
+export function latestBtAllFlowFiles(files) {
+  const list = Array.isArray(files) ? files : [];
+  if (!list.length) return [];
+  const snapshots = buildUploadSnapshots(list.map((f) => f.created_at));
+  if (!snapshots.length) return list;
+  return filterFilesAsOfSnapshot(list, {
+    nameOf: (f) => f.file_name,
+    createdAtOf: (f) => f.created_at,
+    snapshotEpoch: snapshots[0].epoch,
+    collapseGcsAppend: true,
+  });
+}
+
+/**
+ * Load project-wide BT series for All Flow (every loc index).
+ * Independent of Analytics Explorer's location_id filter.
+ * Falls back to `fallbackFiles` when the API fails or returns nothing.
+ *
+ * @param {string} projectId
+ * @param {object[]} [fallbackFiles]
+ */
+export async function loadBtAllFlowFiles(projectId, fallbackFiles = []) {
+  const fallback = latestBtAllFlowFiles(fallbackFiles);
+  const pid = String(projectId || "").trim();
+  if (!pid) return fallback;
+  try {
+    const payload = await fetchBtAllFlow(pid);
+    if (payload?.ok === false && !Array.isArray(payload?.files)) {
+      return fallback;
+    }
+    const files = latestBtAllFlowFiles(payload?.files);
+    return files.length ? files : fallback;
+  } catch {
+    return fallback;
   }
 }
 

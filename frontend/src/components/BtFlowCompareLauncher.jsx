@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectLocations } from "../api/ops.js";
 import { hasLocationsListStreetData } from "../lib/flowCompareCore.js";
-import { openBtFlowCompareStandaloneTab } from "../lib/btFlowCompareLaunch.js";
+import {
+  loadBtAllFlowFiles,
+  openBtFlowCompareStandaloneTab,
+} from "../lib/btFlowCompareLaunch.js";
 import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
 /**
  * "All Flow" entry point.
- * - Locations List already plotted (real street data in dim_loc) → open the
- *   standalone All Flow page in a new tab with the currently loaded files.
+ * - Locations List already plotted (real street data in dim_loc) → fetch the
+ *   full project BT series (all loc indexes), then open standalone All Flow.
+ *   Intentionally ignores Analytics Explorer's location filter so pins 002+
+ *   still have data when the explorer search was scoped to 001.
  * - No Locations List yet → show an upload modal first; once plotted, the
- *   modal reveals its own "Open All Flow" button (same new-tab behavior).
+ *   modal reveals its own "Open All Flow" button (same full-project fetch).
  */
 export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   const [hasLocationsList, setHasLocationsList] = useState(null); // null = unknown/loading
@@ -26,7 +31,6 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       const payload = await fetchProjectLocations(projectId);
       setHasLocationsList(hasLocationsListStreetData(payload?.locations));
     } catch {
-      // Unknown on error — let the click handler re-check rather than block the button.
       setHasLocationsList(null);
     } finally {
       setChecking(false);
@@ -36,6 +40,16 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   useEffect(() => {
     refreshLocationsListStatus();
   }, [refreshLocationsListStatus]);
+
+  const openAllFlow = useCallback(async () => {
+    setChecking(true);
+    try {
+      const allFiles = await loadBtAllFlowFiles(projectId, files);
+      openBtFlowCompareStandaloneTab({ projectId, files: allFiles });
+    } finally {
+      setChecking(false);
+    }
+  }, [projectId, files]);
 
   const onClick = useCallback(async () => {
     let known = hasLocationsList;
@@ -52,11 +66,11 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       }
     }
     if (known) {
-      openBtFlowCompareStandaloneTab({ projectId, files });
+      await openAllFlow();
     } else {
       setUploadModalOpen(true);
     }
-  }, [hasLocationsList, projectId, files]);
+  }, [hasLocationsList, projectId, openAllFlow]);
 
   return (
     <>
@@ -64,7 +78,7 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
         type="button"
         onClick={onClick}
         disabled={checking}
-        title="Open the All Flow intersection map in a new tab"
+        title="Open All Flow for the whole project in a new tab"
         className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
           checking
             ? theme.btnDisabled
