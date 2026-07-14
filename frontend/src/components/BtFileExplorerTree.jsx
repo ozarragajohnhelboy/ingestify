@@ -99,7 +99,7 @@ function FolderRow({ name, depth, open, onToggle, d }) {
           d ? "text-slate-300" : "text-slate-600"
         }`}
       >
-        <FolderIcon open={open} className={`h-3.5 w-3.5 shrink-0 ${d ? "text-blue-400" : "text-blue-500"}`} />
+        <FolderIcon open={open} className="h-3.5 w-3.5 shrink-0 text-amber-400" />
         <span className="truncate">{name}</span>
       </button>
     </div>
@@ -124,7 +124,7 @@ function FileRow({ name, depth, selected, onSelect, d }) {
             : "text-slate-600 hover:bg-slate-200/70"
       }`}
     >
-      <FileIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />
+      <FileIcon className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
       <span className="truncate">{name}</span>
     </button>
   );
