@@ -201,9 +201,14 @@ function formatIntervalTime(label) {
   return (label || "").split(" ")[1] || label || "";
 }
 
+/** Zero-count cell fill — match TRJ Overview heatmaps (soft green, not full heat). */
+function heatZeroCellBg(d) {
+  return d ? "rgba(34,197,94,0.28)" : "#dcfce7";
+}
+
 function heatCellColor(value, maxVal, d) {
   if (value == null) return missingCellBg(d);
-  return heatTrafficColor(value, maxVal);
+  return heatTrafficColor(value, maxVal) ?? heatZeroCellBg(d);
 }
 
 function heatCellTextColor(value, maxVal, d) {

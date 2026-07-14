@@ -4,6 +4,7 @@ import {
   readBtFlowCompareStandaloneToken,
   consumeBtFlowCompareStandaloneData,
   applyBtFlowCompareAuth,
+  latestBtAllFlowFiles,
   validateLocationsListPick,
 } from "@/lib/btFlowCompareLaunch.js";
 
@@ -42,6 +43,21 @@ describe("validateLocationsListPick", () => {
     expect(result.file).toBe(file);
     expect(result.error).toBeUndefined();
     expect(result.errorKind).toBeUndefined();
+  });
+});
+
+describe("latestBtAllFlowFiles", () => {
+  it("keeps only the newest GCS-append version per logical file", () => {
+    const files = [
+      { file_name: "26-450017 Cars-001(11).csv", created_at: "2026-07-14T03:28:00+08:00" },
+      { file_name: "26-450017 Cars-001(10).csv", created_at: "2026-07-13T02:00:00+08:00" },
+      { file_name: "26-450017 Cars-002(11).csv", created_at: "2026-07-14T03:28:05+08:00" },
+    ];
+    const latest = latestBtAllFlowFiles(files);
+    expect(latest.map((f) => f.file_name)).toEqual([
+      "26-450017 Cars-001(11).csv",
+      "26-450017 Cars-002(11).csv",
+    ]);
   });
 });
 
@@ -101,6 +117,7 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
     const ok = openBtFlowCompareStandaloneTab({
       projectId: "26-450017",
       files: [{ file_name: "26-450017 Cars-001.csv" }],
+      loadAllLocations: true,
     });
     expect(ok).toBe(true);
     expect(opened).toHaveLength(1);
@@ -116,6 +133,7 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
     expect(data).toEqual({
       projectId: "26-450017",
       files: [{ file_name: "26-450017 Cars-001.csv" }],
+      loadAllLocations: true,
       authToken: "test-jwt-token",
     });
     expect(applyBtFlowCompareAuth(data.authToken)).toBe(true);
