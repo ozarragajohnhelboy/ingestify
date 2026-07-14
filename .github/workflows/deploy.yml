@@ -105,6 +105,7 @@ jobs:
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
       DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
       BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
+      RUN_MIGRATIONS: ${{ vars.RUN_MIGRATIONS }}
     steps:
       - uses: actions/checkout@v4
       - uses: shimataro/ssh-key-action@v2
@@ -145,6 +146,7 @@ jobs:
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
       DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
       BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
+      RUN_MIGRATIONS: ${{ vars.RUN_MIGRATIONS }}
     steps:
       - uses: actions/checkout@v4
       - uses: shimataro/ssh-key-action@v2
@@ -185,6 +187,7 @@ jobs:
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
       DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
       BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
+      RUN_MIGRATIONS: ${{ vars.RUN_MIGRATIONS }}
     steps:
       - uses: actions/checkout@v4
       - uses: shimataro/ssh-key-action@v2
@@ -225,6 +228,7 @@ jobs:
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
       DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
       BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
+      RUN_MIGRATIONS: ${{ vars.RUN_MIGRATIONS }}
     steps:
       - uses: actions/checkout@v4
       - uses: shimataro/ssh-key-action@v2
