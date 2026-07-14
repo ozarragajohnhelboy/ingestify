@@ -11,6 +11,7 @@ concurrency:
 permissions:
   contents: read
   deployments: write
+  issues: write
 
 jobs:
   build:
@@ -120,9 +121,23 @@ jobs:
           environment: dev
           version: ${{ needs.build.outputs.version }}
 
+  approve-test:
+    name: Approve TEST
+    needs: [build, deploy-dev]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for Manual Approval
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ozarragajohn
+          minimum-approvals: 1
+          issue-title: "Deploying version ${{ needs.build.outputs.version }} to TEST"
+          issue-body: "Please review the dev deployment and reply with 'approve' or 'deny' to proceed."
+
   deploy-test:
     name: Deploy TEST
-    needs: [build, deploy-dev]
+    needs: [build, deploy-dev, approve-test]
     runs-on: [self-hosted, Linux, X64]
     environment: test
     env:
@@ -146,9 +161,23 @@ jobs:
           environment: test
           version: ${{ needs.build.outputs.version }}
 
+  approve-uat:
+    name: Approve UAT
+    needs: [build, deploy-test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for Manual Approval
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ozarragajohn
+          minimum-approvals: 1
+          issue-title: "Deploying version ${{ needs.build.outputs.version }} to UAT"
+          issue-body: "Please review the test deployment and reply with 'approve' or 'deny' to proceed."
+
   deploy-uat:
     name: Deploy UAT
-    needs: [build, deploy-test]
+    needs: [build, deploy-test, approve-uat]
     runs-on: [self-hosted, Linux, X64]
     environment: uat
     env:
@@ -172,9 +201,23 @@ jobs:
           environment: uat
           version: ${{ needs.build.outputs.version }}
 
+  approve-prod:
+    name: Approve PROD
+    needs: [build, deploy-uat]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for Manual Approval
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: gsun-core
+          minimum-approvals: 1
+          issue-title: "Deploying version ${{ needs.build.outputs.version }} to PROD"
+          issue-body: "Please review the UAT deployment and reply with 'approve' or 'deny' to proceed."
+
   deploy-prod:
     name: Deploy PROD
-    needs: [build, deploy-uat]
+    needs: [build, deploy-uat, approve-prod]
     runs-on: [self-hosted, Linux, X64]
     environment: prod
     env:
