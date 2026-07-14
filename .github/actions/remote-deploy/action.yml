@@ -19,6 +19,10 @@ runs:
           echo "::error::Set Variables DEPLOY_SSH_HOST and DEPLOY_APP_DIR on GitHub Environment (${{ inputs.environment }})."
           exit 1
         fi
+        if [ ! -f docker-images.tar ]; then
+          echo "::error::docker-images.tar not found. Re-run the build job."
+          exit 1
+        fi
 
     - name: Sync app to server
       shell: bash
@@ -51,21 +55,56 @@ runs:
     - name: Rolling deploy on server
       id: deploy
       shell: bash
+      env:
+        RUN_MIGRATIONS: ${{ env.RUN_MIGRATIONS }}
       run: |
         scp -o StrictHostKeyChecking=no docker-images.tar "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}:${DEPLOY_APP_DIR}/docker-images.tar"
-        ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
-          set -euo pipefail
-          cd ${DEPLOY_APP_DIR}
-          docker load -i docker-images.tar
-          rm -f docker-images.tar
-          docker compose -f docker-compose.yml --profile migrate run --rm --no-build migrate
-          docker compose -f docker-compose.yml --profile pubsub up -d --no-build --wait auth-server
-          docker compose -f docker-compose.yml --profile pubsub up -d --no-build --wait backend
-          docker compose -f docker-compose.yml --profile pubsub up -d --no-build --wait pubsub-worker
-          docker compose -f docker-compose.yml --profile pubsub up -d --no-build frontend
-          docker compose -f docker-compose.yml --profile pubsub up -d --no-build apache
-          docker image prune -f
-        EOF
+        ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
+          "DEPLOY_APP_DIR='${DEPLOY_APP_DIR}' RUN_MIGRATIONS='${RUN_MIGRATIONS:-}' VERSION='${{ inputs.version }}' bash -s" << 'REMOTE'
+        set -euo pipefail
+        cd "${DEPLOY_APP_DIR}"
+        export COMPOSE_DOCKER_CLI_BUILD=0
+        COMPOSE=(docker compose -f docker-compose.yml)
+
+        echo "Deploy ${VERSION} | compose: $("${COMPOSE[@]}" version --short 2>/dev/null || docker compose version --short)"
+        docker load -i docker-images.tar
+        rm -f docker-images.tar
+
+        wait_healthy() {
+          local svc="$1" timeout="${2:-180}" elapsed=0 cid status
+          while [ "$elapsed" -lt "$timeout" ]; do
+            cid=$("${COMPOSE[@]}" --profile pubsub ps -q "$svc" 2>/dev/null || true)
+            if [ -n "$cid" ]; then
+              status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' "$cid" 2>/dev/null || echo missing)
+              [ "$status" = "healthy" ] || [ "$status" = "running" ] && return 0
+              [ "$status" = "unhealthy" ] && return 1
+            fi
+            sleep 5
+            elapsed=$((elapsed + 5))
+          done
+          echo "::error::Timed out waiting for ${svc}"
+          return 1
+        }
+
+        roll_up() {
+          local svc="$1" wait="${2:-0}"
+          "${COMPOSE[@]}" --profile pubsub up -d --no-deps "$svc"
+          [ "$wait" = "1" ] && wait_healthy "$svc"
+        }
+
+        if [ "${RUN_MIGRATIONS}" = "true" ]; then
+          "${COMPOSE[@]}" --profile migrate run --rm -T migrate
+        else
+          echo "RUN_MIGRATIONS is not true; skipping migrations."
+        fi
+
+        roll_up auth-server 1
+        roll_up backend 1
+        roll_up pubsub-worker 1
+        roll_up frontend 0
+        roll_up apache 0
+        docker image prune -f
+        REMOTE
 
     - name: Verify deployment
       shell: bash
@@ -78,7 +117,7 @@ runs:
         EOF
 
     - name: Collect diagnostics on failure
-      if: failure() && steps.deploy.outcome != 'success'
+      if: failure()
       shell: bash
       run: |
         ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF || true
