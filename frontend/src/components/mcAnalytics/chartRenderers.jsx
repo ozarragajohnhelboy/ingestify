@@ -434,16 +434,18 @@ export function createChartRenderers(theme) {
     }));
     const hasNullBars = nullCount > 0;
     const hasNegativeBars = negativeCount > 0;
+    // Ceil domain max so Recharts does not emit float ticks like 11.200000000000001
+    // (narrow axis + overflow clips those to look like "0001").
     const barYDomain = valueExtents.min < 0
       ? yDomain
-      : [0, Math.max(valueExtents.absMax, nullDisplayValue) * 1.12];
+      : [0, Math.ceil(Math.max(valueExtents.absMax, nullDisplayValue) * 1.12)];
     return (
       <>
         {scrollChart(() => (
           <BarChart data={barData} margin={labeledMargin}>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
             <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-            <YAxis domain={barYDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+            <YAxis domain={barYDomain} allowDecimals={false} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
             <Tooltip {...instantTooltipProps} content={(props) => {
               if (!props.active || !props.payload?.length) return null;
               const origRow = data.find((r) => r[labelKey] === props.label);

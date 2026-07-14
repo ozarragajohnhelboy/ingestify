@@ -79,9 +79,11 @@ function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") 
       || row?.run_trans_id
       || "active-trans",
     );
+    // Volume DB rows are one per (interval, lane[, movement]) — two-tube PRN
+    // intentionally stores lane 1 and lane 2 at the same interval_start.
     const duplicateScope = kind === "class"
       ? `${ts}|${String(mcClassDirectionFromRow(row) ?? "")}|${String(row.types?.[0] ?? "")}`
-      : `${ts}`;
+      : `${ts}|${row.lane ?? ""}|${row.movement ?? ""}`;
     const key = `${versionScope}|${duplicateScope}`;
     if (seenKeys.has(key)) {
       duplicateTimestamps.push({
@@ -196,12 +198,17 @@ function buildDataQualityFromValidationReport(
   const suddenRiseCount = suddenShiftMetrics.rises.length;
   const suddenDropCount = suddenShiftMetrics.drops.length;
   const flatlineCount = suddenShiftMetrics.flatlines?.length || 0;
+  const hasDbRows = Array.isArray(rawRows) && rawRows.length > 0;
 
-  const duplicateTimestamps = mergeQualityDetailRows(
-    sourceIssues.duplicateTimestamps,
-    kind === "class" ? [] : rowDetails.duplicateTimestamps,
-    (row) => `${row.label || row.timestamp || ""}|${row.lane ?? ""}`,
-  );
+  // Prefer DB rows whenever available so multi-day PRN lane pairs and day
+  // rollovers are judged from persisted interval_start values, not file re-parse.
+  const duplicateTimestamps = hasDbRows
+    ? rowDetails.duplicateTimestamps
+    : mergeQualityDetailRows(
+      sourceIssues.duplicateTimestamps,
+      [],
+      (row) => `${row.label || row.timestamp || ""}|${row.lane ?? ""}|${row.movement ?? ""}`,
+    );
   const missingTimestampRows = mergeQualityDetailRows(
     sourceIssues.missingTimestampRows,
     rowDetails.missingTimestampRows,
@@ -274,12 +281,11 @@ function buildDataQualityFromValidationReport(
 
   const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
   const reportDuplicateCount = Number(details.duplicate_timestamp_count);
-  const duplicateCount = duplicateTimestamps.length > 0
+  const duplicateCount = hasDbRows
     ? duplicateTimestamps.length
-    : Math.max(
-      Number.isFinite(reportDuplicateCount) ? reportDuplicateCount : 0,
-      kind === "class" ? 0 : rowDetails.duplicateTimestamps.length,
-    );
+    : (duplicateTimestamps.length > 0
+      ? duplicateTimestamps.length
+      : (Number.isFinite(reportDuplicateCount) ? reportDuplicateCount : 0));
   const missingDataRows = includeMissingTimestampRowsInMissingData(
     mergeQualityDetailRows(
       sourceIssues.missingDataRows,
