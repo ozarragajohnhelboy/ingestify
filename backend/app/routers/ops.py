@@ -486,6 +486,47 @@ def _bt_dashboard_payload(
     )
 
 
+def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, Any]:
+    """All BT CSV source files for a project — not scoped to one loc_index.
+
+    Used by All Flow so map pins for every location (001, 002, …) have data even
+    when the Analytics Explorer search was narrowed to a single location id.
+    """
+    engine = get_engine()
+    if engine is None:
+        return {"ok": False, "files": [], "error": "Database is not configured."}
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT
+                  COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
+                  d.trans_id::text,
+                  d.created_at
+                FROM dim_job_trans d
+                WHERE d.proj_id = :proj_id
+                  AND d.source = 'csv'
+                  AND d.trans_type = 'source_file'
+                ORDER BY d.created_at DESC
+                LIMIT :row_limit
+                """
+            ),
+            {
+                "proj_id": proj_id,
+                "row_limit": _ANALYTICS_EXPLORER_FILE_LIMIT,
+            },
+        ).fetchall()
+    source_file_versions = _bt_plottable_source_file_versions(rows)
+    if not source_file_versions:
+        return {"ok": False, "files": [], "error": "No matching BT uploads found."}
+    return get_data_visual_series(
+        project_code=project_code,
+        destination_prefix="",
+        object_names=[version["object_name"] for version in source_file_versions],
+        source_files=source_file_versions,
+    )
+
+
 @router.get("/auth-status")
 def auth_status() -> dict:
     """Public deploy check — which auth middleware is active (no secrets)."""
@@ -735,6 +776,39 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
         )
 
     return ProjectLocationsResponse(project_id=str(project_row[1]), locations=locations)
+
+
+@router.get("/bt-all-flow")
+def get_bt_all_flow(project_id: str) -> dict[str, Any]:
+    """Project-wide BT Data Visual series for All Flow (every location index).
+
+    Independent of Analytics Explorer's location_id filter — pin 002/003/… keep
+    their series even when the explorer search was scoped to 001.
+    """
+    project_code = str(project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    with engine.connect() as conn:
+        project_row = conn.execute(
+            text(
+                """
+                SELECT p.proj_id, p.project_code
+                FROM dim_proj p
+                WHERE LOWER(COALESCE(p.project_code, '')) = LOWER(:project_id)
+                LIMIT 1
+                """
+            ),
+            {"project_id": project_code},
+        ).fetchone()
+        if not project_row:
+            raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found in dim_proj.")
+
+    return _bt_all_locations_payload(project_code=str(project_row[1]), proj_id=project_row[0])
 
 
 class McRawFileResponse(BaseModel):

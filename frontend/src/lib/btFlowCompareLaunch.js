@@ -1,4 +1,6 @@
 import { extractProjectCodeFromFileName, getExtension, isLocationsListExcel } from "./uploadClassification.js";
+import { fetchBtAllFlow } from "../api/ops.js";
+import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 
 /**
  * Validate a picked/dropped file for the Locations List upload modal.
@@ -110,11 +112,55 @@ export function applyBtFlowCompareAuth(authToken) {
 }
 
 /**
- * Store the current Flow Compare data and open the standalone page in a new tab.
- * @param {{ projectId: string; files: object[] }} data
- * @returns {boolean} true if the tab was opened, false if the data could not be stored
+ * Keep the latest GCS-append version of each logical CSV (Cars-001(11) over (10)).
+ * @param {object[]} files
  */
-export function openBtFlowCompareStandaloneTab({ projectId, files }) {
+export function latestBtAllFlowFiles(files) {
+  const list = Array.isArray(files) ? files : [];
+  if (!list.length) return [];
+  const snapshots = buildUploadSnapshots(list.map((f) => f.created_at));
+  if (!snapshots.length) return list;
+  return filterFilesAsOfSnapshot(list, {
+    nameOf: (f) => f.file_name,
+    createdAtOf: (f) => f.created_at,
+    snapshotEpoch: snapshots[0].epoch,
+    collapseGcsAppend: true,
+  });
+}
+
+/**
+ * Load project-wide BT series for All Flow (every loc index).
+ * Independent of Analytics Explorer's location_id filter.
+ * Falls back to `fallbackFiles` when the API fails or returns nothing.
+ *
+ * @param {string} projectId
+ * @param {object[]} [fallbackFiles]
+ */
+export async function loadBtAllFlowFiles(projectId, fallbackFiles = []) {
+  const fallback = latestBtAllFlowFiles(fallbackFiles);
+  const pid = String(projectId || "").trim();
+  if (!pid) return fallback;
+  try {
+    const payload = await fetchBtAllFlow(pid);
+    if (payload?.ok === false && !Array.isArray(payload?.files)) {
+      return fallback;
+    }
+    const files = latestBtAllFlowFiles(payload?.files);
+    return files.length ? files : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Store the current Flow Compare handoff and open the standalone page in a new tab.
+ * Must stay synchronous after the user click (no await before window.open) or
+ * browsers will block the popup.
+ *
+ * @param {{ projectId: string; files?: object[]; loadAllLocations?: boolean }} data
+ * @returns {boolean}
+ */
+export function openBtFlowCompareStandaloneTab({ projectId, files, loadAllLocations = false }) {
   const token = newToken();
   try {
     pruneExpiredHandoffs(localStorage);
@@ -123,6 +169,7 @@ export function openBtFlowCompareStandaloneTab({ projectId, files }) {
       JSON.stringify({
         projectId,
         files: files || [],
+        loadAllLocations: Boolean(loadAllLocations),
         authToken: readCurrentJwt(),
         storedAt: Date.now(),
       }),
@@ -136,6 +183,8 @@ export function openBtFlowCompareStandaloneTab({ projectId, files }) {
   url.hash = "";
   url.searchParams.set(FLOW_COMPARE_PARAM, "1");
   url.searchParams.set(TOKEN_PARAM, token);
+  // noopener makes window.open() return null even when the tab opens successfully
+  // — do not treat a null handle as a blocked popup.
   window.open(url.toString(), "_blank", "noopener,noreferrer");
   return true;
 }
@@ -161,6 +210,7 @@ export function consumeBtFlowCompareStandaloneData(token) {
     return {
       projectId: parsed.projectId || "",
       files: Array.isArray(parsed.files) ? parsed.files : [],
+      loadAllLocations: Boolean(parsed.loadAllLocations),
       authToken: parsed.authToken || "",
     };
   } catch {

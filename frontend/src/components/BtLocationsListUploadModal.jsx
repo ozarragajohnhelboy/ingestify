@@ -219,7 +219,12 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
   }, [file, busy, projectId]);
 
   const onOpenAllFlow = useCallback(() => {
-    openBtFlowCompareStandaloneTab({ projectId, files });
+    // Sync open — new tab loads full-project data itself (avoids popup blockers).
+    openBtFlowCompareStandaloneTab({
+      projectId,
+      files,
+      loadAllLocations: true,
+    });
     onClose?.();
   }, [projectId, files, onClose]);
 
