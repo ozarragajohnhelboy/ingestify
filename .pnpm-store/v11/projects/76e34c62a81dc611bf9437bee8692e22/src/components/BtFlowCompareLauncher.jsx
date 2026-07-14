@@ -1,0 +1,93 @@
+import { useCallback, useEffect, useState } from "react";
+import { fetchProjectLocations } from "../api/ops.js";
+import { hasLocationsListStreetData } from "../lib/flowCompareCore.js";
+import { openBtFlowCompareStandaloneTab } from "../lib/btFlowCompareLaunch.js";
+import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
+
+/**
+ * "All Flow" entry point.
+ * - Locations List already plotted (real street data in dim_loc) → open the
+ *   standalone All Flow page in a new tab with the currently loaded files.
+ * - No Locations List yet → show an upload modal first; once plotted, the
+ *   modal reveals its own "Open All Flow" button (same new-tab behavior).
+ */
+export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
+  const [hasLocationsList, setHasLocationsList] = useState(null); // null = unknown/loading
+  const [checking, setChecking] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+
+  const refreshLocationsListStatus = useCallback(async () => {
+    if (!projectId) {
+      setHasLocationsList(null);
+      return;
+    }
+    setChecking(true);
+    try {
+      const payload = await fetchProjectLocations(projectId);
+      setHasLocationsList(hasLocationsListStreetData(payload?.locations));
+    } catch {
+      // Unknown on error — let the click handler re-check rather than block the button.
+      setHasLocationsList(null);
+    } finally {
+      setChecking(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    refreshLocationsListStatus();
+  }, [refreshLocationsListStatus]);
+
+  const onClick = useCallback(async () => {
+    let known = hasLocationsList;
+    if (known == null) {
+      setChecking(true);
+      try {
+        const payload = await fetchProjectLocations(projectId);
+        known = hasLocationsListStreetData(payload?.locations);
+        setHasLocationsList(known);
+      } catch {
+        known = false;
+      } finally {
+        setChecking(false);
+      }
+    }
+    if (known) {
+      openBtFlowCompareStandaloneTab({ projectId, files });
+    } else {
+      setUploadModalOpen(true);
+    }
+  }, [hasLocationsList, projectId, files]);
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={checking}
+        title="Open the All Flow intersection map in a new tab"
+        className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+          checking
+            ? theme.btnDisabled
+            : d
+              ? "border-violet-700/60 text-violet-300 hover:bg-violet-950/40"
+              : "border-violet-300 text-violet-700 hover:bg-violet-50"
+        }`}
+      >
+        {checking ? "All Flow…" : "All Flow"}
+      </button>
+
+      {uploadModalOpen ? (
+        <BtLocationsListUploadModal
+          projectId={projectId}
+          files={files}
+          onClose={() => {
+            setUploadModalOpen(false);
+            refreshLocationsListStatus();
+          }}
+          theme={theme}
+          d={d}
+        />
+      ) : null}
+    </>
+  );
+}

@@ -65,7 +65,7 @@ export async function validateJobTransData(payload, requestId) {
 
 /**
  * DB-only TRJ validation for the latest completed ingest run.
- * @param {{ project_id: string; location_id: string; run_trans_id?: string | null }} payload
+ * @param {{ project_id: string; location_id: string; location_ids?: string[]; run_trans_id?: string | null; include_all_zones?: boolean }} payload
  * @param {string | undefined} requestId
  */
 export async function validateTrjJobTransData(payload, requestId) {
@@ -384,6 +384,7 @@ export async function settleBulkPlotItems(
  *   project_id: string;
  *   location_id: string;
  *   source_prefix?: string;
+ *   location_ids?: string[];
  * }} payload
  * @param {string | undefined} requestId
  * @param {(status: unknown) => void} [onProgress]

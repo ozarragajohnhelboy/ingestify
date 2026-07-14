@@ -1,0 +1,564 @@
+import { api } from "./client.js";
+import { chunkPlotItems, DEFAULT_PLOT_BULK_MAX_ITEMS } from "../lib/plotBulkChunks.js";
+import { withNetworkRetryWindow, isRetryableNetworkError } from "../lib/networkRetry.js";
+
+/** @param {string | undefined} requestId */
+function correlationHeaders(requestId) {
+  return requestId ? { "X-Request-ID": requestId } : {};
+}
+
+/**
+ * @param {unknown} err
+ * @returns {string}
+ */
+export function formatApiError(err) {
+  const d = err?.response?.data?.detail;
+  if (d && typeof d === "object" && !Array.isArray(d)) {
+    const message = d.message || d.error || JSON.stringify(d);
+    const rid = d.request_id;
+    return rid ? `${message} (request id: ${rid})` : String(message);
+  }
+  if (Array.isArray(d)) {
+    return d.map((x) => (typeof x === "object" ? x.msg || JSON.stringify(x) : String(x))).join("; ");
+  }
+  if (typeof d === "string") return d;
+  return err?.message || "Request failed.";
+}
+
+/**
+ * @param {string | undefined} requestId
+ * @returns {Promise<{ max_file_mb: number; max_total_mb: number; max_concurrent_resumable: number; plot_bulk_max_items: number; bucket: string }>}
+ */
+export async function fetchUploadLimits(requestId) {
+  const { data } = await api.get("/upload/limits", { headers: correlationHeaders(requestId) });
+  return data;
+}
+
+/**
+ * Validate manual-count CSV contents (same parser as DB plot).
+ * @param {{ object_name: string; content_b64: string; truncated?: boolean }[]} items
+ * @param {string | undefined} requestId
+ */
+export async function validateUploadCsvs(items, requestId) {
+  const { data } = await api.post(
+    "/upload/validate-csvs",
+    { items },
+    { headers: correlationHeaders(requestId), timeout: 120000 }
+  );
+  return data;
+}
+
+/**
+ * Post-upload tbl_job_trans validation (Part 2).
+ * @param {{ project_code: string; destination_prefix: string; object_names: string[] }} payload
+ * @param {string | undefined} requestId
+ */
+export async function validateJobTransData(payload, requestId) {
+  const fileCount = payload?.object_names?.length || 1;
+  const timeoutMs = Math.min(600000, 120000 + fileCount * 15000);
+  const { data } = await api.post("/upload/validate-job-trans", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: timeoutMs,
+  });
+  return data;
+}
+
+/**
+ * DB-only TRJ validation for the latest completed ingest run.
+ * @param {{ project_id: string; location_id: string; location_ids?: string[]; run_trans_id?: string | null; include_all_zones?: boolean }} payload
+ * @param {string | undefined} requestId
+ */
+export async function validateTrjJobTransData(payload, requestId) {
+  const { data } = await api.post("/trj-ingest/validate-job-trans", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 120000,
+  });
+  return data;
+}
+
+/**
+ * Download an ALG-style report of the latest TRJ ingest run (DB-only).
+ * Volume, Class, and Speed return .xlsx files. Triggers a browser download and
+ * resolves once the file has been saved.
+ * @param {{ kind?: "volume" | "class" | "speed"; project_id?: string; location_id?: string; run_trans_id?: string | null }} payload
+ * @param {string | undefined} requestId
+ * @param {{ onProgress?: (progress: { phase: string; loaded?: number; total?: number | null; percent?: number | null; lengthComputable?: boolean }) => void }} options
+ */
+export async function exportTrjReport(payload, requestId, options = {}) {
+  const kind = payload?.kind || "volume";
+  const onProgress = typeof options?.onProgress === "function" ? options.onProgress : null;
+  const response = await api.post(
+    "/trj-ingest/export",
+    { kind, ...payload },
+    // Speed is one row per trajectory and can be very large, so allow well past the
+    // default — the backend builds the whole file before the response returns.
+    {
+      headers: correlationHeaders(requestId),
+      responseType: "blob",
+      timeout: 600000,
+      onDownloadProgress: (event) => {
+        const loaded = Number(event?.loaded || 0);
+        const total = Number(event?.total || 0);
+        onProgress?.({
+          phase: "download",
+          loaded,
+          total: total > 0 ? total : null,
+          percent: total > 0 ? Math.min(100, (loaded / total) * 100) : null,
+          lengthComputable: total > 0,
+        });
+      },
+    }
+  );
+  const contentType = response.headers?.["content-type"] || "application/octet-stream";
+  const blob = new Blob([response.data], { type: contentType });
+  const disposition = response.headers?.["content-disposition"] || "";
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || `TRJ_${kind}.xlsx`;
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+  onProgress?.({
+    phase: "saving",
+    loaded: blob.size,
+    total: blob.size,
+    percent: 100,
+    lengthComputable: true,
+  });
+}
+
+/**
+ * Compare planned upload paths with objects already in GCS under destination_prefix.
+ *
+ * @param {{ destination_prefix: string; planned_paths: string[] }} payload
+ * @param {string | undefined} requestId
+ * @returns {Promise<UploadDiffResponse>}
+ */
+export async function fetchUploadDiff(payload, requestId) {
+  try {
+    const { data } = await api.post("/upload/diff", payload, {
+      headers: correlationHeaders(requestId),
+      timeout: 120000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
+ * @typedef {{ object_name: string; blob_name: string; size_bytes: number }} UploadDiffEntry
+ * @typedef {{
+ *   bucket: string;
+ *   prefix: string;
+ *   new_files: string[];
+ *   overwrites: UploadDiffEntry[];
+ *   removed: UploadDiffEntry[];
+ *   existing_paths?: string[];
+ *   upload_path_map?: Record<string, string>;
+ *   append_renames?: { planned_path: string; upload_path: string; blob_name: string }[];
+ * }} UploadDiffResponse
+ */
+
+/**
+ * Fetch tbl_job_trans time-series data grouped by movement for the Data Visual chart.
+ * @param {{ project_code: string; destination_prefix: string; object_names: string[] }} payload
+ * @param {string | undefined} requestId
+ */
+export async function fetchDataVisual(payload, requestId) {
+  const fileCount = payload?.object_names?.length || 1;
+  const timeoutMs = Math.min(600000, 60000 + fileCount * 10000);
+  const { data } = await api.post("/upload/data-visual", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: timeoutMs,
+  });
+  return data;
+}
+
+/**
+ * Group already-uploaded CSV paths by their derived BT-* vehicle type (folder in the
+ * upload path, or the vehicle-name token in the filename). No hardcoded vehicle list —
+ * the returned groups are whatever valid CSV names/folders were actually uploaded.
+ * @param {{ object_names: string[] }} payload
+ * @param {string | undefined} requestId
+ * @returns {Promise<{ groups: { type_code: string; label: string; file_count: number; object_names: string[] }[]; request_id: string }>}
+ */
+export async function fetchCsvExportGroups(payload, requestId) {
+  const { data } = await api.post("/upload/csv-export-groups", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 60000,
+  });
+  return data;
+}
+
+/**
+ * Download the originally uploaded CSVs for the selected vehicle type(s) as a flat ZIP.
+ * Each CSV inside the ZIP is renamed to include that file's own header Start date.
+ * @param {{ destination_prefix: string; object_names: string[]; type_codes: string[]; project_code?: string }} payload
+ * @param {string | undefined} requestId
+ * @param {{ onProgress?: (progress: { phase: string; loaded?: number; total?: number | null; percent?: number | null; lengthComputable?: boolean }) => void }} options
+ */
+export async function exportBtCsvBundle(payload, requestId, options = {}) {
+  const onProgress = typeof options?.onProgress === "function" ? options.onProgress : null;
+  const response = await api.post("/upload/csv-export", payload, {
+    headers: correlationHeaders(requestId),
+    responseType: "blob",
+    timeout: 300000,
+    onDownloadProgress: (event) => {
+      const loaded = Number(event?.loaded || 0);
+      const total = Number(event?.total || 0);
+      onProgress?.({
+        phase: "download",
+        loaded,
+        total: total > 0 ? total : null,
+        percent: total > 0 ? Math.min(100, (loaded / total) * 100) : null,
+        lengthComputable: total > 0,
+      });
+    },
+  });
+  const contentType = response.headers?.["content-type"] || "application/zip";
+  const blob = new Blob([response.data], { type: contentType });
+  const disposition = response.headers?.["content-disposition"] || "";
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || "BT Export.zip";
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+  onProgress?.({
+    phase: "saving",
+    loaded: blob.size,
+    total: blob.size,
+    percent: 100,
+    lengthComputable: true,
+  });
+  const skippedCount = Number(response.headers?.["x-export-skipped-count"] || 0);
+  return { filename, skippedCount };
+}
+
+/**
+ * Remove files from GCS (and plotted CSV rows from DB) that are no longer in the upload batch.
+ *
+ * @param {{ destination_prefix: string; object_names: string[]; project_code?: string | null }} payload
+ * @param {string | undefined} requestId
+ */
+export async function removeUploadOrphans(payload, requestId) {
+  try {
+    const { data } = await api.post("/upload/remove-orphans", payload, {
+      headers: correlationHeaders(requestId),
+      timeout: 300000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
+ * @param {{
+ *   destination_prefix: string;
+ *   object_name: string;
+ *   content_type: string;
+ *   size_bytes: number;
+ *   upload_origin?: string | null;
+ * }} payload
+ * @param {string | undefined} requestId
+ */
+export async function initResumableUpload(payload, requestId, options = {}) {
+  const { onNetworkWait } = options;
+  return withNetworkRetryWindow(
+    async () => {
+      const { data } = await api.post("/upload/resumable/init", payload, {
+        headers: correlationHeaders(requestId),
+      });
+      return data;
+    },
+    { onWaiting: onNetworkWait, isRetryable: isRetryableNetworkError }
+  );
+}
+
+/**
+ * @param {FormData} formData
+ * @param {string | undefined} requestId
+ */
+export const uploadFolderMultipart = (formData, requestId) =>
+  api
+    .post("/upload", formData, {
+      headers: { ...correlationHeaders(requestId) },
+    })
+    .then((r) => r.data);
+
+/**
+ * Plot many BT files via sync bulk ingest (ingestify-aligned, TRJ-style).
+ * @param {{ destination_prefix: string; plot_project_code?: string | null; items: object[] }} payload
+ * @param {string | undefined} requestId
+ */
+export async function plotUploadedFilesBulk(payload, requestId) {
+  try {
+    const { data } = await api.post("/upload/plot/bulk", payload, {
+      headers: correlationHeaders(requestId),
+      timeout: 60 * 60 * 1000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
+ * Plot many BT files after upload (chunked sync bulk requests).
+ * @param {object[]} plotItems
+ * @param {string} destinationPrefix
+ * @param {string | null} plotProjectCode
+ * @param {string | undefined} requestId
+ * @param {{ onProgress?: Function; plotBulkMaxItems?: number }} [options]
+ */
+export async function settleBulkPlotItems(
+  plotItems,
+  destinationPrefix,
+  plotProjectCode,
+  requestId,
+  options = {}
+) {
+  const onProgress = options.onProgress;
+  if (!plotItems?.length) {
+    return { plotted: 0, failed: 0, failures: [] };
+  }
+
+  const chunkSize = options.plotBulkMaxItems ?? DEFAULT_PLOT_BULK_MAX_ITEMS;
+  const chunks = chunkPlotItems(plotItems, chunkSize);
+
+  let plotted = 0;
+  let failed = 0;
+  const failures = [];
+
+  for (let i = 0; i < chunks.length; i++) {
+    const batch = chunks[i];
+    const parseStart = 40 + Math.round((i / chunks.length) * 55);
+    const parseEnd = 40 + Math.round(((i + 1) / chunks.length) * 55);
+    onProgress?.({ reading: 100, parsing: parseStart, writing: 0 });
+
+    const data = await plotUploadedFilesBulk(
+      {
+        destination_prefix: destinationPrefix,
+        plot_project_code: plotProjectCode || null,
+        items: batch,
+      },
+      requestId
+    );
+
+    onProgress?.({
+      reading: 100,
+      parsing: Math.min(99, parseEnd),
+      writing: Math.round(((i + 1) / chunks.length) * 40),
+    });
+
+    const files = Array.isArray(data?.files) ? data.files : [];
+    for (const row of files) {
+      if (row?.plotted) plotted += 1;
+      else {
+        failed += 1;
+        if (row?.skipped_reason) {
+          failures.push({ object_name: row.object_name, reason: row.skipped_reason });
+        }
+      }
+    }
+  }
+
+  onProgress?.({ reading: 100, parsing: 100, writing: 100 }, { finalize: true });
+  return { plotted, failed, failures };
+}
+
+/**
+ * Trigger TRJ ingest from GCS into the database.
+ *
+ * @param {{
+ *   project_id: string;
+ *   location_id: string;
+ *   source_prefix?: string;
+ *   location_ids?: string[];
+ * }} payload
+ * @param {string | undefined} requestId
+ * @param {(status: unknown) => void} [onProgress]
+ */
+export async function detectTrjFiles(payload, requestId) {
+  try {
+    const params = new URLSearchParams();
+    params.set("project_id", payload.project_id || "");
+    params.set("location_id", payload.location_id || "");
+    const sourcePrefixes = Array.isArray(payload.source_prefixes) ? payload.source_prefixes : [];
+    if (sourcePrefixes.length) {
+      sourcePrefixes.forEach((prefix) => params.append("source_prefixes", prefix));
+    } else if (payload.source_prefix) {
+      params.set("source_prefix", payload.source_prefix);
+    }
+    const { data } = await api.get("/trj-ingest/detect", {
+      headers: correlationHeaders(requestId),
+      params,
+      timeout: 120000,
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+function trjConnectionLostError(err) {
+  const msg = String(err?.message || "").toLowerCase();
+  const code = String(err?.code || "").toUpperCase();
+  return (
+    code === "JOB_CONNECTION_LOST" ||
+    code === "ERR_NETWORK" ||
+    msg.includes("network error") ||
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("load failed") ||
+    (typeof navigator !== "undefined" && navigator.onLine === false)
+  );
+}
+
+function rethrowTrjApiError(err) {
+  if (
+    err?.code === "JOB_CONNECTION_LOST" ||
+    err?.code === "JOB_NOT_FOUND" ||
+    err?.code === "JOB_WAIT_ABORTED"
+  ) {
+    throw err;
+  }
+  if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") {
+    // The caller aborted this wait (e.g. it was superseded by a retry). Surface
+    // it as an abort so callers can quietly drop it instead of treating it as a
+    // network failure.
+    const aborted = new Error("Stopped waiting for the TRJ job.");
+    aborted.code = "JOB_WAIT_ABORTED";
+    throw aborted;
+  }
+  const wrapped = new Error(formatApiError(err));
+  if (trjConnectionLostError(err)) {
+    wrapped.code = "NETWORK_CONNECTION_LOST";
+  }
+  throw wrapped;
+}
+
+function trjIngestAuthHeaders(requestId) {
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/x-ndjson",
+    ...correlationHeaders(requestId),
+  };
+  const token = sessionStorage.getItem("bt_jwt");
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function trjProgressLabel(progress) {
+  const stage = String(progress?.stage || "").toLowerCase();
+  const current = progress?.current_file;
+  const processed = Number(progress?.processed_files) || 0;
+  const total = Number(progress?.total_files) || 0;
+  if (stage === "completed") return "TRJ ingest complete.";
+  if (stage === "reading" && current) return `Reading ${current} from GCS...`;
+  if (stage === "parsing" && current) return `Parsing ${current}...`;
+  if (stage === "writing" && current) return `Saving ${current} to database...`;
+  if (current && total > 0) return `Processing ${current} (${processed}/${total})...`;
+  if (total > 0) return `Processing TRJ files (${processed}/${total})...`;
+  return "Reading TRJ files from GCS...";
+}
+
+export function applyTrjIngestProgress(progress, setTrjProgress, setTrjStatusLabel) {
+  if (!progress || typeof setTrjProgress !== "function") return;
+  const pct = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+  setTrjProgress(pct);
+  if (typeof setTrjStatusLabel === "function") {
+    setTrjStatusLabel(trjProgressLabel(progress));
+  }
+}
+
+export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
+  try {
+    const response = await fetch("/api/trj-ingest/stream", {
+      method: "POST",
+      headers: trjIngestAuthHeaders(requestId),
+      body: JSON.stringify(payload),
+      credentials: "same-origin",
+      signal,
+    });
+
+    if (!response.ok) {
+      let detail = `TRJ ingest failed (${response.status})`;
+      try {
+        const body = await response.json();
+        detail = body?.detail || detail;
+      } catch {
+        try {
+          detail = (await response.text()) || detail;
+        } catch {
+          // Keep default detail.
+        }
+      }
+      const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      if (response.status === 404) err.code = "TRJ_NOT_FOUND";
+      throw err;
+    }
+
+    if (!response.body) {
+      throw new Error("TRJ ingest stream unavailable.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let result = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const message = JSON.parse(trimmed);
+        if (message.event === "progress") {
+          onProgress?.(message.data);
+          continue;
+        }
+        if (message.event === "result") {
+          result = message.data;
+          continue;
+        }
+        if (message.event === "error") {
+          const detail = message.data?.detail || "TRJ ingest failed.";
+          const err = new Error(detail);
+          if (Number(message.data?.status) === 404) err.code = "TRJ_NOT_FOUND";
+          throw err;
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      const message = JSON.parse(buffer.trim());
+      if (message.event === "progress") onProgress?.(message.data);
+      if (message.event === "result") result = message.data;
+      if (message.event === "error") {
+        throw new Error(message.data?.detail || "TRJ ingest failed.");
+      }
+    }
+
+    if (!result) {
+      throw new Error("TRJ ingest ended without a result.");
+    }
+    return result;
+  } catch (err) {
+    rethrowTrjApiError(err);
+  }
+}

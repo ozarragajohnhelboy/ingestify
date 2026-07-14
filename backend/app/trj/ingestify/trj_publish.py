@@ -103,6 +103,7 @@ def publish_trj_upload_form(
     created_by: str | None = None,
     wait_for_ack: bool = False,
     loc_id: uuid.UUID | None = None,
+    loc_ids_by_zone: dict[int, uuid.UUID | None] | None = None,
     parent_trans_id: uuid.UUID | None = None,
     proj_id: uuid.UUID | None = None,
     project_code: str | None = None,
@@ -142,6 +143,7 @@ def publish_trj_upload_form(
     staging_records = map_trj_parsed_rows(
         form.parsed_rows,
         loc_id=loc_id,
+        loc_ids_by_zone=loc_ids_by_zone,
         vehicle_type_ids=vehicle_type_ids,
     )
     _normalize_trj_staging(staging_records)
