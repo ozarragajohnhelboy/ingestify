@@ -10,6 +10,7 @@ backend/venv/
 .env
 .env.local
 node_modules/
+.pnpm-store/
 frontend/dist/
 frontend/coverage/
 auth-server/coverage/
