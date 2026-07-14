@@ -219,6 +219,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   function onProjectIdInput(value) {
     const sanitized = sanitizeTrjIdInput(value);
     setProjectId(sanitized);
+    if (!sanitized.trim()) {
+      setLocationId("");
+    }
     if (sanitized.trim() !== locationOptionsProjectId) {
       setLocationOptions([]);
       setLocationOptionsProjectId("");
@@ -235,11 +238,13 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     setLocationId(sanitizeTrjIdInput(value));
   }
 
-  async function onSearch() {
+  async function onSearch(overrides = {}) {
     const pid = projectIdNotApplicable
       ? METROCOUNT_NO_PROJECT_ID
       : sanitizeTrjIdInput(projectId).trim();
-    const lid = sanitizeTrjIdInput(locationId).trim();
+    const lid = sanitizeTrjIdInput(
+      overrides.locationId !== undefined ? overrides.locationId : locationId
+    ).trim();
     const pidLabel = projectIdNotApplicable ? "this project" : `project "${pid}"`;
     if (!pid) {
       setError("Project ID is required.");
@@ -291,7 +296,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   }
 
   function onSelectLocationOption(locIndex) {
-    setLocationId(sanitizeTrjIdInput(locIndex));
+    const lid = sanitizeTrjIdInput(locIndex);
+    setLocationId(lid);
+    void onSearch({ locationId: lid });
   }
 
   return (
