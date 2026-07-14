@@ -10,8 +10,8 @@ describe("buildTrjAnalyticsRows", () => {
           trans_id: "file-1",
           file_name: "20260101_080000.trj",
           rows: [
-            { interval_start: "2026-01-01T08:00:00", movement: "NT", count_value: 2 },
-            { interval_start: "2026-01-01T08:15:00", movement: "ST", count_value: 3 },
+            { interval_start: "2026-01-01T08:00:00", movement: "NT", count_value: 2, zone_index: 0 },
+            { interval_start: "2026-01-01T08:15:00", movement: "ST", count_value: 3, zone_index: 1 },
           ],
         },
         {
@@ -31,6 +31,7 @@ describe("buildTrjAnalyticsRows", () => {
     ]);
     expect(rows[0].fileName).toBe("All TRJ files");
     expect(rows[0].rows).toHaveLength(3);
+    expect(rows[0].rows.map((row) => row.zone_index)).toEqual([0, 1, undefined]);
     expect(rows[1].fileName).toBe("1/1 files");
     expect(rows[1].rows).toHaveLength(2);
     expect(rows[2].run_trans_id).toBe("run-1");

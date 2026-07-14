@@ -34,6 +34,7 @@ import {
 import { extractMcLocIndexFromFilename } from "./components/mcAnalytics/utils.js";
 import {
   parseProjectInput,
+  isTrjIdInput,
   sanitizeProjectIdInput,
   sanitizeTrjIdInput,
 } from "./lib/uploadClassification.js";
@@ -60,7 +61,7 @@ function formatDurationMs(value) {
   return `${minutes}m ${remaining.toFixed(1)}s`;
 }
 
-function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d, theme }) {
+function TrjProcessConfirmModal({ projectId, locationId, locationIds = [], onConfirm, onCancel, d, theme }) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
@@ -86,7 +87,17 @@ function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d,
             <p className={`text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>
               Location / Custom ID
             </p>
-            <p className={`mt-1 font-mono text-sm font-semibold break-all ${theme.text}`}>{locationId}</p>
+            {locationIds.length > 1 ? (
+              <div className="mt-1 space-y-1">
+                {locationIds.map((value, zoneIndex) => (
+                  <p key={`confirm-zone-${zoneIndex}`} className={`font-mono text-sm font-semibold break-all ${theme.text}`}>
+                    Zone {zoneIndex}: {value}
+                  </p>
+                ))}
+              </div>
+            ) : (
+              <p className={`mt-1 font-mono text-sm font-semibold break-all ${theme.text}`}>{locationId}</p>
+            )}
           </div>
         </div>
         <div className="flex gap-3 pt-2">
@@ -637,6 +648,7 @@ export default function App() {
         <TrjProcessConfirmModal
           projectId={u.projectId.trim()}
           locationId={u.locationId.trim()}
+          locationIds={u.locationIds}
           onConfirm={() => {
             setShowTrjProcessConfirm(false);
             void u.onUpload();
@@ -1016,25 +1028,80 @@ export default function App() {
               )}
               {u.isTrjUpload && (
                 <div>
-                  <label className={u.labelCls}>
-                    Location / Custom ID <span className="text-red-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={u.locationId}
-                    onChange={(e) => u.setLocationId(sanitizeTrjIdInput(e.target.value))}
-                    placeholder="e.g. 001"
-                    className={`${u.inputCls} ${
-                      u.loading ? "cursor-not-allowed opacity-60" : ""
-                    }`}
-                    autoComplete="off"
-                    disabled={u.loading}
-                  />
-                  {u.locationId.trim() && !u.locationIdValid && (
-                    <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                      Use letters, numbers, and hyphens only.
-                    </p>
-                  )}
+                  <div className="mb-1 flex items-center justify-between gap-3">
+                    <label className={u.labelCls}>
+                      Location / Custom ID <span className="text-red-400">*</span>
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={u.onAddTrjZone}
+                        disabled={u.loading}
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
+                          u.loading
+                            ? u.d
+                              ? "cursor-not-allowed border-[#1e3052] text-slate-600"
+                              : "cursor-not-allowed border-slate-200 text-slate-400"
+                            : u.d
+                              ? "border-blue-500/60 text-blue-200 hover:bg-blue-950/50"
+                              : "border-blue-300 text-blue-700 hover:bg-blue-50"
+                        }`}
+                        aria-label="Add TRJ zone"
+                        title="Add zone"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        onClick={u.onRemoveTrjZone}
+                        disabled={u.loading || u.locationIds.length <= 1}
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
+                          u.loading || u.locationIds.length <= 1
+                            ? u.d
+                              ? "cursor-not-allowed border-[#1e3052] text-slate-600"
+                              : "cursor-not-allowed border-slate-200 text-slate-400"
+                            : u.d
+                              ? "border-red-500/60 text-red-300 hover:bg-red-950/40"
+                              : "border-red-300 text-red-600 hover:bg-red-50"
+                        }`}
+                        aria-label="Remove last TRJ zone"
+                        title="Remove last zone"
+                      >
+                        −
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-3">
+                    {u.locationIds.map((value, zoneIndex) => {
+                      const isMultiZone = u.locationIds.length > 1;
+                      const valid = isTrjIdInput(value);
+                      return (
+                        <div key={`trj-zone-${zoneIndex}`}>
+                          {isMultiZone ? (
+                            <label className={`mb-1 block text-xs font-semibold ${u.theme.textMuted}`}>
+                              Zone {zoneIndex}
+                            </label>
+                          ) : null}
+                          <input
+                            type="text"
+                            value={value}
+                            onChange={(e) => u.setTrjZoneLocationId(zoneIndex, sanitizeTrjIdInput(e.target.value))}
+                            placeholder="e.g. 001"
+                            className={`${u.inputCls} ${
+                              u.loading ? "cursor-not-allowed opacity-60" : ""
+                            }`}
+                            autoComplete="off"
+                            disabled={u.loading}
+                          />
+                          {value.trim() && !valid ? (
+                            <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                              Use letters, numbers, and hyphens only.
+                            </p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
               {u.isBtUpload && u.destinationPrefix && u.destinationReady && (

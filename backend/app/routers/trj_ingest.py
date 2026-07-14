@@ -58,6 +58,7 @@ Output: A validated request object used by the TRJ ingest endpoint.
 class TrjIngestRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
+    location_ids: list[str] | None = None
     source_prefix: str | None = None
     source_prefixes: list[str] | None = None
 
@@ -88,6 +89,7 @@ class TrjIngestResponse(BaseModel):
     success: bool
     project_id: str
     location_id: str
+    location_ids: list[str] = Field(default_factory=list)
     bucket: str
     source_prefix: str
     trj_file_count: int
@@ -134,7 +136,9 @@ class TrjConnectivityResponse(BaseModel):
 class TrjValidateJobTransRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     location_id: str = Field(..., min_length=1)
+    location_ids: list[str] = Field(default_factory=list)
     run_trans_id: str | None = None
+    include_all_zones: bool = False
 
 
 class TrjExportRequest(BaseModel):
@@ -176,6 +180,7 @@ class TrjValidationRunIssues(BaseModel):
 
 class TrjAnalyticsRow(BaseModel):
     interval_start: Any | None = None
+    zone_index: int | None = None
     movement: str | None = None
     entry_name: str | None = None
     exit_name: str | None = None
@@ -208,6 +213,9 @@ class TrjValidateJobTransResponse(BaseModel):
     total_issues: int
     run_issues: TrjValidationRunIssues = Field(default_factory=TrjValidationRunIssues)
     results: list[TrjValidateJobTransFileResult] = Field(default_factory=list)
+    # When a multi-zone upload is validated, keep a location-scoped result for
+    # each configured zone so the uploader can match Explorer's query scope.
+    zone_validations: dict[str, Any] = Field(default_factory=dict)
 
 
 def _trj_folder_counts(*, source_prefix: str, blobs: list) -> list[TrjFolderCount]:
@@ -340,14 +348,23 @@ def validate_trj_job_trans_endpoint(
     try:
         project_id = validate_trj_identifier(body.project_id, "Project ID")
         location_id = validate_trj_identifier(body.location_id, "Location / Custom ID")
+        location_ids = [
+            validate_trj_identifier(value, "Location / Custom ID")
+            for value in (body.location_ids or [])
+        ]
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not location_ids:
+        location_ids = [location_id]
 
     try:
         payload = validate_latest_trj_job_trans(
             project_code=project_id,
             location_id=location_id,
+            location_ids=location_ids,
             run_trans_id=body.run_trans_id,
+            include_all_zones=body.include_all_zones,
         )
     except Exception as exc:
         logger.exception("TRJ DB validation failed")
@@ -474,6 +491,7 @@ async def ingest_trj_endpoint(
         result = await ingest_trj_files_async(
             project_id=body.project_id,
             location_id=body.location_id,
+            location_ids=body.location_ids,
             source_prefix=body.source_prefix,
             source_prefixes=body.source_prefixes,
             created_by=getattr(request.state, "created_by", None),
@@ -535,6 +553,7 @@ async def ingest_trj_stream_endpoint(
             result = await ingest_trj_files_async(
                 project_id=body.project_id,
                 location_id=body.location_id,
+                location_ids=body.location_ids,
                 source_prefix=body.source_prefix,
                 source_prefixes=body.source_prefixes,
                 created_by=getattr(request.state, "created_by", None),
