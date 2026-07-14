@@ -60,6 +60,7 @@ def _create_trj_ingest_run(
     *,
     project_id: str,
     location_id: str,
+    location_ids: list[str] | None = None,
     source_prefix: str,
     total_files: int,
     created_by: str | None,
@@ -92,6 +93,8 @@ def _create_trj_ingest_run(
         run.status = "processing"
         run.source_prefix = source_prefix
         run.extra_params = {"project_id": project_id, "location_id": location_id}
+        if location_ids:
+            run.extra_params["location_ids"] = list(location_ids)
         run._payload_set("total_detected_trj_file_count", total_files)
         if project:
             run._payload_set("project_code", project.project_code)
@@ -111,6 +114,7 @@ def _prepare_trj_base_dimension_context(
     *,
     project_id: str,
     location_id: str,
+    location_ids: list[str] | None = None,
     created_by: str | None,
 ) -> dict[str, Any]:
     """Ensure run-level TRJ dimensions once, before per-file workers fan out."""
@@ -123,17 +127,24 @@ def _prepare_trj_base_dimension_context(
             created_by=created_by,
             parse_project_ref=False,
         )
-        loc_id = job_trans_store.ensure_trj_loc_id(
-            session,
-            project_ref=project.proj_id if project else project_id,
-            location_index=location_id,
-        )
+        resolved_location_ids = location_ids or [location_id]
+        loc_ids_by_zone = {
+            zone_index: job_trans_store.ensure_trj_loc_id(
+                session,
+                project_ref=project.proj_id if project else project_id,
+                location_index=location_code,
+            )
+            for zone_index, location_code in enumerate(resolved_location_ids)
+        }
+        loc_id = loc_ids_by_zone.get(0)
         session.commit()
         return {
             "project_code": project_id,
             "location_id": location_id,
             "proj_id": project.proj_id if project else None,
             "loc_id": loc_id,
+            "loc_ids_by_zone": loc_ids_by_zone,
+            "location_ids": list(resolved_location_ids),
         }
     except Exception:
         session.rollback()
@@ -173,6 +184,7 @@ async def ingest_trj_files_async(
     *,
     project_id: str,
     location_id: str,
+    location_ids: list[str] | None = None,
     source_prefix: str | None = None,
     source_prefixes: list[str] | None = None,
     created_by: str | None = None,
@@ -183,7 +195,12 @@ async def ingest_trj_files_async(
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
     project_id = validate_trj_identifier(project_id, "Project ID")
-    location_id = validate_trj_identifier(location_id, "Location / Custom ID")
+    raw_location_ids = location_ids or [location_id]
+    resolved_location_ids = [
+        validate_trj_identifier(value, f"Location / Custom ID for Zone {index}")
+        for index, value in enumerate(raw_location_ids)
+    ]
+    location_id = resolved_location_ids[0]
 
     source_prefix_values = [
         _normalize_prefix(p)
@@ -230,6 +247,7 @@ async def ingest_trj_files_async(
         session_factory,
         project_id=project_id,
         location_id=location_id,
+        location_ids=resolved_location_ids,
         source_prefix=final_source_prefix,
         total_files=len(blobs),
         created_by=created_by,
@@ -238,6 +256,7 @@ async def ingest_trj_files_async(
         session_factory,
         project_id=project_id,
         location_id=location_id,
+        location_ids=resolved_location_ids,
         created_by=created_by,
     )
 
@@ -323,6 +342,7 @@ async def ingest_trj_files_async(
                         created_by=created_by,
                         project_id=project_id,
                         location_id=location_id,
+                        location_ids=resolved_location_ids,
                         base_context=base_dim_context,
                     )
                     session.commit()
@@ -341,6 +361,7 @@ async def ingest_trj_files_async(
                     created_by=created_by,
                     wait_for_ack=True,
                     loc_id=dim_context["loc_id"],
+                    loc_ids_by_zone=dim_context.get("loc_ids_by_zone") or base_dim_context.get("loc_ids_by_zone"),
                     proj_id=dim_context["proj_id"],
                     project_code=dim_context["project_code"],
                     vehicle_type_ids=dim_context["vehicle_type_ids"],
@@ -434,6 +455,7 @@ async def ingest_trj_files_async(
         "success": bool(ingested_objects),
         "project_id": project_id,
         "location_id": location_id,
+        "location_ids": resolved_location_ids,
         "bucket": bucket_name,
         "source_prefix": final_source_prefix,
         "trj_file_count": len(ingested_objects),
@@ -463,6 +485,7 @@ def ingest_trj_files_to_database(
     *,
     project_id: str,
     location_id: str,
+    location_ids: list[str] | None = None,
     source_prefix: str | None = None,
     source_prefixes: list[str] | None = None,
     created_by: str | None = None,
@@ -474,6 +497,7 @@ def ingest_trj_files_to_database(
         ingest_trj_files_async(
             project_id=project_id,
             location_id=location_id,
+            location_ids=location_ids,
             source_prefix=source_prefix,
             source_prefixes=source_prefixes,
             created_by=created_by,

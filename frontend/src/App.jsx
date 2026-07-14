@@ -13,6 +13,7 @@ import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
 import SegmentedTabs from "./components/SegmentedTabs.jsx";
+import { BtAppFileSidebarProvider } from "./components/BtAppFileSidebar.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
@@ -34,6 +35,7 @@ import {
 import { extractMcLocIndexFromFilename } from "./components/mcAnalytics/utils.js";
 import {
   parseProjectInput,
+  isTrjIdInput,
   sanitizeProjectIdInput,
   sanitizeTrjIdInput,
 } from "./lib/uploadClassification.js";
@@ -60,7 +62,7 @@ function formatDurationMs(value) {
   return `${minutes}m ${remaining.toFixed(1)}s`;
 }
 
-function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d, theme }) {
+function TrjProcessConfirmModal({ projectId, locationId, locationIds = [], onConfirm, onCancel, d, theme }) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
@@ -86,7 +88,17 @@ function TrjProcessConfirmModal({ projectId, locationId, onConfirm, onCancel, d,
             <p className={`text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>
               Location / Custom ID
             </p>
-            <p className={`mt-1 font-mono text-sm font-semibold break-all ${theme.text}`}>{locationId}</p>
+            {locationIds.length > 1 ? (
+              <div className="mt-1 space-y-1">
+                {locationIds.map((value, zoneIndex) => (
+                  <p key={`confirm-zone-${zoneIndex}`} className={`font-mono text-sm font-semibold break-all ${theme.text}`}>
+                    Zone {zoneIndex}: {value}
+                  </p>
+                ))}
+              </div>
+            ) : (
+              <p className={`mt-1 font-mono text-sm font-semibold break-all ${theme.text}`}>{locationId}</p>
+            )}
           </div>
         </div>
         <div className="flex gap-3 pt-2">
@@ -554,6 +566,7 @@ export default function App() {
               error: "",
               rows: Array.isArray(row.rows) ? row.rows : [],
               validation_report: row.validation_report || null,
+              raw_text: row.raw_text || null,
               run_trans_id: row.run_trans_id || null,
               source_trans_id: row.source_trans_id || null,
               transId: row.source_trans_id || row.run_trans_id || null,
@@ -602,7 +615,8 @@ export default function App() {
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (
-    <div className={`min-h-screen transition-colors duration-300 flex flex-col ${u.theme.bg}`}>
+    <BtAppFileSidebarProvider d={u.d} bgClass={u.theme.bg}>
+      <>
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
         <BtUploadReviewModal
           diff={u.uploadReviewDiff}
@@ -636,6 +650,7 @@ export default function App() {
         <TrjProcessConfirmModal
           projectId={u.projectId.trim()}
           locationId={u.locationId.trim()}
+          locationIds={u.locationIds}
           onConfirm={() => {
             setShowTrjProcessConfirm(false);
             void u.onUpload();
@@ -762,6 +777,7 @@ export default function App() {
           {u.showBtDataVisualTab && u.dataVisualOpen ? (
             <BtDataVisualPanel
               projectId={u.projectId}
+              destinationPrefix={u.destinationPrefix}
               result={u.dataVisualResult}
               loading={u.dataVisualLoading}
               error={u.dataVisualError}
@@ -1014,25 +1030,82 @@ export default function App() {
               )}
               {u.isTrjUpload && (
                 <div>
-                  <label className={u.labelCls}>
-                    Location / Custom ID <span className="text-red-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={u.locationId}
-                    onChange={(e) => u.setLocationId(sanitizeTrjIdInput(e.target.value))}
-                    placeholder="e.g. 001"
-                    className={`${u.inputCls} ${
-                      u.loading ? "cursor-not-allowed opacity-60" : ""
-                    }`}
-                    autoComplete="off"
-                    disabled={u.loading}
-                  />
-                  {u.locationId.trim() && !u.locationIdValid && (
-                    <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                      Use letters, numbers, and hyphens only.
-                    </p>
-                  )}
+                  <div className="mb-1.5">
+                    <label className={`${u.labelCls} !mb-0`}>
+                      Location / Custom ID <span className="text-red-400">*</span>
+                    </label>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1 space-y-3">
+                      {u.locationIds.map((value, zoneIndex) => {
+                        const isMultiZone = u.locationIds.length > 1;
+                        const valid = isTrjIdInput(value);
+                        return (
+                          <div key={`trj-zone-${zoneIndex}`}>
+                            {isMultiZone ? (
+                              <label className={`mb-1 block text-xs font-semibold ${u.theme.textMuted}`}>
+                                Zone {zoneIndex}
+                              </label>
+                            ) : null}
+                            <input
+                              type="text"
+                              value={value}
+                              onChange={(e) => u.setTrjZoneLocationId(zoneIndex, sanitizeTrjIdInput(e.target.value))}
+                              placeholder="e.g. 001"
+                              className={`${u.inputCls} ${
+                                u.loading ? "cursor-not-allowed opacity-60" : ""
+                              }`}
+                              autoComplete="off"
+                              disabled={u.loading}
+                            />
+                            {value.trim() && !valid ? (
+                              <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                                Use letters, numbers, and hyphens only.
+                              </p>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className={`flex shrink-0 items-center gap-1 ${u.locationIds.length > 1 ? "mt-5" : "mt-1.5"}`}>
+                      <button
+                        type="button"
+                        onClick={u.onAddTrjZone}
+                        disabled={u.loading}
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
+                          u.loading
+                            ? u.d
+                              ? "cursor-not-allowed border-[#1e3052] text-slate-600"
+                              : "cursor-not-allowed border-slate-200 text-slate-400"
+                            : u.d
+                              ? "border-blue-500/60 text-blue-200 hover:bg-blue-950/50"
+                              : "border-blue-300 text-blue-700 hover:bg-blue-50"
+                        }`}
+                        aria-label="Add TRJ zone"
+                        title="Add zone"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        onClick={u.onRemoveTrjZone}
+                        disabled={u.loading || u.locationIds.length <= 1}
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
+                          u.loading || u.locationIds.length <= 1
+                            ? u.d
+                              ? "cursor-not-allowed border-[#1e3052] text-slate-600"
+                              : "cursor-not-allowed border-slate-200 text-slate-400"
+                            : u.d
+                              ? "border-red-500/60 text-red-300 hover:bg-red-950/40"
+                              : "border-red-300 text-red-600 hover:bg-red-50"
+                        }`}
+                        aria-label="Remove last TRJ zone"
+                        title="Remove last zone"
+                      >
+                        −
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
               {u.isBtUpload && u.destinationPrefix && u.destinationReady && (
@@ -2913,9 +2986,10 @@ export default function App() {
         )}
       </main>
       <footer
-        className={`fixed bottom-0 left-0 right-0 z-20 border-t ${u.theme.bg} ${
+        className={`fixed bottom-0 right-0 z-20 border-t transition-[left] duration-200 ${u.theme.bg} ${
           u.d ? "border-[#1e3052]" : "border-slate-200"
         }`}
+        style={{ left: "var(--bt-file-sidebar-w, 0px)" }}
       >
         <div className={`${APP_SHELL} py-4`}>
           <div
@@ -2928,6 +3002,7 @@ export default function App() {
           </div>
         </div>
       </footer>
-    </div>
+      </>
+    </BtAppFileSidebarProvider>
   );
 }

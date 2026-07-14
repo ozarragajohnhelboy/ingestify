@@ -13,12 +13,20 @@ def map_trj_parsed_rows(
     parsed_rows: list[dict[str, Any]],
     *,
     loc_id: uuid.UUID | None = None,
+    loc_ids_by_zone: dict[int, uuid.UUID | None] | None = None,
     vehicle_type_ids: dict[str, uuid.UUID] | None = None,
 ) -> list[UploadJobTransRecord]:
     del vehicle_type_ids
     records: list[UploadJobTransRecord] = []
 
     for row in parsed_rows:
+        zone_index = row.get("zone_index")
+        zone_loc_id = loc_id
+        if loc_ids_by_zone is not None and zone_index is not None:
+            try:
+                zone_loc_id = loc_ids_by_zone.get(int(zone_index), loc_id)
+            except (TypeError, ValueError):
+                zone_loc_id = loc_id
         trans_objects: list[UploadTransObjectRecord] = []
         for child in row.get("trans_objects") or []:
             type_values: list[str | None] = _unique_type_code_tokens(child.get("types")) or [None]
@@ -42,8 +50,8 @@ def map_trj_parsed_rows(
 
         records.append(
             UploadJobTransRecord(
-                loc_id=loc_id or row.get("loc_id"),
-                zone_index=row.get("zone_index"),
+                loc_id=zone_loc_id or row.get("loc_id"),
+                zone_index=zone_index,
                 trajectory_index=row.get("trajectory_index"),
                 sequence_index=row.get("sequence_index"),
                 start_frame=row.get("start_frame"),

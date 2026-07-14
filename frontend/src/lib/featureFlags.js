@@ -6,7 +6,10 @@ export const BT_DB_CHECK_ENABLED = true;
 export const BT_DATA_VISUAL_ENABLED = true;
 
 /** BT Validation Part 3 — Flow Compare (map + interval comparison). */
-export const BT_FLOW_COMPARE_ENABLED = false;
+export const BT_FLOW_COMPARE_ENABLED = true;
+
+/** BT Data Visual — export originally uploaded CSVs, grouped by vehicle type. */
+export const BT_CSV_EXPORT_ENABLED = true;
 
 /**
  * When true, re-uploads append to GCS as base(1).ext, base(2).ext, … (no blob replace).
@@ -25,10 +28,10 @@ export const METROCOUNT_ANALYTICS_ENABLED = true;
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
 /** Top-level unified DB analytics explorer tab. */
-export const DATA_ANALYTICS_EXPLORER_ENABLED = false;
+export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
 
 /** Final deliverable upload tab (files only → tbl_deliverable). */
-export const DELIVERABLE_UPLOAD_ENABLED = false;
+export const DELIVERABLE_UPLOAD_ENABLED = true;
 
 /**
  * MetroCount analytics export formats.

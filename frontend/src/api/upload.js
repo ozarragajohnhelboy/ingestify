@@ -65,7 +65,7 @@ export async function validateJobTransData(payload, requestId) {
 
 /**
  * DB-only TRJ validation for the latest completed ingest run.
- * @param {{ project_id: string; location_id: string; run_trans_id?: string | null }} payload
+ * @param {{ project_id: string; location_id: string; location_ids?: string[]; run_trans_id?: string | null; include_all_zones?: boolean }} payload
  * @param {string | undefined} requestId
  */
 export async function validateTrjJobTransData(payload, requestId) {
@@ -177,6 +177,71 @@ export async function fetchDataVisual(payload, requestId) {
     timeout: timeoutMs,
   });
   return data;
+}
+
+/**
+ * Group already-uploaded CSV paths by their derived BT-* vehicle type (folder in the
+ * upload path, or the vehicle-name token in the filename). No hardcoded vehicle list —
+ * the returned groups are whatever valid CSV names/folders were actually uploaded.
+ * @param {{ object_names: string[] }} payload
+ * @param {string | undefined} requestId
+ * @returns {Promise<{ groups: { type_code: string; label: string; file_count: number; object_names: string[] }[]; request_id: string }>}
+ */
+export async function fetchCsvExportGroups(payload, requestId) {
+  const { data } = await api.post("/upload/csv-export-groups", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: 60000,
+  });
+  return data;
+}
+
+/**
+ * Download the originally uploaded CSVs for the selected vehicle type(s) as a flat ZIP.
+ * Each CSV inside the ZIP is renamed to include that file's own header Start date.
+ * @param {{ destination_prefix: string; object_names: string[]; type_codes: string[]; project_code?: string }} payload
+ * @param {string | undefined} requestId
+ * @param {{ onProgress?: (progress: { phase: string; loaded?: number; total?: number | null; percent?: number | null; lengthComputable?: boolean }) => void }} options
+ */
+export async function exportBtCsvBundle(payload, requestId, options = {}) {
+  const onProgress = typeof options?.onProgress === "function" ? options.onProgress : null;
+  const response = await api.post("/upload/csv-export", payload, {
+    headers: correlationHeaders(requestId),
+    responseType: "blob",
+    timeout: 300000,
+    onDownloadProgress: (event) => {
+      const loaded = Number(event?.loaded || 0);
+      const total = Number(event?.total || 0);
+      onProgress?.({
+        phase: "download",
+        loaded,
+        total: total > 0 ? total : null,
+        percent: total > 0 ? Math.min(100, (loaded / total) * 100) : null,
+        lengthComputable: total > 0,
+      });
+    },
+  });
+  const contentType = response.headers?.["content-type"] || "application/zip";
+  const blob = new Blob([response.data], { type: contentType });
+  const disposition = response.headers?.["content-disposition"] || "";
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || "BT Export.zip";
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+  onProgress?.({
+    phase: "saving",
+    loaded: blob.size,
+    total: blob.size,
+    percent: 100,
+    lengthComputable: true,
+  });
+  const skippedCount = Number(response.headers?.["x-export-skipped-count"] || 0);
+  return { filename, skippedCount };
 }
 
 /**
@@ -319,6 +384,7 @@ export async function settleBulkPlotItems(
  *   project_id: string;
  *   location_id: string;
  *   source_prefix?: string;
+ *   location_ids?: string[];
  * }} payload
  * @param {string | undefined} requestId
  * @param {(status: unknown) => void} [onProgress]

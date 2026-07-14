@@ -18,11 +18,13 @@ def prepare_trj_dimension_context(
     created_by: str,
     project_id: str | None = None,
     location_id: str | None = None,
+    location_ids: list[str] | None = None,
     base_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     project_code = normalize_trj_identifier(project_id)
     location_code = normalize_trj_identifier(location_id)
     zone_ids: dict[str, uuid.UUID] = {}
+    loc_ids_by_zone: dict[int, uuid.UUID | None] = {}
     vehicle_type_ids: dict[str, uuid.UUID] = {}
     proj_id: uuid.UUID | None = None
     loc_id: uuid.UUID | None = None
@@ -33,6 +35,7 @@ def prepare_trj_dimension_context(
             "location_id": None,
             "proj_id": None,
             "loc_id": None,
+            "loc_ids_by_zone": loc_ids_by_zone,
             "zone_ids": zone_ids,
             "vehicle_type_ids": vehicle_type_ids,
         }
@@ -40,6 +43,7 @@ def prepare_trj_dimension_context(
     if base_context:
         proj_id = base_context.get("proj_id")
         loc_id = base_context.get("loc_id")
+        loc_ids_by_zone = dict(base_context.get("loc_ids_by_zone") or {})
     else:
         project_code = validate_trj_identifier(project_code, "Project ID")
         location_code = validate_trj_identifier(location_code, "Location / Custom ID")
@@ -50,11 +54,19 @@ def prepare_trj_dimension_context(
             parse_project_ref=False,
         )
         proj_id = project.proj_id if project else None
-        loc_id = job_trans_store.ensure_trj_loc_id(
-            db,
-            project_ref=project.proj_id if project else project_code,
-            location_index=location_code,
-        )
+        resolved_location_ids = location_ids or [location_code]
+        loc_ids_by_zone = {
+            zone_index: job_trans_store.ensure_trj_loc_id(
+                db,
+                project_ref=project.proj_id if project else project_code,
+                location_index=validate_trj_identifier(
+                    value,
+                    f"Location / Custom ID for Zone {zone_index}",
+                ),
+            )
+            for zone_index, value in enumerate(resolved_location_ids)
+        }
+        loc_id = loc_ids_by_zone.get(0)
 
     zone_names: set[str] = set()
     for row in form.parsed_rows:
@@ -73,6 +85,7 @@ def prepare_trj_dimension_context(
         "location_id": location_code,
         "proj_id": proj_id,
         "loc_id": loc_id,
+        "loc_ids_by_zone": loc_ids_by_zone,
         "zone_ids": zone_ids,
         "vehicle_type_ids": vehicle_type_ids,
     }

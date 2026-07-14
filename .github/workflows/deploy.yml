@@ -1,153 +1,264 @@
-name: Remote Docker Deploy 
+name: CI/CD Rolling Deploy
 
 on:
   push:
-    branches: [prod, main, Dev]
-  workflow_dispatch:
-    inputs:
-      target:
-        description: GitHub Environment name (must exist under Settings -> Environments)
-        required: true
-        type: choice
-        default: dev
-        options:
-          - dev
-          - uat
-          - test
+    branches: [main]
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  deployments: write
+  issues: write
 
 jobs:
-  set-environments:
-    runs-on: ubuntu-latest
+  build:
+    name: Build
+    runs-on: [self-hosted, Linux, X64]
     outputs:
-      environments: ${{ steps.set.outputs.environments }}
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - id: set
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo 'environments=["${{ github.event.inputs.target }}"]' >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_name }}" = "prod" ]; then
-            echo 'environments=["prod"]' >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_name }}" = "main" ]; then
-            echo 'environments=["uat"]' >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_name }}" = "Dev" ]; then
-            echo 'environments=["dev","test"]' >> "$GITHUB_OUTPUT"
-          fi
+      - uses: actions/checkout@v4
 
-  deploy:
-    needs: set-environments
-    runs-on: self-hosted
-    strategy:
-      matrix:
-        environment: ${{ fromJson(needs.set-environments.outputs.environments) }}
-      fail-fast: false
-    environment: ${{ matrix.environment }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            auth-server/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install and test backend
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+          pytest
+
+      - name: Install and test frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Install and test auth-server
+        working-directory: auth-server
+        run: |
+          npm ci
+          npm test
+
+      - name: Prepare CI build env
+        run: |
+          touch /tmp/gcs-key-stub.json
+          printf '%s\n' \
+            'GCS_KEY_FILE_HOST_PATH=/tmp/gcs-key-stub.json' \
+            'JWT_SECRET=ci-build-stub' \
+            'AD_BIND_USER=ci' \
+            'AD_BIND_PASSWORD=ci' \
+            > .env
+
+      - name: Build Docker images
+        run: |
+          docker compose -f docker-compose.yml --profile migrate --profile pubsub build
+          docker compose -f docker-compose.yml --profile migrate --profile pubsub config --images \
+            | sort -u > images.txt
+          xargs docker save < images.txt > docker-images.tar
+
+      - name: Package deploy bundle
+        run: |
+          tar czf deploy-bundle.tar.gz \
+            --exclude='./.git' \
+            --exclude='./.github' \
+            --exclude='./.venv' \
+            --exclude='./.pytest_cache' \
+            --exclude='./__pycache__' \
+            --exclude='./.vscode' \
+            --exclude='./.env' \
+            --exclude='./deploy-bundle.tar.gz' \
+            .
+
+      - id: version
+        run: echo "version=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-bundle-${{ steps.version.outputs.version }}
+          path: |
+            deploy-bundle.tar.gz
+            docker-images.tar
+          retention-days: 7
+
+  deploy-dev:
+    name: Deploy DEV
+    needs: build
+    runs-on: [self-hosted, Linux, X64]
+    environment: dev
     env:
       DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
       DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
-
+      BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
     steps:
-      - name: Validate environment variables
-        run: |
-          if [ -z "${DEPLOY_SSH_HOST}" ] || [ -z "${DEPLOY_APP_DIR}" ]; then
-            echo "::error::Set Variables DEPLOY_SSH_HOST and DEPLOY_APP_DIR on this GitHub Environment (${{ matrix.environment }})."
-            exit 1
-          fi
-
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install SSH key
-        uses: shimataro/ssh-key-action@v2
+      - uses: actions/checkout@v4
+      - uses: shimataro/ssh-key-action@v2
         with:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          known_hosts: "unnecessary"
+          known_hosts: unnecessary
           if_key_exists: replace
+      - uses: actions/download-artifact@v4
+        with:
+          name: deploy-bundle-${{ needs.build.outputs.version }}
+      - run: tar xzf deploy-bundle.tar.gz
+      - uses: ./.github/actions/remote-deploy
+        with:
+          environment: dev
+          version: ${{ needs.build.outputs.version }}
 
-      - name: Sync app to server
-        run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "mkdir -p ${DEPLOY_APP_DIR}"
-          rsync -avz --delete \
-            --exclude '.git/' \
-            --exclude '.github/' \
-            --exclude '.venv/' \
-            --exclude '.pytest_cache/' \
-            --exclude '__pycache__/' \
-            --exclude '.vscode/' \
-            --exclude '.env' \
-            -e "ssh -o StrictHostKeyChecking=no" \
-            ./ "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}:${DEPLOY_APP_DIR}/"
+  approve-test:
+    name: Approve TEST
+    needs: [build, deploy-dev]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for Manual Approval
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ozarragajohn
+          minimum-approvals: 1
+          issue-title: "Deploying version ${{ needs.build.outputs.version }} to TEST"
+          issue-body: "Please review the dev deployment and reply with 'approve' or 'deny' to proceed."
 
-      - name: Write .env on server from environment secret
+  deploy-test:
+    name: Deploy TEST
+    needs: [build, deploy-dev, approve-test]
+    runs-on: [self-hosted, Linux, X64]
+    environment: test
+    env:
+      DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+      DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
+      BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shimataro/ssh-key-action@v2
+        with:
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          known_hosts: unnecessary
+          if_key_exists: replace
+      - uses: actions/download-artifact@v4
+        with:
+          name: deploy-bundle-${{ needs.build.outputs.version }}
+      - run: tar xzf deploy-bundle.tar.gz
+      - uses: ./.github/actions/remote-deploy
+        with:
+          environment: test
+          version: ${{ needs.build.outputs.version }}
+
+  approve-uat:
+    name: Approve UAT
+    needs: [build, deploy-test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for Manual Approval
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ozarragajohn
+          minimum-approvals: 1
+          issue-title: "Deploying version ${{ needs.build.outputs.version }} to UAT"
+          issue-body: "Please review the test deployment and reply with 'approve' or 'deny' to proceed."
+
+  deploy-uat:
+    name: Deploy UAT
+    needs: [build, deploy-test, approve-uat]
+    runs-on: [self-hosted, Linux, X64]
+    environment: uat
+    env:
+      DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+      DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
+      BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shimataro/ssh-key-action@v2
+        with:
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          known_hosts: unnecessary
+          if_key_exists: replace
+      - uses: actions/download-artifact@v4
+        with:
+          name: deploy-bundle-${{ needs.build.outputs.version }}
+      - run: tar xzf deploy-bundle.tar.gz
+      - uses: ./.github/actions/remote-deploy
+        with:
+          environment: uat
+          version: ${{ needs.build.outputs.version }}
+
+  approve-prod:
+    name: Approve PROD
+    needs: [build, deploy-uat]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for Manual Approval
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: gsun-core
+          minimum-approvals: 1
+          issue-title: "Deploying version ${{ needs.build.outputs.version }} to PROD"
+          issue-body: "Please review the UAT deployment and reply with 'approve' or 'deny' to proceed."
+
+  deploy-prod:
+    name: Deploy PROD
+    needs: [build, deploy-uat, approve-prod]
+    runs-on: [self-hosted, Linux, X64]
+    environment: prod
+    env:
+      DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+      DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
+      BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shimataro/ssh-key-action@v2
+        with:
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          known_hosts: unnecessary
+          if_key_exists: replace
+      - uses: actions/download-artifact@v4
+        with:
+          name: deploy-bundle-${{ needs.build.outputs.version }}
+      - run: tar xzf deploy-bundle.tar.gz
+      - uses: ./.github/actions/remote-deploy
+        with:
+          environment: prod
+          version: ${{ needs.build.outputs.version }}
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const deployment = await github.rest.repos.createDeployment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: context.sha,
+              environment: 'prod',
+              auto_merge: false,
+              required_contexts: [],
+              description: `Deploy ${process.env.VERSION} to prod`,
+            });
+            await github.rest.repos.createDeploymentStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              deployment_id: deployment.data.id,
+              state: 'success',
+              environment: 'prod',
+              description: 'Rolling deploy succeeded',
+            });
         env:
-          BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
-        run: |
-          if [ -z "${BT_UPLOAD_APP_ENV}" ]; then
-            echo "::error::Set Environment secret BT_UPLOAD_APP_ENV (multiline .env) for this GitHub Environment."
-            exit 1
-          fi
-          printf '%s\n' "$BT_UPLOAD_APP_ENV" | ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-            "cat > ${DEPLOY_APP_DIR}/.env && chmod 600 ${DEPLOY_APP_DIR}/.env"
-
-      - name: Stop existing stack and free ports
-        run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
-            set -euo pipefail
-            cd ${DEPLOY_APP_DIR}
-            docker compose -f docker-compose.yml --profile pubsub down --remove-orphans --timeout 20 || true
-          EOF
-
-      - name: Docker Compose up on server
-        id: compose_up
-        run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
-            set -euo pipefail
-            cd ${DEPLOY_APP_DIR}
-            docker compose -f docker-compose.yml --profile pubsub up -d --build
-            docker image prune -f
-          EOF
-
-      - name: Verify auth config on server
-        run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
-            set -euo pipefail
-            cd ${DEPLOY_APP_DIR}
-            echo "===== .env AUTH_METHOD ====="
-            grep -E '^AUTH_METHOD=' .env || echo "AUTH_METHOD not set in .env (defaults to proxy)"
-            echo "===== backend auth-status ====="
-            curl -fsS http://127.0.0.1:10010/api/ops/auth-status || curl -fsS http://127.0.0.1/api/ops/auth-status
-            echo "===== pubsub-worker health (HTTPS :443 via Apache) ====="
-            curl -fsSk "https://127.0.0.1/api/gcs-events/health" || echo "HTTPS /api/gcs-events/ health check failed (rebuild apache after deploy)"
-          EOF
-
-      - name: Collect Docker diagnostics from server
-        if: ${{ always() && steps.compose_up.outcome != 'success' }}
-        run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
-            set +e
-            cd ${DEPLOY_APP_DIR} || exit 0
-
-            echo "===== docker compose ps ====="
-            docker compose -f docker-compose.yml --profile pubsub ps || true
-
-            echo "===== docker compose logs (last 300 lines per service) ====="
-            docker compose -f docker-compose.yml --profile pubsub logs --no-color --tail=300 || true
-          EOF
-
-      - name: Run migration profile if enabled
-        if: ${{ vars.RUN_MIGRATIONS == 'true' }}
-        run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
-            set -euo pipefail
-            cd ${DEPLOY_APP_DIR}
-            if docker compose -f docker-compose.yml config --services | grep -qx "migrate"; then
-              docker compose -f docker-compose.yml --profile migrate run --rm --build migrate
-            else
-              echo "No migrate service found; skipping migration step."
-            fi
-          EOF
-
-      - name: Skip migration profile (disabled by RUN_MIGRATIONS)
-        if: ${{ vars.RUN_MIGRATIONS != 'true' }}
-        run: |
-          echo "RUN_MIGRATIONS is not 'true' for '${{ matrix.environment }}'; skipping migrations."
+          VERSION: ${{ needs.build.outputs.version }}

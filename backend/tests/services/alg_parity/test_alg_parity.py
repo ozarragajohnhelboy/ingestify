@@ -328,28 +328,31 @@ def test_parse_sample_locations_list_xlsx_headers_and_movements():
 
 
 def test_apply_folder_types_sets_manual_count_folder_on_existing_types():
+    # Filename token ("Peds_Peds") is authoritative over the path folder ("Peds").
     rows = [{"movement": "NEB", "types": ["BT-PEDS"], "payload": {}}]
     out = apply_manual_count_folder_types(
         rows, "Manual-counts/Peds/26-430064 Peds_Peds-001.csv"
     )
-    assert out[0]["manual_count_folder"] == "PEDS"
+    assert out[0]["manual_count_folder"] == "PEDS-PEDS"
 
 
-def test_ht_filename_maps_to_trucks_folder_and_bt_trucks_type():
+def test_ht_filename_adopts_ht_token_over_path_folder():
+    # No hardcoded HT→Trucks alias — the filename's own "HT" token wins, even though
+    # the file sits in a "Trucks" path folder.
     path = "moved-from-storage/26-360050/001/Manual-counts/Trucks/26-430064 HT-001.csv"
-    assert manual_count_folder_from_object_name(path) == "TRUCKS"
-    assert infer_vehicle_types("26-430064 HT-001.csv", {}, object_name=path) == ["BT-TRUCKS"]
+    assert manual_count_folder_from_object_name(path) == "HT"
+    assert infer_vehicle_types("26-430064 HT-001.csv", {}, object_name=path) == ["BT-HT"]
     rows = apply_manual_count_folder_types(
         [{"movement": "NT", "types": None, "payload": {}}],
         path,
     )
-    assert rows[0]["types"] == ["BT-TRUCKS"]
-    assert rows[0]["manual_count_folder"] == "TRUCKS"
+    assert rows[0]["types"] == ["BT-HT"]
+    assert rows[0]["manual_count_folder"] == "HT"
 
 
-def test_ht_token_in_filename_without_trucks_folder_in_path():
-    assert manual_count_folder_from_object_name("26-430064 HT-001.csv") == "TRUCKS"
-    assert infer_vehicle_types("26-430064 HT-001.csv", {}) == ["BT-TRUCKS"]
+def test_ht_token_in_filename_without_folder_in_path():
+    assert manual_count_folder_from_object_name("26-430064 HT-001.csv") == "HT"
+    assert infer_vehicle_types("26-430064 HT-001.csv", {}) == ["BT-HT"]
 
 
 def test_golf_cart_filename_maps_to_golf_cart_folder_and_bt_golf_cart():
@@ -379,7 +382,36 @@ def test_project_location_only_filename_has_no_type_token():
     assert manual_count_folder_from_object_name("26-040072-003.csv") is None
 
 
-def test_peds_peds_filename_token_maps_to_peds():
+def test_peds_peds_filename_token_maps_to_peds_peds():
     filename = "26-430064 Peds_Peds-001.csv"
     assert parse_vehicle_type_token_from_filename(filename) == "Peds_Peds"
-    assert infer_vehicle_types(filename, {}) == ["BT-PEDS"]
+    assert infer_vehicle_types(filename, {}) == ["BT-PEDS-PEDS"]
+
+
+def test_class_token_keeps_filename_number():
+    filename = "26-450017 Class 1-001.csv"
+    assert parse_vehicle_type_token_from_filename(filename) == "Class 1"
+    assert infer_vehicle_types(filename, {}) == ["BT-CLASS-1"]
+
+
+def test_csv_path_uses_filename_token_not_generic_path_folder():
+    # A generic "CSV" path bucket must never be mistaken for the vehicle type — the
+    # filename's own token ("Cars") is used instead.
+    path = "moved-from-storage/26-450017/CSV/26-450017 Cars-001.csv"
+    assert manual_count_folder_from_object_name(path) == "CARS"
+    assert infer_vehicle_types("26-450017 Cars-001.csv", {}, object_name=path) == ["BT-CARS"]
+
+
+def test_csv_path_with_no_filename_token_does_not_capture_filename_as_folder():
+    # When the filename carries no recognizable vehicle token (project+location only)
+    # and "CSV" is the immediate parent, there is no real vehicle sub-folder to fall
+    # back to — must not treat the file itself as the folder.
+    path = "moved-from-storage/26-450017/CSV/26-040072-003.csv"
+    assert manual_count_folder_from_object_name(path) is None
+
+
+def test_filename_token_with_trailing_extra_number():
+    # GCS append-safe re-upload naming: "Bikes-001-6" → vehicle token is still "Bikes".
+    filename = "26-450017 Bikes-001-6.csv"
+    assert parse_vehicle_type_token_from_filename(filename) == "Bikes"
+    assert infer_vehicle_types(filename, {}) == ["BT-BIKES"]

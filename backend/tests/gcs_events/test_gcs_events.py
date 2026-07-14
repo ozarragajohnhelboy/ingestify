@@ -42,6 +42,26 @@ def test_decode_pubsub_push_envelope() -> None:
     assert notification.name.endswith("a.trj")
 
 
+def test_decode_gcs_notification_unwraps_nested_push_envelope() -> None:
+    import base64
+
+    notification_body = {
+        "kind": "storage#object",
+        "name": "moved-from-storage/test/exports/sample.json",
+        "bucket": "example-bucket",
+    }
+    nested = {
+        "message": {
+            "data": base64.b64encode(json.dumps(notification_body).encode("utf-8")).decode("ascii"),
+            "messageId": "nested-1",
+        },
+        "subscription": "projects/test/subscriptions/test-sub",
+    }
+    notification = decode_gcs_notification_bytes(json.dumps(nested).encode("utf-8"))
+    assert notification.bucket == "example-bucket"
+    assert notification.name.endswith("sample.json")
+
+
 @pytest.mark.parametrize(
     ("object_name", "expected_project", "expected_location"),
     [

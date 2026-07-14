@@ -59,8 +59,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    expose:
-      - "8001"
+    ports:
+      - "8001:8001"
     env_file:
       - .env
     environment:
@@ -69,6 +69,7 @@ services:
       GCS_PUBSUB_ENABLED: "true"
       GCS_PUBSUB_PUSH_PORT: "8001"
       GCS_PUBSUB_VERIFY_JWT: "${GCS_PUBSUB_VERIFY_JWT:-false}"
+      GCS_PUBSUB_JSON_IDEMPOTENCY: "${GCS_PUBSUB_JSON_IDEMPOTENCY:-true}"
     volumes:
       - ${GCS_KEY_FILE_HOST_PATH}:/run/secrets/gcs-key.json:ro
     command: ["python", "-m", "app.gcs_events.worker"]

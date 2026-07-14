@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from typing import Any
 
@@ -60,10 +61,19 @@ async def pubsub_push_endpoint(request: Request, envelope: PubSubPushEnvelope) -
     """
     Google Pub/Sub push subscription target.
 
-    Flow: Pub/Sub POST → process GCS notification → download JSON/TRJ → InsertPubSub → DB.
+    Flow: Pub/Sub POST → decode message.data →
+    (A) inline JSON export ingest, or (B) GCS notification → download JSON/TRJ → DB.
     Return 200 to ack; 5xx triggers Pub/Sub retry.
     """
     verify_pubsub_push_request(request)
+
+    data_len = len((envelope.message.data or "").strip())
+    logger.info(
+        "Pub/Sub push received message_id=%s subscription=%s data_b64_len=%s",
+        envelope.message.message_id or "",
+        envelope.subscription or "",
+        data_len,
+    )
 
     runtime = getattr(request.app.state, "ingestify_runtime", None)
     startup_error = getattr(request.app.state, "ingestify_startup_error", None)
@@ -77,6 +87,17 @@ async def pubsub_push_endpoint(request: Request, envelope: PubSubPushEnvelope) -
     except Exception as exc:
         logger.warning("Invalid Pub/Sub push envelope: %s", exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    from app.gcs_events.models import payload_summary
+
+    try:
+        decoded_preview = json.loads(payload.decode("utf-8"))
+        if isinstance(decoded_preview, dict):
+            logger.info("Pub/Sub message.data decoded: %s", payload_summary(decoded_preview))
+        else:
+            logger.info("Pub/Sub message.data decoded non-object type=%s", type(decoded_preview).__name__)
+    except Exception as exc:
+        logger.warning("Pub/Sub message.data not JSON after base64 decode (%s); len=%s", exc, len(payload))
 
     settings = get_settings()
     trj_created_by = (settings.gcs_pubsub_created_by or "gcs_pubsub_ingest").strip()
@@ -95,12 +116,15 @@ async def pubsub_push_endpoint(request: Request, envelope: PubSubPushEnvelope) -
     raise HTTPException(status_code=500, detail=detail)
 
 
-def envelope_from_gcs_notification_dict(payload: dict[str, Any]) -> PubSubPushEnvelope:
-    """Build a push envelope from a raw GCS notification object (for local replay)."""
-    import json
-
-    encoded = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+def envelope_from_message_data_dict(payload: dict[str, Any]) -> PubSubPushEnvelope:
+    """Build a push envelope from decoded message.data (GCS notification or inline export)."""
+    encoded = base64.b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii")
     return PubSubPushEnvelope(
         message=PubSubPushMessage(data=encoded, messageId="local-replay"),
         subscription="local-replay",
     )
+
+
+def envelope_from_gcs_notification_dict(payload: dict[str, Any]) -> PubSubPushEnvelope:
+    """Build a push envelope from a raw GCS notification object (for local replay)."""
+    return envelope_from_message_data_dict(payload)

@@ -175,6 +175,35 @@ export function normalizeLocIndex(raw) {
   return token;
 }
 
+/**
+ * Location index shown on a pin's "Loc …" / flow-grid center label.
+ * Prefer the index from the current name (edited to 004, or a file like
+ * Cars-004.csv); fall back to the auto-assigned pin code.
+ */
+export function resolvePinLocDisplay(name, fallbackCode = "") {
+  const raw = String(name || "").trim();
+  if (/^\d{1,3}$/.test(raw)) return normalizeLocIndex(raw);
+  if (raw) {
+    const matches = [...raw.matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
+    if (matches.length) {
+      return normalizeLocIndex(matches[matches.length - 1][1]);
+    }
+  }
+  return normalizeLocIndex(fallbackCode) || String(fallbackCode || "").trim();
+}
+
+/**
+ * True when at least one project location carries real street/address data.
+ * CSV-only stub rows (auto-created from filename index, no Locations List
+ * uploaded yet) always have null loc_street_ns / loc_street_ew.
+ */
+export function hasLocationsListStreetData(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  return rows.some(
+    (loc) => String(loc?.loc_street_ns || "").trim() || String(loc?.loc_street_ew || "").trim(),
+  );
+}
+
 /** Stable key per dim_loc row (prefer loc_id over loc_index). */
 export function locationRowKey(loc) {
   const id = String(loc?.loc_id || "").trim();
@@ -430,6 +459,85 @@ export function resolveFileForPin(name, selectedType, files) {
   return match?.file_name || null;
 }
 
+/** Same match as resolveFileForPin, but for every checked vehicle Type (Cars + Trucks, etc.). */
+export function resolveFilesForPin(name, selectedTypes, files) {
+  const token = String(name || "").trim();
+  const typeList = Array.isArray(selectedTypes) ? selectedTypes : [];
+  if (!token || !typeList.length) return [];
+  const matches = [];
+  for (const type of typeList) {
+    const match = files.find(
+      (file) =>
+        isFlowCompareFile(file)
+        && detectFlowType(file.file_name) === type
+        && fileMatchesPinName(file.file_name, token),
+    );
+    if (match) matches.push(match);
+  }
+  return matches;
+}
+
+/**
+ * Combines several vehicle-type files (e.g. Cars-001.csv + Trucks-001.csv)
+ * into one virtual file whose per-interval movement counts are the sum of
+ * every input file — so checking multiple Types adds their values together
+ * everywhere downstream (pin grid, iterate table, comparison badges).
+ */
+export function mergeFlowFiles(files) {
+  const list = (Array.isArray(files) ? files : []).filter(Boolean);
+  if (!list.length) return null;
+  if (list.length === 1) return list[0];
+
+  const indexByLabel = new Map();
+  const intervals = [];
+  for (const file of list) {
+    for (const label of file.intervals || []) {
+      if (!indexByLabel.has(label)) {
+        indexByLabel.set(label, intervals.length);
+        intervals.push(label);
+      }
+    }
+  }
+  intervals.sort((a, b) => (intervalMinutes(a) ?? 0) - (intervalMinutes(b) ?? 0));
+  const sortedIndexByLabel = new Map(intervals.map((label, i) => [label, i]));
+
+  const movementKeys = new Set();
+  for (const file of list) {
+    for (const mv of file.movements || []) movementKeys.add(String(mv).trim().toUpperCase());
+  }
+
+  const series = {};
+  for (const mvKey of movementKeys) {
+    const sums = new Array(intervals.length).fill(0);
+    const seen = new Array(intervals.length).fill(false);
+    const nulled = new Array(intervals.length).fill(false);
+    for (const file of list) {
+      const fileMvName = (file.movements || []).find((m) => String(m).trim().toUpperCase() === mvKey);
+      if (fileMvName == null) continue;
+      (file.intervals || []).forEach((label, i) => {
+        const idx = sortedIndexByLabel.get(label);
+        if (idx == null) return;
+        const raw = file.series?.[fileMvName]?.values?.[i];
+        seen[idx] = true;
+        if (raw === null) {
+          nulled[idx] = true;
+          return;
+        }
+        if (raw === undefined) return;
+        sums[idx] += Number(raw);
+      });
+    }
+    series[mvKey] = { values: sums.map((v, i) => (nulled[i] ? null : seen[i] ? v : null)) };
+  }
+
+  return {
+    file_name: list.map((f) => f.file_name).join(" + "),
+    intervals,
+    movements: [...movementKeys],
+    series,
+  };
+}
+
 export function intervalMinutes(label) {
   const text = String(label || "").trim();
   if (!text) return null;
@@ -457,16 +565,28 @@ function pctLeg(delta, base) {
   return Math.round((100 * delta) / base);
 }
 
+/**
+ * Compares two adjacent slot values. `aRaw` is always the value on the
+ * physically first side (west for a horizontal pair, north for a vertical
+ * pair); `bRaw` is the second side (east / south). `diff` is signed and
+ * always computed as b − a, so its meaning is fixed regardless of tone:
+ * a positive diff means the second (right/bottom) side is higher.
+ * `pctA` is that diff as a % of a (left/top baseline); `pctB` is the mirror
+ * % relative to b (right/bottom baseline) — each percentage sits on the
+ * badge on the same side as the location it is relative to.
+ */
 export function flowCompare(aRaw, bRaw) {
   const a = parseCount(aRaw);
   const b = parseCount(bRaw);
-  if (a === null || b === null) return { text: "", tone: "none" };
+  if (a === null || b === null) return { text: "", tone: "none", diff: null, pctA: null, pctB: null };
 
-  const absDiff = Math.abs(a - b);
-  const pct1 = pctLeg(b - a, a);
-  const pct2 = pctLeg(a - b, b);
-  const tone = absDiff === 0 ? "match" : Math.abs(pct1) <= 5 ? "near" : "off";
-  return { text: `${pct1}% | ${absDiff} | ${pct2}%`, tone };
+  const diff = b - a;
+  const absDiff = Math.abs(diff);
+  const pctA = pctLeg(diff, a);
+  const pctB = pctLeg(-diff, b);
+  const tone = absDiff === 0 ? "match" : Math.abs(pctA) <= 5 ? "near" : "off";
+  const signedDiff = diff > 0 ? `+${diff}` : String(diff);
+  return { text: `${pctA}% | ${signedDiff} | ${pctB}%`, tone, diff, pctA, pctB };
 }
 
 function movementTotals(file, fromMin, toMin) {
@@ -653,6 +773,11 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots) {
         lat: (west.lat + east.lat) / 2,
         lng: (west.lng + east.lng) / 2,
         cmp,
+        direction: "h",
+        aPinId: west.id,
+        bPinId: east.id,
+        aSlot: aKey,
+        bSlot: bKey,
       });
     });
   }
@@ -671,6 +796,11 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots) {
         lat: (north.lat + south.lat) / 2,
         lng: (north.lng + south.lng) / 2,
         cmp,
+        direction: "v",
+        aPinId: north.id,
+        bPinId: south.id,
+        aSlot: aKey,
+        bSlot: bKey,
       });
     });
   }
@@ -689,6 +819,24 @@ export function computeMapComparisonBadges(pins, cells, nodeSlots) {
     });
   }
   return stacked;
+}
+
+/**
+ * Explains a comparison badge in plain language: which side is which, which
+ * movement slots it compares, and exactly how the diff/% are derived —
+ * fixes the "what does 8 mean, is it Loc1−Loc2 or Loc2−Loc1" ambiguity.
+ */
+export function comparisonBadgeTooltip(badge, labelFor) {
+  const aLabel = labelFor?.(badge.aPinId) || badge.aPinId || "?";
+  const bLabel = labelFor?.(badge.bPinId) || badge.bPinId || "?";
+  const arrow = badge.direction === "v" ? "↓" : "→";
+  const signedDiff = badge.cmp.text.split(" | ")[1] ?? "";
+  return (
+    `${badge.aSlot} @ Loc ${aLabel}  ${arrow}  ${badge.bSlot} @ Loc ${bLabel}\n`
+    + `Diff = Loc ${bLabel} − Loc ${aLabel} = ${signedDiff}\n`
+    + `Left % = change vs Loc ${aLabel}.\n`
+    + `Right % = change vs Loc ${bLabel}.`
+  );
 }
 
 export function comparisonBadgeStyle(tone, d) {

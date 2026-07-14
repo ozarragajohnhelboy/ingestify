@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from ipaddress import ip_address
 from typing import Any
 
@@ -98,7 +99,7 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
         {"project_id": project_id},
     ).fetchone()
     if not project_row:
-        raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found in dim_proj.")
+        raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found.")
 
     location_row = conn.execute(
         text(
@@ -119,7 +120,7 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
     if not location_row:
         raise HTTPException(
             status_code=404,
-            detail=f"Location ID '{location_id}' was not found in dim_loc for project '{project_id}'.",
+            detail=f"Location ID '{location_id}' was not found for project '{project_id}'.",
         )
 
     return project_row[0], str(project_row[1]), location_row[0], str(location_row[1])
@@ -127,6 +128,36 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
 
 def _normalize_source(value: Any) -> str:
     return str(value or "").strip().lower()
+
+
+def filename_matches_loc_index(file_name: str | None, loc_index: str | None) -> bool:
+    """
+    True when loc_index appears as a location token in the filename.
+
+    Matches: Cars-001.csv, Cars-001(9).csv, 26-450017-001.csv, 123 NB.txt
+    Avoids: 26-450017 Cars-002.csv matching loc_index 001 via project digits (450017).
+    """
+    name = str(file_name or "").strip().lower()
+    idx = str(loc_index or "").strip().lower()
+    if not name or not idx:
+        return False
+    # BT / Locations List style: …-001.csv or …-001(9).csv
+    if re.search(rf"-{re.escape(idx)}(?:\(|\.|$)", name):
+        return True
+    # MetroCount style: loc_index as leading site prefix (123 NB.txt, 123.txt)
+    if re.search(rf"^{re.escape(idx)}(?:[^0-9]|$)", name):
+        return True
+    return False
+
+
+def _sql_filename_matches_loc_index(column_sql: str) -> str:
+    """SQL fragment: loc_index as filename token (not bare substring)."""
+    return (
+        f"("
+        f"LOWER(COALESCE({column_sql}, '')) ~ ('-' || LOWER(:loc_index) || E'(\\\\(|\\\\.|$)') "
+        f"OR LOWER(COALESCE({column_sql}, '')) ~ ('^' || LOWER(:loc_index) || E'([^0-9]|$)')"
+        f")"
+    )
 
 
 def _available_upload_sources(
@@ -138,9 +169,10 @@ def _available_upload_sources(
     loc_index: str,
 ) -> list[str]:
     path_fragment = f"{project_code}/{loc_index}/".lower()
+    file_name_match = _sql_filename_matches_loc_index("d.file_name")
     rows = conn.execute(
         text(
-            """
+            f"""
             WITH source_file_sources AS (
               SELECT DISTINCT LOWER(COALESCE(d.source, '')) AS source
               FROM dim_job_trans d
@@ -155,7 +187,7 @@ def _available_upload_sources(
                     LIMIT 1
                   )
                   OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                  OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
+                  OR {file_name_match}
                 )
             ),
             trj_run_sources AS (
@@ -252,9 +284,10 @@ def _metrocount_dashboard_payload(
     if engine is None:
         return {"ok": False, "files": [], "error": "Database is not configured."}
     with engine.connect() as conn:
+        file_name_match = _sql_filename_matches_loc_index("d.file_name")
         rows = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                   d.trans_id::text,
                   d.file_name,
@@ -263,6 +296,11 @@ def _metrocount_dashboard_payload(
                     d.payload->'validation_report',
                     d.payload->'result'->'validation_report'
                   ) AS validation_report,
+                  COALESCE(
+                    NULLIF(d.payload->>'raw_text', ''),
+                    NULLIF(d.payload->'result'->>'raw_text', ''),
+                    NULLIF(d.payload->'result'->'meta'->>'raw_text', '')
+                  ) AS raw_text,
                   COALESCE(
                     NULLIF(d.payload->>'loc_index', ''),
                     (
@@ -289,7 +327,7 @@ def _metrocount_dashboard_payload(
                         LIMIT 1
                       )
                       OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                      OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
+                      OR {file_name_match}
                     )
                   )
                 ORDER BY d.created_at DESC
@@ -311,7 +349,7 @@ def _metrocount_dashboard_payload(
 
         files: list[dict[str, Any]] = []
         latest_by_loc_and_kind: set[tuple[str, str]] = set()
-        for trans_id, file_name, created_at, validation_report, resolved_loc_index in rows:
+        for trans_id, file_name, created_at, validation_report, raw_text, resolved_loc_index in rows:
             db_rows = _mc_rows_for_trans(conn, trans_id=str(trans_id))
             if not db_rows:
                 continue
@@ -334,6 +372,7 @@ def _metrocount_dashboard_payload(
                     "loc_index": file_loc_index,
                     "kind": kind,
                     "validation_report": validation_report if isinstance(validation_report, dict) else None,
+                    "raw_text": str(raw_text) if raw_text else None,
                     "rows": db_rows,
                 }
             )
@@ -345,26 +384,39 @@ def _metrocount_dashboard_payload(
     }
 
 
-def _bt_plottable_source_files(rows: list[tuple[Any, ...]]) -> list[tuple[str, str]]:
-    """Deduplicate latest BT CSV source objects and apply Flowed/csv-first scope."""
-    source_files: list[tuple[str, str]] = []
-    seen: set[str] = set()
+def _bt_plottable_source_file_versions(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    """Every BT CSV source-file version (newest first) within the Flowed/csv-first scope."""
+    versions: list[dict[str, Any]] = []
+    seen_trans: set[str] = set()
     for row in rows:
         object_name = str(row[0] if row else "").strip()
         trans_id = str(row[1] if row and len(row) > 1 else "").strip()
+        created_at = row[2] if row and len(row) > 2 else None
         if not object_name or not trans_id:
             continue
         normalized = normalize_plot_object_name(object_name)
         if not normalized.lower().endswith(".csv"):
             continue
-        key = normalized.lower()
+        if trans_id in seen_trans:
+            continue
+        seen_trans.add(trans_id)
+        versions.append({"object_name": normalized, "trans_id": trans_id, "created_at": created_at})
+
+    flowed = [version for version in versions if is_bt_flowed_csv_path(version["object_name"])]
+    return flowed or versions
+
+
+def _bt_plottable_source_files(rows: list[tuple[Any, ...]]) -> list[tuple[str, str]]:
+    """Deduplicate latest BT CSV source objects and apply Flowed/csv-first scope."""
+    source_files: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for version in _bt_plottable_source_file_versions(rows):
+        key = version["object_name"].lower()
         if key in seen:
             continue
         seen.add(key)
-        source_files.append((normalized, trans_id))
-
-    flowed = [row for row in source_files if is_bt_flowed_csv_path(row[0])]
-    return flowed or source_files
+        source_files.append((version["object_name"], version["trans_id"]))
+    return source_files
 
 
 def _bt_plottable_object_names(rows: list[tuple[Any, ...]]) -> list[str]:
@@ -383,12 +435,15 @@ def _bt_dashboard_payload(
     if engine is None:
         return {"ok": False, "files": [], "error": "Database is not configured."}
     with engine.connect() as conn:
+        file_name_match = _sql_filename_matches_loc_index("d.file_name")
+        object_name_match = _sql_filename_matches_loc_index("d.payload->>'object_name'")
         rows = conn.execute(
             text(
-                """
+                f"""
                 SELECT
                   COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
-                  d.trans_id::text
+                  d.trans_id::text,
+                  d.created_at
                 FROM dim_job_trans d
                 WHERE d.proj_id = :proj_id
                   AND d.source = 'csv'
@@ -402,8 +457,8 @@ def _bt_dashboard_payload(
                       LIMIT 1
                     )
                     OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                    OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.file_name, ''))) > 0
-                    OR POSITION(LOWER(:loc_index) IN LOWER(COALESCE(d.payload->>'object_name', ''))) > 0
+                    OR {file_name_match}
+                    OR {object_name_match}
                   )
                 ORDER BY d.created_at DESC
                 LIMIT :row_limit
@@ -420,15 +475,55 @@ def _bt_dashboard_payload(
                 ),
             },
         ).fetchall()
-    source_files = _bt_plottable_source_files(rows)
-    object_names = [object_name for object_name, _trans_id in source_files]
-    if not object_names:
+    source_file_versions = _bt_plottable_source_file_versions(rows)
+    if not source_file_versions:
         return {"ok": False, "files": [], "error": "No matching BT uploads found."}
     return get_data_visual_series(
         project_code=project_code,
         destination_prefix="",
-        object_names=object_names,
-        trans_ids_by_object_name={object_name: trans_id for object_name, trans_id in source_files},
+        object_names=[version["object_name"] for version in source_file_versions],
+        source_files=source_file_versions,
+    )
+
+
+def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, Any]:
+    """All BT CSV source files for a project — not scoped to one loc_index.
+
+    Used by All Flow so map pins for every location (001, 002, …) have data even
+    when the Analytics Explorer search was narrowed to a single location id.
+    """
+    engine = get_engine()
+    if engine is None:
+        return {"ok": False, "files": [], "error": "Database is not configured."}
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT
+                  COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
+                  d.trans_id::text,
+                  d.created_at
+                FROM dim_job_trans d
+                WHERE d.proj_id = :proj_id
+                  AND d.source = 'csv'
+                  AND d.trans_type = 'source_file'
+                ORDER BY d.created_at DESC
+                LIMIT :row_limit
+                """
+            ),
+            {
+                "proj_id": proj_id,
+                "row_limit": _ANALYTICS_EXPLORER_FILE_LIMIT,
+            },
+        ).fetchall()
+    source_file_versions = _bt_plottable_source_file_versions(rows)
+    if not source_file_versions:
+        return {"ok": False, "files": [], "error": "No matching BT uploads found."}
+    return get_data_visual_series(
+        project_code=project_code,
+        destination_prefix="",
+        object_names=[version["object_name"] for version in source_file_versions],
+        source_files=source_file_versions,
     )
 
 
@@ -630,7 +725,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
             {"project_id": project_code},
         ).fetchone()
         if not project_row:
-            raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found in dim_proj.")
+            raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found.")
 
         rows = conn.execute(
             text(
@@ -683,6 +778,39 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
     return ProjectLocationsResponse(project_id=str(project_row[1]), locations=locations)
 
 
+@router.get("/bt-all-flow")
+def get_bt_all_flow(project_id: str) -> dict[str, Any]:
+    """Project-wide BT Data Visual series for All Flow (every location index).
+
+    Independent of Analytics Explorer's location_id filter — pin 002/003/… keep
+    their series even when the explorer search was scoped to 001.
+    """
+    project_code = str(project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    with engine.connect() as conn:
+        project_row = conn.execute(
+            text(
+                """
+                SELECT p.proj_id, p.project_code
+                FROM dim_proj p
+                WHERE LOWER(COALESCE(p.project_code, '')) = LOWER(:project_id)
+                LIMIT 1
+                """
+            ),
+            {"project_id": project_code},
+        ).fetchone()
+        if not project_row:
+            raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found in dim_proj.")
+
+    return _bt_all_locations_payload(project_code=str(project_row[1]), proj_id=project_row[0])
+
+
 class McRawFileResponse(BaseModel):
     trans_id: str
     file_name: str
@@ -721,7 +849,7 @@ def get_metrocount_raw_file(trans_id: str) -> McRawFileResponse:
     if not raw_text:
         raise HTTPException(
             status_code=404,
-            detail="Raw source text is not stored in dim_job_trans.payload for this file.",
+            detail="Raw source text is not available for this file.",
         )
     return McRawFileResponse(
         trans_id=str(row[0]),

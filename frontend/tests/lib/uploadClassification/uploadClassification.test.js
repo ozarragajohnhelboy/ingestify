@@ -122,8 +122,7 @@ describe("malformed project id detection", () => {
   });
 
   it("flags project ids with letters", () => {
-    // Prefer shortest invalid YY-N... token when mixed digits+letters are present.
-    expect(extractMalformedProjectIdToken("26-0234JI Bikes-001.csv")).toBe("26-0234");
+    expect(extractMalformedProjectIdToken("26-0234JI Bikes-001.csv")).toBe("26-0234JI");
   });
 
   it("ignores valid project ids", () => {

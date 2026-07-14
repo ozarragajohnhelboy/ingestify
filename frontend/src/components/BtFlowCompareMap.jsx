@@ -7,6 +7,7 @@ import {
 import {
   buildLocationDisplayId,
   comparisonBadgeStyle,
+  comparisonBadgeTooltip,
   computeMapComparisonBadges,
   buildGeocodeQuery,
   boundsFromCoords,
@@ -19,21 +20,17 @@ import {
   minutesToHHMM,
   normalizeLocIndex,
   OUT_OF_SCOPE_PIN_MESSAGE,
+  resolvePinLocDisplay,
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 
 const FLOW_COMPARE_HELP_LINES = [
-  "Search an address, then click Go (or pick a suggestion) to move the map.",
-  "Use the Location dropdown to focus one site or fit all project locations on the map.",
-  "Click the map to add pins — they auto-number as 001, 002, 003…",
-  "Pins outside the All locations area are gray and do not load flow data.",
-  "Pick Period (AM, Noon, PM, or Whole day) and Type to load flow values.",
-  "Adjust From/To manually if needed — matching Period buttons turn blue (e.g. 8:00 am–12:00 pm highlights AM and Noon). Click a Period preset to select one only.",
-  "After searching a new address, click ↩ beside Go to restore the project location view.",
-  "Click a pin to open its info panel; click the same pin again to close it. Multiple pins can stay open.",
-  "Check two or more adjacent pins to open the Iterate panel (bottom-left).",
-  "Colored badges between pins show match % · difference · reverse % (zoom in to see them).",
+  "Select a Location.",
+  "Click the map to add numbered pins in the same order as the project's KMZ map.",
+  "Choose a Period and Flow Type(s) to load traffic data.",
+  "Click a pin to view its TMC details.",
+  "Select two or more adjacent pins to use Iterate.",
 ];
 
 export function FlowCompareHelp({ theme, d, className = "" }) {
@@ -74,7 +71,6 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
   );
 }
 
-const MAP_LIBRARIES = ["places"];
 const MAP_MIN_HEIGHT_PX = 520;
 const MAP_HEIGHT_CSS = "min(520px, calc(92vh - 280px))";
 /** Comparison % badges only show at this zoom or closer (higher number = more zoomed in). */
@@ -138,10 +134,22 @@ function PinMarker({
   zIndex,
 }) {
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
+  /** Pixel offset while the info box is open; reset every time the pin is re-opened. */
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragSessionRef = useRef(null);
 
   useEffect(() => {
     setEditName(displayName || pinCode || "");
   }, [displayName, pinCode, pin.id]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDragOffset({ x: 0, y: 0 });
+      setDragging(false);
+      dragSessionRef.current = null;
+    }
+  }, [isOpen]);
 
   const matched = inScope && visibleSlots.length > 0;
   const pinColor = !inScope
@@ -167,17 +175,60 @@ function PinMarker({
   };
 
   const shortLabel = String(displayName || pinCode || "").slice(0, 28);
+  const isDragged = dragOffset.x !== 0 || dragOffset.y !== 0;
+  const locLabel = resolvePinLocDisplay(editName || displayName, pinCode);
 
   const handlePinToggle = (e) => {
     stopMapClick(e);
     onToggleOpen?.();
   };
 
+  const onInfoDragPointerDown = (e) => {
+    if (e.button != null && e.button !== 0) return;
+    if (e.target.closest("input, button, textarea, select, a, [role='checkbox']")) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onInteractionStart?.();
+    dragSessionRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: dragOffset.x,
+      origY: dragOffset.y,
+    };
+    setDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const onInfoDragPointerMove = (e) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    setDragOffset({
+      x: session.origX + (e.clientX - session.startX),
+      y: session.origY + (e.clientY - session.startY),
+    });
+  };
+
+  const onInfoDragPointerUp = (e) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    dragSessionRef.current = null;
+    setDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore — capture may already be released
+    }
+    onInteractionEnd?.();
+  };
+
   return (
     <OverlayView
       position={{ lat: pin.lat, lng: pin.lng }}
       mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
-      zIndex={isOpen ? zIndex + 500 : zIndex}
+      zIndex={isOpen ? zIndex + (dragging || isDragged ? 800 : 500) : zIndex}
       getPixelPositionOffset={getPinOffset}
     >
       <div
@@ -197,6 +248,8 @@ function PinMarker({
               left: 0,
               width: POPUP_W,
               zIndex: 20,
+              transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)`,
+              cursor: dragging ? "grabbing" : undefined,
             }}
             className={`rounded-xl border shadow-2xl ${
               d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"
@@ -206,10 +259,21 @@ function PinMarker({
             onClick={stopMapClick}
           >
             <div
-              className={`flex items-start gap-2 border-b px-3 py-2.5 ${
+              className={`flex cursor-grab items-start gap-2 border-b px-3 py-2.5 active:cursor-grabbing ${
                 d ? "border-[#1e3052]" : "border-slate-100"
               }`}
+              title="Drag to move — reopen pin to reset position"
+              onPointerDown={onInfoDragPointerDown}
+              onPointerMove={onInfoDragPointerMove}
+              onPointerUp={onInfoDragPointerUp}
+              onPointerCancel={onInfoDragPointerUp}
             >
+              <span
+                className={`mt-1 select-none text-[10px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}
+                aria-hidden
+              >
+                ⋮⋮
+              </span>
               <div className="min-w-0 flex-1">
                 <input
                   type="text"
@@ -220,6 +284,7 @@ function PinMarker({
                     onNameChange(next, false);
                   }}
                   onMouseDown={stopMapClick}
+                  onPointerDown={stopMapClick}
                   onClick={stopMapClick}
                   onFocus={startPinInteraction}
                   onBlur={() => {
@@ -227,52 +292,66 @@ function PinMarker({
                     endPinInteraction();
                   }}
                   placeholder="001 or file name"
-                  className={`w-full rounded border px-1.5 py-0.5 text-xs font-bold leading-snug outline-none focus:ring-1 ${
+                  className={`w-full cursor-text rounded border px-1.5 py-0.5 text-xs font-bold leading-snug outline-none focus:ring-1 ${
                     d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-100 focus:ring-blue-500" : "border-slate-200 bg-white text-slate-900 focus:ring-blue-400"
                   }`}
                   aria-label="File name"
                 />
-                {pinCode && (
+                {locLabel ? (
                   <p className={`mt-0.5 text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-                    Loc {pinCode}
+                    Loc {locLabel}
                   </p>
-                )}
+                ) : null}
               </div>
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={checked}
-                aria-label="Include in Iterate"
-                title="Include in Iterate"
-                disabled={!inScope}
-                onMouseDown={stopMapClick}
-                onClick={(e) => {
-                  if (!inScope) return;
-                  stopMapClick(e);
-                  onCheckedChange(!checked);
-                }}
-                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border-2 text-[10px] font-bold leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                  checked
-                    ? "border-yellow-500 bg-yellow-500 text-white"
-                    : d
-                      ? "border-slate-500 bg-[#0d1a2e] text-transparent"
-                      : "border-slate-400 bg-white text-transparent"
-                }`}
-              >
-                {checked ? "✓" : ""}
-              </button>
-              <button
-                type="button"
-                onMouseDown={stopMapClick}
-                onClick={(e) => { stopMapClick(e); onRemove(); }}
-                className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
-                  d
-                    ? "text-red-400 hover:bg-red-950/40 hover:text-red-300"
-                    : "text-red-500 hover:bg-red-50 hover:text-red-700"
-                }`}
-              >
-                Remove pin
-              </button>
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                <button
+                  type="button"
+                  onMouseDown={stopMapClick}
+                  onPointerDown={stopMapClick}
+                  onClick={(e) => { stopMapClick(e); onRemove(); }}
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                    d
+                      ? "text-red-400 hover:bg-red-950/40 hover:text-red-300"
+                      : "text-red-500 hover:bg-red-50 hover:text-red-700"
+                  }`}
+                >
+                  Remove pin
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={stopMapClick}
+                  onPointerDown={stopMapClick}
+                  onClick={(e) => {
+                    if (!inScope) return;
+                    stopMapClick(e);
+                    onCheckedChange(!checked);
+                  }}
+                  disabled={!inScope}
+                  aria-pressed={checked}
+                  title="Include in Iterate"
+                  className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    checked
+                      ? d ? "text-yellow-300" : "text-yellow-700"
+                      : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  <span
+                    role="checkbox"
+                    aria-checked={checked}
+                    aria-label="Include in Iterate"
+                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border-2 text-[9px] font-bold leading-none ${
+                      checked
+                        ? "border-yellow-500 bg-yellow-500 text-white"
+                        : d
+                          ? "border-slate-500 bg-[#0d1a2e] text-transparent"
+                          : "border-slate-400 bg-white text-transparent"
+                    }`}
+                  >
+                    {checked ? "✓" : ""}
+                  </span>
+                  Iterate
+                </button>
+              </div>
             </div>
 
             {!inScope ? (
@@ -284,7 +363,7 @@ function PinMarker({
                 <FlowSlotGrid
                   values={values}
                   visibleSlots={visibleSlots}
-                  centerLabel={pinCode || editName || "—"}
+                  centerLabel={locLabel || editName || "—"}
                   onValueChange={onValueChange}
                   onMouseDown={stopMapClick}
                   onClick={stopMapClick}
@@ -292,30 +371,32 @@ function PinMarker({
                   d={d}
                   width={228}
                   height={200}
-                  ariaPrefix={displayName || pinCode || ""}
+                  ariaPrefix={displayName || locLabel || pinCode || ""}
                 />
               </div>
             ) : (
               <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
-                {pinCode
-                  ? `No matching file for "${editName || pinCode}"`
+                {locLabel || pinCode
+                  ? `No matching file for "${editName || locLabel || pinCode}"`
                   : "Add pin to load file"}
               </p>
             )}
 
-            <div
-              style={{
-                position: "absolute",
-                bottom: -7,
-                left: "50%",
-                transform: "translateX(-50%)",
-                width: 0,
-                height: 0,
-                borderLeft: "7px solid transparent",
-                borderRight: "7px solid transparent",
-                borderTop: d ? "7px solid #1e3052" : "7px solid #e2e8f0",
-              }}
-            />
+            {!isDragged ? (
+              <div
+                style={{
+                  position: "absolute",
+                  bottom: -7,
+                  left: "50%",
+                  transform: "translateX(-50%)",
+                  width: 0,
+                  height: 0,
+                  borderLeft: "7px solid transparent",
+                  borderRight: "7px solid transparent",
+                  borderTop: d ? "7px solid #1e3052" : "7px solid #e2e8f0",
+                }}
+              />
+            ) : null}
           </div>
         )}
 
@@ -377,9 +458,10 @@ function PinMarker({
   );
 }
 
-function ComparisonBadge({ badge, d }) {
+function ComparisonBadge({ badge, labelFor, d }) {
   const stackIndex = badge.stackIndex ?? 0;
   const rowH = 26;
+  const tooltip = comparisonBadgeTooltip(badge, labelFor);
 
   return (
     <OverlayView
@@ -397,6 +479,7 @@ function ComparisonBadge({ badge, d }) {
           display: "inline-block",
           boxShadow: "0 2px 8px rgba(0,0,0,0.35)",
         }}
+        title={tooltip}
         onClick={(e) => e.stopPropagation()}
       >
         {badge.cmp.text}
@@ -596,139 +679,24 @@ function ProjectLocationSelect({
   );
 }
 
-function AddressSearchBar({
-  map,
+function FlowCompareMapToolbar({
   theme,
   d,
-  onNavigate,
-  onRequestClear,
-  canClear,
   projectId,
   projectLocations,
   selectedLocationKey,
   onLocationSelect,
-  locationSelectDisabled,
-  onSearchLocation,
-  onResetProjectLocation,
-  canResetProjectLocation,
-  searchResetSignal,
+  onRequestClear,
+  canClear,
+  locationsError,
 }) {
-  const inputRef = useRef(null);
-  const autocompleteRef = useRef(null);
-  const geocoderRef = useRef(null);
-  const skipGeocodeRef = useRef(false);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState("");
-
-  useEffect(() => {
-    if (inputRef.current) inputRef.current.value = "";
-    setSearchError("");
-  }, [searchResetSignal]);
-
-  const goToLocation = useCallback((lat, lng) => {
-    onNavigate?.(lat, lng, INTERSECTION_ZOOM);
-    map?.panTo({ lat, lng });
-    map?.setZoom(INTERSECTION_ZOOM);
-    setSearchError("");
-    onSearchLocation?.();
-  }, [map, onNavigate, onSearchLocation]);
-
-  const geocodeAddress = useCallback((queryOverride) => {
-    const query = (queryOverride ?? inputRef.current?.value ?? "").trim();
-    if (!query) { setSearchError("Enter an address to search."); return; }
-    if (!window.google?.maps) return;
-    if (!geocoderRef.current) geocoderRef.current = new window.google.maps.Geocoder();
-    setSearching(true);
-    setSearchError("");
-    geocoderRef.current.geocode({ address: query }, (results, status) => {
-      setSearching(false);
-      if (status !== "OK" || !results?.[0]?.geometry?.location) {
-        setSearchError("Address not found. Try a more specific search.");
-        return;
-      }
-      const result = results[0];
-      const loc = result.geometry.location;
-      goToLocation(loc.lat(), loc.lng());
-    });
-  }, [goToLocation]);
-
-  const bindAutocomplete = useCallback(() => {
-    if (!window.google?.maps?.places || !inputRef.current || autocompleteRef.current) return;
-    const ac = new window.google.maps.places.Autocomplete(inputRef.current, {
-      fields: ["geometry", "formatted_address", "name"],
-    });
-    ac.addListener("place_changed", () => {
-      const place = ac.getPlace();
-      const location = place?.geometry?.location;
-      if (location) {
-        skipGeocodeRef.current = true;
-        goToLocation(location.lat(), location.lng());
-        window.setTimeout(() => { skipGeocodeRef.current = false; }, 400);
-        return;
-      }
-      geocodeAddress();
-    });
-    autocompleteRef.current = ac;
-  }, [goToLocation, geocodeAddress]);
-
-  const btnCls = d
-    ? "border-blue-500/60 bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50"
-    : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50";
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
     : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
-  const resetCls = d
-    ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 hover:text-slate-100 disabled:opacity-40"
-    : "border-slate-300 text-slate-600 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40";
-
-  const handleResetProjectLocation = useCallback(() => {
-    if (!canResetProjectLocation) return;
-    onResetProjectLocation?.();
-  }, [canResetProjectLocation, onResetProjectLocation]);
 
   return (
-    <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-1.5 ${theme.divider}`}>
-      <span className={`shrink-0 self-center text-[11px] font-semibold uppercase tracking-wide ${theme.textMuted}`}>Address</span>
-      <input
-        ref={(el) => { inputRef.current = el; if (el) bindAutocomplete(); }}
-        type="text"
-        placeholder="Search address…"
-        className={`w-1/4 min-w-[10rem] max-w-md self-center rounded-lg border px-3 py-2 text-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`}
-        onFocus={bindAutocomplete}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter") return;
-          e.preventDefault();
-          if (!skipGeocodeRef.current) geocodeAddress();
-        }}
-        aria-label="Search address"
-      />
-      <button
-        type="button"
-        onClick={() => geocodeAddress()}
-        disabled={searching}
-        className={`shrink-0 self-center rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed ${btnCls}`}
-      >
-        {searching ? "…" : "Go"}
-      </button>
-      <button
-        type="button"
-        onClick={handleResetProjectLocation}
-        disabled={!canResetProjectLocation}
-        title="Reset to project locations"
-        aria-label="Reset to project locations"
-        className={`flex h-9 w-9 shrink-0 items-center justify-center self-center rounded-full border text-base font-bold leading-none transition-colors disabled:cursor-not-allowed ${resetCls}`}
-      >
-        ↩
-      </button>
-      <button
-        type="button"
-        onClick={onRequestClear}
-        disabled={!canClear}
-        className={`shrink-0 self-center rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed ${clearCls}`}
-      >
-        Clear
-      </button>
-      <div className="ml-auto flex min-w-0 items-center gap-4">
+    <div className={`flex flex-col gap-1 border-b px-4 py-1.5 ${theme.divider}`}>
+      <div className="flex flex-wrap items-end gap-x-2 gap-y-1">
         <ProjectLocationSelect
           projectId={projectId}
           locations={projectLocations}
@@ -736,12 +704,21 @@ function AddressSearchBar({
           onSelect={onLocationSelect}
           theme={theme}
           d={d}
-          disabled={locationSelectDisabled}
+          disabled={!projectLocations.length}
         />
-        <FlowCompareHelp theme={theme} d={d} className="shrink-0" />
+        {/* Nudge Clear right so it roughly lines up under the To time dropdown above. */}
+        <button
+          type="button"
+          onClick={onRequestClear}
+          disabled={!canClear}
+          className={`ml-16 shrink-0 self-end rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed sm:ml-24 ${clearCls}`}
+        >
+          Clear
+        </button>
+        <FlowCompareHelp theme={theme} d={d} className="ml-auto shrink-0 self-center" />
       </div>
-      {searchError ? (
-        <span className={`w-full text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{searchError}</span>
+      {locationsError ? (
+        <p className={`text-[11px] ${d ? "text-amber-300" : "text-amber-700"}`}>{locationsError}</p>
       ) : null}
     </div>
   );
@@ -769,6 +746,7 @@ export default function BtFlowCompareMap({
   canClear,
   projectId,
   fileLocIndexes = [],
+  fillViewport = false,
   theme,
   d,
 }) {
@@ -783,14 +761,15 @@ export default function BtFlowCompareMap({
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(ALL_LOCATIONS_KEY);
-  const [locationMapMode, setLocationMapMode] = useState("project");
-  const [searchResetSignal, setSearchResetSignal] = useState(0);
+  const [locationsError, setLocationsError] = useState("");
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
   const locationScopeBoundsRef = useRef(null);
   const selectedLocationKeyRef = useRef(ALL_LOCATIONS_KEY);
   const fitMapToCoordsRef = useRef(null);
   const navigateMapToRef = useRef(null);
+  /** Coords ready before GoogleMap onLoad — applied as soon as the map instance exists. */
+  const pendingFitCoordsRef = useRef(null);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "";
 
   useEffect(() => {
@@ -800,7 +779,6 @@ export default function BtFlowCompareMap({
   const { isLoaded, loadError } = useJsApiLoader({
     id: "bt-flow-compare-map",
     googleMapsApiKey: apiKey,
-    libraries: MAP_LIBRARIES,
   });
 
   const badges = useMemo(() => {
@@ -811,6 +789,11 @@ export default function BtFlowCompareMap({
   const badgesOverlayKey = useMemo(
     () => badges.map((b) => `${b.id}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
     [badges],
+  );
+
+  const badgePinLabel = useCallback(
+    (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]),
+    [pinDisplayNames, labels],
   );
 
   const refreshOverlays = useCallback((mapInstance) => {
@@ -904,6 +887,12 @@ export default function BtFlowCompareMap({
     window.setTimeout(runResize, 50);
     window.setTimeout(runResize, 200);
     window.setTimeout(runResize, 500);
+
+    const pending = pendingFitCoordsRef.current;
+    if (pending?.length) {
+      window.requestAnimationFrame(() => fitMapToCoordsRef.current?.(pending));
+      window.setTimeout(() => fitMapToCoordsRef.current?.(pending), 120);
+    }
   }, [addPin, triggerMapResize, refreshOverlays]);
 
   const handleMapIdle = useCallback(() => {
@@ -919,20 +908,26 @@ export default function BtFlowCompareMap({
   }, []);
 
   const fitMapToCoords = useCallback((coords) => {
-    if (!mapRef.current || !coords.length || !window.google?.maps) return;
-    if (coords.length === 1) {
-      navigateMapTo(coords[0].lat, coords[0].lng, INTERSECTION_ZOOM);
+    const points = Array.isArray(coords) ? coords.filter(Boolean) : [];
+    if (!points.length) return;
+    if (!mapRef.current || !window.google?.maps) {
+      pendingFitCoordsRef.current = points;
+      return;
+    }
+    pendingFitCoordsRef.current = null;
+    if (points.length === 1) {
+      navigateMapTo(points[0].lat, points[0].lng, INTERSECTION_ZOOM);
       return;
     }
     const bounds = new window.google.maps.LatLngBounds();
-    coords.forEach((coord) => bounds.extend({ lat: coord.lat, lng: coord.lng }));
+    points.forEach((coord) => bounds.extend({ lat: coord.lat, lng: coord.lng }));
     mapRef.current.fitBounds(bounds, FIT_BOUNDS_PADDING);
     let mz = mapRef.current.getZoom();
     if (mz != null && mz < ALL_LOCATIONS_MIN_ZOOM) {
       mz = ALL_LOCATIONS_MIN_ZOOM;
       mapRef.current.setZoom(mz);
-      const lat = coords.reduce((sum, c) => sum + c.lat, 0) / coords.length;
-      const lng = coords.reduce((sum, c) => sum + c.lng, 0) / coords.length;
+      const lat = points.reduce((sum, c) => sum + c.lat, 0) / points.length;
+      const lng = points.reduce((sum, c) => sum + c.lng, 0) / points.length;
       mapRef.current.panTo({ lat, lng });
     }
     const mc = mapRef.current.getCenter();
@@ -971,21 +966,8 @@ export default function BtFlowCompareMap({
 
   const handleLocationSelect = useCallback((key) => {
     setSelectedLocationKey(key);
-    setLocationMapMode("project");
-    setSearchResetSignal((n) => n + 1);
     focusProjectLocation(key);
   }, [focusProjectLocation]);
-
-  const handleResetProjectLocation = useCallback(() => {
-    if (!projectLocations.length) return;
-    setLocationMapMode("project");
-    setSelectedLocationKey(ALL_LOCATIONS_KEY);
-    setSearchResetSignal((n) => n + 1);
-    focusProjectLocation(ALL_LOCATIONS_KEY);
-  }, [focusProjectLocation, projectLocations.length]);
-
-  const canResetProjectLocation =
-    locationMapMode === "search" && projectLocations.length > 0;
 
   useEffect(() => {
     const pid = String(projectId || "").trim();
@@ -999,6 +981,7 @@ export default function BtFlowCompareMap({
 
     (async () => {
       try {
+        setLocationsError("");
         const payload = await fetchProjectLocations(pid);
         if (cancelled || gen !== projectLocationsGen.current) return;
 
@@ -1006,15 +989,19 @@ export default function BtFlowCompareMap({
         const locations = mergeProjectLocations(apiLocations, fileIndexes);
         setProjectLocations(locations);
         setSelectedLocationKey(ALL_LOCATIONS_KEY);
-        setLocationMapMode("project");
         if (!locations.length) {
           locationCoordsByKeyRef.current = {};
           locationScopeBoundsRef.current = null;
+          pendingFitCoordsRef.current = null;
           onScopeBoundsUpdated?.(null);
+          setLocationsError("No project locations found. Upload a Locations List for this project first.");
           return;
         }
 
-        if (!window.google?.maps?.Geocoder) return;
+        if (!window.google?.maps?.Geocoder) {
+          setLocationsError("Google Maps geocoder is unavailable — cannot auto-locate sites.");
+          return;
+        }
         const geocoder = new window.google.maps.Geocoder();
         const coordsByKey = {};
         const geocoded = [];
@@ -1049,23 +1036,39 @@ export default function BtFlowCompareMap({
         const scopeBounds = boundsFromCoords(scopeCoords);
         locationScopeBoundsRef.current = scopeBounds;
         onScopeBoundsUpdated?.(scopeBounds);
+        if (!geocoded.length) {
+          setLocationsError("Could not geocode any locations — check street/city data in the Locations List.");
+          return;
+        }
         const activeKey = selectedLocationKeyRef.current;
         if (activeKey === ALL_LOCATIONS_KEY) {
-          if (geocoded.length) fitMapToCoordsRef.current?.(geocoded);
+          fitMapToCoordsRef.current?.(geocoded);
         } else {
           const coord = resolveCoordForKey(activeKey);
           if (coord) navigateMapToRef.current?.(coord.lat, coord.lng, INTERSECTION_ZOOM);
-          else if (geocoded.length) fitMapToCoordsRef.current?.(geocoded);
+          else fitMapToCoordsRef.current?.(geocoded);
         }
-      } catch {
-        if (!cancelled) locationCoordsByKeyRef.current = {};
+      } catch (err) {
+        if (!cancelled) {
+          locationCoordsByKeyRef.current = {};
+          pendingFitCoordsRef.current = null;
+          setProjectLocations([]);
+          const detail = err?.response?.data?.detail || err?.message || "Failed to load project locations.";
+          setLocationsError(
+            err?.response?.status === 401
+              ? "Session expired in this tab — close it and reopen All Flow from Analytics."
+              : String(detail),
+          );
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [projectId, isLoaded, fileLocIndexes, resolveCoordForKey, onScopeBoundsUpdated]);
+    // fileLocIndexes joined — avoid re-fetch loops from new array identity each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, isLoaded, fileLocIndexes.join("|")]);
 
   useEffect(() => {
     if (!map || !mapContainerRef.current) return undefined;
@@ -1141,34 +1144,32 @@ export default function BtFlowCompareMap({
   if (loadError) {
     return (
       <p className={`p-4 text-sm ${d ? "text-red-300" : "text-red-700"}`}>
-        Failed to load Google Maps. Enable Maps JavaScript API and Places API for your key.
+        Failed to load Google Maps. Enable Maps JavaScript API for your key.
       </p>
     );
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <AddressSearchBar
-        map={map}
+      <FlowCompareMapToolbar
         theme={theme}
         d={d}
         projectId={projectId}
         projectLocations={projectLocations}
         selectedLocationKey={selectedLocationKey}
         onLocationSelect={handleLocationSelect}
-        locationSelectDisabled={locationMapMode === "search"}
-        onSearchLocation={() => setLocationMapMode("search")}
-        onResetProjectLocation={handleResetProjectLocation}
-        canResetProjectLocation={canResetProjectLocation}
-        searchResetSignal={searchResetSignal}
-        onNavigate={(lat, lng, nextZoom = INTERSECTION_ZOOM) => navigateMapTo(lat, lng, nextZoom)}
         onRequestClear={onRequestClear}
         canClear={canClear}
+        locationsError={locationsError}
       />
       <div
         ref={mapContainerRef}
         className="relative w-full flex-1"
-        style={{ height: MAP_HEIGHT_CSS, minHeight: MAP_MIN_HEIGHT_PX }}
+        style={
+          fillViewport
+            ? { height: "100%", minHeight: 0 }
+            : { height: MAP_HEIGHT_CSS, minHeight: MAP_MIN_HEIGHT_PX }
+        }
       >
         {!isLoaded ? (
           <div className={`flex h-full items-center justify-center text-sm ${theme.textSub}`}>
@@ -1188,6 +1189,7 @@ export default function BtFlowCompareMap({
                 <ComparisonBadge
                   key={`${badge.id}-${badge.cmp.text}-${badge.stackIndex ?? 0}`}
                   badge={badge}
+                  labelFor={badgePinLabel}
                   d={d}
                 />
               ))}

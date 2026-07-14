@@ -5,6 +5,7 @@ import logging
 
 from app.gcs_events.json_export.handler import (
     JSON_EXPORT_CREATED_BY,
+    ingest_inline_json_export_from_pubsub_bytes,
     ingest_json_export_from_gcs_event,
     try_build_json_event_from_notification_bytes,
 )
@@ -24,6 +25,30 @@ async def process_gcs_notification_bytes(
     """
     Returns (ok, detail). ok=True means HTTP 200 (ack). ok=False means retry (HTTP 5xx).
     """
+    logger.info("Processing Pub/Sub message.data payload (%s bytes)", len(data))
+
+    inline_result = await ingest_inline_json_export_from_pubsub_bytes(
+        data,
+        runtime=runtime,
+        created_by=json_created_by,
+    )
+    if inline_result is not None:
+        if inline_result.ingested:
+            return True, f"json_inline_ingested:{inline_result.trans_id}"
+        if inline_result.skipped:
+            logger.info(
+                "Skipped inline JSON %s: %s",
+                inline_result.object_name,
+                inline_result.skipped_reason,
+            )
+            return True, f"json_inline_skipped:{inline_result.skipped_reason}"
+        logger.error(
+            "Failed inline JSON %s: %s",
+            inline_result.object_name,
+            inline_result.skipped_reason,
+        )
+        return False, inline_result.skipped_reason or "json_inline_ingest_failed"
+
     json_event = try_build_json_event_from_notification_bytes(data)
     if json_event is not None:
         result = await ingest_json_export_from_gcs_event(

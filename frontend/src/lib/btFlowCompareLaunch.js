@@ -1,0 +1,219 @@
+import { extractProjectCodeFromFileName, getExtension, isLocationsListExcel } from "./uploadClassification.js";
+import { fetchBtAllFlow } from "../api/ops.js";
+import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
+
+/**
+ * Validate a picked/dropped file for the Locations List upload modal.
+ * Returns { file } on success or { error, errorKind } on failure.
+ * errorKind: "project_mismatch" | "missing_project" | "not_locations_list"
+ */
+export function validateLocationsListPick(picked, expectedProjectId) {
+  if (!picked) return { file: null };
+  const ext = getExtension(picked.name);
+  if (!isLocationsListExcel(picked.name, ext)) {
+    return {
+      file: null,
+      error: 'That file name does not look like a Locations List (expected "… Locations List.xlsx").',
+      errorKind: "not_locations_list",
+    };
+  }
+  const expected = String(expectedProjectId || "").trim().toLowerCase();
+  const fileProject = extractProjectCodeFromFileName(picked.name);
+  if (!fileProject) {
+    return {
+      file: null,
+      error: `The Locations List file name must include project ID "${expectedProjectId}" (example: ${expectedProjectId} Locations List.xlsx).`,
+      errorKind: "missing_project",
+      fileProject: null,
+      expectedProjectId,
+    };
+  }
+  if (fileProject.toLowerCase() !== expected) {
+    return {
+      file: null,
+      error: `This Locations List is for "${fileProject}", but the current project is "${expectedProjectId}". Choose the matching file.`,
+      errorKind: "project_mismatch",
+      fileProject,
+      expectedProjectId,
+    };
+  }
+  return { file: picked };
+}
+
+/**
+ * Handoff for opening BT "All Flow" (Flow Compare) in its own browser tab
+ * instead of an in-page modal.
+ *
+ * Data travels via localStorage (shared across same-origin tabs). sessionStorage
+ * would also work WITHOUT the "noopener" feature on window.open, but browsers
+ * start a fresh empty session when noopener is used — which is what caused the
+ * "session expired" blank page. localStorage is reliable with noopener.
+ *
+ * Storing exactly what's on screen keeps the new tab a perfect match (WYSIWYG)
+ * regardless of entry point (main BT Upload vs Data Analytics Explorer).
+ */
+const FLOW_COMPARE_PARAM = "btFlowCompare";
+const TOKEN_PARAM = "token";
+const STORAGE_PREFIX = "btFlowCompare:";
+const JWT_SESSION_KEY = "bt_jwt";
+/** Drop handoff payloads older than this (ms) — defensive cleanup. */
+const HANDOFF_TTL_MS = 60 * 60 * 1000;
+
+function newToken() {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `fc-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function pruneExpiredHandoffs(storage) {
+  try {
+    const now = Date.now();
+    const stale = [];
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(STORAGE_PREFIX)) continue;
+      try {
+        const parsed = JSON.parse(storage.getItem(key) || "");
+        if (!parsed?.storedAt || now - parsed.storedAt > HANDOFF_TTL_MS) stale.push(key);
+      } catch {
+        stale.push(key);
+      }
+    }
+    for (const key of stale) storage.removeItem(key);
+  } catch {
+    // ignore quota / private-mode errors during prune
+  }
+}
+
+function readCurrentJwt() {
+  try {
+    return sessionStorage.getItem(JWT_SESSION_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Restore JWT into the new tab's sessionStorage so /api calls work.
+ * window.open(..., "noopener") starts a fresh empty sessionStorage — without
+ * this, project-locations/geocode never run and the map stays on Wellington.
+ */
+export function applyBtFlowCompareAuth(authToken) {
+  const token = String(authToken || "").trim();
+  if (!token) return false;
+  try {
+    if (!sessionStorage.getItem(JWT_SESSION_KEY)) {
+      sessionStorage.setItem(JWT_SESSION_KEY, token);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keep the latest GCS-append version of each logical CSV (Cars-001(11) over (10)).
+ * @param {object[]} files
+ */
+export function latestBtAllFlowFiles(files) {
+  const list = Array.isArray(files) ? files : [];
+  if (!list.length) return [];
+  const snapshots = buildUploadSnapshots(list.map((f) => f.created_at));
+  if (!snapshots.length) return list;
+  return filterFilesAsOfSnapshot(list, {
+    nameOf: (f) => f.file_name,
+    createdAtOf: (f) => f.created_at,
+    snapshotEpoch: snapshots[0].epoch,
+    collapseGcsAppend: true,
+  });
+}
+
+/**
+ * Load project-wide BT series for All Flow (every loc index).
+ * Independent of Analytics Explorer's location_id filter.
+ * Falls back to `fallbackFiles` when the API fails or returns nothing.
+ *
+ * @param {string} projectId
+ * @param {object[]} [fallbackFiles]
+ */
+export async function loadBtAllFlowFiles(projectId, fallbackFiles = []) {
+  const fallback = latestBtAllFlowFiles(fallbackFiles);
+  const pid = String(projectId || "").trim();
+  if (!pid) return fallback;
+  try {
+    const payload = await fetchBtAllFlow(pid);
+    if (payload?.ok === false && !Array.isArray(payload?.files)) {
+      return fallback;
+    }
+    const files = latestBtAllFlowFiles(payload?.files);
+    return files.length ? files : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Store the current Flow Compare handoff and open the standalone page in a new tab.
+ * Must stay synchronous after the user click (no await before window.open) or
+ * browsers will block the popup.
+ *
+ * @param {{ projectId: string; files?: object[]; loadAllLocations?: boolean }} data
+ * @returns {boolean}
+ */
+export function openBtFlowCompareStandaloneTab({ projectId, files, loadAllLocations = false }) {
+  const token = newToken();
+  try {
+    pruneExpiredHandoffs(localStorage);
+    localStorage.setItem(
+      `${STORAGE_PREFIX}${token}`,
+      JSON.stringify({
+        projectId,
+        files: files || [],
+        loadAllLocations: Boolean(loadAllLocations),
+        authToken: readCurrentJwt(),
+        storedAt: Date.now(),
+      }),
+    );
+  } catch {
+    window.alert("Could not open All Flow in a new tab (browser storage limit reached).");
+    return false;
+  }
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.hash = "";
+  url.searchParams.set(FLOW_COMPARE_PARAM, "1");
+  url.searchParams.set(TOKEN_PARAM, token);
+  // noopener makes window.open() return null even when the tab opens successfully
+  // — do not treat a null handle as a blocked popup.
+  window.open(url.toString(), "_blank", "noopener,noreferrer");
+  return true;
+}
+
+/** Parse the current URL for a standalone All Flow token. Null when not a standalone tab. */
+export function readBtFlowCompareStandaloneToken(search = window.location.search) {
+  const params = new URLSearchParams(search);
+  if (params.get(FLOW_COMPARE_PARAM) !== "1") return null;
+  return params.get(TOKEN_PARAM) || null;
+}
+
+/** Consume (read + remove) the stored Flow Compare data for a token. Null if missing/expired. */
+export function consumeBtFlowCompareStandaloneData(token) {
+  if (!token) return null;
+  const key = `${STORAGE_PREFIX}${token}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    localStorage.removeItem(key);
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    if (parsed.storedAt && Date.now() - parsed.storedAt > HANDOFF_TTL_MS) return null;
+    return {
+      projectId: parsed.projectId || "",
+      files: Array.isArray(parsed.files) ? parsed.files : [],
+      loadAllLocations: Boolean(parsed.loadAllLocations),
+      authToken: parsed.authToken || "",
+    };
+  } catch {
+    return null;
+  }
+}

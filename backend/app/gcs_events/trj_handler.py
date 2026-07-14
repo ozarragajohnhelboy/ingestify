@@ -29,7 +29,11 @@ def try_build_trj_event_from_notification_bytes(
 
     settings = get_settings()
     prefix = moved_from_prefix if moved_from_prefix is not None else settings.gcs_moved_from_prefix
-    notification = decode_gcs_notification_bytes(data)
+    try:
+        notification = decode_gcs_notification_bytes(data)
+    except ValueError as exc:
+        logger.info("Not a TRJ GCS notification: %s", exc)
+        return None
     parsed = parse_trj_path(notification.name, moved_from_prefix=prefix)
     if parsed is None:
         return None

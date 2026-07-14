@@ -17,7 +17,7 @@ from app.services.vehicle_type_seed import ensure_vehicle_type_schema, ensure_ve
 
 logger = logging.getLogger(__name__)
 
-# Drop order: children before parents (tbl_trans_object omitted from ALG list — added here).
+# Drop order: children before parents (tbl_trans_object omitted from ALG list - added here).
 _APP_TABLES = (
     "tbl_trans_object",
     "tbl_job_trans",
@@ -201,7 +201,7 @@ def promote_dim_job_trans_key(conn: Connection, *, schema: str | None = None) ->
 
 
 def rename_preserved_tables(conn: Connection, *, schema: str | None = None) -> None:
-    """tbl_generator_template_asset → cfg_template_asset when upgrading in place."""
+    """tbl_generator_template_asset -> cfg_template_asset when upgrading in place."""
     schema = schema or schema_name()
     old_name = _qualified(schema, "tbl_generator_template_asset")
     new_name = _qualified(schema, "cfg_template_asset")
@@ -313,7 +313,85 @@ def drop_legacy_deliverable_tables(
         conn.execute(text(f"DROP SCHEMA IF EXISTS {_ident(old_schema)} CASCADE"))
 
 
-def _seed_deliverable_dimensions(conn: Connection, *, schema: str) -> None:
+_DELIVERABLE_DIM_TABLES = (
+    "dim_deliv_type",
+    "dim_deliv_interval_type",
+    "dim_deliv_direction",
+    "dim_deliv_bin_type",
+)
+
+_LEGACY_DELIVERABLE_DIRECTION_NAMES = (
+    "NB",
+    "SB",
+    "EB",
+    "WB",
+    "NB2",
+    "SB2",
+    "EB2",
+    "WB2",
+    "Northbound",
+    "Southbound",
+    "Eastbound",
+    "Westbound",
+)
+
+_runtime_seed_verified: set[str] = set()
+
+
+def deliverable_dimension_tables_exist(conn: Connection, *, schema: str | None = None) -> bool:
+    schema = schema or schema_name()
+    return all(table_exists(conn, table, schema) for table in _DELIVERABLE_DIM_TABLES)
+
+
+def deliverable_dimensions_have_rows(conn: Connection, *, schema: str | None = None) -> bool:
+    schema = schema or schema_name()
+    if not table_exists(conn, "dim_deliv_type", schema):
+        return False
+    return bool(
+        conn.execute(
+            text(f"SELECT EXISTS (SELECT 1 FROM {_qname(schema, 'dim_deliv_type')} LIMIT 1)")
+        ).scalar()
+    )
+
+
+def reset_deliverable_dimension_runtime_seed_cache() -> None:
+    """Clear per-process seed cache (tests only)."""
+    _runtime_seed_verified.clear()
+
+
+def _cleanup_legacy_deliverable_directions(conn: Connection, *, schema: str) -> None:
+    """One-time migration: detach fact rows from retired cardinal direction labels."""
+    if not table_exists(conn, "tbl_deliverable", schema) or not table_exists(
+        conn, "dim_deliv_direction", schema
+    ):
+        return
+    legacy_names = list(_LEGACY_DELIVERABLE_DIRECTION_NAMES)
+    conn.execute(
+        text(
+            f"""
+            UPDATE {_qname(schema, "tbl_deliverable")}
+            SET direction_id = NULL
+            WHERE direction_id IN (
+                SELECT direction_id
+                FROM {_qname(schema, "dim_deliv_direction")}
+                WHERE direction_name = ANY(:legacy_names)
+            )
+            """
+        ),
+        {"legacy_names": legacy_names},
+    )
+    conn.execute(
+        text(
+            f"""
+            DELETE FROM {_qname(schema, "dim_deliv_direction")}
+            WHERE direction_name = ANY(:legacy_names)
+            """
+        ),
+        {"legacy_names": legacy_names},
+    )
+
+
+def _insert_deliverable_dimension_rows(conn: Connection, *, schema: str) -> None:
     deliv_type_rows = [
         {"deliv_type_name": "ATR Volume", "description": "category: atr"},
         {"deliv_type_name": "ATR Speed", "description": "category: atr"},
@@ -358,38 +436,9 @@ def _seed_deliverable_dimensions(conn: Connection, *, schema: str) -> None:
 
     direction_rows = [
         ("4 Entries", "Standard 4-leg intersection movements (NL/NT/NR, SL/ST/SR, EL/ET/ER, WL/WT/WR)"),
-        ("Extra Legs", "Extra approach or turn legs only (E2L, NL2, …)"),
+        ("Extra Legs", "Extra approach or turn legs only (E2L, NL2, ...)"),
         ("4 Entries with Extra Legs", "Standard 4-leg movements plus extra-leg columns"),
     ]
-    legacy_cardinal = (
-        "NB", "SB", "EB", "WB",
-        "NB2", "SB2", "EB2", "WB2",
-        "Northbound", "Southbound", "Eastbound", "Westbound",
-    )
-    if table_exists(conn, "tbl_deliverable", schema) and table_exists(conn, "dim_deliv_direction", schema):
-        conn.execute(
-            text(
-                f"""
-                UPDATE {_qname(schema, "tbl_deliverable")}
-                SET direction_id = NULL
-                WHERE direction_id IN (
-                    SELECT direction_id
-                    FROM {_qname(schema, "dim_deliv_direction")}
-                    WHERE direction_name = ANY(:legacy_names)
-                )
-                """
-            ),
-            {"legacy_names": list(legacy_cardinal)},
-        )
-        conn.execute(
-            text(
-                f"""
-                DELETE FROM {_qname(schema, "dim_deliv_direction")}
-                WHERE direction_name = ANY(:legacy_names)
-                """
-            ),
-            {"legacy_names": list(legacy_cardinal)},
-        )
     conn.execute(
         text(
             f"""
@@ -474,10 +523,35 @@ def _seed_deliverable_dimensions(conn: Connection, *, schema: str) -> None:
     )
 
 
+def _seed_deliverable_dimensions(conn: Connection, *, schema: str) -> None:
+    _insert_deliverable_dimension_rows(conn, schema=schema)
+
+
 def seed_deliverable_dimensions(conn: Connection, *, schema: str | None = None) -> None:
     """Idempotent seed for dim_deliv_* lookup tables (safe after TRUNCATE)."""
-    _seed_deliverable_dimensions(conn, schema=schema)
+    schema = schema or schema_name()
+    _insert_deliverable_dimension_rows(conn, schema=schema)
     seed_deliverable_bin_types(conn, schema=schema)
+
+
+def seed_deliverable_dimensions_for_request(conn: Connection, *, schema: str | None = None) -> None:
+    """Fast dim seed for API requests; never scans or updates tbl_deliverable."""
+    schema = schema or schema_name()
+    if not deliverable_dimension_tables_exist(conn, schema=schema):
+        return
+
+    populated = deliverable_dimensions_have_rows(conn, schema=schema)
+    if populated:
+        _runtime_seed_verified.add(schema)
+        return
+
+    if schema in _runtime_seed_verified:
+        _runtime_seed_verified.discard(schema)
+
+    seed_deliverable_dimensions(conn, schema=schema)
+
+    if deliverable_dimensions_have_rows(conn, schema=schema):
+        _runtime_seed_verified.add(schema)
 
 
 def ensure_deliverable_schema(
@@ -632,7 +706,17 @@ def ensure_deliverable_schema(
         )
     )
 
-    _seed_deliverable_dimensions(conn, schema=schema)
+    _cleanup_legacy_deliverable_directions(conn, schema=schema)
+    seed_deliverable_dimensions(conn, schema=schema)
+
+
+def drop_legacy_json_export_chunk_tables(conn: Connection, *, schema: str | None = None) -> None:
+    """Remove deprecated chunk tracking tables (state now lives in dim_job_trans.payload)."""
+    schema = schema or schema_name()
+    for table in ("json_export_chunk_receipt", "json_export_chunk_session"):
+        if table_exists(conn, table, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))
+            print(f"[schema] Dropped legacy table {schema}.{table}", flush=True)
 
 
 def drop_app_tables(conn: Connection, *, schema: str | None = None) -> None:
@@ -732,6 +816,7 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
             )
 
         rename_preserved_tables(conn, schema=schema)
+        drop_legacy_json_export_chunk_tables(conn, schema=schema)
 
     print("[schema] Creating / updating tables from SQLAlchemy models...", flush=True)
     Base.metadata.create_all(bind=engine)

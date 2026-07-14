@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+logger = logging.getLogger(__name__)
 
 
 class GcsObjectNotification(BaseModel):
@@ -57,6 +60,18 @@ def _coerce_size_bytes(value: str | int | None) -> int | None:
         return None
 
 
+def payload_summary(payload: dict[str, Any], *, preview_limit: int = 400) -> str:
+    """Short log-safe description of a decoded JSON object."""
+    keys = sorted(str(key) for key in payload.keys())
+    try:
+        text = json.dumps(payload, default=str)
+    except TypeError:
+        text = str(payload)
+    if len(text) > preview_limit:
+        text = f"{text[:preview_limit]}..."
+    return f"keys={keys} body={text}"
+
+
 def decode_gcs_notification_bytes(data: bytes) -> GcsObjectNotification:
     """Parse raw Pub/Sub message.data (already base64-decoded by the client)."""
     try:
@@ -65,7 +80,25 @@ def decode_gcs_notification_bytes(data: bytes) -> GcsObjectNotification:
         raise ValueError("Pub/Sub message data is not valid JSON") from exc
     if not isinstance(payload, dict):
         raise ValueError("Pub/Sub message data must be a JSON object")
-    return GcsObjectNotification.model_validate(payload)
+
+    # Some senders base64-encode the full push envelope instead of the GCS object JSON.
+    if "message" in payload and "name" not in payload and "bucket" not in payload:
+        logger.warning(
+            "message.data looks like a Pub/Sub push envelope (not a GCS object); unwrapping: %s",
+            payload_summary(payload),
+        )
+        return decode_pubsub_envelope(payload)
+
+    logger.info("Decoded GCS notification payload: %s", payload_summary(payload))
+    try:
+        return GcsObjectNotification.model_validate(payload)
+    except ValidationError as exc:
+        logger.warning(
+            "GCS notification validation failed: %s payload=%s",
+            exc,
+            payload_summary(payload),
+        )
+        raise ValueError(f"Invalid GCS notification: {exc}") from exc
 
 
 def decode_pubsub_envelope(envelope: dict[str, Any]) -> GcsObjectNotification:

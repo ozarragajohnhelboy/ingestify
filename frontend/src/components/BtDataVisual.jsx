@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from "react";
+import { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { BtVolumeLineChart } from "./BtVolumeLineChart.jsx";
 import { BtPeakHoursPanel } from "./BtPeakHoursPanel.jsx";
 import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
@@ -18,11 +18,10 @@ import {
   groupMovementsNsew,
   PEAK_STATS_PERIOD_OPTIONS,
 } from "../lib/peakStatsTable.js";
-import { BT_FLOW_COMPARE_ENABLED } from "../lib/featureFlags.js";
-
-const BtFlowCompareModal = BT_FLOW_COMPARE_ENABLED
-  ? lazy(() => import("./BtFlowCompare.jsx").then((m) => ({ default: m.BtFlowCompareModal })))
-  : null;
+import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED } from "../lib/featureFlags.js";
+import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
+import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
+import { useBtAppFileSidebar } from "./BtAppFileSidebar.jsx";
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -203,9 +202,14 @@ function formatIntervalTime(label) {
   return (label || "").split(" ")[1] || label || "";
 }
 
+/** Zero-count cell fill — match TRJ Overview heatmaps (soft green, not full heat). */
+function heatZeroCellBg(d) {
+  return d ? "rgba(34,197,94,0.28)" : "#dcfce7";
+}
+
 function heatCellColor(value, maxVal, d) {
   if (value == null) return missingCellBg(d);
-  return heatTrafficColor(value, maxVal);
+  return heatTrafficColor(value, maxVal) ?? heatZeroCellBg(d);
 }
 
 function heatCellTextColor(value, maxVal, d) {
@@ -689,12 +693,233 @@ function HeatMapLegend({ theme, d }) {
   );
 }
 
+function clampExportPercent(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(100, Math.max(0, n));
+}
+
+/**
+ * Export button + dropdown: groups the currently uploaded valid CSVs by their
+ * derived BT-* vehicle type (folder in the upload path, or the vehicle-name
+ * token in the filename — no hardcoded list) and downloads the originally
+ * uploaded files for the selected type(s) as a ZIP, preserving each file's
+ * original folder placement.
+ */
+function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d }) {
+  const [open, setOpen] = useState(false);
+  const [groups, setGroups] = useState([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsError, setGroupsError] = useState("");
+  const [selected, setSelected] = useState(() => new Set());
+  const [busy, setBusy] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [progress, setProgress] = useState(null);
+  const rootRef = useRef(null);
+  const loadedForRef = useRef("");
+
+  const objectNames = useMemo(
+    () => (files || []).map((f) => f.object_name).filter(Boolean),
+    [files]
+  );
+  const objectNamesKey = objectNames.join("|");
+
+  useEffect(() => {
+    setOpen(false);
+    setGroups([]);
+    setGroupsError("");
+    setSelected(new Set());
+    setExportError("");
+    setProgress(null);
+    loadedForRef.current = "";
+  }, [objectNamesKey]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e) => {
+      if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !objectNames.length || loadedForRef.current === objectNamesKey) return;
+    let cancelled = false;
+    loadedForRef.current = objectNamesKey;
+    setGroupsLoading(true);
+    setGroupsError("");
+    fetchCsvExportGroups({ object_names: objectNames })
+      .then((data) => {
+        if (cancelled) return;
+        setGroups(data?.groups || []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setGroupsError(formatApiError(err));
+      })
+      .finally(() => {
+        if (!cancelled) setGroupsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, objectNames, objectNamesKey]);
+
+  const toggleType = (typeCode) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(typeCode)) next.delete(typeCode);
+      else next.add(typeCode);
+      return next;
+    });
+  };
+
+  const handleExport = useCallback(async () => {
+    if (busy || !selected.size || !destinationPrefix) return;
+    setBusy(true);
+    setExportError("");
+    setProgress({ percent: 0, label: "Preparing export…" });
+    try {
+      const result = await exportBtCsvBundle(
+        {
+          destination_prefix: destinationPrefix,
+          object_names: objectNames,
+          type_codes: [...selected],
+          project_code: projectCode || "",
+        },
+        undefined,
+        {
+          onProgress: (p) => {
+            const percent = clampExportPercent(p?.percent ?? (p?.phase === "saving" ? 100 : 0));
+            setProgress({
+              percent,
+              label: p?.phase === "saving" ? "Saving…" : "Downloading…",
+            });
+          },
+        }
+      );
+      if (result?.skippedCount) {
+        setExportError(
+          `${result.skippedCount} file${result.skippedCount === 1 ? "" : "s"} could not be retrieved and were skipped.`
+        );
+      } else {
+        setOpen(false);
+      }
+    } catch (err) {
+      setExportError(formatApiError(err));
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }, [busy, selected, destinationPrefix, objectNames, projectCode]);
+
+  if (!BT_CSV_EXPORT_ENABLED || !files?.length) return null;
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+          d
+            ? "border-[#1e3052] text-emerald-300 hover:bg-[#1e3052]/60"
+            : "border-slate-300 text-emerald-700 hover:bg-slate-100"
+        }`}
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 5 17 10" />
+          <line x1="12" y1="5" x2="12" y2="15" />
+        </svg>
+        Export
+      </button>
+
+      {open ? (
+        <div
+          className={`absolute right-0 top-full mt-1.5 z-20 w-56 rounded-xl border shadow-lg p-2 ${
+            d ? "bg-[#0a1525] border-[#1e3052]" : "bg-white border-slate-200"
+          }`}
+        >
+          <p className={`text-[10px] font-bold uppercase tracking-wider px-1.5 pb-1 ${d ? "text-slate-500" : "text-slate-400"}`}>
+            Export by vehicle type
+          </p>
+
+          {groupsLoading ? (
+            <p className={`text-xs px-1.5 py-2 ${theme.textSub}`}>Checking uploaded files…</p>
+          ) : groupsError ? (
+            <p className={`text-[11px] px-1.5 py-1 ${d ? "text-red-300" : "text-red-600"}`}>{groupsError}</p>
+          ) : groups.length === 0 ? (
+            <p className={`text-xs px-1.5 py-2 ${theme.textSub}`}>No exportable CSV types found.</p>
+          ) : (
+            groups.map((g) => (
+              <label
+                key={g.type_code}
+                className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-xs ${
+                  busy ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                } ${d ? "text-slate-200 hover:bg-[#1e3052]/60" : "text-slate-700 hover:bg-slate-50"}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={selected.has(g.type_code)}
+                  disabled={busy}
+                  onChange={() => toggleType(g.type_code)}
+                  className="accent-emerald-500"
+                />
+                <span className="flex-1 truncate">{g.label}</span>
+                <span className={`text-[10px] tabular-nums ${theme.textMuted}`}>{g.file_count}</span>
+              </label>
+            ))
+          )}
+
+          {exportError ? (
+            <p className={`px-1.5 py-1 text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{exportError}</p>
+          ) : null}
+
+          {busy && progress ? (
+            <div className="mt-2 mx-0.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className={`text-[10px] font-semibold ${theme.textSub}`}>{progress.label}</span>
+                <span className={`text-[10px] font-semibold tabular-nums ${theme.textSub}`}>
+                  {Math.round(progress.percent)}%
+                </span>
+              </div>
+              <div
+                className={`mt-1 h-1.5 w-full rounded-full overflow-hidden ${d ? "bg-[#1e3052]" : "bg-slate-200"}`}
+              >
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all"
+                  style={{ width: `${progress.percent}%` }}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            disabled={busy || !selected.size || groupsLoading}
+            onClick={handleExport}
+            className={`mt-1.5 w-full inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded-lg border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+              d
+                ? "bg-emerald-600 border-emerald-500 text-white hover:bg-emerald-500"
+                : "bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700"
+            }`}
+          >
+            {busy ? "Exporting…" : "Export Selected"}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Main panel                                                           */
 /* ------------------------------------------------------------------ */
 
 export function BtDataVisualPanel({
   projectId,
+  destinationPrefix,
   result,
   loading,
   error,
@@ -709,8 +934,9 @@ export function BtDataVisualPanel({
   const [visualType, setVisualType] = useState("line");
   const [fromIdx, setFromIdx] = useState(null);
   const [toIdx, setToIdx] = useState(null);
-  const [flowCompareOpen, setFlowCompareOpen] = useState(false);
   const [peakPeriod, setPeakPeriod] = useState("AM");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const { publish: publishFileSidebar, clear: clearFileSidebar } = useBtAppFileSidebar();
 
   // Reset all selections when result changes
   useEffect(() => {
@@ -720,7 +946,51 @@ export function BtDataVisualPanel({
     setFromIdx(null);
     setToIdx(null);
     setPeakPeriod("AM");
+    setSidebarOpen(true);
   }, [result]);
+
+  const selectFile = useCallback((idx) => {
+    setSelectedFile(idx);
+    setSelectedMovement(null);
+    setFromIdx(null);
+    setToIdx(null);
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((v) => !v);
+  }, []);
+
+  // Clear the app gutter when this panel unmounts (e.g. leave Data Visual).
+  useEffect(() => () => clearFileSidebar(), [clearFileSidebar]);
+
+  // Publish folder tree to the app-level left gutter (outside the centered card).
+  useEffect(() => {
+    const ready = !loading && !error && files.length > 0;
+    if (!ready) {
+      clearFileSidebar();
+      return;
+    }
+    publishFileSidebar({
+      files,
+      selectedIndex: selectedFile,
+      onSelect: selectFile,
+      open: sidebarOpen,
+      onToggle: toggleSidebar,
+      projectId: projectId || result?.project_code || "",
+    });
+  }, [
+    loading,
+    error,
+    files,
+    selectedFile,
+    selectFile,
+    sidebarOpen,
+    toggleSidebar,
+    projectId,
+    result?.project_code,
+    publishFileSidebar,
+    clearFileSidebar,
+  ]);
 
   useEffect(() => {
     setFromIdx(null);
@@ -788,6 +1058,8 @@ export function BtDataVisualPanel({
 
   const intervalLabel = formatIntervalGranularityLabel(file?.interval_minutes || 15);
 
+  const hasFiles = !loading && !error && files.length > 0;
+
   return (
     <div className="flex flex-col gap-5">
       {/* Header */}
@@ -799,17 +1071,15 @@ export function BtDataVisualPanel({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
+          <BtCsvExportControl
+            files={files}
+            destinationPrefix={destinationPrefix}
+            projectCode={result?.project_code || projectId}
+            theme={theme}
+            d={d}
+          />
           {BT_FLOW_COMPARE_ENABLED && files.length > 0 ? (
-            <button
-              onClick={() => setFlowCompareOpen(true)}
-              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-                d
-                  ? "border-violet-700/60 text-violet-300 hover:bg-violet-950/40"
-                  : "border-violet-300 text-violet-700 hover:bg-violet-50"
-              }`}
-            >
-              Flow Compare
-            </button>
+            <BtFlowCompareLauncher projectId={projectId} files={files} theme={theme} d={d} />
           ) : null}
           <button
             onClick={onRecheck}
@@ -894,32 +1164,10 @@ export function BtDataVisualPanel({
         </p>
       )}
 
-      {/* Chart area */}
-      {!loading && !error && files.length > 0 && (
-        <div className="flex w-full flex-col gap-4 items-start">
+      {/* Chart area — folder tree lives in the app-level left gutter, not here */}
+      {hasFiles && (
+        <div className="flex w-full flex-col items-start gap-4">
           <div className="flex w-full flex-wrap items-end gap-3">
-            {/* File dropdown */}
-            {files.length > 1 ? (
-              <ScrollableSelect
-                label="File"
-                value={selectedFile}
-                maxVisible={10}
-                options={files.map((f, idx) => ({
-                  value: idx,
-                  label: f.file_name,
-                }))}
-                onChange={(val) => {
-                  setSelectedFile(Number(val));
-                  setSelectedMovement(null);
-                  setFromIdx(null);
-                  setToIdx(null);
-                }}
-                d={d}
-                theme={theme}
-                className="w-full max-w-xs min-w-[220px] sm:w-auto sm:flex-1 sm:max-w-md"
-              />
-            ) : null}
-
             {/* Visual type */}
             <ScrollableSelect
               label="Visual Type"
@@ -1112,19 +1360,6 @@ export function BtDataVisualPanel({
           ) : null}
         </div>
       )}
-
-      {BT_FLOW_COMPARE_ENABLED && flowCompareOpen && BtFlowCompareModal ? (
-        <Suspense fallback={null}>
-          <BtFlowCompareModal
-            open
-            onClose={() => setFlowCompareOpen(false)}
-            result={result}
-            projectId={projectId}
-            theme={theme}
-            d={d}
-          />
-        </Suspense>
-      ) : null}
     </div>
   );
 }

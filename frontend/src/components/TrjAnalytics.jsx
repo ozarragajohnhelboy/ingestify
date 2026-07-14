@@ -1210,6 +1210,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const [fileId, setFileId] = useState(() => analyticsRows[0]?.id ?? null);
   const [movement, setMovement] = useState("all");
   const [lane, setLane] = useState("all");
+  const [zoneFilter, setZoneFilter] = useState("all");
   const [classType, setClassType] = useState("all");
   const [direction, setDirection] = useState("all");
   // Bikes are non-FHWA and excluded from every chart by default; toggling this
@@ -1284,6 +1285,33 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     [exportSel],
   );
 
+  const zoneIndices = useMemo(
+    () => [...new Set(rawRows.map((row) => row.zone_index).filter((value) => Number.isInteger(value)))].sort((a, b) => a - b),
+    [rawRows],
+  );
+  const zoneFilteredRows = useMemo(
+    () => zoneFilter === "all"
+      ? rawRows
+      : rawRows.filter((row) => String(row.zone_index) === zoneFilter),
+    [rawRows, zoneFilter],
+  );
+
+  // A multi-zone upload returns both the aggregate validation and one
+  // location-scoped validation per configured zone. Explorer uses the scoped
+  // form, so use it whenever a zone is selected here as well.
+  const activeValidationResult = useMemo(
+    () => zoneFilter === "all"
+      ? validationResult
+      : validationResult?.zone_validations?.[zoneFilter] || validationResult,
+    [validationResult, zoneFilter],
+  );
+
+  useEffect(() => {
+    if (zoneFilter !== "all" && !zoneIndices.some((value) => String(value) === zoneFilter)) {
+      setZoneFilter("all");
+    }
+  }, [zoneFilter, zoneIndices]);
+
   const stopExportPrepTimer = useCallback(() => {
     if (exportPrepTimerRef.current) {
       window.clearInterval(exportPrepTimerRef.current);
@@ -1345,9 +1373,9 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         await exportTrjReport(
           {
             kind: exportKind,
-            project_id: validationResult?.project_code || "",
-            location_id: validationResult?.location_id || "",
-            run_trans_id: validationResult?.run_trans_id || activeFile?.run_trans_id || null,
+            project_id: activeValidationResult?.project_code || "",
+            location_id: activeValidationResult?.location_id || "",
+            run_trans_id: activeValidationResult?.run_trans_id || activeFile?.run_trans_id || null,
             include_bikes: exportIncludeBikes,
           },
           undefined,
@@ -1413,31 +1441,31 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     selectedExportKinds,
     startExportPrepTimer,
     stopExportPrepTimer,
-    validationResult?.location_id,
-    validationResult?.project_code,
-    validationResult?.run_trans_id,
+    activeValidationResult?.location_id,
+    activeValidationResult?.project_code,
+    activeValidationResult?.run_trans_id,
   ]);
 
   const movements = useMemo(
-    () => [...new Set(rawRows.map((r) => r.movement).filter(Boolean))].sort(),
-    [rawRows],
+    () => [...new Set(zoneFilteredRows.map((r) => r.movement).filter(Boolean))].sort(),
+    [zoneFilteredRows],
   );
   const lanes = useMemo(
-    () => [...new Set(rawRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
-    [rawRows],
+    () => [...new Set(zoneFilteredRows.map((r) => r.lane).filter((v) => v != null))].sort((a, b) => a - b),
+    [zoneFilteredRows],
   );
   const classTypes = useMemo(
-    () => kind === "class" ? [...new Set(rawRows.flatMap((r) => r.types || []))].sort() : [],
-    [rawRows, kind],
+    () => kind === "class" ? [...new Set(zoneFilteredRows.flatMap((r) => r.types || []))].sort() : [],
+    [zoneFilteredRows, kind],
   );
   const directions = useMemo(
-    () => kind === "class" ? [...new Set(rawRows.map((r) => r.payload?.direction).filter((v) => v != null))].sort((a, b) => a - b) : [],
-    [rawRows, kind],
+    () => kind === "class" ? [...new Set(zoneFilteredRows.map((r) => r.payload?.direction).filter((v) => v != null))].sort((a, b) => a - b) : [],
+    [zoneFilteredRows, kind],
   );
 
   // Whether the active file carries any bike rows — drives the "Include bikes"
   // toggle's visibility so it only appears when there's something to include.
-  const hasBikes = useMemo(() => rawRows.some(trjRowIsBike), [rawRows]);
+  const hasBikes = useMemo(() => zoneFilteredRows.some(trjRowIsBike), [zoneFilteredRows]);
 
   // Same check across the whole run (every file): the Export covers the entire
   // run regardless of the selected file, so its bike option keys off this.
@@ -1448,7 +1476,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
 
   const rows = useMemo(
     () =>
-      rawRows.filter((r) => {
+      zoneFilteredRows.filter((r) => {
         if (!includeBikes && trjRowIsBike(r)) return false;
         if (movement !== "all" && r.movement !== movement) return false;
         if (lane !== "all" && String(r.lane) !== lane) return false;
@@ -1456,7 +1484,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
         return true;
       }),
-    [rawRows, includeBikes, movement, lane, classType, direction],
+    [zoneFilteredRows, includeBikes, movement, lane, classType, direction],
   );
 
   // ── Missing-file windows (no source TRJ uploaded for that 15-min slot) ──
@@ -1464,12 +1492,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // an empty interval is a real zero, not a gap.
   const missingFileKeys = useMemo(() => {
     const keys = new Set();
-    for (const item of validationResult?.run_issues?.missing_intervals || []) {
+    for (const item of activeValidationResult?.run_issues?.missing_intervals || []) {
       const iso = validationIntervalIso(item?.interval);
       if (iso) keys.add(iso);
     }
     return keys;
-  }, [validationResult]);
+  }, [activeValidationResult]);
 
   // ── Issues mapped to their 15-minute interval ──────────────────────
   // Each validation issue that carries an `interval` is bucketed by its ISO
@@ -1477,7 +1505,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // data-quality problems (and their source files) for that exact slot.
   const intervalIssuesByTs = useMemo(() => {
     const byTs = new Map();
-    if (!validationResult) return byTs;
+    if (!activeValidationResult) return byTs;
     const add = (iso, entry) => {
       if (!iso) return;
       if (!byTs.has(iso)) byTs.set(iso, []);
@@ -1488,7 +1516,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       // gray "missing file" status — skip it so it isn't double-counted here.
       if (section.key === "missing_intervals") continue;
       if (section.scope === "run") {
-        for (const item of validationResult.run_issues?.[section.key] || []) {
+        for (const item of activeValidationResult.run_issues?.[section.key] || []) {
           const iso = validationIntervalIso(item?.interval);
           add(iso, {
             label: section.label,
@@ -1497,7 +1525,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           });
         }
       } else {
-        for (const file of validationResult.results || []) {
+        for (const file of activeValidationResult.results || []) {
           for (const item of file.issues?.[section.key] || []) {
             const iso = validationIntervalIso(item?.interval);
             add(iso, {
@@ -1510,7 +1538,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
       }
     }
     return byTs;
-  }, [validationResult]);
+  }, [activeValidationResult]);
 
   // ── Stats ──────────────────────────────────────────────────────────
   const stats = useMemo(() => {
@@ -1659,14 +1687,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   // selected direction stays bold while the others fade.
   const rowsNoMovement = useMemo(
     () =>
-      rawRows.filter((r) => {
+      zoneFilteredRows.filter((r) => {
         if (!includeBikes && trjRowIsBike(r)) return false;
         if (lane !== "all" && String(r.lane) !== lane) return false;
         if (classType !== "all" && (!r.types || !r.types.includes(classType))) return false;
         if (direction !== "all" && String(r.payload?.direction) !== direction) return false;
         return true;
       }),
-    [rawRows, includeBikes, lane, classType, direction],
+    [zoneFilteredRows, includeBikes, lane, classType, direction],
   );
 
   const movementDistribution = useMemo(() => {
@@ -2556,17 +2584,17 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     const qualityRows = rows;
     const totalRows = qualityRows.reduce((sum, r) => sum + (Number(r.count_value) || 0), 0);
 
-    if (validationResult) {
+    if (activeValidationResult) {
       const issueBreakdown = TRJ_DATA_QUALITY_SECTIONS.map((section, idx) => {
         // Flatten each section into per-row detail entries ({ file, text }) so the
         // Issue Breakdown bars can expand into a File-Results-style drop-down.
         const details = [];
         if (section.scope === "run") {
-          for (const item of validationResult.run_issues?.[section.key] || []) {
+          for (const item of activeValidationResult.run_issues?.[section.key] || []) {
             details.push({ file: item.file_name || "", text: section.detail(item) });
           }
         } else {
-          for (const file of validationResult.results || []) {
+          for (const file of activeValidationResult.results || []) {
             for (const item of file.issues?.[section.key] || []) {
               details.push({ file: file.file_name || "", text: section.detail(item) });
             }
@@ -2586,7 +2614,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
           ][idx % 6],
         };
       });
-      const totalIssues = Number(validationResult.total_issues || 0);
+      const totalIssues = Number(activeValidationResult.total_issues || 0);
       return {
         missingTimestamps: issueBreakdown.find((item) => item.label === "Missing Time")?.count || 0,
         nullValues: issueBreakdown.find((item) => item.label === "Missing Count")?.count || 0,
@@ -2708,7 +2736,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
         ? Math.max(0, Math.round(((totalRows - totalIssues) / totalRows) * 100))
         : 100,
     };
-  }, [rows, validationResult, d]);
+  }, [rows, activeValidationResult, d]);
 
   // ── Anomaly Detection (Volume Over Time) ───────────────────────────
   const volumeAnomalies = useMemo(() => {
@@ -3461,13 +3489,30 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
             </span>
             <select
               value={activeFile?.id ?? ""}
-              onChange={(e) => { setFileId(e.target.value); setMovement("all"); setLane("all"); setClassType("all"); setDirection("all"); }}
+              onChange={(e) => { setFileId(e.target.value); setZoneFilter("all"); setMovement("all"); setLane("all"); setClassType("all"); setDirection("all"); }}
               className={`text-xs rounded-lg border px-2 py-1 min-w-0 max-w-[180px] truncate outline-none ${d ? "bg-slate-700 border-slate-600 text-slate-100" : "bg-white border-slate-300 text-slate-800"}`}
             >
               {analyticsRows.map((f) => (
                 <option key={f.id} value={f.id}>{f.fileName}</option>
               ))}
             </select>
+          </div>
+        )}
+
+        {/* Zone filter: structured TRJ files preserve the source zone_index. */}
+        {zoneIndices.length > 1 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>Zone</span>
+            {["all", ...zoneIndices.map(String)].map((zone) => (
+              <button
+                key={zone}
+                type="button"
+                onClick={() => setZoneFilter(zone)}
+                className={`${chipBase} ${zoneFilter === zone ? chipOn : chipOff}`}
+              >
+                {zone === "all" ? "All" : `Zone ${zone}`}
+              </button>
+            ))}
           </div>
         )}
 

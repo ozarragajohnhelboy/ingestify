@@ -5,7 +5,7 @@ import uuid
 from concurrent.futures import Future
 from datetime import datetime
 
-from app.trj.ingestify.upload_mappers import _type_code_tokens
+from app.trj.ingestify.upload_mappers import _type_code_tokens, map_trj_parsed_rows
 from app.trj.ingestify.trj_parser import TrjUploadForm
 from app.trj.ingestify.trj_publish import publish_trj_upload_form
 
@@ -48,6 +48,21 @@ def test_trj_type_code_tokens_accepts_list_storage_formats() -> None:
     assert _type_code_tokens('["FHWA1", "FHWA2"]') == ["FHWA1", "FHWA2"]
     assert _type_code_tokens("['FHWA1', 'FHWA2']") == ["FHWA1", "FHWA2"]
     assert _type_code_tokens("FHWA1,FHWA2") == ["FHWA1", "FHWA2"]
+
+
+def test_map_trj_rows_assigns_location_by_zero_based_zone_index() -> None:
+    zone_zero_loc = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    zone_one_loc = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    rows = map_trj_parsed_rows(
+        [
+            {"zone_index": 0, "trans_objects": []},
+            {"zone_index": 1, "trans_objects": []},
+        ],
+        loc_id=zone_zero_loc,
+        loc_ids_by_zone={0: zone_zero_loc, 1: zone_one_loc},
+    )
+
+    assert [row.loc_id for row in rows] == [zone_zero_loc, zone_one_loc]
 
 
 def test_publish_trj_upload_form_waits_for_parent_rows_before_child_rows() -> None:
