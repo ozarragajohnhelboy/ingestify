@@ -27,7 +27,7 @@ def test_trj_volume_report_is_xlsx_with_formatted_time_cells(monkeypatch) -> Non
     monkeypatch.setattr(
         export,
         "_trj_analytics_rows_for_run",
-        lambda conn, run_trans_id: {
+        lambda conn, run_trans_id, location_id=None: {
             "file-1": [
                 {
                     "interval_start": datetime(2025, 10, 4, 0, 0),
@@ -65,7 +65,7 @@ def test_trj_class_report_filename_uses_project_location_and_kind(monkeypatch) -
     monkeypatch.setattr(
         export,
         "_trj_analytics_rows_for_run",
-        lambda conn, run_trans_id: {
+        lambda conn, run_trans_id, location_id=None: {
             "file-1": [
                 {
                     "interval_start": datetime(2025, 10, 4, 0, 0),
@@ -90,7 +90,7 @@ def test_trj_class_report_filename_uses_project_location_and_kind(monkeypatch) -
     assert "Totals" in workbook.sheetnames
 
 
-def _volume_rows_with_bike(conn, run_trans_id):
+def _volume_rows_with_bike(conn, run_trans_id, location_id=None):
     return {
         "file-1": [
             {
@@ -166,6 +166,8 @@ class _SpeedConn:
         return self
 
     def execute(self, statement, params):
+        assert params["location_id"] == "123321"
+        assert "JOIN dim_loc l ON l.loc_id = t.loc_id" in str(statement)
         return [
             (
                 datetime(2025, 10, 4, 0, 0, tzinfo=timezone.utc),

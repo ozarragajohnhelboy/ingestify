@@ -1028,11 +1028,44 @@ export default function App() {
               )}
               {u.isTrjUpload && (
                 <div>
-                  <div className="mb-1 flex items-center justify-between gap-3">
-                    <label className={u.labelCls}>
+                  <div className="mb-1.5">
+                    <label className={`${u.labelCls} !mb-0`}>
                       Location / Custom ID <span className="text-red-400">*</span>
                     </label>
-                    <div className="flex items-center gap-1">
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1 space-y-3">
+                      {u.locationIds.map((value, zoneIndex) => {
+                        const isMultiZone = u.locationIds.length > 1;
+                        const valid = isTrjIdInput(value);
+                        return (
+                          <div key={`trj-zone-${zoneIndex}`}>
+                            {isMultiZone ? (
+                              <label className={`mb-1 block text-xs font-semibold ${u.theme.textMuted}`}>
+                                Zone {zoneIndex}
+                              </label>
+                            ) : null}
+                            <input
+                              type="text"
+                              value={value}
+                              onChange={(e) => u.setTrjZoneLocationId(zoneIndex, sanitizeTrjIdInput(e.target.value))}
+                              placeholder="e.g. 001"
+                              className={`${u.inputCls} ${
+                                u.loading ? "cursor-not-allowed opacity-60" : ""
+                              }`}
+                              autoComplete="off"
+                              disabled={u.loading}
+                            />
+                            {value.trim() && !valid ? (
+                              <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                                Use letters, numbers, and hyphens only.
+                              </p>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className={`flex shrink-0 items-center gap-1 ${u.locationIds.length > 1 ? "mt-5" : "mt-1.5"}`}>
                       <button
                         type="button"
                         onClick={u.onAddTrjZone}
@@ -1070,37 +1103,6 @@ export default function App() {
                         −
                       </button>
                     </div>
-                  </div>
-                  <div className="space-y-3">
-                    {u.locationIds.map((value, zoneIndex) => {
-                      const isMultiZone = u.locationIds.length > 1;
-                      const valid = isTrjIdInput(value);
-                      return (
-                        <div key={`trj-zone-${zoneIndex}`}>
-                          {isMultiZone ? (
-                            <label className={`mb-1 block text-xs font-semibold ${u.theme.textMuted}`}>
-                              Zone {zoneIndex}
-                            </label>
-                          ) : null}
-                          <input
-                            type="text"
-                            value={value}
-                            onChange={(e) => u.setTrjZoneLocationId(zoneIndex, sanitizeTrjIdInput(e.target.value))}
-                            placeholder="e.g. 001"
-                            className={`${u.inputCls} ${
-                              u.loading ? "cursor-not-allowed opacity-60" : ""
-                            }`}
-                            autoComplete="off"
-                            disabled={u.loading}
-                          />
-                          {value.trim() && !valid ? (
-                            <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                              Use letters, numbers, and hyphens only.
-                            </p>
-                          ) : null}
-                        </div>
-                      );
-                    })}
                   </div>
                 </div>
               )}
