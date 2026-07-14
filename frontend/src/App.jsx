@@ -13,6 +13,7 @@ import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
 import SegmentedTabs from "./components/SegmentedTabs.jsx";
+import { BtAppFileSidebarProvider } from "./components/BtAppFileSidebar.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
@@ -614,7 +615,8 @@ export default function App() {
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (
-    <div className={`min-h-screen transition-colors duration-300 flex flex-col ${u.theme.bg}`}>
+    <BtAppFileSidebarProvider d={u.d} bgClass={u.theme.bg}>
+      <>
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
         <BtUploadReviewModal
           diff={u.uploadReviewDiff}
@@ -2984,9 +2986,10 @@ export default function App() {
         )}
       </main>
       <footer
-        className={`fixed bottom-0 left-0 right-0 z-20 border-t ${u.theme.bg} ${
+        className={`fixed bottom-0 right-0 z-20 border-t transition-[left] duration-200 ${u.theme.bg} ${
           u.d ? "border-[#1e3052]" : "border-slate-200"
         }`}
+        style={{ left: "var(--bt-file-sidebar-w, 0px)" }}
       >
         <div className={`${APP_SHELL} py-4`}>
           <div
@@ -2999,6 +3002,7 @@ export default function App() {
           </div>
         </div>
       </footer>
-    </div>
+      </>
+    </BtAppFileSidebarProvider>
   );
 }

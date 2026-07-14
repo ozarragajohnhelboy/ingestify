@@ -21,6 +21,7 @@ import {
 import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED } from "../lib/featureFlags.js";
 import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
 import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
+import { useBtAppFileSidebar } from "./BtAppFileSidebar.jsx";
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -934,6 +935,8 @@ export function BtDataVisualPanel({
   const [fromIdx, setFromIdx] = useState(null);
   const [toIdx, setToIdx] = useState(null);
   const [peakPeriod, setPeakPeriod] = useState("AM");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const { publish: publishFileSidebar, clear: clearFileSidebar } = useBtAppFileSidebar();
 
   // Reset all selections when result changes
   useEffect(() => {
@@ -943,7 +946,51 @@ export function BtDataVisualPanel({
     setFromIdx(null);
     setToIdx(null);
     setPeakPeriod("AM");
+    setSidebarOpen(true);
   }, [result]);
+
+  const selectFile = useCallback((idx) => {
+    setSelectedFile(idx);
+    setSelectedMovement(null);
+    setFromIdx(null);
+    setToIdx(null);
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((v) => !v);
+  }, []);
+
+  // Clear the app gutter when this panel unmounts (e.g. leave Data Visual).
+  useEffect(() => () => clearFileSidebar(), [clearFileSidebar]);
+
+  // Publish folder tree to the app-level left gutter (outside the centered card).
+  useEffect(() => {
+    const ready = !loading && !error && files.length > 0;
+    if (!ready) {
+      clearFileSidebar();
+      return;
+    }
+    publishFileSidebar({
+      files,
+      selectedIndex: selectedFile,
+      onSelect: selectFile,
+      open: sidebarOpen,
+      onToggle: toggleSidebar,
+      projectId: projectId || result?.project_code || "",
+    });
+  }, [
+    loading,
+    error,
+    files,
+    selectedFile,
+    selectFile,
+    sidebarOpen,
+    toggleSidebar,
+    projectId,
+    result?.project_code,
+    publishFileSidebar,
+    clearFileSidebar,
+  ]);
 
   useEffect(() => {
     setFromIdx(null);
@@ -1010,6 +1057,8 @@ export function BtDataVisualPanel({
   const peakPeriodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === peakPeriod)?.label || peakPeriod;
 
   const intervalLabel = formatIntervalGranularityLabel(file?.interval_minutes || 15);
+
+  const hasFiles = !loading && !error && files.length > 0;
 
   return (
     <div className="flex flex-col gap-5">
@@ -1115,32 +1164,10 @@ export function BtDataVisualPanel({
         </p>
       )}
 
-      {/* Chart area */}
-      {!loading && !error && files.length > 0 && (
-        <div className="flex w-full flex-col gap-4 items-start">
+      {/* Chart area — folder tree lives in the app-level left gutter, not here */}
+      {hasFiles && (
+        <div className="flex w-full flex-col items-start gap-4">
           <div className="flex w-full flex-wrap items-end gap-3">
-            {/* File dropdown */}
-            {files.length > 1 ? (
-              <ScrollableSelect
-                label="File"
-                value={selectedFile}
-                maxVisible={10}
-                options={files.map((f, idx) => ({
-                  value: idx,
-                  label: f.file_name,
-                }))}
-                onChange={(val) => {
-                  setSelectedFile(Number(val));
-                  setSelectedMovement(null);
-                  setFromIdx(null);
-                  setToIdx(null);
-                }}
-                d={d}
-                theme={theme}
-                className="w-full max-w-xs min-w-[220px] sm:w-auto sm:flex-1 sm:max-w-md"
-              />
-            ) : null}
-
             {/* Visual type */}
             <ScrollableSelect
               label="Visual Type"
@@ -1333,7 +1360,6 @@ export function BtDataVisualPanel({
           ) : null}
         </div>
       )}
-
     </div>
   );
 }
