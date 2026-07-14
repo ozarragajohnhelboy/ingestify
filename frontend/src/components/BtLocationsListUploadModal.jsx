@@ -10,7 +10,6 @@ import {
   parseProjectInput,
 } from "../lib/uploadClassification.js";
 import {
-  loadBtAllFlowFiles,
   openBtFlowCompareStandaloneTab,
   validateLocationsListPick,
 } from "../lib/btFlowCompareLaunch.js";
@@ -86,7 +85,6 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
   const [error, setError] = useState(null);
   const [plotted, setPlotted] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [openingFlow, setOpeningFlow] = useState(false);
   const dragDepthRef = useRef(0);
   const inputRef = useRef(null);
 
@@ -220,17 +218,15 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
     }
   }, [file, busy, projectId]);
 
-  const onOpenAllFlow = useCallback(async () => {
-    if (openingFlow) return;
-    setOpeningFlow(true);
-    try {
-      const allFiles = await loadBtAllFlowFiles(projectId, files);
-      openBtFlowCompareStandaloneTab({ projectId, files: allFiles });
-      onClose?.();
-    } finally {
-      setOpeningFlow(false);
-    }
-  }, [projectId, files, onClose, openingFlow]);
+  const onOpenAllFlow = useCallback(() => {
+    // Sync open — new tab loads full-project data itself (avoids popup blockers).
+    openBtFlowCompareStandaloneTab({
+      projectId,
+      files,
+      loadAllLocations: true,
+    });
+    onClose?.();
+  }, [projectId, files, onClose]);
 
   const btnGhost = `border ${d ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/60" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`;
   const dropTone = dragging
@@ -331,12 +327,9 @@ export function BtLocationsListUploadModal({ projectId, files, onClose, theme, d
             <button
               type="button"
               onClick={onOpenAllFlow}
-              disabled={openingFlow}
-              className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
-                openingFlow ? theme.btnDisabled : theme.btn
-              }`}
+              className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${theme.btn}`}
             >
-              {openingFlow ? "Opening All Flow…" : "Open All Flow"}
+              Open All Flow
             </button>
           </div>
         )}

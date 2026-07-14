@@ -117,6 +117,7 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
     const ok = openBtFlowCompareStandaloneTab({
       projectId: "26-450017",
       files: [{ file_name: "26-450017 Cars-001.csv" }],
+      loadAllLocations: true,
     });
     expect(ok).toBe(true);
     expect(opened).toHaveLength(1);
@@ -132,6 +133,7 @@ describe("btFlowCompareLaunch localStorage handoff", () => {
     expect(data).toEqual({
       projectId: "26-450017",
       files: [{ file_name: "26-450017 Cars-001.csv" }],
+      loadAllLocations: true,
       authToken: "test-jwt-token",
     });
     expect(applyBtFlowCompareAuth(data.authToken)).toBe(true);

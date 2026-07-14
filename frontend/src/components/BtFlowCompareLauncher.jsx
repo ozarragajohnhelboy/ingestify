@@ -1,20 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchProjectLocations } from "../api/ops.js";
 import { hasLocationsListStreetData } from "../lib/flowCompareCore.js";
-import {
-  loadBtAllFlowFiles,
-  openBtFlowCompareStandaloneTab,
-} from "../lib/btFlowCompareLaunch.js";
+import { openBtFlowCompareStandaloneTab } from "../lib/btFlowCompareLaunch.js";
 import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
 /**
  * "All Flow" entry point.
- * - Locations List already plotted (real street data in dim_loc) → fetch the
- *   full project BT series (all loc indexes), then open standalone All Flow.
- *   Intentionally ignores Analytics Explorer's location filter so pins 002+
- *   still have data when the explorer search was scoped to 001.
- * - No Locations List yet → show an upload modal first; once plotted, the
- *   modal reveals its own "Open All Flow" button (same full-project fetch).
+ * - Locations List already plotted → open a new tab immediately (sync window.open
+ *   to avoid popup blockers). The new tab fetches full-project BT series itself.
+ * - No Locations List yet → upload modal first, then same sync open.
  */
 export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   const [hasLocationsList, setHasLocationsList] = useState(null); // null = unknown/loading
@@ -41,36 +35,28 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
     refreshLocationsListStatus();
   }, [refreshLocationsListStatus]);
 
-  const openAllFlow = useCallback(async () => {
-    setChecking(true);
-    try {
-      const allFiles = await loadBtAllFlowFiles(projectId, files);
-      openBtFlowCompareStandaloneTab({ projectId, files: allFiles });
-    } finally {
-      setChecking(false);
-    }
+  const openAllFlow = useCallback(() => {
+    // Synchronous — must not await before window.open (popup blockers).
+    openBtFlowCompareStandaloneTab({
+      projectId,
+      files,
+      loadAllLocations: true,
+    });
   }, [projectId, files]);
 
-  const onClick = useCallback(async () => {
-    let known = hasLocationsList;
-    if (known == null) {
-      setChecking(true);
-      try {
-        const payload = await fetchProjectLocations(projectId);
-        known = hasLocationsListStreetData(payload?.locations);
-        setHasLocationsList(known);
-      } catch {
-        known = false;
-      } finally {
-        setChecking(false);
-      }
+  const onClick = useCallback(() => {
+    // Keep this path synchronous so window.open is not blocked.
+    // Status is usually already known from the mount-time refresh.
+    if (hasLocationsList == null) {
+      refreshLocationsListStatus();
+      return;
     }
-    if (known) {
-      await openAllFlow();
+    if (hasLocationsList) {
+      openAllFlow();
     } else {
       setUploadModalOpen(true);
     }
-  }, [hasLocationsList, projectId, openAllFlow]);
+  }, [hasLocationsList, openAllFlow, refreshLocationsListStatus]);
 
   return (
     <>

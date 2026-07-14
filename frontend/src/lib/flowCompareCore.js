@@ -176,6 +176,23 @@ export function normalizeLocIndex(raw) {
 }
 
 /**
+ * Location index shown on a pin's "Loc …" / flow-grid center label.
+ * Prefer the index from the current name (edited to 004, or a file like
+ * Cars-004.csv); fall back to the auto-assigned pin code.
+ */
+export function resolvePinLocDisplay(name, fallbackCode = "") {
+  const raw = String(name || "").trim();
+  if (/^\d{1,3}$/.test(raw)) return normalizeLocIndex(raw);
+  if (raw) {
+    const matches = [...raw.matchAll(/-(\d{1,3})(?=\(|$|-|\.)/g)];
+    if (matches.length) {
+      return normalizeLocIndex(matches[matches.length - 1][1]);
+    }
+  }
+  return normalizeLocIndex(fallbackCode) || String(fallbackCode || "").trim();
+}
+
+/**
  * True when at least one project location carries real street/address data.
  * CSV-only stub rows (auto-created from filename index, no Locations List
  * uploaded yet) always have null loc_street_ns / loc_street_ew.

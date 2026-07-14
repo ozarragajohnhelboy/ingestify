@@ -24,6 +24,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
       <BtFlowCompareStandalonePage
         projectId={flowCompareData?.projectId || ""}
         files={flowCompareData?.files || []}
+        loadAllLocations={Boolean(flowCompareData?.loadAllLocations)}
       />
     ) : (
       <App />

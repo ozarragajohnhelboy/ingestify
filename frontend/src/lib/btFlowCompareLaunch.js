@@ -153,11 +153,14 @@ export async function loadBtAllFlowFiles(projectId, fallbackFiles = []) {
 }
 
 /**
- * Store the current Flow Compare data and open the standalone page in a new tab.
- * @param {{ projectId: string; files: object[] }} data
- * @returns {boolean} true if the tab was opened, false if the data could not be stored
+ * Store the current Flow Compare handoff and open the standalone page in a new tab.
+ * Must stay synchronous after the user click (no await before window.open) or
+ * browsers will block the popup.
+ *
+ * @param {{ projectId: string; files?: object[]; loadAllLocations?: boolean }} data
+ * @returns {boolean}
  */
-export function openBtFlowCompareStandaloneTab({ projectId, files }) {
+export function openBtFlowCompareStandaloneTab({ projectId, files, loadAllLocations = false }) {
   const token = newToken();
   try {
     pruneExpiredHandoffs(localStorage);
@@ -166,6 +169,7 @@ export function openBtFlowCompareStandaloneTab({ projectId, files }) {
       JSON.stringify({
         projectId,
         files: files || [],
+        loadAllLocations: Boolean(loadAllLocations),
         authToken: readCurrentJwt(),
         storedAt: Date.now(),
       }),
@@ -179,7 +183,11 @@ export function openBtFlowCompareStandaloneTab({ projectId, files }) {
   url.hash = "";
   url.searchParams.set(FLOW_COMPARE_PARAM, "1");
   url.searchParams.set(TOKEN_PARAM, token);
-  window.open(url.toString(), "_blank", "noopener,noreferrer");
+  const win = window.open(url.toString(), "_blank", "noopener,noreferrer");
+  if (!win) {
+    window.alert("Pop-up blocked. Allow pop-ups for this site to open All Flow.");
+    return false;
+  }
   return true;
 }
 
@@ -204,6 +212,7 @@ export function consumeBtFlowCompareStandaloneData(token) {
     return {
       projectId: parsed.projectId || "",
       files: Array.isArray(parsed.files) ? parsed.files : [],
+      loadAllLocations: Boolean(parsed.loadAllLocations),
       authToken: parsed.authToken || "",
     };
   } catch {

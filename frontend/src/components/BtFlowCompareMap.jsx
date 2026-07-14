@@ -19,6 +19,7 @@ import {
   minutesToHHMM,
   normalizeLocIndex,
   OUT_OF_SCOPE_PIN_MESSAGE,
+  resolvePinLocDisplay,
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
@@ -30,6 +31,7 @@ const FLOW_COMPARE_HELP_LINES = [
   "Pick Period (AM, Noon, PM, or Whole day) and Type to load flow values.",
   "Adjust From/To manually if needed — matching Period buttons turn blue (e.g. 8:00 am–12:00 pm highlights AM and Noon). Click a Period preset to select one only.",
   "Click a pin to open its info panel; click the same pin again to close it. Multiple pins can stay open.",
+  "Drag an open info panel by its header to move it when pins overlap (zoom out). Close and reopen the pin to reset it above the marker.",
   "Check two or more adjacent pins to open the Iterate panel (bottom-left).",
   "Colored badges between pins show match % · difference · reverse % (zoom in to see them).",
 ];
@@ -135,10 +137,22 @@ function PinMarker({
   zIndex,
 }) {
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
+  /** Pixel offset while the info box is open; reset every time the pin is re-opened. */
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragSessionRef = useRef(null);
 
   useEffect(() => {
     setEditName(displayName || pinCode || "");
   }, [displayName, pinCode, pin.id]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDragOffset({ x: 0, y: 0 });
+      setDragging(false);
+      dragSessionRef.current = null;
+    }
+  }, [isOpen]);
 
   const matched = inScope && visibleSlots.length > 0;
   const pinColor = !inScope
@@ -164,17 +178,60 @@ function PinMarker({
   };
 
   const shortLabel = String(displayName || pinCode || "").slice(0, 28);
+  const isDragged = dragOffset.x !== 0 || dragOffset.y !== 0;
+  const locLabel = resolvePinLocDisplay(editName || displayName, pinCode);
 
   const handlePinToggle = (e) => {
     stopMapClick(e);
     onToggleOpen?.();
   };
 
+  const onInfoDragPointerDown = (e) => {
+    if (e.button != null && e.button !== 0) return;
+    if (e.target.closest("input, button, textarea, select, a, [role='checkbox']")) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onInteractionStart?.();
+    dragSessionRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: dragOffset.x,
+      origY: dragOffset.y,
+    };
+    setDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const onInfoDragPointerMove = (e) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    setDragOffset({
+      x: session.origX + (e.clientX - session.startX),
+      y: session.origY + (e.clientY - session.startY),
+    });
+  };
+
+  const onInfoDragPointerUp = (e) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    dragSessionRef.current = null;
+    setDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore — capture may already be released
+    }
+    onInteractionEnd?.();
+  };
+
   return (
     <OverlayView
       position={{ lat: pin.lat, lng: pin.lng }}
       mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
-      zIndex={isOpen ? zIndex + 500 : zIndex}
+      zIndex={isOpen ? zIndex + (dragging || isDragged ? 800 : 500) : zIndex}
       getPixelPositionOffset={getPinOffset}
     >
       <div
@@ -194,6 +251,8 @@ function PinMarker({
               left: 0,
               width: POPUP_W,
               zIndex: 20,
+              transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)`,
+              cursor: dragging ? "grabbing" : undefined,
             }}
             className={`rounded-xl border shadow-2xl ${
               d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"
@@ -203,10 +262,21 @@ function PinMarker({
             onClick={stopMapClick}
           >
             <div
-              className={`flex items-start gap-2 border-b px-3 py-2.5 ${
+              className={`flex cursor-grab items-start gap-2 border-b px-3 py-2.5 active:cursor-grabbing ${
                 d ? "border-[#1e3052]" : "border-slate-100"
               }`}
+              title="Drag to move — reopen pin to reset position"
+              onPointerDown={onInfoDragPointerDown}
+              onPointerMove={onInfoDragPointerMove}
+              onPointerUp={onInfoDragPointerUp}
+              onPointerCancel={onInfoDragPointerUp}
             >
+              <span
+                className={`mt-1 select-none text-[10px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}
+                aria-hidden
+              >
+                ⋮⋮
+              </span>
               <div className="min-w-0 flex-1">
                 <input
                   type="text"
@@ -217,6 +287,7 @@ function PinMarker({
                     onNameChange(next, false);
                   }}
                   onMouseDown={stopMapClick}
+                  onPointerDown={stopMapClick}
                   onClick={stopMapClick}
                   onFocus={startPinInteraction}
                   onBlur={() => {
@@ -224,16 +295,16 @@ function PinMarker({
                     endPinInteraction();
                   }}
                   placeholder="001 or file name"
-                  className={`w-full rounded border px-1.5 py-0.5 text-xs font-bold leading-snug outline-none focus:ring-1 ${
+                  className={`w-full cursor-text rounded border px-1.5 py-0.5 text-xs font-bold leading-snug outline-none focus:ring-1 ${
                     d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-100 focus:ring-blue-500" : "border-slate-200 bg-white text-slate-900 focus:ring-blue-400"
                   }`}
                   aria-label="File name"
                 />
-                {pinCode && (
+                {locLabel ? (
                   <p className={`mt-0.5 text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-                    Loc {pinCode}
+                    Loc {locLabel}
                   </p>
-                )}
+                ) : null}
               </div>
               <button
                 type="button"
@@ -243,6 +314,7 @@ function PinMarker({
                 title="Include in Iterate"
                 disabled={!inScope}
                 onMouseDown={stopMapClick}
+                onPointerDown={stopMapClick}
                 onClick={(e) => {
                   if (!inScope) return;
                   stopMapClick(e);
@@ -261,6 +333,7 @@ function PinMarker({
               <button
                 type="button"
                 onMouseDown={stopMapClick}
+                onPointerDown={stopMapClick}
                 onClick={(e) => { stopMapClick(e); onRemove(); }}
                 className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
                   d
@@ -281,7 +354,7 @@ function PinMarker({
                 <FlowSlotGrid
                   values={values}
                   visibleSlots={visibleSlots}
-                  centerLabel={pinCode || editName || "—"}
+                  centerLabel={locLabel || editName || "—"}
                   onValueChange={onValueChange}
                   onMouseDown={stopMapClick}
                   onClick={stopMapClick}
@@ -289,30 +362,32 @@ function PinMarker({
                   d={d}
                   width={228}
                   height={200}
-                  ariaPrefix={displayName || pinCode || ""}
+                  ariaPrefix={displayName || locLabel || pinCode || ""}
                 />
               </div>
             ) : (
               <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
-                {pinCode
-                  ? `No matching file for "${editName || pinCode}"`
+                {locLabel || pinCode
+                  ? `No matching file for "${editName || locLabel || pinCode}"`
                   : "Add pin to load file"}
               </p>
             )}
 
-            <div
-              style={{
-                position: "absolute",
-                bottom: -7,
-                left: "50%",
-                transform: "translateX(-50%)",
-                width: 0,
-                height: 0,
-                borderLeft: "7px solid transparent",
-                borderRight: "7px solid transparent",
-                borderTop: d ? "7px solid #1e3052" : "7px solid #e2e8f0",
-              }}
-            />
+            {!isDragged ? (
+              <div
+                style={{
+                  position: "absolute",
+                  bottom: -7,
+                  left: "50%",
+                  transform: "translateX(-50%)",
+                  width: 0,
+                  height: 0,
+                  borderLeft: "7px solid transparent",
+                  borderRight: "7px solid transparent",
+                  borderTop: d ? "7px solid #1e3052" : "7px solid #e2e8f0",
+                }}
+              />
+            ) : null}
           </div>
         )}
 

@@ -19,11 +19,21 @@ import {
   nextPinCode,
   recyclePinCode,
   resolveFileForPin,
+  resolvePinLocDisplay,
   startSlotValues,
   takeNextPinCode,
 } from "@/lib/flowCompareCore.js";
 
 describe("flowCompareCore", () => {
+  it("resolves Loc display from edited pin name", () => {
+    expect(resolvePinLocDisplay("004", "003")).toBe("004");
+    expect(resolvePinLocDisplay("4", "003")).toBe("004");
+    expect(resolvePinLocDisplay("26-450017 Cars-004.csv", "003")).toBe("004");
+    expect(resolvePinLocDisplay("Cars-004(11).csv", "001")).toBe("004");
+    expect(resolvePinLocDisplay("", "003")).toBe("003");
+    expect(resolvePinLocDisplay("somewhere", "003")).toBe("003");
+  });
+
   it("detects Locations List street data among project locations", () => {
     expect(hasLocationsListStreetData([])).toBe(false);
     expect(hasLocationsListStreetData(null)).toBe(false);
