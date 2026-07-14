@@ -61,16 +61,19 @@ export function negativeValueText(d) {
 export function heatTrafficColor(value, maxVal) {
   if (value == null || !Number.isFinite(Number(value))) return null;
   const n = Number(value);
+  // Soft zero tint is applied by the heatmap UI (TRJ-style light green).
+  if (n === 0) return null;
   const t = n < 0 ? 0 : (maxVal > 0 ? n / maxVal : 0);
   return heatTrafficRgb(Math.min(1, Math.max(0, t)));
 }
 
-export function heatTrafficTextColor(value, maxVal, d) {
+export function heatTrafficTextColor(value, _maxVal, d) {
   if (value == null) return null;
   const n = Number(value);
   if (n < 0) return negativeValueText(d);
-  const t = maxVal > 0 ? n / maxVal : 0;
-  return t >= 0.35 ? "#ffffff" : "#0f172a";
+  // Theme-locked for readability: black on light mode, white on dark — never
+  // flip by heat intensity (that mixed white/black texts on the same heatmap).
+  return d ? "#ffffff" : "#0f172a";
 }
 
 export function missingCellBg(d) {

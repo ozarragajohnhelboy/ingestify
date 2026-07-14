@@ -19,11 +19,21 @@ import {
   nextPinCode,
   recyclePinCode,
   resolveFileForPin,
+  resolvePinLocDisplay,
   startSlotValues,
   takeNextPinCode,
 } from "@/lib/flowCompareCore.js";
 
 describe("flowCompareCore", () => {
+  it("resolves Loc display from edited pin name", () => {
+    expect(resolvePinLocDisplay("004", "003")).toBe("004");
+    expect(resolvePinLocDisplay("4", "003")).toBe("004");
+    expect(resolvePinLocDisplay("26-450017 Cars-004.csv", "003")).toBe("004");
+    expect(resolvePinLocDisplay("Cars-004(11).csv", "001")).toBe("004");
+    expect(resolvePinLocDisplay("", "003")).toBe("003");
+    expect(resolvePinLocDisplay("somewhere", "003")).toBe("003");
+  });
+
   it("detects Locations List street data among project locations", () => {
     expect(hasLocationsListStreetData([])).toBe(false);
     expect(hasLocationsListStreetData(null)).toBe(false);
@@ -64,8 +74,14 @@ describe("flowCompareCore", () => {
     expect(resolveFileForPin("001", "Cars", files)).toBe("26-450017 Cars-001(3).csv");
   });
 
-  it("computes flow comparison text", () => {
-    expect(flowCompare("100", "120").text).toBe("20% | 20 | -17%");
+  it("computes flow comparison text with a signed, directional diff (b minus a)", () => {
+    const cmp = flowCompare("100", "120");
+    expect(cmp.text).toBe("20% | +20 | -17%");
+    expect(cmp.diff).toBe(20);
+
+    const reversed = flowCompare("120", "100");
+    expect(reversed.text).toBe("-17% | -20 | 20%");
+    expect(reversed.diff).toBe(-20);
   });
 
   it("parses minutes from date+time interval labels", () => {

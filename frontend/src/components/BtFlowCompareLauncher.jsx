@@ -6,10 +6,9 @@ import { BtLocationsListUploadModal } from "./BtLocationsListUploadModal.jsx";
 
 /**
  * "All Flow" entry point.
- * - Locations List already plotted (real street data in dim_loc) → open the
- *   standalone All Flow page in a new tab with the currently loaded files.
- * - No Locations List yet → show an upload modal first; once plotted, the
- *   modal reveals its own "Open All Flow" button (same new-tab behavior).
+ * - Locations List already plotted → open a new tab immediately (sync window.open
+ *   to avoid popup blockers). The new tab fetches full-project BT series itself.
+ * - No Locations List yet → upload modal first, then same sync open.
  */
 export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
   const [hasLocationsList, setHasLocationsList] = useState(null); // null = unknown/loading
@@ -26,7 +25,6 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
       const payload = await fetchProjectLocations(projectId);
       setHasLocationsList(hasLocationsListStreetData(payload?.locations));
     } catch {
-      // Unknown on error — let the click handler re-check rather than block the button.
       setHasLocationsList(null);
     } finally {
       setChecking(false);
@@ -37,26 +35,28 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
     refreshLocationsListStatus();
   }, [refreshLocationsListStatus]);
 
-  const onClick = useCallback(async () => {
-    let known = hasLocationsList;
-    if (known == null) {
-      setChecking(true);
-      try {
-        const payload = await fetchProjectLocations(projectId);
-        known = hasLocationsListStreetData(payload?.locations);
-        setHasLocationsList(known);
-      } catch {
-        known = false;
-      } finally {
-        setChecking(false);
-      }
+  const openAllFlow = useCallback(() => {
+    // Synchronous — must not await before window.open (popup blockers).
+    openBtFlowCompareStandaloneTab({
+      projectId,
+      files,
+      loadAllLocations: true,
+    });
+  }, [projectId, files]);
+
+  const onClick = useCallback(() => {
+    // Keep this path synchronous so window.open is not blocked.
+    // Status is usually already known from the mount-time refresh.
+    if (hasLocationsList == null) {
+      refreshLocationsListStatus();
+      return;
     }
-    if (known) {
-      openBtFlowCompareStandaloneTab({ projectId, files });
+    if (hasLocationsList) {
+      openAllFlow();
     } else {
       setUploadModalOpen(true);
     }
-  }, [hasLocationsList, projectId, files]);
+  }, [hasLocationsList, openAllFlow, refreshLocationsListStatus]);
 
   return (
     <>
@@ -64,7 +64,7 @@ export function BtFlowCompareLauncher({ projectId, files, theme, d }) {
         type="button"
         onClick={onClick}
         disabled={checking}
-        title="Open the All Flow intersection map in a new tab"
+        title="Open All Flow for the whole project in a new tab"
         className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
           checking
             ? theme.btnDisabled

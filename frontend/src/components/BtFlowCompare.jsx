@@ -8,12 +8,13 @@ import {
   FLOW_COMPARE_SKIP_TYPES,
   intervalMinutes,
   locationLabel,
+  mergeFlowFiles,
   minutesToHHMM,
   nearestAvailableTime,
   newMapPinId,
   PERIOD_DEFAULTS,
   recyclePinCode,
-  resolveFileForPin,
+  resolveFilesForPin,
   takeNextPinCode,
   extractLocIndexesFromFiles,
   isPointInBounds,
@@ -630,7 +631,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     return [...set].sort();
   }, [files]);
 
-  const [selectedType, setSelectedType] = useState(null);
+  /** One or more vehicle Types checked at once — values from checked Types add together. */
+  const [selectedTypes, setSelectedTypes] = useState([]);
   const [activePeriods, setActivePeriods] = useState(["AM"]);
   const [fromMin, setFromMin] = useState(null);
   const [toMin, setToMin] = useState(null);
@@ -656,9 +658,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const populated = nodeKeys.length > 0;
 
   const fileForPinName = useCallback((name) => {
-    const fileKey = resolveFileForPin(name, selectedType, files);
-    return files.find((file) => file.file_name === fileKey) || null;
-  }, [files, selectedType]);
+    const matches = resolveFilesForPin(name, selectedTypes, files);
+    return mergeFlowFiles(matches);
+  }, [files, selectedTypes]);
 
   const toggleNodeSelection = useCallback((key, on) => {
     setSelectedKeys((prev) => {
@@ -763,7 +765,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   useEffect(() => {
     if (!open) return;
     setMapSessionKey((k) => k + 1);
-    setSelectedType((p) => (p && types.includes(p) ? p : types[0] ?? null));
+    setSelectedTypes((prev) => {
+      const kept = prev.filter((t) => types.includes(t));
+      if (kept.length) return kept;
+      return types[0] ? [types[0]] : [];
+    });
     setCells({}); setLabels({}); setMapPins([]);
     setNodeSlots({});
     setNodeKeys([]); setSelectedKeys([]);
@@ -810,12 +816,13 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     syncActivePeriodsFromRange(fromMin ?? nextTo, nextTo);
   }, [syncActivePeriodsFromRange, fromMin]);
 
-  const nodes = useMemo(() => {
-    if (!selectedType) return [];
-    return files
-      .filter((f) => isFlowCompareFile(f) && detectFlowType(f.file_name) === selectedType)
-      .map((f) => ({ key: f.file_name, label: locationLabel(f.file_name), ref: f }));
-  }, [files, selectedType]);
+  const hasFlowCompareFiles = useMemo(() => {
+    return files.some((f) => {
+      if (!isFlowCompareFile(f)) return false;
+      const t = detectFlowType(f.file_name);
+      return Boolean(t) && !FLOW_COMPARE_SKIP_TYPES.has(t);
+    });
+  }, [files]);
 
   const fileLocIndexes = useMemo(() => extractLocIndexesFromFiles(files), [files]);
 
@@ -846,12 +853,15 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     });
   }, [nodeKeys, nodeSlots, pinMatchName, fileForPinName]);
 
-  const handleTypeChange = useCallback((nextType) => {
-    setSelectedType(nextType);
+  const handleTypeToggle = useCallback((type, on) => {
+    setSelectedTypes((prev) => {
+      if (on) return prev.includes(type) ? prev : [...prev, type];
+      return prev.filter((t) => t !== type);
+    });
+    // Clear slot values only — keep map pins, codes, and edited names.
     setCells({});
     setNodeSlots({});
     setNodeKeys([]);
-    setPinNameEdits({});
   }, []);
 
   // Load pin values once time window is ready or when pins / codes change
@@ -865,15 +875,22 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [fromMin, toMin, mapPins, labels, applyPinData]);
 
   useEffect(() => {
-    if (!selectedType || !mapPins.length) return;
+    if (!mapPins.length) return;
+    if (!selectedTypes.length) {
+      // No Types checked → pins stay on the map, but with empty TMC values.
+      setCells({});
+      setNodeSlots({});
+      setNodeKeys([]);
+      return;
+    }
     mapPins.forEach((pin) => {
       if (pin.inScope === false) return;
       const name = (labels[pin.id] || "").trim();
       if (name) applyPinData(pin.id, name);
     });
-    // Re-apply slot data when vehicle type changes; pin lat/lng stay fixed.
+    // Re-apply slot data when checked Types change; pin lat/lng stay fixed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedType]);
+  }, [selectedTypes.join("|")]);
 
   useEffect(() => {
     if (!populated || fromMin == null || toMin == null || !nodeKeys.length) return;
@@ -926,7 +943,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         return;
       }
       const file = pinFileMap[pin.id];
-      map[pin.id] = file
+      // Multiple checked Types merge into one virtual file whose file_name is a
+      // "A.csv + B.csv" join — not a real name, so fall back to the pin code.
+      map[pin.id] = file && !file.file_name.includes(" + ")
         ? locationLabel(file.file_name)
         : (labels[pin.id] || "");
     });
@@ -1026,19 +1045,39 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           </select>
         </label>
 
-        <label className="flex flex-col gap-1">
-          <span className={`text-[11px] font-semibold ${theme.textSub}`}>Type</span>
-          <select className={selectCls} value={selectedType ?? ""}
-            onChange={(e) => handleTypeChange(e.target.value)}>
-            {types.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-        </label>
+        <div className="ml-6 flex flex-col gap-1 sm:ml-8">
+          <span className={`text-[11px] font-semibold ${theme.textSub}`}>
+            Flow Type{selectedTypes.length > 1 ? "s (added together)" : ""}
+          </span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {types.map((t) => {
+              const checked = selectedTypes.includes(t);
+              return (
+                <label
+                  key={t}
+                  className={`flex items-center gap-1.5 text-xs font-medium ${theme.text} cursor-pointer`}
+                >
+                  <input
+                    type="checkbox"
+                    className="h-3.5 w-3.5 rounded accent-blue-600"
+                    checked={checked}
+                    onChange={(e) => handleTypeToggle(t, e.target.checked)}
+                  />
+                  {t}
+                </label>
+              );
+            })}
+            {!types.length ? (
+              <span className={`text-xs ${theme.textSub}`}>No vehicle types found in the uploaded CSVs.</span>
+            ) : null}
+          </div>
+        </div>
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        {!nodes.length ? (
+        {!hasFlowCompareFiles ? (
           <p className={`px-5 py-5 text-sm ${theme.textSub}`}>
-            No locations found for the selected type. Upload manual-count CSVs and run DB Check first.
+            No locations found for Flow Compare. Upload manual-count CSVs and run DB Check first.
           </p>
         ) : (
           <BtFlowCompareMap

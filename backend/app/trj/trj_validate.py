@@ -458,7 +458,11 @@ def _trj_run_by_trans_id(conn: Any, *, run_trans_id: str) -> dict[str, Any] | No
     }
 
 
-def _trj_files_for_run(conn: Any, run_trans_id: str) -> list[dict[str, Any]]:
+def _trj_files_for_run(
+    conn: Any,
+    run_trans_id: str,
+    location_id: str | None = None,
+) -> list[dict[str, Any]]:
     rows = conn.execute(
         text(
             """
@@ -498,11 +502,20 @@ def _trj_files_for_run(conn: Any, run_trans_id: str) -> list[dict[str, Any]]:
             WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
+              AND (
+                :location_id IS NULL
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_loc l
+                  WHERE l.loc_id = t.loc_id
+                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                )
+              )
             GROUP BY d.trans_id, d.file_name, d.created_at, d.capture_date, d.payload
             ORDER BY d.capture_date NULLS LAST, d.file_name
             """
         ),
-        {"run_trans_id": run_trans_id},
+        {"run_trans_id": run_trans_id, "location_id": location_id},
     ).fetchall()
     return [
         {
@@ -525,7 +538,11 @@ def _trj_files_for_run(conn: Any, run_trans_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def _interval_times_for_run(conn: Any, run_trans_id: str) -> list[datetime]:
+def _interval_times_for_run(
+    conn: Any,
+    run_trans_id: str,
+    location_id: str | None = None,
+) -> list[datetime]:
     rows = conn.execute(
         text(
             """
@@ -536,15 +553,28 @@ def _interval_times_for_run(conn: Any, run_trans_id: str) -> list[datetime]:
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
               AND t.interval_start IS NOT NULL
+              AND (
+                :location_id IS NULL
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_loc l
+                  WHERE l.loc_id = t.loc_id
+                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                )
+              )
             ORDER BY t.interval_start
             """
         ),
-        {"run_trans_id": run_trans_id},
+        {"run_trans_id": run_trans_id, "location_id": location_id},
     ).fetchall()
     return [ts for (ts,) in rows if isinstance(ts, datetime)]
 
 
-def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[dict[str, Any]]]:
+def _trj_analytics_rows_for_run(
+    conn: Any,
+    run_trans_id: str,
+    location_id: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     rows = conn.execute(
         text(
             f"""
@@ -556,7 +586,8 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
               o.exit_name,
               o.types,
               SUM(COALESCE(o.count_value, 0)) AS count_value,
-              AVG({sql_coalesce_speed()}) FILTER (WHERE {sql_coalesce_speed()} IS NOT NULL) AS speed_value
+              AVG({sql_coalesce_speed()}) FILTER (WHERE {sql_coalesce_speed()} IS NOT NULL) AS speed_value,
+              t.zone_index
             FROM dim_job_trans d
             JOIN tbl_job_trans t ON t.trans_id = d.trans_id
             JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
@@ -564,11 +595,20 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
               AND d.trans_type = 'source_file'
               AND d.source = 'trj'
               AND t.interval_start IS NOT NULL
-            GROUP BY d.trans_id, t.interval_start, o.movement, o.entry_name, o.exit_name, o.types
+              AND (
+                :location_id IS NULL
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_loc l
+                  WHERE l.loc_id = t.loc_id
+                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                )
+              )
+            GROUP BY d.trans_id, t.interval_start, o.movement, o.entry_name, o.exit_name, o.types, t.zone_index
             ORDER BY d.trans_id, t.interval_start, o.movement
             """
         ),
-        {"run_trans_id": run_trans_id},
+        {"run_trans_id": run_trans_id, "location_id": location_id},
     ).fetchall()
 
     by_file: dict[str, list[dict[str, Any]]] = {}
@@ -584,6 +624,7 @@ def _trj_analytics_rows_for_run(conn: Any, run_trans_id: str) -> dict[str, list[
                 "types": _type_tokens_from_value(row[5]),
                 "count_value": int(row[6] or 0),
                 "speed_value": float(row[7]) if row[7] is not None else None,
+                "zone_index": int(row[8]) if len(row) > 8 and row[8] is not None else None,
             }
         )
     return by_file
@@ -683,7 +724,9 @@ def validate_latest_trj_job_trans(
     *,
     project_code: str,
     location_id: str,
+    location_ids: list[str] | None = None,
     run_trans_id: str | None = None,
+    include_all_zones: bool = False,
 ) -> dict[str, Any]:
     """Validate the latest completed TRJ ingest run for project/location using DB rows only."""
     engine = get_engine()
@@ -716,9 +759,14 @@ def validate_latest_trj_job_trans(
                 "results": [],
             }
 
-        files = _trj_files_for_run(conn, run["trans_id"])
-        interval_times = _interval_times_for_run(conn, run["trans_id"])
-        analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
+        analytics_location_id = None if include_all_zones else location_id
+        files = _trj_files_for_run(conn, run["trans_id"], analytics_location_id)
+        interval_times = _interval_times_for_run(conn, run["trans_id"], analytics_location_id)
+        analytics_rows_by_file = _trj_analytics_rows_for_run(
+            conn,
+            run["trans_id"],
+            analytics_location_id,
+        )
         valid_type_tokens = _vehicle_type_tokens(conn)
 
     capture_times = [
@@ -776,10 +824,10 @@ def validate_latest_trj_job_trans(
     file_issue_total = sum(sum(row["issue_counts"].values()) for row in results)
     run_issue_total = sum(len(value) for value in run_issues.values())
 
-    return {
+    response = {
         "ok": files_with_issues == 0 and run_issue_total == 0 and bool(files),
         "project_code": project_code,
-        "location_id": run.get("location_id") or location_id,
+        "location_id": location_id,
         "run_trans_id": run["trans_id"],
         "run_created_at": run["created_at"],
         "available_runs": available_runs,
@@ -789,3 +837,22 @@ def validate_latest_trj_job_trans(
         "run_issues": run_issues,
         "results": results,
     }
+
+    # The combined multi-zone validation is useful for the uploader's "All"
+    # view, but a selected zone must be validated independently. Explorer does
+    # exactly that by filtering on the requested location before calculating
+    # missing-file windows and file-level issues. Preserve those per-zone
+    # results alongside the aggregate response so the uploader can use the
+    # same scope without issuing another request whenever the filter changes.
+    configured_locations = [str(value).strip() for value in (location_ids or []) if str(value).strip()]
+    if include_all_zones and len(configured_locations) > 1:
+        response["zone_validations"] = {
+            str(zone_index): validate_latest_trj_job_trans(
+                project_code=project_code,
+                location_id=zone_location_id,
+                run_trans_id=run["trans_id"],
+            )
+            for zone_index, zone_location_id in enumerate(configured_locations)
+        }
+
+    return response

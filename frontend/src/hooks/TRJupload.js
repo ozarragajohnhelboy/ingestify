@@ -125,6 +125,7 @@ export function useTrjUpload({
   const isTrjUpload = activeUploadTab === "trj";
   const [projectId, setProjectId] = useState("");
   const [locationId, setLocationId] = useState("");
+  const [additionalLocationIds, setAdditionalLocationIds] = useState([]);
   const [loading, setLoading] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [trjOnline, setTrjOnline] = useState(browserOnline);
@@ -172,9 +173,11 @@ export function useTrjUpload({
     () => buildDestinationPrefix(projectPathSegments, locationId),
     [projectPathSegments, locationId]
   );
+  const locationIds = [locationId, ...additionalLocationIds];
   const projectIdValid = Boolean(projectPathSegments);
   const locationIdValid = isTrjIdInput(locationId);
-  const destinationReady = projectIdValid && locationIdValid;
+  const locationIdsValid = locationIds.every((value) => isTrjIdInput(value));
+  const destinationReady = projectIdValid && locationIdsValid;
   const trjSourceReady = trjSourcePrefixes.length > 0;
   const trjSourcePrefix = trjSourcePrefixes[0] || "";
   const trjFilesReady =
@@ -319,6 +322,28 @@ export function useTrjUpload({
     setTrjBrowsePrefix(ROOT_PREFIX);
     setTrjSearchTerm("");
     setTrjDetection(EMPTY_TRJ_DETECTION);
+  };
+
+  const setTrjZoneLocationId = (zoneIndex, value) => {
+    if (zoneIndex === 0) {
+      setLocationId(value);
+      return;
+    }
+    setAdditionalLocationIds((previous) => {
+      const next = [...previous];
+      next[zoneIndex - 1] = value;
+      return next;
+    });
+  };
+
+  const onAddTrjZone = () => {
+    if (loading) return;
+    setAdditionalLocationIds((previous) => [...previous, ""]);
+  };
+
+  const onRemoveTrjZone = () => {
+    if (loading) return;
+    setAdditionalLocationIds((previous) => (previous.length ? previous.slice(0, -1) : previous));
   };
 
   const clearTrjFolderSummary = (prefix) => {
@@ -574,6 +599,7 @@ export function useTrjUpload({
       else countTrjFolderSummary(normalized);
       setProjectId("");
       setLocationId("");
+      setAdditionalLocationIds([]);
       setTrjDetection(EMPTY_TRJ_DETECTION);
       resetUploadSession();
       return;
@@ -593,6 +619,7 @@ export function useTrjUpload({
       setTrjPendingFolderPrefixes([]);
       setProjectId("");
       setLocationId("");
+      setAdditionalLocationIds([]);
       setTrjDetection(EMPTY_TRJ_DETECTION);
       resetUploadSession();
       return;
@@ -636,7 +663,9 @@ export function useTrjUpload({
         {
           project_id: projectId.trim(),
           location_id: locationId.trim(),
+          location_ids: [...locationIds],
           run_trans_id: runTransId,
+          include_all_zones: locationIds.length > 1,
         },
         requestId
       );
@@ -736,6 +765,7 @@ export function useTrjUpload({
       requestPayload: {
         project_id: projectId.trim(),
         location_id: locationId.trim(),
+        location_ids: [...locationIds],
         source_prefix: trjSourcePrefixes[0],
         source_prefixes: [...trjSourcePrefixes],
       },
@@ -838,6 +868,7 @@ export function useTrjUpload({
     const requestPayload = options?.requestPayload || {
       project_id: projectId.trim(),
       location_id: locationId.trim(),
+      location_ids: [...locationIds],
       source_prefix: trjSourcePrefixes[0],
       source_prefixes: trjSourcePrefixes,
     };
@@ -954,7 +985,7 @@ export function useTrjUpload({
   const hasActiveSession =
     loading ||
     dbValidationLoading ||
-    Boolean(projectId.trim() || locationId.trim() || trjSourcePrefixes.length || result || trjRetryContext) ||
+    Boolean(projectId.trim() || locationIds.some((value) => value.trim()) || trjSourcePrefixes.length || result || trjRetryContext) ||
     trjDetection.status === "checking";
 
   return {
@@ -1004,6 +1035,11 @@ export function useTrjUpload({
     setProjectId,
     locationId,
     setLocationId,
+    locationIds,
+    locationIdsValid,
+    setTrjZoneLocationId,
+    onAddTrjZone,
+    onRemoveTrjZone,
     projectPathSegments,
     projectIdValid,
     locationIdValid,

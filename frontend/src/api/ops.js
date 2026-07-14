@@ -18,6 +18,15 @@ export async function fetchProjectLocations(projectId) {
   return data;
 }
 
+/** Project-wide BT files for All Flow (all location indexes), not explorer-filtered. */
+export async function fetchBtAllFlow(projectId) {
+  const { data } = await api.get("/ops/bt-all-flow", {
+    params: { project_id: projectId },
+    timeout: 120000,
+  });
+  return data;
+}
+
 export async function fetchMcRawFile(transId) {
   const { data } = await api.get(`/ops/metrocount/raw-file/${encodeURIComponent(transId)}`);
   return data;

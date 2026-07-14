@@ -238,10 +238,15 @@ _SPEED_ROWS_SQL = text(
       {sql_coalesce_speed()} AS speed
     FROM dim_job_trans d
     JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+    JOIN dim_loc l ON l.loc_id = t.loc_id
     JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
     WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
       AND d.trans_type = 'source_file'
       AND d.source = 'trj'
+      AND (
+        :location_id IS NULL
+        OR LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+      )
     ORDER BY d.capture_date NULLS LAST, t.start_frame NULLS LAST
     """
 )
@@ -260,7 +265,11 @@ def build_trj_volume_report(
     bicycle counts into the movement totals.
     """
     with _open_run(project_code, location_id, run_trans_id) as (conn, run):
-        analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
+        analytics_rows_by_file = _trj_analytics_rows_for_run(
+            conn,
+            run["trans_id"],
+            str(location_id or "").strip() or None,
+        )
     combined_id = _combined_project_location(
         project_code,
         location_id,
@@ -327,7 +336,11 @@ def build_trj_class_report(
     trailing "BIKE" column (before Total) on each movement sheet.
     """
     with _open_run(project_code, location_id, run_trans_id) as (conn, run):
-        analytics_rows_by_file = _trj_analytics_rows_for_run(conn, run["trans_id"])
+        analytics_rows_by_file = _trj_analytics_rows_for_run(
+            conn,
+            run["trans_id"],
+            str(location_id or "").strip() or None,
+        )
     combined_id = _combined_project_location(
         project_code,
         location_id,
@@ -431,7 +444,11 @@ def build_trj_speed_report(
             run.get("location_id"),
         )
         result = conn.execution_options(stream_results=True).execute(
-            _SPEED_ROWS_SQL, {"run_trans_id": run["trans_id"]}
+            _SPEED_ROWS_SQL,
+            {
+                "run_trans_id": run["trans_id"],
+                "location_id": str(location_id or "").strip() or None,
+            },
         )
         for capture_date, types, entry_name, exit_name, lane, start_frame, end_frame, speed in result:
             if not include_bikes and _row_is_bike(types):
