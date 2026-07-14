@@ -183,11 +183,9 @@ export function openBtFlowCompareStandaloneTab({ projectId, files, loadAllLocati
   url.hash = "";
   url.searchParams.set(FLOW_COMPARE_PARAM, "1");
   url.searchParams.set(TOKEN_PARAM, token);
-  const win = window.open(url.toString(), "_blank", "noopener,noreferrer");
-  if (!win) {
-    window.alert("Pop-up blocked. Allow pop-ups for this site to open All Flow.");
-    return false;
-  }
+  // noopener makes window.open() return null even when the tab opens successfully
+  // — do not treat a null handle as a blocked popup.
+  window.open(url.toString(), "_blank", "noopener,noreferrer");
   return true;
 }
 

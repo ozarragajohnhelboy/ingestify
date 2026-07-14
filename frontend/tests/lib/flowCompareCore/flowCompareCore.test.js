@@ -74,8 +74,14 @@ describe("flowCompareCore", () => {
     expect(resolveFileForPin("001", "Cars", files)).toBe("26-450017 Cars-001(3).csv");
   });
 
-  it("computes flow comparison text", () => {
-    expect(flowCompare("100", "120").text).toBe("20% | 20 | -17%");
+  it("computes flow comparison text with a signed, directional diff (b minus a)", () => {
+    const cmp = flowCompare("100", "120");
+    expect(cmp.text).toBe("20% | +20 | -17%");
+    expect(cmp.diff).toBe(20);
+
+    const reversed = flowCompare("120", "100");
+    expect(reversed.text).toBe("-17% | -20 | 20%");
+    expect(reversed.diff).toBe(-20);
   });
 
   it("parses minutes from date+time interval labels", () => {

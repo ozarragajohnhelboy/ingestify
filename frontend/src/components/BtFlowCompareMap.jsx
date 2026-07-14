@@ -7,6 +7,7 @@ import {
 import {
   buildLocationDisplayId,
   comparisonBadgeStyle,
+  comparisonBadgeTooltip,
   computeMapComparisonBadges,
   buildGeocodeQuery,
   boundsFromCoords,
@@ -25,15 +26,11 @@ import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 
 const FLOW_COMPARE_HELP_LINES = [
-  "Use the Location dropdown to focus one site or fit all project locations on the map.",
-  "Click the map to add pins — they auto-number as 001, 002, 003…",
-  "Pins outside the All locations area are gray and do not load flow data.",
-  "Pick Period (AM, Noon, PM, or Whole day) and Type to load flow values.",
-  "Adjust From/To manually if needed — matching Period buttons turn blue (e.g. 8:00 am–12:00 pm highlights AM and Noon). Click a Period preset to select one only.",
-  "Click a pin to open its info panel; click the same pin again to close it. Multiple pins can stay open.",
-  "Drag an open info panel by its header to move it when pins overlap (zoom out). Close and reopen the pin to reset it above the marker.",
-  "Check two or more adjacent pins to open the Iterate panel (bottom-left).",
-  "Colored badges between pins show match % · difference · reverse % (zoom in to see them).",
+  "Select a Location.",
+  "Click the map to add numbered pins in the same order as the project's KMZ map.",
+  "Choose a Period and Flow Type(s) to load traffic data.",
+  "Click a pin to view its TMC details.",
+  "Select two or more adjacent pins to use Iterate.",
 ];
 
 export function FlowCompareHelp({ theme, d, className = "" }) {
@@ -306,43 +303,55 @@ function PinMarker({
                   </p>
                 ) : null}
               </div>
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={checked}
-                aria-label="Include in Iterate"
-                title="Include in Iterate"
-                disabled={!inScope}
-                onMouseDown={stopMapClick}
-                onPointerDown={stopMapClick}
-                onClick={(e) => {
-                  if (!inScope) return;
-                  stopMapClick(e);
-                  onCheckedChange(!checked);
-                }}
-                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border-2 text-[10px] font-bold leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                  checked
-                    ? "border-yellow-500 bg-yellow-500 text-white"
-                    : d
-                      ? "border-slate-500 bg-[#0d1a2e] text-transparent"
-                      : "border-slate-400 bg-white text-transparent"
-                }`}
-              >
-                {checked ? "✓" : ""}
-              </button>
-              <button
-                type="button"
-                onMouseDown={stopMapClick}
-                onPointerDown={stopMapClick}
-                onClick={(e) => { stopMapClick(e); onRemove(); }}
-                className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
-                  d
-                    ? "text-red-400 hover:bg-red-950/40 hover:text-red-300"
-                    : "text-red-500 hover:bg-red-50 hover:text-red-700"
-                }`}
-              >
-                Remove pin
-              </button>
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                <button
+                  type="button"
+                  onMouseDown={stopMapClick}
+                  onPointerDown={stopMapClick}
+                  onClick={(e) => { stopMapClick(e); onRemove(); }}
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                    d
+                      ? "text-red-400 hover:bg-red-950/40 hover:text-red-300"
+                      : "text-red-500 hover:bg-red-50 hover:text-red-700"
+                  }`}
+                >
+                  Remove pin
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={stopMapClick}
+                  onPointerDown={stopMapClick}
+                  onClick={(e) => {
+                    if (!inScope) return;
+                    stopMapClick(e);
+                    onCheckedChange(!checked);
+                  }}
+                  disabled={!inScope}
+                  aria-pressed={checked}
+                  title="Include in Iterate"
+                  className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    checked
+                      ? d ? "text-yellow-300" : "text-yellow-700"
+                      : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  <span
+                    role="checkbox"
+                    aria-checked={checked}
+                    aria-label="Include in Iterate"
+                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border-2 text-[9px] font-bold leading-none ${
+                      checked
+                        ? "border-yellow-500 bg-yellow-500 text-white"
+                        : d
+                          ? "border-slate-500 bg-[#0d1a2e] text-transparent"
+                          : "border-slate-400 bg-white text-transparent"
+                    }`}
+                  >
+                    {checked ? "✓" : ""}
+                  </span>
+                  Iterate
+                </button>
+              </div>
             </div>
 
             {!inScope ? (
@@ -449,9 +458,10 @@ function PinMarker({
   );
 }
 
-function ComparisonBadge({ badge, d }) {
+function ComparisonBadge({ badge, labelFor, d }) {
   const stackIndex = badge.stackIndex ?? 0;
   const rowH = 26;
+  const tooltip = comparisonBadgeTooltip(badge, labelFor);
 
   return (
     <OverlayView
@@ -469,6 +479,7 @@ function ComparisonBadge({ badge, d }) {
           display: "inline-block",
           boxShadow: "0 2px 8px rgba(0,0,0,0.35)",
         }}
+        title={tooltip}
         onClick={(e) => e.stopPropagation()}
       >
         {badge.cmp.text}
@@ -685,27 +696,26 @@ function FlowCompareMapToolbar({
 
   return (
     <div className={`flex flex-col gap-1 border-b px-4 py-1.5 ${theme.divider}`}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <div className="flex flex-wrap items-end gap-x-2 gap-y-1">
+        <ProjectLocationSelect
+          projectId={projectId}
+          locations={projectLocations}
+          selectedKey={selectedLocationKey}
+          onSelect={onLocationSelect}
+          theme={theme}
+          d={d}
+          disabled={!projectLocations.length}
+        />
+        {/* Nudge Clear right so it roughly lines up under the To time dropdown above. */}
         <button
           type="button"
           onClick={onRequestClear}
           disabled={!canClear}
-          className={`shrink-0 self-center rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed ${clearCls}`}
+          className={`ml-16 shrink-0 self-end rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed sm:ml-24 ${clearCls}`}
         >
           Clear
         </button>
-        <div className="ml-auto flex min-w-0 items-center gap-4">
-          <ProjectLocationSelect
-            projectId={projectId}
-            locations={projectLocations}
-            selectedKey={selectedLocationKey}
-            onSelect={onLocationSelect}
-            theme={theme}
-            d={d}
-            disabled={!projectLocations.length}
-          />
-          <FlowCompareHelp theme={theme} d={d} className="shrink-0" />
-        </div>
+        <FlowCompareHelp theme={theme} d={d} className="ml-auto shrink-0 self-center" />
       </div>
       {locationsError ? (
         <p className={`text-[11px] ${d ? "text-amber-300" : "text-amber-700"}`}>{locationsError}</p>
@@ -779,6 +789,11 @@ export default function BtFlowCompareMap({
   const badgesOverlayKey = useMemo(
     () => badges.map((b) => `${b.id}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
     [badges],
+  );
+
+  const badgePinLabel = useCallback(
+    (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]),
+    [pinDisplayNames, labels],
   );
 
   const refreshOverlays = useCallback((mapInstance) => {
@@ -1174,6 +1189,7 @@ export default function BtFlowCompareMap({
                 <ComparisonBadge
                   key={`${badge.id}-${badge.cmp.text}-${badge.stackIndex ?? 0}`}
                   badge={badge}
+                  labelFor={badgePinLabel}
                   d={d}
                 />
               ))}
