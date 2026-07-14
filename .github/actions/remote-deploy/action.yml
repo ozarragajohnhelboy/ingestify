@@ -1,5 +1,5 @@
-name: Remote rolling deploy
-description: Sync artifact and rolling-update Docker Compose on target server
+name: Remote fresh deploy
+description: Sync artifact and replace the running stack on target server
 
 inputs:
   environment:
@@ -37,6 +37,7 @@ runs:
           --exclude '.vscode/' \
           --exclude '.env' \
           --exclude 'deploy-bundle.tar.gz' \
+          --exclude 'docker-images.tar' \
           -e "ssh -o StrictHostKeyChecking=no" \
           ./ "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}:${DEPLOY_APP_DIR}/"
 
@@ -52,7 +53,7 @@ runs:
         printf '%s\n' "$BT_UPLOAD_APP_ENV" | ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
           "cat > ${DEPLOY_APP_DIR}/.env && chmod 600 ${DEPLOY_APP_DIR}/.env"
 
-    - name: Rolling deploy on server
+    - name: Fresh deploy on server
       id: deploy
       shell: bash
       env:
@@ -66,9 +67,24 @@ runs:
         export COMPOSE_DOCKER_CLI_BUILD=0
         COMPOSE=(docker compose -f docker-compose.yml)
 
-        echo "Deploy ${VERSION} | compose: $("${COMPOSE[@]}" version --short 2>/dev/null || docker compose version --short)"
+        echo "Fresh deploy ${VERSION} | compose: $("${COMPOSE[@]}" version --short 2>/dev/null || docker compose version --short)"
+
+        # Stop old stack and free ports before replacing with CI-built images.
+        "${COMPOSE[@]}" --profile pubsub down --remove-orphans --timeout 30 || true
+
+        # Remove stale project images so containers cannot reuse old layers.
+        docker images --format '{{.Repository}}:{{.Tag}}' \
+          | grep '^bt-upload-app-' \
+          | xargs -r docker rmi -f 2>/dev/null || true
+
         docker load -i docker-images.tar
         rm -f docker-images.tar
+
+        if [ "${RUN_MIGRATIONS}" = "true" ]; then
+          "${COMPOSE[@]}" --profile migrate run --rm -T migrate
+        else
+          echo "RUN_MIGRATIONS is not true; skipping migrations."
+        fi
 
         wait_healthy() {
           local svc="$1" timeout="${2:-180}" elapsed=0 cid status
@@ -86,23 +102,18 @@ runs:
           return 1
         }
 
-        roll_up() {
+        start_svc() {
           local svc="$1" wait="${2:-0}"
-          "${COMPOSE[@]}" --profile pubsub up -d --no-deps "$svc"
+          "${COMPOSE[@]}" --profile pubsub up -d --force-recreate "$svc"
           [ "$wait" = "1" ] && wait_healthy "$svc"
         }
 
-        if [ "${RUN_MIGRATIONS}" = "true" ]; then
-          "${COMPOSE[@]}" --profile migrate run --rm -T migrate
-        else
-          echo "RUN_MIGRATIONS is not true; skipping migrations."
-        fi
+        start_svc auth-server 1
+        start_svc backend 1
+        start_svc pubsub-worker 1
+        start_svc frontend 0
+        start_svc apache 0
 
-        roll_up auth-server 1
-        roll_up backend 1
-        roll_up pubsub-worker 1
-        roll_up frontend 0
-        roll_up apache 0
         docker image prune -f
         REMOTE
 

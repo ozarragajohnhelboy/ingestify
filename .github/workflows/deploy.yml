@@ -66,10 +66,24 @@ jobs:
 
       - name: Build Docker images
         run: |
-          docker compose -f docker-compose.yml --profile migrate --profile pubsub build
-          docker compose -f docker-compose.yml --profile migrate --profile pubsub config --images \
-            | sort -u > images.txt
-          xargs docker save < images.txt > docker-images.tar
+          set -euo pipefail
+          COMPOSE="docker compose -f docker-compose.yml --profile migrate --profile pubsub"
+
+          # Stale BuildKit cache can corrupt dnf layers (e.g. almalinux/apache).
+          docker builder prune -af >/dev/null 2>&1 || true
+
+          if ! $COMPOSE build --pull; then
+            echo "::warning::Build failed; pruning cache and retrying without cache."
+            docker builder prune -af >/dev/null 2>&1 || true
+            $COMPOSE build --no-cache --pull
+          fi
+
+          mapfile -t IMAGES < <($COMPOSE config --images | sort -u)
+          if [ "${#IMAGES[@]}" -eq 0 ]; then
+            echo "::error::No compose images found to save."
+            exit 1
+          fi
+          docker save "${IMAGES[@]}" -o docker-images.tar
 
       - name: Package deploy bundle
         run: |
