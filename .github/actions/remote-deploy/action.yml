@@ -1,0 +1,89 @@
+name: Remote rolling deploy
+description: Sync artifact and rolling-update Docker Compose on target server
+
+inputs:
+  environment:
+    description: GitHub Environment name (dev, test, uat, prod)
+    required: true
+  version:
+    description: Build version (commit SHA)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Validate environment variables
+      shell: bash
+      run: |
+        if [ -z "${DEPLOY_SSH_HOST}" ] || [ -z "${DEPLOY_APP_DIR}" ]; then
+          echo "::error::Set Variables DEPLOY_SSH_HOST and DEPLOY_APP_DIR on GitHub Environment (${{ inputs.environment }})."
+          exit 1
+        fi
+
+    - name: Sync app to server
+      shell: bash
+      run: |
+        ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "mkdir -p ${DEPLOY_APP_DIR}"
+        rsync -avz --delete \
+          --exclude '.git/' \
+          --exclude '.github/' \
+          --exclude '.venv/' \
+          --exclude '.pytest_cache/' \
+          --exclude '__pycache__/' \
+          --exclude '.vscode/' \
+          --exclude '.env' \
+          --exclude 'deploy-bundle.tar.gz' \
+          -e "ssh -o StrictHostKeyChecking=no" \
+          ./ "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}:${DEPLOY_APP_DIR}/"
+
+    - name: Write .env on server
+      shell: bash
+      env:
+        BT_UPLOAD_APP_ENV: ${{ env.BT_UPLOAD_APP_ENV }}
+      run: |
+        if [ -z "${BT_UPLOAD_APP_ENV}" ]; then
+          echo "::error::Set Environment secret BT_UPLOAD_APP_ENV for GitHub Environment (${{ inputs.environment }})."
+          exit 1
+        fi
+        printf '%s\n' "$BT_UPLOAD_APP_ENV" | ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
+          "cat > ${DEPLOY_APP_DIR}/.env && chmod 600 ${DEPLOY_APP_DIR}/.env"
+
+    - name: Rolling deploy on server
+      id: deploy
+      shell: bash
+      run: |
+        scp -o StrictHostKeyChecking=no docker-images.tar "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}:${DEPLOY_APP_DIR}/docker-images.tar"
+        ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
+          set -euo pipefail
+          cd ${DEPLOY_APP_DIR}
+          docker load -i docker-images.tar
+          rm -f docker-images.tar
+          docker compose -f docker-compose.yml --profile migrate run --rm --no-build migrate
+          docker compose -f docker-compose.yml --profile pubsub up -d --no-build --wait auth-server
+          docker compose -f docker-compose.yml --profile pubsub up -d --no-build --wait backend
+          docker compose -f docker-compose.yml --profile pubsub up -d --no-build --wait pubsub-worker
+          docker compose -f docker-compose.yml --profile pubsub up -d --no-build frontend
+          docker compose -f docker-compose.yml --profile pubsub up -d --no-build apache
+          docker image prune -f
+        EOF
+
+    - name: Verify deployment
+      shell: bash
+      run: |
+        ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
+          set -euo pipefail
+          cd ${DEPLOY_APP_DIR}
+          curl -fsS http://127.0.0.1:10010/api/ops/auth-status || curl -fsS http://127.0.0.1/api/ops/auth-status
+          curl -fsSk "https://127.0.0.1/api/gcs-events/health" || echo "HTTPS /api/gcs-events/ health check failed"
+        EOF
+
+    - name: Collect diagnostics on failure
+      if: failure() && steps.deploy.outcome != 'success'
+      shell: bash
+      run: |
+        ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF || true
+          set +e
+          cd ${DEPLOY_APP_DIR} || exit 0
+          docker compose -f docker-compose.yml --profile pubsub ps || true
+          docker compose -f docker-compose.yml --profile pubsub logs --no-color --tail=300 || true
+        EOF
