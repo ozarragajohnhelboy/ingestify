@@ -13,7 +13,6 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     
     permissions:
-      code-quality: write
       contents: read
 
     strategy:
@@ -24,12 +23,15 @@ jobs:
           - project: 'backend'
             type: 'python'
             dir: './backend'
+            report_path: './backend-coverage.xml'
           - project: 'frontend'
             type: 'vitest'
             dir: './frontend'
+            report_path: './frontend/coverage/cobertura-coverage.xml'
           - project: 'auth-server'
             type: 'vitest'
             dir: './auth-server'
+            report_path: './auth-server/coverage/cobertura-coverage.xml'
 
     steps:
     - name: Checkout repository
@@ -81,20 +83,12 @@ jobs:
       run: npm run test:coverage
 
     # ==========================================
-    # REPORT INGESTION VIA CODE QUALITY INTERFACES
+    # PRODUCTION GRADE ARTIFACT ARCHIVING
     # ==========================================
-    - name: Upload Python Coverage Reports
-      if: matrix.type == 'python'
-      uses: actions/upload-code-coverage@v1
+    - name: Archive Coverage Reports Securely
+      uses: actions/upload-artifact@v4
       with:
-        file: ./${{ matrix.project }}-coverage.xml
-        language: Python
-        label: code-coverage/${{ matrix.project }}
-
-    - name: Upload Node coverage reports
-      if: matrix.type == 'vitest'
-      uses: actions/upload-code-coverage@v1
-      with:
-        file: ${{ matrix.dir }}/coverage/cobertura-coverage.xml
-        language: JavaScript
-        label: code-coverage/${{ matrix.project }}
+        name: code-coverage-${{ matrix.project }}-${{ github.sha }}
+        path: ${{ matrix.report_path }}
+        retention-days: 14 # Keeps storage clean by auto-purging old builds after 2 weeks
+        if-no-files-found: error # Explicitly fails if tests didn't actually generate files
