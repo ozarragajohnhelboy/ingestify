@@ -432,7 +432,11 @@ export function isFlowCompareFile(file) {
 }
 
 export function locationLabel(fileName) {
-  return String(fileName || "").replace(/\.[^.]+$/, "").trim() || "—";
+  // UI-facing stem: drop GCS append like (16) so All Flow / map labels stay clean.
+  const raw = String(fileName || "").trim().replace(/\\/g, "/");
+  const base = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  const withoutAppend = base.replace(/\(\d+\)(\.[^.]+)$/i, "$1").replace(/\(\d+\)$/i, "");
+  return withoutAppend.replace(/\.[^.]+$/, "").trim() || "—";
 }
 
 export function fileMatchesPinName(fileName, pinName) {

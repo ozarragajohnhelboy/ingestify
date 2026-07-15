@@ -1,4 +1,4 @@
-"""BT CSV export: group by vehicle type, flat ZIP, Start date in each CSV filename."""
+"""BT CSV export: structured nest vs mirror upload tree."""
 from __future__ import annotations
 
 import io
@@ -6,11 +6,18 @@ import zipfile
 from datetime import date
 
 from app.bt.bt_export import (
+    EXPORT_LAYOUT_MIRROR,
+    EXPORT_LAYOUT_STRUCTURED,
     build_csv_export_zip,
     build_export_download_filename,
-    export_arcname_with_date,
-    format_csv_start_date_for_filename,
+    export_dated_type_folder_name,
+    export_type_folder_base,
+    export_zip_arcname,
+    format_csv_start_date_for_folder,
+    format_csv_weekday_short,
     group_object_names_by_vehicle_type,
+    is_structured_bt_export_path,
+    resolve_export_zip_layout,
 )
 
 _SAMPLE_CSV = b"""Unit Type:,Manual Count
@@ -63,40 +70,107 @@ def test_group_by_vehicle_type_skips_names_with_no_derivable_type():
     assert groups == []
 
 
-def test_format_csv_start_date_for_filename():
-    assert format_csv_start_date_for_filename(date(2026, 5, 19)) == "05-19-2026"
-    assert format_csv_start_date_for_filename(None) is None
+def test_format_csv_start_date_and_weekday_for_folder():
+    assert format_csv_start_date_for_folder(date(2026, 5, 19)) == "05-19-2026"
+    assert format_csv_weekday_short(date(2026, 5, 19)) == "Tue"
+    assert format_csv_start_date_for_folder(None) is None
 
 
-def test_export_arcname_with_date_inserts_csv_start_date():
-    used: set[str] = set()
-    assert (
-        export_arcname_with_date("Bikes/26-450017 Bikes-001.csv", date(2026, 5, 19), used)
-        == "26-450017 Bikes-001 05-19-2026.csv"
+def test_export_dated_type_folder_name():
+    assert export_dated_type_folder_name("Bikes", date(2026, 5, 19)) == "Bikes 05-19-2026 Tue"
+    assert export_dated_type_folder_name("Cars", None) == "Cars"
+
+
+def test_export_type_folder_base_strips_bt_prefix():
+    assert export_type_folder_base("BT-BIKES") == "Bikes"
+    assert export_type_folder_base("BT-GOLF-CARTS") == "Golf Carts"
+
+
+def test_resolve_export_layout_structured_vs_mirror():
+    assert is_structured_bt_export_path(
+        "Data Archive BT/Flowed/CSV/26-450017 Bikes-001.csv",
+    )
+    assert is_structured_bt_export_path("Manual-counts/Cars/26-450017 Cars-001.csv")
+    assert not is_structured_bt_export_path(
+        "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
     )
     assert (
-        export_arcname_with_date("Cars/26-450017 Bikes-001.csv", date(2026, 5, 19), used)
-        == "26-450017 Bikes-001 05-19-2026 (2).csv"
+        resolve_export_zip_layout(
+            ["Data Archive BT/Flowed/CSV/26-450017 Bikes-001.csv"],
+        )
+        == EXPORT_LAYOUT_STRUCTURED
+    )
+    assert (
+        resolve_export_zip_layout(
+            ["Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001.csv"],
+        )
+        == EXPORT_LAYOUT_MIRROR
     )
 
 
-def test_export_arcname_without_date_keeps_original_basename():
+def test_export_zip_arcname_structured_nested_project_loc_type():
     used: set[str] = set()
-    assert export_arcname_with_date("Bikes/26-450017 Bikes-001.csv", None, used) == "26-450017 Bikes-001.csv"
-
-
-def test_build_export_download_filename_has_no_csv_dates():
-    name = build_export_download_filename(
+    path = export_zip_arcname(
         project_code="26-450017",
-        type_labels=["BT BIKES"],
+        object_name="Data Archive BT/Flowed/CSV/26-450017 Bikes-001.csv",
+        start_date=date(2026, 5, 19),
+        used_names=used,
+        layout=EXPORT_LAYOUT_STRUCTURED,
     )
-    assert name == "26-450017 BT BIKES Export.zip"
+    assert path == "26-450017/001/Bikes/26-450017 Bikes-001.csv"
+    assert "05-19-2026" not in path
 
 
-def test_each_csv_inside_zip_gets_its_own_start_date_in_filename(monkeypatch):
+def test_export_zip_arcname_mirror_keeps_day_folders():
+    used: set[str] = set()
+    path = export_zip_arcname(
+        object_name="Counted Data 26-510022 Day 3/CSV/Other/26-510022 Other-001.csv",
+        used_names=used,
+        layout=EXPORT_LAYOUT_MIRROR,
+    )
+    assert path == "Counted Data 26-510022 Day 3/CSV/Other/26-510022 Other-001.csv"
+
+
+def test_export_zip_arcname_strips_gcs_append_in_both_layouts():
+    used: set[str] = set()
+    structured = export_zip_arcname(
+        project_code="26-450017",
+        object_name="Flowed/CSV/26-450017 Bikes-001(16).csv",
+        start_date=date(2026, 5, 19),
+        used_names=used,
+        layout=EXPORT_LAYOUT_STRUCTURED,
+    )
+    assert structured.endswith("/26-450017 Bikes-001.csv")
+    assert structured == "26-450017/001/Bikes/26-450017 Bikes-001.csv"
+    assert "(16)" not in structured
+
+    mirror = export_zip_arcname(
+        object_name="Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001(16).csv",
+        used_names=set(),
+        layout=EXPORT_LAYOUT_MIRROR,
+    )
+    assert mirror == "Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001.csv"
+
+
+def test_build_export_download_filename():
+    assert (
+        build_export_download_filename(project_code="26-450017", type_labels=["BT BIKES"])
+        == "26-450017 Bikes Export.zip"
+    )
+    assert (
+        build_export_download_filename(
+            project_code="26-450017",
+            type_labels=["BT BIKES", "BT CARS"],
+            export_all=True,
+        )
+        == "26-450017 All Export.zip"
+    )
+
+
+def test_zip_structured_uses_type_folders_without_date(monkeypatch):
     object_names = [
-        "Bikes/26-450017 Bikes-001.csv",
-        "Bikes/26-450017 Bikes-002.csv",
+        "Data Archive BT/Flowed/CSV/26-450017 Bikes-001.csv",
+        "Data Archive BT/Flowed/CSV/26-450017 Bikes-002.csv",
     ]
 
     def fake_download(bucket_name, blob_name, *, for_bt_upload=False):
@@ -110,22 +184,52 @@ def test_each_csv_inside_zip_gets_its_own_start_date_in_filename(monkeypatch):
         bucket_name="bucket",
         destination_prefix="moved-from-storage/26-450017",
         object_names=object_names,
+        project_code="26-450017",
     )
 
     assert skipped == []
     assert set(included) == set(object_names)
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-        assert zf.namelist() == [
-            "26-450017 Bikes-001 05-19-2026.csv",
-            "26-450017 Bikes-002 05-20-2026.csv",
+        names = sorted(zf.namelist())
+        assert names == [
+            "26-450017/001/Bikes/26-450017 Bikes-001.csv",
+            "26-450017/002/Bikes/26-450017 Bikes-002.csv",
         ]
-        assert b"Start Date:,05/19/2026" in zf.read("26-450017 Bikes-001 05-19-2026.csv")
-        assert b"Start Date:,05/20/2026" in zf.read("26-450017 Bikes-002 05-20-2026.csv")
+        assert not any("05-19-2026" in n or "05-20-2026" in n for n in names)
+
+
+def test_zip_unstructured_mirrors_upload_paths(monkeypatch):
+    object_names = [
+        "Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
+        "Counted Data Day 4/CSV/Bikes/26-510022 Bikes-001.csv",
+    ]
+
+    monkeypatch.setattr(
+        "app.bt.bt_export.download_blob_bytes",
+        lambda *a, **k: _SAMPLE_CSV,
+    )
+
+    zip_bytes, included, skipped = build_csv_export_zip(
+        bucket_name="bucket",
+        destination_prefix="prefix",
+        object_names=object_names,
+        project_code="26-510022",
+    )
+
+    assert skipped == []
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        assert sorted(zf.namelist()) == [
+            "Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
+            "Counted Data Day 4/CSV/Bikes/26-510022 Bikes-001.csv",
+        ]
 
 
 def test_build_csv_export_zip_skips_failed_downloads_but_keeps_others(monkeypatch):
-    object_names = ["Cars/a.csv", "Bikes/b.csv"]
+    object_names = [
+        "Manual-counts/Cars/26-450017 Cars-001.csv",
+        "Manual-counts/Bikes/26-450017 Bikes-001.csv",
+    ]
 
     def fake_download(bucket_name, blob_name, *, for_bt_upload=False):
         if "Bikes" in blob_name:
@@ -138,9 +242,12 @@ def test_build_csv_export_zip_skips_failed_downloads_but_keeps_others(monkeypatc
         bucket_name="bucket",
         destination_prefix="prefix",
         object_names=object_names,
+        project_code="26-450017",
     )
 
-    assert included == ["Cars/a.csv"]
-    assert skipped == ["Bikes/b.csv"]
+    assert included == ["Manual-counts/Cars/26-450017 Cars-001.csv"]
+    assert skipped == ["Manual-counts/Bikes/26-450017 Bikes-001.csv"]
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-        assert zf.namelist() == ["a 05-19-2026.csv"]
+        assert zf.namelist() == [
+            "26-450017/001/Cars/26-450017 Cars-001.csv",
+        ]

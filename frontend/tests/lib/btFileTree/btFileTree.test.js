@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   buildBtFileTree,
+  extractCollisionBranchFolder,
   extractLocIndexForTree,
   extractUploadBranchFolder,
   extractVehicleTypeForTree,
   isBtFileTreeFlat,
+  isLikelyVehicleTypeFolder,
 } from "@/lib/btFileTree.js";
 
 describe("extractLocIndexForTree / extractVehicleTypeForTree", () => {
@@ -18,17 +20,39 @@ describe("extractLocIndexForTree / extractVehicleTypeForTree", () => {
   });
 });
 
-describe("extractUploadBranchFolder", () => {
-  it("returns only the last user folder under CSV (e.g. wednesday)", () => {
+describe("extractCollisionBranchFolder", () => {
+  it("returns wednesday under CSV when it is a placement folder", () => {
     expect(
-      extractUploadBranchFolder(
-        { object_name: "Data Archive BT/Flowed/CSV/wednesday/26-023421 Bikes-001.csv" },
-        "Bikes",
-      ),
+      extractCollisionBranchFolder({
+        object_name: "Data Archive BT/Flowed/CSV/wednesday/26-023421 Bikes-001.csv",
+      }),
     ).toBe("wednesday");
   });
 
-  it("skips the vehicle-type folder and still returns the last user folder", () => {
+  it("skips vehicle-type folders under CSV and uses the Day folder above", () => {
+    expect(
+      extractCollisionBranchFolder({
+        object_name: "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
+      }),
+    ).toBe("Counted Data 26-510022 Day 3");
+  });
+
+  it("treats Other and Peds Screenline as type folders (not inventing Others/Peds)", () => {
+    expect(isLikelyVehicleTypeFolder("Other", "26-510022 Other-001.csv")).toBe(true);
+    expect(isLikelyVehicleTypeFolder("Peds Screenline", "26-510022 Peds Screenline-001.csv")).toBe(true);
+    expect(
+      extractCollisionBranchFolder({
+        object_name: "Counted Data 26-510022 Day 3/CSV/Other/26-510022 Other-001.csv",
+      }),
+    ).toBe("Counted Data 26-510022 Day 3");
+    expect(
+      extractCollisionBranchFolder({
+        object_name: "Counted Data 26-510022 Day 3/CSV/Peds Screenline/26-510022 Peds Screenline-001.csv",
+      }),
+    ).toBe("Counted Data 26-510022 Day 3");
+  });
+
+  it("keeps extractUploadBranchFolder as an alias", () => {
     expect(
       extractUploadBranchFolder(
         { object_name: "Archive/CSV/wednesday/Bikes/26-023421 Bikes-001.csv" },
@@ -39,7 +63,7 @@ describe("extractUploadBranchFolder", () => {
 });
 
 describe("buildBtFileTree", () => {
-  it("nests projectId → CSV → locIndex → vehicleType → file when files sit directly in CSV/", () => {
+  it("nests projectId → locIndex → files (no CSV / type folders)", () => {
     const files = [
       {
         file_name: "25-150018 Bikes-001.csv",
@@ -52,13 +76,18 @@ describe("buildBtFileTree", () => {
     ];
 
     const tree = buildBtFileTree(files, { projectId: "25-150018" });
-    const loc001 = tree.children[0].children[0].children[0];
+    expect(tree.children[0].name).toBe("25-150018");
+    const loc001 = tree.children[0].children[0];
     expect(loc001.name).toBe("001");
-    expect(loc001.children.map((n) => n.name)).toEqual(["Bikes", "Cars"]);
-    expect(JSON.stringify(tree)).not.toMatch(/Data Archive|Flowed|wednesday/);
+    expect(loc001.children.every((n) => n.type === "file")).toBe(true);
+    expect(loc001.children.map((n) => n.name).sort()).toEqual([
+      "25-150018 Bikes-001.csv",
+      "25-150018 Cars-001.csv",
+    ]);
+    expect(JSON.stringify(tree)).not.toMatch(/CSV|"Bikes"|"Cars"/);
   });
 
-  it("always nests the last CSV child folder (wednesday) under locIndex", () => {
+  it("does not nest a lonely wednesday folder when there is no filename collision", () => {
     const files = [
       {
         file_name: "26-023421 Bikes-001.csv",
@@ -67,17 +96,71 @@ describe("buildBtFileTree", () => {
     ];
 
     const tree = buildBtFileTree(files, { projectId: "26-023421" });
-    const loc001 = tree.children[0].children[0].children[0];
+    const loc001 = tree.children[0].children[0];
     expect(loc001.name).toBe("001");
-    expect(loc001.children.map((n) => n.name)).toEqual(["wednesday"]);
-    expect(loc001.children[0].children.map((n) => n.name)).toEqual(["Bikes"]);
-    expect(loc001.children[0].children[0].children[0]).toMatchObject({
-      type: "file",
-      name: "26-023421 Bikes-001.csv",
-    });
+    expect(loc001.children).toEqual([
+      expect.objectContaining({ type: "file", name: "26-023421 Bikes-001.csv" }),
+    ]);
   });
 
-  it("on collision, uses each file's own last folder name (not a fixed label)", () => {
+  it("on collision, nests each file under its Day/branch folder (Other/Peds stay in that day)", () => {
+    const files = [
+      {
+        file_name: "26-510022 Bikes-001.csv",
+        object_name: "Counted Data 26-510022 Day 3/CSV/Bikes/26-510022 Bikes-001.csv",
+      },
+      {
+        file_name: "26-510022 Other-001.csv",
+        object_name: "Counted Data 26-510022 Day 3/CSV/Other/26-510022 Other-001.csv",
+      },
+      {
+        file_name: "26-510022 Peds Screenline-001.csv",
+        object_name: "Counted Data 26-510022 Day 3/CSV/Peds Screenline/26-510022 Peds Screenline-001.csv",
+      },
+      {
+        file_name: "26-510022 Bikes-001.csv",
+        object_name: "Counted Data 26-510022 Day 4/CSV/Bikes/26-510022 Bikes-001.csv",
+      },
+      {
+        file_name: "26-510022 Other-001.csv",
+        object_name: "Counted Data 26-510022 Day 4/CSV/Other/26-510022 Other-001.csv",
+      },
+      {
+        file_name: "26-510022 Peds Screenline-001.csv",
+        object_name: "Counted Data 26-510022 Day 4/CSV/Peds Screenline/26-510022 Peds Screenline-001.csv",
+      },
+    ];
+
+    const tree = buildBtFileTree(files, { projectId: "26-510022" });
+    const loc001 = tree.children[0].children[0];
+    expect(loc001.name).toBe("001");
+    expect(loc001.children.map((n) => n.name).sort()).toEqual([
+      "Counted Data 26-510022 Day 3",
+      "Counted Data 26-510022 Day 4",
+    ]);
+
+    const day3 = loc001.children.find((n) => n.name.includes("Day 3"));
+    expect(day3.children.map((n) => n.name).sort()).toEqual([
+      "26-510022 Bikes-001.csv",
+      "26-510022 Other-001.csv",
+      "26-510022 Peds Screenline-001.csv",
+    ]);
+    const folderNames = [];
+    const walk = (nodes) => {
+      for (const n of nodes || []) {
+        if (n.type === "folder") {
+          folderNames.push(n.name);
+          walk(n.children);
+        }
+      }
+    };
+    walk(tree.children);
+    expect(folderNames).not.toContain("Others");
+    expect(folderNames).not.toContain("Peds");
+    expect(folderNames).not.toContain("CSV");
+  });
+
+  it("on gate collision, uses each file's own placement folder", () => {
     const files = [
       {
         file_name: "25-150018 Cars-001.csv",
@@ -90,17 +173,30 @@ describe("buildBtFileTree", () => {
     ];
 
     const tree = buildBtFileTree(files, { projectId: "25-150018" });
-    const loc001 = tree.children[0].children[0].children[0];
+    const loc001 = tree.children[0].children[0];
     expect(loc001.children.map((n) => n.name).sort()).toEqual(["NorthGate", "SouthGate"]);
+  });
+  it("strips GCS append suffixes from displayed leaf names", () => {
+    const tree = buildBtFileTree(
+      [
+        {
+          file_name: "26-510022 Bikes-001(16).csv",
+          object_name: "Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001(16).csv",
+        },
+      ],
+      { projectId: "26-510022" },
+    );
+    const loc001 = tree.children[0].children[0];
+    expect(loc001.children.map((n) => n.name)).toEqual(["26-510022 Bikes-001.csv"]);
   });
 });
 
 describe("isBtFileTreeFlat", () => {
-  it("is false for the locIndex / type nesting", () => {
+  it("is true when loc folders only contain files", () => {
     const tree = buildBtFileTree(
       [{ file_name: "Cars-001.csv", object_name: "Flowed/CSV/Cars-001.csv" }],
       { projectId: "25-150018" },
     );
-    expect(isBtFileTreeFlat(tree)).toBe(false);
+    expect(isBtFileTreeFlat(tree)).toBe(true);
   });
 });

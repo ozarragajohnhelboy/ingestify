@@ -121,7 +121,7 @@ export function latestBtAllFlowFiles(files) {
   const snapshots = buildUploadSnapshots(list.map((f) => f.created_at));
   if (!snapshots.length) return list;
   return filterFilesAsOfSnapshot(list, {
-    nameOf: (f) => f.file_name,
+    nameOf: (f) => f.object_name || f.file_name,
     createdAtOf: (f) => f.created_at,
     snapshotEpoch: snapshots[0].epoch,
     collapseGcsAppend: true,

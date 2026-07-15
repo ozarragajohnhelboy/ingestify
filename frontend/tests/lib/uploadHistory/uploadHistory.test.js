@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildUploadSnapshots,
+  displayUploadFileName,
   filterFilesAsOfSnapshot,
   formatUploadedAt,
   logicalUploadFileName,
@@ -34,6 +35,10 @@ describe("logicalUploadFileName", () => {
 
   it("leaves non-appended names unchanged", () => {
     expect(logicalUploadFileName("26-450017 Cars-001.csv")).toBe("26-450017 Cars-001.csv");
+  });
+
+  it("displayUploadFileName matches logicalUploadFileName for UI labels", () => {
+    expect(displayUploadFileName("26-510022 Bikes-001(16).csv")).toBe("26-510022 Bikes-001.csv");
   });
 });
 
@@ -138,6 +143,32 @@ describe("filterFilesAsOfSnapshot", () => {
     expect(older.map((f) => f.name)).toEqual([
       "26-450017 Cars-001(10).csv",
       "26-450017 Bikes-001(10).csv",
+    ]);
+  });
+
+  it("keeps same basename under different Day folders when keyed by object_name", () => {
+    const gcsFiles = [
+      {
+        name: "Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001(16).csv",
+        created_at: "2026-07-15T10:00:00+08:00",
+      },
+      {
+        name: "Counted Data Day 4/CSV/Bikes/26-510022 Bikes-001(16).csv",
+        created_at: "2026-07-15T10:00:01+08:00",
+      },
+      {
+        name: "Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001(15).csv",
+        created_at: "2026-07-14T10:00:00+08:00",
+      },
+    ];
+    const latest = filterFilesAsOfSnapshot(gcsFiles, {
+      ...accessors,
+      snapshotEpoch: uploadedAtEpoch("2026-07-15T10:00:01+08:00"),
+      collapseGcsAppend: true,
+    });
+    expect(latest.map((f) => f.name)).toEqual([
+      "Counted Data Day 3/CSV/Bikes/26-510022 Bikes-001(16).csv",
+      "Counted Data Day 4/CSV/Bikes/26-510022 Bikes-001(16).csv",
     ]);
   });
 });

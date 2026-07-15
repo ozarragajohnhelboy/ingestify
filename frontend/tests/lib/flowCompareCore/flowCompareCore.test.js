@@ -10,6 +10,7 @@ import {
   extractLocIndexesFromFiles,
   hasLocationsListStreetData,
   mergeProjectLocations,
+  locationLabel,
   locationRowKey,
   normalizeLocIndex,
   boundsFromCoords,
@@ -32,6 +33,11 @@ describe("flowCompareCore", () => {
     expect(resolvePinLocDisplay("Cars-004(11).csv", "001")).toBe("004");
     expect(resolvePinLocDisplay("", "003")).toBe("003");
     expect(resolvePinLocDisplay("somewhere", "003")).toBe("003");
+  });
+
+  it("strips GCS append from locationLabel used in All Flow UI", () => {
+    expect(locationLabel("26-450017 Cars-001(16).csv")).toBe("26-450017 Cars-001");
+    expect(locationLabel("26-450017 Cars-001.csv")).toBe("26-450017 Cars-001");
   });
 
   it("detects Locations List street data among project locations", () => {

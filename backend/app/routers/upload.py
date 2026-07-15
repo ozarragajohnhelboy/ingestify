@@ -27,6 +27,7 @@ from app.bt.bt_upload_validate import decode_validation_b64, validate_manual_cou
 from app.bt.bt_validate import validate_job_trans_batch
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_export import (
+    EXPORT_ALL_TYPE_CODE,
     build_csv_export_zip,
     build_export_download_filename,
     group_object_names_by_vehicle_type,
@@ -569,10 +570,12 @@ async def csv_export_groups(request: Request, body: CsvExportGroupsRequest) -> C
 @limiter.limit(_RL_LIMITS)
 def csv_export(request: Request, body: CsvExportRequest) -> Response:
     """
-    Download the originally uploaded CSVs for the selected vehicle type(s) as a flat ZIP.
+    Download the originally uploaded CSVs for the selected vehicle type(s) as a ZIP.
 
-    Each CSV inside the ZIP is renamed to include that file's own header Start date.
-    Files sit at the ZIP root (no folders).
+    ZIP layout (similar to the Data Visual sidebar):
+      {projectId}/{locIndex}/{Type} {MM-DD-YYYY} {Mon}/original.csv
+
+    Pass type_codes=["ALL"] (or include ALL) to export every derived type.
     """
     prefix = body.destination_prefix.strip().strip("/")
     if unsafe_relative_path(prefix):
@@ -588,7 +591,11 @@ def csv_export(request: Request, body: CsvExportRequest) -> Response:
         raise _err(400, "NO_TYPES", "Select at least one vehicle type to export.", request)
 
     groups = group_object_names_by_vehicle_type(object_names)
-    selected_groups = [group for group in groups if group["type_code"] in wanted_types]
+    export_all = EXPORT_ALL_TYPE_CODE in wanted_types
+    if export_all:
+        selected_groups = groups
+    else:
+        selected_groups = [group for group in groups if group["type_code"] in wanted_types]
     selected_object_names = [name for group in selected_groups for name in group["object_names"]]
     if not selected_object_names:
         raise _err(
@@ -598,10 +605,12 @@ def csv_export(request: Request, body: CsvExportRequest) -> Response:
             request,
         )
 
+    project_code = (body.project_code or "").strip() or "BT"
     zip_bytes, included, skipped = build_csv_export_zip(
         bucket_name=settings.gcs_bucket_name,
         destination_prefix=prefix,
         object_names=selected_object_names,
+        project_code=project_code,
     )
     if not included:
         raise _err(
@@ -612,8 +621,9 @@ def csv_export(request: Request, body: CsvExportRequest) -> Response:
         )
 
     filename = build_export_download_filename(
-        project_code=(body.project_code or "").strip() or "BT",
+        project_code=project_code,
         type_labels=[group["label"] for group in selected_groups],
+        export_all=export_all,
     )
 
     headers = {
