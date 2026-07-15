@@ -1,6 +1,6 @@
 # Ingestify App
 
-Ingestify is an internal traffic-data ingestion app. It combines a React frontend, a FastAPI backend, an Express auth gateway, Apache proxying, and optional RabbitMQ workers to support upload, validation, ingestion, and analysis workflows for multiple traffic data sources.
+Ingestify is a traffic-data ingestion app. It combines a React frontend, a FastAPI backend, an Express auth gateway, Apache proxying, and optional RabbitMQ workers to support upload, validation, ingestion, and analysis workflows for multiple traffic data sources.
 
 ## What the app actually does
 
