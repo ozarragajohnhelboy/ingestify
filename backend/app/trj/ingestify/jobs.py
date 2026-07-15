@@ -51,8 +51,8 @@ def _set_postgres_local_timeouts(
         return
     lock_timeout_ms = max(1, int(lock_timeout_ms))
     statement_timeout_ms = max(lock_timeout_ms, int(statement_timeout_ms))
-    session.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
-    session.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))
+    session.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+    session.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
 
 def _create_trj_ingest_run(

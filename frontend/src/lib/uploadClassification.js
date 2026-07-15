@@ -132,8 +132,9 @@ export function isBtLocationsListPath(generatedPath) {
 }
 
 /**
- * Manual-count CSV recognizable from filename (NN-NNNNNN + Cars/Bikes/… token).
- * Used for File(s) pick mode where there is no Flowed/ folder in the path.
+ * Manual-count CSV recognizable from basename shape:
+ * ``YY-NNNNNN <any type token>-<loc>.csv`` (e.g. SUV, Bobtail, Fork lift).
+ * Type token is NOT whitelisted — matches backend ``parse_vehicle_type_token_from_filename``.
  *
  * @param {string} fileName
  */
@@ -141,12 +142,13 @@ export function isBtManualCountCsvFileName(fileName) {
   const ext = getExtension(fileName);
   if (ext !== ".csv") return false;
   if (!extractProjectCodeFromFileName(fileName)) return false;
-  const route = classifyFileItem({ relativePath: fileName });
-  return (
-    route.folder.startsWith("Manual-counts/") &&
-    route.folder !== "Manual-counts" &&
-    route.folder !== "Supporting-files"
-  );
+  const stem = String(fileName || "")
+    .replace(/\.[^.]+$/i, "")
+    .replace(/\(\d+\)$/i, "")
+    .trim();
+  // Project-loc only (26-040072-003) — no type token.
+  if (/^\d{2}-\d{6}-\d{3}$/i.test(stem)) return false;
+  return /^\d{2}-\d{6}\s+.+\-\d{1,3}(?:-\d+)*$/i.test(stem);
 }
 
 /** @param {string} generatedPath */
@@ -156,6 +158,7 @@ export function isBtPlottableManualCountCsvPath(generatedPath) {
   if (new RegExp(`^Manual-counts\\/(${folders})\\/[^/]+\\.csv$`, "i").test(norm)) {
     return true;
   }
+  // Flexible type names (SUV, Bobtail, …) — not limited to MANUAL_COUNT_FOLDERS.
   return isBtManualCountCsvFileName(getBaseName(norm));
 }
 
@@ -174,7 +177,8 @@ export function isBtAnyCsvPath(generatedPath) {
 /**
  * Flowed/csv-first manual-count CSV scope for a folder/file selection.
  * - "flowed"  →  at least one CSV under Flowed/csv/; only those CSVs are plotted
- * - "all-csv" →  no Flowed/csv/ CSV; plottable manual-count CSVs only
+ * - "all-csv" →  no Flowed/csv/ CSV; every .csv in the selection is plot-eligible
+ *               (matches backend ``resolve_bt_manual_count_csv_scope`` / ``is_bt_any_csv_path``)
  *
  * @param {string[]} generatedPaths
  * @returns {"flowed" | "all-csv"}
@@ -191,7 +195,9 @@ export function resolveBtManualCountCsvScope(generatedPaths) {
  */
 export function isBtManualCountCsvInScope(generatedPath, scope) {
   if (scope === "flowed") return isBtFlowedCsvPath(generatedPath);
-  return isBtPlottableManualCountCsvPath(generatedPath);
+  // Unstructured / Day-folder trees: plot every CSV (SUV, Bobtail, Fork lift, …),
+  // not only the legacy Manual-counts whitelist patterns.
+  return isBtAnyCsvPath(generatedPath);
 }
 
 /**

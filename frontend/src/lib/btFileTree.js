@@ -54,14 +54,54 @@ export function extractLocIndexForTree(file, fallbackIndex = 0) {
   return "unknown";
 }
 
+/** Strip GCS append from a basename stem: `Bobtail-001(2)` → `Bobtail-001`. */
+function stripGcsAppendStem(stem) {
+  return String(stem || "").replace(/\(\d+\)$/i, "").trim();
+}
+
+/**
+ * Flexible type token from basename (backend ``parse_vehicle_type_token_from_filename``).
+ * ``25-480042 Bobtail-001.csv`` → ``Bobtail``; ``25-480042 Fork lift Tow-003.csv`` → ``Fork lift Tow``.
+ */
+export function parseVehicleTypeTokenFromFileName(fileName) {
+  const base = String(fileName || "")
+    .replace(/\\/g, "/")
+    .split("/")
+    .pop();
+  if (!base) return null;
+  const stem = stripGcsAppendStem(base.replace(/\.[^.]+$/i, ""));
+  if (/^\d{2}-\d{6}-\d{3}$/i.test(stem)) return null;
+  const match = stem.match(/^(\d{2}-\d{6})\s+(.+)-(\d{1,3})(?:-\d+)*$/i);
+  if (!match) return null;
+  const token = String(match[2] || "").trim();
+  return token || null;
+}
+
+function normalizeFolderKey(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[_/]+/g, " ")
+    .replace(/\s+/g, " ");
+}
+
 /**
  * True when `folderName` is the upload's vehicle-type folder for this file
- * (Bikes, Other, Peds Screenline, …) — not a Day/Site placement folder.
+ * (Bikes, Other, Peds Screenline, Bobtail, SUV, …) — not a Day/Site placement folder.
+ *
+ * Uses flexible filename tokens so unrecognized types still skip the type folder
+ * and place Day 1 / Day 2 as the collision branch.
  */
 export function isLikelyVehicleTypeFolder(folderName, fileName) {
   const folder = String(folderName || "").trim();
   const name = String(fileName || "").trim();
   if (!folder || !name) return false;
+
+  // Flexible: folder === type token from basename (Bobtail, Fork lift Tow, SUV, …).
+  const token = parseVehicleTypeTokenFromFileName(name);
+  if (token && normalizeFolderKey(folder) === normalizeFolderKey(token)) {
+    return true;
+  }
 
   const detected = detectFlowType(name);
   if (!detected) return false;

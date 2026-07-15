@@ -32,6 +32,6 @@
     ProxyPassReverse /api/ http://backend:8000/api/
 
     # SPA via internal frontend container
-    ProxyPass / http://frontend:80/
-    ProxyPassReverse / http://frontend:80/
+    ProxyPass / http://frontend:8080/
+    ProxyPassReverse / http://frontend:8080/
 </VirtualHost>

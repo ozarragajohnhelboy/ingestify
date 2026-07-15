@@ -131,7 +131,7 @@ def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
     movement_sql = sql_coalesce_movement()
     count_sql = sql_coalesce_count_value()
     rows = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT t.interval_start, t.payload, {movement_sql} AS movement, {count_sql} AS count_value
             FROM tbl_job_trans t

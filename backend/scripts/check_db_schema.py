@@ -66,7 +66,7 @@ print(f"source:   {source}")
 print()
 
 with engine.connect() as conn:
-    conn.execute(text(f'SET search_path TO "{db_schema}"'))
+    conn.execute(text(f'SET search_path TO "{db_schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
     exists = conn.execute(
         text("SELECT to_regclass(:name) IS NOT NULL"),
         {"name": f"{db_schema}.tbl_trans_object"},

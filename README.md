@@ -1,103 +1,12 @@
 # Ingestify App
 
-Ingestify is a traffic-data ingestion app. It combines a React frontend, a FastAPI backend, an Express auth gateway, Apache proxying, and optional RabbitMQ workers to support upload, validation, ingestion, and analysis workflows for multiple traffic data sources.
+## Authentication
 
-## What the app actually does
+**Recommended (office seamless login):** NTLM → JWT via the Express `auth-server`, then Bearer tokens on `/api/*`. Display name from LDAP becomes `created_by` on uploads.
 
-### BT manual count upload
+See **[docs/user-management-ntlm.md](docs/user-management-ntlm.md)** for the full flow, JWT refresh behaviour, and hybrid access (login page + admin accounts when the client is outside the office network).
 
-- Uploads full BT manual count folders to GCS.
-- Builds and validates the expected `Manual-counts/...` and `Supporting-files/...` structure.
-- Supports resumable uploads, overwrite detection, append-on-reupload naming, and orphan cleanup.
-- Validates CSV payloads before and after upload.
-- Can run BT job transaction checks and generate data-visual payloads from uploaded CSVs.
-- Can enqueue async plot jobs when RabbitMQ-backed workers are enabled.
-
-### MetroCount upload
-
-- Accepts MetroCount `.txt` and `.prn` files.
-- Pre-validates filenames and file contents before ingestion.
-- Detects existing files by filename and file hash.
-- Queues async MetroCount ingest jobs into the database.
-- Exposes stored MetroCount data back to the analytics layer.
-
-### TRJ ingest
-
-- Detects TRJ files under a configured GCS prefix.
-- Rejects empty or invalid TRJ payloads during detection.
-- Queues async TRJ ingestion jobs into the database.
-- Validates the latest TRJ job transaction set.
-- Exports TRJ reports for volume, speed, and class outputs.
-
-### Analytics and operations
-
-- Returns the authenticated AD user profile to the UI.
-- Searches available upload types and source data for a project/location pair.
-- Serves project location lookups and MetroCount raw-file reads.
-- Reports queue health, app/database environment info, failed jobs, live job status, and cancellation.
-- Streams async job status events over server-sent events.
-
-## Repo layout
-
-- `frontend/`: React + Vite UI.
-- `backend/`: FastAPI API, business logic, DB access, and worker code.
-- `auth-server/`: Express NTLM/LDAP/JWT auth gateway.
-- `deploy/apache/`: Apache config for public entry and GSSAPI proxying.
-- `docs/`: environment-specific setup notes.
-- `scripts/`: wrapper scripts for Docker and test helpers.
-
-## Runtime architecture
-
-### Main services
-
-- `frontend`: user interface served behind Apache in Docker.
-- `backend`: FastAPI API for upload, ingest, analytics, and ops routes.
-- `auth-server`: exchanges NTLM or username/password login for JWTs and enriches users from LDAP.
-- `apache`: public entry point on port 80; proxies `/` to the frontend and `/api` and `/auth` to backend services.
-- `rabbitmq`: required for async plot, MetroCount ingest, and TRJ ingest jobs.
-- `worker-transaction`, `worker-db`, `worker-db-2`, `worker-status`: async processing pipeline.
-
-### Auth modes
-
-The backend supports three auth modes via `AUTH_METHOD`:
-
-- `proxy`: Apache forwards `X-Remote-User` from GSSAPI or local proxy auth.
-- `jwt`: FastAPI trusts JWTs issued by `auth-server`.
-- `ntlm`: FastAPI performs pure-Python NTLM directly.
-
-The default Docker flow uses Apache as the public entry and includes `auth-server` for JWT bootstrap and refresh.
-
-## Local startup
-
-This repo expects a root `.env` file. The exact values depend on whether you are using a GCS emulator, production GCS, optional database features, and local versus domain auth.
-
-### Minimum env for a local Docker run
-
-```env
-GCS_BUCKET_NAME=your-bucket
-GCS_ENV=emulator
-GCS_EMULATOR_HOST=host.docker.internal:4443
-
-AUTH_METHOD=proxy
-WINDOWS_USER=your-sam-account-name
-
-JWT_SECRET=replace-me
-AD_DC=samba-ad.ad.one-nds.net
-AD_DOMAIN=ONE-NDS
-AD_BASE_DN=DC=ad,DC=one-nds,DC=net
-AD_BIND_USER=sa_app_ldap@ad.one-nds.net
-AD_BIND_PASSWORD=replace-me
-```
-
-### Optional env depending on features you need
-
-- `DATABASE_URL` or `DB_SECRET_NAME`: required for DB-backed analytics and validation features.
-- `GCS_KEY_FILE_HOST_PATH`: mounts a service account JSON into containers.
-- `ASYNC_JOBS_ENABLED=true`: enables RabbitMQ-backed async jobs.
-- `TRJ_SOURCE_PREFIX`, `TRJ_PROJECT_ID`, `TRJ_LOCATION_ID`: useful for TRJ runs against existing data.
-- `APACHE_SERVER_NAME`, `KRB5_REALM`: required for Kerberos/GSSAPI deployments.
-
-### Start the full stack
+**Alternate (Apache + Kerberos/GSSAPI):** With a keytab, Apache sets `X-Remote-User` (`AUTH_METHOD=proxy`). See [docs/apache-gssapi.md](docs/apache-gssapi.md) and [deploy/apache/README.md](deploy/apache/README.md).
 
 ```bash
 docker compose up -d --build

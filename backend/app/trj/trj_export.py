@@ -225,7 +225,7 @@ def _create_speed_sheet(wb: openpyxl.Workbook, sheet_number: int) -> Any:
 
 
 # One row per trajectory for the latest run: object class, entry/exit, lane, frames, speed.
-_SPEED_ROWS_SQL = text(
+_SPEED_ROWS_SQL = text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
     f"""
     SELECT
       d.capture_date,

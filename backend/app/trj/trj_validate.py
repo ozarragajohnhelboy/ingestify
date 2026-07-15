@@ -576,7 +576,7 @@ def _trj_analytics_rows_for_run(
     location_id: str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     rows = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT
               d.trans_id::text,

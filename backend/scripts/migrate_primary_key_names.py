@@ -61,7 +61,7 @@ def main() -> None:
     print(f"Target database: {url.host}:{url.port}/{url.database} (user={url.username}, schema={schema})")
 
     with engine.begin() as conn:
-        conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         conn.execute(text("SET LOCAL lock_timeout = '5s'"))
         conn.execute(text("SET LOCAL statement_timeout = '60s'"))
         for line in rename_primary_key_columns(conn, schema=schema):

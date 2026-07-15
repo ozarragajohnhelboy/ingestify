@@ -27,4 +27,9 @@ EXPOSE 80 443
 HEALTHCHECK --interval=15s --timeout=5s --retries=5 --start-period=20s \
     CMD curl -fsS http://127.0.0.1/ >/dev/null || exit 1
 
+# httpd's master process must stay root to bind privileged ports 80/443, read the
+# root-owned Kerberos keytab, and write the generated TLS cert. It already drops
+# privileges for its worker processes via the "User apache / Group apache"
+# directives baked into AlmaLinux's default /etc/httpd/conf/httpd.conf.
+# nosemgrep: missing-user-entrypoint
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

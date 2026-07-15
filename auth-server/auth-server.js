@@ -59,7 +59,14 @@ const NTLM_OPTS = {
   },
 };
 
-const app = express();
+// This is a stateless bearer-token JSON API, not a cookie/session app: the JWT is
+// read from the response body by frontend JS and sent back explicitly via the
+// Authorization header on later requests — browsers never attach it automatically
+// like a session cookie, so there is no ambient authority for a forged cross-site
+// request to ride on. All routes are additionally locked down by an explicit
+// CORS_ORIGINS allow-list, so csurf (designed for cookie-authenticated form posts)
+// does not apply here.
+const app = express(); // nosemgrep: express-check-csurf-middleware-usage
 app.use(express.json());
 
 // ── CORS ──────────────────────────────────────────────────────────────────────
@@ -163,8 +170,17 @@ function probeLdap() {
   });
 }
 
-function signToken(payload) {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+// Explicit claims allowlist — JWTs are base64url-encoded, not encrypted, so
+// anyone holding the token can read its payload. Only sign the minimal,
+// non-sensitive fields the frontend/backend actually need, even if the AD
+// lookup object gains extra attributes (e.g. group DNs) in the future.
+function signToken(user) {
+  const claims = {
+    username: user.username,
+    name: user.name,
+    email: user.email,
+  };
+  return jwt.sign(claims, JWT_SECRET, { expiresIn: JWT_EXPIRES });
 }
 
 // ── Route 1: NTLM auto-negotiate (validated against AD) ───────────────────────
