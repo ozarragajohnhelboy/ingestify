@@ -1,56 +1,34 @@
-name: Remote Docker Deploy 
+name: Rolling Deploy
 
 on:
   push:
-    branches: [prod, main, Dev]
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      target:
-        description: GitHub Environment name (must exist under Settings -> Environments)
-        required: true
-        type: choice
-        default: dev
-        options:
-          - dev
-          - uat
-          - test
+
+permissions:
+  contents: read
+  deployments: write
+  issues: write
 
 jobs:
-  set-environments:
-    runs-on: ubuntu-latest
-    outputs:
-      environments: ${{ steps.set.outputs.environments }}
-    steps:
-      - id: set
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo 'environments=["${{ github.event.inputs.target }}"]' >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_name }}" = "prod" ]; then
-            echo 'environments=["prod"]' >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_name }}" = "main" ]; then
-            echo 'environments=["uat"]' >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_name }}" = "Dev" ]; then
-            echo 'environments=["dev","test"]' >> "$GITHUB_OUTPUT"
-          fi
-
-  deploy:
-    needs: set-environments
-    runs-on: self-hosted
-    strategy:
-      matrix:
-        environment: ${{ fromJson(needs.set-environments.outputs.environments) }}
-      fail-fast: false
-    environment: ${{ matrix.environment }}
-    env:
+  deploy-dev:
+    name: Deploy DEV
+    runs-on: [self-hosted, Linux, X64]
+    environment: dev
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-dev-${{ github.ref }}
+      cancel-in-progress: true
+    env: &deploy_env
       DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
       DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
-
-    steps:
+      RUN_MIGRATIONS: ${{ vars.RUN_MIGRATIONS }}
+    steps: &deploy_steps
       - name: Validate environment variables
         run: |
           if [ -z "${DEPLOY_SSH_HOST}" ] || [ -z "${DEPLOY_APP_DIR}" ]; then
-            echo "::error::Set Variables DEPLOY_SSH_HOST and DEPLOY_APP_DIR on this GitHub Environment (${{ matrix.environment }})."
+            echo "::error::Set Variables DEPLOY_SSH_HOST and DEPLOY_APP_DIR on this GitHub Environment."
             exit 1
           fi
 
@@ -90,6 +68,7 @@ jobs:
             "cat > ${DEPLOY_APP_DIR}/.env && chmod 600 ${DEPLOY_APP_DIR}/.env"
 
       - name: Run database migrations
+        if: ${{ vars.RUN_MIGRATIONS == 'true' }}
         run: |
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
@@ -111,6 +90,7 @@ jobs:
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
             cd ${DEPLOY_APP_DIR}
+            echo "Deploying ${{ github.sha }}"
             docker compose -f docker-compose.yml --profile pubsub up -d --build
             docker image prune -f
           EOF
@@ -141,3 +121,87 @@ jobs:
             echo "===== docker compose logs (last 300 lines per service) ====="
             docker compose -f docker-compose.yml --profile pubsub logs --no-color --tail=300 || true
           EOF
+
+  approve-test:
+    name: Approve TEST
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    concurrency:
+      group: approve-test-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ozarragajohn
+          minimum-approvals: 1
+          issue-title: "Deploy ${{ github.sha }} to TEST"
+          issue-body: "Review the DEV deployment, then comment 'approve' or 'deny'."
+
+  deploy-test:
+    name: Deploy TEST
+    needs: approve-test
+    runs-on: [self-hosted, Linux, X64]
+    environment: test
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-test-${{ github.ref }}
+      cancel-in-progress: true
+    env: *deploy_env
+    steps: *deploy_steps
+
+  approve-uat:
+    name: Approve UAT
+    needs: deploy-test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: approve-uat-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ozarragajohn
+          minimum-approvals: 1
+          issue-title: "Deploy ${{ github.sha }} to UAT"
+          issue-body: "Review the TEST deployment, then comment 'approve' or 'deny'."
+
+  deploy-uat:
+    name: Deploy UAT
+    needs: approve-uat
+    runs-on: [self-hosted, Linux, X64]
+    environment: uat
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-uat-${{ github.ref }}
+      cancel-in-progress: true
+    env: *deploy_env
+    steps: *deploy_steps
+
+  approve-prod:
+    name: Approve PROD
+    needs: deploy-uat
+    runs-on: ubuntu-latest
+    concurrency:
+      group: approve-prod-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: gsun-core
+          minimum-approvals: 1
+          issue-title: "Deploy ${{ github.sha }} to PROD"
+          issue-body: "Review the UAT deployment, then comment 'approve' or 'deny'."
+
+  deploy-prod:
+    name: Deploy PROD
+    needs: approve-prod
+    runs-on: [self-hosted, Linux, X64]
+    environment: prod
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-prod-${{ github.ref }}
+      cancel-in-progress: false
+    env: *deploy_env
+    steps: *deploy_steps
