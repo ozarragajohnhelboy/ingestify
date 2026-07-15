@@ -23,10 +23,12 @@ jobs:
         run: |
           echo "===== Launching Semgrep OSS Scan ====="
           
+          # Switched to public, free open-source ruleset paths to bypass the 404 auth error
           docker run --rm \
             -v "${{ github.workspace }}:/src" \
             returntocorp/semgrep:1.109.0 \
             semgrep scan \
-              --config=p/security \
-              --config=p/code-quality \
+              --config=p/default \
+              --config=p/python \
+              --config=p/javascript \
               --error --severity=ERROR
