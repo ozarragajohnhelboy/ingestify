@@ -1,5 +1,4 @@
-# bt-upload-app
-An uploader application for BT’s manual count that directly uploads to GCS and automatically organizes the folder structure. The app also includes validation messages for the folder being uploaded.
+# Ingestify App
 
 ## Authentication
 
@@ -11,59 +10,135 @@ See **[docs/user-management-ntlm.md](docs/user-management-ntlm.md)** for the ful
 
 ```bash
 docker compose up -d --build
-# App URL: http://localhost (apache) — not :10000
 ```
 
-Without keytab (local): set `WINDOWS_USER` in `.env`. Direct `http://localhost:10010/api/...` without auth still returns **401**.
+Useful endpoints after startup:
 
-## Live operations
+- App: `http://localhost`
+- Backend health: `http://localhost:10010/health`
+- Backend DB health: `http://localhost:10010/health/db`
+- RabbitMQ management: `http://localhost:15672`
+- Auth server health: `http://localhost:3001/health`
 
-- Health: `GET /api/health`, `GET /health/db`
-- App info: `GET /api/ops/app-info`
-- Ingest (TRJ / BT / MetroCount) runs in-process via InsertPubSub inside the `backend` service
+PowerShell wrapper:
 
-Set `BACKEND_BASE_URL`, `TRJ_SOURCE_PREFIX`, `TRJ_PROJECT_ID`, and `TRJ_LOCATION_ID` if you want to point the run at a live environment with existing GCS/TRJ data.
+```powershell
+.\scripts\docker-up.ps1 -d --build
+```
 
-Default ports: **`http://localhost`** (apache → frontend + API), backend debug `http://localhost:10010`.
-
-## Backend unit tests & coverage (70% gate)
-
-From `backend/`:
+Shell wrapper:
 
 ```bash
+./scripts/docker-up.sh up -d --build
+```
+
+If LDAP access from Docker must go through the host network, use the auth-host override:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.auth-host.yml up -d --build
+```
+
+## Running services outside Docker
+
+### Backend
+
+```bash
+cd backend
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+### Auth server
+
+```bash
+cd auth-server
+npm install
+npm start
+```
+
+## Key API surfaces
+
+### Upload and ingest
+
+- `/api/upload/*`: BT upload planning, validation, upload, diff, orphan cleanup, and plot queueing.
+- `/api/metrocount/*`: MetroCount prevalidation, duplicate detection, and async ingestion.
+- `/api/trj-ingest/*`: TRJ detection, async ingestion, validation, and report export.
+
+### Browsing, analytics, and identity
+
+- `/api/gcs/*`: browse buckets, search TRJ folders, resolve custom IDs.
+- `/api/ops/*`: app info, queue health, analytics search, project locations, MetroCount raw files.
+- `/api/ad/me`: current authenticated user details.
+
+### Async job operations
+
+- `/api/jobs/failed`: failed async jobs by type.
+- `/api/jobs/{job_id}`: current job status.
+- `/api/jobs/{job_id}/cancel`: cancel a queued or running job.
+- `/api/jobs/{job_id}/events`: SSE status stream.
+
+## Testing
+
+### Backend
+
+```bash
+cd backend
 pip install -r requirements.txt
 python -m pytest
 python scripts/coverage_report.py
 ```
 
-Or use the helper script:
+Helper scripts:
 
 ```bash
-# Linux / macOS
 ./scripts/run_tests.sh
+```
 
-# Windows PowerShell
+```powershell
 .\scripts\run_tests.ps1
 ```
 
-**What you get**
+The backend coverage helper enforces the repo's 70% gate for the unit-tested business-logic scope.
 
-| Output | Purpose |
-|--------|---------|
-| Terminal | Line coverage %; fails if below **70%** |
-| `.pytest_cache/coverage.json` | Stats for `coverage_report.py` (WSL-safe path) |
-| `scripts/coverage_report.py` | PASS/FAIL banner vs 70% |
-
-**Scope** (see `backend/.coveragerc` `include=` list): unit-tested business logic only — upload paths/sync, project identity, vehicle types, MetroCount processor, etc. **Not in the 70% gate:** HTTP routers, ingestify runtime, GCS/TRJ/plot integration modules.
-
-### BT Upload stress testing (optional, local)
-
-Folder: `backend/tests/bt-upload-stress-testing/` — load tests for `/api/upload/*` only. Not part of unit-test coverage.
+### Frontend
 
 ```bash
-cd backend
-pip install -r tests/bt-upload-stress-testing/requirements-stress.txt
-./tests/bt-upload-stress-testing/run_stress.sh --scenario limits,diff -c 10 -n 50
+cd frontend
+npm install
+npm test
 ```
 
-See `backend/tests/bt-upload-stress-testing/README.md` for scenarios (`resumable_init`, `plot_bulk`, etc.).
+Coverage run:
+
+```bash
+npm run test:coverage
+```
+
+### Auth server
+
+```bash
+cd auth-server
+npm install
+npm test
+```
+
+## Related docs
+
+- `docs/apache-gssapi.md`: Apache, Kerberos/GSSAPI, LDAP, and local proxy-auth notes.
+- `deploy/apache/README.md`: Apache deployment details.
+- `backend/tests/bt-upload-stress-testing/README.md`: BT upload stress scenarios.
+
+## Notes and constraints
+
+- Direct calls to the backend API still require auth unless the route is explicitly public, such as `/health` and `/health/db`.
+- DB-backed analytics and validation features are limited when `DATABASE_URL` is not configured.
+- Async ingest and plot routes require RabbitMQ plus the worker services.
+- Some UI surfaces exist behind feature flags in `frontend/src/lib/featureFlags.js`; the backend routes remain available even when a tab is hidden.
