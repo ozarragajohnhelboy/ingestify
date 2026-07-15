@@ -1,17 +1,9 @@
-# deploy.yml — rolling deploy: auto DEV, then manual-approval gates to TEST/UAT/PROD.
-# Each stage builds and rolls out directly on its target host over SSH — no build
-# artifacts, no composite actions. deploy-dev defines the shared env/steps via YAML
-# anchors; deploy-test/uat/prod reuse them via aliases.
 name: Rolling Deploy
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
-concurrency:
-  group: deploy-${{ github.ref }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -24,6 +16,9 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     environment: dev
     timeout-minutes: 20
+    concurrency:
+      group: deploy-dev-${{ github.ref }}
+      cancel-in-progress: true
     env: &deploy_env
       DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
@@ -44,92 +39,86 @@ jobs:
         uses: shimataro/ssh-key-action@v2
         with:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          known_hosts: unnecessary
+          known_hosts: "unnecessary"
           if_key_exists: replace
 
       - name: Sync app to server
         run: |
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "mkdir -p ${DEPLOY_APP_DIR}"
           rsync -avz --delete \
-            --exclude '.git/' --exclude '.github/' --exclude '.venv/' \
-            --exclude '.pytest_cache/' --exclude '__pycache__/' --exclude '.vscode/' \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            --exclude '.venv/' \
+            --exclude '.pytest_cache/' \
+            --exclude '__pycache__/' \
+            --exclude '.vscode/' \
             --exclude '.env' \
             -e "ssh -o StrictHostKeyChecking=no" \
             ./ "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}:${DEPLOY_APP_DIR}/"
 
-      - name: Write .env on server
+      - name: Write .env on server from environment secret
         env:
           BT_UPLOAD_APP_ENV: ${{ secrets.BT_UPLOAD_APP_ENV }}
         run: |
           if [ -z "${BT_UPLOAD_APP_ENV}" ]; then
-            echo "::error::Set Environment secret BT_UPLOAD_APP_ENV for this GitHub Environment."
+            echo "::error::Set Environment secret BT_UPLOAD_APP_ENV (multiline .env) for this GitHub Environment."
             exit 1
           fi
           printf '%s\n' "$BT_UPLOAD_APP_ENV" | ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
             "cat > ${DEPLOY_APP_DIR}/.env && chmod 600 ${DEPLOY_APP_DIR}/.env"
 
-      - name: Build, migrate, and roll out
-        run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-            "DEPLOY_APP_DIR='${DEPLOY_APP_DIR}' RUN_MIGRATIONS='${RUN_MIGRATIONS}' bash -s" << 'REMOTE'
-          set -euo pipefail
-          cd "${DEPLOY_APP_DIR}"
-          echo "Deploying ${{ github.sha }}"
-          export COMPOSE_DOCKER_CLI_BUILD=0
-          COMPOSE=(docker compose -f docker-compose.yml)
-
-          "${COMPOSE[@]}" --profile migrate --profile pubsub build \
-            || "${COMPOSE[@]}" --profile migrate --profile pubsub build --no-cache
-
-          if [ "${RUN_MIGRATIONS}" = "true" ]; then
-            "${COMPOSE[@]}" --profile migrate run --rm -T migrate
-          fi
-
-          wait_healthy() {
-            local svc="$1" timeout="${2:-180}" elapsed=0 cid status
-            while [ "$elapsed" -lt "$timeout" ]; do
-              cid=$("${COMPOSE[@]}" --profile pubsub ps -q "$svc" 2>/dev/null || true)
-              if [ -n "$cid" ]; then
-                status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' "$cid" 2>/dev/null || echo missing)
-                [ "$status" = "healthy" ] || [ "$status" = "running" ] && return 0
-                [ "$status" = "unhealthy" ] && return 1
-              fi
-              sleep 5; elapsed=$((elapsed + 5))
-            done
-            echo "::error::Timed out waiting for ${svc}"; return 1
-          }
-
-          start_svc() {
-            local svc="$1" wait="${2:-0}"
-            "${COMPOSE[@]}" --profile pubsub up -d --force-recreate "$svc"
-            [ "$wait" = "1" ] && wait_healthy "$svc"
-          }
-
-          start_svc auth-server 1
-          start_svc backend 1
-          start_svc pubsub-worker 1
-          start_svc frontend 0
-          start_svc apache 0
-
-          docker image prune -f
-          REMOTE
-
-      - name: Verify deployment
+      - name: Run database migrations
+        if: ${{ vars.RUN_MIGRATIONS == 'true' }}
         run: |
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
             cd ${DEPLOY_APP_DIR}
-            curl -fsS http://127.0.0.1:10010/api/ops/auth-status || curl -fsS http://127.0.0.1/api/ops/auth-status
-            curl -fsSk "https://127.0.0.1/api/gcs-events/health" || echo "HTTPS /api/gcs-events/ health check failed"
+            docker compose -f docker-compose.yml --profile migrate run --rm --build migrate
           EOF
 
-      - name: Collect diagnostics on failure
-        if: failure()
+      - name: Stop existing stack and free ports
         run: |
-          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF || true
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
+            set -euo pipefail
+            cd ${DEPLOY_APP_DIR}
+            docker compose -f docker-compose.yml --profile pubsub down --remove-orphans --timeout 20 || true
+          EOF
+
+      - name: Docker Compose up on server
+        id: compose_up
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
+            set -euo pipefail
+            cd ${DEPLOY_APP_DIR}
+            echo "Deploying ${{ github.sha }}"
+            docker compose -f docker-compose.yml --profile pubsub up -d --build
+            docker image prune -f
+          EOF
+
+      - name: Verify auth config on server
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
+            set -euo pipefail
+            cd ${DEPLOY_APP_DIR}
+            echo "===== .env AUTH_METHOD ====="
+            grep -E '^AUTH_METHOD=' .env || echo "AUTH_METHOD not set in .env (defaults to proxy)"
+            echo "===== backend auth-status ====="
+            curl -fsS http://127.0.0.1:10010/api/ops/auth-status || curl -fsS http://127.0.0.1/api/ops/auth-status
+            echo "===== pubsub-worker health (HTTPS :443 via Apache) ====="
+            curl -fsSk "https://127.0.0.1/api/gcs-events/health" || echo "HTTPS /api/gcs-events/ health check failed (rebuild apache after deploy)"
+          EOF
+
+      - name: Collect Docker diagnostics from server
+        if: ${{ always() && steps.compose_up.outcome != 'success' }}
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set +e
             cd ${DEPLOY_APP_DIR} || exit 0
+
+            echo "===== docker compose ps ====="
             docker compose -f docker-compose.yml --profile pubsub ps || true
+
+            echo "===== docker compose logs (last 300 lines per service) ====="
             docker compose -f docker-compose.yml --profile pubsub logs --no-color --tail=300 || true
           EOF
 
@@ -137,6 +126,9 @@ jobs:
     name: Approve TEST
     needs: deploy-dev
     runs-on: ubuntu-latest
+    concurrency:
+      group: approve-test-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: trstringer/manual-approval@v1
         with:
@@ -152,6 +144,9 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     environment: test
     timeout-minutes: 20
+    concurrency:
+      group: deploy-test-${{ github.ref }}
+      cancel-in-progress: true
     env: *deploy_env
     steps: *deploy_steps
 
@@ -159,6 +154,9 @@ jobs:
     name: Approve UAT
     needs: deploy-test
     runs-on: ubuntu-latest
+    concurrency:
+      group: approve-uat-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: trstringer/manual-approval@v1
         with:
@@ -174,6 +172,9 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     environment: uat
     timeout-minutes: 20
+    concurrency:
+      group: deploy-uat-${{ github.ref }}
+      cancel-in-progress: true
     env: *deploy_env
     steps: *deploy_steps
 
@@ -181,6 +182,9 @@ jobs:
     name: Approve PROD
     needs: deploy-uat
     runs-on: ubuntu-latest
+    concurrency:
+      group: approve-prod-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: trstringer/manual-approval@v1
         with:
@@ -196,5 +200,8 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     environment: prod
     timeout-minutes: 20
+    concurrency:
+      group: deploy-prod-${{ github.ref }}
+      cancel-in-progress: false
     env: *deploy_env
     steps: *deploy_steps
