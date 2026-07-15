@@ -64,8 +64,10 @@ jobs:
             echo "::error::Set Environment secret BT_UPLOAD_APP_ENV (multiline .env) for this GitHub Environment."
             exit 1
           fi
-          printf '%s\n' "$BT_UPLOAD_APP_ENV" | ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-            "cat > ${DEPLOY_APP_DIR}/.env && chmod 600 ${DEPLOY_APP_DIR}/.env"
+          # Single quotes around 'EOF' prevent local bash expansion of secrets over SSH
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "cat > ${DEPLOY_APP_DIR}/.env && chmod 600 ${DEPLOY_APP_DIR}/.env" << 'EOF'
+          ${{ secrets.BT_UPLOAD_APP_ENV }}
+          EOF
 
       - name: Run database migrations
         if: ${{ vars.RUN_MIGRATIONS == 'true' }}
@@ -81,7 +83,7 @@ jobs:
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set -euo pipefail
             cd ${DEPLOY_APP_DIR}
-            docker compose -f docker-compose.yml --profile pubsub down --remove-orphans --timeout 20 || true
+            docker compose -f docker-compose.yml --profile pubsub down --remove-orphans --timeout 20
           EOF
 
       - name: Docker Compose up on server
@@ -103,13 +105,13 @@ jobs:
             echo "===== .env AUTH_METHOD ====="
             grep -E '^AUTH_METHOD=' .env || echo "AUTH_METHOD not set in .env (defaults to proxy)"
             echo "===== backend auth-status ====="
-            curl -fsS http://127.0.0.1:10010/api/ops/auth-status || curl -fsS http://127.0.0.1/api/ops/auth-status
+            curl -fsS http://127.0.0 || curl -fsS http://127.0.0
             echo "===== pubsub-worker health (HTTPS :443 via Apache) ====="
-            curl -fsSk "https://127.0.0.1/api/gcs-events/health" || echo "HTTPS /api/gcs-events/ health check failed (rebuild apache after deploy)"
+            curl -fsSk "https://127.0.0" || echo "HTTPS /api/gcs-events/ health check failed (rebuild apache after deploy)"
           EOF
 
       - name: Collect Docker diagnostics from server
-        if: ${{ always() && steps.compose_up.outcome != 'success' }}
+        if: ${{ always() && (steps.compose_up.outcome == 'failure' || steps.compose_up.outcome == 'cancelled') }}
         run: |
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" << EOF
             set +e
