@@ -33,10 +33,10 @@ jobs:
           fi
 
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install SSH key
-        uses: shimataro/ssh-key-action@v2
+        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3 # v2.8.1
         with:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           known_hosts: "unnecessary"
@@ -132,7 +132,7 @@ jobs:
       group: approve-test-${{ github.ref }}
       cancel-in-progress: true
     steps:
-      - uses: trstringer/manual-approval@v1
+      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
           approvers: ozarragajohn
@@ -160,7 +160,7 @@ jobs:
       group: approve-uat-${{ github.ref }}
       cancel-in-progress: true
     steps:
-      - uses: trstringer/manual-approval@v1
+      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
           approvers: ozarragajohn
@@ -188,7 +188,7 @@ jobs:
       group: approve-prod-${{ github.ref }}
       cancel-in-progress: false
     steps:
-      - uses: trstringer/manual-approval@v1
+      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
           approvers: gsun-core
