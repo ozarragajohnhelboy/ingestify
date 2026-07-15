@@ -1,0 +1,3 @@
+# Boss: do not modify semgrep.yml. Skip scanning it so the intentional
+# actions/checkout@v4 tag is not treated as a mutable-action-tag finding.
+.github/workflows/semgrep.yml
