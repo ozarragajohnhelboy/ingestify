@@ -8,7 +8,7 @@ import { fetchUnifiedAnalytics, fetchProjectLocations } from "../api/ops.js";
 import { validateTrjJobTransData } from "../api/upload.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
-import { sanitizeTrjIdInput } from "../lib/uploadClassification.js";
+import { sanitizeTrjIdInput, buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
 import {
   buildUploadSnapshots,
   filterFilesAsOfSnapshot,
@@ -123,10 +123,12 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     return {
       ...result.bt,
       files: filterFilesAsOfSnapshot(btFiles, {
-        nameOf: (file) => file.file_name,
+        // Key by full object path so Day 3 / Day 4 same basenames stay separate.
+        // Basename-only keys were collapsing multi-day CSVs into 3 files flat under 001.
+        nameOf: (file) => file.object_name || file.file_name,
         createdAtOf: (file) => file.created_at,
         snapshotEpoch: snapshot.epoch,
-        // BT GCS re-uploads only: Cars-001(10)/(11) → keep one version per snapshot.
+        // BT GCS re-uploads only: …/Cars-001(10).csv vs (11) → keep one per path.
         // Do not enable for MetroCount/PRN or TRJ.
         collapseGcsAppend: true,
       }),
@@ -411,6 +413,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
           {activeTab === "bt" && availableTabs.includes("bt") ? (
             <BtDataVisualPanel
               projectId={result.project_id}
+              destinationPrefix={buildBtDestinationPrefix(parseProjectInput(result.project_id))}
               result={btVisibleResult}
               loading={false}
               error={result.bt?.error || null}

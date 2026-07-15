@@ -28,6 +28,15 @@ export function logicalUploadFileName(fileName) {
   return `${dir}${stem.replace(GCS_APPEND_SUFFIX_RE, "")}${ext}`;
 }
 
+/**
+ * UI-only label: same as {@link logicalUploadFileName}. Use for sidebar / chart /
+ * All Flow labels so users do not see GCS append markers like ``(16)``.
+ * Keep raw ``file_name`` / ``object_name`` for selection, collapse, and GCS I/O.
+ */
+export function displayUploadFileName(fileName) {
+  return logicalUploadFileName(fileName);
+}
+
 export function formatUploadedAt(value) {
   if (!value) return "Unknown upload time";
   const dt = new Date(value);

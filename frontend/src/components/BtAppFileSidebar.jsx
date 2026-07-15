@@ -1,10 +1,32 @@
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BtFileExplorerTree } from "./BtFileExplorerTree.jsx";
 
 const BtAppFileSidebarContext = createContext(null);
 
-export const BT_FILE_SIDEBAR_WIDTH_PX = 260;
+export const BT_FILE_SIDEBAR_DEFAULT_WIDTH_PX = 260;
+export const BT_FILE_SIDEBAR_MIN_WIDTH_PX = 200;
+export const BT_FILE_SIDEBAR_MAX_WIDTH_PX = 520;
+/** @deprecated use BT_FILE_SIDEBAR_DEFAULT_WIDTH_PX */
+export const BT_FILE_SIDEBAR_WIDTH_PX = BT_FILE_SIDEBAR_DEFAULT_WIDTH_PX;
+
+const WIDTH_STORAGE_KEY = "bt-file-sidebar-width";
+
+function clampSidebarWidth(px) {
+  const n = Number(px);
+  if (!Number.isFinite(n)) return BT_FILE_SIDEBAR_DEFAULT_WIDTH_PX;
+  return Math.min(BT_FILE_SIDEBAR_MAX_WIDTH_PX, Math.max(BT_FILE_SIDEBAR_MIN_WIDTH_PX, Math.round(n)));
+}
+
+function readStoredWidth() {
+  try {
+    const raw = localStorage.getItem(WIDTH_STORAGE_KEY);
+    if (raw == null) return BT_FILE_SIDEBAR_DEFAULT_WIDTH_PX;
+    return clampSidebarWidth(raw);
+  } catch {
+    return BT_FILE_SIDEBAR_DEFAULT_WIDTH_PX;
+  }
+}
 
 function BurgerIcon({ className }) {
   return (
@@ -41,10 +63,13 @@ function FileExplorerBurger({ open, onToggle, d }) {
  * App-level host for the Data Visual folder tree.
  * Lives in the far-left viewport gutter (outside APP_SHELL). While open it
  * takes horizontal space so the centered app column shifts right; when closed
- * width is 0 and the column recenters.
+ * width is 0 and the column recenters. Drag the right edge to resize.
  */
 export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
   const [session, setSession] = useState(null);
+  const [widthPx, setWidthPx] = useState(readStoredWidth);
+  const [resizing, setResizing] = useState(false);
+  const dragRef = useRef(null);
 
   const publish = useCallback((next) => {
     setSession(next);
@@ -61,20 +86,73 @@ export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
 
   const open = Boolean(session?.open);
   const active = Boolean(session?.files?.length);
+  const shown = active && open;
+  const panelWidth = shown ? widthPx : 0;
+
+  useEffect(() => {
+    if (!resizing) return undefined;
+
+    const onMove = (event) => {
+      const start = dragRef.current;
+      if (!start) return;
+      setWidthPx(clampSidebarWidth(start.width + (event.clientX - start.x)));
+    };
+
+    const onUp = () => {
+      setResizing(false);
+      dragRef.current = null;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+  }, [resizing]);
+
+  useEffect(() => {
+    if (resizing) return;
+    try {
+      localStorage.setItem(WIDTH_STORAGE_KEY, String(widthPx));
+    } catch {
+      /* ignore quota / private mode */
+    }
+  }, [widthPx, resizing]);
+
+  const onResizePointerDown = useCallback(
+    (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      dragRef.current = { x: event.clientX, width: widthPx };
+      setResizing(true);
+    },
+    [widthPx],
+  );
 
   return (
     <BtAppFileSidebarContext.Provider value={value}>
       <div
         className={`flex min-h-screen transition-colors duration-300 ${bgClass}`}
-        style={{ ["--bt-file-sidebar-w"]: active && open ? `${BT_FILE_SIDEBAR_WIDTH_PX}px` : "0px" }}
+        style={{ ["--bt-file-sidebar-w"]: `${panelWidth}px` }}
       >
         <div
-          className="sticky top-0 z-40 h-screen shrink-0 overflow-hidden transition-[width] duration-200 ease-out"
-          style={{ width: active && open ? BT_FILE_SIDEBAR_WIDTH_PX : 0 }}
-          aria-hidden={!active || !open}
+          className={`relative sticky top-0 z-40 h-screen shrink-0 overflow-hidden ${
+            resizing ? "" : "transition-[width] duration-200 ease-out"
+          }`}
+          style={{ width: panelWidth }}
+          aria-hidden={!shown}
         >
-          {active && open && session ? (
-            <div className="h-full" style={{ width: BT_FILE_SIDEBAR_WIDTH_PX }}>
+          {shown && session ? (
+            <div className="relative h-full" style={{ width: widthPx }}>
               <BtFileExplorerTree
                 files={session.files}
                 selectedIndex={session.selectedIndex}
@@ -85,6 +163,16 @@ export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
                 d={d}
                 variant="app"
                 hideBurger
+              />
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize file explorer"
+                title="Drag to resize"
+                onPointerDown={onResizePointerDown}
+                className={`absolute inset-y-0 right-0 z-10 w-1.5 cursor-col-resize touch-none ${
+                  d ? "hover:bg-sky-500/40" : "hover:bg-sky-400/50"
+                } ${resizing ? (d ? "bg-sky-500/50" : "bg-sky-400/60") : "bg-transparent"}`}
               />
             </div>
           ) : null}

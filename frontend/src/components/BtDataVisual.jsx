@@ -22,6 +22,7 @@ import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED } from "../lib/featureFl
 import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
 import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
 import { useBtAppFileSidebar } from "./BtAppFileSidebar.jsx";
+import { displayUploadFileName } from "../lib/uploadHistory.js";
 
 function formatPanelError(error) {
   if (!error) return "";
@@ -701,10 +702,11 @@ function clampExportPercent(value) {
 
 /**
  * Export button + dropdown: groups the currently uploaded valid CSVs by their
- * derived BT-* vehicle type (folder in the upload path, or the vehicle-name
- * token in the filename — no hardcoded list) and downloads the originally
- * uploaded files for the selected type(s) as a ZIP, preserving each file's
- * original folder placement.
+ * derived BT-* vehicle type and downloads a ZIP:
+ *   Structured (Flowed / Manual-counts) → {project}/{loc}/{Type}/file.csv
+ *   Unstructured (Day / freeform trees) → mirrors the uploaded folder paths
+ * GCS append suffixes like (16) are stripped on ZIP filenames only.
+ * Includes an "All" choice to export every type at once.
  */
 function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d }) {
   const [open, setOpen] = useState(false);
@@ -718,11 +720,18 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
   const rootRef = useRef(null);
   const loadedForRef = useRef("");
 
+  const ALL_TYPE = "ALL";
+
   const objectNames = useMemo(
     () => (files || []).map((f) => f.object_name).filter(Boolean),
     [files]
   );
   const objectNamesKey = objectNames.join("|");
+  const totalExportable = useMemo(
+    () => groups.reduce((sum, g) => sum + (g.file_count || 0), 0),
+    [groups],
+  );
+  const allSelected = groups.length > 0 && selected.has(ALL_TYPE);
 
   useEffect(() => {
     setOpen(false);
@@ -744,14 +753,21 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
   }, [open]);
 
   useEffect(() => {
-    if (!open || !objectNames.length || loadedForRef.current === objectNamesKey) return;
+    if (!open || !objectNames.length) return undefined;
+
+    // Already loaded for this file set — ensure loading flag is clear.
+    if (loadedForRef.current === objectNamesKey) {
+      setGroupsLoading(false);
+      return undefined;
+    }
+
     let cancelled = false;
-    loadedForRef.current = objectNamesKey;
     setGroupsLoading(true);
     setGroupsError("");
     fetchCsvExportGroups({ object_names: objectNames })
       .then((data) => {
         if (cancelled) return;
+        loadedForRef.current = objectNamesKey;
         setGroups(data?.groups || []);
       })
       .catch((err) => {
@@ -759,7 +775,8 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
         setGroupsError(formatApiError(err));
       })
       .finally(() => {
-        if (!cancelled) setGroupsLoading(false);
+        // Always clear loading — otherwise a cancelled open/close leaves Export Selected stuck disabled.
+        setGroupsLoading(false);
       });
     return () => {
       cancelled = true;
@@ -769,6 +786,15 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
   const toggleType = (typeCode) => {
     setSelected((prev) => {
       const next = new Set(prev);
+      if (typeCode === ALL_TYPE) {
+        if (next.has(ALL_TYPE)) next.clear();
+        else {
+          next.clear();
+          next.add(ALL_TYPE);
+        }
+        return next;
+      }
+      next.delete(ALL_TYPE);
       if (next.has(typeCode)) next.delete(typeCode);
       else next.add(typeCode);
       return next;
@@ -776,7 +802,7 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
   };
 
   const handleExport = useCallback(async () => {
-    if (busy || !selected.size || !destinationPrefix) return;
+    if (busy || !selected.size || !destinationPrefix || groupsLoading) return;
     setBusy(true);
     setExportError("");
     setProgress({ percent: 0, label: "Preparing export…" });
@@ -812,9 +838,11 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
       setBusy(false);
       setProgress(null);
     }
-  }, [busy, selected, destinationPrefix, objectNames, projectCode]);
+  }, [busy, selected, destinationPrefix, objectNames, projectCode, groupsLoading]);
 
   if (!BT_CSV_EXPORT_ENABLED || !files?.length) return null;
+
+  const canExport = selected.size > 0 && Boolean(destinationPrefix) && !busy && !groupsLoading;
 
   return (
     <div ref={rootRef} className="relative">
@@ -852,28 +880,52 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
           ) : groups.length === 0 ? (
             <p className={`text-xs px-1.5 py-2 ${theme.textSub}`}>No exportable CSV types found.</p>
           ) : (
-            groups.map((g) => (
+            <>
               <label
-                key={g.type_code}
-                className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-xs ${
+                className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-xs font-semibold ${
                   busy ? "cursor-not-allowed opacity-60" : "cursor-pointer"
-                } ${d ? "text-slate-200 hover:bg-[#1e3052]/60" : "text-slate-700 hover:bg-slate-50"}`}
+                } ${d ? "text-slate-100 hover:bg-[#1e3052]/60" : "text-slate-800 hover:bg-slate-50"}`}
               >
                 <input
                   type="checkbox"
-                  checked={selected.has(g.type_code)}
+                  checked={allSelected}
                   disabled={busy}
-                  onChange={() => toggleType(g.type_code)}
+                  onChange={() => toggleType(ALL_TYPE)}
                   className="accent-emerald-500"
                 />
-                <span className="flex-1 truncate">{g.label}</span>
-                <span className={`text-[10px] tabular-nums ${theme.textMuted}`}>{g.file_count}</span>
+                <span className="flex-1 truncate">All</span>
+                <span className={`text-[10px] tabular-nums font-normal ${theme.textMuted}`}>{totalExportable}</span>
               </label>
-            ))
+              <div className={`my-1 border-t ${d ? "border-[#1e3052]" : "border-slate-200"}`} />
+              {groups.map((g) => (
+                <label
+                  key={g.type_code}
+                  className={`flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-xs ${
+                    busy || allSelected ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                  } ${d ? "text-slate-200 hover:bg-[#1e3052]/60" : "text-slate-700 hover:bg-slate-50"}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={allSelected || selected.has(g.type_code)}
+                    disabled={busy || allSelected}
+                    onChange={() => toggleType(g.type_code)}
+                    className="accent-emerald-500"
+                  />
+                  <span className="flex-1 truncate">{g.label}</span>
+                  <span className={`text-[10px] tabular-nums ${theme.textMuted}`}>{g.file_count}</span>
+                </label>
+              ))}
+            </>
           )}
 
           {exportError ? (
             <p className={`px-1.5 py-1 text-[11px] ${d ? "text-red-300" : "text-red-600"}`}>{exportError}</p>
+          ) : null}
+
+          {!destinationPrefix ? (
+            <p className={`px-1.5 py-1 text-[11px] ${d ? "text-amber-300" : "text-amber-700"}`}>
+              Project destination is not ready — enter a Project ID first.
+            </p>
           ) : null}
 
           {busy && progress ? (
@@ -897,7 +949,7 @@ function BtCsvExportControl({ files, destinationPrefix, projectCode, theme, d })
 
           <button
             type="button"
-            disabled={busy || !selected.size || groupsLoading}
+            disabled={!canExport}
             onClick={handleExport}
             className={`mt-1.5 w-full inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded-lg border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               d
@@ -1259,14 +1311,14 @@ export function BtDataVisualPanel({
               <p className={`text-xs font-semibold ${theme.text}`}>
                 {visualType === "heatmap" ? (
                   <>
-                    {file.file_name}
+                    {displayUploadFileName(file.file_name)}
                     <span className={`ml-2 font-normal ${theme.textSub}`}>
                       ({allIntervals.length} intervals × {movements.length} directions)
                     </span>
                   </>
                 ) : visualType === "peak" ? (
                   <>
-                    {file.file_name}
+                    {displayUploadFileName(file.file_name)}
                     <span className={`ml-2 font-normal ${theme.textSub}`}>
                       ({peakPeriodLabel}
                       {peakStatsTable?.intervalRows?.length
@@ -1276,7 +1328,7 @@ export function BtDataVisualPanel({
                   </>
                 ) : (
                   <>
-                    {file.file_name} — {activeMovement}
+                    {displayUploadFileName(file.file_name)} — {activeMovement}
                     <span className={`ml-2 font-normal ${theme.textSub}`}>
                       ({intervals.length} interval{intervals.length !== 1 ? "s" : ""}
                       {intervals.length < allIntervals.length

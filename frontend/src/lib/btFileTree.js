@@ -1,21 +1,22 @@
 /**
  * Builds a simplified IDE-style folder tree for Data Visual.
  *
- * Display structure:
+ * Display structure (no CSV wrapper folder):
  *   {projectId}/
- *     CSV/
- *       {locIndex}/          e.g. 001
- *         [{uploadFolder}/]  only when same loc+type+filename collides
- *         {vehicleType}/     e.g. Cars, Bikes
- *           file.csv
+ *     {locIndex}/                 e.g. 001
+ *       [{dayOrBranch}/]          only when same loc+filename collides
+ *         file.csv                files sit directly under loc (or branch)
  *
- * Upload roots like "Data Archive BT" / "Flowed" are never shown as the main
- * tree. When two CSVs would land on the same loc/type/name path (same filename
- * dropped into different user folders), the distinguishing folder name is
- * inserted under the location index so both stay selectable.
+ * Vehicle-type folders from the upload (Bikes / Other / Peds Screenline) are
+ * NOT re-created under a different detectFlowType name — that was splitting
+ * "Peds Screenline" into Peds Screenline → Peds and "Other" into Other → Others.
+ *
+ * Collision branch = the user folder that distinguishes two same-named CSVs
+ * (e.g. "Counted Data 26-510022 Day 3" above CSV/).
  */
 
 import { detectFlowType, normalizeLocIndex } from "./flowCompareCore.js";
+import { displayUploadFileName } from "./uploadHistory.js";
 
 const SKIP_FOLDER_NAMES = new Set([
   "csv",
@@ -40,6 +41,11 @@ function fileBaseName(file, fallbackIndex = 0) {
   return parts[parts.length - 1];
 }
 
+/** Basename shown in the tree (GCS append like (16) stripped). */
+function displayFileBaseName(file, fallbackIndex = 0) {
+  return displayUploadFileName(fileBaseName(file, fallbackIndex)) || fileBaseName(file, fallbackIndex);
+}
+
 /** Location index from the CSV basename (Cars-001.csv → 001). */
 export function extractLocIndexForTree(file, fallbackIndex = 0) {
   const name = fileBaseName(file, fallbackIndex);
@@ -48,47 +54,42 @@ export function extractLocIndexForTree(file, fallbackIndex = 0) {
   return "unknown";
 }
 
-/** Vehicle type from filename tokens, else from an immediate Cars/Bikes-style parent folder. */
-export function extractVehicleTypeForTree(file, fallbackIndex = 0) {
-  const name = fileBaseName(file, fallbackIndex);
-  const fromName = detectFlowType(name);
-  if (fromName) return fromName;
+/**
+ * True when `folderName` is the upload's vehicle-type folder for this file
+ * (Bikes, Other, Peds Screenline, …) — not a Day/Site placement folder.
+ */
+export function isLikelyVehicleTypeFolder(folderName, fileName) {
+  const folder = String(folderName || "").trim();
+  const name = String(fileName || "").trim();
+  if (!folder || !name) return false;
 
-  const parts = normalizePathParts(file, fallbackIndex);
-  if (parts.length >= 2) {
-    const parent = parts[parts.length - 2];
-    if (parent && parent.toLowerCase() !== "csv") {
-      const fromFolder = detectFlowType(parent);
-      if (fromFolder) return fromFolder;
-      // Folder named exactly like a type token (Cars, Bikes, …)
-      if (/^[A-Za-z][A-Za-z0-9 _-]*$/.test(parent) && !SKIP_FOLDER_NAMES.has(parent.toLowerCase())) {
-        return parent;
-      }
-    }
-  }
-  return "Other";
+  const detected = detectFlowType(name);
+  if (!detected) return false;
+
+  const folderType = detectFlowType(folder);
+  if (folderType && folderType === detected) return true;
+
+  const searchable = folder.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  if (detected === "Peds" && /\bpeds?\b/.test(searchable)) return true;
+  if (detected === "Others" && /\bothers?\b/.test(searchable)) return true;
+  if (detected.toLowerCase() === folder.toLowerCase()) return true;
+  return false;
 }
 
 /**
- * Last user folder that held this CSV — nearest path segment before the file,
- * skipping CSV / Flowed / Manual-counts / the vehicle-type folder.
+ * Folder that distinguishes same-named CSVs across different upload placements.
  *
- * Example: …/CSV/wednesday/26-023421 Bikes-001.csv → "wednesday"
- * Not a fixed label like "Site-A"; whatever the user named that folder.
+ * Examples:
+ *   Counted Data … Day 3/CSV/Bikes/file.csv → "Counted Data … Day 3"
+ *   Archive/CSV/wednesday/file.csv → "wednesday"
+ *   NorthGate/Flowed/CSV/file.csv → "NorthGate"
  */
-export function extractUploadBranchFolder(file, vehicleType = "", fallbackIndex = 0) {
+export function extractCollisionBranchFolder(file, fallbackIndex = 0) {
   const parts = normalizePathParts(file, fallbackIndex);
   if (parts.length < 2) return "";
-  const typeNorm = String(vehicleType || "").trim().toLowerCase();
+  const fileName = parts[parts.length - 1];
 
-  const isUseful = (seg) => {
-    const s = String(seg || "").trim();
-    if (!s) return false;
-    const lower = s.toLowerCase();
-    if (SKIP_FOLDER_NAMES.has(lower)) return false;
-    if (typeNorm && lower === typeNorm) return false;
-    return true;
-  };
+  const isSkip = (seg) => SKIP_FOLDER_NAMES.has(String(seg || "").trim().toLowerCase());
 
   let csvIdx = -1;
   for (let i = parts.length - 1; i >= 0; i--) {
@@ -98,40 +99,38 @@ export function extractUploadBranchFolder(file, vehicleType = "", fallbackIndex 
     }
   }
 
-  // 1) Prefer the last folder under CSV (nearest to the file).
-  //    …/CSV/wednesday/file.csv → wednesday
-  //    …/CSV/wednesday/Bikes/file.csv → wednesday (Bikes skipped as type)
   if (csvIdx >= 0) {
-    for (let i = parts.length - 2; i > csvIdx; i--) {
-      if (isUseful(parts[i])) return parts[i];
+    const underCsv = parts.slice(csvIdx + 1, -1);
+
+    // …/CSV/wednesday/file or …/CSV/wednesday/Bikes/file → wednesday
+    if (underCsv.length >= 2) return underCsv[0];
+    if (underCsv.length === 1 && !isLikelyVehicleTypeFolder(underCsv[0], fileName)) {
+      return underCsv[0];
+    }
+
+    // …/Day 3/CSV/Bikes/file → Day 3 (parent above CSV, skipping Flowed/etc.)
+    for (let i = csvIdx - 1; i >= 0; i--) {
+      if (!isSkip(parts[i])) return parts[i];
     }
   }
 
-  // 2) Fallback: last useful folder walking up (for collision across
-  //    Site-A/Flowed/CSV/… vs Site-B/Flowed/CSV/…).
   for (let i = parts.length - 2; i >= 0; i--) {
-    if (isUseful(parts[i])) return parts[i];
+    if (isSkip(parts[i])) continue;
+    if (isLikelyVehicleTypeFolder(parts[i], fileName)) continue;
+    return parts[i];
   }
   return "";
 }
 
-/** True when the last folder sits under a CSV/ segment (user placement folder). */
-export function hasCsvChildBranchFolder(file, vehicleType = "", fallbackIndex = 0) {
-  const parts = normalizePathParts(file, fallbackIndex);
-  let csvIdx = -1;
-  for (let i = parts.length - 1; i >= 0; i--) {
-    if (parts[i].toLowerCase() === "csv") {
-      csvIdx = i;
-      break;
-    }
-  }
-  if (csvIdx < 0) return false;
-  const branch = extractUploadBranchFolder(file, vehicleType, fallbackIndex);
-  if (!branch) return false;
-  for (let i = csvIdx + 1; i < parts.length - 1; i++) {
-    if (parts[i] === branch) return true;
-  }
-  return false;
+/** @deprecated use extractCollisionBranchFolder */
+export function extractUploadBranchFolder(file, _vehicleType = "", fallbackIndex = 0) {
+  return extractCollisionBranchFolder(file, fallbackIndex);
+}
+
+/** @deprecated vehicle-type folders are no longer nested in the sidebar tree */
+export function extractVehicleTypeForTree(file, fallbackIndex = 0) {
+  const name = fileBaseName(file, fallbackIndex);
+  return detectFlowType(name) || "Other";
 }
 
 function sortNodes(nodes) {
@@ -139,7 +138,6 @@ function sortNodes(nodes) {
     .map((node) => (node.type === "folder" ? { ...node, children: sortNodes(node.children) } : node))
     .sort((a, b) => {
       if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
-      // Location indexes: numeric order (001, 002, …)
       if (/^\d{3}$/.test(a.name) && /^\d{3}$/.test(b.name)) {
         return parseInt(a.name, 10) - parseInt(b.name, 10);
       }
@@ -171,44 +169,37 @@ export function buildBtFileTree(files, options = {}) {
   const projectId = String(options.projectId || "").trim() || "Project";
 
   const entries = list.map((file, index) => {
-    const fileName = fileBaseName(file, index);
+    const fileName = displayFileBaseName(file, index);
     const locIndex = extractLocIndexForTree(file, index);
-    const vehicleType = extractVehicleTypeForTree(file, index);
-    const branch = extractUploadBranchFolder(file, vehicleType, index);
-    const branchUnderCsv = hasCsvChildBranchFolder(file, vehicleType, index);
-    return { file, index, fileName, locIndex, vehicleType, branch, branchUnderCsv };
+    const branch = extractCollisionBranchFolder(file, index);
+    return { file, index, fileName, locIndex, branch };
   });
 
-  // Collision key without upload-branch: same loc + type + filename from different folders.
+  // Collision = same loc + same filename from different upload branches.
   const byBaseKey = new Map();
   for (const entry of entries) {
-    const key = `${entry.locIndex}\0${entry.vehicleType}\0${entry.fileName}`;
+    const key = `${entry.locIndex}\0${entry.fileName}`;
     if (!byBaseKey.has(key)) byBaseKey.set(key, []);
     byBaseKey.get(key).push(entry);
   }
-  const needsBranchForCollision = new Set();
+  const needsBranch = new Set();
   for (const group of byBaseKey.values()) {
     if (group.length < 2) continue;
     const branches = new Set(group.map((e) => e.branch || ""));
     if (branches.size > 1) {
       for (const e of group) {
-        if (e.branch) needsBranchForCollision.add(e.index);
+        if (e.branch) needsBranch.add(e.index);
       }
     }
   }
 
   const rootChildren = new Map();
   for (const entry of entries) {
-    const parts = [projectId, "CSV", entry.locIndex];
-    // Always show last folder under CSV (e.g. wednesday). Above-CSV folders
-    // (Site-A/Flowed/CSV) only appear when needed to resolve a name collision.
-    const showBranch =
-      entry.branch
-      && (entry.branchUnderCsv || needsBranchForCollision.has(entry.index));
-    if (showBranch) {
+    const parts = [projectId, entry.locIndex];
+    if (needsBranch.has(entry.index) && entry.branch) {
       parts.push(entry.branch);
     }
-    parts.push(entry.vehicleType, entry.fileName);
+    parts.push(entry.fileName);
     insertPath(rootChildren, parts, entry.index);
   }
 
@@ -220,19 +211,11 @@ export function buildBtFileTree(files, options = {}) {
   return { children: sortNodes(materialize(rootChildren)) };
 }
 
-/** True when CSV has no location / type nesting (shouldn't happen with the new structure). */
+/** True when every loc folder only contains files (no day/branch nesting). */
 export function isBtFileTreeFlat(tree) {
   const root = tree?.children?.[0];
   if (!root || root.type !== "folder") return true;
-  const csv = root.children?.find((n) => n.type === "folder" && n.name === "CSV");
-  if (!csv) return (root.children || []).every((n) => n.type === "file");
-  return (csv.children || []).every((n) => n.type === "file");
-}
-
-/** @deprecated kept for older tests — prefer extractLocIndexForTree + extractVehicleTypeForTree */
-export function csvScopedDisplayParts(file, fallbackIndex = 0) {
-  const loc = extractLocIndexForTree(file, fallbackIndex);
-  const type = extractVehicleTypeForTree(file, fallbackIndex);
-  const name = fileBaseName(file, fallbackIndex);
-  return [loc, type, name];
+  return (root.children || []).every(
+    (loc) => loc.type === "folder" && (loc.children || []).every((n) => n.type === "file"),
+  );
 }
