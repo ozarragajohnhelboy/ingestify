@@ -1,11 +1,13 @@
 # bt-upload-app
 An uploader application for BT’s manual count that directly uploads to GCS and automatically organizes the folder structure. The app also includes validation messages for the folder being uploaded.
 
-## Authentication (Apache + Kerberos/GSSAPI + LDAP)
+## Authentication
 
-**Apache runs in Docker** (`apache` service on port 80). With a keytab from IT, users get domain SSO; the API receives `X-Remote-User` and resolves **display name** via LDAP into `created_by`.
+**Recommended (office seamless login):** NTLM → JWT via the Express `auth-server`, then Bearer tokens on `/api/*`. Display name from LDAP becomes `created_by` on uploads.
 
-See [docs/apache-gssapi.md](docs/apache-gssapi.md) and [deploy/apache/README.md](deploy/apache/README.md).
+See **[docs/user-management-ntlm.md](docs/user-management-ntlm.md)** for the full flow, JWT refresh behaviour, and hybrid access (login page + admin accounts when the client is outside the office network).
+
+**Alternate (Apache + Kerberos/GSSAPI):** With a keytab, Apache sets `X-Remote-User` (`AUTH_METHOD=proxy`). See [docs/apache-gssapi.md](docs/apache-gssapi.md) and [deploy/apache/README.md](deploy/apache/README.md).
 
 ```bash
 docker compose up -d --build

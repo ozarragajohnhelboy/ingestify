@@ -8,6 +8,8 @@ import {
   getMixedProjectCodesSummary,
   isDecimalLocationIdInput,
   isBtFlowedCsvPath,
+  isBtManualCountCsvFileName,
+  isBtManualCountCsvInScope,
   isNumericProjectIdInput,
   normalizeTypedProjectBase,
   parseProjectInput,
@@ -179,5 +181,40 @@ describe("resolveBtManualCountCsvScope", () => {
 
   it("falls back to all-csv", () => {
     expect(resolveBtManualCountCsvScope(["26-430064/Manual-counts/Cars/a.csv"])).toBe("all-csv");
+  });
+});
+
+describe("isBtManualCountCsvInScope all-csv", () => {
+  it("plots unstructured Day-folder types outside the legacy whitelist (SUV, Bobtail)", () => {
+    const paths = [
+      "Day 1/SUV/25-480042 SUV-001.csv",
+      "Day 1/Bobtail/25-480042 Bobtail-001.csv",
+      "Day 2/Fork lift/25-480042 Fork lift-003.csv",
+      "Day 1/Cars/25-480042 Cars-001.csv",
+    ];
+    expect(resolveBtManualCountCsvScope(paths)).toBe("all-csv");
+    for (const p of paths) {
+      expect(isBtManualCountCsvInScope(p, "all-csv")).toBe(true);
+    }
+  });
+
+  it("still plots only Flowed/csv when flowed scope applies", () => {
+    expect(isBtManualCountCsvInScope("Day 1/SUV/25-480042 SUV-001.csv", "flowed")).toBe(false);
+    expect(
+      isBtManualCountCsvInScope("Data Archive BT/Flowed/CSV/25-150018 Cars-001.csv", "flowed")
+    ).toBe(true);
+  });
+});
+
+describe("isBtManualCountCsvFileName flexible types", () => {
+  it("accepts any type token in YY-NNNNNN Type-loc.csv (not Cars/Bikes whitelist)", () => {
+    expect(isBtManualCountCsvFileName("25-480042 SUV-001.csv")).toBe(true);
+    expect(isBtManualCountCsvFileName("25-480042 Bobtail-007.csv")).toBe(true);
+    expect(isBtManualCountCsvFileName("25-480042 Fork lift-003.csv")).toBe(true);
+    expect(isBtManualCountCsvFileName("25-480042 Cars-001.csv")).toBe(true);
+  });
+
+  it("rejects project-loc-only names with no type token", () => {
+    expect(isBtManualCountCsvFileName("26-040072-003.csv")).toBe(false);
   });
 });

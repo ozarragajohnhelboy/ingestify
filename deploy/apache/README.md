@@ -15,7 +15,7 @@ BT Upload runs **Apache in Docker** as the public entry point (`:80`). IT provid
 :80  apache (GSSAPI if keytab present)
        ├─ /api/gcs-events/  → pubsub-worker:8001  (Pub/Sub push)
        ├─ /api/  → backend:8000  (+ X-Remote-User)
-       └─ /      → frontend:80
+       └─ /      → frontend:8080
 :443 apache (TLS — self-signed unless deploy/apache/ssl/*.crt mounted)
        └─ /api/gcs-events/  → pubsub-worker:8001  (Pub/Sub push, HTTPS)
 ```

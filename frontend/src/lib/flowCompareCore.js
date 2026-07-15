@@ -439,6 +439,28 @@ export function locationLabel(fileName) {
   return withoutAppend.replace(/\.[^.]+$/, "").trim() || "—";
 }
 
+function isAsciiDigit(ch) {
+  return ch >= "0" && ch <= "9";
+}
+
+/** True when `token` appears in `base` not glued to neighboring digits (digit-boundary match). */
+function hasDigitBoundedToken(base, token) {
+  if (!token) return false;
+  let from = 0;
+  while (from <= base.length - token.length) {
+    const i = base.indexOf(token, from);
+    if (i < 0) return false;
+    const before = i === 0 ? "" : base[i - 1];
+    const afterIdx = i + token.length;
+    const after = afterIdx >= base.length ? "" : base[afterIdx];
+    if ((!before || !isAsciiDigit(before)) && (!after || !isAsciiDigit(after))) {
+      return true;
+    }
+    from = i + 1;
+  }
+  return false;
+}
+
 export function fileMatchesPinName(fileName, pinName) {
   const token = String(pinName || "").trim().toLowerCase();
   if (!token) return false;
@@ -447,7 +469,7 @@ export function fileMatchesPinName(fileName, pinName) {
     base.includes(`-${token}(`)
     || base.includes(`-${token}-`)
     || base.endsWith(`-${token}`)
-    || new RegExp(`(^|[^0-9])${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^0-9]|$)`).test(base)
+    || hasDigitBoundedToken(base, token)
   );
 }
 

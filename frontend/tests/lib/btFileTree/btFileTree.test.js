@@ -60,6 +60,21 @@ describe("extractCollisionBranchFolder", () => {
       ),
     ).toBe("wednesday");
   });
+
+  it("skips flexible type folders (Bobtail/SUV) under Day folders without CSV/", () => {
+    expect(isLikelyVehicleTypeFolder("Bobtail", "25-480042 Bobtail-001.csv")).toBe(true);
+    expect(isLikelyVehicleTypeFolder("Fork lift Tow", "25-480042 Fork lift Tow-001.csv")).toBe(true);
+    expect(
+      extractCollisionBranchFolder({
+        object_name: "Day 1/Bobtail/25-480042 Bobtail-001.csv",
+      }),
+    ).toBe("Day 1");
+    expect(
+      extractCollisionBranchFolder({
+        object_name: "Day 2/SUV/25-480042 SUV-001.csv",
+      }),
+    ).toBe("Day 2");
+  });
 });
 
 describe("buildBtFileTree", () => {
@@ -176,6 +191,38 @@ describe("buildBtFileTree", () => {
     const loc001 = tree.children[0].children[0];
     expect(loc001.children.map((n) => n.name).sort()).toEqual(["NorthGate", "SouthGate"]);
   });
+
+  it("places flexible types under Day folders on collision (not flat under loc)", () => {
+    const files = [
+      {
+        file_name: "25-480042 Bobtail-001.csv",
+        object_name: "Day 1/Bobtail/25-480042 Bobtail-001.csv",
+      },
+      {
+        file_name: "25-480042 Bobtail-001.csv",
+        object_name: "Day 2/Bobtail/25-480042 Bobtail-001.csv",
+      },
+      {
+        file_name: "25-480042 Cars-001.csv",
+        object_name: "Day 1/Cars/25-480042 Cars-001.csv",
+      },
+      {
+        file_name: "25-480042 Cars-001.csv",
+        object_name: "Day 2/Cars/25-480042 Cars-001.csv",
+      },
+    ];
+    const tree = buildBtFileTree(files, { projectId: "25-480042" });
+    const loc001 = tree.children[0].children[0];
+    expect(loc001.children.map((n) => n.name).sort()).toEqual(["Day 1", "Day 2"]);
+    expect(loc001.children.every((n) => n.type === "folder")).toBe(true);
+    const day1 = loc001.children.find((n) => n.name === "Day 1");
+    expect(day1.children.map((n) => n.name).sort()).toEqual([
+      "25-480042 Bobtail-001.csv",
+      "25-480042 Cars-001.csv",
+    ]);
+    expect(JSON.stringify(tree)).not.toMatch(/"Bobtail"|"Cars"/);
+  });
+
   it("strips GCS append suffixes from displayed leaf names", () => {
     const tree = buildBtFileTree(
       [
