@@ -23,16 +23,14 @@ jobs:
         run: |
           echo "===== Launching Semgrep OSS Scan ====="
           
-          # Runs Semgrep via Docker on your local Proxmox node
-          # --config=p/security: Explicitly targets the core security rulesets
-          # --config=p/code-quality: Explicitly pulls down anti-patterns and performance flaw logic
-          # --error: Fails the build if matching issues are caught
-          # --severity=ERROR: Ensures only severe quality errors block the PR, skipping low-level style warnings
+          # Runs Semgrep via Docker using valid open-source registry configurations
+          # --config=p/default: The primary public rule pack containing security and quality logic
+          # --config=p/owasp-top-10: Critical web application security validations
           docker run --rm \
             -v "${{ github.workspace }}:/src" \
             returntocorp/semgrep:1.109.0 \
             semgrep scan \
-              --config=p/security \
-              --config=p/code-quality \
+              --config=p/default \
+              --config=p/owasp-top-10 \
               --error \
               --severity=ERROR
