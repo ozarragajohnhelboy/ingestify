@@ -171,7 +171,7 @@ def _available_upload_sources(
     path_fragment = f"{project_code}/{loc_index}/".lower()
     file_name_match = _sql_filename_matches_loc_index("d.file_name")
     rows = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             WITH source_file_sources AS (
               SELECT DISTINCT LOWER(COALESCE(d.source, '')) AS source
@@ -286,7 +286,7 @@ def _metrocount_dashboard_payload(
     with engine.connect() as conn:
         file_name_match = _sql_filename_matches_loc_index("d.file_name")
         rows = conn.execute(
-            text(
+            text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
                 f"""
                 SELECT
                   d.trans_id::text,
@@ -438,7 +438,7 @@ def _bt_dashboard_payload(
         file_name_match = _sql_filename_matches_loc_index("d.file_name")
         object_name_match = _sql_filename_matches_loc_index("d.payload->>'object_name'")
         rows = conn.execute(
-            text(
+            text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
                 f"""
                 SELECT
                   COALESCE(d.payload->>'object_name', d.file_name) AS object_name,

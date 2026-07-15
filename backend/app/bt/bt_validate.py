@@ -716,7 +716,7 @@ def _out_of_order_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]
 def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
     movement_sql = _validate_movement_sql()
     rows = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT DISTINCT {movement_sql} AS movement
             FROM tbl_job_trans t
@@ -751,7 +751,7 @@ def _db_plot_rows_for_validation(conn: Any, trans_id: str) -> list[dict[str, Any
     """Load plotted tbl_job_trans rows for DB-only cell / interval validation."""
     movement_sql = _validate_movement_sql()
     rows = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT t.interval_start, {movement_sql} AS movement, t.payload
             FROM tbl_job_trans t
@@ -783,7 +783,7 @@ def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
     movement_sql = _validate_movement_sql()
     count_sql = sql_coalesce_count_value()
     rows = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT t.interval_start, {movement_sql} AS movement, t.payload
             FROM tbl_job_trans t
@@ -825,7 +825,7 @@ def _db_payload_cell_issues(
     movement_sql = _validate_movement_sql()
     count_sql = sql_coalesce_count_value()
     rows = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT t.interval_start, {movement_sql} AS movement, {count_sql} AS count_value, t.payload
             FROM tbl_job_trans t

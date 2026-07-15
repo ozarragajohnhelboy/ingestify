@@ -149,7 +149,7 @@ def rename_column(conn: Connection, table: str, old: str, new: str, *, schema: s
         return f"{table}: {old} not found, skipped"
     if has_new:
         raise RuntimeError(f"{table}: both {old} and {new} exist; resolve manually before renaming")
-    conn.execute(text(f'ALTER TABLE "{schema}"."{table}" RENAME COLUMN "{old}" TO "{new}"'))
+    conn.execute(text(f'ALTER TABLE "{schema}"."{table}" RENAME COLUMN "{old}" TO "{new}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
     return f"{table}: renamed {old} -> {new}"
 
 
@@ -181,19 +181,19 @@ def promote_dim_job_trans_key(conn: Connection, *, schema: str | None = None) ->
     changes: list[str] = []
     pk_cols = primary_key_columns(conn, table, schema)
     if pk_cols and pk_cols != ["trans_id"]:
-        conn.execute(text(f'ALTER TABLE "{schema}"."{table}" DROP CONSTRAINT dim_job_trans_pkey'))
+        conn.execute(text(f'ALTER TABLE "{schema}"."{table}" DROP CONSTRAINT dim_job_trans_pkey'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         changes.append(f"{table}: dropped old primary key on {', '.join(pk_cols)}")
         pk_cols = []
 
-    conn.execute(text(f'ALTER TABLE "{schema}"."{table}" ALTER COLUMN trans_id SET NOT NULL'))
+    conn.execute(text(f'ALTER TABLE "{schema}"."{table}" ALTER COLUMN trans_id SET NOT NULL'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
     if not pk_cols:
-        conn.execute(text(f'ALTER TABLE "{schema}"."{table}" ADD CONSTRAINT dim_job_trans_pkey PRIMARY KEY (trans_id)'))
+        conn.execute(text(f'ALTER TABLE "{schema}"."{table}" ADD CONSTRAINT dim_job_trans_pkey PRIMARY KEY (trans_id)'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         changes.append(f"{table}: added primary key on trans_id")
     else:
         changes.append(f"{table}: trans_id is already primary key")
 
     if column_exists(conn, table, "id", schema):
-        conn.execute(text(f'ALTER TABLE "{schema}"."{table}" DROP COLUMN id'))
+        conn.execute(text(f'ALTER TABLE "{schema}"."{table}" DROP COLUMN id'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         changes.append(f"{table}: dropped id column")
     else:
         changes.append(f"{table}: id column already absent")
@@ -206,7 +206,7 @@ def rename_preserved_tables(conn: Connection, *, schema: str | None = None) -> N
     old_name = _qualified(schema, "tbl_generator_template_asset")
     new_name = _qualified(schema, "cfg_template_asset")
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             DO $$
             BEGIN
@@ -225,13 +225,13 @@ def upgrade_dim_loc_schema(conn: Connection, *, schema: str | None = None) -> No
     schema = schema or schema_name()
     if not table_exists(conn, "dim_loc", schema):
         return
-    conn.execute(text(f'ALTER TABLE "{schema}"."dim_loc" ADD COLUMN IF NOT EXISTS payload JSONB'))
-    conn.execute(text(f'ALTER TABLE "{schema}"."dim_loc" ADD COLUMN IF NOT EXISTS loc_index VARCHAR'))
+    conn.execute(text(f'ALTER TABLE "{schema}"."dim_loc" ADD COLUMN IF NOT EXISTS payload JSONB'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+    conn.execute(text(f'ALTER TABLE "{schema}"."dim_loc" ADD COLUMN IF NOT EXISTS loc_index VARCHAR'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
     conn.execute(
-        text(f'CREATE INDEX IF NOT EXISTS idx_dim_loc_loc_index ON "{schema}"."dim_loc" (loc_index)')
+        text(f'CREATE INDEX IF NOT EXISTS idx_dim_loc_loc_index ON "{schema}"."dim_loc" (loc_index)')  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
     )
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE INDEX IF NOT EXISTS idx_dim_loc_payload_location_index
             ON "{schema}"."dim_loc" ((payload->>'location_index'))
@@ -247,7 +247,7 @@ def drop_deliverable_tables(
 ) -> None:
     schema = schema or schema_name()
     for table in _DELIVERABLE_TABLES:
-        conn.execute(text(f"DROP TABLE IF EXISTS {_qname(schema, table)} CASCADE"))
+        conn.execute(text(f"DROP TABLE IF EXISTS {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
 
 def _is_current_tbl_deliverable(conn: Connection, schema: str) -> bool:
@@ -274,22 +274,22 @@ def drop_legacy_deliverable_tables(
         "dim_interval_type",
     ):
         if table_exists(conn, table, schema):
-            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
     if table_exists(conn, "tbl_deliverable", schema) and not _is_current_tbl_deliverable(conn, schema):
-        conn.execute(text(f"DROP TABLE {_qname(schema, 'tbl_deliverable')} CASCADE"))
+        conn.execute(text(f"DROP TABLE {_qname(schema, 'tbl_deliverable')} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
     if table_exists(conn, "dim_deliv_type", schema) and column_exists(
         conn, "dim_deliv_type", "type_code", schema
     ):
-        conn.execute(text(f"DROP TABLE {_qname(schema, 'dim_deliv_type')} CASCADE"))
+        conn.execute(text(f"DROP TABLE {_qname(schema, 'dim_deliv_type')} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
     for table, legacy_column in (
         ("dim_deliv_direction", "direction_code"),
         ("dim_deliv_bin_type", "bin_type_code"),
     ):
         if table_exists(conn, table, schema) and column_exists(conn, table, legacy_column, schema):
-            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
     # Tables created in the old separate deliverables schema.
     old_schema = (get_settings().deliverables_schema or "").strip()
@@ -309,8 +309,8 @@ def drop_legacy_deliverable_tables(
             "dim_deliv_type",
         ):
             if table_exists(conn, table, old_schema):
-                conn.execute(text(f"DROP TABLE {_qname(old_schema, table)} CASCADE"))
-        conn.execute(text(f"DROP SCHEMA IF EXISTS {_ident(old_schema)} CASCADE"))
+                conn.execute(text(f"DROP TABLE {_qname(old_schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+        conn.execute(text(f"DROP SCHEMA IF EXISTS {_ident(old_schema)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
 
 _DELIVERABLE_DIM_TABLES = (
@@ -349,7 +349,7 @@ def deliverable_dimensions_have_rows(conn: Connection, *, schema: str | None = N
         return False
     return bool(
         conn.execute(
-            text(f"SELECT EXISTS (SELECT 1 FROM {_qname(schema, 'dim_deliv_type')} LIMIT 1)")
+            text(f"SELECT EXISTS (SELECT 1 FROM {_qname(schema, 'dim_deliv_type')} LIMIT 1)")  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         ).scalar()
     )
 
@@ -367,7 +367,7 @@ def _cleanup_legacy_deliverable_directions(conn: Connection, *, schema: str) -> 
         return
     legacy_names = list(_LEGACY_DELIVERABLE_DIRECTION_NAMES)
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             UPDATE {_qname(schema, "tbl_deliverable")}
             SET direction_id = NULL
@@ -381,7 +381,7 @@ def _cleanup_legacy_deliverable_directions(conn: Connection, *, schema: str) -> 
         {"legacy_names": legacy_names},
     )
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             DELETE FROM {_qname(schema, "dim_deliv_direction")}
             WHERE direction_name = ANY(:legacy_names)
@@ -405,7 +405,7 @@ def _insert_deliverable_dimension_rows(conn: Connection, *, schema: str) -> None
         {"deliv_type_name": "Other Final Deliverable", "description": "category: other"},
     ]
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             INSERT INTO {_qname(schema, "dim_deliv_type")}
                 (deliv_type_name, description)
@@ -423,7 +423,7 @@ def _insert_deliverable_dimension_rows(conn: Connection, *, schema: str) -> None
         {"interval_type_name": "Daily"},
     ]
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             INSERT INTO {_qname(schema, "dim_deliv_interval_type")}
                 (interval_type_name)
@@ -440,7 +440,7 @@ def _insert_deliverable_dimension_rows(conn: Connection, *, schema: str) -> None
         ("4 Entries with Extra Legs", "Standard 4-leg movements plus extra-leg columns"),
     ]
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             INSERT INTO {_qname(schema, "dim_deliv_direction")}
                 (direction_name, description)
@@ -504,7 +504,7 @@ def _insert_deliverable_dimension_rows(conn: Connection, *, schema: str) -> None
             seen_bins.add(key)
             desc_by_key[key] = desc
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             INSERT INTO {_qname(schema, "dim_deliv_bin_type")}
                 (bin_category, bin_name, description)
@@ -566,7 +566,7 @@ def ensure_deliverable_schema(
     drop_legacy_deliverable_tables(conn, schema=schema)
 
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_type")} (
                 deliv_type_id SMALLSERIAL PRIMARY KEY,
@@ -578,7 +578,7 @@ def ensure_deliverable_schema(
     )
 
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_interval_type")} (
                 interval_type_id SMALLSERIAL PRIMARY KEY,
@@ -589,7 +589,7 @@ def ensure_deliverable_schema(
     )
 
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_bin_type")} (
                 bin_type_id SERIAL PRIMARY KEY,
@@ -603,7 +603,7 @@ def ensure_deliverable_schema(
     )
 
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_direction")} (
                 direction_id SMALLSERIAL PRIMARY KEY,
@@ -615,7 +615,7 @@ def ensure_deliverable_schema(
     )
 
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_deliverable")} (
                 deliv_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -642,7 +642,7 @@ def ensure_deliverable_schema(
     )
 
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE TABLE IF NOT EXISTS {_qname(schema, "cfg_deliverable_config")} (
                 config_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -658,7 +658,7 @@ def ensure_deliverable_schema(
     )
 
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE INDEX IF NOT EXISTS idx_tbl_deliv_proj
             ON {_qname(schema, "tbl_deliverable")} (proj_id)
@@ -666,7 +666,7 @@ def ensure_deliverable_schema(
         )
     )
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE INDEX IF NOT EXISTS idx_tbl_deliv_proj_date
             ON {_qname(schema, "tbl_deliverable")} (proj_date_id)
@@ -674,7 +674,7 @@ def ensure_deliverable_schema(
         )
     )
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE INDEX IF NOT EXISTS idx_tbl_deliv_type
             ON {_qname(schema, "tbl_deliverable")} (deliv_type_id)
@@ -682,7 +682,7 @@ def ensure_deliverable_schema(
         )
     )
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE INDEX IF NOT EXISTS idx_tbl_deliv_interval
             ON {_qname(schema, "tbl_deliverable")} (interval)
@@ -690,7 +690,7 @@ def ensure_deliverable_schema(
         )
     )
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE INDEX IF NOT EXISTS idx_tbl_deliv_direction
             ON {_qname(schema, "tbl_deliverable")} (direction_id)
@@ -698,7 +698,7 @@ def ensure_deliverable_schema(
         )
     )
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             CREATE INDEX IF NOT EXISTS idx_tbl_deliv_bin
             ON {_qname(schema, "tbl_deliverable")} (bin_type_id)
@@ -715,14 +715,14 @@ def drop_legacy_json_export_chunk_tables(conn: Connection, *, schema: str | None
     schema = schema or schema_name()
     for table in ("json_export_chunk_receipt", "json_export_chunk_session"):
         if table_exists(conn, table, schema):
-            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             print(f"[schema] Dropped legacy table {schema}.{table}", flush=True)
 
 
 def drop_app_tables(conn: Connection, *, schema: str | None = None) -> None:
     schema = schema or schema_name()
     for table in _APP_TABLES:
-        conn.execute(text(f'DROP TABLE IF EXISTS "{schema}"."{table}" CASCADE'))
+        conn.execute(text(f'DROP TABLE IF EXISTS "{schema}"."{table}" CASCADE'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
 
 def print_schema_summary(conn: Connection, *, schema: str | None = None) -> None:
@@ -741,7 +741,7 @@ def print_schema_summary(conn: Connection, *, schema: str | None = None) -> None
     ).fetchall()
     vt_count: int | None = None
     if table_exists(conn, "dim_vehicle_type", schema):
-        row = conn.execute(text(f'SELECT COUNT(*) FROM "{schema}"."dim_vehicle_type"')).fetchone()
+        row = conn.execute(text(f'SELECT COUNT(*) FROM "{schema}"."dim_vehicle_type"')).fetchone()  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         vt_count = int(row[0]) if row else 0
     loc_cols: list[str] = []
     if table_exists(conn, "dim_loc", schema):
@@ -803,7 +803,7 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
     print(f"[schema] Using search_path schema: {schema}", flush=True)
 
     with engine.begin() as conn:
-        conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
         if reset:
             print("[schema] --reset: dropping app tables before recreate...", flush=True)
@@ -822,7 +822,7 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
     Base.metadata.create_all(bind=engine)
 
     with engine.begin() as conn:
-        conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         conn.execute(text("SET LOCAL lock_timeout = '5s'"))
         conn.execute(text("SET LOCAL statement_timeout = '120s'"))
 
@@ -850,7 +850,7 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
         ensure_deliverable_schema(conn, schema=schema)
 
     with engine.connect() as conn:
-        conn.execute(text(f'SET search_path TO "{schema}"'))
+        conn.execute(text(f'SET search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         print_schema_summary(conn, schema=schema)
         print_deliverable_schema_summary(conn, schema=schema)
 

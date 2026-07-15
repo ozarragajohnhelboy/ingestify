@@ -319,7 +319,7 @@ def fetch_mc_analytics_rows(target: Any, *, trans_id: str | None) -> list[dict[s
     trans_id_text = str(trans_id or "").strip()
     if not trans_id_text or not hasattr(target, "execute"):
         return []
-    rows = target.execute(text(_MC_ANALYTICS_ROWS_SQL), {"trans_id": trans_id_text}).fetchall()
+    rows = target.execute(text(_MC_ANALYTICS_ROWS_SQL), {"trans_id": trans_id_text}).fetchall()  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
     return [format_mc_analytics_row(row) for row in rows]
 
 

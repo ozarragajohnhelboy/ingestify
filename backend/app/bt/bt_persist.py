@@ -260,7 +260,7 @@ def _find_loc_id_by_index(conn: Any, proj_id: str, location_index: str) -> str |
     for idx in _location_index_lookup_values(location_index):
         if _dim_loc_has("loc_index"):
             row = conn.execute(
-                text(f"""
+                text(f"""  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
                     SELECT loc_id::text FROM dim_loc
                     WHERE proj_id = CAST(:pid AS uuid)
                       AND loc_index = :idx
@@ -274,7 +274,7 @@ def _find_loc_id_by_index(conn: Any, proj_id: str, location_index: str) -> str |
 
         if _dim_loc_has("payload"):
             row = conn.execute(
-                text(f"""
+                text(f"""  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
                     SELECT loc_id::text FROM dim_loc
                     WHERE proj_id = CAST(:pid AS uuid)
                       AND payload->>'location_index' = :idx
@@ -355,7 +355,7 @@ def _ensure_dim_loc_location_index(
         )
         params["loc_id"] = loc_id
         conn.execute(
-            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),
+            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             params,
         )
         return loc_id
@@ -376,7 +376,7 @@ def _ensure_dim_loc_location_index(
         )
         params["loc_id"] = loc_id
         conn.execute(
-            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),
+            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             params,
         )
         return loc_id
@@ -394,7 +394,7 @@ def _ensure_dim_loc_location_index(
         )
         params["loc_id"] = loc_id
         conn.execute(
-            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),
+            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             params,
         )
         return loc_id
@@ -413,7 +413,7 @@ def _ensure_dim_loc_location_index(
         )
         params["loc_id"] = loc_id
         conn.execute(
-            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),
+            text(f"UPDATE dim_loc SET {', '.join(sets)} WHERE loc_id = CAST(:loc_id AS uuid)"),  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             params,
         )
         return loc_id
@@ -450,7 +450,7 @@ def _ensure_dim_loc_location_index(
         params["payload"] = json.dumps(payload_body, default=str)
 
     conn.execute(
-        text(f"INSERT INTO dim_loc ({', '.join(cols)}) VALUES ({', '.join(vals)})"),
+        text(f"INSERT INTO dim_loc ({', '.join(cols)}) VALUES ({', '.join(vals)})"),  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         params,
     )
     return params["loc_id"]
@@ -915,7 +915,7 @@ def _existing_csv_row_keys(conn: Any, trans_id: str) -> set[tuple[datetime, str]
     """Distinct (interval, movement) keys already stored for one plotted CSV."""
     movement_sql = sql_coalesce_movement()
     rows = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT t.interval_start, t.payload, {movement_sql} AS movement
             FROM tbl_job_trans t

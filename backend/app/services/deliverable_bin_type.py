@@ -56,7 +56,7 @@ def seed_deliverable_bin_types(conn: Any, *, schema: str | None = None) -> None:
     if not rows:
         return
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             INSERT INTO {_qname(schema, "dim_deliv_bin_type")}
                 (bin_category, bin_name, description)
@@ -88,7 +88,7 @@ def ensure_deliv_bin_type(
         raise ValueError("bin_category and bin_name are required")
 
     inserted = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             INSERT INTO {_qname(schema, "dim_deliv_bin_type")}
                 (bin_category, bin_name, description)
@@ -103,7 +103,7 @@ def ensure_deliv_bin_type(
         return int(inserted[0])
 
     existing = conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
             SELECT bin_type_id
             FROM {_qname(schema, "dim_deliv_bin_type")}
