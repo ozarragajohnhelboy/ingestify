@@ -99,12 +99,12 @@ describe("validateBtFolderStructure", () => {
     expect(result.summary).toMatch(/No manual-count CSV/i);
   });
 
-  it("rejects folder when csv files are not plottable", () => {
+  it("accepts unstructured csv when no Flowed/csv scope exists (all-csv)", () => {
     const result = validateBtFolderStructure([
       { relativePath: "26-430064/random/export.csv", file: { name: "export.csv" } },
     ]);
-    expect(result.ok).toBe(false);
-    expect(result.summary).toMatch(/none are valid manual-count CSVs/i);
+    expect(result.ok).toBe(true);
+    expect(result.plottableCsv).toBe(1);
   });
 
   it("rejects folder when csv filenames use invalid project id format", () => {

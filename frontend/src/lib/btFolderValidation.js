@@ -161,21 +161,22 @@ export function validateBtFolderStructure(fileItems, options = {}) {
     else if (isBtLocationsListPath(row.generatedPath)) plottableExcel += 1;
   }
 
-  if (plottableCsv === 0) {
-    const malformedProjectIds = findCsvFilesWithMalformedProjectId(fileItems);
-    if (malformedProjectIds.length > 0) {
-      const alert = formatMalformedProjectIdAlert(malformedProjectIds);
-      return {
-        ok: false,
-        summary: alert.summary,
-        technical: alert.technical,
-        plottableCsv: 0,
-        plottableExcel,
-        csvFiles,
-        plan,
-      };
-    }
+  // Always block malformed YY-NNNNNN tokens, even when all-csv scope marks every .csv plottable.
+  const malformedProjectIds = findCsvFilesWithMalformedProjectId(fileItems);
+  if (malformedProjectIds.length > 0) {
+    const alert = formatMalformedProjectIdAlert(malformedProjectIds);
+    return {
+      ok: false,
+      summary: alert.summary,
+      technical: alert.technical,
+      plottableCsv: 0,
+      plottableExcel,
+      csvFiles,
+      plan,
+    };
+  }
 
+  if (plottableCsv === 0) {
     const csvHint =
       csvFiles > 0
         ? `${csvFiles} CSV file(s) were found, but none are valid manual-count CSVs for BT Upload.`
