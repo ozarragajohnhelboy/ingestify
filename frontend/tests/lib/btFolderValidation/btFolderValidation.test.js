@@ -7,6 +7,7 @@ import {
   formatCsvValidationAlert,
   formatDuplicateContentAlert,
   formatLocalCsvValidationAlert,
+  formatMalformedProjectIdAlert,
   plottableCsvUploadRows,
   readFileBase64Limited,
   validateAllPlottableCsvs,
@@ -201,6 +202,11 @@ describe("formatCsvValidationAlert", () => {
     expect(alert.technical).toContain("bad.csv");
   });
 
+  it("returns null when all results ok or missing", () => {
+    expect(formatCsvValidationAlert(null)).toBeNull();
+    expect(formatCsvValidationAlert({ results: [{ object_name: "a.csv", ok: true, errors: [] }] })).toBeNull();
+  });
+
   it("uses default error text and truncates long result lists", () => {
     const results = Array.from({ length: 6 }, (_, i) => ({
       object_name: `Cars/bad-${i}.csv`,
@@ -210,6 +216,29 @@ describe("formatCsvValidationAlert", () => {
     const alert = formatCsvValidationAlert({ results });
     expect(alert.summary).toMatch(/\+1 more/);
     expect(alert.technical).toContain("Invalid CSV");
+  });
+});
+
+describe("formatMalformedProjectIdAlert", () => {
+  it("returns null for empty rows", () => {
+    expect(formatMalformedProjectIdAlert([])).toBeNull();
+    expect(formatMalformedProjectIdAlert(null)).toBeNull();
+  });
+
+  it("formats singular and truncated lists", () => {
+    const one = formatMalformedProjectIdAlert([
+      { fileName: "26-30014 Cars-001.csv", projectIdHint: "26-30014", relativePath: "a.csv" },
+    ]);
+    expect(one.summary).toMatch(/1 CSV file has/);
+    const many = formatMalformedProjectIdAlert(
+      Array.from({ length: 10 }, (_, i) => ({
+        fileName: `26-3001${i} Cars-001.csv`,
+        projectIdHint: `26-3001${i}`,
+        relativePath: `f${i}.csv`,
+      }))
+    );
+    expect(many.summary).toMatch(/10 CSV files have/);
+    expect(many.technical).toMatch(/\+2 more/);
   });
 });
 

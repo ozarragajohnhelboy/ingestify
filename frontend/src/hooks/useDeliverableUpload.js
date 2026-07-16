@@ -321,6 +321,7 @@ export function useDeliverableUpload({
     detectRequestRef.current += 1;
     setFolderLabel("");
     setFileItems([]);
+    setProjectId("");
     resetUploadSession();
   };
 

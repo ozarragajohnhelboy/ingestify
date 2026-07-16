@@ -4,6 +4,14 @@ import {
   BT_FLOW_COMPARE_ENABLED,
   BT_GCS_APPEND_ON_REUPLOAD,
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
+  SIDEBAR_NAV_ENABLED,
+  SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
+  SIDEBAR_NAV_TAB_DEFS,
+  SIDEBAR_TAB_DATA_ANALYTICS_ENABLED,
+  SIDEBAR_TAB_DELIVERABLE_ENABLED,
+  SIDEBAR_TAB_RAW_FILES_ENABLED,
+  getEnabledSidebarNavTabs,
+  isSidebarNavTabEnabled,
 } from "@/lib/featureFlags.js";
 
 describe("featureFlags", () => {
@@ -15,5 +23,29 @@ describe("featureFlags", () => {
 
   it("derives post-upload minimal UI from DB check / data visual flags", () => {
     expect(typeof BT_POST_UPLOAD_MINIMAL_UI_ENABLED).toBe("boolean");
+  });
+
+  it("exposes sidebar master and per-tab flags", () => {
+    expect(typeof SIDEBAR_NAV_ENABLED).toBe("boolean");
+    expect(typeof SIDEBAR_NAV_RETAIN_PAGE_ENABLED).toBe("boolean");
+    expect(typeof SIDEBAR_TAB_RAW_FILES_ENABLED).toBe("boolean");
+    expect(typeof SIDEBAR_TAB_DELIVERABLE_ENABLED).toBe("boolean");
+    expect(typeof SIDEBAR_TAB_DATA_ANALYTICS_ENABLED).toBe("boolean");
+    expect(Array.isArray(SIDEBAR_NAV_TAB_DEFS)).toBe(true);
+    expect(SIDEBAR_NAV_TAB_DEFS.every((tab) => tab.id && tab.label)).toBe(true);
+  });
+
+  it("resolves enabled sidebar tabs from registry", () => {
+    const tabs = getEnabledSidebarNavTabs();
+    if (!SIDEBAR_NAV_ENABLED) {
+      expect(tabs).toEqual([]);
+      expect(isSidebarNavTabEnabled("raw")).toBe(false);
+      return;
+    }
+    expect(tabs.every((tab) => tab.enabled)).toBe(true);
+    expect(isSidebarNavTabEnabled("raw")).toBe(SIDEBAR_TAB_RAW_FILES_ENABLED);
+    expect(isSidebarNavTabEnabled("deliverable")).toBe(SIDEBAR_TAB_DELIVERABLE_ENABLED);
+    expect(isSidebarNavTabEnabled("analytics")).toBe(SIDEBAR_TAB_DATA_ANALYTICS_ENABLED);
+    expect(isSidebarNavTabEnabled("missing")).toBe(false);
   });
 });

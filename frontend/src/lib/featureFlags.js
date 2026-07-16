@@ -27,11 +27,69 @@ export const METROCOUNT_ANALYTICS_ENABLED = true;
 /** Metrocount analytics chart type selector options (false = default chart types only). */
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
-/** Top-level unified DB analytics explorer tab. */
+/** Final deliverable upload feature (files only → tbl_deliverable). */
+export const DELIVERABLE_UPLOAD_ENABLED = true;
+
+/** Unified DB analytics explorer feature. */
 export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
 
-/** Final deliverable upload tab (files only → tbl_deliverable). */
-export const DELIVERABLE_UPLOAD_ENABLED = true;
+/**
+ * Left tools sidebar — master switch.
+ * When false, the entire sidebar is hidden (per-tab flags are ignored).
+ */
+export const SIDEBAR_NAV_ENABLED = true;
+
+/**
+ * When true, switching sidebar modules keeps each module’s page/state
+ * (e.g. return to Raw Files still shows the TRJ/BT form you left).
+ * When false, switching clears and resets (previous behavior).
+ */
+export const SIDEBAR_NAV_RETAIN_PAGE_ENABLED = true;
+
+/**
+ * Per-tab switches inside the sidebar.
+ * Add a new entry here when introducing another sidebar destination.
+ * Feature capability flags (above) still gate the underlying workflows.
+ */
+export const SIDEBAR_TAB_RAW_FILES_ENABLED = true;
+export const SIDEBAR_TAB_DELIVERABLE_ENABLED = DELIVERABLE_UPLOAD_ENABLED;
+export const SIDEBAR_TAB_DATA_ANALYTICS_ENABLED = DATA_ANALYTICS_EXPLORER_ENABLED;
+
+/**
+ * Sidebar tab registry (order = display order).
+ * To add a tab: set a SIDEBAR_TAB_* flag, then append a def here.
+ */
+export const SIDEBAR_NAV_TAB_DEFS = [
+  {
+    id: "raw",
+    label: "Raw Files",
+    title: "Raw Files Upload — local or cloud source routing",
+    enabled: SIDEBAR_TAB_RAW_FILES_ENABLED,
+  },
+  {
+    id: "deliverable",
+    label: "Deliverable",
+    title: "Final Deliverable — register deliverable files",
+    enabled: SIDEBAR_TAB_DELIVERABLE_ENABLED,
+  },
+  {
+    id: "analytics",
+    label: "Analytics",
+    title: "Data Analytics Explorer",
+    enabled: SIDEBAR_TAB_DATA_ANALYTICS_ENABLED,
+  },
+];
+
+/** Visible sidebar tabs when the sidebar shell is on. */
+export function getEnabledSidebarNavTabs() {
+  if (!SIDEBAR_NAV_ENABLED) return [];
+  return SIDEBAR_NAV_TAB_DEFS.filter((tab) => tab.enabled);
+}
+
+/** Whether a specific sidebar tab id is available. */
+export function isSidebarNavTabEnabled(tabId) {
+  return getEnabledSidebarNavTabs().some((tab) => tab.id === tabId);
+}
 
 /**
  * MetroCount analytics export formats.

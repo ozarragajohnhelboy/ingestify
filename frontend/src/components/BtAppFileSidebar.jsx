@@ -47,7 +47,7 @@ function FileExplorerBurger({ open, onToggle, d }) {
       aria-expanded={open}
       aria-label={open ? "Hide file explorer" : "Show file explorer"}
       title={open ? "Hide file explorer" : "Show file explorer"}
-      className={`fixed left-3 top-3 z-[60] flex h-8 w-8 items-center justify-center rounded-lg border shadow-md transition-colors ${
+      className={`fixed left-[calc(var(--bt-tools-nav-w,0px)+0.75rem)] top-3 z-[60] flex h-8 w-8 items-center justify-center rounded-lg border shadow-md transition-[left] duration-200 ${
         d
           ? "border-[#1e3052] bg-[#081020] text-slate-300 hover:bg-[#1e3052]/80 hover:text-white"
           : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
@@ -141,8 +141,11 @@ export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
   return (
     <BtAppFileSidebarContext.Provider value={value}>
       <div
-        className={`flex min-h-screen transition-colors duration-300 ${bgClass}`}
-        style={{ ["--bt-file-sidebar-w"]: `${panelWidth}px` }}
+        className={`flex min-h-screen transition-[margin-left,colors] duration-200 ease-out ${bgClass}`}
+        style={{
+          ["--bt-file-sidebar-w"]: `${panelWidth}px`,
+          marginLeft: "var(--bt-tools-nav-w, 0px)",
+        }}
       >
         <div
           className={`relative sticky top-0 z-40 h-screen shrink-0 overflow-hidden ${
