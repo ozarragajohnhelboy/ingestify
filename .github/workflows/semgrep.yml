@@ -76,9 +76,7 @@ jobs:
             exit 1
           fi
 
-          ERROR_COUNT="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
-          echo "## Semgrep PR Guard" >> "$GITHUB_STEP_SUMMARY"
-          echo "- ERROR findings: $ERROR_COUNT" >> "$GITHUB_STEP_SUMMARY"
+            ERROR_COUNT="$(python3 scripts/ci/security_summary.py semgrep-guard "$REPORT" "$GITHUB_STEP_SUMMARY")"
           test "$ERROR_COUNT" -eq 0
 
       - name: Upload Semgrep Reports
@@ -192,37 +190,31 @@ jobs:
       - name: Publish Semgrep Summary
         run: |
           set -e
-          REPORT="reports/semgrep-quality.json"
+          SECURITY_REPORT="reports/semgrep-security.json"
+          QUALITY_REPORT="reports/semgrep-quality.json"
           TRIVY_REPORT="reports/trivy.json"
 
-          if [ -f "$REPORT" ]; then
-            TOTAL="$(grep -c '"check_id"' "$REPORT" || true)"
-            ERRORS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
-            WARNINGS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"WARNING"' "$REPORT" || true)"
-            INFOS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"INFO"' "$REPORT" || true)"
-
-            {
-              echo "## Semgrep Code Quality Summary"
-              echo "- Total findings: $TOTAL"
-              echo "- ERROR: $ERRORS"
-              echo "- WARNING: $WARNINGS"
-              echo "- INFO: $INFOS"
-            } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$SECURITY_REPORT" ]; then
+            python3 scripts/ci/security_summary.py semgrep-summary "$SECURITY_REPORT" "$GITHUB_STEP_SUMMARY" "Semgrep Security Summary" "blocking"
           else
             {
+              echo "## Semgrep Security Summary"
+              echo "- Security report not available."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ -f "$QUALITY_REPORT" ]; then
+            python3 scripts/ci/security_summary.py semgrep-summary "$QUALITY_REPORT" "$GITHUB_STEP_SUMMARY" "Semgrep Code Quality Summary" "quality"
+          else
+            {
+              echo ""
               echo "## Semgrep Code Quality Summary"
               echo "- Quality scan is skipped on pull requests for faster feedback."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
           if [ -f "$TRIVY_REPORT" ]; then
-            TRIVY_HIGH="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"HIGH"' "$TRIVY_REPORT" || true)"
-            TRIVY_CRITICAL="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"CRITICAL"' "$TRIVY_REPORT" || true)"
-            {
-              echo "## Trivy Summary"
-              echo "- CRITICAL: $TRIVY_CRITICAL"
-              echo "- HIGH: $TRIVY_HIGH"
-            } >> "$GITHUB_STEP_SUMMARY"
+            python3 scripts/ci/security_summary.py trivy-summary "$TRIVY_REPORT" "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload Combined Reports
