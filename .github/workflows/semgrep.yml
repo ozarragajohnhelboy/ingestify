@@ -1,29 +1,70 @@
-name: "Security & Quality Scan (Semgrep)"
+name: "Code Scanning, Quality & Security (Semgrep)"
 
 on:
   push:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  schedule:
+    - cron: '20 4 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
+  security-events: write
+  actions: read
+
+concurrency:
+  group: semgrep-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   semgrep-scan:
     name: Semgrep OSS Scan
     runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run Semgrep Local Scan
+      - name: Run Semgrep Security Scan (SARIF)
+        id: semgrep_security
         run: |
-          echo "===== Launching Semgrep OSS Scan ====="
-          
-          # Switched to public, free open-source ruleset paths to bypass the 404 auth error
+          set -e
+          echo "===== Launching Semgrep Security Scan ====="
+          mkdir -p reports
+
+          # Security-focused rules for SAST, secrets, and container hardening.
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            returntocorp/semgrep:1.109.0 \
+            semgrep scan \
+              --config=p/security-audit \
+              --config=p/owasp-top-ten \
+              --config=p/secrets \
+              --config=p/dockerfile \
+              --config=p/python \
+              --config=p/javascript \
+              --sarif \
+              --output=/src/reports/semgrep-security.sarif \
+              --error \
+              --severity=ERROR
+
+      - name: Upload Security Findings To GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: reports/semgrep-security.sarif
+          category: semgrep-security
+
+      - name: Run Semgrep Code Quality Scan (JSON)
+        if: always()
+        id: semgrep_quality
+        run: |
+          set -e
+          echo "===== Launching Semgrep Code Quality Scan ====="
+
           docker run --rm \
             -v "${{ github.workspace }}:/src" \
             returntocorp/semgrep:1.109.0 \
@@ -31,4 +72,44 @@ jobs:
               --config=p/default \
               --config=p/python \
               --config=p/javascript \
-              --error --severity=ERROR
+              --json \
+              --output=/src/reports/semgrep-quality.json \
+              --severity=WARNING
+
+      - name: Publish Semgrep Summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = Path("reports/semgrep-quality.json")
+          if not report.exists():
+              print("Semgrep quality report missing.")
+              raise SystemExit(0)
+
+          data = json.loads(report.read_text(encoding="utf-8"))
+          results = data.get("results", [])
+          counts = {"ERROR": 0, "WARNING": 0, "INFO": 0}
+          for r in results:
+              sev = (r.get("extra", {}).get("severity") or "INFO").upper()
+              counts[sev] = counts.get(sev, 0) + 1
+
+          summary = Path("$GITHUB_STEP_SUMMARY")
+          with summary.open("a", encoding="utf-8") as f:
+              f.write("## Semgrep Code Quality Summary\n")
+              f.write(f"- Total findings: {len(results)}\\n")
+              f.write(f"- ERROR: {counts.get('ERROR', 0)}\\n")
+              f.write(f"- WARNING: {counts.get('WARNING', 0)}\\n")
+              f.write(f"- INFO: {counts.get('INFO', 0)}\\n")
+          PY
+
+      - name: Upload Semgrep Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-reports-${{ github.sha }}
+          path: |
+            reports/semgrep-security.sarif
+            reports/semgrep-quality.json
+          if-no-files-found: warn
