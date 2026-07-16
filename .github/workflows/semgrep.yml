@@ -70,6 +70,12 @@ jobs:
         run: |
           set -e
           REPORT="reports/semgrep-security.json"
+
+          if [ ! -f "$REPORT" ]; then
+            echo "Semgrep report missing: $REPORT"
+            exit 1
+          fi
+
           ERROR_COUNT="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
           echo "## Semgrep PR Guard" >> "$GITHUB_STEP_SUMMARY"
           echo "- ERROR findings: $ERROR_COUNT" >> "$GITHUB_STEP_SUMMARY"
@@ -99,7 +105,9 @@ jobs:
         run: |
           set -e
           echo "===== Launching Trivy Filesystem Scan ====="
+          mkdir -p reports
 
+          set +e
           docker run --rm \
             -v "${{ github.workspace }}:/src" \
             aquasec/trivy:0.57.1 \
@@ -110,12 +118,30 @@ jobs:
             --format json \
             --output /src/reports/trivy.json \
             --exit-code 0
+          SCAN_EXIT=$?
+          set -e
+
+          echo "scan_exit=$SCAN_EXIT" >> "$GITHUB_OUTPUT"
+
+          if [ "$SCAN_EXIT" -ne 0 ]; then
+            echo "Trivy scan command failed with exit code $SCAN_EXIT."
+          fi
 
       - name: PR Guard - Block on Trivy HIGH/CRITICAL findings
         if: github.event_name == 'pull_request'
         run: |
           set -e
           REPORT="reports/trivy.json"
+
+          if [ "${{ steps.trivy_scan.outputs.scan_exit }}" != "0" ]; then
+            echo "Trivy scan did not complete successfully (exit=${{ steps.trivy_scan.outputs.scan_exit }})."
+            exit 1
+          fi
+
+          if [ ! -f "$REPORT" ]; then
+            echo "Trivy report missing: $REPORT"
+            exit 1
+          fi
 
           HIGH_COUNT="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"HIGH"' "$REPORT" || true)"
           CRITICAL_COUNT="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"CRITICAL"' "$REPORT" || true)"
@@ -150,13 +176,15 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Download Semgrep Reports
-        uses: actions/download-artifact@v4
+        continue-on-error: true
+        uses: actions/download-artifact@v5
         with:
           name: semgrep-reports-${{ github.sha }}
           path: reports
 
       - name: Download Trivy Reports
-        uses: actions/download-artifact@v4
+        continue-on-error: true
+        uses: actions/download-artifact@v5
         with:
           name: trivy-reports-${{ github.sha }}
           path: reports
