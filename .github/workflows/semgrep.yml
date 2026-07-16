@@ -52,11 +52,23 @@ jobs:
               --severity=ERROR
 
       - name: Upload Security Findings To GitHub Code Scanning
+        id: upload_sarif
         if: always()
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: reports/semgrep-security.sarif
           category: semgrep-security
+
+      - name: Note when Code Scanning is unavailable
+        if: always() && steps.upload_sarif.outcome != 'success'
+        run: |
+          {
+            echo "## Code Scanning Upload"
+            echo "- SARIF upload was skipped or failed."
+            echo "- Common cause: GitHub Code Security / Code Scanning is not enabled for this repository."
+            echo "- Semgrep scans still ran, and reports are available in workflow artifacts."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run Semgrep Code Quality Scan (JSON)
         if: always()
@@ -79,30 +91,29 @@ jobs:
       - name: Publish Semgrep Summary
         if: always()
         run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
+          set -e
+          REPORT="reports/semgrep-quality.json"
 
-          report = Path("reports/semgrep-quality.json")
-          if not report.exists():
-              print("Semgrep quality report missing.")
-              raise SystemExit(0)
+          if [ ! -f "$REPORT" ]; then
+            {
+              echo "## Semgrep Code Quality Summary"
+              echo "- Quality report not generated."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
-          data = json.loads(report.read_text(encoding="utf-8"))
-          results = data.get("results", [])
-          counts = {"ERROR": 0, "WARNING": 0, "INFO": 0}
-          for r in results:
-              sev = (r.get("extra", {}).get("severity") or "INFO").upper()
-              counts[sev] = counts.get(sev, 0) + 1
+          TOTAL="$(grep -c '"check_id"' "$REPORT" || true)"
+          ERRORS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
+          WARNINGS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"WARNING"' "$REPORT" || true)"
+          INFOS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"INFO"' "$REPORT" || true)"
 
-          summary = Path("$GITHUB_STEP_SUMMARY")
-          with summary.open("a", encoding="utf-8") as f:
-              f.write("## Semgrep Code Quality Summary\n")
-              f.write(f"- Total findings: {len(results)}\\n")
-              f.write(f"- ERROR: {counts.get('ERROR', 0)}\\n")
-              f.write(f"- WARNING: {counts.get('WARNING', 0)}\\n")
-              f.write(f"- INFO: {counts.get('INFO', 0)}\\n")
-          PY
+          {
+            echo "## Semgrep Code Quality Summary"
+            echo "- Total findings: $TOTAL"
+            echo "- ERROR: $ERRORS"
+            echo "- WARNING: $WARNINGS"
+            echo "- INFO: $INFOS"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Semgrep Reports
         if: always()
