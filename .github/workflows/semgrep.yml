@@ -177,14 +177,14 @@ jobs:
 
       - name: Download Semgrep Reports
         continue-on-error: true
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: semgrep-reports-${{ github.sha }}
           path: reports
 
       - name: Download Trivy Reports
         continue-on-error: true
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: trivy-reports-${{ github.sha }}
           path: reports
