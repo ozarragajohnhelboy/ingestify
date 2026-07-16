@@ -76,9 +76,43 @@ jobs:
             exit 1
           fi
 
-          ERROR_COUNT="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
-          echo "## Semgrep PR Guard" >> "$GITHUB_STEP_SUMMARY"
-          echo "- ERROR findings: $ERROR_COUNT" >> "$GITHUB_STEP_SUMMARY"
+          ERROR_COUNT="$(python3 - "$REPORT" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+
+          report_path = sys.argv[1]
+          summary_path = sys.argv[2]
+
+          with open(report_path, encoding="utf-8") as fh:
+              report = json.load(fh)
+
+          results = report.get("results", [])
+          errors = [
+              finding
+              for finding in results
+              if (finding.get("extra") or {}).get("severity", "").upper() == "ERROR"
+          ]
+
+          with open(summary_path, "a", encoding="utf-8") as out:
+              out.write("## Semgrep PR Guard\\n")
+              out.write(f"- ERROR findings: {len(errors)}\\n")
+              if errors:
+                  out.write("\\nTop ERROR findings (up to 20):\\n\\n")
+                  out.write("| Severity | Rule | File | Message |\\n")
+                  out.write("|---|---|---|---|\\n")
+                  for finding in errors[:20]:
+                      extra = finding.get("extra") or {}
+                      severity = (extra.get("severity") or "UNKNOWN").upper()
+                      rule = finding.get("check_id") or "unknown-rule"
+                      path = finding.get("path") or "unknown-path"
+                      message = (extra.get("message") or "").replace("\\n", " ").replace("|", "\\\\|").strip()
+                      if len(message) > 180:
+                          message = message[:177] + "..."
+                      out.write(f"| {severity} | {rule} | {path} | {message} |\\n")
+
+          print(len(errors))
+          PY
+          )"
           test "$ERROR_COUNT" -eq 0
 
       - name: Upload Semgrep Reports
@@ -192,37 +226,174 @@ jobs:
       - name: Publish Semgrep Summary
         run: |
           set -e
-          REPORT="reports/semgrep-quality.json"
+          SECURITY_REPORT="reports/semgrep-security.json"
+          QUALITY_REPORT="reports/semgrep-quality.json"
           TRIVY_REPORT="reports/trivy.json"
 
-          if [ -f "$REPORT" ]; then
-            TOTAL="$(grep -c '"check_id"' "$REPORT" || true)"
-            ERRORS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
-            WARNINGS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"WARNING"' "$REPORT" || true)"
-            INFOS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"INFO"' "$REPORT" || true)"
+          if [ -f "$SECURITY_REPORT" ]; then
+            python3 - "$SECURITY_REPORT" "$GITHUB_STEP_SUMMARY" <<'PY'
+            import json
+            import sys
 
-            {
-              echo "## Semgrep Code Quality Summary"
-              echo "- Total findings: $TOTAL"
-              echo "- ERROR: $ERRORS"
-              echo "- WARNING: $WARNINGS"
-              echo "- INFO: $INFOS"
-            } >> "$GITHUB_STEP_SUMMARY"
+            report_path = sys.argv[1]
+            summary_path = sys.argv[2]
+
+            with open(report_path, encoding="utf-8") as fh:
+              report = json.load(fh)
+
+            results = report.get("results", [])
+            counts = {"ERROR": 0, "WARNING": 0, "INFO": 0}
+            for finding in results:
+              severity = (finding.get("extra") or {}).get("severity", "").upper()
+              if severity in counts:
+                counts[severity] += 1
+
+            with open(summary_path, "a", encoding="utf-8") as out:
+              out.write("## Semgrep Security Summary\\n")
+              out.write(f"- Total findings: {len(results)}\\n")
+              out.write(f"- ERROR: {counts['ERROR']}\\n")
+              out.write(f"- WARNING: {counts['WARNING']}\\n")
+              out.write(f"- INFO: {counts['INFO']}\\n")
+
+              blocking = [
+                finding
+                for finding in results
+                if (finding.get("extra") or {}).get("severity", "").upper() == "ERROR"
+              ]
+              if blocking:
+                out.write("\\nTop blocking findings (up to 20):\\n\\n")
+                out.write("| Rule | File | Message |\\n")
+                out.write("|---|---|---|\\n")
+                for finding in blocking[:20]:
+                  rule = finding.get("check_id") or "unknown-rule"
+                  path = finding.get("path") or "unknown-path"
+                  message = ((finding.get("extra") or {}).get("message") or "").replace("\\n", " ").replace("|", "\\\\|").strip()
+                  if len(message) > 180:
+                    message = message[:177] + "..."
+                  out.write(f"| {rule} | {path} | {message} |\\n")
+            PY
           else
             {
+              echo "## Semgrep Security Summary"
+              echo "- Security report not available."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ -f "$QUALITY_REPORT" ]; then
+            python3 - "$QUALITY_REPORT" "$GITHUB_STEP_SUMMARY" <<'PY'
+            import json
+            import sys
+
+            report_path = sys.argv[1]
+            summary_path = sys.argv[2]
+
+            with open(report_path, encoding="utf-8") as fh:
+              report = json.load(fh)
+
+            results = report.get("results", [])
+            counts = {"ERROR": 0, "WARNING": 0, "INFO": 0}
+            for finding in results:
+              severity = (finding.get("extra") or {}).get("severity", "").upper()
+              if severity in counts:
+                counts[severity] += 1
+
+            with open(summary_path, "a", encoding="utf-8") as out:
+              out.write("\\n## Semgrep Code Quality Summary\\n")
+              out.write(f"- Total findings: {len(results)}\\n")
+              out.write(f"- ERROR: {counts['ERROR']}\\n")
+              out.write(f"- WARNING: {counts['WARNING']}\\n")
+              out.write(f"- INFO: {counts['INFO']}\\n")
+
+              top = [
+                finding
+                for finding in results
+                if (finding.get("extra") or {}).get("severity", "").upper() in {"ERROR", "WARNING"}
+              ]
+              if top:
+                out.write("\\nTop quality findings (up to 15):\\n\\n")
+                out.write("| Severity | Rule | File | Message |\\n")
+                out.write("|---|---|---|---|\\n")
+                for finding in top[:15]:
+                  extra = finding.get("extra") or {}
+                  severity = (extra.get("severity") or "UNKNOWN").upper()
+                  rule = finding.get("check_id") or "unknown-rule"
+                  path = finding.get("path") or "unknown-path"
+                  message = (extra.get("message") or "").replace("\\n", " ").replace("|", "\\\\|").strip()
+                  if len(message) > 180:
+                    message = message[:177] + "..."
+                  out.write(f"| {severity} | {rule} | {path} | {message} |\\n")
+            PY
+          else
+            {
+              echo ""
               echo "## Semgrep Code Quality Summary"
               echo "- Quality scan is skipped on pull requests for faster feedback."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
           if [ -f "$TRIVY_REPORT" ]; then
-            TRIVY_HIGH="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"HIGH"' "$TRIVY_REPORT" || true)"
-            TRIVY_CRITICAL="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"CRITICAL"' "$TRIVY_REPORT" || true)"
-            {
-              echo "## Trivy Summary"
-              echo "- CRITICAL: $TRIVY_CRITICAL"
-              echo "- HIGH: $TRIVY_HIGH"
-            } >> "$GITHUB_STEP_SUMMARY"
+            python3 - "$TRIVY_REPORT" "$GITHUB_STEP_SUMMARY" <<'PY'
+            import json
+            import sys
+
+            report_path = sys.argv[1]
+            summary_path = sys.argv[2]
+
+            with open(report_path, encoding="utf-8") as fh:
+              report = json.load(fh)
+
+            rows = []
+            for result in report.get("Results", []):
+              target = result.get("Target") or "unknown-target"
+
+              for vuln in result.get("Vulnerabilities") or []:
+                severity = (vuln.get("Severity") or "").upper()
+                if severity in {"CRITICAL", "HIGH"}:
+                  rows.append({
+                    "severity": severity,
+                    "kind": "vulnerability",
+                    "id": vuln.get("VulnerabilityID") or "unknown-id",
+                    "target": target,
+                    "package": vuln.get("PkgName") or "-",
+                    "fixed": vuln.get("FixedVersion") or "-",
+                    "title": vuln.get("Title") or "",
+                  })
+
+              for misconfig in result.get("Misconfigurations") or []:
+                severity = (misconfig.get("Severity") or "").upper()
+                if severity in {"CRITICAL", "HIGH"}:
+                  rows.append({
+                    "severity": severity,
+                    "kind": "misconfiguration",
+                    "id": misconfig.get("ID") or "unknown-id",
+                    "target": target,
+                    "package": "-",
+                    "fixed": "-",
+                    "title": misconfig.get("Title") or misconfig.get("Message") or "",
+                  })
+
+            critical = sum(1 for row in rows if row["severity"] == "CRITICAL")
+            high = sum(1 for row in rows if row["severity"] == "HIGH")
+
+            rows.sort(key=lambda row: (0 if row["severity"] == "CRITICAL" else 1, row["kind"], row["id"]))
+
+            with open(summary_path, "a", encoding="utf-8") as out:
+              out.write("\\n## Trivy Summary\\n")
+              out.write(f"- CRITICAL: {critical}\\n")
+              out.write(f"- HIGH: {high}\\n")
+
+              if rows:
+                out.write("\\nTop Trivy findings (up to 25):\\n\\n")
+                out.write("| Severity | Type | ID | Target | Package | Fixed Version | Title |\\n")
+                out.write("|---|---|---|---|---|---|---|\\n")
+                for row in rows[:25]:
+                  title = row["title"].replace("\\n", " ").replace("|", "\\\\|").strip()
+                  if len(title) > 180:
+                    title = title[:177] + "..."
+                  out.write(
+                    f"| {row['severity']} | {row['kind']} | {row['id']} | {row['target']} | {row['package']} | {row['fixed']} | {title} |\\n"
+                  )
+            PY
           fi
 
       - name: Upload Combined Reports
