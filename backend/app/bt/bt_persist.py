@@ -260,13 +260,15 @@ def _find_loc_id_by_index(conn: Any, proj_id: str, location_index: str) -> str |
     for idx in _location_index_lookup_values(location_index):
         if _dim_loc_has("loc_index"):
             row = conn.execute(
-                text(f"""  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+                text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+                    f"""
                     SELECT loc_id::text FROM dim_loc
                     WHERE proj_id = CAST(:pid AS uuid)
                       AND loc_index = :idx
                     {order_clause}
                     LIMIT 1
-                """),
+                    """
+                ),
                 {"pid": proj_id, "idx": idx},
             ).fetchone()
             if row:
@@ -274,13 +276,15 @@ def _find_loc_id_by_index(conn: Any, proj_id: str, location_index: str) -> str |
 
         if _dim_loc_has("payload"):
             row = conn.execute(
-                text(f"""  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+                text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+                    f"""
                     SELECT loc_id::text FROM dim_loc
                     WHERE proj_id = CAST(:pid AS uuid)
                       AND payload->>'location_index' = :idx
                     {order_clause}
                     LIMIT 1
-                """),
+                    """
+                ),
                 {"pid": proj_id, "idx": idx},
             ).fetchone()
             if row:

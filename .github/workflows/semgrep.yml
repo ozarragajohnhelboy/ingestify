@@ -113,6 +113,7 @@ jobs:
             --scanners vuln,secret,misconfig \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
+            --ignorefile /src/.trivyignore.yaml \
             --format json \
             --output /src/reports/trivy.json \
             --exit-code 0

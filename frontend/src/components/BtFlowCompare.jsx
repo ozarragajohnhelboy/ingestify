@@ -17,7 +17,7 @@ import {
   resolveFilesForPin,
   takeNextPinCode,
   extractLocIndexesFromFiles,
-  isPointInBounds,
+  isPointInScopeRadius,
 } from "../lib/flowCompareCore.js";
 
 /**
@@ -644,7 +644,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [pinNameEdits, setPinNameEdits] = useState({});
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
-  const locationScopeBoundsRef = useRef(null);
+  const locationScopeRef = useRef(null);
 
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -714,22 +714,36 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     releasedPinCodesRef.current = codes;
   }, []);
 
-  const handleAddPin = useCallback((lat, lng, { inScope = true } = {}) => {
+  const handleAddPin = useCallback((lat, lng, { inScope = true, code: preferredCode } = {}) => {
     const id = newMapPinId();
     setLabels((prevLabels) => {
-      const { code, remaining } = takeNextPinCode(prevLabels, releasedPinCodesRef.current);
-      syncReleasedPinCodes(remaining);
+      const preferred = String(preferredCode || "").trim();
+      let code;
+      let remaining = releasedPinCodesRef.current;
+      if (preferred) {
+        code = /^\d+$/.test(preferred)
+          ? String(parseInt(preferred, 10)).padStart(3, "0")
+          : preferred;
+        remaining = remaining.filter((c) => c !== code);
+        syncReleasedPinCodes(remaining);
+      } else {
+        const next = takeNextPinCode(prevLabels, releasedPinCodesRef.current);
+        code = next.code;
+        remaining = next.remaining;
+        syncReleasedPinCodes(remaining);
+      }
       setMapPins((prev) => [...prev, { id, lat, lng, inScope: inScope !== false }]);
       return { ...prevLabels, [id]: code };
     });
   }, [syncReleasedPinCodes]);
 
-  const handleScopeBoundsUpdated = useCallback((bounds) => {
-    locationScopeBoundsRef.current = bounds;
+  const handleScopeUpdated = useCallback((scope) => {
+    locationScopeRef.current = scope;
     setMapPins((prev) => {
       let changed = false;
       const next = prev.map((pin) => {
-        const inScope = !bounds || isPointInBounds(pin.lat, pin.lng, bounds);
+        const inScope = !scope
+          || isPointInScopeRadius(pin.lat, pin.lng, scope.center, scope.radiusMeters);
         if (pin.inScope !== inScope) changed = true;
         return pin.inScope === inScope ? pin : { ...pin, inScope };
       });
@@ -775,7 +789,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeKeys([]); setSelectedKeys([]);
     setPinNameEdits({});
     syncReleasedPinCodes([]);
-    locationScopeBoundsRef.current = null;
+    locationScopeRef.current = null;
     setShowClearConfirm(false);
     setActivePeriods(["AM"]);
     setFromMin(null);
@@ -1095,7 +1109,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             selectedKeys={selectedKeys}
             toggleNodeSelection={toggleNodeSelection}
             onAddPin={handleAddPin}
-            onScopeBoundsUpdated={handleScopeBoundsUpdated}
+            onScopeUpdated={handleScopeUpdated}
             onRemovePin={handleRemovePin}
             onPinNameChange={handlePinNameChange}
             iteratePairs={iteratePairs}

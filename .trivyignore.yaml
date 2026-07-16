@@ -1,0 +1,15 @@
+# Documented exceptions for Trivy Guard (HIGH/CRITICAL blockers).
+# Prefer fixing findings; only ignore when a real upgrade path is unavailable
+# or when the risk is accepted with compensating controls.
+
+misconfigurations:
+  # Apache reverse proxy must start as root to bind :80/:443, read the Kerberos
+  # keytab, and drop to the apache worker user via httpd.conf. See Dockerfile.
+  - id: DS002
+    paths:
+      - "deploy/apache/Dockerfile"
+    statement: httpd master needs root for privileged ports and keytab; workers drop to apache
+  - id: AVD-DS-0002
+    paths:
+      - "deploy/apache/Dockerfile"
+    statement: httpd master needs root for privileged ports and keytab; workers drop to apache
