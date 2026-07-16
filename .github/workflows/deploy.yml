@@ -136,7 +136,7 @@ jobs:
       - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
-          approvers: ozarragajohn
+          approvers: vradimayacyac09-rgb,jvill-nds,gsun-core
           minimum-approvals: 1
           issue-title: "Deploy ${{ github.sha }} to TEST"
           issue-body: "Review the DEV deployment, then comment 'approve' or 'deny'."
@@ -165,7 +165,7 @@ jobs:
       - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
-          approvers: ozarragajohn
+          approvers: vradimayacyac09-rgb,jvill-nds,gsun-core
           minimum-approvals: 1
           issue-title: "Deploy ${{ github.sha }} to UAT"
           issue-body: "Review the TEST deployment, then comment 'approve' or 'deny'."
