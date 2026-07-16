@@ -26,8 +26,9 @@ import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 
 const FLOW_COMPARE_HELP_LINES = [
-  "Select a Location.",
+  "Select a Location to zoom and auto-place a pin (All locations only zooms).",
   "Click the map to add numbered pins in the same order as the project's KMZ map.",
+  "Drag a pin to reposition it on the map.",
   "Choose a Period and Flow Type(s) to load traffic data.",
   "Click a pin to view its TMC details.",
   "Select two or more adjacent pins to use Iterate.",
@@ -86,9 +87,33 @@ const MAP_OPTIONS = {
 const PIN_W = 40;
 const PIN_H = 52;
 const POPUP_W = 260;
+/** Ignore tiny pointer jitter so a click still toggles the info box. */
+const PIN_DRAG_THRESHOLD_PX = 6;
+
 // Offset: container is POPUP_W wide, centered; pin tip (bottom of SVG) at lat/lng
 function getPinOffset() {
   return { x: -(POPUP_W / 2), y: -PIN_H };
+}
+
+/** Map container pixel → lat/lng (viewport linear approx; fine for pin drag). */
+function clientPointToLatLng(map, clientX, clientY) {
+  if (!map?.getBounds || !map?.getDiv) return null;
+  const bounds = map.getBounds();
+  const div = map.getDiv();
+  if (!bounds || !div) return null;
+  const ne = bounds.getNorthEast();
+  const sw = bounds.getSouthWest();
+  const rect = div.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const x = (clientX - rect.left) / rect.width;
+  const y = (clientY - rect.top) / rect.height;
+  if (x < 0 || x > 1 || y < 0 || y > 1) {
+    // Still allow drag slightly outside the map edge
+  }
+  return {
+    lat: ne.lat() - y * (ne.lat() - sw.lat()),
+    lng: sw.lng() + x * (ne.lng() - sw.lng()),
+  };
 }
 
 
@@ -115,6 +140,7 @@ function PinSVG({ fillColor }) {
 
 function PinMarker({
   pin,
+  map,
   values,
   visibleSlots,
   displayName,
@@ -122,6 +148,7 @@ function PinMarker({
   inScope = true,
   onNameChange,
   onValueChange,
+  onMove,
   checked,
   onCheckedChange,
   onRemove,
@@ -137,7 +164,9 @@ function PinMarker({
   /** Pixel offset while the info box is open; reset every time the pin is re-opened. */
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
+  const [pinDragging, setPinDragging] = useState(false);
   const dragSessionRef = useRef(null);
+  const pinDragRef = useRef(null);
 
   useEffect(() => {
     setEditName(displayName || pinCode || "");
@@ -180,6 +209,7 @@ function PinMarker({
 
   const handlePinToggle = (e) => {
     stopMapClick(e);
+    if (pinDragRef.current?.moved) return;
     onToggleOpen?.();
   };
 
@@ -224,11 +254,61 @@ function PinMarker({
     onInteractionEnd?.();
   };
 
+  const onPinBodyPointerDown = (e) => {
+    if (e.button != null && e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onInteractionStart?.();
+    pinDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+    };
+    setPinDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const onPinBodyPointerMove = (e) => {
+    const session = pinDragRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const dx = e.clientX - session.startX;
+    const dy = e.clientY - session.startY;
+    if (!session.moved && (Math.abs(dx) > PIN_DRAG_THRESHOLD_PX || Math.abs(dy) > PIN_DRAG_THRESHOLD_PX)) {
+      session.moved = true;
+    }
+    if (!session.moved) return;
+    const next = clientPointToLatLng(map, e.clientX, e.clientY);
+    if (next) onMove?.(next.lat, next.lng);
+  };
+
+  const onPinBodyPointerUp = (e) => {
+    const session = pinDragRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const wasDrag = session.moved;
+    pinDragRef.current = wasDrag ? { ...session, pointerId: null } : null;
+    setPinDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+    onInteractionEnd?.();
+    // Clear moved flag after click handler runs
+    if (wasDrag) {
+      window.setTimeout(() => {
+        if (pinDragRef.current && !pinDragRef.current.pointerId) pinDragRef.current = null;
+      }, 0);
+    }
+  };
+
   return (
     <OverlayView
       position={{ lat: pin.lat, lng: pin.lng }}
       mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
-      zIndex={isOpen ? zIndex + (dragging || isDragged ? 800 : 500) : zIndex}
+      zIndex={isOpen || pinDragging ? zIndex + (dragging || isDragged || pinDragging ? 800 : 500) : zIndex}
       getPixelPositionOffset={getPinOffset}
     >
       <div
@@ -407,15 +487,18 @@ function PinMarker({
             top: 0,
             transform: "translateX(-50%)",
             lineHeight: 0,
-            cursor: "pointer",
+            cursor: pinDragging ? "grabbing" : "grab",
           }}
-          onMouseDown={startPinInteraction}
-          onMouseUp={endPinInteraction}
+          onPointerDown={onPinBodyPointerDown}
+          onPointerMove={onPinBodyPointerMove}
+          onPointerUp={onPinBodyPointerUp}
+          onPointerCancel={onPinBodyPointerUp}
           onClick={handlePinToggle}
           role="button"
           tabIndex={0}
           aria-expanded={isOpen}
-          aria-label={isOpen ? "Close pin info" : "Open pin info"}
+          aria-label={isOpen ? "Close pin info" : "Open pin info — drag to move"}
+          title="Drag to move pin"
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -803,10 +886,12 @@ export default function BtFlowCompareMap({
     if (c) mapInstance.panTo(c);
   }, []);
 
-  const addPin = useCallback((lat, lng) => {
+  const addPin = useCallback((lat, lng, options = {}) => {
     const bounds = locationScopeBoundsRef.current;
-    const inScope = isPointInBounds(lat, lng, bounds);
-    onAddPin?.(lat, lng, { inScope });
+    const inScope = options.inScope != null
+      ? options.inScope !== false
+      : isPointInBounds(lat, lng, bounds);
+    onAddPin?.(lat, lng, { ...options, inScope });
     window.requestAnimationFrame(() => refreshOverlays(map));
     window.setTimeout(() => refreshOverlays(map), 50);
   }, [onAddPin, map, refreshOverlays]);
@@ -964,10 +1049,31 @@ export default function BtFlowCompareMap({
     if (coord) navigateMapTo(coord.lat, coord.lng, INTERSECTION_ZOOM);
   }, [allProjectCoords, fitMapToCoords, navigateMapTo, resolveCoordForKey]);
 
+  const autoPinForLocation = useCallback((key) => {
+    if (!key || key === ALL_LOCATIONS_KEY) return;
+    const coord = resolveCoordForKey(key);
+    if (!coord) return;
+    const loc = projectLocations.find((row) => locationRowKey(row) === key);
+    const code = normalizeLocIndex(loc?.loc_index) || normalizeLocIndex(key) || key;
+    addPin(coord.lat, coord.lng, { code });
+  }, [resolveCoordForKey, projectLocations, addPin]);
+
   const handleLocationSelect = useCallback((key) => {
     setSelectedLocationKey(key);
     focusProjectLocation(key);
-  }, [focusProjectLocation]);
+    if (key !== ALL_LOCATIONS_KEY) {
+      // Defer slightly so the map can pan/zoom before the pin appears.
+      window.requestAnimationFrame(() => autoPinForLocation(key));
+    }
+  }, [focusProjectLocation, autoPinForLocation]);
+
+  const handlePinMove = useCallback((pinId, lat, lng) => {
+    const bounds = locationScopeBoundsRef.current;
+    const inScope = isPointInBounds(lat, lng, bounds);
+    setPins((prev) => prev.map((pin) => (
+      pin.id === pinId ? { ...pin, lat, lng, inScope } : pin
+    )));
+  }, [setPins]);
 
   useEffect(() => {
     const pid = String(projectId || "").trim();
@@ -1198,6 +1304,7 @@ export default function BtFlowCompareMap({
               <PinMarker
                 key={pin.id}
                 pin={pin}
+                map={map}
                 zIndex={100 + index}
                 values={cells[pin.id]}
                 visibleSlots={nodeSlots[pin.id] || []}
@@ -1211,6 +1318,7 @@ export default function BtFlowCompareMap({
                     [pin.id]: { ...(prev[pin.id] || {}), [slotKey]: value },
                   }));
                 }}
+                onMove={(lat, lng) => handlePinMove(pin.id, lat, lng)}
                 checked={selectedKeys.includes(pin.id)}
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
                 isOpen={openPinIds.has(pin.id)}
@@ -1225,7 +1333,7 @@ export default function BtFlowCompareMap({
           </GoogleMap>
         )}
 
-        <div className="pointer-events-none absolute bottom-3 left-3 z-20">
+        <div className="pointer-events-none absolute bottom-3 right-3 z-20">
           <MapIteratePanel
             iteratePairs={iteratePairs}
             selectedCount={selectedKeys.length}

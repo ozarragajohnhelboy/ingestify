@@ -714,11 +714,24 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     releasedPinCodesRef.current = codes;
   }, []);
 
-  const handleAddPin = useCallback((lat, lng, { inScope = true } = {}) => {
+  const handleAddPin = useCallback((lat, lng, { inScope = true, code: preferredCode } = {}) => {
     const id = newMapPinId();
     setLabels((prevLabels) => {
-      const { code, remaining } = takeNextPinCode(prevLabels, releasedPinCodesRef.current);
-      syncReleasedPinCodes(remaining);
+      const preferred = String(preferredCode || "").trim();
+      let code;
+      let remaining = releasedPinCodesRef.current;
+      if (preferred) {
+        code = /^\d+$/.test(preferred)
+          ? String(parseInt(preferred, 10)).padStart(3, "0")
+          : preferred;
+        remaining = remaining.filter((c) => c !== code);
+        syncReleasedPinCodes(remaining);
+      } else {
+        const next = takeNextPinCode(prevLabels, releasedPinCodesRef.current);
+        code = next.code;
+        remaining = next.remaining;
+        syncReleasedPinCodes(remaining);
+      }
       setMapPins((prev) => [...prev, { id, lat, lng, inScope: inScope !== false }]);
       return { ...prevLabels, [id]: code };
     });
