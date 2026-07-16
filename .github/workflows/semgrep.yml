@@ -1,29 +1,60 @@
-name: "Security & Quality Scan (Semgrep)"
+name: "Security & Quality (Semgrep OSS)"
 
 on:
   push:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  schedule:
+    - cron: '20 4 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: semgrep-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  semgrep-scan:
-    name: Semgrep OSS Scan
+  semgrep-guard:
+    name: Semgrep Guard
     runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Run Semgrep Local Scan
+      - name: Run Semgrep Security Scan (JSON)
+        id: semgrep_security
         run: |
-          echo "===== Launching Semgrep OSS Scan ====="
-          
-          # Switched to public, free open-source ruleset paths to bypass the 404 auth error
+          set -e
+          echo "===== Launching Semgrep Security Scan ====="
+          mkdir -p reports
+
+          # Security-focused rules for SAST, secrets, and container hardening.
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            returntocorp/semgrep:1.109.0 \
+            semgrep scan \
+              --config=p/security-audit \
+              --config=p/owasp-top-ten \
+              --config=p/secrets \
+              --config=p/dockerfile \
+              --config=p/python \
+              --config=p/javascript \
+              --json \
+              --output=/src/reports/semgrep-security.json
+
+      - name: Run Semgrep Code Quality Scan (JSON)
+        if: github.event_name != 'pull_request'
+        id: semgrep_quality
+        run: |
+          set -e
+          echo "===== Launching Semgrep Code Quality Scan ====="
+
           docker run --rm \
             -v "${{ github.workspace }}:/src" \
             returntocorp/semgrep:1.109.0 \
@@ -31,4 +62,168 @@ jobs:
               --config=p/default \
               --config=p/python \
               --config=p/javascript \
-              --error --severity=ERROR
+              --json \
+              --output=/src/reports/semgrep-quality.json
+
+      - name: PR Guard - Block on Semgrep ERROR findings
+        if: github.event_name == 'pull_request'
+        run: |
+          set -e
+          REPORT="reports/semgrep-security.json"
+
+          if [ ! -f "$REPORT" ]; then
+            echo "Semgrep report missing: $REPORT"
+            exit 1
+          fi
+
+            ERROR_COUNT="$(python3 scripts/ci/security_summary.py semgrep-guard "$REPORT" "$GITHUB_STEP_SUMMARY")"
+          test "$ERROR_COUNT" -eq 0
+
+      - name: Upload Semgrep Reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: semgrep-reports-${{ github.sha }}
+          path: |
+            reports/semgrep-security.json
+            reports/semgrep-quality.json
+          if-no-files-found: warn
+
+  trivy-guard:
+    name: Trivy Guard
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Run Trivy Filesystem Scan (JSON)
+        id: trivy_scan
+        run: |
+          set -e
+          echo "===== Launching Trivy Filesystem Scan ====="
+          mkdir -p reports
+
+          set +e
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            aquasec/trivy:0.57.1 \
+            fs /src \
+            --scanners vuln,secret,misconfig \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --ignorefile /src/.trivyignore.yaml \
+            --format json \
+            --output /src/reports/trivy.json \
+            --exit-code 0
+          SCAN_EXIT=$?
+          set -e
+
+          echo "scan_exit=$SCAN_EXIT" >> "$GITHUB_OUTPUT"
+
+          if [ "$SCAN_EXIT" -ne 0 ]; then
+            echo "Trivy scan command failed with exit code $SCAN_EXIT."
+          fi
+
+      - name: PR Guard - Block on Trivy HIGH/CRITICAL findings
+        if: github.event_name == 'pull_request'
+        run: |
+          set -e
+          REPORT="reports/trivy.json"
+
+          if [ "${{ steps.trivy_scan.outputs.scan_exit }}" != "0" ]; then
+            echo "Trivy scan did not complete successfully (exit=${{ steps.trivy_scan.outputs.scan_exit }})."
+            exit 1
+          fi
+
+          if [ ! -f "$REPORT" ]; then
+            echo "Trivy report missing: $REPORT"
+            exit 1
+          fi
+
+          HIGH_COUNT="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"HIGH"' "$REPORT" || true)"
+          CRITICAL_COUNT="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"CRITICAL"' "$REPORT" || true)"
+          TOTAL_BLOCKING="$((HIGH_COUNT + CRITICAL_COUNT))"
+
+          {
+            echo "## Trivy PR Guard"
+            echo "- CRITICAL findings: $CRITICAL_COUNT"
+            echo "- HIGH findings: $HIGH_COUNT"
+            echo "- Total blocking findings: $TOTAL_BLOCKING"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          test "$TOTAL_BLOCKING" -eq 0
+
+      - name: Upload Trivy Reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: trivy-reports-${{ github.sha }}
+          path: reports/trivy.json
+          if-no-files-found: warn
+
+  security-summary:
+    name: Security Summary
+    needs: [semgrep-guard, trivy-guard]
+    if: always()
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download Semgrep Reports
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: semgrep-reports-${{ github.sha }}
+          path: reports
+
+      - name: Download Trivy Reports
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: trivy-reports-${{ github.sha }}
+          path: reports
+
+      - name: Publish Semgrep Summary
+        run: |
+          set -e
+          SECURITY_REPORT="reports/semgrep-security.json"
+          QUALITY_REPORT="reports/semgrep-quality.json"
+          TRIVY_REPORT="reports/trivy.json"
+
+          if [ -f "$SECURITY_REPORT" ]; then
+            python3 scripts/ci/security_summary.py semgrep-summary "$SECURITY_REPORT" "$GITHUB_STEP_SUMMARY" "Semgrep Security Summary" "blocking"
+          else
+            {
+              echo "## Semgrep Security Summary"
+              echo "- Security report not available."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ -f "$QUALITY_REPORT" ]; then
+            python3 scripts/ci/security_summary.py semgrep-summary "$QUALITY_REPORT" "$GITHUB_STEP_SUMMARY" "Semgrep Code Quality Summary" "quality"
+          else
+            {
+              echo ""
+              echo "## Semgrep Code Quality Summary"
+              echo "- Quality scan is skipped on pull requests for faster feedback."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ -f "$TRIVY_REPORT" ]; then
+            python3 scripts/ci/security_summary.py trivy-summary "$TRIVY_REPORT" "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Combined Reports
+        uses: actions/upload-artifact@v6
+        with:
+          name: security-reports-${{ github.sha }}
+          path: |
+            reports/semgrep-security.json
+            reports/semgrep-quality.json
+            reports/trivy.json
+          if-no-files-found: warn
