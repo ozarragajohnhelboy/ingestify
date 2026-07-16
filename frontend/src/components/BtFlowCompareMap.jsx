@@ -551,6 +551,7 @@ function ComparisonBadge({ badge, labelFor, d }) {
   const stackIndex = badge.stackIndex ?? 0;
   const rowH = 26;
   const tooltip = comparisonBadgeTooltip(badge, labelFor);
+  const [hover, setHover] = useState(false);
 
   return (
     <OverlayView
@@ -562,16 +563,38 @@ function ComparisonBadge({ badge, labelFor, d }) {
       })}
     >
       <div
-        className="whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-bold leading-tight shadow-lg"
-        style={{
-          ...comparisonBadgeStyle(badge.cmp.tone, d),
-          display: "inline-block",
-          boxShadow: "0 2px 8px rgba(0,0,0,0.35)",
-        }}
-        title={tooltip}
+        className="relative inline-block"
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
         onClick={(e) => e.stopPropagation()}
       >
-        {badge.cmp.text}
+        <div
+          className="whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-bold leading-tight shadow-lg transition-transform transition-shadow duration-100"
+          style={{
+            ...comparisonBadgeStyle(badge.cmp.tone, d),
+            display: "inline-block",
+            boxShadow: hover
+              ? "0 3px 12px rgba(0,0,0,0.5), 0 0 0 2px rgba(59,130,246,0.55)"
+              : "0 2px 8px rgba(0,0,0,0.35)",
+            transform: hover ? "scale(1.08)" : "scale(1)",
+            filter: hover ? "brightness(1.12)" : undefined,
+            cursor: "default",
+          }}
+        >
+          {badge.cmp.text}
+        </div>
+        {hover && tooltip ? (
+          <div
+            className={`pointer-events-none absolute left-1/2 bottom-full z-[90] mb-1.5 w-max max-w-[16rem] -translate-x-1/2 whitespace-pre-line rounded-md border px-2.5 py-1.5 text-left text-[11px] font-medium leading-snug shadow-xl ${
+              d
+                ? "border-[#1e3052] bg-[#0a1525] text-slate-100"
+                : "border-slate-200 bg-white text-slate-800"
+            }`}
+            role="tooltip"
+          >
+            {tooltip}
+          </div>
+        ) : null}
       </div>
     </OverlayView>
   );
