@@ -15,11 +15,11 @@ export const GENERATED_FOLDERS = [
 ];
 
 export const UPLOAD_TABS = [
-  { id: "bt", label: "BT Upload", short: "BT", subtitle: "" },
-  { id: "trj", label: "TRJ Upload", short: "TRJ", subtitle: "" },
-  { id: "metrocount", label: "Tube count .txt /.prn Upload", short: "PRN / TXT", subtitle: "" },
-  { id: "deliverable", label: "Final Deliverable Upload", short: "Deliverable", subtitle: "" },
-  { id: "analytics", label: "Data Analytics Explorer", short: "Data Analytics", subtitle: "" },
+  { id: "bt", label: "BT", short: "BT", subtitle: "Configure project and confirm the queued BT files" },
+  { id: "trj", label: "TRJ", short: "TRJ", subtitle: "Set project and location for TRJ processing" },
+  { id: "metrocount", label: "Tube count .txt /.prn", short: "PRN / TXT", subtitle: "Assign project scope and review queued tube-count files" },
+  { id: "deliverable", label: "Final Deliverable", short: "Deliverable", subtitle: "Upload deliverable files" },
+  { id: "analytics", label: "Data Analytics Explorer", short: "Data Analytics", subtitle: "Explore uploaded source data" },
 ];
 
 /** dim_proj.project_code placeholder when MetroCount upload has loc_index only (no project ID). */
