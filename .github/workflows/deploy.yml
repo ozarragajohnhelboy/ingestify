@@ -133,7 +133,6 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
-      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
           approvers: vradimayacyac09-rgb,jvill-nds,gsun-core
@@ -162,7 +161,6 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
-      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
           approvers: vradimayacyac09-rgb,jvill-nds,gsun-core
@@ -190,7 +188,6 @@ jobs:
       group: approve-prod-${{ github.ref }}
       cancel-in-progress: false
     steps:
-      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
       - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
