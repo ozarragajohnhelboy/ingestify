@@ -1,4 +1,4 @@
-name: "Code Scanning, Quality & Security (Semgrep)"
+name: "Security & Quality (Semgrep OSS)"
 
 on:
   push:
@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
   actions: read
 
 concurrency:
@@ -50,25 +49,6 @@ jobs:
               --output=/src/reports/semgrep-security.sarif \
               --error \
               --severity=ERROR
-
-      - name: Upload Security Findings To GitHub Code Scanning
-        id: upload_sarif
-        if: always()
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: reports/semgrep-security.sarif
-          category: semgrep-security
-
-      - name: Note when Code Scanning is unavailable
-        if: always() && steps.upload_sarif.outcome != 'success'
-        run: |
-          {
-            echo "## Code Scanning Upload"
-            echo "- SARIF upload was skipped or failed."
-            echo "- Common cause: GitHub Code Security / Code Scanning is not enabled for this repository."
-            echo "- Semgrep scans still ran, and reports are available in workflow artifacts."
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run Semgrep Code Quality Scan (JSON)
         if: always()
