@@ -51,6 +51,73 @@ function IconCollapse({ className, open }) {
   );
 }
 
+function ThemeModeToggle({ d, onToggle, compact = false }) {
+  const label = d ? "Switch to light mode" : "Switch to dark mode";
+
+  if (compact) {
+    return (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={d}
+        title={label}
+        aria-label={label}
+        onClick={onToggle}
+        className={`relative flex h-7 w-10 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-200 ${
+          d
+            ? "border-[#1e3052] bg-[#0a1525]"
+            : "border-[#c5d0de] bg-[#e4ebf4]"
+        }`}
+      >
+        <span
+          className={`pointer-events-none absolute top-0.5 flex h-5 w-5 items-center justify-center rounded-full shadow-sm transition-[left,right,background-color,color] duration-200 ${
+            d
+              ? "left-auto right-0.5 bg-slate-700 text-amber-300"
+              : "left-0.5 right-auto bg-white text-amber-500"
+          }`}
+        >
+          {d ? <MoonIcon /> : <SunIcon />}
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={d}
+      title={label}
+      aria-label={label}
+      onClick={onToggle}
+      className={`flex w-full shrink-0 items-center gap-1 rounded-full border p-1.5 transition-colors duration-200 ${
+        d ? "border-[#1e3052] bg-[#0a1525]" : "border-[#c5d0de] bg-white"
+      }`}
+    >
+      <span
+        className={`flex min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition-colors duration-200 ${
+          !d
+            ? "bg-amber-100 text-amber-800 shadow-sm"
+            : "text-slate-500"
+        }`}
+      >
+        <SunIcon />
+        Light
+      </span>
+      <span
+        className={`flex min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition-colors duration-200 ${
+          d
+            ? "bg-slate-700 text-slate-100 shadow-sm"
+            : "text-slate-500"
+        }`}
+      >
+        <MoonIcon />
+        Dark
+      </span>
+    </button>
+  );
+}
+
 const ICONS = {
   raw: IconRaw,
   deliverable: IconDeliverable,
@@ -189,54 +256,30 @@ export default function AppToolsSideNav({
       </nav>
 
       <div
-        className={`mt-auto flex h-[61px] shrink-0 items-center border-t px-2.5 ${
-          d ? "border-[#1e3052]" : "border-[#c5d0de]"
-        }`}
+        className={`mt-auto flex shrink-0 border-t ${
+          open
+            ? "flex-col items-stretch justify-center gap-2.5 px-3 py-3"
+            : "h-14 items-center justify-center px-2"
+        } ${d ? "border-[#1e3052]" : "border-[#c5d0de]"}`}
       >
         {open ? (
-          <div className="flex w-full items-center gap-2">
+          <>
             {userName ? (
               <span
-                className={`min-w-0 flex-1 truncate rounded-lg border px-2.5 py-2 text-sm font-semibold ${
+                className={`flex h-9 w-full min-w-0 items-center justify-center rounded-full border px-3 text-center text-xs font-semibold leading-none ${
                   d
                     ? "border-[#1e3052] bg-[#0a1525] text-slate-100"
                     : "border-[#c5d0de] bg-[#e4ebf4] text-slate-800"
                 }`}
                 title={userTitle || userName}
               >
-                {userName}
+                <span className="truncate">{userName}</span>
               </span>
-            ) : (
-              <span className="min-w-0 flex-1" />
-            )}
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              title={d ? "Switch to light mode" : "Switch to dark mode"}
-              aria-label={d ? "Switch to light mode" : "Switch to dark mode"}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-all duration-200 ${
-                d
-                  ? "border-[#1e3052] bg-[#0a1525] text-slate-300 hover:border-blue-600"
-                  : "border-[#c5d0de] bg-[#e4ebf4] text-slate-600 hover:border-blue-500"
-              }`}
-            >
-              {d ? <SunIcon /> : <MoonIcon />}
-            </button>
-          </div>
+            ) : null}
+            <ThemeModeToggle d={d} onToggle={onToggleTheme} />
+          </>
         ) : (
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            title={d ? "Switch to light mode" : "Switch to dark mode"}
-            aria-label={d ? "Switch to light mode" : "Switch to dark mode"}
-            className={`mx-auto flex h-9 w-9 items-center justify-center rounded-lg border transition-all duration-200 ${
-              d
-                ? "border-[#1e3052] bg-[#0a1525] text-slate-300 hover:border-blue-600"
-                : "border-[#c5d0de] bg-[#e4ebf4] text-slate-600 hover:border-blue-500"
-            }`}
-          >
-            {d ? <SunIcon /> : <MoonIcon />}
-          </button>
+          <ThemeModeToggle d={d} onToggle={onToggleTheme} compact />
         )}
       </div>
     </aside>

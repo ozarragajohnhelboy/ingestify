@@ -877,7 +877,7 @@ export default function App() {
         />
       ) : null}
 
-      <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`} style={APP_SHELL_STYLE}>
+      <main className={`${APP_SHELL} flex-1 py-8 pb-16 space-y-5`} style={APP_SHELL_STYLE}>
       {SIDEBAR_NAV_RETAIN_PAGE_ENABLED &&
       DATA_ANALYTICS_EXPLORER_ENABLED &&
       (isUnifiedAnalyticsTab || analyticsWorkspaceMounted) ? (
@@ -3287,14 +3287,14 @@ export default function App() {
       )}
       </main>
       <footer
-        className={`fixed bottom-0 right-0 z-20 h-[61px] border-t transition-[left] duration-200 ${u.theme.bg} ${
+        className={`fixed bottom-0 right-0 z-20 h-10 border-t transition-[left] duration-200 ${u.theme.bg} ${
           u.d ? "border-[#1e3052]" : "border-[#c5d0de]"
         }`}
         style={{ left: "calc(var(--bt-tools-nav-w, 0px) + var(--bt-file-sidebar-w, 0px))" }}
       >
         <div className={`${APP_SHELL} flex h-full items-center`} style={APP_SHELL_STYLE}>
           <div
-            className={`flex w-full flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between ${
+            className={`flex w-full flex-col gap-0.5 text-[11px] leading-tight sm:flex-row sm:items-center sm:justify-between ${
               u.d ? "text-slate-400" : "text-slate-500"
             }`}
           >
