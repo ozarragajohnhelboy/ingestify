@@ -17,7 +17,7 @@ import {
   resolveFilesForPin,
   takeNextPinCode,
   extractLocIndexesFromFiles,
-  isPointInBounds,
+  isPointInScopeRadius,
 } from "../lib/flowCompareCore.js";
 
 /**
@@ -644,7 +644,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [pinNameEdits, setPinNameEdits] = useState({});
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
-  const locationScopeBoundsRef = useRef(null);
+  const locationScopeRef = useRef(null);
 
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -737,12 +737,13 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     });
   }, [syncReleasedPinCodes]);
 
-  const handleScopeBoundsUpdated = useCallback((bounds) => {
-    locationScopeBoundsRef.current = bounds;
+  const handleScopeUpdated = useCallback((scope) => {
+    locationScopeRef.current = scope;
     setMapPins((prev) => {
       let changed = false;
       const next = prev.map((pin) => {
-        const inScope = !bounds || isPointInBounds(pin.lat, pin.lng, bounds);
+        const inScope = !scope
+          || isPointInScopeRadius(pin.lat, pin.lng, scope.center, scope.radiusMeters);
         if (pin.inScope !== inScope) changed = true;
         return pin.inScope === inScope ? pin : { ...pin, inScope };
       });
@@ -788,7 +789,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeKeys([]); setSelectedKeys([]);
     setPinNameEdits({});
     syncReleasedPinCodes([]);
-    locationScopeBoundsRef.current = null;
+    locationScopeRef.current = null;
     setShowClearConfirm(false);
     setActivePeriods(["AM"]);
     setFromMin(null);
@@ -1108,7 +1109,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             selectedKeys={selectedKeys}
             toggleNodeSelection={toggleNodeSelection}
             onAddPin={handleAddPin}
-            onScopeBoundsUpdated={handleScopeBoundsUpdated}
+            onScopeUpdated={handleScopeUpdated}
             onRemovePin={handleRemovePin}
             onPinNameChange={handlePinNameChange}
             iteratePairs={iteratePairs}

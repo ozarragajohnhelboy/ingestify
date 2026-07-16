@@ -1,21 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Circle,
   GoogleMap,
   OverlayView,
   useJsApiLoader,
 } from "@react-google-maps/api";
 import {
   buildLocationDisplayId,
+  centroidOfCoords,
   comparisonBadgeStyle,
   comparisonBadgeTooltip,
   computeMapComparisonBadges,
   buildGeocodeQuery,
-  boundsFromCoords,
+  defaultScopeRadiusMeters,
   DEFAULT_MAP_CENTER,
+  formatScopeRadiusLabel,
   intervalMinutes,
-  isPointInBounds,
+  isPointInScopeRadius,
   locationDropdownLabel,
   locationRowKey,
+  LOCATION_SCOPE_MAX_RADIUS_M,
+  LOCATION_SCOPE_MIN_RADIUS_M,
   mergeProjectLocations,
   minutesToHHMM,
   normalizeLocIndex,
@@ -29,6 +34,7 @@ const FLOW_COMPARE_HELP_LINES = [
   "Select a Location to zoom and auto-place a pin (All locations only zooms).",
   "Click the map to add numbered pins in the same order as the project's KMZ map.",
   "Drag a pin to reposition it on the map.",
+  "The blue circle is the data radius — pins outside it won't load data. Adjust it next to Clear.",
   "Choose a Period and Flow Type(s) to load traffic data.",
   "Click a pin to view its TMC details.",
   "Select two or more adjacent pins to use Iterate.",
@@ -45,14 +51,14 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
     >
       <button
         type="button"
-        className={`flex h-5 w-5 items-center justify-center rounded-full border text-[11px] font-bold leading-none transition-colors ${
+        className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
           d
             ? "border-slate-500 text-slate-300 hover:border-slate-400 hover:bg-[#1e3052]"
             : "border-slate-400 text-slate-600 hover:border-slate-500 hover:bg-slate-100"
         }`}
         aria-label="How to use flow comparison"
       >
-        ?
+        How to use?
       </button>
       {open && (
         <div
@@ -722,7 +728,7 @@ function MapIteratePanel({ iteratePairs, selectedCount, theme, d }) {
 
 const INTERSECTION_ZOOM = 19;
 const ALL_LOCATIONS_KEY = "all";
-/** Map viewport only — tighter than before; pin data scope uses boundsFromCoords separately. */
+/** Map viewport only — tighter than before; pin data scope uses the adjustable radius circle separately. */
 const FIT_BOUNDS_PADDING = 24;
 /** After fitBounds, don't zoom out past this (restores closer All locations view). */
 const ALL_LOCATIONS_MIN_ZOOM = 16;
@@ -736,7 +742,7 @@ function ProjectLocationSelect({
   d,
   disabled,
 }) {
-  const selectCls = `max-w-[min(22rem,42vw)] rounded-lg border px-2.5 py-1.5 text-xs ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
+  const selectCls = `min-w-[14rem] max-w-[min(26rem,46vw)] rounded-lg border px-2.5 py-1.5 text-xs ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
 
   return (
     <label className="flex shrink-0 flex-col gap-0.5">
@@ -762,6 +768,30 @@ function ProjectLocationSelect({
   );
 }
 
+function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
+  const value = Number.isFinite(radiusMeters) ? radiusMeters : LOCATION_SCOPE_MIN_RADIUS_M;
+
+  return (
+    <label className="flex shrink-0 flex-col gap-0.5">
+      <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textMuted}`}>
+        Data radius{disabled ? "" : `: ${formatScopeRadiusLabel(value)}`}
+      </span>
+      <input
+        type="range"
+        min={LOCATION_SCOPE_MIN_RADIUS_M}
+        max={LOCATION_SCOPE_MAX_RADIUS_M}
+        step={100}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="h-1.5 w-36 cursor-pointer accent-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+        aria-label="Pin data radius"
+        title="How far a pin can be from a project location and still load data"
+      />
+    </label>
+  );
+}
+
 function FlowCompareMapToolbar({
   theme,
   d,
@@ -772,6 +802,9 @@ function FlowCompareMapToolbar({
   onRequestClear,
   canClear,
   locationsError,
+  scopeRadiusMeters,
+  onScopeRadiusChange,
+  scopeAvailable,
 }) {
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
@@ -779,7 +812,7 @@ function FlowCompareMapToolbar({
 
   return (
     <div className={`flex flex-col gap-1 border-b px-4 py-1.5 ${theme.divider}`}>
-      <div className="flex flex-wrap items-end gap-x-2 gap-y-1">
+      <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
         <ProjectLocationSelect
           projectId={projectId}
           locations={projectLocations}
@@ -794,10 +827,17 @@ function FlowCompareMapToolbar({
           type="button"
           onClick={onRequestClear}
           disabled={!canClear}
-          className={`ml-16 shrink-0 self-end rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed sm:ml-24 ${clearCls}`}
+          className={`ml-8 shrink-0 self-end rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed sm:ml-12 ${clearCls}`}
         >
           Clear
         </button>
+        <ScopeRadiusAdjuster
+          radiusMeters={scopeRadiusMeters}
+          onChange={onScopeRadiusChange}
+          disabled={!scopeAvailable}
+          theme={theme}
+          d={d}
+        />
         <FlowCompareHelp theme={theme} d={d} className="ml-auto shrink-0 self-center" />
       </div>
       {locationsError ? (
@@ -821,7 +861,7 @@ export default function BtFlowCompareMap({
   selectedKeys,
   toggleNodeSelection,
   onAddPin,
-  onScopeBoundsUpdated,
+  onScopeUpdated,
   onRemovePin,
   onPinNameChange,
   iteratePairs,
@@ -847,7 +887,10 @@ export default function BtFlowCompareMap({
   const [locationsError, setLocationsError] = useState("");
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
-  const locationScopeBoundsRef = useRef(null);
+  const scopeCenterRef = useRef(null);
+  const scopeRadiusRef = useRef(null);
+  const [scopeCenter, setScopeCenter] = useState(null);
+  const [scopeRadiusMeters, setScopeRadiusMeters] = useState(null);
   const selectedLocationKeyRef = useRef(ALL_LOCATIONS_KEY);
   const fitMapToCoordsRef = useRef(null);
   const navigateMapToRef = useRef(null);
@@ -887,10 +930,9 @@ export default function BtFlowCompareMap({
   }, []);
 
   const addPin = useCallback((lat, lng, options = {}) => {
-    const bounds = locationScopeBoundsRef.current;
     const inScope = options.inScope != null
       ? options.inScope !== false
-      : isPointInBounds(lat, lng, bounds);
+      : isPointInScopeRadius(lat, lng, scopeCenterRef.current, scopeRadiusRef.current);
     onAddPin?.(lat, lng, { ...options, inScope });
     window.requestAnimationFrame(() => refreshOverlays(map));
     window.setTimeout(() => refreshOverlays(map), 50);
@@ -1068,12 +1110,20 @@ export default function BtFlowCompareMap({
   }, [focusProjectLocation, autoPinForLocation]);
 
   const handlePinMove = useCallback((pinId, lat, lng) => {
-    const bounds = locationScopeBoundsRef.current;
-    const inScope = isPointInBounds(lat, lng, bounds);
+    const inScope = isPointInScopeRadius(lat, lng, scopeCenterRef.current, scopeRadiusRef.current);
     setPins((prev) => prev.map((pin) => (
       pin.id === pinId ? { ...pin, lat, lng, inScope } : pin
     )));
   }, [setPins]);
+
+  const handleScopeRadiusChange = useCallback((nextRadius) => {
+    if (!Number.isFinite(nextRadius)) return;
+    scopeRadiusRef.current = nextRadius;
+    setScopeRadiusMeters(nextRadius);
+    onScopeUpdated?.(
+      scopeCenterRef.current ? { center: scopeCenterRef.current, radiusMeters: nextRadius } : null,
+    );
+  }, [onScopeUpdated]);
 
   useEffect(() => {
     const pid = String(projectId || "").trim();
@@ -1097,9 +1147,12 @@ export default function BtFlowCompareMap({
         setSelectedLocationKey(ALL_LOCATIONS_KEY);
         if (!locations.length) {
           locationCoordsByKeyRef.current = {};
-          locationScopeBoundsRef.current = null;
+          scopeCenterRef.current = null;
+          scopeRadiusRef.current = null;
+          setScopeCenter(null);
+          setScopeRadiusMeters(null);
           pendingFitCoordsRef.current = null;
-          onScopeBoundsUpdated?.(null);
+          onScopeUpdated?.(null);
           setLocationsError("No project locations found. Upload a Locations List for this project first.");
           return;
         }
@@ -1139,9 +1192,13 @@ export default function BtFlowCompareMap({
         const scopeCoords = locations
           .map((loc) => coordsByKey[locationRowKey(loc)])
           .filter(Boolean);
-        const scopeBounds = boundsFromCoords(scopeCoords);
-        locationScopeBoundsRef.current = scopeBounds;
-        onScopeBoundsUpdated?.(scopeBounds);
+        const center = centroidOfCoords(scopeCoords);
+        const radiusMeters = center ? defaultScopeRadiusMeters(scopeCoords, center) : null;
+        scopeCenterRef.current = center;
+        scopeRadiusRef.current = radiusMeters;
+        setScopeCenter(center);
+        setScopeRadiusMeters(radiusMeters);
+        onScopeUpdated?.(center && radiusMeters ? { center, radiusMeters } : null);
         if (!geocoded.length) {
           setLocationsError("Could not geocode any locations — check street/city data in the Locations List.");
           return;
@@ -1267,6 +1324,9 @@ export default function BtFlowCompareMap({
         onRequestClear={onRequestClear}
         canClear={canClear}
         locationsError={locationsError}
+        scopeRadiusMeters={scopeRadiusMeters}
+        onScopeRadiusChange={handleScopeRadiusChange}
+        scopeAvailable={Boolean(scopeCenter)}
       />
       <div
         ref={mapContainerRef}
@@ -1290,6 +1350,22 @@ export default function BtFlowCompareMap({
             onLoad={handleMapLoad}
             onIdle={handleMapIdle}
           >
+            {scopeCenter && scopeRadiusMeters ? (
+              <Circle
+                center={scopeCenter}
+                radius={scopeRadiusMeters}
+                options={{
+                  strokeColor: "#3b82f6",
+                  strokeOpacity: 0.55,
+                  strokeWeight: 1.5,
+                  fillColor: "#3b82f6",
+                  fillOpacity: 0.07,
+                  clickable: false,
+                  zIndex: 1,
+                }}
+              />
+            ) : null}
+
             {zoom >= COMPARISON_BADGE_MIN_ZOOM &&
               badges.map((badge) => (
                 <ComparisonBadge
