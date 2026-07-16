@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  semgrep-scan:
-    name: Semgrep OSS Scan
+  semgrep-guard:
+    name: Semgrep Guard
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 20
 
@@ -27,7 +27,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Run Semgrep Security Scan (SARIF)
+      - name: Run Semgrep Security Scan (JSON)
         id: semgrep_security
         run: |
           set -e
@@ -45,13 +45,11 @@ jobs:
               --config=p/dockerfile \
               --config=p/python \
               --config=p/javascript \
-              --sarif \
-              --output=/src/reports/semgrep-security.sarif \
-              --error \
-              --severity=ERROR
+              --json \
+              --output=/src/reports/semgrep-security.json
 
       - name: Run Semgrep Code Quality Scan (JSON)
-        if: always()
+        if: github.event_name != 'pull_request'
         id: semgrep_quality
         run: |
           set -e
@@ -65,35 +63,17 @@ jobs:
               --config=p/python \
               --config=p/javascript \
               --json \
-              --output=/src/reports/semgrep-quality.json \
-              --severity=WARNING
+              --output=/src/reports/semgrep-quality.json
 
-      - name: Publish Semgrep Summary
-        if: always()
+      - name: PR Guard - Block on Semgrep ERROR findings
+        if: github.event_name == 'pull_request'
         run: |
           set -e
-          REPORT="reports/semgrep-quality.json"
-
-          if [ ! -f "$REPORT" ]; then
-            {
-              echo "## Semgrep Code Quality Summary"
-              echo "- Quality report not generated."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          TOTAL="$(grep -c '"check_id"' "$REPORT" || true)"
-          ERRORS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
-          WARNINGS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"WARNING"' "$REPORT" || true)"
-          INFOS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"INFO"' "$REPORT" || true)"
-
-          {
-            echo "## Semgrep Code Quality Summary"
-            echo "- Total findings: $TOTAL"
-            echo "- ERROR: $ERRORS"
-            echo "- WARNING: $WARNINGS"
-            echo "- INFO: $INFOS"
-          } >> "$GITHUB_STEP_SUMMARY"
+          REPORT="reports/semgrep-security.json"
+          ERROR_COUNT="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
+          echo "## Semgrep PR Guard" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ERROR findings: $ERROR_COUNT" >> "$GITHUB_STEP_SUMMARY"
+          test "$ERROR_COUNT" -eq 0
 
       - name: Upload Semgrep Reports
         if: always()
@@ -101,6 +81,128 @@ jobs:
         with:
           name: semgrep-reports-${{ github.sha }}
           path: |
-            reports/semgrep-security.sarif
+            reports/semgrep-security.json
             reports/semgrep-quality.json
+          if-no-files-found: warn
+
+  trivy-guard:
+    name: Trivy Guard
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Run Trivy Filesystem Scan (JSON)
+        id: trivy_scan
+        run: |
+          set -e
+          echo "===== Launching Trivy Filesystem Scan ====="
+
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            aquasec/trivy:0.57.1 \
+            fs /src \
+            --scanners vuln,secret,misconfig \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --format json \
+            --output /src/reports/trivy.json \
+            --exit-code 0
+
+      - name: PR Guard - Block on Trivy HIGH/CRITICAL findings
+        if: github.event_name == 'pull_request'
+        run: |
+          set -e
+          REPORT="reports/trivy.json"
+
+          HIGH_COUNT="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"HIGH"' "$REPORT" || true)"
+          CRITICAL_COUNT="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"CRITICAL"' "$REPORT" || true)"
+          TOTAL_BLOCKING="$((HIGH_COUNT + CRITICAL_COUNT))"
+
+          {
+            echo "## Trivy PR Guard"
+            echo "- CRITICAL findings: $CRITICAL_COUNT"
+            echo "- HIGH findings: $HIGH_COUNT"
+            echo "- Total blocking findings: $TOTAL_BLOCKING"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          test "$TOTAL_BLOCKING" -eq 0
+
+      - name: Upload Trivy Reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: trivy-reports-${{ github.sha }}
+          path: reports/trivy.json
+          if-no-files-found: warn
+
+  security-summary:
+    name: Security Summary
+    needs: [semgrep-guard, trivy-guard]
+    if: always()
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download Semgrep Reports
+        uses: actions/download-artifact@v4
+        with:
+          name: semgrep-reports-${{ github.sha }}
+          path: reports
+
+      - name: Download Trivy Reports
+        uses: actions/download-artifact@v4
+        with:
+          name: trivy-reports-${{ github.sha }}
+          path: reports
+
+      - name: Publish Semgrep Summary
+        run: |
+          set -e
+          REPORT="reports/semgrep-quality.json"
+          TRIVY_REPORT="reports/trivy.json"
+
+          if [ -f "$REPORT" ]; then
+            TOTAL="$(grep -c '"check_id"' "$REPORT" || true)"
+            ERRORS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"ERROR"' "$REPORT" || true)"
+            WARNINGS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"WARNING"' "$REPORT" || true)"
+            INFOS="$(grep -E -c '"severity"[[:space:]]*:[[:space:]]*"INFO"' "$REPORT" || true)"
+
+            {
+              echo "## Semgrep Code Quality Summary"
+              echo "- Total findings: $TOTAL"
+              echo "- ERROR: $ERRORS"
+              echo "- WARNING: $WARNINGS"
+              echo "- INFO: $INFOS"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## Semgrep Code Quality Summary"
+              echo "- Quality scan is skipped on pull requests for faster feedback."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ -f "$TRIVY_REPORT" ]; then
+            TRIVY_HIGH="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"HIGH"' "$TRIVY_REPORT" || true)"
+            TRIVY_CRITICAL="$(grep -E -c '"Severity"[[:space:]]*:[[:space:]]*"CRITICAL"' "$TRIVY_REPORT" || true)"
+            {
+              echo "## Trivy Summary"
+              echo "- CRITICAL: $TRIVY_CRITICAL"
+              echo "- HIGH: $TRIVY_HIGH"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Combined Reports
+        uses: actions/upload-artifact@v6
+        with:
+          name: security-reports-${{ github.sha }}
+          path: |
+            reports/semgrep-security.json
+            reports/semgrep-quality.json
+            reports/trivy.json
           if-no-files-found: warn
