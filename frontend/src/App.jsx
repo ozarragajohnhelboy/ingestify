@@ -920,6 +920,8 @@ export default function App() {
 
         <section
           className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card} ${
+            u.isMetrocountUpload && u.postUploadMinimalUi ? "hidden" : ""
+          } ${
             SIDEBAR_NAV_RETAIN_PAGE_ENABLED && isUnifiedAnalyticsTab ? "hidden" : ""
           }`}
         >
@@ -975,33 +977,32 @@ export default function App() {
             <>
           <div className={`flex items-start justify-between gap-4 ${u.isTrjUpload ? "mb-3" : "mb-6"}`}>
             <div className="min-w-0">
-              <div className="mb-1 flex items-center gap-2">
+              <div className={`flex items-center gap-2 ${u.isMetrocountUpload ? "" : "mb-1"}`}>
                 {!u.isDeliverableUpload ? (
                   <div className="h-2 w-2 rounded-full bg-blue-500" />
                 ) : null}
                 <h2 className={`text-lg font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</h2>
               </div>
-              <p className={`text-sm ${u.theme.textSub}`}>
-                {u.isMetrocountUpload ? (
-                  <>
-                  </>
-                ) : u.isTrjUpload ? (
-                  u.trjLocalMode ? (
-                    <>Review the selected local TRJ files, then enter Project ID and Location / Custom ID.</>
+              {!u.isMetrocountUpload ? (
+                <p className={`text-sm ${u.theme.textSub}`}>
+                  {u.isTrjUpload ? (
+                    u.trjLocalMode ? (
+                      <>Review the selected local TRJ files, then enter Project ID and Location / Custom ID.</>
+                    ) : (
+                      <>Select the GCS folder that contains the TRJ files.</>
+                    )
+                  ) : u.isDeliverableUpload ? (
+                    <>
+                      Select the <strong className={u.theme.text}>Project ID</strong>, add deliverable files to the
+                      queue, review auto-detected dimensions per file, adjust as needed, then upload.
+                    </>
                   ) : (
-                    <>Select the GCS folder that contains the TRJ files.</>
-                  )
-                ) : u.isDeliverableUpload ? (
-                  <>
-                    Select the <strong className={u.theme.text}>Project ID</strong>, add deliverable files to the
-                    queue, review auto-detected dimensions per file, adjust as needed, then upload.
-                  </>
-                ) : (
-                  <>
-                    Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
-                  </>
-                )}
-              </p>
+                    <>
+                      Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
+                    </>
+                  )}
+                </p>
+              ) : null}
             </div>
             {fromHomeUpload ? (
               <button
@@ -2626,16 +2627,28 @@ export default function App() {
         {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <div className="flex items-center justify-between gap-3">
-              <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
               {u.isMetrocountUpload ? (
-                <button
-                  type="button"
-                  onClick={fromHomeUpload ? handleReturnHome : u.showMetrocountUpload}
-                  className={`text-xs font-semibold rounded-lg border px-3 py-1.5 transition-colors ${u.d ? "border-slate-600 text-slate-200 hover:bg-slate-700" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}
-                >
-                  {fromHomeUpload ? "Start over" : "Back to upload"}
-                </button>
-              ) : null}
+                <>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="h-2 w-2 shrink-0 rounded-full bg-blue-500" />
+                    <h2 className={`truncate text-lg font-bold ${u.theme.text}`}>
+                      {u.selectedUploadType.label}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={fromHomeUpload ? handleReturnHome : u.showMetrocountUpload}
+                    className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-500"
+                  >
+                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" aria-hidden>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 6l-6 6 6 6" />
+                    </svg>
+                    Back to Upload
+                  </button>
+                </>
+              ) : (
+                <h3 className={`text-sm font-bold uppercase tracking-wider ${u.theme.text}`}>Result</h3>
+              )}
             </div>
             {!u.isTrjUpload && !u.isMetrocountUpload && u.folderSummary && !u.postUploadMinimalUi && (
               <p className={`text-xs leading-relaxed ${u.theme.textMuted}`}>
