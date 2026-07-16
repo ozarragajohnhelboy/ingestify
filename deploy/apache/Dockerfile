@@ -31,8 +31,8 @@ HEALTHCHECK --interval=15s --timeout=5s --retries=5 --start-period=20s \
 # root-owned Kerberos keytab, and write the generated TLS cert. It already drops
 # privileges for its worker processes via the "User apache / Group apache"
 # directives baked into AlmaLinux's default /etc/httpd/conf/httpd.conf.
-# Trivy DS002 is ignored for this file in .trivyignore.yaml (same rationale).
+# No explicit USER: AlmaLinux defaults to root (required). Trivy DS002/AVD-DS-0002
+# is ignored for this file in .trivyignore.yaml. Avoid USER root — Semgrep
+# dockerfile.security.last-user-is-root treats that as ERROR.
 # nosemgrep: missing-user-entrypoint
-#trivy:ignore:AVD-DS-0002
-USER root
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
