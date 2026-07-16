@@ -97,7 +97,7 @@ export default function AppToolsSideNav({
 
   return (
     <aside
-      className={`fixed inset-y-0 left-0 z-[55] flex flex-col border-r transition-[width] duration-200 ease-out ${
+      className={`fixed inset-y-0 left-0 z-[55] flex flex-col overflow-hidden border-r transition-[width] duration-200 ease-out ${
         d ? "border-[#1e3052] bg-[#081020]" : "border-[#c5d0de] bg-[#f0f4f9]"
       }`}
       style={{ width }}

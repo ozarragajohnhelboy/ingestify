@@ -273,6 +273,12 @@ export default function App() {
   useEffect(() => {
     if (isUnifiedAnalyticsTab) setAnalyticsWorkspaceMounted(true);
   }, [isUnifiedAnalyticsTab]);
+  // Keep the page chrome (body) in sync with theme so nav expand gaps never flash dark.
+  useEffect(() => {
+    const bg = u.d ? "#070d1a" : "#e8eef5";
+    document.documentElement.style.setProperty("--bg-base", bg);
+    document.body.style.backgroundColor = bg;
+  }, [u.d]);
   // Deliverable + Analytics live in the left tools nav (feature-flagged).
   const visibleUploadTabs = UPLOAD_TABS.filter(
     (tab) => tab.id !== "analytics" && tab.id !== "deliverable"

@@ -141,7 +141,7 @@ export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
   return (
     <BtAppFileSidebarContext.Provider value={value}>
       <div
-        className={`flex min-h-screen transition-colors duration-300 ${bgClass}`}
+        className={`flex min-h-screen transition-[margin-left,colors] duration-200 ease-out ${bgClass}`}
         style={{
           ["--bt-file-sidebar-w"]: `${panelWidth}px`,
           marginLeft: "var(--bt-tools-nav-w, 0px)",
