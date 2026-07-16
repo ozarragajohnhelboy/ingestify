@@ -59,7 +59,8 @@ const ICONS = {
 
 /**
  * Full-height collapsible tools sidebar (Claude-style icons when closed).
- * Defaults to expanded on each app open.
+ * Defaults to expanded on each app open. Content width is locked to the
+ * closed-rail size and re-centered in the space beside the current nav.
  */
 export default function AppToolsSideNav({
   d,
@@ -85,11 +86,15 @@ export default function AppToolsSideNav({
   useEffect(() => {
     if (!SIDEBAR_NAV_ENABLED || !items.length) {
       document.documentElement.style.setProperty("--bt-tools-nav-w", "0px");
+      document.documentElement.style.setProperty("--bt-tools-nav-rail", "0px");
       return undefined;
     }
     document.documentElement.style.setProperty("--bt-tools-nav-w", `${width}px`);
+    // Stable width basis for APP_SHELL (closed rail), independent of open/closed.
+    document.documentElement.style.setProperty("--bt-tools-nav-rail", `${WIDTH_CLOSED}px`);
     return () => {
       document.documentElement.style.setProperty("--bt-tools-nav-w", "0px");
+      document.documentElement.style.setProperty("--bt-tools-nav-rail", "0px");
     };
   }, [width, items.length]);
 

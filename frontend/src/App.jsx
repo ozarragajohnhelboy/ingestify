@@ -53,8 +53,12 @@ import { fetchAppInfo } from "./api/ops.js";
 import { HOME_UPLOAD_TARGET, inferHomeProjectId } from "./lib/homeUploadRouter.js";
 import appPackage from "../package.json";
 
-/** Centered app column — ~75% viewport width, capped on ultrawide screens. */
-const APP_SHELL = "w-[75%] max-w-[1500px] min-w-[min(100%,320px)] mx-auto px-4 sm:px-6";
+/** Centered app column — width locked to closed-nav size; mx-auto keeps even side margins beside the current nav. */
+const APP_SHELL = "mx-auto max-w-[1500px] min-w-[min(100%,320px)] px-4 sm:px-6";
+const APP_SHELL_STYLE = {
+  width:
+    "min(1500px, calc((100vw - var(--bt-tools-nav-rail, 0px) - var(--bt-file-sidebar-w, 0px)) * 0.75))",
+};
 /** Drop / pick area — taller min height so the box is not overly flat at wide widths. */
 const PICK_AREA_CLASS =
   "w-full rounded-2xl border-2 border-dashed min-h-[260px] sm:min-h-[286px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
@@ -873,7 +877,7 @@ export default function App() {
         />
       ) : null}
 
-      <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
+      <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`} style={APP_SHELL_STYLE}>
       {SIDEBAR_NAV_RETAIN_PAGE_ENABLED &&
       DATA_ANALYTICS_EXPLORER_ENABLED &&
       (isUnifiedAnalyticsTab || analyticsWorkspaceMounted) ? (
@@ -1332,7 +1336,7 @@ export default function App() {
                   <span className="font-mono">{u.destinationPrefix}/</span>
                 </div>
               )}
-              {u.isTrjUpload && u.trjSourcePrefix && u.trjDetection.status !== "invalid" && (
+              {u.isTrjUpload && !u.trjLocalMode && u.trjSourcePrefix && u.trjDetection.status !== "invalid" && (
                 <div
                   className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${
                     u.trjDetection.status === "ready"
@@ -1382,21 +1386,23 @@ export default function App() {
                         ) : null}
                       </p>
                     </div>
-                  ) : (
-                    u.trjDetection.status === "ready" && u.trjDetection.invalidFiles?.length > 0 ? (
-                      <span className="font-semibold">
-                        {u.trjDetection.count} valid TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.{" "}
-                        <span className={u.d ? "text-red-300" : "text-red-600"}>
-                          {u.trjDetection.invalidFiles.length} invalid TRJ file
-                          {u.trjDetection.invalidFiles.length === 1 ? "" : "s"} found.
-                        </span>
+                  ) : u.trjDetection.status === "ready" && u.trjDetection.invalidFiles?.length > 0 ? (
+                    <span className="font-semibold">
+                      {u.trjDetection.count} valid TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.{" "}
+                      <span className={u.d ? "text-red-300" : "text-red-600"}>
+                        {u.trjDetection.invalidFiles.length} invalid TRJ file
+                        {u.trjDetection.invalidFiles.length === 1 ? "" : "s"} found.
                       </span>
-                    ) : (
-                      u.trjDetection.message ||
-                      (u.trjDetection.status === "checking"
-                        ? "Checking GCS for TRJ files..."
-                        : "Enter Project ID and Location / Custom ID to check GCS.")
-                    )
+                    </span>
+                  ) : u.trjDetection.status === "ready" && u.trjDetection.count > 0 ? (
+                    <span className="font-semibold">
+                      {u.trjDetection.count} TRJ file{u.trjDetection.count === 1 ? "" : "s"} detected.
+                    </span>
+                  ) : (
+                    u.trjDetection.message ||
+                    (u.trjDetection.status === "checking"
+                      ? "Checking GCS for TRJ files..."
+                      : "Enter Project ID and Location / Custom ID to check GCS.")
                   )}
                 </div>
               )}
@@ -3273,7 +3279,7 @@ export default function App() {
         }`}
         style={{ left: "calc(var(--bt-tools-nav-w, 0px) + var(--bt-file-sidebar-w, 0px))" }}
       >
-        <div className={`${APP_SHELL} flex h-full items-center`}>
+        <div className={`${APP_SHELL} flex h-full items-center`} style={APP_SHELL_STYLE}>
           <div
             className={`flex w-full flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between ${
               u.d ? "text-slate-400" : "text-slate-500"

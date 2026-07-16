@@ -509,55 +509,107 @@ export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
       throw err;
     }
 
-    if (!response.body) {
-      throw new Error("TRJ ingest stream unavailable.");
-    }
+    return await readTrjIngestNdjsonStream(response, onProgress);
+  } catch (err) {
+    rethrowTrjApiError(err);
+  }
+}
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let result = null;
+async function readTrjIngestNdjsonStream(response, onProgress) {
+  if (!response.body) {
+    throw new Error("TRJ ingest stream unavailable.");
+  }
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const message = JSON.parse(trimmed);
-        if (message.event === "progress") {
-          onProgress?.(message.data);
-          continue;
-        }
-        if (message.event === "result") {
-          result = message.data;
-          continue;
-        }
-        if (message.event === "error") {
-          const detail = message.data?.detail || "TRJ ingest failed.";
-          const err = new Error(detail);
-          if (Number(message.data?.status) === 404) err.code = "TRJ_NOT_FOUND";
-          throw err;
-        }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const message = JSON.parse(trimmed);
+      if (message.event === "progress") {
+        onProgress?.(message.data);
+        continue;
       }
-    }
-
-    if (buffer.trim()) {
-      const message = JSON.parse(buffer.trim());
-      if (message.event === "progress") onProgress?.(message.data);
-      if (message.event === "result") result = message.data;
+      if (message.event === "result") {
+        result = message.data;
+        continue;
+      }
       if (message.event === "error") {
-        throw new Error(message.data?.detail || "TRJ ingest failed.");
+        const detail = message.data?.detail || "TRJ ingest failed.";
+        const err = new Error(detail);
+        if (Number(message.data?.status) === 404) err.code = "TRJ_NOT_FOUND";
+        throw err;
       }
     }
+  }
 
-    if (!result) {
-      throw new Error("TRJ ingest ended without a result.");
+  if (buffer.trim()) {
+    const message = JSON.parse(buffer.trim());
+    if (message.event === "progress") onProgress?.(message.data);
+    if (message.event === "result") result = message.data;
+    if (message.event === "error") {
+      throw new Error(message.data?.detail || "TRJ ingest failed.");
     }
-    return result;
+  }
+
+  if (!result) {
+    throw new Error("TRJ ingest ended without a result.");
+  }
+  return result;
+}
+
+export async function ingestTrjFromLocal(files, fields, requestId, signal, onProgress) {
+  const form = new FormData();
+  form.append("project_id", fields.project_id || "");
+  form.append("location_id", fields.location_id || "");
+  form.append("location_ids", JSON.stringify(fields.location_ids || [fields.location_id].filter(Boolean)));
+  form.append("source_label", fields.source_label || "local");
+  for (const entry of files || []) {
+    const file = entry?.file || entry;
+    const name = entry?.relativePath || file?.name || "file.trj";
+    if (!file) continue;
+    form.append("files", file, name);
+  }
+
+  const headers = trjIngestAuthHeaders(requestId);
+  delete headers["Content-Type"];
+
+  try {
+    const response = await fetch("/api/trj-ingest/stream-local", {
+      method: "POST",
+      headers,
+      body: form,
+      credentials: "same-origin",
+      signal,
+    });
+
+    if (!response.ok) {
+      let detail = `TRJ ingest failed (${response.status})`;
+      try {
+        const body = await response.json();
+        detail = body?.detail || detail;
+      } catch {
+        try {
+          detail = (await response.text()) || detail;
+        } catch {
+          // Keep default detail.
+        }
+      }
+      const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      if (response.status === 404) err.code = "TRJ_NOT_FOUND";
+      throw err;
+    }
+
+    return await readTrjIngestNdjsonStream(response, onProgress);
   } catch (err) {
     rethrowTrjApiError(err);
   }

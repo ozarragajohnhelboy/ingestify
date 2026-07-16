@@ -611,6 +611,144 @@ async def ingest_trj_stream_endpoint(
     )
 
 
+def _parse_trj_location_ids_form(location_ids_raw: str, location_id: str) -> list[str]:
+    raw = (location_ids_raw or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                values = [str(value).strip() for value in parsed if str(value).strip()]
+                if values:
+                    return values
+        except json.JSONDecodeError:
+            values = [part.strip() for part in raw.split(",") if part.strip()]
+            if values:
+                return values
+    location_id = str(location_id or "").strip()
+    return [location_id] if location_id else []
+
+
+@router.post("/stream-local")
+@limiter.limit(_RL_TRJ_INGEST)
+async def ingest_trj_local_stream_endpoint(
+    request: Request,
+    files: list[UploadFile] = File(...),
+    project_id: str = Form(...),
+    location_id: str = Form(...),
+    location_ids: str = Form(default=""),
+    source_label: str = Form(default="local"),
+) -> StreamingResponse:
+    """Stream local TRJ ingest progress as NDJSON using the same concurrent pipeline as GCS."""
+    startup_error = getattr(request.app.state, "ingestify_startup_error", None)
+    if startup_error:
+        raise HTTPException(status_code=503, detail=f"TRJ ingest unavailable: {startup_error}")
+    runtime = getattr(request.app.state, "ingestify_runtime", None)
+
+    try:
+        project_id = validate_trj_identifier(project_id, "Project ID")
+        location_id = validate_trj_identifier(location_id, "Location / Custom ID")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    resolved_location_ids = _parse_trj_location_ids_form(location_ids, location_id)
+    try:
+        resolved_location_ids = [
+            validate_trj_identifier(value, f"Location / Custom ID for Zone {index}")
+            for index, value in enumerate(resolved_location_ids)
+        ]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    location_id = resolved_location_ids[0]
+
+    local_files: list[tuple[str, bytes]] = []
+    for upload in files:
+        filename = (upload.filename or "").strip()
+        if not filename.lower().endswith(".trj"):
+            raise HTTPException(status_code=400, detail=f"Only .trj files are supported ({filename or 'unnamed'})")
+        file_bytes = await upload.read()
+        if not file_bytes:
+            continue
+        local_files.append((filename, file_bytes))
+    if not local_files:
+        raise HTTPException(status_code=400, detail="No TRJ files were provided.")
+
+    queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+    disconnected = {"flag": False}
+    label = str(source_label or "").strip() or "local"
+
+    def progress_callback(progress: dict[str, Any]) -> None:
+        queue.put_nowait(("progress", progress))
+
+    async def watch_disconnect() -> None:
+        while not disconnected["flag"]:
+            if await request.is_disconnected():
+                disconnected["flag"] = True
+                return
+            await asyncio.sleep(0.5)
+
+    async def run_ingest() -> None:
+        try:
+            result = await ingest_trj_files_async(
+                project_id=project_id,
+                location_id=location_id,
+                location_ids=resolved_location_ids,
+                source_prefix=label,
+                local_files=local_files,
+                created_by=getattr(request.state, "created_by", None) or "trj_local_api",
+                runtime=runtime,
+                progress_callback=progress_callback,
+                cancel_check=lambda: disconnected["flag"],
+            )
+            await queue.put(("result", result))
+        except InterruptedError:
+            await queue.put(("error", {"status": 499, "detail": "TRJ ingest canceled by user."}))
+        except FileNotFoundError as exc:
+            await queue.put(("error", {"status": 404, "detail": str(exc)}))
+        except ValueError as exc:
+            await queue.put(("error", {"status": 400, "detail": str(exc)}))
+        except Exception as exc:
+            logger.exception("TRJ local stream ingest failed")
+            await queue.put(("error", {"status": 500, "detail": f"TRJ ingest failed: {exc}"}))
+
+    async def event_generator():
+        disconnect_task = asyncio.create_task(watch_disconnect())
+        ingest_task = asyncio.create_task(run_ingest())
+        try:
+            while True:
+                if disconnected["flag"]:
+                    ingest_task.cancel()
+                    break
+                try:
+                    event_type, payload = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    if ingest_task.done():
+                        break
+                    continue
+                line = json.dumps({"event": event_type, "data": payload}, default=str)
+                yield f"{line}\n"
+                if event_type in {"result", "error"}:
+                    break
+        finally:
+            disconnected["flag"] = True
+            disconnect_task.cancel()
+            if not ingest_task.done():
+                ingest_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await disconnect_task
+            with contextlib.suppress(asyncio.CancelledError):
+                await ingest_task
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.get("/detect", response_model=TrjDetectResponse)
 @limiter.limit(_RL_TRJ_INGEST)
 def detect_trj_files_endpoint(
