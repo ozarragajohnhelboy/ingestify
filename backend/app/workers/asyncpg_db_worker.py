@@ -78,19 +78,25 @@ class AsyncpgDatabaseWorker:
         self._ready = threading.Event()
         self._start_lock = threading.Lock()
         self._closed = False
+        self._init_error: str | None = None
 
     def start(self) -> None:
         with self._start_lock:
             if self._closed:
                 raise RuntimeError("AsyncpgDatabaseWorker is closed")
-            if self._thread is not None and self._thread.is_alive():
+            if self._thread is not None and self._thread.is_alive() and self._pool is not None:
                 return
+            if self._thread is not None and self._thread.is_alive() and self._pool is None:
+                detail = self._init_error or "unknown connection error"
+                raise RuntimeError(f"Failed to initialize asyncpg pool: {detail}")
             self._ready.clear()
+            self._init_error = None
             self._thread = threading.Thread(target=self._run_loop, name="asyncpg-db-worker", daemon=True)
             self._thread.start()
             self._ready.wait(timeout=30)
             if self._loop is None or self._pool is None:
-                raise RuntimeError("Failed to initialize asyncpg pool")
+                detail = self._init_error or "timed out waiting for pool startup"
+                raise RuntimeError(f"Failed to initialize asyncpg pool: {detail}")
 
     def close(self) -> None:
         with self._start_lock:
@@ -101,8 +107,9 @@ class AsyncpgDatabaseWorker:
             thread = self._thread
             if loop is None or thread is None:
                 return
-            fut = asyncio.run_coroutine_threadsafe(self._close_pool(), loop)
-            fut.result(timeout=20)
+            if self._pool is not None:
+                fut = asyncio.run_coroutine_threadsafe(self._close_pool(), loop)
+                fut.result(timeout=20)
             loop.call_soon_threadsafe(loop.stop)
             thread.join(timeout=20)
             self._thread = None
@@ -113,8 +120,17 @@ class AsyncpgDatabaseWorker:
         loop = asyncio.new_event_loop()
         self._loop = loop
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(self._init_pool())
-        self._ready.set()
+        try:
+            loop.run_until_complete(self._init_pool())
+        except Exception as exc:
+            self._init_error = str(exc) or exc.__class__.__name__
+            self._pool = None
+        finally:
+            self._ready.set()
+        if self._pool is None:
+            loop.close()
+            self._loop = None
+            return
         loop.run_forever()
         pending = asyncio.all_tasks(loop=loop)
         for task in pending:

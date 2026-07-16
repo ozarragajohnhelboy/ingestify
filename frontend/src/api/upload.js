@@ -562,3 +562,36 @@ export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
     rethrowTrjApiError(err);
   }
 }
+
+export async function uploadTrjFileLocal(file, fields, requestId) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  form.append("project_id", fields.project_id || "");
+  form.append("location_id", fields.location_id || "");
+  if (fields.trans_id) form.append("trans_id", fields.trans_id);
+  if (fields.created_by) form.append("created_by", fields.created_by);
+
+  const headers = trjIngestAuthHeaders(requestId);
+  delete headers["Content-Type"];
+
+  const response = await fetch("/api/trj-ingest/upload/trj", {
+    method: "POST",
+    headers,
+    body: form,
+    credentials: "same-origin",
+  });
+
+  if (!response.ok) {
+    let detail = `TRJ upload failed (${response.status})`;
+    try {
+      const body = await response.json();
+      detail = body?.detail || detail;
+    } catch {
+      // ignore parse errors
+    }
+    const err = new Error(typeof detail === "string" ? detail : "TRJ upload failed.");
+    throw err;
+  }
+
+  return response.json();
+}

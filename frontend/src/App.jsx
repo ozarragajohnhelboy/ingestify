@@ -8,11 +8,14 @@ import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
 import { AuthCredentialsModal } from "./components/AuthCredentialsModal.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MetrocountExistingModal } from "./components/MetrocountExistingModal.jsx";
-import { MoonIcon, Spinner, SunIcon } from "./components/icons.jsx";
+import { Spinner } from "./components/icons.jsx";
 import McAnalytics from "./components/McAnalytics.jsx";
 import TrjAnalytics from "./components/TrjAnalytics.jsx";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
 import SegmentedTabs from "./components/SegmentedTabs.jsx";
+import HomeUploadPage from "./components/HomeUploadPage.jsx";
+import AppToolsSideNav from "./components/AppToolsSideNav.jsx";
+import { ReturnHomeConfirmModal } from "./components/ReturnHomeConfirmModal.jsx";
 import { BtAppFileSidebarProvider } from "./components/BtAppFileSidebar.jsx";
 import { TrjDbValidationPanel } from "./components/TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./components/UploadedFilesByType.jsx";
@@ -24,6 +27,9 @@ import {
   DATA_ANALYTICS_EXPLORER_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
   METROCOUNT_ANALYTICS_ENABLED,
+  SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
+  getEnabledSidebarNavTabs,
+  isSidebarNavTabEnabled,
   TRJ_ANALYTICS_ENABLED,
   TRJ_INGEST_TIMINGS_ENABLED,
 } from "./lib/featureFlags.js";
@@ -44,6 +50,7 @@ import { computeMetrocountPlan } from "./hooks/metrocountUpload.js";
 import { ensureValidAuth, fetchAdUser } from "./api/ad.js";
 import { useAuthRefresh } from "./hooks/useAuthRefresh.js";
 import { fetchAppInfo } from "./api/ops.js";
+import { HOME_UPLOAD_TARGET, inferHomeProjectId } from "./lib/homeUploadRouter.js";
 import appPackage from "../package.json";
 
 /** Centered app column — ~75% viewport width, capped on ultrawide screens. */
@@ -224,6 +231,16 @@ function DeliverableDuplicateConfirmModal({ files, onConfirm, onCancel, d, theme
 
 export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
+  const [showHomeUpload, setShowHomeUpload] = useState(true);
+  const [fromHomeUpload, setFromHomeUpload] = useState(false);
+  const [showReturnHomeConfirm, setShowReturnHomeConfirm] = useState(false);
+  const [pendingNavAfterCancel, setPendingNavAfterCancel] = useState(null);
+  const [rawWorkspaceSnapshot, setRawWorkspaceSnapshot] = useState({
+    showHomeUpload: true,
+    fromHomeUpload: false,
+    activeUploadTab: "bt",
+  });
+  const [analyticsWorkspaceMounted, setAnalyticsWorkspaceMounted] = useState(false);
   const [activeUploadTab, setActiveUploadTab] = useState("bt");
   const uploadShell = { isDarkMode, setIsDarkMode, activeUploadTab, setActiveUploadTab };
   const btUpload = useBtUpload(uploadShell);
@@ -253,8 +270,13 @@ export default function App() {
         : btUpload;
   const isUnifiedAnalyticsTab =
     DATA_ANALYTICS_EXPLORER_ENABLED && u.activeUploadTab === "analytics";
-  const visibleUploadTabs = (DATA_ANALYTICS_EXPLORER_ENABLED ? UPLOAD_TABS : UPLOAD_TABS.filter((tab) => tab.id !== "analytics"))
-    .filter((tab) => DELIVERABLE_UPLOAD_ENABLED || tab.id !== "deliverable");
+  useEffect(() => {
+    if (isUnifiedAnalyticsTab) setAnalyticsWorkspaceMounted(true);
+  }, [isUnifiedAnalyticsTab]);
+  // Deliverable + Analytics live in the left tools nav (feature-flagged).
+  const visibleUploadTabs = UPLOAD_TABS.filter(
+    (tab) => tab.id !== "analytics" && tab.id !== "deliverable"
+  );
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(
     btUpload.hasActiveSession || trjUpload.hasActiveSession || deliverableUpload.hasActiveSession,
   );
@@ -266,6 +288,132 @@ export default function App() {
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
   const [showTrjCancelConfirm, setShowTrjCancelConfirm] = useState(false);
   const [appInfo, setAppInfo] = useState(null);
+
+  const isTransferInProgress = Boolean(
+    btUpload.loading || trjUpload.loading || deliverableUpload.loading || deliverableUpload.checkingDuplicates
+  );
+
+  const toolsNavActiveId = showHomeUpload
+    ? "raw"
+    : u.activeUploadTab === "deliverable" || u.activeUploadTab === "analytics"
+      ? u.activeUploadTab
+      : "raw";
+
+  const isRawWorkspace =
+    showHomeUpload ||
+    (btUpload.activeUploadTab !== "deliverable" && btUpload.activeUploadTab !== "analytics");
+
+  const navigateAfterClear = (target) => {
+    if (target === "raw" || !target) {
+      setFromHomeUpload(false);
+      setShowHomeUpload(true);
+      btUpload.onSwitchUploadTab("bt");
+      return;
+    }
+    setShowHomeUpload(false);
+    setFromHomeUpload(false);
+    btUpload.onSwitchUploadTab(target);
+  };
+
+  const navigateRetain = (target) => {
+    let nextSnapshot = rawWorkspaceSnapshot;
+    if (isRawWorkspace && target !== "raw") {
+      nextSnapshot = {
+        showHomeUpload,
+        fromHomeUpload,
+        activeUploadTab: btUpload.activeUploadTab,
+      };
+      setRawWorkspaceSnapshot(nextSnapshot);
+    }
+    if (target === "raw") {
+      setShowHomeUpload(nextSnapshot.showHomeUpload);
+      setFromHomeUpload(nextSnapshot.fromHomeUpload);
+      btUpload.onSwitchUploadTab(nextSnapshot.activeUploadTab);
+      return;
+    }
+    setShowHomeUpload(false);
+    btUpload.onSwitchUploadTab(target);
+  };
+
+  const performCancelAndNavigate = async (target = "raw") => {
+    if (trjUpload.loading && typeof trjUpload.onCancelUpload === "function") {
+      try {
+        await trjUpload.onCancelUpload();
+      } catch {
+        // clear below regardless
+      }
+    }
+    btUpload.onClearSelection();
+    trjUpload.onClearSelection();
+    deliverableUpload.onClearSelection?.();
+    setShowReturnHomeConfirm(false);
+    setPendingNavAfterCancel(null);
+    setRawWorkspaceSnapshot({
+      showHomeUpload: true,
+      fromHomeUpload: false,
+      activeUploadTab: "bt",
+    });
+    setAnalyticsWorkspaceMounted(false);
+    navigateAfterClear(target);
+  };
+
+  const requestReturnHome = () => {
+    if (isTransferInProgress) {
+      setPendingNavAfterCancel("raw");
+      setShowReturnHomeConfirm(true);
+      return;
+    }
+    void performCancelAndNavigate("raw");
+  };
+
+  const handleReturnHome = requestReturnHome;
+
+  const handleToolsNavSelect = (id) => {
+    if (!isSidebarNavTabEnabled(id)) return;
+    if (id === toolsNavActiveId) return;
+    if (isTransferInProgress) {
+      setPendingNavAfterCancel(id);
+      setShowReturnHomeConfirm(true);
+      return;
+    }
+    if (SIDEBAR_NAV_RETAIN_PAGE_ENABLED) {
+      navigateRetain(id);
+      return;
+    }
+    if (id === "raw") {
+      void performCancelAndNavigate("raw");
+      return;
+    }
+    navigateAfterClear(id);
+  };
+
+  const showToolsNav = getEnabledSidebarNavTabs().length > 0;
+  const handleHomeCloudSelect = () => {
+    btUpload.onClearSelection();
+    trjUpload.onClearSelection();
+    deliverableUpload.onClearSelection?.();
+    btUpload.onSwitchUploadTab("trj");
+    setFromHomeUpload(true);
+    setShowHomeUpload(false);
+  };
+
+  const handleHomeLocalRouted = async (routed) => {
+    if (routed.target === HOME_UPLOAD_TARGET.TRJ) {
+      btUpload.onSwitchUploadTab("trj");
+      trjUpload.ingestLocalFromHome(routed.items, routed.rootName);
+    } else {
+      await btUpload.ingestFromHome({
+        targetTab: routed.target,
+        items: routed.items,
+        pickMode: routed.pickMode,
+        rootName: routed.rootName,
+        files: routed.files,
+        projectId: routed.target === HOME_UPLOAD_TARGET.BT ? inferHomeProjectId(routed.items) : "",
+      });
+    }
+    setFromHomeUpload(true);
+    setShowHomeUpload(false);
+  };
 
   // Reset analytics tab whenever a new upload result arrives.
   useEffect(() => { setMcResultTab("results"); }, [u.result]);
@@ -680,6 +828,17 @@ export default function App() {
           theme={u.theme}
         />
       )}
+      {showReturnHomeConfirm && (
+        <ReturnHomeConfirmModal
+          onConfirm={() => void performCancelAndNavigate(pendingNavAfterCancel || "raw")}
+          onCancel={() => {
+            setShowReturnHomeConfirm(false);
+            setPendingNavAfterCancel(null);
+          }}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       {showReloadConfirm && (
         <ReloadConfirmModal
           onConfirm={confirmReload}
@@ -696,62 +855,68 @@ export default function App() {
           theme={u.theme}
         />
       )}
-      <header
-        className={`sticky top-0 z-50 border-b backdrop-blur-xl ${
-          u.d ? "bg-[#0a1525]/90 border-[#1e3052]" : "bg-white/90 border-slate-200"
-        } shadow-sm`}
-      >
-        <div className={`${APP_SHELL} h-14 flex items-center justify-between`}>
-          <div className="min-w-0 flex items-baseline gap-2">
-            <span className={`text-sm font-bold truncate ${u.theme.text}`}>{u.selectedUploadType.label}</span>
-            <span className={`hidden sm:inline text-xs truncate ${u.theme.textSub}`}>{u.selectedUploadType.subtitle}</span>
-          </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
-            {adUser?.created_by && (
-              <span
-                className={`hidden sm:inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border ${
-                  u.d ? "bg-[#0a1525] border-[#1e3052] text-slate-400" : "bg-slate-100 border-slate-200 text-slate-500"
-                }`}
-                title={adUser.sam_account_name || adUser.remote_user}
-              >
-                {adUser.created_by}
-              </span>
-            )}
-            <div className={`h-4 w-px ${u.d ? "bg-[#1e3052]" : "bg-slate-200"}`} />
-            <button
-              type="button"
-              onClick={() => u.setIsDarkMode((v) => !v)}
-              className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold border transition-all duration-200 ${
-                u.d
-                  ? "bg-[#0a1525] border-[#1e3052] text-slate-300 hover:border-blue-600"
-                  : "bg-slate-100 border-slate-200 text-slate-600 hover:border-blue-400"
-              }`}
-            >
-              {u.d ? <SunIcon /> : <MoonIcon />}
-              {u.d ? "Light" : "Dark"}
-            </button>
-          </div>
-        </div>
-      </header>
+      {showToolsNav ? (
+        <AppToolsSideNav
+          d={u.d}
+          theme={u.theme}
+          activeId={toolsNavActiveId}
+          onSelect={handleToolsNavSelect}
+          userName={adUser?.created_by || null}
+          userTitle={adUser?.sam_account_name || adUser?.remote_user || undefined}
+          onToggleTheme={() => u.setIsDarkMode((v) => !v)}
+        />
+      ) : null}
 
       <main className={`${APP_SHELL} flex-1 py-8 pb-24 space-y-5`}>
-      <section className={`rounded-2xl border p-3 transition-all duration-200 ${u.theme.card}`}>
-        <SegmentedTabs
-          tabs={visibleUploadTabs.map((tab) => ({
-            id: tab.id,
-            label: tab.short,
-            title: tab.label,
-          }))}
-          activeId={u.activeUploadTab}
-          onChange={u.onSwitchUploadTab}
+      {SIDEBAR_NAV_RETAIN_PAGE_ENABLED &&
+      DATA_ANALYTICS_EXPLORER_ENABLED &&
+      (isUnifiedAnalyticsTab || analyticsWorkspaceMounted) ? (
+        <section
+          className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card} ${
+            isUnifiedAnalyticsTab && !showHomeUpload ? "" : "hidden"
+          }`}
+          aria-hidden={!(isUnifiedAnalyticsTab && !showHomeUpload)}
+        >
+          <UnifiedAnalyticsDashboard d={u.d} theme={u.theme} />
+        </section>
+      ) : null}
+      {showHomeUpload ? (
+        <HomeUploadPage
           d={u.d}
+          theme={u.theme}
+          onCloudSelect={handleHomeCloudSelect}
+          onLocalRouted={handleHomeLocalRouted}
         />
+      ) : (
+        <>
+      {!isUnifiedAnalyticsTab && !u.isDeliverableUpload && !fromHomeUpload ? (
+      <section className={`rounded-2xl border p-3 transition-all duration-200 ${u.theme.card}`}>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <SegmentedTabs
+              tabs={visibleUploadTabs.map((tab) => ({
+                id: tab.id,
+                label: tab.short,
+                title: tab.label,
+              }))}
+              activeId={u.activeUploadTab}
+              onChange={u.onSwitchUploadTab}
+              d={u.d}
+            />
+          </div>
+        </div>
       </section>
+      ) : null}
 
-        <section className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card}`}>
-          {isUnifiedAnalyticsTab ? (
+        <section
+          className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card} ${
+            SIDEBAR_NAV_RETAIN_PAGE_ENABLED && isUnifiedAnalyticsTab ? "hidden" : ""
+          }`}
+        >
+          {!SIDEBAR_NAV_RETAIN_PAGE_ENABLED && isUnifiedAnalyticsTab ? (
             <UnifiedAnalyticsDashboard d={u.d} theme={u.theme} />
-          ) : (
+          ) : null}
+          {!isUnifiedAnalyticsTab ? (
             <>
           {u.showDbValidationTab ? (
             <div className="absolute left-0 top-8 z-20 flex flex-col gap-2 -translate-x-[calc(100%-6px)]">
@@ -798,30 +963,52 @@ export default function App() {
             />
           ) : (
             <>
-          <div className="flex items-center gap-2 mb-2">
-            <div className="h-2 w-2 rounded-full bg-blue-500" />
-            <h2 className={`text-lg font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</h2>
+          <div className={`flex items-start justify-between gap-4 ${u.isTrjUpload ? "mb-3" : "mb-6"}`}>
+            <div className="min-w-0">
+              <div className="mb-1 flex items-center gap-2">
+                {!u.isDeliverableUpload ? (
+                  <div className="h-2 w-2 rounded-full bg-blue-500" />
+                ) : null}
+                <h2 className={`text-lg font-bold ${u.theme.text}`}>{u.selectedUploadType.label}</h2>
+              </div>
+              <p className={`text-sm ${u.theme.textSub}`}>
+                {u.isMetrocountUpload ? (
+                  <>
+                  </>
+                ) : u.isTrjUpload ? (
+                  u.trjLocalMode ? (
+                    <>Review the selected local TRJ files, then enter Project ID and Location / Custom ID.</>
+                  ) : (
+                    <>Select the GCS folder that contains the TRJ files.</>
+                  )
+                ) : u.isDeliverableUpload ? (
+                  <>
+                    Select the <strong className={u.theme.text}>Project ID</strong>, add deliverable files to the
+                    queue, review auto-detected dimensions per file, adjust as needed, then upload.
+                  </>
+                ) : (
+                  <>
+                    Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
+                  </>
+                )}
+              </p>
+            </div>
+            {fromHomeUpload ? (
+              <button
+                type="button"
+                onClick={handleReturnHome}
+                className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-500"
+              >
+                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" aria-hidden>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 6l-6 6 6 6" />
+                </svg>
+                Back to Upload
+              </button>
+            ) : null}
           </div>
-          <p className={`text-sm ${u.isTrjUpload ? "mb-3" : "mb-6"} ${u.theme.textSub}`}>
-            {u.isMetrocountUpload ? (
-              <>
-              </>
-            ) : u.isTrjUpload ? (
-              <>Select the GCS folder that contains the TRJ files.</>
-            ) : u.isDeliverableUpload ? (
-              <>
-                Select the <strong className={u.theme.text}>Project ID</strong>, add deliverable files to the
-                queue, review auto-detected dimensions per file, adjust as needed, then upload.
-              </>
-            ) : (
-              <>
-                Enter the target <strong className={u.theme.text}>Project ID</strong>. Files will be uploaded in GCS.
-              </>
-            )}
-          </p>
 
           {!u.isMetrocountUpload || !u.postUploadMinimalUi ? <div className="space-y-5">
-            {u.isTrjUpload && (
+            {u.isTrjUpload && !u.trjLocalMode && (
               <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <span className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
@@ -978,13 +1165,37 @@ export default function App() {
                 </div>
               </div>
             )}
+            {u.isTrjUpload && u.trjLocalMode && u.trjLocalItems?.length > 0 && (
+              <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                  Local TRJ files
+                </p>
+                <p className={`mt-1 text-sm ${u.theme.textSub}`}>
+                  {u.folderLabel ? (
+                    <>
+                      From <span className="font-mono">{u.folderLabel}</span> · {u.trjLocalItems.length} file
+                      {u.trjLocalItems.length === 1 ? "" : "s"}
+                    </>
+                  ) : (
+                    <>{u.trjLocalItems.length} file{u.trjLocalItems.length === 1 ? "" : "s"} selected</>
+                  )}
+                </p>
+                <ul className={`mt-3 max-h-40 space-y-1 overflow-y-auto text-xs font-mono ${u.theme.text}`}>
+                  {u.trjLocalItems.map((item) => (
+                    <li key={item.relativePath} className="break-all">
+                      {item.relativePath}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {u.isTrjUpload && (
               <p className={`text-sm ${u.theme.textSub}`}>
                 Enter <strong className={u.theme.text}>Project ID</strong> and{" "}
                 <strong className={u.theme.text}>Location / Custom ID</strong> for the records.
               </p>
             )}
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid items-start gap-4 sm:grid-cols-2">
               {!u.isMetrocountUpload && (
               <div>
                 <label className={u.labelCls}>
@@ -1030,53 +1241,14 @@ export default function App() {
               )}
               {u.isTrjUpload && (
                 <div>
-                  <div className="mb-1 flex items-center justify-between gap-3">
-                    <label className={u.labelCls}>
-                      Location / Custom ID <span className="text-red-400">*</span>
-                    </label>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={u.onAddTrjZone}
-                        disabled={u.loading}
-                        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
-                          u.loading
-                            ? u.d
-                              ? "cursor-not-allowed border-[#1e3052] text-slate-600"
-                              : "cursor-not-allowed border-slate-200 text-slate-400"
-                            : u.d
-                              ? "border-blue-500/60 text-blue-200 hover:bg-blue-950/50"
-                              : "border-blue-300 text-blue-700 hover:bg-blue-50"
-                        }`}
-                        aria-label="Add TRJ zone"
-                        title="Add zone"
-                      >
-                        +
-                      </button>
-                      <button
-                        type="button"
-                        onClick={u.onRemoveTrjZone}
-                        disabled={u.loading || u.locationIds.length <= 1}
-                        className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
-                          u.loading || u.locationIds.length <= 1
-                            ? u.d
-                              ? "cursor-not-allowed border-[#1e3052] text-slate-600"
-                              : "cursor-not-allowed border-slate-200 text-slate-400"
-                            : u.d
-                              ? "border-red-500/60 text-red-300 hover:bg-red-950/40"
-                              : "border-red-300 text-red-600 hover:bg-red-50"
-                        }`}
-                        aria-label="Remove last TRJ zone"
-                        title="Remove last zone"
-                      >
-                        −
-                      </button>
-                    </div>
-                  </div>
+                  <label className={u.labelCls}>
+                    Location / Custom ID <span className="text-red-400">*</span>
+                  </label>
                   <div className="space-y-3">
                     {u.locationIds.map((value, zoneIndex) => {
                       const isMultiZone = u.locationIds.length > 1;
                       const valid = isTrjIdInput(value);
+                      const showZoneControls = zoneIndex === 0;
                       return (
                         <div key={`trj-zone-${zoneIndex}`}>
                           {isMultiZone ? (
@@ -1084,17 +1256,59 @@ export default function App() {
                               Zone {zoneIndex}
                             </label>
                           ) : null}
-                          <input
-                            type="text"
-                            value={value}
-                            onChange={(e) => u.setTrjZoneLocationId(zoneIndex, sanitizeTrjIdInput(e.target.value))}
-                            placeholder="e.g. 001"
-                            className={`${u.inputCls} ${
-                              u.loading ? "cursor-not-allowed opacity-60" : ""
-                            }`}
-                            autoComplete="off"
-                            disabled={u.loading}
-                          />
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={value}
+                              onChange={(e) => u.setTrjZoneLocationId(zoneIndex, sanitizeTrjIdInput(e.target.value))}
+                              placeholder="e.g. 001"
+                              className={`min-w-0 flex-1 ${u.inputCls} ${
+                                u.loading ? "cursor-not-allowed opacity-60" : ""
+                              }`}
+                              autoComplete="off"
+                              disabled={u.loading}
+                            />
+                            {showZoneControls ? (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={u.onAddTrjZone}
+                                  disabled={u.loading}
+                                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
+                                    u.loading
+                                      ? u.d
+                                        ? "cursor-not-allowed border-[#1e3052] text-slate-600"
+                                        : "cursor-not-allowed border-slate-200 text-slate-400"
+                                      : u.d
+                                        ? "border-blue-500/60 text-blue-200 hover:bg-blue-950/50"
+                                        : "border-blue-300 text-blue-700 hover:bg-blue-50"
+                                  }`}
+                                  aria-label="Add TRJ zone"
+                                  title="Add zone"
+                                >
+                                  +
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={u.onRemoveTrjZone}
+                                  disabled={u.loading || u.locationIds.length <= 1}
+                                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md border text-lg leading-none transition-colors ${
+                                    u.loading || u.locationIds.length <= 1
+                                      ? u.d
+                                        ? "cursor-not-allowed border-[#1e3052] text-slate-600"
+                                        : "cursor-not-allowed border-slate-200 text-slate-400"
+                                      : u.d
+                                        ? "border-red-500/60 text-red-300 hover:bg-red-950/40"
+                                        : "border-red-300 text-red-600 hover:bg-red-50"
+                                  }`}
+                                  aria-label="Remove last TRJ zone"
+                                  title="Remove last zone"
+                                >
+                                  −
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
                           {value.trim() && !valid ? (
                             <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                               Use letters, numbers, and hyphens only.
@@ -1382,7 +1596,7 @@ export default function App() {
             </div>
             )}
 
-            {u.isMetrocountUpload && !u.postUploadMinimalUi && (
+            {u.isMetrocountUpload && !u.postUploadMinimalUi && !fromHomeUpload && (
             <div>
               <label className={u.labelCls}>MetroCount TXT file</label>
               <input ref={u.folderInputRef} type="file" className="hidden" onChange={u.onPickFolderLegacy} />
@@ -1431,7 +1645,7 @@ export default function App() {
             </div>
             )}
 
-            {u.isBtUpload && (
+            {u.isBtUpload && !fromHomeUpload && (
             <div>
               <div className="flex items-center gap-1 mb-3">
                 <label className={u.labelCls + " mb-0 mr-2"}>Pick mode</label>
@@ -1539,6 +1753,18 @@ export default function App() {
             </div>
             )}
 
+            {u.isBtUpload && fromHomeUpload && u.fileItems.length > 0 && (
+              <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>Selected</p>
+                <p className={`mt-1 text-sm font-semibold ${u.theme.text}`}>
+                  {u.folderLabel || u.folderSummary?.rootName || "Files"}
+                </p>
+                <p className={`text-xs ${u.theme.textSub}`}>
+                  {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"} queued for configuration
+                </p>
+              </div>
+            )}
+
             {/* Project ID mismatch alert — BT upload (folder + File(s) modes) */}
             {u.isBtUpload && u.mixedProjectCodes && (
               <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
@@ -1611,7 +1837,7 @@ export default function App() {
               </div>
             )}
 
-            {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && (
+            {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && !u.metrocountSingleGroupMode && (
               <div className={`rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
                 <div className="flex gap-2">
                   <span className="font-bold flex-shrink-0">⚠</span>
@@ -1640,23 +1866,35 @@ export default function App() {
 
             {u.isMetrocountUpload && (
               <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                {!u.metrocountSingleGroupMode ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                      Upload groups
+                    </p>
+                    <button
+                      type="button"
+                      onClick={u.addMetrocountProjectBucket}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        u.d
+                          ? "border-blue-500/50 text-blue-200 hover:bg-blue-950/40"
+                          : "border-blue-300 text-blue-700 hover:bg-blue-50"
+                      }`}
+                    >
+                      + Add group
+                    </button>
+                  </div>
+                ) : (
                   <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                    Upload groups
+                    Project configuration
                   </p>
-                  <button
-                    type="button"
-                    onClick={u.addMetrocountProjectBucket}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      u.d
-                        ? "border-blue-500/50 text-blue-200 hover:bg-blue-950/40"
-                        : "border-blue-300 text-blue-700 hover:bg-blue-50"
-                    }`}
-                  >
-                    + Add group
-                  </button>
-                </div>
-                {u.metrocountBuckets.map((bucket, bucketIndex) => {
+                )}
+                {(u.metrocountSingleGroupMode
+                  ? (() => {
+                      const withItems = u.metrocountBuckets.filter((bucket) => bucket.items.length > 0);
+                      return withItems.length ? withItems.slice(0, 1) : u.metrocountBuckets.slice(0, 1);
+                    })()
+                  : u.metrocountBuckets
+                ).map((bucket, bucketIndex) => {
                   const bucketPlan = computeMetrocountPlan(
                     bucket.items,
                     u.metrocountPrevalidationByBucket?.[bucket.id]?.files || []
@@ -1669,7 +1907,7 @@ export default function App() {
                     <div
                       key={bucket.id}
                       className={`rounded-xl border p-4 transition-colors ${
-                        isActive
+                        isActive || u.metrocountSingleGroupMode
                           ? u.d
                             ? "border-blue-500/60 bg-blue-950/20 shadow-[0_0_0_1px_rgba(59,130,246,0.25)]"
                             : "border-blue-400 bg-blue-50/60 shadow-sm"
@@ -1677,6 +1915,17 @@ export default function App() {
                       }`}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+                        {u.metrocountSingleGroupMode ? (
+                          <div>
+                            <p className={`text-sm font-bold ${u.theme.text}`}>Upload List</p>
+                            <p className={`mt-0.5 text-xs ${u.theme.textSub}`}>
+                              {bucketPlan.tasks.length
+                                ? `${bucketPlan.tasks.length} file${bucketPlan.tasks.length === 1 ? "" : "s"} queued`
+                                : "Configure project details below"}
+                            </p>
+                          </div>
+                        ) : (
+                        <>
                         <button
                           type="button"
                           onClick={() => u.setActiveMetrocountBucketId(bucket.id)}
@@ -1709,7 +1958,9 @@ export default function App() {
                             ) : bucketPlan.tasks.length ? (
                               `${bucketPlan.tasks.length} file${bucketPlan.tasks.length === 1 ? "" : "s"} queued`
                             ) : (
-                              "No files yet — select this group, then add .txt/.prn files below"
+                              fromHomeUpload
+                                ? "No files in this group"
+                                : "No files yet — select this group, then add .txt/.prn files below"
                             )}
                           </p>
                         </button>
@@ -1722,6 +1973,8 @@ export default function App() {
                             Remove group
                           </button>
                         ) : null}
+                        </>
+                        )}
                       </div>
                       <label className={u.labelCls}>
                         Project ID{" "}
@@ -1735,13 +1988,15 @@ export default function App() {
                         type="text"
                         value={bucket.projectId}
                         onChange={(e) => {
-                          if (!isActive) u.setActiveMetrocountBucketId(bucket.id);
+                          if (!u.metrocountSingleGroupMode && !isActive) u.setActiveMetrocountBucketId(bucket.id);
                           u.setMetrocountBucketProjectId(
                             bucket.id,
                             sanitizeProjectIdInput(e.target.value)
                           );
                         }}
-                        onFocus={() => u.setActiveMetrocountBucketId(bucket.id)}
+                        onFocus={() => {
+                          if (!u.metrocountSingleGroupMode) u.setActiveMetrocountBucketId(bucket.id);
+                        }}
                         placeholder={projectIdRequired ? "e.g. 26-360050" : "Not required for this group"}
                         className={u.inputCls}
                         autoComplete="off"
@@ -1769,7 +2024,7 @@ export default function App() {
                           type="checkbox"
                           checked={Boolean(bucket.projectIdNotApplicable)}
                           onChange={(e) => {
-                            if (!isActive) u.setActiveMetrocountBucketId(bucket.id);
+                            if (!u.metrocountSingleGroupMode && !isActive) u.setActiveMetrocountBucketId(bucket.id);
                             u.setMetrocountBucketProjectIdNotApplicable(bucket.id, e.target.checked);
                           }}
                           className="accent-blue-500"
@@ -1784,10 +2039,16 @@ export default function App() {
                             </p>
                             <button
                               type="button"
-                              onClick={() => u.clearMetrocountQueue(bucket.id)}
+                              onClick={() => {
+                                if (fromHomeUpload) {
+                                  handleReturnHome();
+                                  return;
+                                }
+                                u.clearMetrocountQueue(bucket.id);
+                              }}
                               className={`text-xs font-semibold ${u.theme.textSub} hover:text-blue-400`}
                             >
-                              Clear files
+                              {fromHomeUpload ? "Start over" : "Clear files"}
                             </button>
                           </div>
                           <ul className="space-y-1.5 max-h-40 overflow-y-auto">
@@ -1855,7 +2116,13 @@ export default function App() {
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => u.removeMetrocountQueueItem(itemKey, bucket.id)}
+                                    onClick={() => {
+                                      if (fromHomeUpload && bucketPlan.tasks.length <= 1) {
+                                        handleReturnHome();
+                                        return;
+                                      }
+                                      u.removeMetrocountQueueItem(itemKey, bucket.id);
+                                    }}
                                     className="text-[11px] font-semibold text-red-400 hover:text-red-300"
                                   >
                                     Remove
@@ -1924,7 +2191,7 @@ export default function App() {
                         All {u.metrocountPrevalidation.okFiles} file
                         {u.metrocountPrevalidation.okFiles === 1 ? "" : "s"} in this project group passed
                         pre-upload validation.
-                        {!u.metrocountAllBucketsPrevalidationReady && u.metrocountAllPlan.tasks.length > u.metrocountPlan.tasks.length ? (
+                        {!u.metrocountAllBucketsPrevalidationReady && !u.metrocountSingleGroupMode && u.metrocountAllPlan.tasks.length > u.metrocountPlan.tasks.length ? (
                           <span className="block mt-1 text-amber-600/90">
                             Other project groups still need validation before upload.
                           </span>
@@ -2252,15 +2519,17 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && !u.metrocountAllPlan.tasks.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Select an upload group, enter a Project ID (or mark not applicable), then add .txt or .prn files.
+                    {fromHomeUpload
+                      ? "Enter a Project ID (or mark not applicable) for the selected files."
+                      : "Select an upload group, enter a Project ID (or mark not applicable), then add .txt or .prn files."}
                   </p>
                 )}
-                {u.isMetrocountUpload && u.metrocountCrossGroupChecking && (
+                {u.isMetrocountUpload && u.metrocountCrossGroupChecking && !u.metrocountSingleGroupMode && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Checking for duplicate files across upload groups…
                   </p>
                 )}
-                {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && (
+                {u.isMetrocountUpload && u.metrocountCrossGroupDuplicates?.length > 0 && !u.metrocountSingleGroupMode && (
                   <p className={`mt-2 text-xs ${u.theme.warning}`}>
                     Upload stays disabled until duplicate files are removed from overlapping groups with the
                     same project scope.
@@ -2268,7 +2537,9 @@ export default function App() {
                 )}
                 {u.isMetrocountUpload && u.metrocountBucketsMissingProjectId > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.warning}`}>
-                    Enter a valid Project ID for each group with files, or check Project ID not applicable.
+                    {u.metrocountSingleGroupMode
+                      ? "Enter a valid Project ID for this upload, or check Project ID not applicable."
+                      : "Enter a valid Project ID for each group with files, or check Project ID not applicable."}
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountBucketsInvalidProjectId > 0 && (
@@ -2316,7 +2587,7 @@ export default function App() {
               </div>
             )}
 
-            {u.postUploadMinimalUi && !u.isMetrocountUpload && (
+            {u.postUploadMinimalUi && !u.isMetrocountUpload && !fromHomeUpload && (
               <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
                 {u.isMetrocountUpload
                   ? <>Select more MetroCount TXT files (click or drag above) to show <strong className={u.theme.text}>Upload</strong> again.</>
@@ -2328,11 +2599,16 @@ export default function App() {
                 }
               </p>
             )}
+            {u.postUploadMinimalUi && fromHomeUpload && (
+              <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
+                Use <strong className={u.theme.text}>Back to Upload</strong> to select another source.
+              </p>
+            )}
           </div> : null}
             </>
           )}
             </>
-          )}
+          ) : null}
         </section>
 
         {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
@@ -2342,10 +2618,10 @@ export default function App() {
               {u.isMetrocountUpload ? (
                 <button
                   type="button"
-                  onClick={u.showMetrocountUpload}
+                  onClick={fromHomeUpload ? handleReturnHome : u.showMetrocountUpload}
                   className={`text-xs font-semibold rounded-lg border px-3 py-1.5 transition-colors ${u.d ? "border-slate-600 text-slate-200 hover:bg-slate-700" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}
                 >
-                  Back to upload
+                  {fromHomeUpload ? "Start over" : "Back to upload"}
                 </button>
               ) : null}
             </div>
@@ -2982,16 +3258,18 @@ export default function App() {
             )}
           </section>
         )}
+        </>
+      )}
       </main>
       <footer
-        className={`fixed bottom-0 right-0 z-20 border-t transition-[left] duration-200 ${u.theme.bg} ${
-          u.d ? "border-[#1e3052]" : "border-slate-200"
+        className={`fixed bottom-0 right-0 z-20 h-[61px] border-t transition-[left] duration-200 ${u.theme.bg} ${
+          u.d ? "border-[#1e3052]" : "border-[#c5d0de]"
         }`}
-        style={{ left: "var(--bt-file-sidebar-w, 0px)" }}
+        style={{ left: "calc(var(--bt-tools-nav-w, 0px) + var(--bt-file-sidebar-w, 0px))" }}
       >
-        <div className={`${APP_SHELL} py-4`}>
+        <div className={`${APP_SHELL} flex h-full items-center`}>
           <div
-            className={`flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between ${
+            className={`flex w-full flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between ${
               u.d ? "text-slate-400" : "text-slate-500"
             }`}
           >

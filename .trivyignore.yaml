@@ -1,0 +1,7 @@
+# Apache httpd must start as root to bind :80/:443 and read the Kerberos keytab;
+# workers drop to User apache / Group apache via httpd.conf.
+misconfigurations:
+  - id: AVD-DS-0002
+    paths:
+      - deploy/apache/Dockerfile
+    statement: httpd master requires root for privileged ports and keytab; workers run as apache
