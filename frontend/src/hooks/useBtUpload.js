@@ -1076,6 +1076,28 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
+    const emptyFiles = items.filter((item) => !item?.file || item.file.size === 0);
+    if (emptyFiles.length) {
+      const preview = emptyFiles
+        .slice(0, 8)
+        .map((item) => getBaseName(item.relativePath || item.file?.name || "") || "file")
+        .join("\n");
+      const more = emptyFiles.length > 8 ? `\n(+${emptyFiles.length - 8} more)` : "";
+      setFolderLabel(rootName);
+      setFileItems(items);
+      setClientHint("");
+      setCsvValidationOk(false);
+      setCsvValidating(false);
+      setBannerAlert({
+        summary:
+          emptyFiles.length === 1
+            ? `The selected file "${preview}" is empty. Choose a file that has content.`
+            : `${emptyFiles.length} selected file(s) are empty. Choose files that have content.`,
+        technical: emptyFiles.length > 1 ? `${preview}${more}` : undefined,
+      });
+      return;
+    }
+
     const structural = validateBtFolderStructure(items, { filePickMode });
 
     if (isBtUpload && filePickMode === "files") {
