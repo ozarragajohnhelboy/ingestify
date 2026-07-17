@@ -6,14 +6,12 @@ import {
   findCsvFilesWithMalformedProjectId,
   findFilesWithProjectCodeMismatch,
   getMixedProjectCodesSummary,
-  isDecimalLocationIdInput,
   isBtFlowedCsvPath,
   isBtManualCountCsvFileName,
   isBtManualCountCsvInScope,
   isNumericProjectIdInput,
   normalizeTypedProjectBase,
   parseProjectInput,
-  sanitizeDecimalLocationIdInput,
   resolveBtManualCountCsvScope,
   sanitizeProjectIdInput,
 } from "@/lib/uploadClassification.js";
@@ -21,19 +19,6 @@ import {
 describe("sanitizeProjectIdInput", () => {
   it("keeps digits and hyphens only", () => {
     expect(sanitizeProjectIdInput("26-430064x")).toBe("26-430064");
-  });
-});
-
-describe("TRJ decimal location id helpers", () => {
-  it("keeps decimal digits only while preserving leading zeroes", () => {
-    expect(sanitizeDecimalLocationIdInput("!00A1-2#")).toBe("0012");
-  });
-
-  it("accepts decimal digit values only", () => {
-    expect(isDecimalLocationIdInput("001")).toBe(true);
-    expect(isDecimalLocationIdInput("360050")).toBe(true);
-    expect(isDecimalLocationIdInput("!@#@!#!")).toBe(false);
-    expect(isDecimalLocationIdInput("12.5")).toBe(false);
   });
 });
 

@@ -11,7 +11,6 @@ import RawUploadStepProgress from "./components/RawUploadStepProgress.jsx";
 import RawUploadWorkspace from "./components/RawUploadWorkspace.jsx";
 import AppToolsSideNav from "./components/AppToolsSideNav.jsx";
 import { ReturnHomeConfirmModal } from "./components/ReturnHomeConfirmModal.jsx";
-import { buildRawUploadProgress } from "./lib/rawUploadBreadcrumbs.js";
 import { BtAppFileSidebarProvider } from "./components/BtAppFileSidebar.jsx";
 import TrjProcessConfirmModal from "./components/TrjProcessConfirmModal.jsx";
 import TrjCancelConfirmModal from "./components/TrjCancelConfirmModal.jsx";
@@ -27,7 +26,6 @@ import {
   isSidebarNavTabEnabled,
   TRJ_ANALYTICS_ENABLED,
 } from "./lib/featureFlags.js";
-import { UPLOAD_TABS } from "./lib/uploadConstants.js";
 import { buildTrjAnalyticsRows } from "./lib/trjAnalyticsRows.js";
 import { buildMetrocountResultRows } from "./lib/metrocountResultRows.js";
 import { APP_SHELL, APP_SHELL_STYLE, APP_VERSION } from "./lib/appShell.js";
@@ -36,6 +34,7 @@ import { useAuthRefresh } from "./hooks/useAuthRefresh.js";
 import { fetchAppInfo } from "./api/ops.js";
 import { HOME_UPLOAD_TARGET, inferHomeProjectId } from "./lib/homeUploadRouter.js";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
+import { buildRawUploadProgress } from "./lib/rawUploadProgress.js";
 
 export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
@@ -88,9 +87,6 @@ export default function App() {
     document.body.style.backgroundColor = bg;
   }, [u.d]);
   // Deliverable + Analytics live in the left tools nav (feature-flagged).
-  const visibleUploadTabs = UPLOAD_TABS.filter(
-    (tab) => tab.id !== "analytics" && tab.id !== "deliverable"
-  );
   const { showReloadConfirm, confirmReload, cancelReload } = useReloadGuard(
     btUpload.hasActiveSession || trjUpload.hasActiveSession || deliverableUpload.hasActiveSession,
   );
@@ -475,7 +471,6 @@ export default function App() {
           u={u}
           fromHomeUpload={fromHomeUpload}
           onReturnHome={handleReturnHome}
-          visibleUploadTabs={visibleUploadTabs}
           isUnifiedAnalyticsTab={isUnifiedAnalyticsTab}
           mcResultTab={mcResultTab}
           setMcResultTab={setMcResultTab}

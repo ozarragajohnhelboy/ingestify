@@ -4,7 +4,7 @@ import {
   buildRawUploadProgress,
   rawUploadFileTypeLabel,
   resolveRawUploadStep,
-} from "../../../src/lib/rawUploadBreadcrumbs.js";
+} from "../../../src/lib/rawUploadProgress.js";
 
 describe("rawUploadFileTypeLabel", () => {
   it("uses uploader-facing type names", () => {

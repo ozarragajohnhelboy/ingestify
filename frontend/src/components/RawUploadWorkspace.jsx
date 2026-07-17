@@ -32,7 +32,6 @@ export default function RawUploadWorkspace({
   u,
   fromHomeUpload,
   onReturnHome,
-  visibleUploadTabs,
   isUnifiedAnalyticsTab,
   mcResultTab,
   setMcResultTab,
@@ -47,25 +46,6 @@ export default function RawUploadWorkspace({
 }) {
   return (
     <>
-      {!isUnifiedAnalyticsTab && !u.isDeliverableUpload && !fromHomeUpload ? (
-      <section className={`rounded-2xl border p-3 transition-all duration-200 ${u.theme.card}`}>
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <SegmentedTabs
-              tabs={visibleUploadTabs.map((tab) => ({
-                id: tab.id,
-                label: tab.short,
-                title: tab.label,
-              }))}
-              activeId={u.activeUploadTab}
-              onChange={u.onSwitchUploadTab}
-              d={u.d}
-            />
-          </div>
-        </div>
-      </section>
-      ) : null}
-
         <section
           className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card} ${
             u.isMetrocountUpload && u.postUploadMinimalUi ? "hidden" : ""
@@ -757,164 +737,7 @@ export default function RawUploadWorkspace({
             </div>
             )}
 
-            {u.isMetrocountUpload && !u.postUploadMinimalUi && !fromHomeUpload && (
-            <div>
-              <label className={u.labelCls}>MetroCount TXT file</label>
-              <input ref={u.folderInputRef} type="file" className="hidden" onChange={u.onPickFolderLegacy} />
-              <button
-                type="button"
-                onClick={u.onSelectFolder}
-                aria-label="Choose TXT file or drag TXT files here"
-                className={`${PICK_AREA_CLASS} ${
-                  u.folderDragActive
-                    ? u.d
-                      ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
-                      : "border-blue-500 bg-blue-50 ring-2 ring-blue-400/50"
-                    : u.d
-                      ? "border-[#1e3052] hover:border-blue-500/50 hover:bg-[#0a1525]/40"
-                      : "border-slate-300 hover:border-slate-400 hover:bg-slate-50/80"
-                }`}
-                onDragEnter={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  u.setFolderDragActive(true);
-                }}
-                onDragOver={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  u.setFolderDragActive(true);
-                }}
-                onDragLeave={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  const next = ev.relatedTarget;
-                  if (next instanceof Node && ev.currentTarget.contains(next)) return;
-                  u.setFolderDragActive(false);
-                }}
-                onDrop={u.onFolderDrop}
-              >
-                <p className={`text-base font-bold ${u.theme.text}`}>Choose MetroCount file(s)</p>
-                <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
-                  Click to browse, or drag MetroCount .txt/.prn files onto this area.
-                </p>
-                {u.folderLabel ? (
-                  <p className={`mt-2 text-sm font-mono ${u.theme.textSub}`}>
-                    {u.folderLabel} — {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
-                  </p>
-                ) : null}
-              </button>
-            </div>
-            )}
-
-            {u.isBtUpload && !fromHomeUpload && (
-            <div>
-              <div className="flex items-center gap-1 mb-3">
-                <label className={u.labelCls + " mb-0 mr-2"}>Pick mode</label>
-                {["folder", "files"].map((mode) => {
-                  const active = u.filePickMode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => {
-                        u.setFilePickMode(mode);
-                        u.setFolderDragActive(false);
-                      }}
-                      className={`rounded-lg border px-3 py-1 text-xs font-semibold transition-all duration-150 ${
-                        active
-                          ? u.d
-                            ? "border-blue-500 bg-blue-950/40 text-blue-300"
-                            : "border-blue-500 bg-blue-50 text-blue-700"
-                          : u.d
-                            ? "border-[#1e3052] text-slate-400 hover:border-blue-500/50"
-                            : "border-slate-200 text-slate-500 hover:border-blue-300"
-                      }`}
-                    >
-                      {mode === "folder" ? "Folder" : "File(s)"}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <input ref={u.folderInputRef} type="file" className="hidden" onChange={u.onPickFolderLegacy} />
-              <input ref={u.fileInputRef} type="file" multiple className="hidden" onChange={u.onPickFilesLegacy} />
-
-              <button
-                type="button"
-                onClick={u.filePickMode === "files" ? u.onSelectFiles : u.onSelectFolder}
-                aria-label={
-                  u.filePickMode === "files"
-                    ? "Choose files or drag files here"
-                    : "Choose folder or drag a folder here"
-                }
-                className={`${PICK_AREA_CLASS} ${
-                  u.folderDragActive
-                    ? u.d
-                      ? "border-blue-500 bg-blue-950/35 ring-2 ring-blue-500/40"
-                      : "border-blue-500 bg-blue-50 ring-2 ring-blue-400/50"
-                    : u.d
-                      ? "border-[#1e3052] hover:border-blue-500/50 hover:bg-[#0a1525]/40"
-                      : "border-slate-300 hover:border-slate-400 hover:bg-slate-50/80"
-                }`}
-                onDragEnter={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  u.setFolderDragActive(true);
-                }}
-                onDragOver={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  u.setFolderDragActive(true);
-                }}
-                onDragLeave={(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  const next = ev.relatedTarget;
-                  if (next instanceof Node && ev.currentTarget.contains(next)) return;
-                  u.setFolderDragActive(false);
-                }}
-                onDrop={u.filePickMode === "files" ? u.onFilesDrop : u.onFolderDrop}
-              >
-                <p className={`text-base font-bold ${u.theme.text}`}>
-                  {u.filePickMode === "files" ? "Choose file(s)" : "Choose folder"}
-                </p>
-                <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
-                  {u.filePickMode === "files"
-                    ? "Click to browse, or drag files here. Same-name files are auto-renamed (2), (3)…"
-                    : "Click to browse, or drag one or more folders here."}
-                </p>
-              </button>
-
-              {u.fileItems.length > 0 && (
-                <div
-                  className={`mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 ${
-                    u.d ? "border-[#1e3052] bg-[#0a1525]/50" : "border-slate-200 bg-slate-50"
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className={`text-sm font-semibold truncate ${u.theme.text}`}>
-                      {u.folderLabel || u.folderSummary?.rootName || "Selected files"}
-                    </p>
-                    <p className={`text-xs ${u.theme.textSub}`}>
-                      {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"} selected
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={u.onClearSelection}
-                    aria-label="Remove selected folder or files"
-                    className={`flex-shrink-0 text-xs font-semibold transition-colors ${
-                      u.d ? "text-red-400 hover:text-red-300" : "text-red-600 hover:text-red-700"
-                    }`}
-                  >
-                    Remove
-                  </button>
-                </div>
-              )}
-            </div>
-            )}
-
-            {u.isBtUpload && fromHomeUpload && u.fileItems.length > 0 && (
+            {u.isBtUpload && u.fileItems.length > 0 && (
               <div className={`rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
                 <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>Selected</p>
                 <p className={`mt-1 text-sm font-semibold ${u.theme.text}`}>
@@ -1748,19 +1571,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.postUploadMinimalUi && !u.isMetrocountUpload && !fromHomeUpload && (
-              <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
-                {u.isMetrocountUpload
-                  ? <>Select more MetroCount TXT files (click or drag above) to show <strong className={u.theme.text}>Upload</strong> again.</>
-                  : u.filePickMode === "files" ? (
-                    <>Choose more file(s) (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
-                  ) : (
-                    <>Choose another folder (click or drag above) to run validation and show <strong className={u.theme.text}>Upload</strong> again.</>
-                  )
-                }
-              </p>
-            )}
-            {u.postUploadMinimalUi && fromHomeUpload && (
+            {u.postUploadMinimalUi && !u.isMetrocountUpload && (
               <p className={`text-sm leading-relaxed ${u.theme.textSub}`}>
                 Use <strong className={u.theme.text}>Back to Upload</strong> to select another source.
               </p>
@@ -1785,7 +1596,7 @@ export default function RawUploadWorkspace({
                   </div>
                   <button
                     type="button"
-                    onClick={fromHomeUpload ? onReturnHome : u.showMetrocountUpload}
+                    onClick={onReturnHome}
                     className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-500"
                   >
                     <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" aria-hidden>
