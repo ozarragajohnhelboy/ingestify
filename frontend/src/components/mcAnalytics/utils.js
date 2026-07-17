@@ -241,14 +241,40 @@ export function bucketTimeKey(iso, intervalMinutes) {
 }
 
 /**
- * Expand sparse buckets across the full data span so charts keep the same
+ * Inclusive survey-day grid bounds so leading/trailing missing intervals appear.
+ * Charts plot interval *start* times, so the final 11pm–12am hour needs a 23:00 bucket.
+ */
+export function surveyDayGridBounds(startIso, endIso, intervalMinutes) {
+  if (!startIso || !endIso || !intervalMinutes || intervalMinutes <= 0) {
+    return { start: startIso || "", end: endIso || "" };
+  }
+  const startDayMs = utcSurveyDayAnchorMs(startIso);
+  const endDayMs = utcSurveyDayAnchorMs(endIso);
+  if (startDayMs == null || endDayMs == null) {
+    return {
+      start: bucketIntervalStart(startIso, intervalMinutes),
+      end: bucketIntervalStart(endIso, intervalMinutes),
+    };
+  }
+  const stepMs = intervalMinutes * 60_000;
+  const slotsPerDay = Math.max(1, Math.round((24 * 60) / intervalMinutes));
+  const lastSlotOffsetMs = (slotsPerDay - 1) * stepMs;
+  return {
+    start: new Date(startDayMs).toISOString(),
+    end: new Date(endDayMs + lastSlotOffsetMs).toISOString(),
+  };
+}
+
+/**
+ * Expand sparse buckets across the full survey-day span so charts keep the same
  * time coverage regardless of the selected interval granularity.
+ * Pads to day edges so missing start/end intervals (e.g. 11pm–12am) appear on the x-axis.
  */
 export function expandTimeSeriesToIntervalGrid(
   points,
   intervalMinutes,
   spanBounds,
-  { includeDate = false, createEmptyPoint } = {},
+  { includeDate = false, createEmptyPoint, padToSurveyDays = true } = {},
 ) {
   if (!intervalMinutes || intervalMinutes <= 0) {
     return Array.isArray(points) ? points : [];
@@ -265,8 +291,14 @@ export function expandTimeSeriesToIntervalGrid(
   const endIso = spanBounds?.end || points?.at(-1)?.ts;
   if (!startIso || !endIso) return Array.isArray(points) ? points : [];
 
-  const alignedStart = bucketIntervalStart(startIso, intervalMinutes);
-  const alignedEnd = bucketIntervalStart(endIso, intervalMinutes);
+  const gridBounds = padToSurveyDays
+    ? surveyDayGridBounds(startIso, endIso, intervalMinutes)
+    : {
+        start: bucketIntervalStart(startIso, intervalMinutes),
+        end: bucketIntervalStart(endIso, intervalMinutes),
+      };
+  const alignedStart = gridBounds.start;
+  const alignedEnd = gridBounds.end;
   const stepMs = intervalMinutes * 60_000;
   const out = [];
 
@@ -697,6 +729,7 @@ export function detectSuddenShifts(series, intervalMinutes = 15) {
   };
 }
 
+/** Middle-gap shaded bands (gap start → next present). Trailing end gaps use markers instead. */
 export function buildGapSpans(data, labelKey = "label", dataKey = "count") {
   const spans = [];
   let gapStart = null;
@@ -705,24 +738,26 @@ export function buildGapSpans(data, labelKey = "label", dataKey = "count") {
     const isNull = data[i][dataKey] == null;
     if (isNull && gapStart === null) gapStart = i;
     if (!isNull && gapStart !== null) {
-      const x1 = gapStart > 0 ? data[gapStart - 1][labelKey] : data[gapStart][labelKey];
+      const x1 = data[gapStart][labelKey];
       const x2 = data[i][labelKey];
-      spans.push({ x1, x2 });
+      if (x1 !== x2) spans.push({ x1, x2 });
       gapStart = null;
     }
   }
 
-  if (gapStart !== null) {
-    const x1 = gapStart > 0 ? data[gapStart - 1][labelKey] : data[gapStart][labelKey];
-    const x2 = data[data.length - 1][labelKey];
-    if (x1 !== x2) {
-      spans.push({ x1, x2 });
-    } else if (data.length >= 2) {
-      spans.push({ x1: data[data.length - 2][labelKey], x2 });
-    }
-  }
-
+  // Trailing gaps are marked with vertical lines (no exclusive end tick on the axis).
   return spans;
+}
+
+/** X labels for trailing missing intervals (e.g. 11 PM) — drawn as vertical markers. */
+export function buildTrailingGapMarkers(data, labelKey = "label", dataKey = "count") {
+  if (!Array.isArray(data) || !data.length) return [];
+  const markers = [];
+  for (let i = data.length - 1; i >= 0; i -= 1) {
+    if (data[i][dataKey] != null) break;
+    markers.push(data[i][labelKey]);
+  }
+  return markers.reverse();
 }
 
 export function buildWaterfallData(data) {
