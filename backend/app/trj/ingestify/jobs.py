@@ -270,6 +270,8 @@ async def _ingest_trj_work_items_async(
             raise InterruptedError("TRJ ingest canceled by user.")
         file_label = Path(object_name).name or object_name
         async with sem:
+            if cancel_check and cancel_check():
+                raise InterruptedError("TRJ ingest canceled by user.")
             read_s = parse_s = db_s = 0.0
             try:
                 t0 = time.perf_counter()
@@ -279,9 +281,15 @@ async def _ingest_trj_work_items_async(
                     file_bytes = await asyncio.to_thread(_blob_bytes, blob)
                 read_s = time.perf_counter() - t0
 
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
+
                 t0 = time.perf_counter()
                 upload_form = await _parse_form(file_bytes, object_name)
                 parse_s = time.perf_counter() - t0
+
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
 
                 if not upload_form.validation_status:
                     async with result_lock:
@@ -316,8 +324,14 @@ async def _ingest_trj_work_items_async(
                 finally:
                     session.close()
 
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
+
                 trans_id = uuid.uuid4()
-                write_result = publish_trj_upload_form(
+                # Run sync publish+ack off the event loop so disconnect/cancel can
+                # interrupt this task instead of blocking for up to the ack timeout.
+                write_result = await asyncio.to_thread(
+                    publish_trj_upload_form,
                     form=upload_form,
                     pubsub=runtime.pubsub,
                     trans_id=trans_id,
@@ -325,12 +339,16 @@ async def _ingest_trj_work_items_async(
                     created_by=created_by,
                     wait_for_ack=True,
                     loc_id=dim_context["loc_id"],
-                    loc_ids_by_zone=dim_context.get("loc_ids_by_zone") or base_dim_context.get("loc_ids_by_zone"),
+                    loc_ids_by_zone=dim_context.get("loc_ids_by_zone")
+                    or base_dim_context.get("loc_ids_by_zone"),
                     proj_id=dim_context["proj_id"],
                     project_code=dim_context["project_code"],
                     vehicle_type_ids=dim_context["vehicle_type_ids"],
                 )
                 db_s = time.perf_counter() - t0
+
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
 
                 async with result_lock:
                     total_rows += int(write_result.get("job_rows") or 0)
@@ -369,9 +387,40 @@ async def _ingest_trj_work_items_async(
             }
         )
 
-    await asyncio.gather(
-        *(_ingest_item(object_name, file_bytes, blob) for object_name, file_bytes, blob in work_items)
-    )
+    tasks = [
+        asyncio.create_task(_ingest_item(object_name, file_bytes, blob))
+        for object_name, file_bytes, blob in work_items
+    ]
+    try:
+        while tasks:
+            if cancel_check and cancel_check():
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise InterruptedError("TRJ ingest canceled by user.")
+
+            done, pending = await asyncio.wait(
+                tasks,
+                timeout=0.2,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            tasks = list(pending)
+            for task in done:
+                exc = task.exception() if not task.cancelled() else None
+                if isinstance(exc, InterruptedError):
+                    for pending_task in tasks:
+                        pending_task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise exc
+                if exc is not None:
+                    raise exc
+    except (asyncio.CancelledError, InterruptedError):
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
     # Each file waits for its header/parent/child COPY acknowledgements in
     # publish_trj_upload_form, so the completed run is ready for DB validation.

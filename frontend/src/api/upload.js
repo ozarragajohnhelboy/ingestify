@@ -425,6 +425,21 @@ function trjConnectionLostError(err) {
   );
 }
 
+function isTrjWaitAbortError(err) {
+  if (!err) return false;
+  if (err.code === "JOB_WAIT_ABORTED") return true;
+  if (err.code === "ERR_CANCELED" || err.code === "ABORT_ERR") return true;
+  if (err.name === "CanceledError" || err.name === "AbortError") return true;
+  const msg = String(err.message || "").toLowerCase();
+  return msg.includes("aborted") || msg.includes("the user aborted");
+}
+
+function trjWaitAbortedError() {
+  const aborted = new Error("Stopped waiting for the TRJ job.");
+  aborted.code = "JOB_WAIT_ABORTED";
+  return aborted;
+}
+
 function rethrowTrjApiError(err) {
   if (
     err?.code === "JOB_CONNECTION_LOST" ||
@@ -433,13 +448,9 @@ function rethrowTrjApiError(err) {
   ) {
     throw err;
   }
-  if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") {
-    // The caller aborted this wait (e.g. it was superseded by a retry). Surface
-    // it as an abort so callers can quietly drop it instead of treating it as a
-    // network failure.
-    const aborted = new Error("Stopped waiting for the TRJ job.");
-    aborted.code = "JOB_WAIT_ABORTED";
-    throw aborted;
+  if (isTrjWaitAbortError(err)) {
+    // Caller aborted the fetch/stream (cancel, navigate away, or retry).
+    throw trjWaitAbortedError();
   }
   const wrapped = new Error(formatApiError(err));
   if (trjConnectionLostError(err)) {
@@ -509,62 +520,103 @@ export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
       throw err;
     }
 
-    return await readTrjIngestNdjsonStream(response, onProgress);
+    return await readTrjIngestNdjsonStream(response, onProgress, signal);
   } catch (err) {
     rethrowTrjApiError(err);
   }
 }
 
-async function readTrjIngestNdjsonStream(response, onProgress) {
+async function readTrjIngestNdjsonStream(response, onProgress, signal) {
   if (!response.body) {
     throw new Error("TRJ ingest stream unavailable.");
   }
+  if (signal?.aborted) {
+    throw trjWaitAbortedError();
+  }
 
   const reader = response.body.getReader();
+  const onAbort = () => {
+    reader.cancel("TRJ ingest canceled").catch(() => {});
+  };
+  if (signal) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+
   const decoder = new TextDecoder();
   let buffer = "";
   let result = null;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const message = JSON.parse(trimmed);
-      if (message.event === "progress") {
-        onProgress?.(message.data);
-        continue;
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        throw trjWaitAbortedError();
       }
-      if (message.event === "result") {
-        result = message.data;
-        continue;
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (err) {
+        if (signal?.aborted || isTrjWaitAbortError(err)) {
+          throw trjWaitAbortedError();
+        }
+        throw err;
       }
+      const { done, value } = chunk;
+      if (done) break;
+      if (signal?.aborted) {
+        throw trjWaitAbortedError();
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const message = JSON.parse(trimmed);
+        if (message.event === "progress") {
+          onProgress?.(message.data);
+          continue;
+        }
+        if (message.event === "result") {
+          result = message.data;
+          continue;
+        }
+        if (message.event === "error") {
+          const detail = message.data?.detail || "TRJ ingest failed.";
+          const err = new Error(detail);
+          if (Number(message.data?.status) === 404) err.code = "TRJ_NOT_FOUND";
+          if (Number(message.data?.status) === 499) {
+            err.code = "JOB_WAIT_ABORTED";
+          }
+          throw err;
+        }
+      }
+    }
+
+    if (signal?.aborted) {
+      throw trjWaitAbortedError();
+    }
+
+    if (buffer.trim()) {
+      const message = JSON.parse(buffer.trim());
+      if (message.event === "progress") onProgress?.(message.data);
+      if (message.event === "result") result = message.data;
       if (message.event === "error") {
-        const detail = message.data?.detail || "TRJ ingest failed.";
-        const err = new Error(detail);
-        if (Number(message.data?.status) === 404) err.code = "TRJ_NOT_FOUND";
+        const err = new Error(message.data?.detail || "TRJ ingest failed.");
+        if (Number(message.data?.status) === 499) err.code = "JOB_WAIT_ABORTED";
         throw err;
       }
     }
-  }
 
-  if (buffer.trim()) {
-    const message = JSON.parse(buffer.trim());
-    if (message.event === "progress") onProgress?.(message.data);
-    if (message.event === "result") result = message.data;
-    if (message.event === "error") {
-      throw new Error(message.data?.detail || "TRJ ingest failed.");
+    if (!result) {
+      if (signal?.aborted) throw trjWaitAbortedError();
+      throw new Error("TRJ ingest ended without a result.");
+    }
+    return result;
+  } finally {
+    if (signal) {
+      signal.removeEventListener("abort", onAbort);
     }
   }
-
-  if (!result) {
-    throw new Error("TRJ ingest ended without a result.");
-  }
-  return result;
 }
 
 export async function ingestTrjFromLocal(files, fields, requestId, signal, onProgress) {
@@ -609,7 +661,7 @@ export async function ingestTrjFromLocal(files, fields, requestId, signal, onPro
       throw err;
     }
 
-    return await readTrjIngestNdjsonStream(response, onProgress);
+    return await readTrjIngestNdjsonStream(response, onProgress, signal);
   } catch (err) {
     rethrowTrjApiError(err);
   }

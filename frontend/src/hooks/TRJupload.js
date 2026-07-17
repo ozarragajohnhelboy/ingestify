@@ -301,6 +301,7 @@ export function useTrjUpload({
   };
 
   const resetUploadSession = () => {
+    trjWaitGenerationRef.current += 1;
     abortTrjWait();
     setBannerAlert(null);
     setResult(null);
@@ -311,6 +312,7 @@ export function useTrjUpload({
     trjSyncIngestActiveRef.current = false;
     setTrjProgress(0);
     setTrjStatusLabel("");
+    setLoading(false);
     setCanceling(false);
     trjProcessingRef.current = false;
     trjCancelOnCloseSentRef.current = false;
@@ -1009,7 +1011,9 @@ export function useTrjUpload({
   };
 
   const onCancelUpload = async () => {
-    if (canceling || !trjProcessingRef.current) return;
+    // Cancel even if the UI already flipped loading off but the stream is still open.
+    if (canceling) return;
+    if (!trjProcessingRef.current && !loading && !trjWaitAbortRef.current) return;
 
     trjCancelOnCloseSentRef.current = true;
     setCanceling(true);
@@ -1017,14 +1021,18 @@ export function useTrjUpload({
     abortTrjWait();
     trjSyncIngestActiveRef.current = false;
     trjProcessingRef.current = false;
+    setTrjRetryContext(null);
+    setTrjConnectionOk(true);
+    trjProbeFailuresRef.current = 0;
+    trjWasDisconnectedRef.current = false;
     setLoading(false);
-    setCanceling(false);
     setTrjProgress(0);
     setTrjStatusLabel("");
     setBannerAlert({
       summary: "TRJ processing was canceled.",
       technical: trjRequestIdRef.current ? `Request id: ${trjRequestIdRef.current}` : "",
     });
+    setCanceling(false);
   };
 
   const trjRetryVisible = Boolean(trjRetryContext);

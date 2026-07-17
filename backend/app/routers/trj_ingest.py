@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import uuid
@@ -34,6 +33,7 @@ from app.trj.trj_jobs import (
 )
 from app.trj.trj_identity import validate_optional_trj_identifier, validate_trj_identifier
 from app.trj.ingestify.jobs import ingest_trj_files_async
+from app.trj.trj_stream import iter_trj_ingest_ndjson, put_ingest_failure
 
 router = APIRouter(prefix="/api/trj-ingest", tags=["trj-ingest"])
 logger = logging.getLogger(__name__)
@@ -541,13 +541,6 @@ async def ingest_trj_stream_endpoint(
     def progress_callback(progress: dict[str, Any]) -> None:
         queue.put_nowait(("progress", progress))
 
-    async def watch_disconnect() -> None:
-        while not disconnected["flag"]:
-            if await request.is_disconnected():
-                disconnected["flag"] = True
-                return
-            await asyncio.sleep(0.5)
-
     async def run_ingest() -> None:
         try:
             result = await ingest_trj_files_async(
@@ -562,46 +555,18 @@ async def ingest_trj_stream_endpoint(
                 cancel_check=lambda: disconnected["flag"],
             )
             await queue.put(("result", result))
-        except InterruptedError:
-            await queue.put(("error", {"status": 499, "detail": "TRJ ingest canceled by user."}))
-        except FileNotFoundError as exc:
-            await queue.put(("error", {"status": 404, "detail": str(exc)}))
-        except ValueError as exc:
-            await queue.put(("error", {"status": 400, "detail": str(exc)}))
-        except Exception as exc:
-            logger.exception("TRJ stream ingest failed")
-            await queue.put(("error", {"status": 500, "detail": f"TRJ ingest failed: {exc}"}))
-
-    async def event_generator():
-        disconnect_task = asyncio.create_task(watch_disconnect())
-        ingest_task = asyncio.create_task(run_ingest())
-        try:
-            while True:
-                if disconnected["flag"]:
-                    ingest_task.cancel()
-                    break
-                try:
-                    event_type, payload = await asyncio.wait_for(queue.get(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    if ingest_task.done():
-                        break
-                    continue
-                line = json.dumps({"event": event_type, "data": payload}, default=str)
-                yield f"{line}\n"
-                if event_type in {"result", "error"}:
-                    break
-        finally:
-            disconnected["flag"] = True
-            disconnect_task.cancel()
-            if not ingest_task.done():
-                ingest_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await disconnect_task
-            with contextlib.suppress(asyncio.CancelledError):
-                await ingest_task
+        except BaseException as exc:
+            if isinstance(exc, (SystemExit, KeyboardInterrupt)):
+                raise
+            await put_ingest_failure(queue, exc)
 
     return StreamingResponse(
-        event_generator(),
+        iter_trj_ingest_ndjson(
+            request=request,
+            disconnected=disconnected,
+            queue=queue,
+            run_ingest=run_ingest,
+        ),
         media_type="application/x-ndjson",
         headers={
             "Cache-Control": "no-cache",
@@ -679,13 +644,6 @@ async def ingest_trj_local_stream_endpoint(
     def progress_callback(progress: dict[str, Any]) -> None:
         queue.put_nowait(("progress", progress))
 
-    async def watch_disconnect() -> None:
-        while not disconnected["flag"]:
-            if await request.is_disconnected():
-                disconnected["flag"] = True
-                return
-            await asyncio.sleep(0.5)
-
     async def run_ingest() -> None:
         try:
             result = await ingest_trj_files_async(
@@ -700,46 +658,18 @@ async def ingest_trj_local_stream_endpoint(
                 cancel_check=lambda: disconnected["flag"],
             )
             await queue.put(("result", result))
-        except InterruptedError:
-            await queue.put(("error", {"status": 499, "detail": "TRJ ingest canceled by user."}))
-        except FileNotFoundError as exc:
-            await queue.put(("error", {"status": 404, "detail": str(exc)}))
-        except ValueError as exc:
-            await queue.put(("error", {"status": 400, "detail": str(exc)}))
-        except Exception as exc:
-            logger.exception("TRJ local stream ingest failed")
-            await queue.put(("error", {"status": 500, "detail": f"TRJ ingest failed: {exc}"}))
-
-    async def event_generator():
-        disconnect_task = asyncio.create_task(watch_disconnect())
-        ingest_task = asyncio.create_task(run_ingest())
-        try:
-            while True:
-                if disconnected["flag"]:
-                    ingest_task.cancel()
-                    break
-                try:
-                    event_type, payload = await asyncio.wait_for(queue.get(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    if ingest_task.done():
-                        break
-                    continue
-                line = json.dumps({"event": event_type, "data": payload}, default=str)
-                yield f"{line}\n"
-                if event_type in {"result", "error"}:
-                    break
-        finally:
-            disconnected["flag"] = True
-            disconnect_task.cancel()
-            if not ingest_task.done():
-                ingest_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await disconnect_task
-            with contextlib.suppress(asyncio.CancelledError):
-                await ingest_task
+        except BaseException as exc:
+            if isinstance(exc, (SystemExit, KeyboardInterrupt)):
+                raise
+            await put_ingest_failure(queue, exc)
 
     return StreamingResponse(
-        event_generator(),
+        iter_trj_ingest_ndjson(
+            request=request,
+            disconnected=disconnected,
+            queue=queue,
+            run_ingest=run_ingest,
+        ),
         media_type="application/x-ndjson",
         headers={
             "Cache-Control": "no-cache",
