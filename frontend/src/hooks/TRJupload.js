@@ -568,16 +568,39 @@ export function useTrjUpload({
     syncOnline();
     window.addEventListener("online", syncOnline);
     window.addEventListener("offline", syncOnline);
-    // The online/offline events cover most transitions; the short poll is only a
-    // safety net for the active run (some browsers fire those events late), so
-    // it's scoped to loading instead of running app-wide for the whole session.
-    const timer = loading ? window.setInterval(syncOnline, 500) : null;
+    // Poll while an upload is active or while we are waiting for Retry after a
+    // disconnect — online/offline events are sometimes late or missed after
+    // DevTools/network toggles, and loading is already false in the retry wait.
+    const timer =
+      loading || trjRetryContext ? window.setInterval(syncOnline, 500) : null;
     return () => {
       if (timer) window.clearInterval(timer);
       window.removeEventListener("online", syncOnline);
       window.removeEventListener("offline", syncOnline);
     };
-  }, [isTrjUpload, loading]);
+  }, [isTrjUpload, loading, trjRetryContext]);
+
+  // While waiting for Retry, trust the browser online flag so the button can
+  // re-enable even if the lightweight connectivity probe is still flaky.
+  useEffect(() => {
+    if (!isTrjUpload || !trjRetryContext || loading) return;
+    if (!trjOnline) {
+      setTrjConnectionOk(false);
+      return;
+    }
+    setTrjConnectionOk(true);
+    if (!trjWasDisconnectedRef.current) return;
+    trjWasDisconnectedRef.current = false;
+    setTrjStatusLabel("Connection restored. Press Retry to start a new TRJ process from zero.");
+    setBannerAlert((prev) => {
+      const summary = String(prev?.summary || "");
+      return summary.includes("Connection to the upload service") ||
+        summary.includes("Network connection") ||
+        summary.includes("No internet connection")
+        ? null
+        : prev;
+    });
+  }, [isTrjUpload, trjRetryContext, loading, trjOnline]);
 
   useEffect(() => {
     if (isTrjUpload && loading && !trjOnline) {
@@ -851,28 +874,36 @@ export function useTrjUpload({
       trjProbeRunningRef.current = false;
       if (stopped) return;
 
+      // During retry wait, browser-online already enables Retry; only upgrade
+      // connectionOk on probe success — never yank it back to false on a flaky probe.
+      if (trjRetryContext && !loading) {
+        if (ok) {
+          trjProbeFailuresRef.current = 0;
+          setTrjConnectionOk(true);
+          if (trjWasDisconnectedRef.current) {
+            trjWasDisconnectedRef.current = false;
+            setTrjStatusLabel("Connection restored. Press Retry to start a new TRJ process from zero.");
+            setBannerAlert((prev) => {
+              const summary = String(prev?.summary || "");
+              return summary.includes("Connection to the upload service") ||
+                summary.includes("Network connection") ||
+                summary.includes("No internet connection")
+                ? null
+                : prev;
+            });
+          }
+        }
+        return;
+      }
+
       setTrjConnectionOk(ok);
       if (ok) {
         trjProbeFailuresRef.current = 0;
-        // Only announce recovery if we had actually dropped — for the
-        // job-not-found case the connection was never lost, so leave its prompt
-        // and status label untouched.
-        if (trjRetryContext && trjWasDisconnectedRef.current) {
-          setTrjStatusLabel("Connection restored. Press Retry to start a new TRJ process from zero.");
-          setBannerAlert((prev) => {
-            const summary = String(prev?.summary || "");
-            return summary.includes("Connection to the upload service") ||
-              summary.includes("Network connection") ||
-              summary.includes("No internet connection")
-              ? null
-              : prev;
-          });
-        }
         trjWasDisconnectedRef.current = false;
       } else {
         trjProbeFailuresRef.current += 1;
       }
-      if (ok || trjRetryContext || !loading) return;
+      if (ok || !loading) return;
       if (trjProbeFailuresRef.current < 2 && browserOnline()) return;
 
       const err = new Error("No connection to the upload service.");
@@ -991,22 +1022,27 @@ export function useTrjUpload({
   const onRetryTrjUpload = async () => {
     if (!trjRetryContext || loading) return;
     const retryContext = trjRetryContext;
-    const connectionOk = await probeAppConnection(2500);
-    setTrjConnectionOk(connectionOk);
-    setTrjOnline(browserOnline());
-    if (!connectionOk) {
+    const online = browserOnline();
+    setTrjOnline(online);
+    if (!online) {
       trjWasDisconnectedRef.current = true;
+      setTrjConnectionOk(false);
       setBannerAlert({
-        summary: browserOnline()
-          ? "Connection to the upload service was interrupted. Please retry once the connection is restored."
-          : "No internet connection. Please reconnect to the internet, then press Retry.",
+        summary: "No internet connection. Please reconnect to the internet, then press Retry.",
         technical: retryContext.requestId ? `Request id: ${retryContext.requestId}` : "",
       });
       return;
     }
 
-    trjWaitGenerationRef.current += 1;
+    // Browser is back online — proceed even if the side probe is still flaky.
+    // The ingest call itself is the real connectivity check.
+    const connectionOk = await probeAppConnection(2500);
     setTrjConnectionOk(true);
+    if (!connectionOk) {
+      setTrjStatusLabel("Retrying...");
+    }
+
+    trjWaitGenerationRef.current += 1;
     await onUpload({ forceRetry: true, requestPayload: retryContext.requestPayload });
   };
 
@@ -1036,7 +1072,8 @@ export function useTrjUpload({
   };
 
   const trjRetryVisible = Boolean(trjRetryContext);
-  const canRetryTrjUpload = trjRetryVisible && trjConnectionOk && !loading;
+  // Prefer browser online for enablement; trjConnectionOk tracks probe/UI messaging.
+  const canRetryTrjUpload = trjRetryVisible && trjOnline && !loading;
   const canUpload = destinationReady && trjSourceReady && trjFilesReady && !loading && !trjRetryVisible;
   const hasActiveSession =
     loading ||

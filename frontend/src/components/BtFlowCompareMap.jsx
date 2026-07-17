@@ -31,8 +31,8 @@ import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 
 const FLOW_COMPARE_HELP_LINES = [
-  "Select a Location to zoom and auto-place a pin (All locations only zooms).",
-  "Click the map to add numbered pins in the same order as the project's KMZ map.",
+  "Select a Location to zoom and auto-place a pin once (picking it again focuses that pin; All locations only zooms).",
+  "Click the map to add numbered pins (001, 002, …). Deleted middle codes are reused next.",
   "Drag a pin to reposition it on the map.",
   "The blue circle is the data radius — pins outside it won't load data. Adjust it next to Clear.",
   "Choose a Period and Flow Type(s) to load traffic data.",
@@ -1120,8 +1120,41 @@ export default function BtFlowCompareMap({
     if (!coord) return;
     const loc = projectLocations.find((row) => locationRowKey(row) === key);
     const code = normalizeLocIndex(loc?.loc_index) || normalizeLocIndex(key) || key;
-    addPin(coord.lat, coord.lng, { code });
-  }, [resolveCoordForKey, projectLocations, addPin]);
+
+    // Sync with existing pins: same location, same spot, or same pin code
+    // (manual map-click 002 === Location 002 — do not create a second pin).
+    const existing = pins.find((pin) => {
+      if (pin.locationKey && pin.locationKey === key) return true;
+      if (
+        Math.abs(pin.lat - coord.lat) < 1e-5 &&
+        Math.abs(pin.lng - coord.lng) < 1e-5
+      ) {
+        return true;
+      }
+      return normalizeLocIndex(labels[pin.id]) === code;
+    });
+    if (existing) {
+      const inScope = isPointInScopeRadius(
+        coord.lat,
+        coord.lng,
+        scopeCenterRef.current,
+        scopeRadiusRef.current,
+      );
+      setPins((prev) => prev.map((pin) => (
+        pin.id === existing.id
+          ? { ...pin, lat: coord.lat, lng: coord.lng, inScope, locationKey: key }
+          : pin
+      )));
+      setOpenPinIds((prev) => {
+        if (prev.has(existing.id)) return prev;
+        const next = new Set(prev);
+        next.add(existing.id);
+        return next;
+      });
+      return;
+    }
+    addPin(coord.lat, coord.lng, { code, locationKey: key });
+  }, [resolveCoordForKey, projectLocations, addPin, pins, labels, setPins]);
 
   const handleLocationSelect = useCallback((key) => {
     setSelectedLocationKey(key);

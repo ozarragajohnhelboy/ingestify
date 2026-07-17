@@ -12,6 +12,7 @@ import {
   minutesToHHMM,
   nearestAvailableTime,
   newMapPinId,
+  normalizeLocIndex,
   PERIOD_DEFAULTS,
   recyclePinCode,
   resolveFilesForPin,
@@ -714,7 +715,23 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     releasedPinCodesRef.current = codes;
   }, []);
 
-  const handleAddPin = useCallback((lat, lng, { inScope = true, code: preferredCode } = {}) => {
+  const handleAddPin = useCallback((lat, lng, {
+    inScope = true,
+    code: preferredCode,
+    locationKey = null,
+  } = {}) => {
+    const locKey = locationKey ? String(locationKey) : null;
+    // Re-selecting the same dropdown location must not spawn another pin.
+    if (locKey && mapPinsRef.current.some((pin) => pin.locationKey === locKey)) {
+      return;
+    }
+    if (
+      mapPinsRef.current.some(
+        (pin) => Math.abs(pin.lat - lat) < 1e-5 && Math.abs(pin.lng - lng) < 1e-5,
+      )
+    ) {
+      return;
+    }
     const id = newMapPinId();
     setLabels((prevLabels) => {
       const preferred = String(preferredCode || "").trim();
@@ -724,6 +741,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         code = /^\d+$/.test(preferred)
           ? String(parseInt(preferred, 10)).padStart(3, "0")
           : preferred;
+        // Manual pin 002 + Location 002 must stay one pin.
+        const codeTaken = Object.values(prevLabels).some(
+          (existing) => normalizeLocIndex(existing) === normalizeLocIndex(code),
+        );
+        if (codeTaken) return prevLabels;
         remaining = remaining.filter((c) => c !== code);
         syncReleasedPinCodes(remaining);
       } else {
@@ -732,7 +754,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         remaining = next.remaining;
         syncReleasedPinCodes(remaining);
       }
-      setMapPins((prev) => [...prev, { id, lat, lng, inScope: inScope !== false }]);
+      setMapPins((prev) => [
+        ...prev,
+        { id, lat, lng, inScope: inScope !== false, locationKey: locKey },
+      ]);
       return { ...prevLabels, [id]: code };
     });
   }, [syncReleasedPinCodes]);
