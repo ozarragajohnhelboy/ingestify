@@ -3,12 +3,12 @@ import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import {
   detectTrjFiles,
   ingestTrjFromGcs,
-  uploadTrjFileLocal,
+  ingestTrjFromLocal,
   validateTrjJobTransData,
 } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
-import { buildDestinationPrefix, getBaseName, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
+import { buildDestinationPrefix, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
 
 const EMPTY_TRJ_DETECTION = {
   status: "idle",
@@ -301,6 +301,7 @@ export function useTrjUpload({
   };
 
   const resetUploadSession = () => {
+    trjWaitGenerationRef.current += 1;
     abortTrjWait();
     setBannerAlert(null);
     setResult(null);
@@ -311,6 +312,7 @@ export function useTrjUpload({
     trjSyncIngestActiveRef.current = false;
     setTrjProgress(0);
     setTrjStatusLabel("");
+    setLoading(false);
     setCanceling(false);
     trjProcessingRef.current = false;
     trjCancelOnCloseSentRef.current = false;
@@ -928,46 +930,20 @@ export function useTrjUpload({
     try {
       if (trjLocalMode) {
         setTrjStatusLabel("Processing local TRJ files...");
-        let runTransId = null;
-        const uploaded = [];
-        const errorItems = [];
-        for (let index = 0; index < trjLocalItems.length; index += 1) {
-          const item = trjLocalItems[index];
-          const label = getBaseName(item.relativePath || item.file?.name || "file.trj");
-          setTrjStatusLabel(`Processing ${label} (${index + 1}/${trjLocalItems.length})...`);
-          setTrjProgress(Math.round((index / Math.max(trjLocalItems.length, 1)) * 95));
-          try {
-            const data = await uploadTrjFileLocal(
-              item.file,
-              {
-                project_id: projectId.trim(),
-                location_id: locationId.trim(),
-                trans_id: runTransId,
-              },
-              requestId
-            );
-            if (data?.trans_id && !runTransId) runTransId = data.trans_id;
-            uploaded.push(label);
-          } catch (err) {
-            errorItems.push({ file: label, error: err?.message || "TRJ upload failed." });
-          }
-        }
+        const data = await ingestTrjFromLocal(
+          trjLocalItems,
+          {
+            project_id: projectId.trim(),
+            location_id: locationId.trim(),
+            location_ids: [...locationIds],
+            source_label: folderLabel || "local",
+          },
+          requestId,
+          waitController.signal,
+          (progress) => handleTrjProgressStatus(progress),
+        );
         if (waitGeneration !== trjWaitGenerationRef.current) return;
-        if (!uploaded.length) {
-          throw new Error(errorItems[0]?.error || "TRJ upload failed.");
-        }
-        await handleTrjIngestSuccess({
-          trj_file_count: uploaded.length,
-          total_detected_trj_file_count: trjLocalItems.length,
-          run_trans_id: runTransId,
-          skipped_objects: [],
-        });
-        if (errorItems.length) {
-          setBannerAlert({
-            summary: `${uploaded.length} TRJ file(s) processed; ${errorItems.length} failed.`,
-            technical: errorItems.map((row) => `${row.file}: ${row.error}`).join("\n"),
-          });
-        }
+        await handleTrjIngestSuccess(data);
         return;
       }
 
@@ -1035,7 +1011,9 @@ export function useTrjUpload({
   };
 
   const onCancelUpload = async () => {
-    if (canceling || !trjProcessingRef.current) return;
+    // Cancel even if the UI already flipped loading off but the stream is still open.
+    if (canceling) return;
+    if (!trjProcessingRef.current && !loading && !trjWaitAbortRef.current) return;
 
     trjCancelOnCloseSentRef.current = true;
     setCanceling(true);
@@ -1043,14 +1021,18 @@ export function useTrjUpload({
     abortTrjWait();
     trjSyncIngestActiveRef.current = false;
     trjProcessingRef.current = false;
+    setTrjRetryContext(null);
+    setTrjConnectionOk(true);
+    trjProbeFailuresRef.current = 0;
+    trjWasDisconnectedRef.current = false;
     setLoading(false);
-    setCanceling(false);
     setTrjProgress(0);
     setTrjStatusLabel("");
     setBannerAlert({
       summary: "TRJ processing was canceled.",
       technical: trjRequestIdRef.current ? `Request id: ${trjRequestIdRef.current}` : "",
     });
+    setCanceling(false);
   };
 
   const trjRetryVisible = Boolean(trjRetryContext);

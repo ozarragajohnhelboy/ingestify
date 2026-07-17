@@ -200,7 +200,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
                   {pickMode === "folder" ? "Select folder" : "Select file(s)"}
                 </p>
                 <p className={`text-sm max-w-md ${theme.textSub}`}>
-                  Drop here or browse. BT trees, tube-count .txt/.prn, and .trj folders are detected
+                  Drop here or browse. BT files, tube-count .txt/.prn, and .trj folders are detected
                   automatically — one source type per selection.
                 </p>
               </>

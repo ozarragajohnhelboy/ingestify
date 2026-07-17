@@ -63,7 +63,8 @@ function FileExplorerBurger({ open, onToggle, d }) {
  * App-level host for the Data Visual folder tree.
  * Lives in the far-left viewport gutter (outside APP_SHELL). While open it
  * takes horizontal space so the centered app column shifts right; when closed
- * width is 0 and the column recenters. Drag the right edge to resize.
+ * width is 0 and the column recenters beside the tools nav. Drag the right
+ * edge to resize.
  */
 export function BtAppFileSidebarProvider({ children, d, bgClass = "" }) {
   const [session, setSession] = useState(null);
