@@ -2145,12 +2145,12 @@ export default function App() {
                     </button>
                   )}
                 </div>
-                {u.isTrjUpload && u.trjRetryVisible && !u.trjConnectionOk && (
+                {u.isTrjUpload && u.trjRetryVisible && !u.trjOnline && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Retry will be available once the network connection is restored.
                   </p>
                 )}
-                {u.isTrjUpload && u.trjRetryVisible && u.trjConnectionOk && (
+                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Use Retry to stop the interrupted run and start a new TRJ process from zero.
                   </p>
