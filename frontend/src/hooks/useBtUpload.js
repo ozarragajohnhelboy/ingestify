@@ -1062,10 +1062,17 @@ export function useBtUpload(shell = {}) {
     setPostUploadMinimalUi(false);
     setRetryQueue([]);
     if (!items.length) {
-      setFolderLabel("");
+      const folderName = String(rootName || "").trim();
+      setFolderLabel(folderName);
       setFileItems([]);
-      setClientHint("No files found in this folder.");
-      setBannerAlert(null);
+      setClientHint("");
+      setCsvValidationOk(false);
+      setCsvValidating(false);
+      setBannerAlert({
+        summary: folderName
+          ? `The folder "${folderName}" is empty. Select a folder that contains files.`
+          : "The selected folder is empty. Select a folder that contains files.",
+      });
       return;
     }
 
@@ -1132,6 +1139,12 @@ export function useBtUpload(shell = {}) {
       setFolderLabel("");
       setFileItems([]);
       setPostUploadMinimalUi(false);
+      setClientHint("");
+      setCsvValidationOk(false);
+      setCsvValidating(false);
+      setBannerAlert({
+        summary: "The selected folder is empty. Select a folder that contains files.",
+      });
       return;
     }
 
