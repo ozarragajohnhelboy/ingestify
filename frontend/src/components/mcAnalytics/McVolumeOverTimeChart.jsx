@@ -2,10 +2,10 @@ import { useEffect, useState } from "react";
 import {
   AreaChart, Area,
   LineChart, Line,
-  XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea,
+  XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ReferenceLine,
   ResponsiveContainer, LabelList,
 } from "recharts";
-import { buildGapSpans, chartYAxisDomain } from "./utils.js";
+import { buildGapSpans, buildTrailingGapMarkers, chartYAxisDomain } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
 import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
 
@@ -17,6 +17,18 @@ const OVERLAY_FADE_MS = 580;
 const LABEL_APPEAR_DELAY_MS = MAIN_LINE_ANIMATION_MS + 80;
 const LABEL_FADE_MS = 420;
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
+
+function MissingGapTooltip({ label, d }) {
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg pointer-events-none ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+      <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
+      <p style={{ color: d ? "#94a3b8" : "#64748b" }}>
+        <strong>Missing interval</strong>{" "}
+        <span style={{ opacity: 0.7 }}>(gap / no data)</span>
+      </p>
+    </div>
+  );
+}
 
 export default function McVolumeOverTimeChart({
   d,
@@ -32,6 +44,7 @@ export default function McVolumeOverTimeChart({
   const [showAnomalyReview, setShowAnomalyReview] = useState(false);
   const [showOverlayLines, setShowOverlayLines] = useState(false);
   const [showLabels, setShowLabels] = useState(false);
+  const [gapHoverLabel, setGapHoverLabel] = useState(null);
 
   useEffect(() => {
     setShowAnomalyReview(false);
@@ -52,6 +65,7 @@ export default function McVolumeOverTimeChart({
   // Reset and re-trigger label fade-in whenever data or chart type changes
   useEffect(() => {
     setShowLabels(false);
+    setGapHoverLabel(null);
     const timer = window.setTimeout(() => setShowLabels(true), LABEL_APPEAR_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [volumeAnomalies.data, type]);
@@ -59,8 +73,10 @@ export default function McVolumeOverTimeChart({
   const anomalyDot = () => null;
 
   const anomalyTip = (props) => {
+    if (gapHoverLabel) return null;
     if (!props.active || !props.payload?.length) return null;
-    const pd = props.payload.find((p) => p.dataKey === "count")?.payload || props.payload[0].payload;
+    const pd = props.payload.find((p) => p.dataKey === "count" || p.dataKey === "lineCount")?.payload
+      || props.payload[0].payload;
     const anomaly = volumeAnomalies.anomalies.find((a) => a.index === pd.__index || a.label === pd.label);
     return (
       <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
@@ -89,10 +105,25 @@ export default function McVolumeOverTimeChart({
     );
   };
 
-  const chartData = volumeAnomalies.data.map((row, index) => ({ ...row, __index: index }));
+  const gapSpans = buildGapSpans(volumeAnomalies.data, "label", "count");
+  const trailingGapMarkers = buildTrailingGapMarkers(volumeAnomalies.data, "label", "count");
+  const trailingGapLabelSet = new Set(trailingGapMarkers);
+
+  // Keep the line continuous through trailing end-gaps (e.g. 10pm 0 → 11pm marker)
+  // while count stays null so value pills / missing tooltips stay correct.
+  let lastPresentCount = null;
+  const chartData = volumeAnomalies.data.map((row, index) => {
+    const isTrailingGap = row.count == null && trailingGapLabelSet.has(row.label);
+    if (row.count != null) lastPresentCount = Number(row.count);
+    return {
+      ...row,
+      __index: index,
+      isTrailingGap,
+      lineCount: isTrailingGap && lastPresentCount != null ? lastPresentCount : row.count,
+    };
+  });
   const nullPts = chartData.filter((item) => item.count == null);
   const yDomain = chartYAxisDomain(chartData, "count");
-  const gapSpans = buildGapSpans(chartData, "label", "count");
   const dataLen = chartData.length;
   const xInterval = xAxisInterval(dataLen);
   const xAxisHeight = dataLen > 12 ? 90 : 40;
@@ -157,18 +188,45 @@ export default function McVolumeOverTimeChart({
   };
 
   const chartHeight = 400;
+  const gapStroke = d ? "rgba(148,163,184,0.85)" : "rgba(100,116,139,0.75)";
+  const gapFill = d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)";
 
   const gapReferenceAreas = gapSpans.map((span, i) => (
     <ReferenceArea
       key={`gap-${i}`}
       x1={span.x1}
       x2={span.x2}
-      fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
-      stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
+      fill={gapFill}
+      stroke={gapStroke}
       strokeWidth={2}
       strokeDasharray="4 3"
+      cursor="help"
+      onMouseEnter={() => setGapHoverLabel(`${span.x1} – ${span.x2}`)}
+      onMouseLeave={() => setGapHoverLabel(null)}
     />
   ));
+
+  const trailingGapLines = trailingGapMarkers.flatMap((label, i) => [
+    <ReferenceLine
+      key={`trailing-gap-hit-${i}`}
+      x={label}
+      stroke="transparent"
+      strokeWidth={16}
+      ifOverflow="extendDomain"
+      cursor="help"
+      onMouseEnter={() => setGapHoverLabel(label)}
+      onMouseLeave={() => setGapHoverLabel(null)}
+    />,
+    <ReferenceLine
+      key={`trailing-gap-${i}`}
+      x={label}
+      stroke={gapStroke}
+      strokeWidth={2}
+      strokeDasharray="4 3"
+      ifOverflow="extendDomain"
+      style={{ pointerEvents: "none" }}
+    />,
+  ]);
 
   const suddenChangeLines = (volumeAnomalies.changeSegments || []).map((segment) => (
     <Line
@@ -225,93 +283,107 @@ export default function McVolumeOverTimeChart({
     </McScrollableChart>
   );
 
+  const gapHoverOverlay = gapHoverLabel ? (
+    <div className="pointer-events-none absolute top-3 right-3 z-20">
+      <MissingGapTooltip label={gapHoverLabel} d={d} />
+    </div>
+  ) : null;
+
   let chartContent;
   if (type === "area" || type === "stackedArea") {
     chartContent = (
       <>
-        {scrollChart(() => (
-          <AreaChart data={chartData} margin={chartMargin}>
-            <defs>
-              <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
-                <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
-              </linearGradient>
-              <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor={RISE.gradStart} />
-                <stop offset="100%" stopColor={RISE.gradEnd} />
-              </linearGradient>
-              <linearGradient id="mcSuddenDropGrad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor={DROP.gradStart} />
-                <stop offset="100%" stopColor={DROP.gradEnd} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-            <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-            <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-            <Tooltip {...instantTooltipProps} content={anomalyTip} />
-            {gapReferenceAreas}
-            <Area
-              type="linear"
-              dataKey="count"
-              name="vehicles"
-              stroke={accentStroke}
-              strokeWidth={2}
-              fill="url(#mcAreaGrad)"
-              dot={anomalyDot}
-              activeDot={false}
-              connectNulls={false}
-              isAnimationActive
-              animationDuration={MAIN_LINE_ANIMATION_MS}
-              animationBegin={0}
-            >
-              <LabelList dataKey="count" content={TopLabel} />
-            </Area>
-            {suddenChangeLines}
-            {flatlineOverlays}
-          </AreaChart>
-        ))}
+        <div className="relative">
+          {scrollChart(() => (
+            <AreaChart data={chartData} margin={chartMargin}>
+              <defs>
+                <linearGradient id="mcAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
+                  <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
+                </linearGradient>
+                <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stopColor={RISE.gradStart} />
+                  <stop offset="100%" stopColor={RISE.gradEnd} />
+                </linearGradient>
+                <linearGradient id="mcSuddenDropGrad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stopColor={DROP.gradStart} />
+                  <stop offset="100%" stopColor={DROP.gradEnd} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+              <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
+              <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+              <Tooltip {...instantTooltipProps} content={anomalyTip} />
+              {gapReferenceAreas}
+              {trailingGapLines}
+              <Area
+                type="linear"
+                dataKey="lineCount"
+                name="vehicles"
+                stroke={accentStroke}
+                strokeWidth={2}
+                fill="url(#mcAreaGrad)"
+                dot={anomalyDot}
+                activeDot={false}
+                connectNulls={false}
+                isAnimationActive
+                animationDuration={MAIN_LINE_ANIMATION_MS}
+                animationBegin={0}
+              >
+                <LabelList dataKey="count" content={TopLabel} />
+              </Area>
+              {suddenChangeLines}
+              {flatlineOverlays}
+            </AreaChart>
+          ))}
+          {gapHoverOverlay}
+        </div>
         <GapLegendBar count={nullPts.length} d={d} />
       </>
     );
   } else if (type === "line") {
     chartContent = (
       <>
-        {scrollChart(() => (
-          <LineChart data={chartData} margin={chartMargin}>
-            <defs>
-              <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor={RISE.gradStart} />
-                <stop offset="100%" stopColor={RISE.gradEnd} />
-              </linearGradient>
-              <linearGradient id="mcSuddenDropGrad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor={DROP.gradStart} />
-                <stop offset="100%" stopColor={DROP.gradEnd} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-            <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
-            <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
-            <Tooltip {...instantTooltipProps} content={anomalyTip} />
-            {gapReferenceAreas}
-            <Line
-              type="linear"
-              dataKey="count"
-              name="vehicles"
-              stroke={accentStroke}
-              strokeWidth={2}
-              dot={anomalyDot}
-              activeDot={false}
-              connectNulls={false}
-              isAnimationActive
-              animationDuration={MAIN_LINE_ANIMATION_MS}
-              animationBegin={0}
-            >
-              <LabelList dataKey="count" content={TopLabel} />
-            </Line>
-            {suddenChangeLines}
-            {flatlineOverlays}
-          </LineChart>
-        ))}
+        <div className="relative">
+          {scrollChart(() => (
+            <LineChart data={chartData} margin={chartMargin}>
+              <defs>
+                <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stopColor={RISE.gradStart} />
+                  <stop offset="100%" stopColor={RISE.gradEnd} />
+                </linearGradient>
+                <linearGradient id="mcSuddenDropGrad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stopColor={DROP.gradStart} />
+                  <stop offset="100%" stopColor={DROP.gradEnd} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+              <XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
+              <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
+              <Tooltip {...instantTooltipProps} content={anomalyTip} />
+              {gapReferenceAreas}
+              {trailingGapLines}
+              <Line
+                type="linear"
+                dataKey="lineCount"
+                name="vehicles"
+                stroke={accentStroke}
+                strokeWidth={2}
+                dot={anomalyDot}
+                activeDot={false}
+                connectNulls={false}
+                isAnimationActive
+                animationDuration={MAIN_LINE_ANIMATION_MS}
+                animationBegin={0}
+              >
+                <LabelList dataKey="count" content={TopLabel} />
+              </Line>
+              {suddenChangeLines}
+              {flatlineOverlays}
+            </LineChart>
+          ))}
+          {gapHoverOverlay}
+        </div>
         <GapLegendBar count={nullPts.length} d={d} />
       </>
     );

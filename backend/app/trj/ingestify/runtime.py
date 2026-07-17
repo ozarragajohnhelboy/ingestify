@@ -104,8 +104,10 @@ def start_ingestify_runtime(app: Any) -> None:
             _runtime = runtime
         logger.info("TRJ ingest runtime started")
     except Exception as exc:
-        app.state.ingestify_startup_error = str(exc)
-        logger.exception("TRJ ingest runtime startup failed")
+        # Preserve root cause (e.g. asyncpg connection refused) for API 503 messages.
+        detail = str(exc) or exc.__class__.__name__
+        app.state.ingestify_startup_error = detail
+        logger.exception("TRJ ingest runtime startup failed: %s", detail)
 
 
 def stop_ingestify_runtime(app: Any) -> None:

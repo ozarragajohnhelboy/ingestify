@@ -66,17 +66,19 @@ def append_semgrep_summary(report_path, summary_path, header, mode):
             rows = [
                 finding
                 for finding in results
-                if (finding.get("extra") or {}).get("severity", "").upper() == "ERROR"
+                if (finding.get("extra") or {}).get("severity", "").upper() in {"ERROR", "WARNING"}
             ]
             if rows:
-                out.write("\nTop blocking findings (up to 20):\n\n")
-                out.write("| Rule | File | Message |\n")
+                out.write("\nTop security findings (up to 20):\n\n")
+                out.write("| Severity | Rule | File | Message |\n")
                 out.write("|---|---|---|\n")
                 for finding in rows[:20]:
+                    extra = finding.get("extra") or {}
+                    severity = (extra.get("severity") or "UNKNOWN").upper()
                     rule = finding.get("check_id") or "unknown-rule"
                     path = finding.get("path") or "unknown-path"
-                    message = safe_text((finding.get("extra") or {}).get("message") or "")
-                    out.write(f"| {rule} | {path} | {message} |\n")
+                    message = safe_text(extra.get("message") or "")
+                    out.write(f"| {severity} | {rule} | {path} | {message} |\n")
 
         if mode == "quality":
             rows = [

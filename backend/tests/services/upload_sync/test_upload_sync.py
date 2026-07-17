@@ -1,9 +1,12 @@
-﻿"""Unit tests for upload_sync diff classification."""
+﻿"""Unit tests for upload_sync diff classification and orphan removal."""
+
+from __future__ import annotations
 
 from app.services.upload_sync import (
     build_upload_path_plan,
     compute_upload_diff,
     is_managed_upload_path,
+    remove_orphan_objects,
     resolve_gcs_append_path,
 )
 
@@ -57,6 +60,12 @@ def test_compute_upload_diff_classifies_new_overwrite_removed(monkeypatch):
 def test_resolve_gcs_append_path_increments_suffix() -> None:
     taken = {"Cars/26-99234.csv", "Cars/26-99234(1).csv"}
     assert resolve_gcs_append_path("Cars/26-99234.csv", taken) == "Cars/26-99234(2).csv"
+    assert resolve_gcs_append_path("plain", set()) == "plain"
+
+
+def test_resolve_gcs_append_path_root_file_without_dir() -> None:
+    taken = {"report.csv"}
+    assert resolve_gcs_append_path("report.csv", taken) == "report(1).csv"
 
 
 def test_build_upload_path_plan_handles_batch_duplicates() -> None:
@@ -69,3 +78,148 @@ def test_build_upload_path_plan_handles_batch_duplicates() -> None:
         "Cars/26-99234(1).csv",
         "Cars/26-99234(2).csv",
     ]
+
+
+def test_remove_orphan_objects_deletes_gcs_and_db(monkeypatch) -> None:
+    deleted = []
+
+    def fake_delete(bucket, blob_name, for_bt_upload=False):
+        deleted.append((bucket, blob_name, for_bt_upload))
+
+    class FakeConn:
+        def execute(self, *_args, **_kwargs):
+            return None
+
+    class FakeBegin:
+        def __enter__(self):
+            return FakeConn()
+
+        def __exit__(self, *_args):
+            return False
+
+    class FakeEngine:
+        def begin(self):
+            return FakeBegin()
+
+    monkeypatch.setattr(
+        "app.services.upload_sync.get_settings",
+        lambda: type("S", (), {"gcs_bucket_name": " bucket "})(),
+    )
+    monkeypatch.setattr("app.services.gcs_client.delete_blob", fake_delete)
+    monkeypatch.setattr("app.services.upload_sync.get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(
+        "app.services.upload_sync.find_csv_trans_id_by_object_for_project",
+        lambda *_args, **_kwargs: "11111111-1111-1111-1111-111111111111",
+    )
+
+    result = remove_orphan_objects(
+        destination_prefix="moved-from-storage/26-430064",
+        object_names=["Manual-counts/Cars/a.csv", "../escape.csv", ""],
+        project_code="26-430064",
+    )
+
+    assert result["deleted_gcs"] == ["Manual-counts/Cars/a.csv"]
+    assert result["deleted_db"] == ["Manual-counts/Cars/a.csv"]
+    assert result["errors"] == []
+    assert deleted
+
+
+def test_remove_orphan_objects_gcs_failure_and_skip_non_csv(monkeypatch) -> None:
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("denied")
+
+    monkeypatch.setattr(
+        "app.services.upload_sync.get_settings",
+        lambda: type("S", (), {"gcs_bucket_name": "bucket"})(),
+    )
+    monkeypatch.setattr("app.services.gcs_client.delete_blob", boom)
+    monkeypatch.setattr("app.services.upload_sync.get_engine", lambda: object())
+
+    failed = remove_orphan_objects(
+        destination_prefix="moved-from-storage/26-430064",
+        object_names=["Manual-counts/Cars/a.csv"],
+        project_code="26-430064",
+    )
+    assert failed["deleted_gcs"] == []
+    assert failed["errors"]
+    assert "GCS delete failed" in failed["errors"][0]
+
+    deleted = []
+
+    def ok_delete(bucket, blob_name, for_bt_upload=False):
+        deleted.append(blob_name)
+
+    monkeypatch.setattr("app.services.gcs_client.delete_blob", ok_delete)
+    pdf = remove_orphan_objects(
+        destination_prefix="moved-from-storage/26-430064",
+        object_names=["Supporting-files/note.pdf"],
+        project_code="26-430064",
+    )
+    assert pdf["deleted_gcs"] == ["Supporting-files/note.pdf"]
+    assert pdf["deleted_db"] == []
+
+
+def test_remove_orphan_objects_skips_db_when_engine_missing(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.services.upload_sync.get_settings",
+        lambda: type("S", (), {"gcs_bucket_name": "bucket"})(),
+    )
+    monkeypatch.setattr("app.services.gcs_client.delete_blob", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.upload_sync.get_engine", lambda: None)
+
+    result = remove_orphan_objects(
+        destination_prefix="moved-from-storage/26-430064",
+        object_names=["Manual-counts/Cars/a.csv"],
+        project_code="26-430064",
+    )
+    assert result["deleted_gcs"] == ["Manual-counts/Cars/a.csv"]
+    assert result["skipped_db"]
+    assert "DB not configured" in result["skipped_db"][0]
+
+
+def test_remove_orphan_objects_db_delete_miss_and_error(monkeypatch) -> None:
+    class BoomConn:
+        def execute(self, *_args, **_kwargs):
+            raise RuntimeError("db down")
+
+    class BoomBegin:
+        def __enter__(self):
+            return BoomConn()
+
+        def __exit__(self, *_args):
+            return False
+
+    class BoomEngine:
+        def begin(self):
+            return BoomBegin()
+
+    monkeypatch.setattr(
+        "app.services.upload_sync.get_settings",
+        lambda: type("S", (), {"gcs_bucket_name": "bucket"})(),
+    )
+    monkeypatch.setattr("app.services.gcs_client.delete_blob", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.services.upload_sync.get_engine", lambda: BoomEngine())
+    monkeypatch.setattr(
+        "app.services.upload_sync.find_csv_trans_id_by_object_for_project",
+        lambda *_a, **_k: "11111111-1111-1111-1111-111111111111",
+    )
+
+    failed = remove_orphan_objects(
+        destination_prefix="moved-from-storage/26-430064",
+        object_names=["Manual-counts/Cars/a.csv"],
+        project_code="26-430064",
+    )
+    assert failed["errors"]
+    assert "DB delete failed" in failed["errors"][0]
+
+    monkeypatch.setattr(
+        "app.services.upload_sync.find_csv_trans_id_by_object_for_project",
+        lambda *_a, **_k: None,
+    )
+    missed = remove_orphan_objects(
+        destination_prefix="moved-from-storage/26-430064",
+        object_names=["Manual-counts/Cars/a.csv"],
+        project_code="26-430064",
+    )
+    assert missed["deleted_gcs"] == ["Manual-counts/Cars/a.csv"]
+    assert missed["deleted_db"] == []

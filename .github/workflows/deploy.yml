@@ -33,7 +33,7 @@ jobs:
           fi
 
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
 
       - name: Install SSH key
         uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3 # v2.8.1
@@ -135,7 +135,7 @@ jobs:
       - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
-          approvers: ozarragajohn
+          approvers: ${{ secrets.TEST_APPROVERS }}
           minimum-approvals: 1
           issue-title: "Deploy ${{ github.sha }} to TEST"
           issue-body: "Review the DEV deployment, then comment 'approve' or 'deny'."
@@ -163,7 +163,7 @@ jobs:
       - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
-          approvers: ozarragajohn
+          approvers: ${{ secrets.UAT_APPROVERS }}
           minimum-approvals: 1
           issue-title: "Deploy ${{ github.sha }} to UAT"
           issue-body: "Review the TEST deployment, then comment 'approve' or 'deny'."
@@ -191,7 +191,7 @@ jobs:
       - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
         with:
           secret: ${{ secrets.GITHUB_TOKEN }}
-          approvers: gsun-core
+          approvers: ${{ secrets.PROD_APPROVERS }}
           minimum-approvals: 1
           issue-title: "Deploy ${{ github.sha }} to PROD"
           issue-body: "Review the UAT deployment, then comment 'approve' or 'deny'."

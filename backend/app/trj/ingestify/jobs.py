@@ -180,67 +180,29 @@ def _finalize_trj_ingest_run(
         session.close()
 
 
-async def ingest_trj_files_async(
+async def _ingest_trj_work_items_async(
     *,
     project_id: str,
     location_id: str,
-    location_ids: list[str] | None = None,
-    source_prefix: str | None = None,
-    source_prefixes: list[str] | None = None,
-    created_by: str | None = None,
-    runtime: IngestifyRuntime | None = None,
+    resolved_location_ids: list[str],
+    work_items: list[tuple[str, bytes | None, Any | None]],
+    final_source_prefix: str,
+    bucket_name: str,
+    created_by: str | None,
+    runtime: IngestifyRuntime,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    settings = get_settings()
-    bucket_name = settings.gcs_bucket_name
-    project_id = validate_trj_identifier(project_id, "Project ID")
-    raw_location_ids = location_ids or [location_id]
-    resolved_location_ids = [
-        validate_trj_identifier(value, f"Location / Custom ID for Zone {index}")
-        for index, value in enumerate(raw_location_ids)
-    ]
-    location_id = resolved_location_ids[0]
+    """Shared concurrent ingest pipeline for GCS blobs and local file bytes.
 
-    source_prefix_values = [
-        _normalize_prefix(p)
-        for p in (source_prefixes or ([source_prefix] if source_prefix else []))
-        if _normalize_prefix(p)
-    ]
-    if not source_prefix_values:
-        source_prefix_values = [_normalize_prefix(build_trj_source_prefix(project_id=project_id, location_id=location_id))]
-    source_prefix_values = list(dict.fromkeys(source_prefix_values))
-    final_source_prefix = source_prefix_values[0] if len(source_prefix_values) == 1 else ";".join(source_prefix_values)
-
-    if progress_callback:
-        progress_callback(
-            {
-                "stage": "preparing",
-                "message": "Listing TRJ files in GCS...",
-                "processed_files": 0,
-                "total_files": 0,
-                "trajectory_count": 0,
-                "skipped_file_count": 0,
-                "percent": 0,
-            }
-        )
-
-    blobs_by_name: dict[str, Any] = {}
-    for prefix in source_prefix_values:
-        for blob in find_trj_blobs(source_prefix=prefix):
-            if int(getattr(blob, "size", 0) or 0) > 0:
-                blobs_by_name[str(blob.name)] = blob
-    blobs = sorted(blobs_by_name.values(), key=lambda b: str(b.name))
-    if not blobs:
-        raise FileNotFoundError(
-            no_trj_files_message(project_id=project_id, location_id=location_id, source_prefix=final_source_prefix)
-        )
-
-    runtime = runtime or get_ingestify_runtime()
+    Each work item is ``(object_name, file_bytes|None, blob|None)``. When
+    ``file_bytes`` is missing the blob is downloaded, matching the cloud path.
+    """
     created_by = created_by or "trj_gcs_api"
     ingest_concurrency = max(1, int(ingest_config.INGEST_CONCURRENCY))
     loop = asyncio.get_running_loop()
     ingest_started_at = time.perf_counter()
+    total_files = len(work_items)
 
     session_factory = get_session_factory()
     run_trans_uuid = _create_trj_ingest_run(
@@ -249,7 +211,7 @@ async def ingest_trj_files_async(
         location_id=location_id,
         location_ids=resolved_location_ids,
         source_prefix=final_source_prefix,
-        total_files=len(blobs),
+        total_files=total_files,
         created_by=created_by,
     )
     base_dim_context = _prepare_trj_base_dimension_context(
@@ -288,36 +250,46 @@ async def ingest_trj_files_async(
             return
         processed = len(ingested_objects) + len(skipped_objects)
         if percent is None:
-            percent = (processed / len(blobs)) * 100 if blobs else 0
+            percent = (processed / total_files) * 100 if total_files else 0
         percent = max(0.0, min(100.0, percent))
         progress_callback(
             {
                 "stage": phase,
                 "processed_files": processed,
-                "total_files": len(blobs),
+                "total_files": total_files,
                 "current_file": current_file,
                 "trajectory_count": total_rows,
                 "skipped_file_count": len(skipped_objects),
-                "percent": round(percent, 2) if blobs else 0,
+                "percent": round(percent, 2) if total_files else 0,
             }
         )
 
-    async def _ingest_blob(blob: Any) -> None:
+    async def _ingest_item(object_name: str, file_bytes: bytes | None, blob: Any | None) -> None:
         nonlocal total_rows, timed_file_count
         if cancel_check and cancel_check():
             raise InterruptedError("TRJ ingest canceled by user.")
-        object_name = str(getattr(blob, "name", "") or "")
         file_label = Path(object_name).name or object_name
         async with sem:
+            if cancel_check and cancel_check():
+                raise InterruptedError("TRJ ingest canceled by user.")
             read_s = parse_s = db_s = 0.0
             try:
                 t0 = time.perf_counter()
-                file_bytes = await asyncio.to_thread(_blob_bytes, blob)
+                if file_bytes is None:
+                    if blob is None:
+                        raise ValueError(f"No bytes or blob for {object_name}")
+                    file_bytes = await asyncio.to_thread(_blob_bytes, blob)
                 read_s = time.perf_counter() - t0
+
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
 
                 t0 = time.perf_counter()
                 upload_form = await _parse_form(file_bytes, object_name)
                 parse_s = time.perf_counter() - t0
+
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
 
                 if not upload_form.validation_status:
                     async with result_lock:
@@ -352,8 +324,14 @@ async def ingest_trj_files_async(
                 finally:
                     session.close()
 
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
+
                 trans_id = uuid.uuid4()
-                write_result = publish_trj_upload_form(
+                # Run sync publish+ack off the event loop so disconnect/cancel can
+                # interrupt this task instead of blocking for up to the ack timeout.
+                write_result = await asyncio.to_thread(
+                    publish_trj_upload_form,
                     form=upload_form,
                     pubsub=runtime.pubsub,
                     trans_id=trans_id,
@@ -361,12 +339,16 @@ async def ingest_trj_files_async(
                     created_by=created_by,
                     wait_for_ack=True,
                     loc_id=dim_context["loc_id"],
-                    loc_ids_by_zone=dim_context.get("loc_ids_by_zone") or base_dim_context.get("loc_ids_by_zone"),
+                    loc_ids_by_zone=dim_context.get("loc_ids_by_zone")
+                    or base_dim_context.get("loc_ids_by_zone"),
                     proj_id=dim_context["proj_id"],
                     project_code=dim_context["project_code"],
                     vehicle_type_ids=dim_context["vehicle_type_ids"],
                 )
                 db_s = time.perf_counter() - t0
+
+                if cancel_check and cancel_check():
+                    raise InterruptedError("TRJ ingest canceled by user.")
 
                 async with result_lock:
                     total_rows += int(write_result.get("job_rows") or 0)
@@ -399,13 +381,46 @@ async def ingest_trj_files_async(
             {
                 "stage": "processing",
                 "processed_files": 0,
-                "total_files": len(blobs),
+                "total_files": total_files,
                 "trajectory_count": 0,
                 "percent": 0,
             }
         )
 
-    await asyncio.gather(*(_ingest_blob(blob) for blob in blobs))
+    tasks = [
+        asyncio.create_task(_ingest_item(object_name, file_bytes, blob))
+        for object_name, file_bytes, blob in work_items
+    ]
+    try:
+        while tasks:
+            if cancel_check and cancel_check():
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise InterruptedError("TRJ ingest canceled by user.")
+
+            done, pending = await asyncio.wait(
+                tasks,
+                timeout=0.2,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            tasks = list(pending)
+            for task in done:
+                exc = task.exception() if not task.cancelled() else None
+                if isinstance(exc, InterruptedError):
+                    for pending_task in tasks:
+                        pending_task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise exc
+                if exc is not None:
+                    raise exc
+    except (asyncio.CancelledError, InterruptedError):
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
     # Each file waits for its header/parent/child COPY acknowledgements in
     # publish_trj_upload_form, so the completed run is ready for DB validation.
@@ -414,8 +429,8 @@ async def ingest_trj_files_async(
         progress_callback(
             {
                 "stage": "completed",
-                "processed_files": len(blobs),
-                "total_files": len(blobs),
+                "processed_files": total_files,
+                "total_files": total_files,
                 "trajectory_count": total_rows,
                 "skipped_file_count": len(skipped_objects),
                 "percent": 100,
@@ -463,7 +478,7 @@ async def ingest_trj_files_async(
         "ingested_objects": ingested_objects,
         "skipped_file_count": len(skipped_messages),
         "skipped_objects": skipped_messages,
-        "total_detected_trj_file_count": len(blobs),
+        "total_detected_trj_file_count": total_files,
         "run_id": run_trans_id,
         "run_trans_id": run_trans_id,
         "timings": {
@@ -478,6 +493,114 @@ async def ingest_trj_files_async(
         },
         "message": message,
     }
+
+
+async def ingest_trj_files_async(
+    *,
+    project_id: str,
+    location_id: str,
+    location_ids: list[str] | None = None,
+    source_prefix: str | None = None,
+    source_prefixes: list[str] | None = None,
+    local_files: list[tuple[str, bytes]] | None = None,
+    created_by: str | None = None,
+    runtime: IngestifyRuntime | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    settings = get_settings()
+    bucket_name = settings.gcs_bucket_name
+    project_id = validate_trj_identifier(project_id, "Project ID")
+    raw_location_ids = location_ids or [location_id]
+    resolved_location_ids = [
+        validate_trj_identifier(value, f"Location / Custom ID for Zone {index}")
+        for index, value in enumerate(raw_location_ids)
+    ]
+    location_id = resolved_location_ids[0]
+    runtime = runtime or get_ingestify_runtime()
+
+    if local_files is not None:
+        if progress_callback:
+            progress_callback(
+                {
+                    "stage": "preparing",
+                    "message": "Preparing local TRJ files...",
+                    "processed_files": 0,
+                    "total_files": 0,
+                    "trajectory_count": 0,
+                    "skipped_file_count": 0,
+                    "percent": 0,
+                }
+            )
+        work_items: list[tuple[str, bytes | None, Any | None]] = []
+        for name, data in local_files:
+            object_name = str(name or "").strip()
+            if not object_name or not data:
+                continue
+            work_items.append((object_name, data, None))
+        if not work_items:
+            raise FileNotFoundError("No TRJ files were provided for local ingest.")
+        final_source_prefix = _normalize_prefix(source_prefix) or "local"
+        return await _ingest_trj_work_items_async(
+            project_id=project_id,
+            location_id=location_id,
+            resolved_location_ids=resolved_location_ids,
+            work_items=work_items,
+            final_source_prefix=final_source_prefix,
+            bucket_name="",
+            created_by=created_by or "trj_local_api",
+            runtime=runtime,
+            progress_callback=progress_callback,
+            cancel_check=cancel_check,
+        )
+
+    source_prefix_values = [
+        _normalize_prefix(p)
+        for p in (source_prefixes or ([source_prefix] if source_prefix else []))
+        if _normalize_prefix(p)
+    ]
+    if not source_prefix_values:
+        source_prefix_values = [_normalize_prefix(build_trj_source_prefix(project_id=project_id, location_id=location_id))]
+    source_prefix_values = list(dict.fromkeys(source_prefix_values))
+    final_source_prefix = source_prefix_values[0] if len(source_prefix_values) == 1 else ";".join(source_prefix_values)
+
+    if progress_callback:
+        progress_callback(
+            {
+                "stage": "preparing",
+                "message": "Listing TRJ files in GCS...",
+                "processed_files": 0,
+                "total_files": 0,
+                "trajectory_count": 0,
+                "skipped_file_count": 0,
+                "percent": 0,
+            }
+        )
+
+    blobs_by_name: dict[str, Any] = {}
+    for prefix in source_prefix_values:
+        for blob in find_trj_blobs(source_prefix=prefix):
+            if int(getattr(blob, "size", 0) or 0) > 0:
+                blobs_by_name[str(blob.name)] = blob
+    blobs = sorted(blobs_by_name.values(), key=lambda b: str(b.name))
+    if not blobs:
+        raise FileNotFoundError(
+            no_trj_files_message(project_id=project_id, location_id=location_id, source_prefix=final_source_prefix)
+        )
+
+    work_items = [(str(blob.name), None, blob) for blob in blobs]
+    return await _ingest_trj_work_items_async(
+        project_id=project_id,
+        location_id=location_id,
+        resolved_location_ids=resolved_location_ids,
+        work_items=work_items,
+        final_source_prefix=final_source_prefix,
+        bucket_name=bucket_name,
+        created_by=created_by or "trj_gcs_api",
+        runtime=runtime,
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+    )
 
 
 def ingest_trj_files_to_database(

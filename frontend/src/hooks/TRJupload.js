@@ -3,6 +3,7 @@ import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import {
   detectTrjFiles,
   ingestTrjFromGcs,
+  ingestTrjFromLocal,
   validateTrjJobTransData,
 } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
@@ -156,6 +157,9 @@ export function useTrjUpload({
   const [trjSourcePrefixes, setTrjSourcePrefixes] = useState([]);
   const [trjPendingFolderPrefixes, setTrjPendingFolderPrefixes] = useState([]);
   const [trjSearchTerm, setTrjSearchTerm] = useState("");
+  const [trjLocalMode, setTrjLocalMode] = useState(false);
+  const [trjLocalItems, setTrjLocalItems] = useState([]);
+  const [folderLabel, setFolderLabel] = useState("");
   const trjFolderSummaryControllers = useRef(new Map());
   const trjFolderDetectionCache = useRef(new Map());
   const [dbValidationOpen, setDbValidationOpen] = useState(false);
@@ -178,12 +182,13 @@ export function useTrjUpload({
   const locationIdValid = isTrjIdInput(locationId);
   const locationIdsValid = locationIds.every((value) => isTrjIdInput(value));
   const destinationReady = projectIdValid && locationIdsValid;
-  const trjSourceReady = trjSourcePrefixes.length > 0;
-  const trjSourcePrefix = trjSourcePrefixes[0] || "";
-  const trjFilesReady =
-    trjDetection.status === "ready" &&
-    trjDetection.count > 0 &&
-    trjDetection.invalidFiles.length === 0;
+  const trjSourceReady = trjLocalMode ? trjLocalItems.length > 0 : trjSourcePrefixes.length > 0;
+  const trjSourcePrefix = trjLocalMode ? folderLabel : (trjSourcePrefixes[0] || "");
+  const trjFilesReady = trjLocalMode
+    ? trjLocalItems.length > 0
+    : trjDetection.status === "ready" &&
+      trjDetection.count > 0 &&
+      trjDetection.invalidFiles.length === 0;
 
   const trjBrowseCrumbs = useMemo(() => {
     const parts = trjBrowsePrefix.replace(/\\/g, "/").split("/").filter(Boolean);
@@ -296,6 +301,7 @@ export function useTrjUpload({
   };
 
   const resetUploadSession = () => {
+    trjWaitGenerationRef.current += 1;
     abortTrjWait();
     setBannerAlert(null);
     setResult(null);
@@ -306,6 +312,7 @@ export function useTrjUpload({
     trjSyncIngestActiveRef.current = false;
     setTrjProgress(0);
     setTrjStatusLabel("");
+    setLoading(false);
     setCanceling(false);
     trjProcessingRef.current = false;
     trjCancelOnCloseSentRef.current = false;
@@ -322,6 +329,29 @@ export function useTrjUpload({
     setTrjBrowsePrefix(ROOT_PREFIX);
     setTrjSearchTerm("");
     setTrjDetection(EMPTY_TRJ_DETECTION);
+    setTrjLocalMode(false);
+    setTrjLocalItems([]);
+    setFolderLabel("");
+  };
+
+  const ingestLocalFromHome = (items, rootName) => {
+    resetTrjSelection();
+    resetUploadSession();
+    setProjectId("");
+    setLocationId("");
+    setAdditionalLocationIds([]);
+    setTrjLocalMode(true);
+    setTrjLocalItems(items);
+    setFolderLabel(rootName);
+    setTrjDetection({
+      status: "ready",
+      count: items.length,
+      totalCount: items.length,
+      folderCounts: [],
+      invalidFiles: [],
+      message: "",
+      sourcePrefix: rootName,
+    });
   };
 
   const setTrjZoneLocationId = (zoneIndex, value) => {
@@ -671,6 +701,9 @@ export function useTrjUpload({
   const onClearSelection = () => {
     resetTrjSelection();
     resetUploadSession();
+    setProjectId("");
+    setLocationId("");
+    setAdditionalLocationIds([]);
   };
 
   const runTrjDbValidation = async (runTransId = result?.ingest_summary?.run_trans_id || null) => {
@@ -911,8 +944,6 @@ export function useTrjUpload({
     trjProcessingRef.current = true;
     trjCancelOnCloseSentRef.current = false;
     trjSyncIngestActiveRef.current = true;
-    // Stop any previous (now superseded) wait so it can't keep polling for an
-    // hour, then start a fresh abort scope for this run.
     abortTrjWait();
     const waitController = new AbortController();
     trjWaitAbortRef.current = waitController;
@@ -928,6 +959,25 @@ export function useTrjUpload({
     setTrjStatusLabel(forceRetry ? "Retrying..." : "Starting...");
 
     try {
+      if (trjLocalMode) {
+        setTrjStatusLabel("Processing local TRJ files...");
+        const data = await ingestTrjFromLocal(
+          trjLocalItems,
+          {
+            project_id: projectId.trim(),
+            location_id: locationId.trim(),
+            location_ids: [...locationIds],
+            source_label: folderLabel || "local",
+          },
+          requestId,
+          waitController.signal,
+          (progress) => handleTrjProgressStatus(progress),
+        );
+        if (waitGeneration !== trjWaitGenerationRef.current) return;
+        await handleTrjIngestSuccess(data);
+        return;
+      }
+
       setTrjStatusLabel("Reading TRJ files from GCS...");
       const data = await ingestTrjFromGcs(
         requestPayload,
@@ -997,7 +1047,9 @@ export function useTrjUpload({
   };
 
   const onCancelUpload = async () => {
-    if (canceling || !trjProcessingRef.current) return;
+    // Cancel even if the UI already flipped loading off but the stream is still open.
+    if (canceling) return;
+    if (!trjProcessingRef.current && !loading && !trjWaitAbortRef.current) return;
 
     trjCancelOnCloseSentRef.current = true;
     setCanceling(true);
@@ -1005,14 +1057,18 @@ export function useTrjUpload({
     abortTrjWait();
     trjSyncIngestActiveRef.current = false;
     trjProcessingRef.current = false;
+    setTrjRetryContext(null);
+    setTrjConnectionOk(true);
+    trjProbeFailuresRef.current = 0;
+    trjWasDisconnectedRef.current = false;
     setLoading(false);
-    setCanceling(false);
     setTrjProgress(0);
     setTrjStatusLabel("");
     setBannerAlert({
       summary: "TRJ processing was canceled.",
       technical: trjRequestIdRef.current ? `Request id: ${trjRequestIdRef.current}` : "",
     });
+    setCanceling(false);
   };
 
   const trjRetryVisible = Boolean(trjRetryContext);
@@ -1022,7 +1078,14 @@ export function useTrjUpload({
   const hasActiveSession =
     loading ||
     dbValidationLoading ||
-    Boolean(projectId.trim() || locationIds.some((value) => value.trim()) || trjSourcePrefixes.length || result || trjRetryContext) ||
+    Boolean(
+      projectId.trim() ||
+      locationIds.some((value) => value.trim()) ||
+      trjSourcePrefixes.length ||
+      trjLocalItems.length ||
+      result ||
+      trjRetryContext
+    ) ||
     trjDetection.status === "checking";
 
   return {
@@ -1059,6 +1122,8 @@ export function useTrjUpload({
     trjSourcePrefix,
     trjSourcePrefixes,
     trjPendingFolderPrefixes,
+    trjLocalMode,
+    trjLocalItems,
     canConfirmTrjFolderSelection,
     trjFolderLabel,
     trjFolderSelected,
@@ -1089,8 +1154,8 @@ export function useTrjUpload({
     metrocountMissingMovementCount: 0,
     folderInputRef: { current: null },
     fileInputRef: { current: null },
-    folderLabel: "",
-    fileItems: [],
+    folderLabel,
+    fileItems: trjLocalItems,
     clientHint: "",
     folderDragActive: false,
     setFolderDragActive: () => {},
@@ -1102,7 +1167,10 @@ export function useTrjUpload({
     onFolderDrop: () => {},
     onFilesDrop: () => {},
     onClearSelection,
-    folderSummary: null,
+    ingestLocalFromHome,
+    folderSummary: trjLocalMode && trjLocalItems.length
+      ? { totalFiles: trjLocalItems.length, rootName: folderLabel, byExtension: [[".trj", trjLocalItems.length]] }
+      : null,
     generatedPlan: { uploadItems: [], totalClassified: 0, byFolder: [] },
     generatedPlanReady: false,
     btFolderValid: true,

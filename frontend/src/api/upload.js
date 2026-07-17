@@ -425,6 +425,21 @@ function trjConnectionLostError(err) {
   );
 }
 
+function isTrjWaitAbortError(err) {
+  if (!err) return false;
+  if (err.code === "JOB_WAIT_ABORTED") return true;
+  if (err.code === "ERR_CANCELED" || err.code === "ABORT_ERR") return true;
+  if (err.name === "CanceledError" || err.name === "AbortError") return true;
+  const msg = String(err.message || "").toLowerCase();
+  return msg.includes("aborted") || msg.includes("the user aborted");
+}
+
+function trjWaitAbortedError() {
+  const aborted = new Error("Stopped waiting for the TRJ job.");
+  aborted.code = "JOB_WAIT_ABORTED";
+  return aborted;
+}
+
 function rethrowTrjApiError(err) {
   if (
     err?.code === "JOB_CONNECTION_LOST" ||
@@ -433,13 +448,9 @@ function rethrowTrjApiError(err) {
   ) {
     throw err;
   }
-  if (err?.code === "ERR_CANCELED" || err?.name === "CanceledError") {
-    // The caller aborted this wait (e.g. it was superseded by a retry). Surface
-    // it as an abort so callers can quietly drop it instead of treating it as a
-    // network failure.
-    const aborted = new Error("Stopped waiting for the TRJ job.");
-    aborted.code = "JOB_WAIT_ABORTED";
-    throw aborted;
+  if (isTrjWaitAbortError(err)) {
+    // Caller aborted the fetch/stream (cancel, navigate away, or retry).
+    throw trjWaitAbortedError();
   }
   const wrapped = new Error(formatApiError(err));
   if (trjConnectionLostError(err)) {
@@ -509,18 +520,51 @@ export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
       throw err;
     }
 
-    if (!response.body) {
-      throw new Error("TRJ ingest stream unavailable.");
-    }
+    return await readTrjIngestNdjsonStream(response, onProgress, signal);
+  } catch (err) {
+    rethrowTrjApiError(err);
+  }
+}
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let result = null;
+async function readTrjIngestNdjsonStream(response, onProgress, signal) {
+  if (!response.body) {
+    throw new Error("TRJ ingest stream unavailable.");
+  }
+  if (signal?.aborted) {
+    throw trjWaitAbortedError();
+  }
 
+  const reader = response.body.getReader();
+  const onAbort = () => {
+    reader.cancel("TRJ ingest canceled").catch(() => {});
+  };
+  if (signal) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result = null;
+
+  try {
     while (true) {
-      const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throw trjWaitAbortedError();
+      }
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (err) {
+        if (signal?.aborted || isTrjWaitAbortError(err)) {
+          throw trjWaitAbortedError();
+        }
+        throw err;
+      }
+      const { done, value } = chunk;
       if (done) break;
+      if (signal?.aborted) {
+        throw trjWaitAbortedError();
+      }
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
@@ -540,9 +584,16 @@ export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
           const detail = message.data?.detail || "TRJ ingest failed.";
           const err = new Error(detail);
           if (Number(message.data?.status) === 404) err.code = "TRJ_NOT_FOUND";
+          if (Number(message.data?.status) === 499) {
+            err.code = "JOB_WAIT_ABORTED";
+          }
           throw err;
         }
       }
+    }
+
+    if (signal?.aborted) {
+      throw trjWaitAbortedError();
     }
 
     if (buffer.trim()) {
@@ -550,15 +601,101 @@ export async function ingestTrjFromGcs(payload, requestId, signal, onProgress) {
       if (message.event === "progress") onProgress?.(message.data);
       if (message.event === "result") result = message.data;
       if (message.event === "error") {
-        throw new Error(message.data?.detail || "TRJ ingest failed.");
+        const err = new Error(message.data?.detail || "TRJ ingest failed.");
+        if (Number(message.data?.status) === 499) err.code = "JOB_WAIT_ABORTED";
+        throw err;
       }
     }
 
     if (!result) {
+      if (signal?.aborted) throw trjWaitAbortedError();
       throw new Error("TRJ ingest ended without a result.");
     }
     return result;
+  } finally {
+    if (signal) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+export async function ingestTrjFromLocal(files, fields, requestId, signal, onProgress) {
+  const form = new FormData();
+  form.append("project_id", fields.project_id || "");
+  form.append("location_id", fields.location_id || "");
+  form.append("location_ids", JSON.stringify(fields.location_ids || [fields.location_id].filter(Boolean)));
+  form.append("source_label", fields.source_label || "local");
+  for (const entry of files || []) {
+    const file = entry?.file || entry;
+    const name = entry?.relativePath || file?.name || "file.trj";
+    if (!file) continue;
+    form.append("files", file, name);
+  }
+
+  const headers = trjIngestAuthHeaders(requestId);
+  delete headers["Content-Type"];
+
+  try {
+    const response = await fetch("/api/trj-ingest/stream-local", {
+      method: "POST",
+      headers,
+      body: form,
+      credentials: "same-origin",
+      signal,
+    });
+
+    if (!response.ok) {
+      let detail = `TRJ ingest failed (${response.status})`;
+      try {
+        const body = await response.json();
+        detail = body?.detail || detail;
+      } catch {
+        try {
+          detail = (await response.text()) || detail;
+        } catch {
+          // Keep default detail.
+        }
+      }
+      const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      if (response.status === 404) err.code = "TRJ_NOT_FOUND";
+      throw err;
+    }
+
+    return await readTrjIngestNdjsonStream(response, onProgress, signal);
   } catch (err) {
     rethrowTrjApiError(err);
   }
+}
+
+export async function uploadTrjFileLocal(file, fields, requestId) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  form.append("project_id", fields.project_id || "");
+  form.append("location_id", fields.location_id || "");
+  if (fields.trans_id) form.append("trans_id", fields.trans_id);
+  if (fields.created_by) form.append("created_by", fields.created_by);
+
+  const headers = trjIngestAuthHeaders(requestId);
+  delete headers["Content-Type"];
+
+  const response = await fetch("/api/trj-ingest/upload/trj", {
+    method: "POST",
+    headers,
+    body: form,
+    credentials: "same-origin",
+  });
+
+  if (!response.ok) {
+    let detail = `TRJ upload failed (${response.status})`;
+    try {
+      const body = await response.json();
+      detail = body?.detail || detail;
+    } catch {
+      // ignore parse errors
+    }
+    const err = new Error(typeof detail === "string" ? detail : "TRJ upload failed.");
+    throw err;
+  }
+
+  return response.json();
 }

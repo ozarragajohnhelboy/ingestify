@@ -12,6 +12,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/fileHash.js",
   "src/lib/uploadConstants.js",
   "src/lib/btFolderValidation.js",
+  "src/lib/homeUploadRouter.js",
 ];
 
 export default defineConfig({

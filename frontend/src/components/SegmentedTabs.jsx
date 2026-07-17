@@ -8,7 +8,7 @@ export default function SegmentedTabs({
 }) {
   const wrapTone = d
     ? "bg-slate-900/40 border-slate-700/60"
-    : "bg-slate-50 border-slate-200";
+    : "bg-slate-100 border-slate-300";
   const baseBtn =
     size === "xs"
       ? "px-2 py-1.5 text-[11px]"
@@ -25,10 +25,10 @@ export default function SegmentedTabs({
         const badgeTone = active
           ? d
             ? "border-sky-500/50 text-sky-300 bg-sky-500/15"
-            : "border-blue-300 text-blue-700 bg-blue-100"
+            : "border-blue-200 text-white bg-blue-500/30"
           : d
             ? "border-slate-600/60 text-slate-400 bg-slate-800/60"
-            : "border-slate-300 text-slate-500 bg-white";
+            : "border-slate-300 text-slate-600 bg-white";
 
         return (
           <button
@@ -43,14 +43,14 @@ export default function SegmentedTabs({
               disabled
                 ? d
                   ? "text-slate-600 cursor-not-allowed"
-                  : "text-slate-300 cursor-not-allowed"
+                  : "text-slate-400 cursor-not-allowed"
                 : active
                   ? d
                     ? "bg-slate-700 text-slate-100"
-                    : "bg-white text-slate-900 shadow-sm"
+                    : "bg-blue-600 text-white shadow-sm"
                   : d
                     ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
-                    : "text-slate-600 hover:text-slate-900 hover:bg-white/80"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-white"
             }`}
           >
             <span className="inline-flex w-full min-w-0 items-center justify-center gap-1">

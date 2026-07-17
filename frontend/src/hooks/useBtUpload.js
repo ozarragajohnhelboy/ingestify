@@ -187,6 +187,7 @@ export function useBtUpload(shell = {}) {
   const [metrocountBuckets, setMetrocountBuckets] = useState([
     initialMetrocountBucketRef.current,
   ]);
+  const [metrocountSingleGroupMode, setMetrocountSingleGroupMode] = useState(false);
   const [activeMetrocountBucketId, setActiveMetrocountBucketId] = useState(
     initialMetrocountBucketRef.current.id
   );
@@ -196,6 +197,7 @@ export function useBtUpload(shell = {}) {
     const bucket = createMetrocountBucket();
     setMetrocountBuckets([bucket]);
     setActiveMetrocountBucketId(bucket.id);
+    setMetrocountSingleGroupMode(false);
   };
 
   const updateMetrocountBucketItems = (bucketId, updater) => {
@@ -239,12 +241,14 @@ export function useBtUpload(shell = {}) {
   };
 
   const addMetrocountProjectBucket = () => {
+    if (metrocountSingleGroupMode) return;
     const bucket = createMetrocountBucket();
     setMetrocountBuckets((buckets) => [...buckets, bucket]);
     setActiveMetrocountBucketId(bucket.id);
   };
 
   const removeMetrocountProjectBucket = (bucketId) => {
+    if (metrocountSingleGroupMode) return;
     setMetrocountBuckets((buckets) => {
       if (buckets.length <= 1) return buckets;
       const next = buckets.filter((bucket) => bucket.id !== bucketId);
@@ -458,7 +462,7 @@ export function useBtUpload(shell = {}) {
   );
 
   useEffect(() => {
-    if (!isMetrocountUpload) {
+    if (!isMetrocountUpload || metrocountSingleGroupMode) {
       setMetrocountCrossGroupDuplicates([]);
       setMetrocountCrossGroupChecking(false);
       return undefined;
@@ -480,7 +484,7 @@ export function useBtUpload(shell = {}) {
     return () => {
       cancelled = true;
     };
-  }, [isMetrocountUpload, metrocountBuckets, metrocountBucketSignatures]);
+  }, [isMetrocountUpload, metrocountSingleGroupMode, metrocountBuckets, metrocountBucketSignatures]);
   const metrocountActiveProjectId = activeMetrocountBucket?.projectId ?? "";
   const metrocountActiveProjectIdValid = Boolean(
     activeMetrocountBucket?.projectIdNotApplicable ||
@@ -1058,7 +1062,10 @@ export function useBtUpload(shell = {}) {
     });
   };
 
-  const applyPickedItems = (items, rootName) => {
+  const applyPickedItems = (items, rootName, { asTab } = {}) => {
+    const tab = asTab ?? activeUploadTab;
+    const btMode = tab === "bt";
+    const pickMode = btMode ? filePickMode : "folder";
     setPostUploadMinimalUi(false);
     setRetryQueue([]);
     if (!items.length) {
@@ -1098,9 +1105,9 @@ export function useBtUpload(shell = {}) {
       return;
     }
 
-    const structural = validateBtFolderStructure(items, { filePickMode });
+    const structural = validateBtFolderStructure(items, { filePickMode: pickMode });
 
-    if (isBtUpload && filePickMode === "files") {
+    if (btMode && pickMode === "files") {
       const malformedProjectIds = findCsvFilesWithMalformedProjectId(items);
       if (malformedProjectIds.length > 0) {
         setFolderLabel(rootName);
@@ -1151,6 +1158,38 @@ export function useBtUpload(shell = {}) {
     void runBtCsvContentValidation(items);
   };
 
+  const ingestFromHome = async ({ targetTab, items, pickMode = "folder", rootName = "upload", files, projectId: suggestedProjectId }) => {
+    resetUploadSession();
+    setActiveUploadTab(targetTab);
+    setProjectId(suggestedProjectId || "");
+    setLocationId("");
+    resetMetrocountBucketsState();
+    setFileItems([]);
+
+    if (targetTab === "metrocount") {
+      const bucket = createMetrocountBucket();
+      setMetrocountSingleGroupMode(true);
+      setMetrocountBuckets([bucket]);
+      setActiveMetrocountBucketId(bucket.id);
+      const incoming = files || items.map((item) => item.file);
+      await appendMetrocountItems(
+        incoming,
+        [],
+        (updater) => updateMetrocountBucketItems(bucket.id, updater),
+        setFolderLabel,
+        setPostUploadMinimalUi,
+        setRetryQueue,
+        setClientHint,
+        setBannerAlert
+      );
+      return;
+    }
+
+    if (targetTab === "bt") {
+      setFilePickMode(pickMode);
+      applyPickedItems(items, rootName, { asTab: "bt" });
+    }
+  };
 
   const onPickFolderLegacy = async (e) => {
     const list = Array.from(e.target.files || []);
@@ -1307,11 +1346,11 @@ export function useBtUpload(shell = {}) {
 
   const onClearSelection = () => {
     setFolderLabel("");
-    if (isMetrocountUpload) {
-      resetMetrocountBucketsState();
-    } else {
-      setFileItems([]);
-    }
+    setProjectId("");
+    setLocationId("");
+    setMetrocountSingleGroupMode(false);
+    resetMetrocountBucketsState();
+    setFileItems([]);
     setPostUploadMinimalUi(false);
     setFolderDragActive(false);
     setCsvValidationOk(true);
@@ -1523,7 +1562,9 @@ export function useBtUpload(shell = {}) {
     setMetrocountExistingFiles([]);
     let runUploadStarted = false;
     try {
-      const crossGroupConflicts = await findMetrocountCrossGroupDuplicateFiles(metrocountBuckets);
+      const crossGroupConflicts = metrocountSingleGroupMode
+        ? []
+        : await findMetrocountCrossGroupDuplicateFiles(metrocountBuckets);
       if (crossGroupConflicts.length > 0) {
         setMetrocountCrossGroupDuplicates(crossGroupConflicts);
         setBannerAlert({
@@ -2312,6 +2353,7 @@ export function useBtUpload(shell = {}) {
     metrocountPlan,
     metrocountAllPlan,
     metrocountBuckets,
+    metrocountSingleGroupMode,
     activeMetrocountBucketId,
     setActiveMetrocountBucketId,
     addMetrocountProjectBucket,
@@ -2441,5 +2483,6 @@ export function useBtUpload(shell = {}) {
     result,
     uploadedByExtension,
     retryQueue,
+    ingestFromHome,
   };
 }

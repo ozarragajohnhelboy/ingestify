@@ -68,16 +68,6 @@ export function sanitizeTrjIdInput(value) {
   return String(value ?? "").replace(/[^A-Za-z0-9-]/g, "").toUpperCase();
 }
 
-/** Legacy decimal location helper, preserving leading zeroes. */
-export function isDecimalLocationIdInput(value) {
-  return /^\d+$/.test(String(value ?? "").trim());
-}
-
-/** Legacy decimal location sanitizer. */
-export function sanitizeDecimalLocationIdInput(value) {
-  return String(value ?? "").replace(/\D/g, "");
-}
-
 export function parseProjectInput(value) {
   const trimmed = value.trim();
   if (!isNumericProjectIdInput(trimmed)) return null;
@@ -453,13 +443,6 @@ export function checkProjectIdMajorityMismatch(items, typedProjectId) {
   };
 }
 
-/** @deprecated Use checkProjectIdMajorityMismatch — kept for compatibility if imported elsewhere. */
-export function detectProjectIdMismatch(items, typedProjectId) {
-  const result = checkProjectIdMajorityMismatch(items, typedProjectId);
-  if (!result?.hasMismatch) return new Set();
-  return new Set([result.dominantCode]);
-}
-
 /** Dominant NN-NNNNNN from manual-count CSV filenames (for Locations List dim_loc project). */
 export function inferDominantManualCountProject(items) {
   const counts = new Map();
@@ -540,20 +523,6 @@ export function buildGeneratedUploadPlan(items) {
 export function dbPlotType(generatedPath) {
   // Flowed-first / all-csv scope (single-path). Covers CSV/Class N/… and other preserved folder trees.
   return btDbPlotType(generatedPath);
-}
-
-/** @param {{ filename?: string }[] | undefined} uploaded */
-export function summarizeUploadedByExtension(uploaded) {
-  if (!Array.isArray(uploaded) || !uploaded.length) return [];
-  const counts = new Map();
-  for (const item of uploaded) {
-    const fileName = getBaseName(item.filename || "");
-    const ext = getExtension(fileName) || "(no extension)";
-    counts.set(ext, (counts.get(ext) || 0) + 1);
-  }
-  return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([ext, count]) => ({ ext, count }));
 }
 
 /**
