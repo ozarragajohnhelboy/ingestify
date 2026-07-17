@@ -1087,10 +1087,12 @@ export function BtDataVisualPanel({
       if (start <= 0 && end >= max) {
         setFromIdx(null);
         setToIdx(null);
-      } else {
-        setFromIdx(start);
-        setToIdx(end);
+        return;
       }
+      const nextStart = Math.max(0, Math.min(start, max - 1));
+      const nextEnd = Math.max(nextStart + 1, Math.min(end, max));
+      setFromIdx(nextStart);
+      setToIdx(nextEnd);
     },
     [allIntervals.length],
   );
@@ -1100,6 +1102,16 @@ export function BtDataVisualPanel({
     () => allIntervals.map((label, i) => ({ value: i, label: formatIntervalTime(label) })),
     [allIntervals]
   );
+  const fromTimeOptions = useMemo(() => {
+    if (timeOptions.length < 2) return timeOptions;
+    const maxFrom = toIdx != null ? toIdx - 1 : timeOptions.length - 2;
+    return timeOptions.filter((opt) => opt.value <= maxFrom);
+  }, [timeOptions, toIdx]);
+  const toTimeOptions = useMemo(() => {
+    if (timeOptions.length < 2) return timeOptions;
+    const minTo = fromIdx != null ? fromIdx + 1 : 1;
+    return timeOptions.filter((opt) => opt.value >= minTo);
+  }, [timeOptions, fromIdx]);
 
   const peakStatsTable = useMemo(() => {
     if (!file || visualType !== "peak") return null;
@@ -1274,11 +1286,15 @@ export function BtDataVisualPanel({
                 label="From"
                 value={fromIdx ?? 0}
                 maxVisible={10}
-                options={timeOptions}
+                options={fromTimeOptions}
                 onChange={(val) => {
                   const idx = Number(val);
-                  setFromIdx(idx);
-                  if (toIdx !== null && idx > toIdx) setToIdx(idx);
+                  const maxFrom = Math.max(0, timeOptions.length - 2);
+                  const nextFrom = Math.min(Math.max(0, idx), maxFrom);
+                  setFromIdx(nextFrom);
+                  if (toIdx !== null && nextFrom >= toIdx) {
+                    setToIdx(Math.min(nextFrom + 1, timeOptions.length - 1));
+                  }
                 }}
                 d={d}
                 theme={theme}
@@ -1292,11 +1308,12 @@ export function BtDataVisualPanel({
                 label="To"
                 value={toIdx ?? timeOptions.length - 1}
                 maxVisible={10}
-                options={timeOptions}
+                options={toTimeOptions}
                 onChange={(val) => {
                   const idx = Number(val);
-                  setToIdx(idx);
-                  if (fromIdx !== null && idx < fromIdx) setFromIdx(idx);
+                  const minTo = fromIdx != null ? fromIdx + 1 : 1;
+                  const nextTo = Math.max(minTo, Math.min(idx, timeOptions.length - 1));
+                  setToIdx(nextTo);
                 }}
                 d={d}
                 theme={theme}

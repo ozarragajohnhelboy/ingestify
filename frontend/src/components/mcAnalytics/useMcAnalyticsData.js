@@ -621,6 +621,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     return { start: timestamps[0], end: timestamps[timestamps.length - 1] };
   }, [baseRows]);
 
+  // Full-day views pad to survey-day edges so missing start/end intervals appear on charts.
+  const padVolumeGridToSurveyDays = hourRange.start === 0 && hourRange.end === 23;
+
   const preAnomalyTimeData = useMemo(() => {
     const byTs = new Map();
     for (const r of baseRows) {
@@ -641,9 +644,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       aggregated,
       intervalMinutes,
       timeSpanBounds,
-      { includeDate },
+      { includeDate, padToSurveyDays: padVolumeGridToSurveyDays },
     );
-  }, [baseRows, intervalMinutes, timeSpanBounds]);
+  }, [baseRows, intervalMinutes, timeSpanBounds, padVolumeGridToSurveyDays]);
 
   const suddenShiftMetrics = useMemo(
     () => detectSuddenShifts(preAnomalyTimeData, intervalMinutes),
@@ -744,6 +747,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       timeSpanBounds,
       {
         includeDate,
+        padToSurveyDays: padVolumeGridToSurveyDays,
         createEmptyPoint: (bucketed) => ({
           ts: bucketed,
           label: fmtIntervalLabel(bucketed, { includeDate, intervalMinutes }),
@@ -756,7 +760,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       hourNum: point.ts ? new Date(point.ts).getUTCHours() : point.hourNum,
       count: point.count,
     }));
-  }, [rows, intervalMinutes, timeSpanBounds]);
+  }, [rows, intervalMinutes, timeSpanBounds, padVolumeGridToSurveyDays]);
 
   const classData = useMemo(() => {
     if (kind !== "class") return [];
@@ -891,6 +895,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       timeSpanBounds,
       {
         includeDate,
+        padToSurveyDays: padVolumeGridToSurveyDays,
         createEmptyPoint: (bucketed) => ({
           ts: bucketed,
           dir1: 0,
@@ -904,7 +909,7 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       dir1: item.dir1 ?? 0,
       dir2: item.dir2 ?? 0,
     }));
-  }, [rows, kind, direction, intervalMinutes, timeSpanBounds]);
+  }, [rows, kind, direction, intervalMinutes, timeSpanBounds, padVolumeGridToSurveyDays]);
 
   const dayOfWeekData = useMemo(() => {
     const byDay = new Array(7).fill(0);

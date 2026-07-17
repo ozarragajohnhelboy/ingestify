@@ -388,7 +388,12 @@ export default function McFilterBar({
     raw: 0, "1m": 1, "5m": 5, "15m": 15, "30m": 30,
     "1h": 60, "2h": 120, "4h": 240, "6h": 360, "12h": 720, "24h": 1440,
   };
-  const customIntervalMin      = Math.max(1, minIntervalMinutes);
+  // Min depends on native file interval; hour unit uses hours (e.g. 60min → min 1hr).
+  const customIntervalMinMinutes = Math.max(1, minIntervalMinutes);
+  const customIntervalMinValue = customIntervalUnit === "hr"
+    ? Math.max(1, Math.ceil(customIntervalMinMinutes / 60))
+    : customIntervalMinMinutes;
+  const customIntervalMaxValue = customIntervalUnit === "hr" ? 24 : 1440;
   const allowedIntervalPresets = INTERVAL_PRESETS.filter((opt) => {
     const mins = intervalPresetMinutes[opt.value] ?? 0;
     return mins === 0 || mins >= minIntervalMinutes;
@@ -419,9 +424,22 @@ export default function McFilterBar({
     setTimeInterval?.(val);
   };
 
+  const handleCustomIntervalUnitChange = (nextUnit) => {
+    const currentMins = customIntervalUnit === "hr"
+      ? customIntervalVal * 60
+      : customIntervalVal;
+    if (nextUnit === "hr") {
+      const minHr = Math.max(1, Math.ceil(customIntervalMinMinutes / 60));
+      setCustomIntervalVal(Math.max(minHr, Math.round(currentMins / 60) || minHr));
+    } else {
+      setCustomIntervalVal(Math.max(customIntervalMinMinutes, currentMins || customIntervalMinMinutes));
+    }
+    setCustomIntervalUnit(nextUnit);
+  };
+
   const applyCustomInterval = () => {
     const rawMins = customIntervalUnit === "hr" ? customIntervalVal * 60 : customIntervalVal;
-    const mins    = Math.max(customIntervalMin, rawMins);
+    const mins = Math.max(customIntervalMinMinutes, rawMins);
     setTimeInterval?.(`custom:${mins}`);
   };
 
@@ -838,17 +856,19 @@ export default function McFilterBar({
             }`}>
               <input
                 type="number"
-                min={customIntervalMin}
-                max={1440}
-                value={Math.max(customIntervalVal, customIntervalMin)}
-                onChange={(e) => setCustomIntervalVal(Math.max(customIntervalMin, Number(e.target.value) || customIntervalMin))}
+                min={customIntervalMinValue}
+                max={customIntervalMaxValue}
+                value={Math.max(customIntervalVal, customIntervalMinValue)}
+                onChange={(e) => setCustomIntervalVal(
+                  Math.max(customIntervalMinValue, Number(e.target.value) || customIntervalMinValue),
+                )}
                 className={`w-10 text-[11px] text-center font-mono bg-transparent border-0 outline-none font-semibold ${
                   d ? "text-slate-100" : "text-slate-800"
                 }`}
               />
               <select
                 value={customIntervalUnit}
-                onChange={(e) => setCustomIntervalUnit(e.target.value)}
+                onChange={(e) => handleCustomIntervalUnitChange(e.target.value)}
                 className={`text-[10px] bg-transparent border-0 outline-none font-semibold cursor-pointer ${
                   d ? "text-slate-300" : "text-slate-600"
                 }`}

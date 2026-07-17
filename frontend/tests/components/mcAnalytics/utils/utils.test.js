@@ -1,17 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildGapSpans,
   buildMissingIntervalKeys,
+  buildTrailingGapMarkers,
   computeIntervalCoverageTimeline,
   computeMcDailyStatistics,
   computePeakHourEntries,
   coverageSlotColor,
   coverageSlotMinutesFromRows,
   expandMissingIntervalDetailRows,
+  expandTimeSeriesToIntervalGrid,
   formatCoverageSlotTooltip,
   formatMcQualityRowLabel,
   normalizeMcAnalyticsRows,
   parseMcRawTextQualityIssues,
   parseMcSourceQualityIssues,
+  surveyDayGridBounds,
   validationIntervalIso,
 } from "@/components/mcAnalytics/utils.js";
 
@@ -335,5 +339,92 @@ describe("parseMcRawTextQualityIssues", () => {
     ].join("\n");
     const issues = parseMcRawTextQualityIssues(rawText, "class");
     expect(issues.duplicateTimestamps).toHaveLength(0);
+  });
+});
+
+describe("surveyDayGridBounds", () => {
+  it("extends hourly span to midnight start and 11pm end bucket", () => {
+    const bounds = surveyDayGridBounds(
+      "2026-05-04T01:00:00.000Z",
+      "2026-05-04T22:00:00.000Z",
+      60,
+    );
+    expect(bounds.start).toBe("2026-05-04T00:00:00.000Z");
+    expect(bounds.end).toBe("2026-05-04T23:00:00.000Z");
+  });
+
+  it("extends 15-minute span to 00:00 and 23:45", () => {
+    const bounds = surveyDayGridBounds(
+      "2026-05-04T00:15:00.000Z",
+      "2026-05-04T23:30:00.000Z",
+      15,
+    );
+    expect(bounds.start).toBe("2026-05-04T00:00:00.000Z");
+    expect(bounds.end).toBe("2026-05-04T23:45:00.000Z");
+  });
+});
+
+describe("expandTimeSeriesToIntervalGrid", () => {
+  it("pads leading and trailing missing intervals onto the x-axis", () => {
+    const points = [
+      { ts: "2026-05-04T01:00:00.000Z", count: 10 },
+      { ts: "2026-05-04T02:00:00.000Z", count: 12 },
+      { ts: "2026-05-04T22:00:00.000Z", count: 8 },
+    ];
+    const expanded = expandTimeSeriesToIntervalGrid(
+      points,
+      60,
+      { start: points[0].ts, end: points[2].ts },
+    );
+    expect(expanded).toHaveLength(24);
+    expect(expanded[0]).toMatchObject({ ts: "2026-05-04T00:00:00.000Z", count: null });
+    expect(expanded.at(-1)).toMatchObject({ ts: "2026-05-04T23:00:00.000Z", count: null });
+    expect(expanded.find((p) => p.ts === "2026-05-04T01:00:00.000Z")?.count).toBe(10);
+  });
+
+  it("fills middle gaps between observed points", () => {
+    const points = [
+      { ts: "2026-05-04T10:00:00.000Z", count: 5 },
+      { ts: "2026-05-04T12:00:00.000Z", count: 7 },
+    ];
+    const expanded = expandTimeSeriesToIntervalGrid(
+      points,
+      60,
+      { start: points[0].ts, end: points[1].ts },
+      { padToSurveyDays: false },
+    );
+    expect(expanded).toHaveLength(3);
+    expect(expanded[1]).toMatchObject({ ts: "2026-05-04T11:00:00.000Z", count: null });
+  });
+});
+
+describe("buildGapSpans", () => {
+  it("does not shade trailing end gaps without an exclusive end tick", () => {
+    const data = [
+      { label: "10 PM", count: 8 },
+      { label: "11 PM", count: null },
+    ];
+    expect(buildGapSpans(data)).toEqual([]);
+  });
+
+  it("shades leading missing interval between 12 AM and 1 AM", () => {
+    const data = [
+      { label: "12 AM", count: null },
+      { label: "1 AM", count: 10 },
+      { label: "2 AM", count: 12 },
+    ];
+    expect(buildGapSpans(data)).toEqual([
+      { x1: "12 AM", x2: "1 AM" },
+    ]);
+  });
+});
+
+describe("buildTrailingGapMarkers", () => {
+  it("marks trailing missing 11 PM for a vertical end-of-day line", () => {
+    const data = [
+      { label: "10 PM", count: 8 },
+      { label: "11 PM", count: null },
+    ];
+    expect(buildTrailingGapMarkers(data)).toEqual(["11 PM"]);
   });
 });

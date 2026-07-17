@@ -820,12 +820,18 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   const handleFromMinChange = useCallback((value) => {
     const nextFrom = Number(value);
+    let nextTo = toMin;
+    if (nextTo == null || nextFrom >= nextTo) {
+      nextTo = availableTimes.find((t) => t > nextFrom) ?? nextFrom;
+    }
     setFromMin(nextFrom);
-    syncActivePeriodsFromRange(nextFrom, toMin ?? nextFrom);
-  }, [syncActivePeriodsFromRange, toMin]);
+    if (nextTo !== toMin) setToMin(nextTo);
+    syncActivePeriodsFromRange(nextFrom, nextTo);
+  }, [availableTimes, syncActivePeriodsFromRange, toMin]);
 
   const handleToMinChange = useCallback((value) => {
     const nextTo = Number(value);
+    if (fromMin != null && nextTo <= fromMin) return;
     setToMin(nextTo);
     syncActivePeriodsFromRange(fromMin ?? nextTo, nextTo);
   }, [syncActivePeriodsFromRange, fromMin]);
@@ -1048,14 +1054,18 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         <label className="flex flex-col gap-1">
           <span className={`text-[11px] font-semibold ${theme.textSub}`}>From</span>
           <select className={selectCls} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
-            {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
+            {availableTimes
+              .filter((t) => toMin == null || t < toMin)
+              .map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
           </select>
         </label>
 
         <label className="flex flex-col gap-1">
           <span className={`text-[11px] font-semibold ${theme.textSub}`}>To</span>
           <select className={selectCls} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
-            {availableTimes.map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
+            {availableTimes
+              .filter((t) => fromMin == null || t > fromMin)
+              .map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
           </select>
         </label>
 
