@@ -64,7 +64,7 @@ def main() -> int:
 
     print()
     print("=" * 60)
-    print("  bt-upload-app backend — unit test coverage")
+    print("  ingestify-app backend — unit test coverage")
     print("=" * 60)
     print(f"  Threshold : {THRESHOLD:.0f}% (required)")
     print(f"  Actual    : {percent:.1f}%  [{status}]")

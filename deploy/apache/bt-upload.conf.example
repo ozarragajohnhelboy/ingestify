@@ -20,8 +20,8 @@
     RequestHeader set X-Remote-User %{REMOTE_USER}e
 
     # React static build (adjust path)
-    DocumentRoot /var/www/bt-upload-app/frontend/dist
-    <Directory /var/www/bt-upload-app/frontend/dist>
+    DocumentRoot /var/www/ingestify-app/frontend/dist
+    <Directory /var/www/ingestify-app/frontend/dist>
         Require valid-user
         Options -Indexes +FollowSymLinks
         AllowOverride None
