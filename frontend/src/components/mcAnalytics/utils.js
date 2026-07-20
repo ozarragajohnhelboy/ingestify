@@ -89,13 +89,18 @@ export function normalizeMcAnalyticsRows(rows) {
   });
 }
 
+/** Strip timezone suffix from DB interval_start; keep wall-clock date/time as stored. */
+export function stripIntervalTimezone(iso) {
+  if (!iso) return "";
+  return String(iso)
+    .trim()
+    .replace(/\s+[A-Z]{2,5}$/i, "")
+    .replace(/(Z|[+-]\d{2}:?\d{2})$/i, "");
+}
+
 export function fmtTs(ts) {
   if (!ts) return "—";
-  return String(ts)
-    .replace("T", " ")
-    .replace(/\+\d{2}:\d{2}$/, "")
-    .replace(/Z$/, "")
-    .trim();
+  return stripIntervalTimezone(ts).replace("T", " ").trim();
 }
 export function fmtHour(h) {
   if (h === 0) return "12am";
@@ -546,8 +551,8 @@ function suddenThresholdFor(baseline, type) {
   return type === "spike" ? { abs: 135, pct: 0.3 } : { abs: 105, pct: 0.22 };
 }
 
-const FLATLINE_MIN_BASELINE = 20;
-const FLATLINE_PRE_WINDOW = 4;
+const FLATLINE_MIN_BASELINE = 10;
+const FLATLINE_PRE_WINDOW = 2;
 
 /** Minimum consecutive zero intervals (~1 hour at 15-min granularity). */
 function flatlineMinRun(intervalMinutes = 15) {
@@ -1114,8 +1119,9 @@ export function fillMissingQuarterHours(sortedEntries, missingFileKeys) {
 export function coverageSlotColor(slot, d) {
   const heatLow = d ? "rgba(51,65,85,0.45)" : "rgba(226,232,240,0.8)";
   if (!slot) return heatLow;
-  if (slot.status === "missing_timestamp") return d ? "#ef4444" : "#dc2626";
-  if (slot.status === "missing_data") return d ? "#94a3b8" : "#64748b";
+  if (slot.status === "missing_data" || slot.status === "missing_timestamp") {
+    return d ? "#ef4444" : "#dc2626";
+  }
   return d ? "#22c55e" : "#16a34a";
 }
 
@@ -1153,19 +1159,28 @@ export function formatCoverageSlotTooltip(slot, dayLabel, slotIndexMinutes = 0, 
       meta: intervalLine,
     };
   }
+  if (slot.status === "missing_timestamp") {
+    return {
+      title: header,
+      status: "Missing data",
+      detail: "No interval_start row exists for this hour in the full survey day (00:00–23:00).",
+      meta: intervalLine,
+    };
+  }
   if (slot.status === "missing_data") {
+    if (slot.missingLanes?.length) {
+      const laneLabel = slot.missingLanes.map((lane) => `Lane ${lane}`).join(", ");
+      return {
+        title: header,
+        status: statusLabel,
+        detail: `Expected lane data is missing at this interval (${laneLabel}).`,
+        meta: intervalLine,
+      };
+    }
     return {
       title: header,
       status: statusLabel,
       detail: "A row exists for this timestamp but count_value is null. Re-upload or fix the saved row.",
-      meta: intervalLine,
-    };
-  }
-  if (slot.status === "missing_timestamp") {
-    return {
-      title: header,
-      status: statusLabel,
-      detail: "This window is expected in the file range but no timestamp was found in the source upload.",
       meta: intervalLine,
     };
   }
@@ -1178,14 +1193,38 @@ export function formatCoverageSlotTooltip(slot, dayLabel, slotIndexMinutes = 0, 
   };
 }
 
-function aggregateCoverageByTimestamp(rows) {
+function laneFromCoverageRow(row, kind) {
+  const normalizedKind = String(kind || "volume").toLowerCase();
+  if (normalizedKind === "class") return mcClassDirectionFromRow(row);
+  const lane = row?.lane;
+  return lane != null && lane !== "" ? Number(lane) : null;
+}
+
+function expectedLanesFromRows(rows, kind = "volume") {
+  const allLanes = new Set();
+  for (const row of rows) {
+    const lane = laneFromCoverageRow(row, kind);
+    if (lane != null && Number.isFinite(lane)) allLanes.add(lane);
+  }
+  if (!allLanes.size) return [];
+  const normalizedKind = String(kind || "volume").toLowerCase();
+  if (normalizedKind === "class" && allLanes.has(1) && allLanes.has(2)) {
+    return [1, 2];
+  }
+  return [...allLanes].sort((a, b) => a - b);
+}
+
+function aggregateCoverageByTimestamp(rows, kind = "volume") {
+  const expectedLanes = expectedLanesFromRows(rows, kind);
   const byTs = new Map();
   for (const r of rows) {
     if (!r.interval_start) continue;
     const ms = parseIntervalMs(r.interval_start);
     if (!Number.isFinite(ms)) continue;
     const ts = intervalIsoFromMs(ms);
-    const entry = byTs.get(ts) || { sum: 0, hasNull: false };
+    const entry = byTs.get(ts) || { sum: 0, hasNull: false, presentLanes: new Set() };
+    const lane = laneFromCoverageRow(r, kind);
+    if (lane != null && Number.isFinite(lane)) entry.presentLanes.add(lane);
     if (r.count_value == null) {
       entry.hasNull = true;
     } else {
@@ -1194,38 +1233,49 @@ function aggregateCoverageByTimestamp(rows) {
     }
     byTs.set(ts, entry);
   }
-  return byTs;
+  return { byTs, expectedLanes };
 }
 
-function fillCoverageTimeline(byTs, missingFileKeys = new Set(), slotMinutes = 15) {
-  const sortedTs = [...byTs.keys()].sort((a, b) => a.localeCompare(b));
-  if (sortedTs.length < 2) return null;
-
+function fillCoverageDayGrid(dayKey, coverageAgg, slotMinutes, slotsPerDay) {
+  const { byTs, expectedLanes } = coverageAgg;
+  const [year, month, day] = dayKey.split("-").map(Number);
+  const dayStartMs = Date.UTC(year, month - 1, day, 0, 0, 0);
   const stepMs = slotMinutes * 60 * 1000;
-  const startMs = parseIntervalMs(sortedTs[0]);
-  const endMs = parseIntervalMs(sortedTs.at(-1));
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
-
   const filled = [];
-  for (let ms = startMs; ms <= endMs; ms += stepMs) {
+
+  for (let slotIndex = 0; slotIndex < slotsPerDay; slotIndex += 1) {
+    const ms = dayStartMs + slotIndex * stepMs;
     const ts = intervalIsoFromMs(ms);
     const entry = byTs.get(ts);
-    if (entry) {
-      if (entry.hasNull) {
-        filled.push({ ts, status: "missing_data", count: null });
-      } else {
-        filled.push({ ts, status: "present", count: entry.sum });
-      }
+    if (!entry) {
+      filled.push({ ts, status: "missing_timestamp", count: null, missingLanes: [] });
       continue;
     }
-    filled.push({
-      ts,
-      status: "missing_timestamp",
-      count: null,
-      validated: Boolean(missingFileKeys?.has(ts)),
-    });
+    const missingLanes = expectedLanes.length
+      ? expectedLanes.filter((lane) => !entry.presentLanes.has(lane))
+      : [];
+    if (missingLanes.length > 0 || entry.hasNull) {
+      filled.push({
+        ts,
+        status: "missing_data",
+        count: entry.hasNull ? null : entry.sum,
+        missingLanes,
+      });
+      continue;
+    }
+    filled.push({ ts, status: "present", count: entry.sum, missingLanes: [] });
   }
   return filled;
+}
+
+function fillCoverageTimeline(coverageAgg, dayKeys = [], slotMinutes = 15) {
+  if (!dayKeys.length) return null;
+  const slotsPerDay = Math.max(1, Math.round(1440 / slotMinutes));
+  const filled = [];
+  for (const dayKey of dayKeys) {
+    filled.push(...fillCoverageDayGrid(dayKey, coverageAgg, slotMinutes, slotsPerDay));
+  }
+  return filled.length ? filled : null;
 }
 
 /**
@@ -1233,13 +1283,14 @@ function fillCoverageTimeline(byTs, missingFileKeys = new Set(), slotMinutes = 1
  */
 export function computeIntervalCoverageTimeline(
   rows,
-  missingFileKeys = new Set(),
-  { days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], slotMinutes: slotMinutesOverride } = {},
+  _missingFileKeys = new Set(),
+  { days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], slotMinutes: slotMinutesOverride, kind = "volume" } = {},
 ) {
   const slotMinutes = slotMinutesOverride ?? coverageSlotMinutesFromRows(rows);
   const slotsPerDay = Math.max(1, Math.round(1440 / slotMinutes));
-  const byTs = aggregateCoverageByTimestamp(rows);
-  const filled = fillCoverageTimeline(byTs, missingFileKeys, slotMinutes);
+  const coverageAgg = aggregateCoverageByTimestamp(rows, kind);
+  const dayKeys = coverageDateKeysFromRows(rows);
+  const filled = fillCoverageTimeline(coverageAgg, dayKeys, slotMinutes);
   if (!filled?.length) return null;
 
   const byDay = new Map();
@@ -1281,7 +1332,7 @@ export function computeIntervalCoverageTimeline(
       missingTimestamp++;
       bucket.missingTimestamp++;
     }
-    bucket.slots[slotIndex] = { status, count, ts };
+    bucket.slots[slotIndex] = { status, count, ts, missingLanes: slotEntry.missingLanes || [] };
   }
 
   const rowsOut = [...byDay.values()]
@@ -1300,6 +1351,73 @@ export function computeIntervalCoverageTimeline(
     slotMinutes,
     slotsPerDay,
   };
+}
+
+/**
+ * Issue-breakdown rows derived from interval-coverage slots (same rules as the heatmap).
+ */
+export function buildCoverageIssueRows(coverageTimeline, qualityRows = [], kind = "volume") {
+  const empty = { missingDataRows: [] };
+  if (!coverageTimeline?.rows?.length) return empty;
+
+  const nullRowsByTs = new Map();
+  for (const row of qualityRows) {
+    if (row.count_value != null || !row.interval_start) continue;
+    const ts = stripIntervalTimezone(row.interval_start);
+    if (!nullRowsByTs.has(ts)) nullRowsByTs.set(ts, []);
+    nullRowsByTs.get(ts).push({ lane: row.lane ?? laneFromCoverageRow(row, kind) });
+  }
+
+  const missingDataRows = [];
+  const seenData = new Set();
+
+  for (const day of coverageTimeline.rows) {
+    for (const slot of day.slots) {
+      if (!slot || slot.status === "present") continue;
+      if (slot.status === "missing_timestamp") {
+        const key = slot.ts;
+        if (seenData.has(key)) continue;
+        seenData.add(key);
+        missingDataRows.push({ timestamp: slot.ts, lane: null, missingTimestamp: true });
+        continue;
+      }
+      if (slot.status === "missing_data") {
+        if (slot.missingLanes?.length) {
+          for (const lane of slot.missingLanes) {
+            const key = `${slot.ts}|${lane}`;
+            if (seenData.has(key)) continue;
+            seenData.add(key);
+            missingDataRows.push({
+              timestamp: slot.ts,
+              lane,
+              badge: { label: "Missing lane" },
+            });
+          }
+          continue;
+        }
+        const nullRows = nullRowsByTs.get(slot.ts);
+        if (nullRows?.length) {
+          for (const detail of nullRows) {
+            const key = `${slot.ts}|${detail.lane ?? ""}`;
+            if (seenData.has(key)) continue;
+            seenData.add(key);
+            missingDataRows.push({
+              timestamp: slot.ts,
+              lane: detail.lane ?? null,
+              badge: { label: "Null count" },
+            });
+          }
+        } else {
+          const key = slot.ts;
+          if (seenData.has(key)) continue;
+          seenData.add(key);
+          missingDataRows.push({ timestamp: slot.ts, lane: null });
+        }
+      }
+    }
+  }
+
+  return { missingDataRows };
 }
 
 export function buildMissingIntervalKeys(validationReport, rawRows = []) {

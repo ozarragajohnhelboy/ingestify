@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildGapLeadBridgeValues,
   buildGapSpans,
+  buildCoverageIssueRows,
   buildMissingIntervalKeys,
   buildTrailingGapMarkers,
   computeIntervalCoverageTimeline,
@@ -18,7 +19,9 @@ import {
   parseMcSourceQualityIssues,
   surveyDayGridBounds,
   validationIntervalIso,
+  stripIntervalTimezone,
 } from "@/components/mcAnalytics/utils.js";
+import { extractRowQualityDetails } from "@/components/mcAnalytics/useMcAnalyticsData.js";
 
 const ROWS = [
   { interval_start: "2026-05-04T00:00:00", count_value: 5 },
@@ -42,14 +45,18 @@ describe("coverageSlotMinutesFromRows", () => {
 });
 
 describe("computeIntervalCoverageTimeline", () => {
-  it("returns null when fewer than two unique timestamps exist", () => {
-    expect(computeIntervalCoverageTimeline([ROWS[0]])).toBeNull();
+  it("returns null when no timestamps exist", () => {
     expect(computeIntervalCoverageTimeline([])).toBeNull();
   });
 
+  it("builds a full-day grid even with one timestamp", () => {
+    const timeline = computeIntervalCoverageTimeline([ROWS[0]], new Set(), { slotMinutes: 15 });
+    expect(timeline).not.toBeNull();
+    expect(timeline.rows[0].slots).toHaveLength(96);
+  });
+
   it("classifies present, missing data, and missing timestamp slots", () => {
-    const missingKeys = new Set(["2026-05-04T00:30:00"]);
-    const timeline = computeIntervalCoverageTimeline(ROWS, missingKeys, {
+    const timeline = computeIntervalCoverageTimeline(ROWS, new Set(), {
       days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
       slotMinutes: 15,
     });
@@ -106,7 +113,7 @@ describe("computeIntervalCoverageTimeline", () => {
 describe("coverageSlotColor", () => {
   it("maps statuses to distinct colors", () => {
     expect(coverageSlotColor({ status: "present" }, false)).toBe("#16a34a");
-    expect(coverageSlotColor({ status: "missing_data" }, false)).toBe("#64748b");
+    expect(coverageSlotColor({ status: "missing_data" }, false)).toBe("#dc2626");
     expect(coverageSlotColor({ status: "missing_timestamp" }, false)).toBe("#dc2626");
     expect(coverageSlotColor(null, false)).toMatch(/rgba/);
   });
@@ -149,8 +156,8 @@ describe("formatCoverageSlotTooltip", () => {
     );
     expect(missingData.status).toBe("Missing data");
     expect(missingData.detail).toMatch(/count_value is null/i);
-    expect(missingTimestamp.status).toBe("Missing timestamp");
-    expect(missingTimestamp.detail).toMatch(/no timestamp was found in the source upload/i);
+    expect(missingTimestamp.status).toBe("Missing data");
+    expect(missingTimestamp.detail).toMatch(/No interval_start row exists/i);
   });
 });
 
@@ -340,6 +347,126 @@ describe("parseMcRawTextQualityIssues", () => {
     ].join("\n");
     const issues = parseMcRawTextQualityIssues(rawText, "class");
     expect(issues.duplicateTimestamps).toHaveLength(0);
+  });
+});
+
+describe("interval coverage and missing data consistency", () => {
+  it("marks missing lane as missing_data in coverage and issue breakdown", () => {
+    const rows = [
+      { interval_start: "2025-11-17T19:00:00", lane: 1, count_value: 420 },
+      { interval_start: "2025-11-17T20:00:00", lane: 1, count_value: 10 },
+      { interval_start: "2025-11-17T20:00:00", lane: 2, count_value: 5 },
+    ];
+    const timeline = computeIntervalCoverageTimeline(rows, new Set(), { slotMinutes: 60, kind: "class" });
+    const slot1900 = timeline.rows[0].slots[19];
+    expect(slot1900?.status).toBe("missing_data");
+    expect(slot1900?.missingLanes).toEqual([2]);
+
+    const { missingDataRows } = buildCoverageIssueRows(timeline, rows, "class");
+    expect(missingDataRows).toContainEqual(expect.objectContaining({
+      timestamp: "2025-11-17T19:00:00",
+      lane: 2,
+    }));
+    expect(missingDataRows.length).toBe(timeline.missingData + timeline.missingTimestamp);
+  });
+
+  it("flags missing full-day intervals as missing_timestamp in both views", () => {
+    const hourly = [
+      { interval_start: "2026-05-04T00:00:00", lane: 1, count_value: 10 },
+      { interval_start: "2026-05-04T01:00:00", lane: 1, count_value: 12 },
+      { interval_start: "2026-05-04T03:00:00", lane: 1, count_value: 8 },
+    ];
+    const timeline = computeIntervalCoverageTimeline(hourly, new Set(), { slotMinutes: 60, kind: "volume" });
+    expect(timeline.rows[0].slots[2]?.status).toBe("missing_timestamp");
+
+    const { missingDataRows } = buildCoverageIssueRows(timeline, hourly, "volume");
+    expect(missingDataRows).toContainEqual(expect.objectContaining({
+      timestamp: "2026-05-04T02:00:00",
+      lane: null,
+      missingTimestamp: true,
+    }));
+    expect(missingDataRows.length).toBe(timeline.missingData + timeline.missingTimestamp);
+  });
+});
+
+describe("buildCoverageIssueRows", () => {
+  it("merges coverage slots into missing data rows", () => {
+    const qualityRows = [
+      { interval_start: "2025-11-17T02:00:00", movement: "NT", lane: 1, count_value: null },
+    ];
+    const coverageTimeline = {
+      rows: [{
+        key: "2025-11-17",
+        label: "Mon 11/17",
+        slots: [
+          { status: "missing_timestamp", ts: "2025-11-17T01:00:00" },
+          { status: "missing_data", ts: "2025-11-17T02:00:00" },
+          { status: "present", ts: "2025-11-17T04:00:00", count: 10 },
+          { status: "missing_timestamp", ts: "2025-11-17T05:00:00" },
+        ],
+      }],
+      present: 1,
+      missingTimestamp: 2,
+      missingData: 1,
+    };
+    const { missingDataRows } = buildCoverageIssueRows(coverageTimeline, qualityRows, "volume");
+    expect(missingDataRows).toHaveLength(3);
+    expect(missingDataRows[0]).toMatchObject({ timestamp: "2025-11-17T01:00:00" });
+    expect(missingDataRows[1]).toMatchObject({ lane: 1 });
+    expect(missingDataRows[2]).toMatchObject({ timestamp: "2025-11-17T05:00:00" });
+  });
+});
+
+describe("stripIntervalTimezone", () => {
+  it("removes timezone suffixes without shifting wall clock", () => {
+    expect(stripIntervalTimezone("2025-11-17T05:00:00.000Z")).toBe("2025-11-17T05:00:00.000");
+    expect(stripIntervalTimezone("2025-11-17T05:00:00.000 ET")).toBe("2025-11-17T05:00:00.000");
+    expect(stripIntervalTimezone("2025-11-17T05:00:00+00:00")).toBe("2025-11-17T05:00:00");
+  });
+});
+
+describe("extractRowQualityDetails", () => {
+  it("flags duplicate class rows per timestamp and lane only", () => {
+    const transId = "file-a";
+    const base = {
+      interval_start: "2025-11-17T05:00:00",
+      movement: "NT",
+      lane: 1,
+      count_value: 10,
+    };
+    const rows = [
+      { ...base, types: ["FHWA1"] },
+      { ...base, types: ["FHWA2"] },
+      { ...base, types: ["FHWA3"] },
+      { ...base, types: ["FHWA1"] },
+      { ...base, types: ["FHWA2"] },
+      { ...base, types: ["FHWA3"] },
+    ];
+    const issues = extractRowQualityDetails(rows, "class", transId);
+    expect(issues.duplicateTimestamps).toHaveLength(1);
+    expect(issues.duplicateTimestamps[0].timestamp).toBe("2025-11-17T05:00:00");
+    expect(issues.duplicateTimestamps[0].lane).toBe(1);
+  });
+
+  it("enumerates null counts per timestamp movement and lane", () => {
+    const rows = [
+      {
+        interval_start: "2025-11-17T05:00:00",
+        movement: "NT",
+        lane: 1,
+        count_value: null,
+      },
+      {
+        interval_start: "2025-11-17T05:00:00",
+        movement: "ST",
+        lane: 2,
+        count_value: null,
+      },
+    ];
+    const issues = extractRowQualityDetails(rows, "volume", "file-a");
+    expect(issues.nullValueRows).toHaveLength(2);
+    expect(issues.nullValueRows[0]).toMatchObject({ movement: "NT", lane: 1 });
+    expect(issues.nullValueRows[1]).toMatchObject({ movement: "ST", lane: 2 });
   });
 });
 
