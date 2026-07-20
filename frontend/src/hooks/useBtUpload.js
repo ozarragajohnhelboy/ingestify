@@ -84,7 +84,7 @@ import {
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
 import { METROCOUNT_NETWORK_WAIT_TIMEOUT_MS } from "../lib/uploadTimeouts.js";
-import { countBtDisplayedIssues } from "../lib/btDbValidationModel.js";
+import { countBtDisplayedIssues, enrichBtValidationWithPlotFailures } from "../lib/btDbValidationModel.js";
 
 async function runBtPlotSettlement({
   plotItems,
@@ -567,18 +567,27 @@ export function useBtUpload(shell = {}) {
     return uploaded.filter((item) => dbPlotType(item.filename) === "csv");
   }, [isBtUpload, result?.uploaded]);
 
+  // File pick + nothing plotted → no DB Check / Data Vis (red banner only).
+  const hidePostPlotTabsForFailedFileUpload =
+    isBtUpload &&
+    filePickMode === "files" &&
+    Number(result?.plot_failed || 0) > 0 &&
+    Number(result?.plot_plotted || 0) === 0;
+
   const showBtDbValidationTab =
     BT_DB_CHECK_ENABLED &&
     isBtUpload &&
     postUploadMinimalUi &&
     plottableUploadedCsvs.length > 0 &&
-    Boolean(destinationPrefix);
+    Boolean(destinationPrefix) &&
+    !hidePostPlotTabsForFailedFileUpload;
   const showBtDataVisualTab =
     BT_DATA_VISUAL_ENABLED &&
     isBtUpload &&
     postUploadMinimalUi &&
     plottableUploadedCsvs.length > 0 &&
-    Boolean(destinationPrefix);
+    Boolean(destinationPrefix) &&
+    !hidePostPlotTabsForFailedFileUpload;
   const showDbValidationTab = showBtDbValidationTab;
 
   const hasActiveSession = useMemo(() => {
@@ -626,16 +635,22 @@ export function useBtUpload(shell = {}) {
   const dbValidationHasIssues = useMemo(() => {
     if (!dbValidationResult) return null;
     const files = dbValidationResult.results || [];
-    const filesWithIssues = files.filter((f) => !f.ok).length;
+    const filesWithIssues = files.filter(
+      (f) => !f.ok || countBtDisplayedIssues(f) > 0,
+    ).length;
     return !dbValidationLoading &&
-      ((dbValidationResult.files_checked || 0) > 0 || dbValidationResult.run_trans_id)
+      ((dbValidationResult.files_checked || 0) > 0 ||
+        dbValidationResult.run_trans_id ||
+        files.length > 0)
       ? filesWithIssues > 0
       : null;
   }, [dbValidationResult, dbValidationLoading]);
 
   const buildDbValidationSummary = (fileResults, totalFiles) => {
-    const checked = fileResults.filter((file) => !file.skipped);
-    const filesWithIssues = checked.filter((file) => countBtDisplayedIssues(file) > 0).length;
+    const checked = fileResults.filter(
+      (file) => !file.skipped || countBtDisplayedIssues(file) > 0,
+    );
+    const filesWithIssues = checked.filter((file) => countBtDisplayedIssues(file) > 0 || !file.ok).length;
     const totalIssues = checked.reduce((sum, file) => sum + countBtDisplayedIssues(file), 0);
     return {
       ok: checked.length > 0 && filesWithIssues === 0,
@@ -656,7 +671,7 @@ export function useBtUpload(shell = {}) {
     setDbValidationError(null);
   };
 
-  const runDbValidation = async (uploadedList = plottableUploadedCsvs) => {
+  const runDbValidation = async (uploadedList = plottableUploadedCsvs, plotFailuresArg = null) => {
     if (!BT_DB_CHECK_ENABLED) return;
     const csvFiles = isBtUpload
       ? filterBtPlottableCsvUploads(uploadedList)
@@ -668,6 +683,11 @@ export function useBtUpload(shell = {}) {
     const projectCode = projectPathSegments.join("-");
     const requestId = newRequestId();
     const BATCH_SIZE = 24;
+    const plotFailures = Array.isArray(plotFailuresArg)
+      ? plotFailuresArg
+      : Array.isArray(result?.plot_failures)
+        ? result.plot_failures
+        : [];
 
     setDbValidationLoading(true);
     setDbValidationError(null);
@@ -675,7 +695,8 @@ export function useBtUpload(shell = {}) {
 
     const publish = (fileResults) => {
       if (gen !== dbValidationGen.current) return;
-      setDbValidationResult(buildDbValidationSummary(fileResults, objectNames.length));
+      const enriched = enrichBtValidationWithPlotFailures(fileResults, plotFailures);
+      setDbValidationResult(buildDbValidationSummary(enriched, objectNames.length));
     };
 
     try {
@@ -695,19 +716,27 @@ export function useBtUpload(shell = {}) {
         allResults.push(...batchResults);
         publish(allResults);
       }
+      // Even if validate returns nothing useful, still surface plot failures.
+      if (!allResults.length && plotFailures.length) {
+        publish([]);
+      }
     } catch (err) {
       if (gen !== dbValidationGen.current) return;
-      publish([]);
-      setDbValidationResult({
-        ok: false,
-        project_code: projectCode,
-        files_checked: 0,
-        files_with_issues: 1,
-        total_issues: 1,
-        total_files: objectNames.length,
-        results: [],
-      });
-      setDbValidationError(friendlyTopLevelApiError(err, requestId));
+      if (plotFailures.length) {
+        publish([]);
+      } else {
+        publish([]);
+        setDbValidationResult({
+          ok: false,
+          project_code: projectCode,
+          files_checked: 0,
+          files_with_issues: 1,
+          total_issues: 1,
+          total_files: objectNames.length,
+          results: [],
+        });
+        setDbValidationError(friendlyTopLevelApiError(err, requestId));
+      }
     } finally {
       if (gen === dbValidationGen.current) setDbValidationLoading(false);
     }
@@ -2039,6 +2068,7 @@ export function useBtUpload(shell = {}) {
                 plot_pending: 0,
                 plot_plotted: plotStats.plotted,
                 plot_failed: plotStats.failed,
+                plot_failures: plotStats.failures || [],
               }
             : prev
         );
@@ -2051,26 +2081,41 @@ export function useBtUpload(shell = {}) {
         } else {
           const expectedCsvPlots = filterBtPlottableCsvUploads(uploaded).length;
           if (expectedCsvPlots > 0 && plotStats.plotted < expectedCsvPlots) {
-            const failedLines = (plotStats.failures || [])
-              .slice(0, 5)
-              .map((f) => {
-                const name = f.object_name?.split("/").pop() || f.object_name;
-                return f.reason ? `${name}: ${f.reason}` : name;
-              })
-              .join("\n");
-            const more =
-              (plotStats.failures?.length || 0) > 5
-                ? `\n(+${plotStats.failures.length - 5} more)`
-                : "";
-            setBannerAlert({
-              summary: `Only ${plotStats.plotted} of ${expectedCsvPlots} CSV file(s) were saved to the database. Re-upload the folder or check DB Check for details.`,
-              technical: failedLines
-                ? `${failedLines}${more}\nRequest id: ${requestId}`
-                : `Request id: ${requestId}`,
-            });
+            // File pick: keep the red banner and hide DB Check (handled via plot_* flags).
+            // Folder pick: no red banner — surface failures inside DB Check instead.
+            if (filePickMode === "files") {
+              const failedLines = (plotStats.failures || [])
+                .slice(0, 5)
+                .map((f) => {
+                  const name = f.object_name?.split("/").pop() || f.object_name;
+                  return f.reason ? `${name}: ${f.reason}` : name;
+                })
+                .join("\n");
+              const more =
+                (plotStats.failures?.length || 0) > 5
+                  ? `\n(+${plotStats.failures.length - 5} more)`
+                  : "";
+              setBannerAlert({
+                summary: `Only ${plotStats.plotted} of ${expectedCsvPlots} CSV file(s) were saved to the database. Re-upload the file(s) after fixing the problem.`,
+                technical: failedLines
+                  ? `${failedLines}${more}\nRequest id: ${requestId}`
+                  : `Request id: ${requestId}`,
+              });
+            }
           }
         }
-        void runDbValidation(uploaded);
+        const hideDbCheck =
+          filePickMode === "files" &&
+          plotStats.plotted === 0 &&
+          (plotStats.failed > 0 || (plotStats.failures || []).length > 0);
+        if (hideDbCheck) {
+          setDbValidationOpen(false);
+          setDataVisualOpen(false);
+          setDbValidationResult(null);
+          setDbValidationError(null);
+        } else {
+          void runDbValidation(uploaded, plotStats.failures || []);
+        }
       } else {
         if (reportProgress) {
           await animateProgressToFull(reportProgress);

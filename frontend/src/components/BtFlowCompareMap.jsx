@@ -34,6 +34,7 @@ const FLOW_COMPARE_HELP_LINES = [
   "Select a Location to zoom and auto-place a pin once (picking it again focuses that pin; All locations only zooms).",
   "Click the map to add numbered pins (001, 002, …). Deleted middle codes are reused next.",
   "Drag a pin to reposition it on the map.",
+  "Use the yellow person (Street View) to look at a street. Press Pin here to drop a pin; the button hides until you move to another spot.",
   "The blue circle is the data radius — pins outside it won't load data. Adjust it next to Clear.",
   "Choose a Period and Flow Type(s) to load traffic data.",
   "Click a pin to view its TMC details.",
@@ -85,7 +86,8 @@ const COMPARISON_BADGE_MIN_ZOOM = 14;
 const MAP_OPTIONS = {
   disableDefaultUI: false,
   zoomControl: true,
-  streetViewControl: false,
+  // Pegman / Street View — same Maps JS API; pin clicks stay on the normal map only.
+  streetViewControl: true,
   mapTypeControl: true,
   fullscreenControl: true,
 };
@@ -95,6 +97,22 @@ const PIN_H = 52;
 const POPUP_W = 260;
 /** Ignore tiny pointer jitter so a click still toggles the info box. */
 const PIN_DRAG_THRESHOLD_PX = 6;
+const PIN_BOUNCE_STYLE_ID = "bt-flow-pin-bounce-style";
+
+function ensurePinBounceStyles() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(PIN_BOUNCE_STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = PIN_BOUNCE_STYLE_ID;
+  style.textContent = `
+@keyframes bt-flow-pin-bounce {
+  0%, 100% { transform: translateX(-50%) translateY(0); }
+  40% { transform: translateX(-50%) translateY(-10px); }
+  60% { transform: translateX(-50%) translateY(-6px); }
+}
+`;
+  document.head.appendChild(style);
+}
 
 // Offset: container is POPUP_W wide, centered; pin tip (bottom of SVG) at lat/lng
 function getPinOffset() {
@@ -124,7 +142,7 @@ function clientPointToLatLng(map, clientX, clientY) {
 
 
 // SVG teardrop pin — tip at the bottom-center
-function PinSVG({ fillColor }) {
+function PinSVG({ fillColor, highlighted = false }) {
   return (
     <svg
       width={PIN_W}
@@ -132,14 +150,21 @@ function PinSVG({ fillColor }) {
       viewBox="0 0 28 36"
       style={{
         display: "block",
-        filter: "drop-shadow(0 2px 4px rgba(0,0,0,0.45))",
+        transform: highlighted ? "scale(1.12)" : "scale(1)",
+        transformOrigin: "bottom center",
+        transition: "transform 120ms ease-out, filter 120ms ease-out",
+        filter: highlighted
+          ? "drop-shadow(0 4px 10px rgba(0,0,0,0.55)) drop-shadow(0 0 6px rgba(59,130,246,0.85))"
+          : "drop-shadow(0 2px 4px rgba(0,0,0,0.45))",
       }}
     >
       <path
         d="M14 34 C11 28 3 22 3 13 A11 11 0 0 1 25 13 C25 22 17 28 14 34 Z"
         fill={fillColor}
+        stroke={highlighted ? "#ffffff" : "none"}
+        strokeWidth={highlighted ? 1.6 : 0}
       />
-      <circle cx="14" cy="13" r="5.5" fill="white" opacity="0.22" />
+      <circle cx="14" cy="13" r="5.5" fill="white" opacity={highlighted ? 0.35 : 0.22} />
     </svg>
   );
 }
@@ -171,8 +196,13 @@ function PinMarker({
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [pinDragging, setPinDragging] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const dragSessionRef = useRef(null);
   const pinDragRef = useRef(null);
+
+  useEffect(() => {
+    ensurePinBounceStyles();
+  }, []);
 
   useEffect(() => {
     setEditName(displayName || pinCode || "");
@@ -183,6 +213,7 @@ function PinMarker({
       setDragOffset({ x: 0, y: 0 });
       setDragging(false);
       dragSessionRef.current = null;
+      setHovered(false);
     }
   }, [isOpen]);
 
@@ -194,6 +225,8 @@ function PinMarker({
       : matched
         ? "#2563eb"
         : "#eab308";
+  // Hover bounce/highlight only before the pin is opened; stop while dragging.
+  const showHoverFx = hovered && !isOpen && !pinDragging;
 
   const stopMapClick = (e) => {
     e.stopPropagation();
@@ -264,6 +297,7 @@ function PinMarker({
     if (e.button != null && e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
+    setHovered(false);
     onInteractionStart?.();
     pinDragRef.current = {
       pointerId: e.pointerId,
@@ -314,7 +348,11 @@ function PinMarker({
     <OverlayView
       position={{ lat: pin.lat, lng: pin.lng }}
       mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
-      zIndex={isOpen || pinDragging ? zIndex + (dragging || isDragged || pinDragging ? 800 : 500) : zIndex}
+      zIndex={
+        isOpen || pinDragging || showHoverFx
+          ? zIndex + (dragging || isDragged || pinDragging || showHoverFx ? 800 : 500)
+          : zIndex
+      }
       getPixelPositionOffset={getPinOffset}
     >
       <div
@@ -494,12 +532,17 @@ function PinMarker({
             transform: "translateX(-50%)",
             lineHeight: 0,
             cursor: pinDragging ? "grabbing" : "grab",
+            animation: showHoverFx ? "bt-flow-pin-bounce 0.75s ease-in-out infinite" : undefined,
           }}
           onPointerDown={onPinBodyPointerDown}
           onPointerMove={onPinBodyPointerMove}
           onPointerUp={onPinBodyPointerUp}
           onPointerCancel={onPinBodyPointerUp}
           onClick={handlePinToggle}
+          onMouseEnter={() => {
+            if (!isOpen) setHovered(true);
+          }}
+          onMouseLeave={() => setHovered(false)}
           role="button"
           tabIndex={0}
           aria-expanded={isOpen}
@@ -512,7 +555,7 @@ function PinMarker({
             }
           }}
         >
-          <PinSVG fillColor={pinColor} />
+          <PinSVG fillColor={pinColor} highlighted={showHoverFx} />
         </div>
 
         {!isOpen && shortLabel && (
@@ -905,6 +948,9 @@ export default function BtFlowCompareMap({
   const pinInteractionRef = useRef(false);
   const mapListenersRef = useRef([]);
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
+  const [streetViewOpen, setStreetViewOpen] = useState(false);
+  /** False after Pin here until the Street View camera moves to a new spot. */
+  const [streetViewCanPin, setStreetViewCanPin] = useState(false);
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(ALL_LOCATIONS_KEY);
   const [locationsError, setLocationsError] = useState("");
@@ -1016,10 +1062,30 @@ export default function BtFlowCompareMap({
     });
     const mapClick = mapInstance.addListener("click", (event) => {
       if (suppressMapClickRef.current || pinInteractionRef.current) return;
+      // Don't place pins via map click while Street View is open — use Pin here instead.
+      if (mapInstance.getStreetView?.()?.getVisible?.()) return;
       const latLng = event.latLng;
       if (!latLng) return;
       addPin(latLng.lat(), latLng.lng());
     });
+
+    const syncStreetViewVisible = () => {
+      const visible = Boolean(mapInstance.getStreetView?.()?.getVisible?.());
+      setStreetViewOpen(visible);
+      // Entering Street View → allow Pin here; leaving → hide and reset.
+      setStreetViewCanPin(visible);
+    };
+    syncStreetViewVisible();
+    const streetView = mapInstance.getStreetView?.();
+    const streetViewVisible = streetView
+      ? streetView.addListener("visible_changed", syncStreetViewVisible)
+      : null;
+    // Moving to another Street View spot re-enables Pin here.
+    const streetViewMoved = streetView
+      ? streetView.addListener("position_changed", () => {
+          if (streetView.getVisible?.()) setStreetViewCanPin(true);
+        })
+      : null;
 
     const tilesLoaded = mapInstance.addListener("tilesloaded", () => {
       refreshOverlays(mapInstance);
@@ -1029,7 +1095,15 @@ export default function BtFlowCompareMap({
       if (mz != null) setZoom(mz);
     });
 
-    mapListenersRef.current = [dragStart, dragEnd, mapClick, tilesLoaded, zoomChanged];
+    mapListenersRef.current = [
+      dragStart,
+      dragEnd,
+      mapClick,
+      tilesLoaded,
+      zoomChanged,
+      ...(streetViewVisible ? [streetViewVisible] : []),
+      ...(streetViewMoved ? [streetViewMoved] : []),
+    ];
 
     const runResize = () => triggerMapResize(mapInstance);
     runResize();
@@ -1044,6 +1118,15 @@ export default function BtFlowCompareMap({
       window.setTimeout(() => fitMapToCoordsRef.current?.(pending), 120);
     }
   }, [addPin, triggerMapResize, refreshOverlays]);
+
+  const handlePinAtStreetView = useCallback(() => {
+    const streetView = mapRef.current?.getStreetView?.();
+    if (!streetView?.getVisible?.()) return;
+    const pos = streetView.getPosition?.();
+    if (!pos || typeof pos.lat !== "function" || typeof pos.lng !== "function") return;
+    addPin(pos.lat(), pos.lng());
+    setStreetViewCanPin(false);
+  }, [addPin]);
 
   const handleMapIdle = useCallback(() => {
     syncViewportState(mapRef.current);
@@ -1332,6 +1415,8 @@ export default function BtFlowCompareMap({
     mapListenersRef.current.forEach((l) => l.remove());
     mapListenersRef.current = [];
     mapRef.current = null;
+    setStreetViewOpen(false);
+    setStreetViewCanPin(false);
   }, []);
 
   const removePin = useCallback((pinId) => {
@@ -1473,6 +1558,23 @@ export default function BtFlowCompareMap({
             d={d}
           />
         </div>
+
+        {streetViewOpen && streetViewCanPin ? (
+          <div className="pointer-events-none absolute bottom-5 left-1/2 z-30 -translate-x-1/2">
+            <button
+              type="button"
+              onClick={handlePinAtStreetView}
+              className={`pointer-events-auto rounded-xl border px-4 py-2.5 text-sm font-semibold shadow-lg transition-colors ${
+                d
+                  ? "border-blue-400/50 bg-[#0b1730] text-blue-100 hover:bg-[#122447]"
+                  : "border-blue-300 bg-white text-blue-800 hover:bg-blue-50"
+              }`}
+              title="Drop a pin at the current Street View camera position"
+            >
+              Pin here
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
