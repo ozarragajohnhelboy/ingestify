@@ -178,12 +178,12 @@ def test_find_unparseable_time_rows_detects_bad_formats() -> None:
     csv_bytes = (
         b"TIME,NL,NT\r\n"
         b"01/01/2024 08:00,1,2\r\n"
-        b"15/01/2025 08:00,3,4\r\n"
+        b"32/01/2025 08:00,3,4\r\n"
         b"not-a-date,5,6\r\n"
     ).replace(b"\r\n", b"\n")
     issues = find_unparseable_time_rows(csv_bytes)
     assert len(issues) == 2
-    assert issues[0]["time"] == "15/01/2025 08:00"
+    assert issues[0]["time"] == "32/01/2025 08:00"
     assert issues[1]["time"] == "not-a-date"
 
 

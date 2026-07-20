@@ -47,13 +47,13 @@ def _fmt(dt: datetime) -> str:
 
 
 def _order_intervals_for_display(intervals: list[datetime]) -> list[datetime]:
-    """Sort intervals chronologically, clock-aligning rare outlier dates.
+    """Sort intervals chronologically, clock-aligning single-date outliers.
 
     Mixed CSV TIME formats (e.g. day-first ``13/4/2025`` beside US ``4/12/2025``)
     can land one row on the wrong calendar day so it sorts to the end while the
-    From/To dropdowns only show HH:MM — looks unordered. Rare dates (≤2 rows or
-    ≤5% of the file) are ordered by clock time on the dominant date instead.
-    Real multi-day files keep absolute datetime order.
+    From/To dropdowns only show HH:MM — looks unordered. Only a date that appears
+    once is remapped onto the dominant date for ordering. Real multi-day files
+    (2+ intervals per day) keep absolute datetime order.
     """
     unique = [iv for iv in intervals if iv is not None]
     if len(unique) <= 1:
@@ -61,15 +61,11 @@ def _order_intervals_for_display(intervals: list[datetime]) -> list[datetime]:
 
     counts = Counter(iv.date() for iv in unique)
     dominant_date, dominant_n = counts.most_common(1)[0]
-    outlier_max = max(2, int(len(unique) * 0.05))
 
     def sort_key(iv: datetime) -> tuple:
         n = counts[iv.date()]
-        if (
-            iv.date() != dominant_date
-            and n < dominant_n
-            and n <= outlier_max
-        ):
+        # Single stray timestamp only — never collapse a real second survey day.
+        if iv.date() != dominant_date and n == 1 and dominant_n >= 2:
             aligned = iv.replace(
                 year=dominant_date.year,
                 month=dominant_date.month,
