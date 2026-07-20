@@ -42,4 +42,22 @@ describe("btVolumeAnomalies", () => {
     expect(chart.data[2].count).toBeNull();
     expect(chart.gapSpans.length).toBeGreaterThan(0);
   });
+
+  it("flags flatline after volume with two consecutive zeros (PRN 2-bin concept)", () => {
+    const chart = buildBtVolumeAnomalyChart(
+      ["07:00", "07:15", "07:30", "07:45", "08:00", "08:15"],
+      [40, 35, 38, 0, 0, 42],
+    );
+    const flats = chart.anomalies.filter((a) => a.type === "flatline");
+    expect(flats.length).toBe(1);
+    expect(flats[0].length).toBe(2);
+  });
+
+  it("does not flag a single zero after volume as flatline", () => {
+    const chart = buildBtVolumeAnomalyChart(
+      ["07:00", "07:15", "07:30", "07:45", "08:00"],
+      [40, 35, 38, 0, 42],
+    );
+    expect(chart.anomalies.some((a) => a.type === "flatline")).toBe(false);
+  });
 });
