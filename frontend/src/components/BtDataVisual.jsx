@@ -122,25 +122,35 @@ function ScrollableSelect({
 
   const renderOption = (opt) => {
     const active = String(opt.value) === String(value);
+    const warn = Boolean(opt.nonstandard);
+    let optionCls;
+    if (active && warn) {
+      optionCls = d ? "bg-red-900/45 text-red-300" : "bg-red-100 text-red-700";
+    } else if (warn) {
+      optionCls = d
+        ? "text-red-400 hover:bg-red-950/35"
+        : "text-red-600 hover:bg-red-50";
+    } else if (active) {
+      optionCls = d
+        ? "bg-violet-900/50 text-violet-200"
+        : "bg-violet-100 text-violet-800";
+    } else {
+      optionCls = d
+        ? "text-slate-200 hover:bg-[#1e3052]/80"
+        : "text-slate-900 hover:bg-slate-100";
+    }
     return (
       <li key={String(opt.value)}>
         <button
           type="button"
           role="option"
           aria-selected={active}
+          title={warn ? "Non-standard TIME format" : undefined}
           onClick={() => {
             onChange(opt.value);
             setOpen(false);
           }}
-          className={`w-full px-3 py-2 text-left text-sm truncate ${
-            active
-              ? d
-                ? "bg-violet-900/50 text-violet-200"
-                : "bg-violet-100 text-violet-800"
-              : d
-              ? "text-slate-200 hover:bg-[#1e3052]/80"
-              : "text-slate-900 hover:bg-slate-100"
-          }`}
+          className={`w-full px-3 py-2 text-left text-sm truncate ${optionCls}`}
         >
           {opt.label}
         </button>
@@ -162,7 +172,14 @@ function ScrollableSelect({
         aria-expanded={open}
         className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm ${triggerCls}`}
       >
-        <span className="truncate">{selected?.label ?? "Select…"}</span>
+        <span
+          className={`truncate ${
+            selected?.nonstandard ? (d ? "text-red-400" : "text-red-600") : ""
+          }`}
+          title={selected?.nonstandard ? "Non-standard TIME format" : undefined}
+        >
+          {selected?.label ?? "Select…"}
+        </span>
         <span className={`text-[10px] flex-shrink-0 ${theme.textMuted}`}>{open ? "▲" : "▼"}</span>
       </button>
       {open ? (
@@ -1097,21 +1114,18 @@ export function BtDataVisualPanel({
     [allIntervals.length],
   );
 
-  // Time options for the From/To dropdowns
+  // Time options for the From/To dropdowns (nonstandard CSV TIME → red).
+  // Show the full list in both dropdowns so red rows stay visible/organized;
+  // onChange still keeps From < To.
   const timeOptions = useMemo(
-    () => allIntervals.map((label, i) => ({ value: i, label: formatIntervalTime(label) })),
-    [allIntervals]
+    () =>
+      allIntervals.map((label, i) => ({
+        value: i,
+        label: formatIntervalTime(label),
+        nonstandard: Boolean(file?.nonstandard_time?.[i]),
+      })),
+    [allIntervals, file?.nonstandard_time]
   );
-  const fromTimeOptions = useMemo(() => {
-    if (timeOptions.length < 2) return timeOptions;
-    const maxFrom = toIdx != null ? toIdx - 1 : timeOptions.length - 2;
-    return timeOptions.filter((opt) => opt.value <= maxFrom);
-  }, [timeOptions, toIdx]);
-  const toTimeOptions = useMemo(() => {
-    if (timeOptions.length < 2) return timeOptions;
-    const minTo = fromIdx != null ? fromIdx + 1 : 1;
-    return timeOptions.filter((opt) => opt.value >= minTo);
-  }, [timeOptions, fromIdx]);
 
   const peakStatsTable = useMemo(() => {
     if (!file || visualType !== "peak") return null;
@@ -1286,13 +1300,14 @@ export function BtDataVisualPanel({
                 label="From"
                 value={fromIdx ?? 0}
                 maxVisible={10}
-                options={fromTimeOptions}
+                options={timeOptions}
                 onChange={(val) => {
                   const idx = Number(val);
                   const maxFrom = Math.max(0, timeOptions.length - 2);
                   const nextFrom = Math.min(Math.max(0, idx), maxFrom);
                   setFromIdx(nextFrom);
-                  if (toIdx !== null && nextFrom >= toIdx) {
+                  const currentTo = toIdx ?? timeOptions.length - 1;
+                  if (nextFrom >= currentTo) {
                     setToIdx(Math.min(nextFrom + 1, timeOptions.length - 1));
                   }
                 }}
@@ -1308,11 +1323,15 @@ export function BtDataVisualPanel({
                 label="To"
                 value={toIdx ?? timeOptions.length - 1}
                 maxVisible={10}
-                options={toTimeOptions}
+                options={timeOptions}
                 onChange={(val) => {
                   const idx = Number(val);
-                  const minTo = fromIdx != null ? fromIdx + 1 : 1;
+                  const minTo = 1;
                   const nextTo = Math.max(minTo, Math.min(idx, timeOptions.length - 1));
+                  const currentFrom = fromIdx ?? 0;
+                  if (nextTo <= currentFrom) {
+                    setFromIdx(Math.max(0, nextTo - 1));
+                  }
                   setToIdx(nextTo);
                 }}
                 d={d}

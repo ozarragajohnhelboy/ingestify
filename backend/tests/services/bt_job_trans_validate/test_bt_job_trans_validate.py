@@ -178,12 +178,12 @@ def test_find_unparseable_time_rows_detects_bad_formats() -> None:
     csv_bytes = (
         b"TIME,NL,NT\r\n"
         b"01/01/2024 08:00,1,2\r\n"
-        b"15/01/2025 08:00,3,4\r\n"
+        b"32/01/2025 08:00,3,4\r\n"
         b"not-a-date,5,6\r\n"
     ).replace(b"\r\n", b"\n")
     issues = find_unparseable_time_rows(csv_bytes)
     assert len(issues) == 2
-    assert issues[0]["time"] == "15/01/2025 08:00"
+    assert issues[0]["time"] == "32/01/2025 08:00"
     assert issues[1]["time"] == "not-a-date"
 
 
@@ -577,6 +577,36 @@ def test_find_out_of_order_time_rows_detects_tsn28_pattern() -> None:
     assert issues[0]["time"] == "12/4/2023 8:15"
     assert "Out of chronological order" in issues[0]["detail"]
     assert "12/5/2023 8:00" in issues[0]["detail"]
+
+
+def test_parse_accepts_day_first_time_with_seconds() -> None:
+    from app.bt.bt_parse import is_nonstandard_time_format, parse_raw_datetime
+
+    parsed = parse_raw_datetime("13/4/2025 7:30:00 AM")
+    assert parsed is not None
+    assert parsed.year == 2025
+    assert parsed.month == 4
+    assert parsed.day == 13
+    assert parsed.hour == 7
+    assert parsed.minute == 30
+    assert is_nonstandard_time_format("13/4/2025 7:30:00 AM") is True
+    assert is_nonstandard_time_format("12/4/2025 7:00") is False
+
+
+def test_find_nonstandard_time_format_rows_flags_mixed_formats() -> None:
+    from app.bt.bt_parse import find_nonstandard_time_format_rows
+
+    csv_bytes = (
+        b"TIME,NL\n"
+        b"12/4/2025 7:00,0\n"
+        b"12/4/2025 7:15,0\n"
+        b"13/4/2025 7:30:00 AM,0\n"
+        b"12/4/2025 8:00,0\n"
+    )
+    issues = find_nonstandard_time_format_rows(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["time"] == "13/4/2025 7:30:00 AM"
+    assert "Non-standard TIME format" in issues[0]["detail"]
 
 
 def test_out_of_order_time_rows_from_plot_rows_uses_source_line_order() -> None:

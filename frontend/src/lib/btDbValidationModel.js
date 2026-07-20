@@ -49,6 +49,12 @@ export const BT_ISSUE_SECTIONS = [
       `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (plotted to database)"}`,
   },
   {
+    key: "nonstandard_time_format",
+    label: "Non-standard TIME format",
+    detail: (item) =>
+      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (plotted to database)"}`,
+  },
+  {
     key: "duplicate_column_headers",
     label: "Duplicate column headers",
     detail: (item) =>
@@ -66,6 +72,12 @@ export const BT_ISSUE_SECTIONS = [
     label: "Validation could not run",
     detail: (item) => item.detail || "Could not read source cell metadata from the database.",
   },
+  {
+    key: "not_plotted_to_db",
+    label: "Not saved to database",
+    detail: (item) =>
+      item.detail || "File was uploaded but not plotted to the database.",
+  },
 ];
 
 export const BT_CATEGORY_COLORS = {
@@ -77,9 +89,11 @@ export const BT_CATEGORY_COLORS = {
   unknown_columns: { light: "#8b5cf6", dark: "#a78bfa" },
   duplicate_time_rows: { light: "#0891b2", dark: "#22d3ee" },
   out_of_order_time_rows: { light: "#0d9488", dark: "#2dd4bf" },
+  nonstandard_time_format: { light: "#ca8a04", dark: "#facc15" },
   duplicate_column_headers: { light: "#7c3aed", dark: "#a78bfa" },
   null_count_values: { light: "#64748b", dark: "#94a3b8" },
   validation_incomplete: { light: "#d97706", dark: "#f59e0b" },
+  not_plotted_to_db: { light: "#dc2626", dark: "#f87171" },
 };
 
 function linePrefix(item) {
@@ -126,6 +140,12 @@ function issueToTableRow(fileName, sectionKey, item) {
       detail = item.detail || "Plotted to database";
       badge = { label: "Out of order", tone: "warning" };
       break;
+    case "nonstandard_time_format":
+      time = item.time || "—";
+      column = item.column || "TIME";
+      detail = item.detail || "Non-standard format (plotted to database)";
+      badge = { label: "Format", tone: "warning" };
+      break;
     case "duplicate_column_headers":
       column = item.column || "—";
       detail = item.detail || "Values summed when plotting";
@@ -134,6 +154,10 @@ function issueToTableRow(fileName, sectionKey, item) {
     case "validation_incomplete":
       detail = item.detail || "Incomplete";
       badge = { label: "Incomplete", tone: "missing" };
+      break;
+    case "not_plotted_to_db":
+      detail = item.detail || "File was uploaded but not saved to the database.";
+      badge = { label: "Not in DB", tone: "default" };
       break;
     case "null_count_values":
       time = item.time || item.interval || "—";
@@ -166,6 +190,92 @@ export function countBtDisplayedIssues(file) {
     total += (file.issues?.[section.key] || []).length;
   }
   return total;
+}
+
+function normalizeValidationObjectName(name) {
+  return String(name || "").replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+function fileNameFromObjectName(name) {
+  const norm = normalizeValidationObjectName(name);
+  const parts = norm.split("/").filter(Boolean);
+  return parts[parts.length - 1] || norm || "—";
+}
+
+/**
+ * Attach plot-settlement failures (e.g. Duplicate TIME) onto DB Check results
+ * so folder uploads can show "not saved to database" without a top red banner.
+ */
+export function enrichBtValidationWithPlotFailures(results, plotFailures = []) {
+  const pending = new Map();
+  for (const failure of plotFailures || []) {
+    const key = normalizeValidationObjectName(failure.object_name);
+    if (!key) continue;
+    const reason = String(failure.reason || "").trim() || "File was uploaded but not saved to the database.";
+    pending.set(key, reason);
+    pending.set(fileNameFromObjectName(key), reason);
+  }
+
+  const takeReason = (objectName) => {
+    const key = normalizeValidationObjectName(objectName);
+    const base = fileNameFromObjectName(key);
+    const reason = pending.get(key) || pending.get(base);
+    if (!reason) return null;
+    pending.delete(key);
+    pending.delete(base);
+    return reason;
+  };
+
+  const next = (results || []).map((file) => {
+    const failReason = takeReason(file.object_name || file.file_name);
+    const noPlotSkip =
+      file.skipped && /no database plot/i.test(String(file.skip_reason || ""));
+    if (!failReason && !noPlotSkip) return file;
+    const reason =
+      failReason ||
+      String(file.skip_reason || "").trim() ||
+      "File was uploaded but not saved to the database.";
+    return {
+      ...file,
+      ok: false,
+      skipped: false,
+      skip_reason: reason,
+      issues: {
+        ...(file.issues || {}),
+        not_plotted_to_db: [{ detail: reason }],
+      },
+      issue_counts: {
+        ...(file.issue_counts || {}),
+        not_plotted_to_db: 1,
+      },
+    };
+  });
+
+  const emitted = new Set();
+  for (const [objectName, reason] of pending) {
+    const base = fileNameFromObjectName(objectName);
+    if (emitted.has(base)) continue;
+    // Prefer full object paths over bare basenames when synthesizing rows.
+    if (objectName === base && [...pending.keys()].some((k) => k !== base && fileNameFromObjectName(k) === base)) {
+      continue;
+    }
+    emitted.add(base);
+    next.push({
+      object_name: objectName,
+      file_name: base,
+      ok: false,
+      skipped: false,
+      skip_reason: reason,
+      issues: {
+        not_plotted_to_db: [{ detail: reason }],
+      },
+      issue_counts: {
+        not_plotted_to_db: 1,
+      },
+    });
+  }
+
+  return next;
 }
 
 /**

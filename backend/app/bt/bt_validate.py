@@ -24,6 +24,7 @@ from app.bt.bt_parse import (
     DEFAULT_INTERVAL_MINUTES,
     get_manual_count_project_base,
     get_project_base,
+    is_nonstandard_time_format,
     iter_manual_count_csv_cells,
     normalize_interval_datetime,
     parse_interval_start,
@@ -50,9 +51,11 @@ _BT_DB_CHECK_ISSUE_KEYS = (
     "unknown_columns",
     "duplicate_time_rows",
     "out_of_order_time_rows",
+    "nonstandard_time_format",
     "duplicate_column_headers",
     "null_count_values",
     "validation_incomplete",
+    "not_plotted_to_db",
 )
 
 
@@ -695,6 +698,44 @@ def _out_of_order_time_rows_from_plot_rows(
     return out
 
 
+def _nonstandard_time_format_from_plot_rows(
+    plot_rows: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Flag plotted TIME cells that only parse via extended formats."""
+    seen_lines: set[int] = set()
+    out: list[dict[str, str]] = []
+    for row in plot_rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        time_label = str(payload.get("time") or "").strip()
+        if not time_label or not is_nonstandard_time_format(time_label):
+            continue
+        line_no: int | None = None
+        line_raw = payload.get("source_line")
+        if line_raw is not None:
+            try:
+                line_no = int(line_raw)
+            except (TypeError, ValueError):
+                line_no = None
+        if line_no is not None:
+            if line_no in seen_lines:
+                continue
+            seen_lines.add(line_no)
+        issue: dict[str, str] = {
+            "time": time_label,
+            "column": "TIME",
+            "detail": (
+                "Non-standard TIME format (seconds and/or day-first date); "
+                "plotted to database"
+            ),
+        }
+        if line_no is not None:
+            issue["line"] = line_no
+        out.append(issue)
+        if len(out) >= _MAX_ISSUES_PER_FILE:
+            break
+    return out
+
+
 def _out_of_order_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for item in find_out_of_order_time_rows(file_bytes)[:_MAX_ISSUES_PER_FILE]:
@@ -984,12 +1025,16 @@ def validate_job_trans_file(
             ) = _cell_issues_from_plot_rows(plot_rows)
             del _plot_missing_intervals
             out_of_order_time_rows = _out_of_order_time_rows_from_plot_rows(plot_rows)
+            nonstandard_time_format = _nonstandard_time_format_from_plot_rows(plot_rows)
         else:
             empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells = (
                 _db_payload_cell_issues(conn, trans_id)
             )
             out_of_order_time_rows = (
                 _out_of_order_time_rows_from_plot_rows(plot_rows) if plot_rows else []
+            )
+            nonstandard_time_format = (
+                _nonstandard_time_format_from_plot_rows(plot_rows) if plot_rows else []
             )
 
         # Only flag incomplete when the plot truly has no tbl_job_trans rows yet.
@@ -1007,6 +1052,7 @@ def validate_job_trans_file(
             "unknown_columns": _db_unknown_movements(conn, trans_id),
             "duplicate_time_rows": [],
             "out_of_order_time_rows": out_of_order_time_rows,
+            "nonstandard_time_format": nonstandard_time_format,
             "duplicate_column_headers": [],
             "null_count_values": _db_null_counts(conn, trans_id),
             "db_missing_intervals": [],
