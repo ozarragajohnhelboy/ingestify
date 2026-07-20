@@ -34,7 +34,7 @@ python tests/bt-upload-stress-testing/stress_runner.py \
 
 ### Full upload with **real** manual-counts (GCS + DB)
 
-Place your folder at repo root: `bt-upload-app/manual-counts/` (with `CSV/Cars/`, `CSV/Bikes/`, …).
+Place your folder at repo root: `ingestify-app/manual-counts/` (with `CSV/Cars/`, `CSV/Bikes/`, …).
 
 The runner reads real CSV bytes, maps paths like the UI (`Manual-counts/Cars/26-430064 Cars-001.csv`), and uses location `001`/`101` from filenames.
 

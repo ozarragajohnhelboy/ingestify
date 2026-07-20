@@ -1,4 +1,4 @@
-name: bt-upload-app
+name: ingestify-app
 
 # Public entry: apache :80 and :443 (HTTPS Pub/Sub push on /api/gcs-events/).
 # LDAP display name → created_by via AD_* in .env. Local dev without keytab: WINDOWS_USER.
