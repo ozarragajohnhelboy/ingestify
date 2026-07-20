@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildGapLeadBridgeValues,
   buildGapSpans,
   buildMissingIntervalKeys,
   buildTrailingGapMarkers,
@@ -395,6 +396,35 @@ describe("expandTimeSeriesToIntervalGrid", () => {
     );
     expect(expanded).toHaveLength(3);
     expect(expanded[1]).toMatchObject({ ts: "2026-05-04T11:00:00.000Z", count: null });
+  });
+});
+
+describe("buildGapLeadBridgeValues", () => {
+  it("bridges from the last present interval into the first missing slot", () => {
+    const data = [
+      { label: "5pm", count: 120 },
+      { label: "6pm", count: null },
+      { label: "7pm", count: 95 },
+    ];
+    expect(buildGapLeadBridgeValues(data)).toEqual([120, 120, null]);
+  });
+
+  it("bridges only at gap starts, not between consecutive missing slots", () => {
+    const data = [
+      { label: "5pm", count: 120 },
+      { label: "6pm", count: null },
+      { label: "7pm", count: null },
+      { label: "8pm", count: 80 },
+    ];
+    expect(buildGapLeadBridgeValues(data)).toEqual([120, 120, null, null]);
+  });
+
+  it("does not bridge leading survey-day gaps before the first present point", () => {
+    const data = [
+      { label: "12am", count: null },
+      { label: "1am", count: 10 },
+    ];
+    expect(buildGapLeadBridgeValues(data)).toEqual([null, null]);
   });
 });
 

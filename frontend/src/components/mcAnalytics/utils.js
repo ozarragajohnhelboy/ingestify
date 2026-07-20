@@ -749,6 +749,27 @@ export function buildGapSpans(data, labelKey = "label", dataKey = "count") {
   return spans;
 }
 
+/**
+ * Horizontal bridge values from the last present interval into the first missing slot.
+ * Keeps the line visually connected to the gray gap band without drawing through it.
+ */
+export function buildGapLeadBridgeValues(data, dataKey = "count") {
+  if (!Array.isArray(data) || !data.length) return [];
+  const bridges = data.map(() => null);
+  for (let i = 1; i < data.length; i += 1) {
+    const prev = data[i - 1]?.[dataKey];
+    const curr = data[i]?.[dataKey];
+    if (prev != null && curr == null) {
+      const y = Number(prev);
+      if (Number.isFinite(y)) {
+        bridges[i - 1] = y;
+        bridges[i] = y;
+      }
+    }
+  }
+  return bridges;
+}
+
 /** X labels for trailing missing intervals (e.g. 11 PM) — drawn as vertical markers. */
 export function buildTrailingGapMarkers(data, labelKey = "label", dataKey = "count") {
   if (!Array.isArray(data) || !data.length) return [];

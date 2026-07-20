@@ -5,15 +5,19 @@ export async function fetchAppInfo() {
   return data;
 }
 
-export async function fetchUnifiedAnalytics(payload) {
-  const { data } = await api.post("/ops/analytics-search", payload, { timeout: 120000 });
+export async function fetchUnifiedAnalytics(payload, signal) {
+  const { data } = await api.post("/ops/analytics-search", payload, {
+    timeout: 120000,
+    signal,
+  });
   return data;
 }
 
-export async function fetchProjectLocations(projectId) {
+export async function fetchProjectLocations(projectId, signal) {
   const { data } = await api.get("/ops/project-locations", {
     params: { project_id: projectId },
     timeout: 60000,
+    signal,
   });
   return data;
 }
