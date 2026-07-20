@@ -157,23 +157,62 @@ def build_dim_csv_payload(
 SUPPORTED_INTERVAL_MINUTES = (1, 5, 15)
 DEFAULT_INTERVAL_MINUTES = 15
 
-_TIME_PARSE_FORMATS = (
+# Preferred / common BT counter export style (US month/day, no seconds).
+_STANDARD_TIME_PARSE_FORMATS = (
     "%m/%d/%Y %H:%M",
     "%m/%d/%Y %I:%M %p",
+)
+
+# Still plottable, but flagged in DB Check as a non-standard TIME format.
+_EXTENDED_TIME_PARSE_FORMATS = (
+    "%m/%d/%Y %H:%M:%S",
+    "%m/%d/%Y %I:%M:%S %p",
+    "%d/%m/%Y %H:%M",
+    "%d/%m/%Y %I:%M %p",
+    "%d/%m/%Y %H:%M:%S",
+    "%d/%m/%Y %I:%M:%S %p",
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%d %H:%M",
 )
 
+_TIME_PARSE_FORMATS = _STANDARD_TIME_PARSE_FORMATS + _EXTENDED_TIME_PARSE_FORMATS
 
-def parse_raw_datetime(value: str) -> datetime | None:
-    """Parse a CSV TIME cell to exact minute precision (no interval flooring)."""
-    value = (value or "").strip()
-    for fmt in _TIME_PARSE_FORMATS:
+
+def _try_parse_datetime(value: str, formats: tuple[str, ...]) -> datetime | None:
+    for fmt in formats:
         try:
             return datetime.strptime(value, fmt).replace(second=0, microsecond=0)
         except ValueError:
             continue
     return None
+
+
+def parse_raw_datetime(value: str) -> datetime | None:
+    """Parse a CSV TIME cell to exact minute precision (no interval flooring)."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    return _try_parse_datetime(value, _TIME_PARSE_FORMATS)
+
+
+def parse_raw_datetime_with_kind(value: str) -> tuple[datetime | None, str | None]:
+    """Return (datetime, 'standard'|'extended'|None) for TIME format classification."""
+    value = (value or "").strip()
+    if not value:
+        return None, None
+    standard = _try_parse_datetime(value, _STANDARD_TIME_PARSE_FORMATS)
+    if standard is not None:
+        return standard, "standard"
+    extended = _try_parse_datetime(value, _EXTENDED_TIME_PARSE_FORMATS)
+    if extended is not None:
+        return extended, "extended"
+    return None, None
+
+
+def is_nonstandard_time_format(value: str) -> bool:
+    """True when TIME parses only via extended formats (seconds and/or day-first)."""
+    _dt, kind = parse_raw_datetime_with_kind(value)
+    return kind == "extended"
 
 
 def normalize_interval_datetime(dt: datetime) -> datetime:
@@ -336,6 +375,42 @@ def find_out_of_order_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
         prev_interval = norm
         prev_time_label = time_val
 
+    return issues
+
+
+def find_nonstandard_time_format_rows(file_bytes: bytes) -> list[dict[str, Any]]:
+    """TIME rows that parse only with extended formats (still plotted)."""
+    text_data = file_bytes.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text_data))
+    headers: list[str] | None = None
+    line_no = 0
+    issues: list[dict[str, Any]] = []
+
+    for raw_row in reader:
+        line_no += 1
+        if not raw_row:
+            continue
+        if headers is None:
+            if (raw_row[0] or "").strip().upper() == "TIME":
+                headers = [(cell or "").strip().upper() for cell in raw_row]
+            continue
+
+        time_val = (raw_row[0] if raw_row else "").strip()
+        if not time_val:
+            continue
+        if not is_nonstandard_time_format(time_val):
+            continue
+        issues.append(
+            {
+                "time": time_val,
+                "line": line_no,
+                "column": "TIME",
+                "detail": (
+                    "Non-standard TIME format (seconds and/or day-first date); "
+                    "plotted to database"
+                ),
+            }
+        )
     return issues
 
 

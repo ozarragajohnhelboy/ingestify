@@ -49,6 +49,12 @@ export const BT_ISSUE_SECTIONS = [
       `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (plotted to database)"}`,
   },
   {
+    key: "nonstandard_time_format",
+    label: "Non-standard TIME format",
+    detail: (item) =>
+      `${linePrefix(item)}${item.time || "TIME"}${item.detail ? ` — ${item.detail}` : " (plotted to database)"}`,
+  },
+  {
     key: "duplicate_column_headers",
     label: "Duplicate column headers",
     detail: (item) =>
@@ -83,6 +89,7 @@ export const BT_CATEGORY_COLORS = {
   unknown_columns: { light: "#8b5cf6", dark: "#a78bfa" },
   duplicate_time_rows: { light: "#0891b2", dark: "#22d3ee" },
   out_of_order_time_rows: { light: "#0d9488", dark: "#2dd4bf" },
+  nonstandard_time_format: { light: "#ca8a04", dark: "#facc15" },
   duplicate_column_headers: { light: "#7c3aed", dark: "#a78bfa" },
   null_count_values: { light: "#64748b", dark: "#94a3b8" },
   validation_incomplete: { light: "#d97706", dark: "#f59e0b" },
@@ -132,6 +139,12 @@ function issueToTableRow(fileName, sectionKey, item) {
       column = item.column || "TIME";
       detail = item.detail || "Plotted to database";
       badge = { label: "Out of order", tone: "warning" };
+      break;
+    case "nonstandard_time_format":
+      time = item.time || "—";
+      column = item.column || "TIME";
+      detail = item.detail || "Non-standard format (plotted to database)";
+      badge = { label: "Format", tone: "warning" };
       break;
     case "duplicate_column_headers":
       column = item.column || "—";
