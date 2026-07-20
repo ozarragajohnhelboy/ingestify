@@ -24,11 +24,17 @@ import {
   BtLineChartYAxis,
 } from "./BtLineChartShared.jsx";
 
-function BtVolumeLineChartLegend({ d, theme, hasMissing, hasAnomaly }) {
+/** Card colors for Issues Review only (line overlays stay on BT_VIS_ANOMALY). */
+const SPIKE = { solid: "#f97316", gradStart: "#fdba74", gradEnd: "#f97316" };
+const DROP = { solid: "#ea580c", gradStart: "#fb923c", gradEnd: "#ea580c" };
+const FLATLINE_DOT = "#ef4444";
+
+function BtVolumeLineChartLegend({ d, theme, hasMissing, hasRiseDrop, hasFlatline }) {
   const items = [
     { label: "Default line", color: d ? "#0ea5e9" : "#2563eb", show: true },
     { label: "Missing / null", color: d ? "#64748b" : "#94a3b8", show: hasMissing, dashed: true },
-    { label: "Rise / drop / flatline", color: BT_VIS_ANOMALY, show: hasAnomaly },
+    { label: "Rise / drop", color: BT_VIS_ANOMALY, show: hasRiseDrop },
+    { label: "Flatline", color: FLATLINE_DOT, show: hasFlatline },
   ].filter((item) => item.show);
 
   return (
@@ -76,6 +82,11 @@ export function BtVolumeLineChart({
       ),
     [volumeChart.anomalies, brushStart, brushEnd],
   );
+  const flatlineCount = useMemo(
+    () => visibleAnomalies.filter((anomaly) => anomaly.type === "flatline").length,
+    [visibleAnomalies],
+  );
+  const riseDropCount = visibleAnomalies.length - flatlineCount;
   const nullCount = useMemo(
     () =>
       volumeChart.data
@@ -107,7 +118,8 @@ export function BtVolumeLineChart({
         d={d}
         theme={theme}
         hasMissing={nullCount > 0}
-        hasAnomaly={visibleAnomalies.length > 0}
+        hasRiseDrop={riseDropCount > 0}
+        hasFlatline={flatlineCount > 0}
       />
 
       <div className="flex items-center justify-end gap-2 mb-2 flex-wrap">
@@ -193,7 +205,7 @@ export function BtVolumeLineChart({
                     </p>
                   ) : null}
                   {anomaly && anomaly.type === "flatline" ? (
-                    <p className="mt-1 text-[10px] font-semibold" style={{ color: BT_VIS_ANOMALY }}>
+                    <p className="mt-1 text-[10px] font-semibold" style={{ color: FLATLINE_DOT }}>
                       Flatline: flat at 0 for {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
                     </p>
                   ) : null}
@@ -217,7 +229,7 @@ export function BtVolumeLineChart({
               key={segment.key}
               type="linear"
               dataKey={segment.key}
-              stroke={BT_VIS_ANOMALY}
+              stroke={FLATLINE_DOT}
               strokeWidth={4}
               fill="none"
               dot={false}
@@ -253,44 +265,81 @@ export function BtVolumeLineChart({
         </ComposedChart>
       </ResponsiveContainer>
 
-      <div className={`mt-3 pt-3 border-t space-y-2 ${d ? "border-slate-700/50" : "border-slate-200"}`}>
-        <p className={`text-[10px] font-bold uppercase tracking-wider ${d ? "text-slate-500" : "text-slate-400"}`}>
-          Sudden Change Review
+      <div className={`mt-3 pt-3 border-t ${d ? "border-slate-700/50" : "border-slate-200"}`}>
+        <p className={`text-[10px] font-bold uppercase tracking-wider mb-2 ${d ? "text-slate-500" : "text-slate-400"}`}>
+          Issues Review ({visibleAnomalies.length})
+          {flatlineCount > 0 ? (
+            <span className={d ? "text-red-300 normal-case tracking-normal font-semibold" : "text-red-600 normal-case tracking-normal font-semibold"}>
+              {" "}· {flatlineCount} flatline{flatlineCount === 1 ? "" : "s"}
+            </span>
+          ) : null}
         </p>
         {visibleAnomalies.length > 0 ? (
-          <div className={`space-y-1.5 max-h-28 overflow-y-auto ${d ? "themed-scroll themed-scroll--dark" : "themed-scroll themed-scroll--light"}`}>
-            {visibleAnomalies.map((anomaly, idx) => (
-              <div
-                key={`${anomaly.type}-${anomaly.index}-${idx}`}
-                className={`text-[11px] flex items-center gap-2 rounded-md px-2 py-1.5 ${
-                  d ? "bg-slate-800/40 text-slate-300" : "bg-slate-50 text-slate-700"
-                }`}
-              >
-                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: BT_VIS_ANOMALY }} />
-                <span className="font-medium">{anomaly.label}</span>
-                <span className="uppercase text-[9px] font-bold" style={{ color: BT_VIS_ANOMALY }}>
-                  {anomaly.type}
-                </span>
-                {anomaly.type === "flatline" ? (
-                  <span className={d ? "text-slate-400" : "text-slate-500"}>
-                    flat at 0 from {anomaly.baseline.toLocaleString()} · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
-                  </span>
-                ) : (
-                  <>
-                    <span className={d ? "text-slate-400" : "text-slate-500"}>
-                      {anomaly.baseline.toLocaleString()} → {anomaly.nextLevel.toLocaleString()}
+          <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
+            {visibleAnomalies.map((anomaly, idx) => {
+              const isFlatline = anomaly.type === "flatline";
+              const isSpike = anomaly.type === "spike";
+              const typeColor = isFlatline ? FLATLINE_DOT : isSpike ? SPIKE.solid : DROP.solid;
+              return (
+                <div
+                  key={`${anomaly.type}-${anomaly.index}-${idx}`}
+                  className={`flex flex-col gap-1 rounded-lg border px-3 py-2 text-xs w-full transition-colors ${
+                    d
+                      ? "bg-slate-700/30 border-slate-600/50 hover:bg-slate-700/50"
+                      : "bg-slate-50 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: typeColor }}
+                    />
+                    <span className={`font-semibold truncate ${d ? "text-slate-200" : "text-slate-800"}`}>
+                      {anomaly.label}
                     </span>
-                    <span className="ml-auto font-semibold" style={{ color: BT_VIS_ANOMALY }}>
-                      {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
+                    <span
+                      className={`ml-auto text-[10px] px-1.5 py-0.5 rounded font-bold uppercase ${
+                        d ? "text-slate-100" : "text-slate-900"
+                      }`}
+                      style={{
+                        backgroundImage: isFlatline
+                          ? undefined
+                          : isSpike
+                            ? `linear-gradient(135deg, ${SPIKE.gradStart} 0%, ${SPIKE.gradEnd} 100%)`
+                            : `linear-gradient(135deg, ${DROP.gradStart} 0%, ${DROP.gradEnd} 100%)`,
+                        backgroundColor: isFlatline
+                          ? (d ? "rgba(239,68,68,0.2)" : "#fee2e2")
+                          : undefined,
+                        color: isFlatline ? (d ? "#fca5a5" : "#dc2626") : undefined,
+                      }}
+                    >
+                      {anomaly.type}
                     </span>
-                  </>
-                )}
-              </div>
-            ))}
+                  </div>
+                  {isFlatline ? (
+                    <div className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                      flat at 0 · {anomaly.length} interval{anomaly.length === 1 ? "" : "s"}
+                    </div>
+                  ) : (
+                    <>
+                      <div className={`text-[10px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                        {(anomaly.baseline ?? 0).toLocaleString()} → {(anomaly.nextLevel ?? anomaly.value ?? 0).toLocaleString()}
+                      </div>
+                      <div
+                        className="font-bold tabular-nums"
+                        style={{ color: isSpike ? SPIKE.solid : DROP.solid }}
+                      >
+                        {anomaly.change > 0 ? "+" : ""}{anomaly.pctChange}%
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-            No sudden changes detected using baseline, absolute change, percentage change, and robust score checks.
+            No spikes, drops, or flatlines detected in the selected range.
           </p>
         )}
       </div>
