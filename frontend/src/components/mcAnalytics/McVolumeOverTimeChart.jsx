@@ -1,11 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AreaChart, Area,
   LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ReferenceLine,
   ResponsiveContainer, LabelList,
 } from "recharts";
-import { buildGapSpans, buildTrailingGapMarkers, chartYAxisDomain } from "./utils.js";
+import {
+  buildGapLeadBridgeValues,
+  buildGapSpans,
+  buildTrailingGapMarkers,
+  chartYAxisDomain,
+} from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
 import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
 
@@ -16,11 +21,12 @@ const OVERLAY_FADE_MS = 580;
 // Labels fade in after the line finishes drawing
 const LABEL_APPEAR_DELAY_MS = MAIN_LINE_ANIMATION_MS + 80;
 const LABEL_FADE_MS = 420;
+const GAP_TOOLTIP_OFFSET_Y = 10;
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
 function MissingGapTooltip({ label, d }) {
   return (
-    <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg pointer-events-none ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
+    <div className={`rounded-lg border px-3 py-2 text-xs shadow-lg pointer-events-none whitespace-nowrap ${d ? "bg-slate-900 border-slate-600/60 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
       <p className={`font-semibold mb-0.5 ${d ? "text-slate-300" : "text-slate-600"}`}>{label}</p>
       <p style={{ color: d ? "#94a3b8" : "#64748b" }}>
         <strong>Missing interval</strong>{" "}
@@ -28,6 +34,14 @@ function MissingGapTooltip({ label, d }) {
       </p>
     </div>
   );
+}
+
+function gapEventClientPoint(event) {
+  const native = event?.nativeEvent ?? event;
+  const clientX = event?.clientX ?? native?.clientX;
+  const clientY = event?.clientY ?? native?.clientY;
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+  return { clientX, clientY };
 }
 
 export default function McVolumeOverTimeChart({
@@ -44,7 +58,8 @@ export default function McVolumeOverTimeChart({
   const [showAnomalyReview, setShowAnomalyReview] = useState(false);
   const [showOverlayLines, setShowOverlayLines] = useState(false);
   const [showLabels, setShowLabels] = useState(false);
-  const [gapHoverLabel, setGapHoverLabel] = useState(null);
+  const [gapHover, setGapHover] = useState(null);
+  const chartWrapRef = useRef(null);
 
   useEffect(() => {
     setShowAnomalyReview(false);
@@ -65,15 +80,28 @@ export default function McVolumeOverTimeChart({
   // Reset and re-trigger label fade-in whenever data or chart type changes
   useEffect(() => {
     setShowLabels(false);
-    setGapHoverLabel(null);
+    setGapHover(null);
     const timer = window.setTimeout(() => setShowLabels(true), LABEL_APPEAR_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [volumeAnomalies.data, type]);
 
+  const updateGapHover = (label, event) => {
+    const wrap = chartWrapRef.current;
+    const point = gapEventClientPoint(event);
+    if (!wrap || !point) {
+      setGapHover({ label, x: 16, y: 16 });
+      return;
+    }
+    const rect = wrap.getBoundingClientRect();
+    const x = Math.min(Math.max(point.clientX - rect.left, 12), Math.max(rect.width - 12, 12));
+    const y = Math.min(Math.max(point.clientY - rect.top, 12), Math.max(rect.height - 12, 12));
+    setGapHover({ label, x, y });
+  };
+
   const anomalyDot = () => null;
 
   const anomalyTip = (props) => {
-    if (gapHoverLabel) return null;
+    if (gapHover) return null;
     if (!props.active || !props.payload?.length) return null;
     const pd = props.payload.find((p) => p.dataKey === "count" || p.dataKey === "lineCount")?.payload
       || props.payload[0].payload;
@@ -108,9 +136,13 @@ export default function McVolumeOverTimeChart({
   const gapSpans = buildGapSpans(volumeAnomalies.data, "label", "count");
   const trailingGapMarkers = buildTrailingGapMarkers(volumeAnomalies.data, "label", "count");
   const trailingGapLabelSet = new Set(trailingGapMarkers);
+  const gapLeadBridges = buildGapLeadBridgeValues(volumeAnomalies.data, "count");
+  const hasGapLeadBridge = gapLeadBridges.some((value) => value != null);
 
   // Keep the line continuous through trailing end-gaps (e.g. 10pm 0 → 11pm marker)
   // while count stays null so value pills / missing tooltips stay correct.
+  // gapLeadBridge draws a short segment into the first missing slot so the break
+  // aligns with the gray band instead of looking one interval wider.
   let lastPresentCount = null;
   const chartData = volumeAnomalies.data.map((row, index) => {
     const isTrailingGap = row.count == null && trailingGapLabelSet.has(row.label);
@@ -119,6 +151,7 @@ export default function McVolumeOverTimeChart({
       ...row,
       __index: index,
       isTrailingGap,
+      gapLeadBridge: gapLeadBridges[index],
       lineCount: isTrailingGap && lastPresentCount != null ? lastPresentCount : row.count,
     };
   });
@@ -191,20 +224,40 @@ export default function McVolumeOverTimeChart({
   const gapStroke = d ? "rgba(148,163,184,0.85)" : "rgba(100,116,139,0.75)";
   const gapFill = d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)";
 
-  const gapReferenceAreas = gapSpans.map((span, i) => (
-    <ReferenceArea
-      key={`gap-${i}`}
-      x1={span.x1}
-      x2={span.x2}
-      fill={gapFill}
-      stroke={gapStroke}
+  const gapReferenceAreas = gapSpans.map((span, i) => {
+    const label = `${span.x1} – ${span.x2}`;
+    return (
+      <ReferenceArea
+        key={`gap-${i}`}
+        x1={span.x1}
+        x2={span.x2}
+        fill={gapFill}
+        stroke={gapStroke}
+        strokeWidth={2}
+        strokeDasharray="4 3"
+        cursor="help"
+        onMouseEnter={(event) => updateGapHover(label, event)}
+        onMouseMove={(event) => updateGapHover(label, event)}
+        onMouseLeave={() => setGapHover(null)}
+      />
+    );
+  });
+
+  const gapLeadBridgeLine = hasGapLeadBridge ? (
+    <Line
+      type="linear"
+      dataKey="gapLeadBridge"
+      stroke={accentStroke}
       strokeWidth={2}
-      strokeDasharray="4 3"
-      cursor="help"
-      onMouseEnter={() => setGapHoverLabel(`${span.x1} – ${span.x2}`)}
-      onMouseLeave={() => setGapHoverLabel(null)}
+      fill="none"
+      dot={false}
+      activeDot={false}
+      connectNulls={false}
+      isAnimationActive={false}
+      legendType="none"
+      style={{ pointerEvents: "none" }}
     />
-  ));
+  ) : null;
 
   const trailingGapLines = trailingGapMarkers.flatMap((label, i) => [
     <ReferenceLine
@@ -214,8 +267,9 @@ export default function McVolumeOverTimeChart({
       strokeWidth={16}
       ifOverflow="extendDomain"
       cursor="help"
-      onMouseEnter={() => setGapHoverLabel(label)}
-      onMouseLeave={() => setGapHoverLabel(null)}
+      onMouseEnter={(event) => updateGapHover(label, event)}
+      onMouseMove={(event) => updateGapHover(label, event)}
+      onMouseLeave={() => setGapHover(null)}
     />,
     <ReferenceLine
       key={`trailing-gap-${i}`}
@@ -283,9 +337,16 @@ export default function McVolumeOverTimeChart({
     </McScrollableChart>
   );
 
-  const gapHoverOverlay = gapHoverLabel ? (
-    <div className="pointer-events-none absolute top-3 right-3 z-20">
-      <MissingGapTooltip label={gapHoverLabel} d={d} />
+  const gapHoverOverlay = gapHover ? (
+    <div
+      className="pointer-events-none absolute z-20"
+      style={{
+        left: gapHover.x,
+        top: Math.max(gapHover.y - GAP_TOOLTIP_OFFSET_Y, 8),
+        transform: "translate(-50%, -100%)",
+      }}
+    >
+      <MissingGapTooltip label={gapHover.label} d={d} />
     </div>
   ) : null;
 
@@ -293,7 +354,7 @@ export default function McVolumeOverTimeChart({
   if (type === "area" || type === "stackedArea") {
     chartContent = (
       <>
-        <div className="relative">
+        <div ref={chartWrapRef} className="relative">
           {scrollChart(() => (
             <AreaChart data={chartData} margin={chartMargin}>
               <defs>
@@ -316,6 +377,7 @@ export default function McVolumeOverTimeChart({
               <Tooltip {...instantTooltipProps} content={anomalyTip} />
               {gapReferenceAreas}
               {trailingGapLines}
+              {gapLeadBridgeLine}
               <Area
                 type="linear"
                 dataKey="lineCount"
@@ -344,7 +406,7 @@ export default function McVolumeOverTimeChart({
   } else if (type === "line") {
     chartContent = (
       <>
-        <div className="relative">
+        <div ref={chartWrapRef} className="relative">
           {scrollChart(() => (
             <LineChart data={chartData} margin={chartMargin}>
               <defs>
@@ -363,6 +425,7 @@ export default function McVolumeOverTimeChart({
               <Tooltip {...instantTooltipProps} content={anomalyTip} />
               {gapReferenceAreas}
               {trailingGapLines}
+              {gapLeadBridgeLine}
               <Line
                 type="linear"
                 dataKey="lineCount"

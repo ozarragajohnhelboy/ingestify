@@ -15,13 +15,14 @@ import {
   bucketTimeKey,
   computeMcDailyStatistics,
   computeIntervalCoverageTimeline,
+  buildCoverageIssueRows,
   buildMissingIntervalKeys,
-  expandMissingIntervalDetailRows,
   hasDirectionTokenInFileName,
   mcClassDirectionFromRow,
   normalizeMcAnalyticsRows,
   parseMcSourceQualityIssues,
   resolveActiveFileScopeIds,
+  stripIntervalTimezone,
 } from "./utils.js";
 
 const QUALITY_CATEGORIES = [
@@ -53,21 +54,25 @@ function deriveValidationStatus(report, totalIssues) {
   return "WARNING";
 }
 
-function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") {
+export function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") {
   const missingTimestampRows = [];
   const nullValueRows = [];
   const nonNumericalValueRows = [];
   const negativeValueRows = [];
   const duplicateTimestamps = [];
   const seenKeys = new Map();
+  const duplicateScopes = new Map();
 
   for (const row of rawRows) {
-    const ts = row.interval_start;
+    const ts = row.interval_start ? stripIntervalTimezone(row.interval_start) : null;
+    const movement = row.movement ?? null;
+    const lane = row.lane ?? (kind === "class" ? mcClassDirectionFromRow(row) : null);
+
     if (!ts) {
       missingTimestampRows.push({
         timestamp: null,
-        movement: row.movement ?? null,
-        lane: row.lane ?? null,
+        movement,
+        lane,
       });
       continue;
     }
@@ -79,17 +84,18 @@ function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") 
       || row?.run_trans_id
       || "active-trans",
     );
-    // Volume DB rows are one per (interval, lane[, movement]) — two-tube PRN
-    // intentionally stores lane 1 and lane 2 at the same interval_start.
+    const rowScope = kind === "class"
+      ? `${ts}|${lane ?? ""}|${String(row.types?.[0] ?? "")}`
+      : `${ts}|${lane ?? ""}|${movement ?? ""}`;
     const duplicateScope = kind === "class"
-      ? `${ts}|${String(mcClassDirectionFromRow(row) ?? "")}|${String(row.types?.[0] ?? "")}`
-      : `${ts}|${row.lane ?? ""}|${row.movement ?? ""}`;
-    const key = `${versionScope}|${duplicateScope}`;
+      ? `${ts}|${lane ?? ""}`
+      : `${ts}|${lane ?? ""}|${movement ?? ""}`;
+    const key = `${versionScope}|${rowScope}`;
     if (seenKeys.has(key)) {
-      duplicateTimestamps.push({
+      duplicateScopes.set(`${versionScope}|${duplicateScope}`, {
         timestamp: ts,
-        movement: row.movement ?? null,
-        lane: row.lane ?? null,
+        movement,
+        lane,
       });
     } else {
       seenKeys.set(key, true);
@@ -97,14 +103,14 @@ function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") 
 
     const value = row.count_value;
     if (value == null) {
-      nullValueRows.push({ timestamp: ts, movement: row.movement ?? null, lane: row.lane ?? null });
+      nullValueRows.push({ timestamp: ts, movement, lane });
       continue;
     }
     if (typeof value === "boolean" || !Number.isFinite(Number(value))) {
       nonNumericalValueRows.push({
         timestamp: ts,
-        movement: row.movement ?? null,
-        lane: row.lane ?? null,
+        movement,
+        lane,
         value: String(value),
       });
       continue;
@@ -112,12 +118,16 @@ function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") 
     if (Number(value) < 0) {
       negativeValueRows.push({
         timestamp: ts,
-        movement: row.movement ?? null,
-        lane: row.lane ?? null,
+        movement,
+        lane,
         value: Number(value),
       });
     }
   }
+
+  duplicateScopes.forEach((entry) => {
+    duplicateTimestamps.push(entry);
+  });
 
   return {
     missingTimestampRows,
@@ -128,33 +138,53 @@ function extractRowQualityDetails(rawRows, kind = "volume", activeTransId = "") 
   };
 }
 
-function buildMissingDataRows(details, rowDetails, rawRows = []) {
-  const missingIntervalTimestamps = Array.isArray(details.missing_interval_timestamps)
-    ? details.missing_interval_timestamps.map((label) => String(label || "").trim()).filter(Boolean)
-    : [];
-  const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
+function buildMissingDataRows(rowDetails) {
+  const rows = [];
+  const seen = new Set();
+  const pushRow = (row, badgeLabel) => {
+    const key = `${row.timestamp || ""}|${row.movement ?? ""}|${row.lane ?? ""}|${badgeLabel}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    rows.push({
+      timestamp: row.timestamp,
+      movement: row.movement,
+      lane: row.lane,
+      badge: { label: badgeLabel },
+    });
+  };
 
-  const intervalRows = expandMissingIntervalDetailRows(
-    missingIntervalTimestamps,
-    rawRows,
-    gapRanges,
+  for (const row of rowDetails.nullValueRows) {
+    pushRow(row, "Null count");
+  }
+  for (const row of rowDetails.nonNumericalValueRows) {
+    pushRow(row, `"${row.value}"`);
+  }
+  for (const row of rowDetails.missingTimestampRows) {
+    pushRow(row, "Missing data");
+  }
+  return rows;
+}
+
+function mergeMissingIssueRows(primary = [], secondary = []) {
+  return mergeQualityDetailRows(
+    primary,
+    secondary,
+    (row) => `${row.timestamp || row.label || ""}|${row.movement ?? ""}|${row.lane ?? ""}|${row.badge?.label || ""}`,
   );
+}
 
-  return [
-    ...intervalRows,
-    ...rowDetails.nullValueRows.map((row) => ({
-      timestamp: row.timestamp,
-      movement: row.movement,
-      lane: row.lane,
-      badge: { label: "Null count" },
-    })),
-    ...rowDetails.nonNumericalValueRows.map((row) => ({
-      timestamp: row.timestamp,
-      movement: row.movement,
-      lane: row.lane,
-      badge: { label: `"${row.value}"` },
-    })),
-  ];
+function backendMissingDataCount(backendByKey) {
+  const dataCount = Number(backendByKey.get("missing_data")?.count) || 0;
+  const timestampCount = Number(
+    backendByKey.get("missing_timestamp")?.count
+    ?? backendByKey.get("missing_timestamps")?.count,
+  ) || 0;
+  return dataCount + timestampCount;
+}
+
+function coverageMissingSlotCount(coverageTimeline) {
+  if (!coverageTimeline) return 0;
+  return (Number(coverageTimeline.missingData) || 0) + (Number(coverageTimeline.missingTimestamp) || 0);
 }
 
 function mergeQualityDetailRows(primary = [], secondary = [], keyFn) {
@@ -169,18 +199,6 @@ function mergeQualityDetailRows(primary = [], secondary = [], keyFn) {
   return merged;
 }
 
-function missingDataRowKey(row) {
-  return `${row.timestamp || row.label || ""}|${row.badge?.label || ""}`;
-}
-
-function includeMissingTimestampRowsInMissingData(missingDataRows, missingTimestampRows) {
-  const timestampRows = (missingTimestampRows || []).map((row) => ({
-    ...row,
-    badge: row.badge || { label: "Missing timestamp" },
-  }));
-  return mergeQualityDetailRows(missingDataRows, timestampRows, missingDataRowKey);
-}
-
 function buildDataQualityFromValidationReport(
   report,
   suddenShiftMetrics,
@@ -188,6 +206,7 @@ function buildDataQualityFromValidationReport(
   kind = "volume",
   activeTransId = "",
   sourceQuality = null,
+  coverageTimeline = null,
 ) {
   const sourceIssues = sourceQuality || {
     duplicateTimestamps: [],
@@ -200,8 +219,6 @@ function buildDataQualityFromValidationReport(
   const flatlineCount = suddenShiftMetrics.flatlines?.length || 0;
   const hasDbRows = Array.isArray(rawRows) && rawRows.length > 0;
 
-  // Prefer DB rows whenever available so multi-day PRN lane pairs and day
-  // rollovers are judged from persisted interval_start values, not file re-parse.
   const duplicateTimestamps = hasDbRows
     ? rowDetails.duplicateTimestamps
     : mergeQualityDetailRows(
@@ -209,11 +226,17 @@ function buildDataQualityFromValidationReport(
       [],
       (row) => `${row.label || row.timestamp || ""}|${row.lane ?? ""}|${row.movement ?? ""}`,
     );
-  const missingTimestampRows = mergeQualityDetailRows(
-    sourceIssues.missingTimestampRows,
-    rowDetails.missingTimestampRows,
-    (row) => row.label || row.timestamp || JSON.stringify(row),
-  );
+  const coverageIssues = coverageTimeline
+    ? buildCoverageIssueRows(coverageTimeline, rawRows, kind)
+    : { missingDataRows: [] };
+  const missingDataRows = hasDbRows
+    ? coverageIssues.missingDataRows
+    : (coverageIssues.missingDataRows.length > 0
+      ? coverageIssues.missingDataRows
+      : mergeMissingIssueRows(
+        sourceIssues.missingDataRows,
+        sourceIssues.missingTimestampRows,
+      ));
 
   const emptyBreakdown = QUALITY_CATEGORIES.map((spec) => ({
     key: spec.key,
@@ -246,18 +269,12 @@ function buildDataQualityFromValidationReport(
   };
 
   if (!report || typeof report !== "object") {
-    const missingDataRows = includeMissingTimestampRowsInMissingData(
-      mergeQualityDetailRows(
-        sourceIssues.missingDataRows,
-        buildMissingDataRows({}, rowDetails, rawRows),
-        missingDataRowKey,
-      ),
-      missingTimestampRows,
-    );
     fallback.issueBreakdown = emptyBreakdown.map((item) => ({
       ...item,
       count: item.key === "missing_data"
-        ? missingDataRows.length
+        ? (hasDbRows && coverageTimeline
+          ? coverageMissingSlotCount(coverageTimeline)
+          : missingDataRows.length)
         : item.key === "negative_values"
           ? rowDetails.negativeValueRows.length
         : item.key === "duplicate_timestamps"
@@ -272,12 +289,7 @@ function buildDataQualityFromValidationReport(
     return fallback;
   }
 
-  const messages = Array.isArray(report.messages) ? report.messages : [];
   const details = report.details && typeof report.details === "object" ? report.details : {};
-
-  const missingIntervalTimestamps = Array.isArray(details.missing_interval_timestamps)
-    ? details.missing_interval_timestamps.map((label) => String(label || "").trim()).filter(Boolean)
-    : parseMissingIntervalsFromMessages(messages);
 
   const gapRanges = Array.isArray(details.gap_ranges) ? details.gap_ranges : [];
   const reportDuplicateCount = Number(details.duplicate_timestamp_count);
@@ -286,20 +298,9 @@ function buildDataQualityFromValidationReport(
     : (duplicateTimestamps.length > 0
       ? duplicateTimestamps.length
       : (Number.isFinite(reportDuplicateCount) ? reportDuplicateCount : 0));
-  const missingDataRows = includeMissingTimestampRowsInMissingData(
-    mergeQualityDetailRows(
-      sourceIssues.missingDataRows,
-      buildMissingDataRows(
-        { ...details, missing_interval_timestamps: missingIntervalTimestamps, gap_ranges: gapRanges },
-        rowDetails,
-        rawRows,
-      ),
-      missingDataRowKey,
-    ),
-    missingTimestampRows,
-  );
-  // Keep breakdown counts aligned with rendered rows in the expanded table.
-  const missingDataCount = missingDataRows.length;
+  const missingDataCount = hasDbRows && coverageTimeline
+    ? coverageMissingSlotCount(coverageTimeline)
+    : missingDataRows.length;
   const negativeValueCount = Number(details.negative_count_values) || rowDetails.negativeValueRows.length;
 
   const countByKey = {
@@ -321,7 +322,7 @@ function buildDataQualityFromValidationReport(
     const count = spec.key === "sudden_rise" || spec.key === "sudden_drop" || spec.key === "flatlines"
       ? countByKey[spec.key]
       : spec.key === "missing_data"
-        ? missingDataCount
+        ? (missingDataCount || backendMissingDataCount(backendByKey))
         : spec.key === "duplicate_timestamps"
           ? duplicateCount
         : Number(backendItem?.count ?? countByKey[spec.key]) || 0;
@@ -345,21 +346,6 @@ function buildDataQualityFromValidationReport(
     qualityScore: computeQualityScore(totalIssues, fallback.totalRows),
     validationStatus: deriveValidationStatus(report, totalIssues),
   };
-}
-
-function parseMissingIntervalsFromMessages(messages) {
-  const labels = [];
-  for (const item of messages) {
-    const msg = String(item?.message || "").trim();
-    if (!/^missing \d+ hourly/i.test(msg)) continue;
-    const afterColon = msg.split(":", 2)[1] || "";
-    const cleaned = afterColon.replace(/\(\+\d+ more\)\s*$/i, "").trim();
-    for (const part of cleaned.split(",")) {
-      const label = part.trim();
-      if (label) labels.push(label);
-    }
-  }
-  return labels;
 }
 
 export function resetFilters(setters) {
@@ -514,6 +500,18 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       return !rowTransId || rowTransId === activeTransId;
     });
   }, [activeTransId, normalizedRows]);
+  const qualityRows = useMemo(() => {
+    const source = activeFile?.rows ?? [];
+    const prepared = source.map((row) => ({
+      ...row,
+      interval_start: row.interval_start ? stripIntervalTimezone(row.interval_start) : row.interval_start,
+    }));
+    if (!activeTransId) return prepared;
+    return prepared.filter((row) => {
+      const rowTransId = String(row?.__sourceTransId || row?.source_trans_id || row?.run_trans_id || "").trim();
+      return !rowTransId || rowTransId === activeTransId;
+    });
+  }, [activeFile, activeTransId]);
   const fileHasDirectionToken = useMemo(
     () => hasDirectionTokenInFileName(activeFile?.fileName),
     [activeFile?.fileName],
@@ -1009,17 +1007,29 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     for (const bucket of byClockHour.values()) {
       if (!peakHourBucket || bucket.sum > peakHourBucket.sum) peakHourBucket = bucket;
     }
-    const phf = peakHourBucket && peakHourBucket.peak15 > 0
-      ? Number((peakHourBucket.sum / (4 * peakHourBucket.peak15)).toFixed(2))
+    const subHourFactor = intervalMinutes < 60 && 60 % intervalMinutes === 0
+      ? 60 / intervalMinutes
+      : null;
+    const phf = subHourFactor && peakHourBucket && peakHourBucket.peak15 > 0
+      ? Number((peakHourBucket.sum / (subHourFactor * peakHourBucket.peak15)).toFixed(2))
       : null;
 
     return { total, dayCount, dailyAvg, amPeak, pmPeak, phf, peakHourVolume: peakHourBucket?.sum ?? 0 };
   }, [rows, kind, intervalMinutes]);
 
   const dailyStatistics = useMemo(
-    () => computeMcDailyStatistics(rows, { intervalMinutes: minIntervalMinutes, kind }),
-    [rows, minIntervalMinutes, kind],
+    () => computeMcDailyStatistics(rawRows, { intervalMinutes: minIntervalMinutes, kind }),
+    [rawRows, minIntervalMinutes, kind],
   );
+
+  const coverageTimeline = useMemo(() => {
+    const missingKeys = buildMissingIntervalKeys(activeFile?.validation_report, qualityRows);
+    return computeIntervalCoverageTimeline(qualityRows, missingKeys, {
+      days: DAYS,
+      slotMinutes: minIntervalMinutes >= 60 ? 60 : 15,
+      kind,
+    });
+  }, [qualityRows, activeFile?.validation_report, minIntervalMinutes, kind]);
 
   const dataQuality = useMemo(() => {
     const sourceQuality = parseMcSourceQualityIssues(
@@ -1030,20 +1040,13 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
     return buildDataQualityFromValidationReport(
       activeFile?.validation_report,
       suddenShiftMetrics,
-      rawRows,
+      qualityRows,
       kind,
       activeTransId,
       sourceQuality,
+      coverageTimeline,
     );
-  }, [activeFile?.validation_report, activeFile?.raw_text, suddenShiftMetrics, rawRows, kind, activeTransId]);
-
-  const coverageTimeline = useMemo(() => {
-    const missingKeys = buildMissingIntervalKeys(activeFile?.validation_report, rawRows);
-    return computeIntervalCoverageTimeline(rawRows, missingKeys, {
-      days: DAYS,
-      slotMinutes: minIntervalMinutes >= 60 ? 60 : 15,
-    });
-  }, [rawRows, activeFile?.validation_report, minIntervalMinutes]);
+  }, [activeFile?.validation_report, activeFile?.raw_text, suddenShiftMetrics, qualityRows, kind, activeTransId, coverageTimeline]);
 
   const volumeAnomalies = useMemo(() => {
     if (!showAnomaliesOnly) return suddenShiftMetrics;

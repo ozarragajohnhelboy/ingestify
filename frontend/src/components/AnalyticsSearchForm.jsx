@@ -113,7 +113,7 @@ export default function AnalyticsSearchForm({
             value={projectIdNotApplicable ? "" : projectId}
             onChange={(event) => onProjectIdChange(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") void onSearch();
+              if (event.key === "Enter" && !loading) void onSearch?.();
             }}
             className={`w-full rounded-xl border px-3 py-2.5 text-sm transition-colors ${
               d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
@@ -138,14 +138,16 @@ export default function AnalyticsSearchForm({
               value={locationId}
               onChange={(event) => onLocationIdChange?.(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") void onSearch();
+                if (event.key === "Enter" && !loading) void onSearch?.();
               }}
               className={`w-full rounded-xl border px-3 py-2.5 text-sm transition-colors ${
                 d ? "bg-[#081423] border-[#2b4b76] text-slate-100 focus:border-sky-500/70" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
               }`}
               placeholder={locationPlaceholder}
             />
-            {locationOptions.length > 0 ? (
+            {locationOptions.length > 0 &&
+            !String(locationId || "").trim() &&
+            (projectIdNotApplicable || Boolean(String(projectId || "").trim())) ? (
               <LocationOptionsDropdown
                 d={d}
                 theme={theme}
@@ -160,13 +162,13 @@ export default function AnalyticsSearchForm({
           <p className="mb-1 hidden text-xs font-semibold uppercase tracking-wider invisible sm:block" aria-hidden="true">&nbsp;</p>
           <button
             type="button"
-            onClick={onSearch}
+            onClick={() => void onSearch?.()}
             disabled={loading}
             className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition-all ${
               loading ? theme.btnDisabled : theme.btn
             }`}
           >
-            {loading ? "Searching..." : buttonLabel}
+            {buttonLabel}
           </button>
         </div>
       </div>

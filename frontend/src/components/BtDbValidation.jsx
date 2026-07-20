@@ -118,7 +118,7 @@ function MetricTile({ d, label, value, accent, sub }) {
 }
 
 const BT_DETAIL_COLUMNS = {
-  template: "minmax(8rem, 1.2fr) auto minmax(5rem, 0.8fr) minmax(5rem, 0.8fr) minmax(6rem, 1fr)",
+  template: "minmax(8rem, 1.1fr) auto minmax(4.5rem, 0.7fr) minmax(4.5rem, 0.7fr) minmax(10rem, 1.4fr)",
   headers: [
     { key: "file", label: "File", className: "" },
     { key: "line", label: "Line", className: "w-16 text-center" },
@@ -137,19 +137,26 @@ const BT_DETAIL_COLUMNS = {
       <span className={`w-16 text-center tabular-nums ${dark ? "text-slate-400" : "text-slate-500"}`}>{row.line}</span>
       <span className={`font-mono text-[11px] truncate ${dark ? "text-slate-300" : "text-slate-600"}`}>{row.time}</span>
       <span className={`font-mono text-[11px] truncate ${dark ? "text-slate-300" : "text-slate-600"}`}>{row.column}</span>
-      <div className="flex justify-end min-w-0">
+      <div className="flex flex-col items-end gap-0.5 min-w-0 pl-2">
         {row.badge ? (
           <span
             className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border truncate max-w-full ${issueChipCls(1, dark, row.badgeTone || "default")}`}
-            title={row.detail}
           >
             {row.badge.label}
           </span>
-        ) : (
+        ) : null}
+        {row.detail && row.detail !== "—" && row.detail !== row.badge?.label ? (
+          <span
+            className={`text-[11px] leading-snug text-right break-words max-w-full ${dark ? "text-slate-300" : "text-slate-600"}`}
+            title={row.detail}
+          >
+            {row.detail}
+          </span>
+        ) : !row.badge ? (
           <span className={`text-[11px] font-mono truncate max-w-full ${dark ? "text-slate-400" : "text-slate-500"}`}>
             {row.detail}
           </span>
-        )}
+        ) : null}
       </div>
     </>
   ),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from sqlalchemy import text
 from app.db import get_engine
 from app.bt.bt_parse import (
     DEFAULT_INTERVAL_MINUTES,
+    is_nonstandard_time_format,
     normalize_interval_datetime,
     get_manual_count_project_base,
     resolve_manual_count_project_code,
@@ -42,6 +44,37 @@ def _norm(dt: datetime) -> datetime:
 
 def _fmt(dt: datetime) -> str:
     return _norm(dt).strftime("%m/%d/%Y %H:%M")
+
+
+def _order_intervals_for_display(intervals: list[datetime]) -> list[datetime]:
+    """Sort intervals chronologically, clock-aligning single-date outliers.
+
+    Mixed CSV TIME formats (e.g. day-first ``13/4/2025`` beside US ``4/12/2025``)
+    can land one row on the wrong calendar day so it sorts to the end while the
+    From/To dropdowns only show HH:MM — looks unordered. Only a date that appears
+    once is remapped onto the dominant date for ordering. Real multi-day files
+    (2+ intervals per day) keep absolute datetime order.
+    """
+    unique = [iv for iv in intervals if iv is not None]
+    if len(unique) <= 1:
+        return list(unique)
+
+    counts = Counter(iv.date() for iv in unique)
+    dominant_date, dominant_n = counts.most_common(1)[0]
+
+    def sort_key(iv: datetime) -> tuple:
+        n = counts[iv.date()]
+        # Single stray timestamp only — never collapse a real second survey day.
+        if iv.date() != dominant_date and n == 1 and dominant_n >= 2:
+            aligned = iv.replace(
+                year=dominant_date.year,
+                month=dominant_date.month,
+                day=dominant_date.day,
+            )
+            return (aligned, iv)
+        return (iv, iv)
+
+    return sorted(unique, key=sort_key)
 
 
 def _find_trans_ids(
@@ -153,6 +186,7 @@ def _get_series_for_trans(conn: Any, trans_id: str) -> list[dict[str, Any]]:
         display_interval = _interval_time_from_payload(payload, interval_start)
         out.append({
             "interval_start": display_interval,
+            "time_raw": str(payload.get("time") or "").strip(),
             "movement": str(movement).strip().upper(),
             "count_value": int(count_value) if count_value is not None else None,
         })
@@ -249,13 +283,18 @@ def get_data_visual_series(
 
             # Gather ordered unique intervals and movements
             interval_set: dict[datetime, None] = {}
+            nonstandard_by_interval: dict[datetime, bool] = {}
             movement_set: dict[str, None] = {}
             for r in raw_rows:
-                if r["interval_start"]:
-                    interval_set[r["interval_start"]] = None
+                iv = r["interval_start"]
+                if iv:
+                    interval_set[iv] = None
+                    time_raw = str(r.get("time_raw") or "").strip()
+                    if time_raw and is_nonstandard_time_format(time_raw):
+                        nonstandard_by_interval[iv] = True
                 movement_set[r["movement"]] = None
 
-            intervals_sorted = sorted(interval_set.keys())
+            intervals_sorted = _order_intervals_for_display(list(interval_set.keys()))
             movements = list(movement_set.keys())
 
             # Build {movement: {interval_start: count_value | None}}
@@ -286,6 +325,10 @@ def get_data_visual_series(
                 "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
                 "interval_minutes": _interval_minutes_for_trans(conn, trans_id),
                 "intervals": [_fmt(iv) for iv in intervals_sorted],
+                # Parallel to intervals[] — True when CSV TIME used extended/non-standard format.
+                "nonstandard_time": [
+                    bool(nonstandard_by_interval.get(iv)) for iv in intervals_sorted
+                ],
                 "movements": movements,
                 "series": series,
             })

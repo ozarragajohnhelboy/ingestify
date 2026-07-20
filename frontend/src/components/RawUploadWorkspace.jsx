@@ -1815,8 +1815,9 @@ export default function RawUploadWorkspace({
                           ) : null}
                           {(() => {
                             const failed = metrocountResultRows.filter((r) => r.isFailed).length;
-                            const withErrors = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "error").length;
-                            const withWarnings = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "warning").length;
+                            const withWarnings = metrocountResultRows.filter(
+                              (r) => !r.isFailed && (r.validation?.status === "warning" || r.validation?.status === "error"),
+                            ).length;
                             const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
                             return (
                               <>
@@ -1830,9 +1831,9 @@ export default function RawUploadWorkspace({
                                     {withWarnings} warning{withWarnings === 1 ? "" : "s"}
                                   </span>
                                 )}
-                                {(withErrors + failed) > 0 && (
+                                {failed > 0 && (
                                   <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-red-600/50 text-red-300 bg-red-950/30" : "border-red-300 text-red-700 bg-red-50"}`}>
-                                    {withErrors + failed} error{(withErrors + failed) === 1 ? "" : "s"}
+                                    {failed} error{failed === 1 ? "" : "s"}
                                   </span>
                                 )}
                               </>
@@ -1843,7 +1844,9 @@ export default function RawUploadWorkspace({
 
                       {/* Per-file cards — scrollable panel */}
                       <div className={`space-y-4 mc-results-scroll ${u.d ? "mc-results-scroll--dark" : "mc-results-scroll--light"}`}>
-                        {metrocountResultRows.map((row) => (
+                        {metrocountResultRows.map((row) => {
+                          const hasValidationIssue = row.validation?.status === "warning" || row.validation?.status === "error";
+                          return (
                           <div
                             key={row.id}
                             className={`rounded-2xl border overflow-hidden ${
@@ -1851,11 +1854,9 @@ export default function RawUploadWorkspace({
                                 ? u.d ? "border-red-800/50" : "border-red-200"
                                 : row.isDuplicateSkipped
                                   ? u.d ? "border-amber-700/40" : "border-amber-300"
-                                  : row.validation?.status === "error"
-                                    ? u.d ? "border-red-800/50" : "border-red-200"
-                                    : row.validation?.status === "warning"
-                                      ? u.d ? "border-amber-700/40" : "border-amber-200"
-                                      : u.d ? "border-emerald-800/40" : "border-emerald-200"
+                                  : hasValidationIssue
+                                    ? u.d ? "border-amber-700/40" : "border-amber-200"
+                                    : u.d ? "border-emerald-800/40" : "border-emerald-200"
                             }`}
                           >
                             {/* Card header strip */}
@@ -1865,18 +1866,16 @@ export default function RawUploadWorkspace({
                                   ? u.d ? "bg-red-950/40" : "bg-red-50"
                                   : row.isDuplicateSkipped
                                     ? u.d ? "bg-amber-950/30" : "bg-amber-50"
-                                    : row.validation?.status === "error"
-                                      ? u.d ? "bg-red-950/40" : "bg-red-50"
-                                      : row.validation?.status === "warning"
-                                        ? u.d ? "bg-amber-950/30" : "bg-amber-50"
-                                        : u.d ? "bg-emerald-950/30" : "bg-emerald-50"
+                                    : hasValidationIssue
+                                      ? u.d ? "bg-amber-950/30" : "bg-amber-50"
+                                      : u.d ? "bg-emerald-950/30" : "bg-emerald-50"
                               }`}
                             >
                               <div
                                 className={`flex-shrink-0 h-2 w-2 rounded-full mt-0.5 ${
-                                  row.isFailed || row.validation?.status === "error"
+                                  row.isFailed
                                     ? "bg-red-500"
-                                    : row.isDuplicateSkipped || row.validation?.status === "warning"
+                                    : row.isDuplicateSkipped || hasValidationIssue
                                       ? "bg-amber-500"
                                       : "bg-emerald-500"
                                 }`}
@@ -1914,8 +1913,8 @@ export default function RawUploadWorkspace({
                                       : row.isDuplicateSkipped
                                         ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
                                         : row.isNotSaved
-                                          ? row.validation?.status === "error"
-                                            ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
+                                          ? hasValidationIssue
+                                            ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
                                             : u.d ? "border-orange-500/60 bg-orange-900/30 text-orange-200" : "border-orange-300 bg-orange-100 text-orange-800"
                                           : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
                                   }`}
@@ -1925,11 +1924,9 @@ export default function RawUploadWorkspace({
                                 {!row.isFailed && row.validation ? (
                                   <span
                                     className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
-                                      row.validation.status === "error"
-                                        ? u.d ? "border-red-500/60 bg-red-900/30 text-red-200" : "border-red-300 bg-red-100 text-red-800"
-                                        : row.validation.status === "warning"
-                                          ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
-                                          : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
+                                      hasValidationIssue
+                                        ? u.d ? "border-amber-500/60 bg-amber-900/30 text-amber-200" : "border-amber-300 bg-amber-100 text-amber-800"
+                                        : u.d ? "border-emerald-600/50 bg-emerald-900/30 text-emerald-200" : "border-emerald-300 bg-emerald-100 text-emerald-800"
                                     }`}
                                   >
                                     {row.validation.label}
@@ -1982,11 +1979,11 @@ export default function RawUploadWorkspace({
                                       {row.validation.checks.filter((check) => check.status !== "pass").map((check) => (
                                         <div
                                           key={`${row.id}-${check.key}`}
-                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status, u.d)}`}
+                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone("warning", u.d)}`}
                                         >
                                           <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
                                           <span className="text-[12px] font-semibold">
-                                            {check.status === "error" ? "✗ Error" : "⚠ Warning"}
+                                            ⚠ Warning
                                           </span>
                                         </div>
                                       ))}
@@ -2116,13 +2113,12 @@ export default function RawUploadWorkspace({
                                       };
                                       const parsed = parseIssues(row.validation.groupedIssues);
 
-                                      const renderSection = (title, items, icon) => {
+                                      const renderSection = (title, items) => {
                                         if (items.length === 0) return null;
-                                        const hasError = items.some(i => i.severity === 'error');
                                         return (
                                           <div key={title} className={`rounded-lg border px-3 py-2 ${u.d ? 'bg-slate-800/30 border-slate-700/50' : 'bg-slate-50 border-slate-200'}`}>
                                             <div className="flex items-center gap-2 mb-1.5">
-                                              <span className={hasError ? 'text-red-500' : 'text-amber-500'}>{icon}</span>
+                                              <span className="text-amber-500">⚠</span>
                                               <span className={`text-xs font-semibold ${u.theme.text}`}>{title}:</span>
                                             </div>
                                             <ul className="space-y-0.5 pl-5">
@@ -2137,15 +2133,15 @@ export default function RawUploadWorkspace({
                                       };
                                       return (
                                         <>
-                                          {renderSection('Duplicate Timestamps', parsed.duplicates, '✗')}
-                                          {renderSection('Time Gaps', parsed.gaps, '⚠')}
-                                          {renderSection('Non-Numeric Values', parsed.nonNumeric, '✗')}
-                                          {renderSection('Negative Values', parsed.negative, '✗')}
-                                          {renderSection('Timestamps Not On Hour', parsed.notOnHour, '✗')}
-                                          {renderSection('Timestamps Outside Survey Duration', parsed.outsideDuration, '✗')}
-                                          {renderSection('Missing Data', parsed.missing, '⚠')}
-                                          {renderSection('Invalid Data', parsed.invalid, '✗')}
-                                          {renderSection('Other Issues', parsed.other, '⚠')}
+                                          {renderSection('Duplicate Timestamps', parsed.duplicates)}
+                                          {renderSection('Time Gaps', parsed.gaps)}
+                                          {renderSection('Non-Numeric Values', parsed.nonNumeric)}
+                                          {renderSection('Negative Values', parsed.negative)}
+                                          {renderSection('Timestamps Not On Hour', parsed.notOnHour)}
+                                          {renderSection('Timestamps Outside Survey Duration', parsed.outsideDuration)}
+                                          {renderSection('Missing Data', parsed.missing)}
+                                          {renderSection('Invalid Data', parsed.invalid)}
+                                          {renderSection('Other Issues', parsed.other)}
                                         </>
                                       );
                                     })()}
@@ -2161,7 +2157,8 @@ export default function RawUploadWorkspace({
                               </div>
                             ) : null}
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
 
                     </div>

@@ -138,8 +138,8 @@ export function metrocountValidationSummary(report) {
   if (status === "error") {
     return {
       status: "error",
-      label: "Validation error",
-      message: displayMessage || "Validation errors were detected.",
+      label: "Validation warning",
+      message: displayMessage || "Validation warnings were detected.",
       checks,
       issues,
       groupedIssues,

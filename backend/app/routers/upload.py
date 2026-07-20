@@ -234,10 +234,12 @@ class JobTransFileIssues(BaseModel):
     unknown_columns: list[JobTransIssueItem] = Field(default_factory=list)
     duplicate_time_rows: list[JobTransIssueItem] = Field(default_factory=list)
     out_of_order_time_rows: list[JobTransIssueItem] = Field(default_factory=list)
+    nonstandard_time_format: list[JobTransIssueItem] = Field(default_factory=list)
     duplicate_column_headers: list[JobTransIssueItem] = Field(default_factory=list)
     null_count_values: list[JobTransIssueItem] = Field(default_factory=list)
     db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
     validation_incomplete: list[JobTransIssueItem] = Field(default_factory=list)
+    not_plotted_to_db: list[JobTransIssueItem] = Field(default_factory=list)
 
 
 class ValidateJobTransFileResult(BaseModel):
@@ -277,6 +279,7 @@ class DataVisualFile(BaseModel):
     file_name: str
     trans_id: str
     intervals: list[str]
+    nonstandard_time: list[bool] = Field(default_factory=list)
     movements: list[str]
     series: dict[str, DataVisualMovementSeries]
 
@@ -533,6 +536,7 @@ async def get_data_visual(request: Request, body: DataVisualRequest) -> DataVisu
                 file_name=f["file_name"],
                 trans_id=f["trans_id"],
                 intervals=f["intervals"],
+                nonstandard_time=f.get("nonstandard_time") or [],
                 movements=f["movements"],
                 series=series_out,
             )

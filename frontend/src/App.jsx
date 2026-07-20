@@ -486,7 +486,7 @@ export default function App() {
       )}
       </main>
       <footer
-        className={`fixed bottom-0 right-0 z-20 h-10 border-t transition-[left] duration-200 ${u.theme.bg} ${
+        className={`fixed bottom-0 right-0 z-20 h-14 border-t transition-[left] duration-200 ${u.theme.bg} ${
           u.d ? "border-[#1e3052]" : "border-[#c5d0de]"
         }`}
         style={{ left: "calc(var(--bt-tools-nav-w, 0px) + var(--bt-file-sidebar-w, 0px))" }}

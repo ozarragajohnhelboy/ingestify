@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import McAnalytics from "./McAnalytics.jsx";
 import TrjAnalytics from "./TrjAnalytics.jsx";
 import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
@@ -16,11 +16,47 @@ import {
   uploadedAtEpoch,
 } from "../lib/uploadHistory.js";
 
+function apiErrorDetail(err) {
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail.trim();
+  if (Array.isArray(detail) && detail.length) {
+    const first = detail[0];
+    if (typeof first === "string") return first;
+    if (first && typeof first === "object" && first.msg) return String(first.msg);
+  }
+  return "";
+}
+
+function isRequestCanceled(err) {
+  return err?.code === "ERR_CANCELED" || err?.name === "CanceledError" || err?.name === "AbortError";
+}
+
 function toGeneralWarning(err, fallback) {
+  if (isRequestCanceled(err)) return "";
   const status = err?.response?.status;
-  if (status === 404) return fallback;
-  if (status === 400) return "Please check the values entered and try again.";
-  return "Something went wrong loading analytics. Please try again.";
+  const detail = apiErrorDetail(err);
+  if (status === 404) return detail || fallback;
+  if (status === 400) return detail || "Please check the values entered and try again.";
+  return detail || "Something went wrong loading analytics. Please try again.";
+}
+
+function searchOverridesLocationId(overrides) {
+  // Ignore DOM/React events from onClick={onSearch} mistaken wiring.
+  if (!overrides || typeof overrides !== "object" || "nativeEvent" in overrides) {
+    return undefined;
+  }
+  if (!Object.prototype.hasOwnProperty.call(overrides, "locationId")) {
+    return undefined;
+  }
+  return overrides.locationId;
+}
+
+function locationExistsInOptions(options, locationId) {
+  const needle = sanitizeTrjIdInput(locationId).trim().toUpperCase();
+  if (!needle) return false;
+  return (Array.isArray(options) ? options : []).some(
+    (loc) => sanitizeTrjIdInput(loc?.loc_index).trim().toUpperCase() === needle
+  );
 }
 
 const TAB_META = {
@@ -44,6 +80,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   const [locationOptions, setLocationOptions] = useState([]);
   const [locationOptionsLoading, setLocationOptionsLoading] = useState(false);
   const [locationOptionsProjectId, setLocationOptionsProjectId] = useState("");
+  const searchAbortRef = useRef(null);
 
   const metrocountRows = useMemo(() => {
     const files = (Array.isArray(result?.metrocount?.files) ? result.metrocount.files : [])
@@ -218,6 +255,12 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     }
   }, [activeTab, availableTabs]);
 
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+    };
+  }, []);
+
   function onProjectIdInput(value) {
     const sanitized = sanitizeTrjIdInput(value);
     setProjectId(sanitized);
@@ -237,27 +280,39 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   }
 
   function onLocationIdInput(value) {
-    setLocationId(sanitizeTrjIdInput(value));
+    const next = sanitizeTrjIdInput(value);
+    setLocationId(next);
+    // Dropdown is only for empty loc ID — clear it as soon as the user types one.
+    if (next.trim()) {
+      setLocationOptions([]);
+    }
   }
 
   async function onSearch(overrides = {}) {
     const pid = projectIdNotApplicable
       ? METROCOUNT_NO_PROJECT_ID
       : sanitizeTrjIdInput(projectId).trim();
+    const overrideLid = searchOverridesLocationId(overrides);
     const lid = sanitizeTrjIdInput(
-      overrides.locationId !== undefined ? overrides.locationId : locationId
+      overrideLid !== undefined ? overrideLid : locationId
     ).trim();
     const pidLabel = projectIdNotApplicable ? "this project" : `project "${pid}"`;
     if (!pid) {
       setError("Project ID is required.");
       return;
     }
+
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
     if (!lid) {
       setLoading(true);
       setError("");
       setLocationOptionsLoading(true);
       try {
-        const payload = await fetchProjectLocations(pid);
+        const payload = await fetchProjectLocations(pid, controller.signal);
+        if (controller.signal.aborted) return;
         const options = Array.isArray(payload?.locations) ? payload.locations : [];
         if (!options.length) {
           setError(`No location IDs were found for ${pidLabel}.`);
@@ -268,32 +323,72 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         setLocationOptions(options);
         setLocationOptionsProjectId(pid);
       } catch (err) {
+        if (isRequestCanceled(err) || controller.signal.aborted) return;
         setError(toGeneralWarning(err, `No location IDs were found for ${pidLabel}.`));
       } finally {
-        setLoading(false);
-        setLocationOptionsLoading(false);
+        if (searchAbortRef.current === controller) {
+          setLoading(false);
+          setLocationOptionsLoading(false);
+        }
       }
       return;
     }
+
     setLoading(true);
     setError("");
+    // Never show the location picker while a concrete loc ID is being searched.
+    setLocationOptions([]);
     try {
-      const payload = await fetchUnifiedAnalytics({
-        project_id: pid,
-        location_id: lid,
-        // Keep explorer aligned with the unified analytics backend:
-        // include all direction files so Metrocount rows are not dropped by
-        // narrow recent-file limits when source records exist.
-        include_all_direction_files: true,
-      });
+      // Validate location belongs to this project before the heavy analytics-search.
+      // Mismatched IDs used to feel "stuck" on Searching while waiting on that path.
+      let options = [];
+      setLocationOptionsLoading(true);
+      try {
+        const payload = await fetchProjectLocations(pid, controller.signal);
+        if (controller.signal.aborted) return;
+        options = Array.isArray(payload?.locations) ? payload.locations : [];
+        setLocationOptionsProjectId(pid);
+      } finally {
+        if (searchAbortRef.current === controller) {
+          setLocationOptionsLoading(false);
+        }
+      }
+
+      if (!options.length) {
+        setError(`No location IDs were found for ${pidLabel}.`);
+        setResult(null);
+        return;
+      }
+      if (!locationExistsInOptions(options, lid)) {
+        setError(`Location ID '${lid}' was not found for ${pidLabel}.`);
+        setResult(null);
+        return;
+      }
+
+      const payload = await fetchUnifiedAnalytics(
+        {
+          project_id: pid,
+          location_id: lid,
+          // Keep explorer aligned with the unified analytics backend:
+          // include all direction files so Metrocount rows are not dropped by
+          // narrow recent-file limits when source records exist.
+          include_all_direction_files: true,
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
       setResult(payload);
       setMcUploadedAt(null);
       setBtUploadedAt(null);
     } catch (err) {
+      if (isRequestCanceled(err) || controller.signal.aborted) return;
       setError(toGeneralWarning(err, "No analytics were found for this project/location."));
       setResult(null);
     } finally {
-      setLoading(false);
+      if (searchAbortRef.current === controller) {
+        setLoading(false);
+        setLocationOptionsLoading(false);
+      }
     }
   }
 
@@ -319,7 +414,13 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         projectPlaceholder="26-360050 or 26-NYS72"
         locationLabel="Location / Custom ID"
         locationPlaceholder="001"
-        buttonLabel={locationOptionsLoading ? "Loading Locations..." : "Search Analytics"}
+        buttonLabel={
+          loading
+            ? locationOptionsLoading
+              ? "Loading Locations..."
+              : "Searching..."
+            : "Search Analytics"
+        }
         locationOptions={locationOptions}
         onSelectLocationOption={onSelectLocationOption}
         notice="Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."

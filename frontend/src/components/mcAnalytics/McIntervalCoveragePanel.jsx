@@ -43,18 +43,16 @@ export default function McIntervalCoveragePanel({ d, theme, coverageTimeline }) 
       ? (d ? "text-yellow-400" : "text-yellow-600")
       : (d ? "text-red-400" : "text-red-600");
 
+  const missingTotal = (coverageTimeline.missingData ?? 0) + (coverageTimeline.missingTimestamp ?? 0);
+
   const legendItems = [
     {
       color: d ? "#22c55e" : "#16a34a",
       label: `${coverageTimeline.present.toLocaleString()} with data`,
     },
     {
-      color: d ? "#94a3b8" : "#64748b",
-      label: `${coverageTimeline.missingData.toLocaleString()} missing data`,
-    },
-    {
       color: d ? "#ef4444" : "#dc2626",
-      label: `${coverageTimeline.missingTimestamp.toLocaleString()} missing timestamp`,
+      label: `${missingTotal.toLocaleString()} missing data`,
     },
   ];
 

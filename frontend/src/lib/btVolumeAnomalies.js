@@ -4,7 +4,13 @@ import { BT_VIS_ANOMALY } from "./btVisualColors.js";
 
 export const BT_VOLUME_ANOMALY_COLOR = BT_VIS_ANOMALY;
 
-const FLATLINE_MIN_RUN = 4;
+// MetroCount/PRN concept (not the same wall-clock formula):
+// after real volume, a short run of hard zeros is a flatline. On PRN @ 1h the
+// detector requires ≥2 consecutive zero bins (max(2, ceil(60/interval))).
+// BT is typically 15-min, so we use that same ≥2-bin floor — two 15-min zeros —
+// rather than four (a full hour). A single value→0 is still not a flatline on
+// either side; that may surface as a sudden drop instead.
+const FLATLINE_MIN_RUN = 2;
 const FLATLINE_MIN_BASELINE = 20;
 const FLATLINE_PRE_WINDOW = 4;
 

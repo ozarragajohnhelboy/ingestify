@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildBtDataQualityModel } from "@/lib/btDbValidationModel.js";
+import {
+  buildBtDataQualityModel,
+  enrichBtValidationWithPlotFailures,
+} from "@/lib/btDbValidationModel.js";
 
 describe("buildBtDataQualityModel", () => {
   it("aggregates issues across files into breakdown rows", () => {
@@ -96,5 +99,32 @@ describe("buildBtDataQualityModel", () => {
     expect(model.totalIssues).toBe(1);
     expect(model.categoriesAffected).toBe(1);
     expect(model.validationStatus).toBe("WARNING");
+  });
+
+  it("surfaces plot settlement failures as not_plotted_to_db issues", () => {
+    const enriched = enrichBtValidationWithPlotFailures(
+      [
+        {
+          ok: true,
+          skipped: true,
+          object_name: "proj/Cars-001(48).csv",
+          file_name: "Cars-001(48).csv",
+          skip_reason: "No database plot found for this file yet.",
+          issues: {},
+          issue_counts: {},
+        },
+      ],
+      [
+        {
+          object_name: "proj/Cars-001(48).csv",
+          reason: "Duplicate TIME rows (not plotted to database)",
+        },
+      ],
+    );
+
+    expect(enriched).toHaveLength(1);
+    expect(enriched[0].ok).toBe(false);
+    expect(enriched[0].issues.not_plotted_to_db[0].detail).toContain("Duplicate TIME");
+    expect(buildBtDataQualityModel({ results: enriched }).totalIssues).toBe(1);
   });
 });

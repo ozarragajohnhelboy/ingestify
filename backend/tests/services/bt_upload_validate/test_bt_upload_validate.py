@@ -34,10 +34,12 @@ TIME,NL,NT
 
 
 def test_validate_manual_count_csv_invalid_time_still_ok() -> None:
+    # Day-first dates like 15/01/2025 are now plottable (nonstandard flag only).
+    # Use values that still fail every accepted TIME format.
     invalid_times = b"""Location,start
 Test,01/01/2024
 TIME,NL,NT
-15/01/2025 08:00,1,2
+32/01/2025 08:00,1,2
 not-a-date,3,4
 """
     ok, errors, row_count = validate_manual_count_csv_bytes(invalid_times, object_name=OBJECT_NAME)

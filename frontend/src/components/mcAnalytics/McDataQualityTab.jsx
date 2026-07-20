@@ -6,7 +6,7 @@ import McIntervalCoveragePanel from "./McIntervalCoveragePanel.jsx";
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
 const CATEGORY_COLORS = {
-  missing_data: { light: "#64748b", dark: "#94a3b8" },
+  missing_data: { light: "#dc2626", dark: "#ef4444" },
   negative_values: { light: "#db2777", dark: "#ec4899" },
   sudden_rise: { light: RISE.solid, dark: RISE.solid },
   sudden_drop: { light: DROP.solid, dark: DROP.solid },
@@ -44,83 +44,6 @@ function issueChipCls(count, d, tone = "default") {
     return d ? "bg-red-500/15 text-red-300 border-red-700/40" : "bg-red-50 text-red-700 border-red-200";
   }
   return d ? "bg-green-500/15 text-green-300 border-green-700/40" : "bg-green-50 text-green-700 border-green-200";
-}
-
-const VALIDATION_TIERS = {
-  PASSED: {
-    card: (d) => d
-      ? "border-emerald-500/30 bg-gradient-to-br from-emerald-950/40 to-slate-800/60"
-      : "border-emerald-200 bg-gradient-to-br from-emerald-50 to-white",
-    icon: (d) => d ? "bg-emerald-500/20 ring-1 ring-emerald-500/30" : "bg-emerald-100 ring-1 ring-emerald-200",
-    iconColor: (d) => d ? "text-emerald-400" : "text-emerald-600",
-    badge: (d) => d ? "bg-emerald-500/15 text-emerald-300 border-emerald-600/40" : "bg-emerald-100 text-emerald-800 border-emerald-200",
-    dot: (d) => d ? "bg-emerald-400" : "bg-emerald-500",
-    score: (d) => d ? "text-emerald-300" : "text-emerald-700",
-    message: () => "Quality score 100 — no data quality issues detected.",
-  },
-  WARNING: {
-    card: (d) => d
-      ? "border-amber-500/30 bg-gradient-to-br from-amber-950/35 to-slate-800/60"
-      : "border-amber-200 bg-gradient-to-br from-amber-50 to-white",
-    icon: (d) => d ? "bg-amber-500/20 ring-1 ring-amber-500/30" : "bg-amber-100 ring-1 ring-amber-200",
-    iconColor: (d) => d ? "text-amber-400" : "text-amber-600",
-    badge: (d) => d ? "bg-amber-500/15 text-amber-300 border-amber-600/40" : "bg-amber-100 text-amber-800 border-amber-200",
-    dot: (d) => d ? "bg-amber-400" : "bg-amber-500",
-    score: (d) => d ? "text-amber-300" : "text-amber-700",
-    message: (totalIssues, categoriesAffected) =>
-      `Quality score reduced by ${totalIssues.toLocaleString()} issue${totalIssues === 1 ? "" : "s"} across ${categoriesAffected} categor${categoriesAffected === 1 ? "y" : "ies"}. Review before reporting.`,
-  },
-  FAILED: {
-    card: (d) => d
-      ? "border-red-500/30 bg-gradient-to-br from-red-950/40 to-slate-800/60"
-      : "border-red-200 bg-gradient-to-br from-red-50 to-white",
-    icon: (d) => d ? "bg-red-500/20 ring-1 ring-red-500/30" : "bg-red-100 ring-1 ring-red-200",
-    iconColor: (d) => d ? "text-red-400" : "text-red-600",
-    badge: (d) => d ? "bg-red-500/15 text-red-300 border-red-600/40" : "bg-red-100 text-red-800 border-red-200",
-    dot: (d) => d ? "bg-red-400" : "bg-red-500",
-    score: (d) => d ? "text-red-300" : "text-red-700",
-    message: (totalIssues, categoriesAffected) =>
-      `Critical validation failures detected — ${totalIssues.toLocaleString()} issue${totalIssues === 1 ? "" : "s"} across ${categoriesAffected} categor${categoriesAffected === 1 ? "y" : "ies"}.`,
-  },
-};
-
-function ValidationBanner({ d, status, qualityScore, totalIssues, categoriesAffected }) {
-  const tier = VALIDATION_TIERS[status] || VALIDATION_TIERS.WARNING;
-
-  return (
-    <div
-      className={`rounded-xl border p-4 sm:p-5 ${tier.card(d)}`}
-      data-mc-chart-export="Validation Status"
-    >
-      <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-        <div className={`shrink-0 inline-flex flex-col items-center justify-center w-16 h-16 rounded-2xl ${tier.icon(d)}`}>
-          <span className={`text-2xl font-bold tabular-nums leading-none ${tier.score(d)}`}>
-            {qualityScore}
-          </span>
-          <span className={`text-[9px] font-semibold uppercase tracking-wider mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
-            / 100
-          </span>
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 mb-1">
-            <h3 className={`text-base font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
-              Data Validation
-            </h3>
-            <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${tier.badge(d)}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${tier.dot(d)}`} />
-              {status}
-            </span>
-          </div>
-          <p className={`text-sm leading-relaxed ${d ? "text-slate-400" : "text-slate-600"}`}>
-            {status === "PASSED"
-              ? tier.message()
-              : tier.message(totalIssues, categoriesAffected)}
-          </p>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 function MetricTile({ d, label, value, accent, sub }) {
@@ -173,12 +96,37 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
   const breakdown = dataQuality.issueBreakdown || [];
   const totalRows = dataQuality.totalRows || 0;
   const totalIssues = dataQuality.totalIssues || 0;
-  const validationStatus = dataQuality.validationStatus || "PASSED";
-  const qualityScore = dataQuality.qualityScore ?? (totalIssues === 0 ? 100 : 0);
-  const [expandedKey, setExpandedKey] = useState(null);
+  const [expandedKeys, setExpandedKeys] = useState(() => new Set());
+
+  const toggleExpanded = (key) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const categoriesWithIssues = breakdown.filter((item) => item.count > 0).length;
   const issueRate = totalRows > 0 ? ((totalIssues / totalRows) * 100).toFixed(1) : "0.0";
+
+  const missingDataColumns = {
+    template: "1fr auto",
+    headers: [
+      { key: "timestamp", label: "Timestamp", className: "" },
+      { key: "lane", label: "Lane", className: "w-24 text-center" },
+    ],
+    cells: (row, dark) => (
+      <>
+        <span className={`font-mono font-medium leading-none truncate pr-3 ${dark ? "text-slate-200" : "text-slate-700"}`}>
+          {formatMcQualityRowLabel(row)}
+        </span>
+        <span className={`w-24 text-center ${dark ? "text-slate-400" : "text-slate-500"}`}>
+          {row.lane != null ? `Lane ${row.lane}` : row.missingTimestamp ? "All" : "—"}
+        </span>
+      </>
+    ),
+  };
 
   const standardColumns = {
     template: "1fr auto auto auto",
@@ -211,29 +159,15 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
   };
 
   const suddenColumns = {
-    template: "1fr auto auto auto",
+    template: "1fr auto auto",
     headers: [
       { key: "period", label: "Period", className: "" },
-      { key: "type", label: "Type", className: "w-20 text-center" },
       { key: "value", label: "Value", className: "w-24 text-right" },
       { key: "change", label: "Change %", className: "w-20 text-right" },
     ],
     cells: (row, dark) => (
       <>
         <span className={`font-mono font-medium pr-3 truncate ${dark ? "text-slate-200" : "text-slate-700"}`}>{row.label}</span>
-        <span className="w-20 text-center">
-          <span
-            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${dark ? "text-slate-100" : "text-slate-900"}`}
-            style={{
-              borderColor: row.type === "spike" ? RISE.solid : DROP.solid,
-              backgroundImage: row.type === "spike"
-                ? `linear-gradient(135deg, ${RISE.gradStart} 0%, ${RISE.gradEnd} 100%)`
-                : `linear-gradient(135deg, ${DROP.gradStart} 0%, ${DROP.gradEnd} 100%)`,
-            }}
-          >
-            {row.type === "spike" ? "↑ Rise" : "↓ Drop"}
-          </span>
-        </span>
         <span className={`w-24 text-right font-mono font-semibold tabular-nums ${dark ? "text-slate-100" : "text-slate-800"}`}>
           {row.value.toLocaleString()}
         </span>
@@ -272,7 +206,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
       key: "missing_data",
       title: "Missing Data",
       rows: dataQuality.missingDataRows || [],
-      columns: standardColumns,
+      columns: missingDataColumns,
     },
     {
       key: "negative_values",
@@ -319,14 +253,6 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
 
   return (
     <div className="space-y-4">
-      <ValidationBanner
-        d={d}
-        status={validationStatus}
-        qualityScore={qualityScore}
-        totalIssues={totalIssues}
-        categoriesAffected={categoriesWithIssues}
-      />
-
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-mc-chart-export="Data Quality Summary">
         <MetricTile
           d={d}
@@ -363,7 +289,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           <div>
             <p className={`text-xs font-bold uppercase tracking-wider ${d ? "text-slate-400" : "text-slate-500"}`}>Issue Breakdown</p>
             <p className={`text-[11px] mt-0.5 ${d ? "text-slate-500" : "text-slate-400"}`}>
-              Click a category with issues to expand row-level details below it.
+              Click categories with issues to expand row-level details — multiple can stay open at once.
             </p>
           </div>
           {totalIssues > 0 && (
@@ -378,21 +304,17 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
             const barPct = totalIssues > 0 ? (issue.count / totalIssues) * 100 : 0;
             const sharePct = totalIssues > 0 ? ((issue.count / totalIssues) * 100).toFixed(0) : "0";
             const color = categoryColor(issue.key, d);
-            const chipCls = issueChipCls(
-              issue.count,
-              d,
-              issue.key === "missing_data" ? "missing" : "default",
-            );
+            const chipCls = issueChipCls(issue.count, d, "default");
             const section = detailByKey[issue.key];
-            const isExpanded = expandedKey === issue.key;
+            const isExpanded = expandedKeys.has(issue.key);
             const hasDetails = issue.count > 0;
 
             return (
               <div key={issue.key}>
                 <div
                   className={`group ${hasDetails ? "cursor-pointer" : ""}`}
-                  onClick={hasDetails ? () => setExpandedKey(isExpanded ? null : issue.key) : undefined}
-                  onKeyDown={hasDetails ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpandedKey(isExpanded ? null : issue.key); } } : undefined}
+                  onClick={hasDetails ? () => toggleExpanded(issue.key) : undefined}
+                  onKeyDown={hasDetails ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleExpanded(issue.key); } } : undefined}
                   role={hasDetails ? "button" : undefined}
                   tabIndex={hasDetails ? 0 : undefined}
                 >

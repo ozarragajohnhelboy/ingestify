@@ -169,13 +169,17 @@ export default function AppToolsSideNav({
 
   return (
     <aside
-      className={`fixed inset-y-0 left-0 z-[55] flex flex-col overflow-hidden border-r transition-[width] duration-200 ease-out ${
+      className={`fixed inset-y-0 left-0 z-[55] flex flex-col overflow-x-hidden overflow-y-hidden border-r transition-[width] duration-200 ease-out ${
         d ? "border-[#1e3052] bg-[#081020]" : "border-[#c5d0de] bg-[#f0f4f9]"
       }`}
       style={{ width }}
       aria-label="Main navigation"
     >
-      <div className={`flex shrink-0 items-center px-2.5 pb-4 ${open ? "pt-5" : "pt-3"}`}>
+      <div
+        className={`flex shrink-0 items-center pb-4 ${
+          open ? "px-3.5 pt-5" : "justify-center px-2 pt-3"
+        }`}
+      >
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
@@ -202,7 +206,12 @@ export default function AppToolsSideNav({
         ) : null}
       </div>
 
-      <nav className="flex flex-col gap-2.5 overflow-y-auto px-2.5" aria-label="Workspaces">
+      <nav
+        className={`flex min-h-0 flex-col gap-2.5 ${
+          open ? "overflow-y-auto px-3.5" : "overflow-hidden px-2"
+        }`}
+        aria-label="Workspaces"
+      >
         {items.map((item) => {
           const active = item.id === activeId;
           const Icon = ICONS[item.id] || IconPanel;
@@ -213,27 +222,29 @@ export default function AppToolsSideNav({
               title={item.title}
               aria-current={active ? "page" : undefined}
               onClick={() => onSelect(item.id)}
-              className={`group flex items-center gap-3 rounded-xl px-2.5 py-3 text-left transition-colors ${
-                open ? "" : "justify-center"
-              } ${
-                active
-                  ? d
-                    ? "bg-blue-600/20 text-blue-200"
-                    : "bg-blue-100/80 text-blue-800"
-                  : d
-                    ? "text-slate-400 hover:bg-[#0f1c30] hover:text-slate-100"
-                    : "text-slate-600 hover:bg-[#e4ebf4] hover:text-slate-900"
+              className={`group flex max-w-full items-center py-3 text-left transition-colors ${
+                open
+                  ? `gap-3 rounded-xl px-2.5 ${
+                      active
+                        ? d
+                          ? "bg-blue-600/20 text-blue-200"
+                          : "bg-blue-100/80 text-blue-800"
+                        : d
+                          ? "text-slate-400 hover:bg-[#0f1c30] hover:text-slate-100"
+                          : "text-slate-600 hover:bg-[#e4ebf4] hover:text-slate-900"
+                    }`
+                  : "justify-center self-center px-0"
               }`}
             >
               <span
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${
                   active
                     ? d
                       ? "bg-blue-600/30 text-blue-200"
                       : "bg-blue-100 text-blue-800"
                     : d
-                      ? "bg-[#0a1525] text-slate-300 group-hover:text-slate-100"
-                      : "bg-[#e4ebf4] text-slate-600 group-hover:text-slate-900"
+                      ? "bg-[#0a1525] text-slate-300 group-hover:bg-[#0f1c30] group-hover:text-slate-100"
+                      : "bg-[#e4ebf4] text-slate-600 group-hover:bg-[#d8e1ed] group-hover:text-slate-900"
                 }`}
               >
                 <Icon className="h-5 w-5" />
@@ -256,31 +267,31 @@ export default function AppToolsSideNav({
       </nav>
 
       <div
-        className={`mt-auto flex shrink-0 border-t ${
-          open
-            ? "flex-col items-stretch justify-center gap-2.5 px-3 py-3"
-            : "h-14 items-center justify-center px-2"
-        } ${d ? "border-[#1e3052]" : "border-[#c5d0de]"}`}
+        className={`mt-auto flex h-14 shrink-0 items-center ${
+          open ? "gap-2 px-3.5" : "justify-center overflow-hidden px-2"
+        }`}
       >
-        {open ? (
-          <>
-            {userName ? (
-              <span
-                className={`flex h-9 w-full min-w-0 items-center justify-center rounded-full border px-3 text-center text-xs font-semibold leading-none ${
-                  d
-                    ? "border-[#1e3052] bg-[#0a1525] text-slate-100"
-                    : "border-[#c5d0de] bg-[#e4ebf4] text-slate-800"
+        {open && userName ? (
+          <div className="min-w-0 flex-1" title={userTitle || userName}>
+            <div
+              className={`truncate text-sm font-semibold leading-snug ${
+                d ? "text-slate-100" : "text-slate-800"
+              }`}
+            >
+              {userName}
+            </div>
+            {userTitle ? (
+              <div
+                className={`mt-0.5 truncate text-xs leading-snug ${
+                  d ? "text-slate-400" : "text-slate-500"
                 }`}
-                title={userTitle || userName}
               >
-                <span className="truncate">{userName}</span>
-              </span>
+                {userTitle}
+              </div>
             ) : null}
-            <ThemeModeToggle d={d} onToggle={onToggleTheme} />
-          </>
-        ) : (
-          <ThemeModeToggle d={d} onToggle={onToggleTheme} compact />
-        )}
+          </div>
+        ) : null}
+        <ThemeModeToggle d={d} onToggle={onToggleTheme} compact />
       </div>
     </aside>
   );
