@@ -22,7 +22,7 @@ jobs:
     env: &deploy_env
       DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
-      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'github-deploy' }}
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER }}
       RUN_MIGRATIONS: ${{ vars.RUN_MIGRATIONS }}
     steps: &deploy_steps
       - name: Validate environment variables
@@ -51,6 +51,10 @@ jobs:
 
       - name: Sync app to server
         run: |
+          # 1. Run the remote directory creation command explicitly first
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "mkdir -p \"${DEPLOY_APP_DIR}\""
+          
+          # 2. Run a clean, standard rsync command without the messy --rsync-path flag
           rsync -avz --delete \
             --exclude '.git/' \
             --exclude '.github/' \
@@ -58,9 +62,8 @@ jobs:
             --exclude '.pytest_cache/' \
             --exclude '__pycache__/' \
             --exclude '.vscode/' \
-            --exclude '.env' \
+            --exclude '.env/' \
             -e "ssh -o StrictHostKeyChecking=no" \
-            --rsync-path="mkdir -p \${DEPLOY_APP_DIR} && rsync" \
             ./ "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}:${DEPLOY_APP_DIR}/"
 
       - name: Write .env on server from environment secret
