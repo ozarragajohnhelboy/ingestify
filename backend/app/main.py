@@ -111,7 +111,7 @@ app.include_router(ad_router.router)
 async def health_check():
     return {
         "status": "ok",
-        "service": "bt-upload-app",
+        "service": "ingestify-app",
         "auth_method": _auth_method,
         "database_plotting": bool((settings.database_url or "").strip()),
     }

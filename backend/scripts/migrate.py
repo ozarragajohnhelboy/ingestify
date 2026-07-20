@@ -1,5 +1,5 @@
 """
-Apply bt-upload-app PostgreSQL schema (create missing tables, rename legacy columns, seed refs).
+Apply ingestify-app PostgreSQL schema (create missing tables, rename legacy columns, seed refs).
 
   python backend/scripts/migrate.py           # in-place upgrade (safe for local / UAT)
   python backend/scripts/migrate.py --reset   # drop app tables first (destructive dev rebuild)
@@ -50,7 +50,7 @@ from app.services.db_schema_migrate import (
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Apply bt-upload-app DB schema migrations.")
+    parser = argparse.ArgumentParser(description="Apply ingestify-app DB schema migrations.")
     parser.add_argument(
         "--reset",
         action="store_true",
