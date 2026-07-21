@@ -17,5 +17,14 @@ describe("chunkPlotItems", () => {
 
   it("returns empty for empty input", () => {
     expect(chunkPlotItems([])).toEqual([]);
+    expect(chunkPlotItems(null)).toEqual([]);
+  });
+
+  it("falls back to default size for invalid chunk sizes", () => {
+    const items = Array.from({ length: 3 }, (_, i) => ({ id: i }));
+    expect(chunkPlotItems(items, 0)).toEqual([items]);
+    expect(chunkPlotItems(items, Number.NaN)).toEqual([items]);
+    // Negative sizes floor to a non-positive number, then clamp to 1.
+    expect(chunkPlotItems(items, -5)).toEqual([[{ id: 0 }], [{ id: 1 }], [{ id: 2 }]]);
   });
 });

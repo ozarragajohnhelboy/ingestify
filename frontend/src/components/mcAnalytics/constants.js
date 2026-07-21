@@ -92,17 +92,17 @@ export const CLASS_PALETTE_LIGHT = ["#2563eb","#059669","#d97706","#7c3aed","#e1
 /** Cheddar-orange sudden shift palette — keep in sync across volume + quality views */
 export const SUDDEN_SHIFT_COLORS = {
   rise: {
-    solid: "#f97316",
+    solid: "#fb923c",
     gradStart: "#fdba74",
-    gradEnd: "#f97316",
+    gradEnd: "#fb923c",
     gradStartAlpha: "rgba(253,186,116,0.95)",
-    gradEndAlpha: "rgba(249,115,22,0.95)",
+    gradEndAlpha: "rgba(251,146,60,0.95)",
   },
   drop: {
     solid: "#ea580c",
-    gradStart: "#fb923c",
+    gradStart: "#f97316",
     gradEnd: "#ea580c",
-    gradStartAlpha: "rgba(251,146,60,0.95)",
+    gradStartAlpha: "rgba(249,115,22,0.95)",
     gradEndAlpha: "rgba(234,88,12,0.95)",
   },
 };

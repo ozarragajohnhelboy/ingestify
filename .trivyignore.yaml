@@ -13,3 +13,10 @@ misconfigurations:
     paths:
       - "deploy/apache/Dockerfile"
     statement: httpd master needs root for privileged ports and keytab; workers drop to apache
+
+secrets:
+  # Local/dev Apache TLS material is gitignored and mounted at deploy time only.
+  - id: private-key
+    paths:
+      - "deploy/apache/ssl/server.key"
+    statement: local TLS private key for Apache; not committed (see .gitignore)

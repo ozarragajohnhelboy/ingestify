@@ -12,6 +12,7 @@ import {
   chartYAxisDomain,
 } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
+import { formatSignedPctChange } from "../../lib/formatSignedPct.js";
 import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
 
 const MAX_INTERVALS_PER_VIEW = 12;
@@ -126,7 +127,7 @@ export default function McVolumeOverTimeChart({
           >
             ⚠ {anomaly.type === "flatline"
               ? `Flatline: flat at 0 for ${anomaly.length} interval${anomaly.length === 1 ? "" : "s"}`
-              : `${anomaly.type === "spike" ? "Spike" : "Drop"}: ${anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → ${anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()} (${anomaly.pctChange > 0 ? "+" : ""}${anomaly.pctChange}%)`}
+              : `${anomaly.type === "spike" ? "Spike" : "Drop"}: ${anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → ${anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()} (${formatSignedPctChange(anomaly.change, anomaly.pctChange)})`}
           </p>
         )}
       </div>
@@ -530,7 +531,7 @@ export default function McVolumeOverTimeChart({
                       className="font-bold tabular-nums"
                       style={{ color: anomaly.type === "spike" ? RISE.solid : DROP.solid }}
                     >
-                      {anomaly.change > 0 ? "+" : ""}{anomaly.pctChange}%
+                      {formatSignedPctChange(anomaly.change, anomaly.pctChange)}
                     </div>
                   </>
                 )}

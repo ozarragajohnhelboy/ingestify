@@ -79,7 +79,7 @@ function mixedUploadMessage(kinds) {
 export async function routeHomeUpload(items) {
   const usable = (items || []).filter((item) => item?.file);
   if (!usable.length) {
-    return { ok: false, reason: "empty", message: "No files were selected." };
+    return { ok: false, reason: "empty", message: "The selected folder is empty." };
   }
 
   const syncKinds = new Map();

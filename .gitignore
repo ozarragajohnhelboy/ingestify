@@ -6,6 +6,8 @@ backend/.coverage
 backend/tests/bt-upload-stress-testing/last_run.json
 backend/.venv/
 backend/venv/
+.venv/
+venv/
 *.pyc
 .env
 .env.local
@@ -14,6 +16,7 @@ node_modules/
 frontend/dist/
 frontend/coverage/
 auth-server/coverage/
+reports/
 .DS_Store
 deploy/apache/keytab/*.keytab
 deploy/apache/krb5.conf

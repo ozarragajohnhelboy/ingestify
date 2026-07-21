@@ -13,6 +13,10 @@ const COVERAGE_INCLUDE = [
   "src/lib/uploadConstants.js",
   "src/lib/btFolderValidation.js",
   "src/lib/homeUploadRouter.js",
+  "src/lib/formatSignedPct.js",
+  "src/lib/btVolumeAnomalies.js",
+  "src/lib/plotBulkChunks.js",
+  "src/components/mcAnalytics/constants.js",
 ];
 
 export default defineConfig({

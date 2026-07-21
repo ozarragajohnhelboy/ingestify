@@ -18,6 +18,11 @@ describe("deriveAdDomain", () => {
   it("falls back when DN is too short", () => {
     expect(deriveAdDomain("DC=only")).toBe("ONE-NDS");
   });
+
+  it("falls back when DN has no DC components", () => {
+    expect(deriveAdDomain("OU=Users,O=Example")).toBe("ONE-NDS");
+    expect(deriveAdDomain("")).toBe("ONE-NDS");
+  });
 });
 
 describe("ntlmDomainControllerUrl", () => {
@@ -38,17 +43,32 @@ describe("ntlmDomainControllerUrl", () => {
       "ldap://dc.test:389/DC=test,DC=local"
     );
   });
+
+  it("handles nullish ldap url", () => {
+    expect(ntlmDomainControllerUrl(null, "DC=test,DC=local")).toBe("/DC=test,DC=local");
+    expect(ntlmDomainControllerUrl(undefined, "DC=test,DC=local")).toBe("/DC=test,DC=local");
+  });
 });
 
 describe("ldapEscape", () => {
   it("escapes RFC 4515 special characters", () => {
     expect(ldapEscape('user*(test)\\')).toBe("user\\2a\\28test\\29\\5c");
   });
+
+  it("escapes null bytes", () => {
+    expect(ldapEscape("a\0b")).toBe("a\\00b");
+  });
 });
 
 describe("parseCorsOrigins", () => {
   it("splits and trims origins", () => {
     expect(parseCorsOrigins("http://a, http://b ")).toEqual(["http://a", "http://b"]);
+  });
+
+  it("returns empty list for blank input", () => {
+    expect(parseCorsOrigins("")).toEqual([]);
+    expect(parseCorsOrigins(null)).toEqual([]);
+    expect(parseCorsOrigins(" , , ")).toEqual([]);
   });
 });
 
@@ -60,6 +80,7 @@ describe("parseBearerToken", () => {
   it("returns null for missing header", () => {
     expect(parseBearerToken("")).toBeNull();
     expect(parseBearerToken("Token abc")).toBeNull();
+    expect(parseBearerToken(null)).toBeNull();
   });
 });
 
@@ -71,6 +92,11 @@ describe("resolveLoginUserDn", () => {
   it("builds UPN from sAMAccountName", () => {
     expect(resolveLoginUserDn("jdoe", "dc.test.local")).toBe("jdoe@test.local");
   });
+
+  it("handles blank username and host", () => {
+    expect(resolveLoginUserDn("", "dc.test.local")).toBe("@test.local");
+    expect(resolveLoginUserDn("jdoe", null)).toBe("jdoe@");
+  });
 });
 
 describe("userFromJwtPayload", () => {
@@ -79,6 +105,16 @@ describe("userFromJwtPayload", () => {
       username: "jdoe",
       name: "jdoe",
       email: "",
+    });
+  });
+
+  it("keeps provided name and email", () => {
+    expect(
+      userFromJwtPayload({ username: "jdoe", name: "Jane Doe", email: "jane@example.com" })
+    ).toEqual({
+      username: "jdoe",
+      name: "Jane Doe",
+      email: "jane@example.com",
     });
   });
 });

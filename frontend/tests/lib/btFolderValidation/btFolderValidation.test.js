@@ -324,4 +324,11 @@ describe("validateAllPlottableCsvs", () => {
     expect(results).toHaveLength(1);
     expect(results[0].ok).toBe(true);
   });
+
+  it("returns empty results when nothing is plottable", async () => {
+    const { results } = await validateAllPlottableCsvs([
+      { relativePath: "readme.txt", file: new File(["x"], "readme.txt") },
+    ]);
+    expect(results).toEqual([]);
+  });
 });
