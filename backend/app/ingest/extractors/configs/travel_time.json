@@ -1,0 +1,39 @@
+{
+  "id": "travel_time",
+  "deliverable_type": "Travel Time",
+  "priority": 60,
+  "any_of_headers": [
+    "travel_time",
+    "tt",
+    "run_time"
+  ],
+  "default_metric": "Speed Observation",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "timestamp",
+      "start_time",
+      "obs_timestamp"
+    ],
+    "value": [
+      "travel_time",
+      "tt",
+      "run_time",
+      "value"
+    ],
+    "segment": [
+      "segment",
+      "segment_id",
+      "corridor"
+    ],
+    "direction": [
+      "direction"
+    ],
+    "project_id": [
+      "project_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ]
+  }
+}

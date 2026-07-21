@@ -1,0 +1,55 @@
+{
+  "id": "traffix_tmc",
+  "deliverable_type": "Traffix",
+  "priority": 85,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "intid",
+    "nbl",
+    "nbt",
+    "nbr",
+    "sbl",
+    "sbt",
+    "sbr",
+    "ebl",
+    "ebt",
+    "ebr",
+    "wbl",
+    "wbt",
+    "wbr"
+  ],
+  "forbidden_headers": [
+    "date",
+    "time"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "intersection_int_id": [
+      "intid"
+    ],
+    "movement": [
+      "movement"
+    ],
+    "project_id": [
+      "project_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ],
+    "wide_value_columns": [
+      "NBL",
+      "NBT",
+      "NBR",
+      "SBL",
+      "SBT",
+      "SBR",
+      "EBL",
+      "EBT",
+      "EBR",
+      "WBL",
+      "WBT",
+      "WBR"
+    ],
+    "wide_column_as": "movement"
+  }
+}

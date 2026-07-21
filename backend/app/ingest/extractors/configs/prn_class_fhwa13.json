@@ -1,0 +1,57 @@
+{
+  "id": "prn_class_fhwa13",
+  "deliverable_type": "PRN",
+  "priority": 90,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "station_id",
+    "time",
+    "fhwa1",
+    "fhwa13"
+  ],
+  "any_of_headers": [
+    "direction",
+    "lane",
+    "interval_min"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "time",
+      "interval",
+      "timestamp"
+    ],
+    "direction": [
+      "direction"
+    ],
+    "lane": [
+      "lane"
+    ],
+    "vehicle_class": [
+      "vehicle_class"
+    ],
+    "station_id": [
+      "station_id",
+      "site_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ],
+    "wide_value_columns": [
+      "FHWA1",
+      "FHWA2",
+      "FHWA3",
+      "FHWA4",
+      "FHWA5",
+      "FHWA6",
+      "FHWA7",
+      "FHWA8",
+      "FHWA9",
+      "FHWA10",
+      "FHWA11",
+      "FHWA12",
+      "FHWA13"
+    ],
+    "wide_column_as": "vehicle_class"
+  }
+}

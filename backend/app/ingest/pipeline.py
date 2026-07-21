@@ -1,0 +1,225 @@
+"""Generic deliverable ingestion pipeline.
+
+Upload → File Reader → Deliverable Detection → Extractor → Canonical Dataset
+→ Validation → Database
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.ingest.extractors.registry import ExtractorRegistry
+from app.ingest.loaders.star_schema import load_canonical_dataset
+from app.ingest.model.canonical import CanonicalDataset
+from app.ingest.readers import ReaderRegistry, RawWorkbook
+from app.ingest.validation import validate_dataset
+from app.services.project_identity import parse_project_code
+
+
+@dataclass(slots=True)
+class IngestResult:
+    ok: bool
+    filename: str
+    size_bytes: int
+    file_hash: str
+    project_code: str | None = None
+    deliv_type_name: str | None = None
+    parsed_format: str | None = None
+    extractor_id: str | None = None
+    confidence: float | None = None
+    ingest_id: str | None = None
+    study_id: str | None = None
+    fact_count: int | None = None
+    etl_status: str | None = None
+    etl_message: str | None = None
+    location_index: str | None = None
+    warnings: list[str] = field(default_factory=list)
+    error: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "uploaded_filename": self.filename,
+            "size_bytes": self.size_bytes,
+            "project_code": self.project_code,
+            "deliv_type_name": self.deliv_type_name,
+            "parsed_format": self.parsed_format,
+            "extractor_id": self.extractor_id,
+            "location_index": self.location_index,
+            "ingest_id": self.ingest_id,
+            "study_id": self.study_id,
+            "fact_count": self.fact_count,
+            "etl_status": self.etl_status,
+            "etl_message": self.etl_message,
+            "error": self.error,
+        }
+
+
+class IngestPipeline:
+    def __init__(
+        self,
+        *,
+        readers: ReaderRegistry | None = None,
+        extractors: ExtractorRegistry | None = None,
+    ) -> None:
+        self.readers = readers or ReaderRegistry()
+        self.extractors = extractors or ExtractorRegistry()
+
+    def read(self, filename: str, payload: bytes) -> RawWorkbook:
+        return self.readers.read(filename, payload)
+
+    def detect(self, workbook: RawWorkbook) -> dict[str, Any]:
+        ranked = self.extractors.rank(workbook)
+        if not ranked:
+            return {"ok": False, "error": "No matching deliverable extractor for table structure."}
+        extractor, confidence = ranked[0]
+        deliv_type = extractor.deliverable_type
+        # Legacy adapter's static type is a placeholder — prefer format-derived type when possible
+        if extractor.id == "legacy_parse_adapter" and workbook.payload:
+            try:
+                from app.deliverable.deliverable_parse import parse_deliverable_file
+
+                parsed = parse_deliverable_file(
+                    filename=workbook.filename,
+                    payload=workbook.payload,
+                    project_code_hint=None,
+                )
+                if parsed.deliv_type_name:
+                    deliv_type = parsed.deliv_type_name
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "extractor_id": extractor.id,
+            "deliv_type_name": deliv_type,
+            "confidence": confidence,
+            "parsed_format": workbook.source_kind,
+            "candidates": [
+                {"extractor_id": ext.id, "confidence": conf, "deliverable_type": ext.deliverable_type}
+                for ext, conf in ranked[:5]
+            ],
+        }
+
+    def extract(
+        self,
+        workbook: RawWorkbook,
+        *,
+        project_hint: str | None = None,
+        deliv_type_override: str | None = None,
+    ) -> tuple[CanonicalDataset, float, str]:
+        ranked = self.extractors.rank(workbook)
+        if not ranked:
+            raise ValueError("No matching deliverable extractor for table structure.")
+
+        errors: list[str] = []
+        for extractor, confidence in ranked:
+            try:
+                dataset = extractor.extract(workbook, project_hint=project_hint)
+            except Exception as exc:
+                errors.append(f"{extractor.id}: {exc}")
+                continue
+            if deliv_type_override:
+                dataset.metadata.deliverable_type = deliv_type_override
+            return dataset, confidence, extractor.id
+
+        detail = "; ".join(errors[:3]) if errors else "unknown error"
+        raise ValueError(f"All matching extractors failed. {detail}")
+
+    def run(
+        self,
+        db: Session,
+        *,
+        filename: str,
+        payload: bytes,
+        project_code: str | None,
+        created_by: str | None,
+        deliv_type_override: str | None = None,
+    ) -> IngestResult:
+        name = str(filename or "").strip()
+        file_hash = hashlib.sha256(payload).hexdigest().lower()
+        size = len(payload)
+        if not name:
+            return IngestResult(ok=False, filename="", size_bytes=size, file_hash=file_hash, error="Missing filename.")
+
+        try:
+            workbook = self.read(name, payload)
+            dataset, confidence, extractor_id = self.extract(
+                workbook,
+                project_hint=project_code,
+                deliv_type_override=deliv_type_override,
+            )
+            validation = validate_dataset(dataset)
+            if not validation.ok:
+                return IngestResult(
+                    ok=False,
+                    filename=name,
+                    size_bytes=size,
+                    file_hash=file_hash,
+                    extractor_id=extractor_id,
+                    confidence=confidence,
+                    error="; ".join(validation.errors),
+                    warnings=validation.warnings,
+                )
+
+            code = parse_project_code(project_code or dataset.metadata.project_id or name)
+            if not code:
+                return IngestResult(
+                    ok=False,
+                    filename=name,
+                    size_bytes=size,
+                    file_hash=file_hash,
+                    error="Could not resolve project code from Project ID or file contents.",
+                )
+
+            loaded = load_canonical_dataset(
+                db,
+                dataset=dataset,
+                filename=name,
+                file_hash=file_hash,
+                file_size=size,
+                created_by=created_by,
+                project_code=code,
+            )
+            return IngestResult(
+                ok=bool(loaded.get("ok")),
+                filename=name,
+                size_bytes=size,
+                file_hash=file_hash,
+                project_code=code,
+                deliv_type_name=dataset.metadata.deliverable_type,
+                parsed_format=dataset.source_format,
+                extractor_id=extractor_id,
+                confidence=confidence,
+                ingest_id=loaded.get("ingest_id"),
+                study_id=loaded.get("study_id"),
+                fact_count=loaded.get("fact_count"),
+                etl_status=loaded.get("status"),
+                etl_message=loaded.get("message"),
+                location_index=dataset.metadata.intersection_int_id or dataset.metadata.station_id,
+                warnings=validation.warnings,
+                error=None if loaded.get("ok") else loaded.get("message"),
+            )
+        except Exception as exc:
+            return IngestResult(
+                ok=False,
+                filename=name,
+                size_bytes=size,
+                file_hash=file_hash,
+                error=str(exc),
+            )
+
+
+# Module-level singleton for API layer
+_pipeline: IngestPipeline | None = None
+
+
+def get_pipeline(*, reload: bool = False) -> IngestPipeline:
+    """Return the shared ingest pipeline (reloads extractor configs when reload=True)."""
+    global _pipeline
+    if reload or _pipeline is None:
+        _pipeline = IngestPipeline()
+    return _pipeline

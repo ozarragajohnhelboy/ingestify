@@ -4,6 +4,7 @@ import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -26,46 +27,33 @@ def _cid(request: Request) -> str:
 
 
 class DimDelivTypeItem(BaseModel):
-    deliv_type_id: int
+    deliv_type_id: str
     deliv_type_name: str
     description: str | None = None
 
 
-class DimDelivIntervalTypeItem(BaseModel):
-    interval_type_id: int
-    interval_type_name: str
-
-
-class DimDelivDirectionItem(BaseModel):
-    direction_id: int
-    direction_name: str
-    description: str | None = None
-
-
-class DimDelivBinTypeItem(BaseModel):
-    bin_type_id: int
-    bin_category: str
-    bin_name: str
-    description: str | None = None
-
-
 class DeliverableDimensionsResponse(BaseModel):
-    deliv_types: list[DimDelivTypeItem]
-    interval_types: list[DimDelivIntervalTypeItem]
-    directions: list[DimDelivDirectionItem]
-    bin_types: list[DimDelivBinTypeItem]
+    deliv_types: list[DimDelivTypeItem] = Field(default_factory=list)
+    interval_types: list[dict] = Field(default_factory=list)
+    directions: list[dict] = Field(default_factory=list)
+    bin_types: list[dict] = Field(default_factory=list)
 
 
 class DeliverableUploadResult(BaseModel):
     ok: bool = True
-    deliv_id: str | None = None
     uploaded_filename: str
     size_bytes: int = 0
     project_code: str | None = None
     deliv_type_name: str | None = None
     parsed_format: str | None = None
+    extractor_id: str | None = None
     location_index: str | None = None
     movement_count: int | None = None
+    ingest_id: str | None = None
+    study_id: str | None = None
+    fact_count: int | None = None
+    etl_status: str | None = None
+    etl_message: str | None = None
     error: str | None = None
 
 
@@ -79,17 +67,16 @@ class DeliverableDetectResult(BaseModel):
     ok: bool = True
     uploaded_filename: str
     size_bytes: int = 0
-    deliv_type_id: int | None = None
     deliv_type_name: str | None = None
-    interval_type_id: int | None = None
     interval_type_name: str | None = None
-    bin_type_id: int | None = None
-    bin_type_label: str | None = None
-    direction_id: int | None = None
+    interval_minutes: int | None = None
     direction_name: str | None = None
     parsed_format: str | None = None
+    extractor_id: str | None = None
+    confidence: float | None = None
     location_index: str | None = None
     movement_count: int | None = None
+    row_count: int | None = None
     file_hash_sha256: str | None = None
     existing_count: int = 0
     is_previously_uploaded: bool = False
@@ -148,35 +135,9 @@ def get_deliverable_dimensions(
     request: Request,
     db: Session = Depends(get_db),
 ) -> DeliverableDimensionsResponse:
-    """Return lookup values for tbl_deliverable dimension tables."""
+    """Return deliverable type labels for manual template / UI."""
     payload = deliverable_store.get_deliverable_dimensions(db)
     return DeliverableDimensionsResponse(**payload)
-
-
-def _parse_file_dimension_overrides(raw: str) -> list[dict[str, str]] | None:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=400, detail="file_dimensions must be valid JSON.") from exc
-    if not isinstance(parsed, list):
-        raise HTTPException(status_code=400, detail="file_dimensions must be a JSON array.")
-    overrides: list[dict[str, str]] = []
-    for index, item in enumerate(parsed):
-        if not isinstance(item, dict):
-            raise HTTPException(
-                status_code=400,
-                detail=f"file_dimensions[{index}] must be an object.",
-            )
-        overrides.append(
-            {
-                key: str(item.get(key) or "")
-                for key in ("deliv_type_id", "interval_type_id", "bin_type_id", "direction_id")
-            }
-        )
-    return overrides
 
 
 @router.post("/detect", response_model=DeliverableDetectResponse)
@@ -187,7 +148,7 @@ async def detect_deliverable_files(
     project_code: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> DeliverableDetectResponse:
-    """Parse deliverable files and infer dimension values for the upload queue."""
+    """Parse deliverable files and infer metadata for the upload queue."""
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required.")
     if len(files) > _MAX_FILES:
@@ -257,7 +218,7 @@ def check_deliverable_duplicates_by_hash(
     payload: DeliverableDuplicateHashCheckRequest,
     db: Session = Depends(get_db),
 ) -> DeliverableDuplicateCheckResponse:
-    """Check queued deliverable file hashes against previously uploaded content."""
+    """Check queued deliverable file hashes against tbl_ingest_log."""
     if not payload.items:
         raise HTTPException(status_code=400, detail="At least one file hash is required.")
     if len(payload.items) > _MAX_FILES:
@@ -274,20 +235,31 @@ def check_deliverable_duplicates_by_hash(
     )
 
 
+@router.get("/template")
+@limiter.limit(_RL_READ)
+def download_deliverable_template(request: Request) -> Response:
+    """Download universal XLSX template (README + LOOKUPS + Data) for any deliverable type."""
+    from app.deliverable.manual_template_parse import manual_template_xlsx_bytes
+
+    payload = manual_template_xlsx_bytes()
+    return Response(
+        content=payload,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="deliverable_count_template.xlsx"'},
+    )
+
+
 @router.post("/upload", response_model=DeliverableUploadResponse)
 @limiter.limit(_RL_UPLOAD)
 async def upload_deliverable_files(
     request: Request,
     files: Annotated[list[UploadFile], File(...)],
     project_code: Annotated[str, Form()] = "",
-    deliv_type_id: Annotated[str, Form()] = "",
-    interval_type_id: Annotated[str, Form()] = "",
-    bin_type_id: Annotated[str, Form()] = "",
-    direction_id: Annotated[str, Form()] = "",
-    file_dimensions: Annotated[str, Form()] = "",
+    deliv_type_name: Annotated[str, Form()] = "",
+    file_overrides: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> DeliverableUploadResponse:
-    """Parse deliverable files and plot rows into tbl_deliverable (no GCS storage)."""
+    """Parse deliverable files and load into count-data star schema."""
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required.")
     if len(files) > _MAX_FILES:
@@ -305,6 +277,18 @@ async def upload_deliverable_files(
             )
         payloads.append((filename, payload))
 
+    per_file_types: list[str | None] = []
+    raw = (file_overrides or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if isinstance(item, dict):
+                        per_file_types.append(str(item.get("deliv_type_name") or "").strip() or None)
+        except json.JSONDecodeError:
+            pass
+
     created_by = getattr(request.state, "created_by", None)
     registered = deliverable_store.plot_deliverable_files(
         db,
@@ -312,11 +296,8 @@ async def upload_deliverable_files(
         files=payloads,
         created_by=created_by,
         request_id=_cid(request),
-        deliv_type_id=deliv_type_id,
-        interval_type_id=interval_type_id,
-        bin_type_id=bin_type_id,
-        direction_id=direction_id,
-        file_dimension_overrides=_parse_file_dimension_overrides(file_dimensions),
+        deliv_type_name=deliv_type_name.strip() or None,
+        file_type_overrides=per_file_types or None,
     )
     return DeliverableUploadResponse(
         registered=[DeliverableUploadResult(**row) for row in registered],

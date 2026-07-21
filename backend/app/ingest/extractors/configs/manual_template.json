@@ -1,0 +1,87 @@
+{
+  "id": "manual_template",
+  "deliverable_type": "Other Final Deliverable",
+  "priority": 90,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "obs_timestamp",
+    "value",
+    "deliverable_type",
+    "project_id"
+  ],
+  "any_of_headers": [
+    "movement_code",
+    "metric_name",
+    "class_code",
+    "interval_min"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "obs_timestamp",
+      "timestamp",
+      "interval",
+      "date_time"
+    ],
+    "value": [
+      "value",
+      "count",
+      "volume"
+    ],
+    "metric": [
+      "metric_name",
+      "metric"
+    ],
+    "movement": [
+      "movement_code",
+      "movement"
+    ],
+    "direction": [
+      "direction",
+      "dir",
+      "approach"
+    ],
+    "vehicle_class": [
+      "class_code",
+      "class",
+      "vehicle_class"
+    ],
+    "lane": [
+      "lane",
+      "lane_code",
+      "channel"
+    ],
+    "segment": [
+      "segment",
+      "segment_id"
+    ],
+    "project_id": [
+      "project_id",
+      "project",
+      "proj_id"
+    ],
+    "station_id": [
+      "station_id",
+      "station",
+      "site_id"
+    ],
+    "intersection_int_id": [
+      "intersection_int_id",
+      "intid",
+      "location_index"
+    ],
+    "location_on": [
+      "location_on",
+      "location",
+      "site_name"
+    ],
+    "interval_min": [
+      "interval_min",
+      "interval_minutes"
+    ],
+    "deliverable_type": [
+      "deliverable_type",
+      "type"
+    ]
+  }
+}

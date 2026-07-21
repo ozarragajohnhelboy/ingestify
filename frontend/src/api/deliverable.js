@@ -9,6 +9,21 @@ function correlationHeaders(requestId) {
 /**
  * @param {string | undefined} requestId
  */
+export async function fetchDeliverableTemplate(requestId) {
+  try {
+    const { data } = await api.get("/deliverable/template", {
+      headers: correlationHeaders(requestId),
+      responseType: "blob",
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
+ * @param {string | undefined} requestId
+ */
 export async function fetchDeliverableDimensions(requestId) {
   try {
     const { data } = await api.get("/deliverable/dimensions", {
@@ -78,12 +93,12 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
  * @param {string | undefined} requestId
  */
 export async function uploadDeliverableFiles(files, options = {}, requestId) {
-  const { project_code = "", file_dimensions = [] } = options;
+  const { project_code = "", file_overrides = [] } = options;
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
   }
-  form.append("file_dimensions", JSON.stringify(file_dimensions));
+  form.append("file_overrides", JSON.stringify(file_overrides));
   for (const file of files) {
     form.append("files", file, file.name);
   }

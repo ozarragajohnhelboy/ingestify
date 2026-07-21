@@ -1,0 +1,71 @@
+{
+  "id": "tmc_long",
+  "deliverable_type": "Turning Movement Count",
+  "priority": 70,
+  "any_of_headers": [
+    "movement",
+    "nbl",
+    "nbt",
+    "sbl",
+    "ebl",
+    "wbl",
+    "intid"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "timestamp",
+      "date_time",
+      "time",
+      "date"
+    ],
+    "value": [
+      "count",
+      "value",
+      "total",
+      "volume"
+    ],
+    "movement": [
+      "movement",
+      "movement_code",
+      "turn"
+    ],
+    "direction": [
+      "direction",
+      "approach"
+    ],
+    "project_id": [
+      "project_id",
+      "project"
+    ],
+    "intersection_int_id": [
+      "intid",
+      "intersection_int_id",
+      "location_index"
+    ],
+    "interval_min": [
+      "interval_min",
+      "interval_minutes"
+    ],
+    "wide_value_columns": [
+      "NBL",
+      "NBT",
+      "NBR",
+      "NUL",
+      "SBL",
+      "SBT",
+      "SBR",
+      "SUL",
+      "EBL",
+      "EBT",
+      "EBR",
+      "EUL",
+      "WBL",
+      "WBT",
+      "WBR",
+      "WUL"
+    ],
+    "wide_column_as": "movement"
+  }
+}

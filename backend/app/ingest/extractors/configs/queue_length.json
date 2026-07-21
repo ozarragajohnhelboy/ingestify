@@ -1,0 +1,47 @@
+{
+  "id": "queue_length",
+  "deliverable_type": "Queue Length",
+  "priority": 60,
+  "any_of_headers": [
+    "queue",
+    "queue_length",
+    "max_queue"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "timestamp",
+      "time",
+      "obs_timestamp"
+    ],
+    "value": [
+      "queue_length",
+      "max_queue",
+      "queue",
+      "value",
+      "count"
+    ],
+    "movement": [
+      "movement",
+      "approach"
+    ],
+    "direction": [
+      "direction",
+      "approach"
+    ],
+    "lane": [
+      "lane"
+    ],
+    "project_id": [
+      "project_id"
+    ],
+    "intersection_int_id": [
+      "intid",
+      "intersection_int_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ]
+  }
+}

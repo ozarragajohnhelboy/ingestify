@@ -168,7 +168,7 @@ def _deliv_type_from_filename(filename: str) -> str:
         return "Synchro"
     if "traffix" in lowered:
         return "Traffix"
-    if "parking" in lowered:
+    if "parking" in lowered or re.search(r"\bpkg\b", lowered):
         return "Parking"
     if "drone" in lowered:
         return "Drone"
@@ -1445,65 +1445,146 @@ def _parse_locations_list(
     )
 
 
+def _merge_parsed_deliverables(
+    parts: list[ParsedDeliverable],
+    *,
+    sheets: list[str],
+) -> ParsedDeliverable | None:
+    """Combine same-format sheet parses so every worksheet contributes rows."""
+    if not parts:
+        return None
+    if len(parts) == 1:
+        only = parts[0]
+        summary = dict(only.parse_summary or {})
+        if sheets:
+            summary.setdefault("sheet", sheets[0])
+            summary["sheets"] = sheets
+        only.parse_summary = summary
+        return only
+
+    base = parts[0]
+    all_rows: list[dict[str, Any]] = []
+    for part in parts:
+        for row in (part.parse_summary or {}).get("rows") or []:
+            if isinstance(row, dict):
+                all_rows.append(row)
+
+    rows_out, truncated = _truncate_rows(all_rows)
+    summary = dict(base.parse_summary or {})
+    summary["rows"] = rows_out
+    summary["row_count"] = len(all_rows)
+    summary["rows_truncated"] = truncated or bool(summary.get("rows_truncated"))
+    summary["sheets"] = sheets
+    if len(sheets) == 1:
+        summary["sheet"] = sheets[0]
+    elif "sheet" in summary and len(sheets) > 1:
+        # Multi-sheet: keep per-row sheet; drop misleading single-sheet summary key
+        summary.pop("sheet", None)
+
+    return ParsedDeliverable(
+        deliv_type_name=base.deliv_type_name,
+        project_code=base.project_code,
+        study_date=base.study_date,
+        interval=base.interval,
+        interval_minutes=base.interval_minutes,
+        bin_category=base.bin_category,
+        direction_name=base.direction_name,
+        direction_json=base.direction_json,
+        location_index=base.location_index,
+        parse_summary=summary,
+    )
+
+
 def _try_parse_workbook(wb, *, filename: str, project_hint: str | None) -> ParsedDeliverable | None:
-    # 1) Speed sheets (any sheet name if headers match)
+    # 1) Speed sheets — merge every matching sheet
+    speed_parts: list[ParsedDeliverable] = []
+    speed_sheets: list[str] = []
     for sheet_name in wb.sheetnames:
         rows = _sheet_matrix(wb[sheet_name])
         if _is_speed_sheet(rows):
             parsed = _parse_speed_sheet(rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name)
             if parsed:
-                return parsed
+                speed_parts.append(parsed)
+                speed_sheets.append(sheet_name)
+    if speed_parts:
+        return _merge_parsed_deliverables(speed_parts, sheets=speed_sheets)
 
-    # 2) Class workbook (movement tabs with FHWA columns)
+    # 2) Class workbook (movement tabs with FHWA columns) — already multi-sheet
     parsed_class = _parse_class_workbook(wb, filename=filename, project_hint=project_hint)
     if parsed_class:
         return parsed_class
 
-    # 3) ALG TMC Data - Total sheets (metadata + AM/NOON/PM movement grids)
+    # 3) ALG TMC Data - Total sheets
     sheet_order_tmc = []
     for candidate in ("Data - Total", "Data"):
         if candidate in wb.sheetnames:
             sheet_order_tmc.append(candidate)
     sheet_order_tmc.extend(name for name in wb.sheetnames if name not in sheet_order_tmc)
+    tmc_parts: list[ParsedDeliverable] = []
+    tmc_sheets: list[str] = []
     for sheet_name in sheet_order_tmc:
         rows = _sheet_matrix(wb[sheet_name])
         parsed = _parse_tmc_data_total(
             rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name
         )
         if parsed:
-            return parsed
+            tmc_parts.append(parsed)
+            tmc_sheets.append(sheet_name)
+    if tmc_parts:
+        return _merge_parsed_deliverables(tmc_parts, sheets=tmc_sheets)
 
-    # 4) ALG Date/Time/Channel/Volume|Class sheets
+    # 4) ALG Date/Time/Channel/Volume|Class sheets — merge all matching
+    alg_parts: list[ParsedDeliverable] = []
+    alg_sheets: list[str] = []
     for sheet_name in wb.sheetnames:
         rows = _sheet_matrix(wb[sheet_name])
         parsed = _parse_alg_channel_matrix(
             rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name
         )
         if parsed:
-            return parsed
+            alg_parts.append(parsed)
+            alg_sheets.append(sheet_name)
+    if alg_parts:
+        return _merge_parsed_deliverables(alg_parts, sheets=alg_sheets)
 
-    # 5) Totals / Synchro on named or first sheets
+    # 5) Totals / Synchro on named or first sheets — merge all matching of same family
     sheet_order = []
     for candidate in ("Totals", "Sheet1", "Traffic Data", "Data"):
         if candidate in wb.sheetnames:
             sheet_order.append(candidate)
     sheet_order.extend(name for name in wb.sheetnames if name not in sheet_order)
 
+    synchro_parts: list[ParsedDeliverable] = []
+    synchro_sheets: list[str] = []
+    totals_parts: list[ParsedDeliverable] = []
+    totals_sheets: list[str] = []
     for sheet_name in sheet_order:
         rows = _sheet_matrix(wb[sheet_name])
         parsed = _parse_synchro_matrix(rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name)
         if parsed:
-            return parsed
+            synchro_parts.append(parsed)
+            synchro_sheets.append(sheet_name)
+            continue
         parsed = _parse_totals_matrix(rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name)
         if parsed:
-            return parsed
+            totals_parts.append(parsed)
+            totals_sheets.append(sheet_name)
+    if synchro_parts:
+        return _merge_parsed_deliverables(synchro_parts, sheets=synchro_sheets)
+    if totals_parts:
+        return _merge_parsed_deliverables(totals_parts, sheets=totals_sheets)
 
-    # 6) Generic tabular capture from the first sheet with data
+    # 6) Generic tabular capture — merge every sheet with parseable data
+    generic_parts: list[ParsedDeliverable] = []
+    generic_sheets: list[str] = []
     for sheet_name in wb.sheetnames:
         rows = _sheet_matrix(wb[sheet_name])
         parsed = _parse_generic_matrix(rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name)
         if parsed:
-            return parsed
+            generic_parts.append(parsed)
+            generic_sheets.append(sheet_name)
+    if generic_parts:
+        return _merge_parsed_deliverables(generic_parts, sheets=generic_sheets)
 
     return None
 

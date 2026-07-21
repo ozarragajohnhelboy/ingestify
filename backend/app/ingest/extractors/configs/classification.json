@@ -1,0 +1,63 @@
+{
+  "id": "classification",
+  "deliverable_type": "ATR Volume",
+  "priority": 66,
+  "any_of_headers": [
+    "fhwa1",
+    "fhwa2",
+    "class_1",
+    "vehicle_class",
+    "class_code"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "timestamp",
+      "time",
+      "obs_timestamp"
+    ],
+    "value": [
+      "count",
+      "value",
+      "volume"
+    ],
+    "vehicle_class": [
+      "class_code",
+      "vehicle_class",
+      "class"
+    ],
+    "direction": [
+      "direction"
+    ],
+    "movement": [
+      "movement"
+    ],
+    "wide_value_columns": [
+      "FHWA1",
+      "FHWA2",
+      "FHWA3",
+      "FHWA4",
+      "FHWA5",
+      "FHWA6",
+      "FHWA7",
+      "FHWA8",
+      "FHWA9",
+      "FHWA10",
+      "FHWA11",
+      "FHWA12",
+      "FHWA13"
+    ],
+    "wide_column_as": "vehicle_class",
+    "project_id": [
+      "project_id"
+    ],
+    "station_id": [
+      "station_id",
+      "site_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ]
+  }
+}

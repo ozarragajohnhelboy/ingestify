@@ -1,0 +1,41 @@
+{
+  "id": "gap_study",
+  "deliverable_type": "Gap Studies",
+  "priority": 60,
+  "any_of_headers": [
+    "gap",
+    "gap_sec",
+    "headway"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "timestamp",
+      "time",
+      "obs_timestamp"
+    ],
+    "value": [
+      "gap",
+      "gap_sec",
+      "headway",
+      "value"
+    ],
+    "movement": [
+      "movement",
+      "approach"
+    ],
+    "direction": [
+      "direction"
+    ],
+    "project_id": [
+      "project_id"
+    ],
+    "intersection_int_id": [
+      "intid"
+    ],
+    "interval_min": [
+      "interval_min"
+    ]
+  }
+}

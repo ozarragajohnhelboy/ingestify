@@ -1,0 +1,278 @@
+"""Tabular file readers — format I/O only, no deliverable business logic."""
+
+from __future__ import annotations
+
+import csv
+import io
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+
+@dataclass(slots=True)
+class TableSheet:
+    name: str
+    headers: list[str]
+    rows: list[dict[str, str]]
+    raw_rows: list[list[str]] = field(default_factory=list)
+    preamble_rows: list[list[Any]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class RawWorkbook:
+    """Normalized multi-sheet tabular payload produced by any reader."""
+
+    sheets: list[TableSheet]
+    source_kind: str  # csv | excel | text | zip
+    filename: str
+    payload: bytes | None = None  # original bytes for specialized adapters
+    encoding_note: str | None = None
+
+    @property
+    def primary(self) -> TableSheet | None:
+        return self.sheets[0] if self.sheets else None
+
+    def header_set(self) -> set[str]:
+        headers: set[str] = set()
+        for sheet in self.sheets:
+            for h in sheet.headers:
+                headers.add(str(h or "").strip().lower())
+        return headers
+
+
+class FileReader(Protocol):
+    def can_read(self, filename: str, payload: bytes) -> bool: ...
+    def read(self, filename: str, payload: bytes) -> RawWorkbook: ...
+
+
+def _decode_text(payload: bytes) -> str:
+    if payload.startswith(b"\xff\xfe"):
+        return payload.decode("utf-16-le")
+    if payload.startswith(b"\xfe\xff"):
+        return payload.decode("utf-16-be")
+    if payload.startswith(b"\xef\xbb\xbf"):
+        return payload.decode("utf-8-sig")
+    try:
+        return payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload.decode("latin-1")
+
+
+_HEADER_HINTS = frozenset(
+    {
+        "date",
+        "time",
+        "interval",
+        "timestamp",
+        "obs_timestamp",
+        "volume",
+        "count",
+        "value",
+        "channel",
+        "lane",
+        "direction",
+        "movement",
+        "station_id",
+        "site_id",
+        "intid",
+        "project_id",
+        "class",
+        "fhwa",
+        "nbl",
+        "nbt",
+        "nbr",
+        "sbl",
+        "sbt",
+        "sbr",
+        "ebl",
+        "ebt",
+        "ebr",
+        "wbl",
+        "wbt",
+        "wbr",
+        "metric_name",
+        "deliverable_type",
+        "class_code",
+        "movement_code",
+    }
+)
+
+
+def _norm_cell(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _header_row_score(row: list[Any]) -> float:
+    cells = [_norm_cell(c) for c in row]
+    nonempty = [c for c in cells if c]
+    if len(nonempty) < 2:
+        return 0.0
+    hint_hits = 0.0
+    for cell in nonempty:
+        if cell in _HEADER_HINTS:
+            hint_hits += 2.0
+        elif any(h in cell for h in _HEADER_HINTS):
+            hint_hits += 1.0
+    # Prefer label-like rows (not mostly numeric)
+    numericish = sum(1 for c in nonempty if c.replace(".", "", 1).isdigit())
+    if numericish >= max(2, len(nonempty) // 2):
+        return 0.0
+    return hint_hits + (len(nonempty) * 0.15)
+
+
+def _pick_header_index(matrix: list[list[Any]]) -> int:
+    best_idx = 0
+    best_score = -1.0
+    scan = matrix[:50]
+    for i, row in enumerate(scan):
+        if not any(str(c or "").strip() for c in row):
+            continue
+        score = _header_row_score(row)
+        if score > best_score:
+            best_score = score
+            best_idx = i
+    if best_score > 0:
+        return best_idx
+    # Fallback: first non-empty row
+    for i, row in enumerate(scan):
+        if any(str(c or "").strip() for c in row):
+            return i
+    return 0
+
+
+def _rows_from_matrix(matrix: list[list[Any]], *, sheet_name: str = "Sheet1") -> TableSheet:
+    if not matrix:
+        return TableSheet(name=sheet_name, headers=[], rows=[], raw_rows=[])
+    header_idx = _pick_header_index(matrix)
+    preamble_rows = [list(row) for row in matrix[:header_idx]]
+    headers = [str(c or "").strip() for c in matrix[header_idx]]
+    # Deduplicate empty header names
+    seen: dict[str, int] = {}
+    clean_headers: list[str] = []
+    for h in headers:
+        key = h or "col"
+        n = seen.get(key, 0)
+        seen[key] = n + 1
+        clean_headers.append(key if n == 0 else f"{key}_{n}")
+    rows: list[dict[str, str]] = []
+    raw_rows: list[list[str]] = []
+    for raw in matrix[header_idx + 1 :]:
+        cells = [str(c if c is not None else "").strip() for c in raw]
+        raw_rows.append(cells)
+        if not any(cells):
+            continue
+        padded = cells + [""] * max(0, len(clean_headers) - len(cells))
+        rows.append({clean_headers[i]: padded[i] for i in range(len(clean_headers))})
+    return TableSheet(
+        name=sheet_name,
+        headers=clean_headers,
+        rows=rows,
+        raw_rows=raw_rows,
+        preamble_rows=preamble_rows,
+    )
+
+
+class CsvReader:
+    def can_read(self, filename: str, payload: bytes) -> bool:
+        return Path(filename).suffix.lower() in {".csv", ".tsv"}
+
+    def read(self, filename: str, payload: bytes) -> RawWorkbook:
+        text = _decode_text(payload)
+        dialect = csv.excel
+        try:
+            sample = text[:4096]
+            dialect = csv.Sniffer().sniff(sample, delimiters=",\t|;")
+        except csv.Error:
+            pass
+        reader = csv.reader(io.StringIO(text), dialect)
+        matrix = [list(row) for row in reader]
+        sheet = _rows_from_matrix(matrix, sheet_name=Path(filename).stem or "Sheet1")
+        return RawWorkbook(sheets=[sheet], source_kind="csv", filename=filename, payload=payload)
+
+
+class ExcelReader:
+    def can_read(self, filename: str, payload: bytes) -> bool:
+        return Path(filename).suffix.lower() in {".xlsx", ".xls", ".xlsm"}
+
+    def read(self, filename: str, payload: bytes) -> RawWorkbook:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(io.BytesIO(payload), read_only=True, data_only=True)
+        sheets: list[TableSheet] = []
+        for ws in wb.worksheets:
+            matrix: list[list[Any]] = []
+            for row in ws.iter_rows(values_only=True):
+                matrix.append(list(row))
+                if len(matrix) > 50000:
+                    break
+            sheets.append(_rows_from_matrix(matrix, sheet_name=ws.title))
+        wb.close()
+        return RawWorkbook(
+            sheets=sheets or [TableSheet(name="Sheet1", headers=[], rows=[])],
+            source_kind="excel",
+            filename=filename,
+            payload=payload,
+        )
+
+
+class TextReader:
+    """Line-oriented / fixed-width style files (PRN, Traffix, MetroCount)."""
+
+    def can_read(self, filename: str, payload: bytes) -> bool:
+        return Path(filename).suffix.lower() in {".txt", ".prn", ".dat"}
+
+    def read(self, filename: str, payload: bytes) -> RawWorkbook:
+        text = _decode_text(payload)
+        lines = text.splitlines()
+        # Try whitespace-delimited table first
+        matrix = [line.split() for line in lines if line.strip()]
+        sheet = _rows_from_matrix(matrix, sheet_name=Path(filename).stem or "Sheet1")
+        # Keep original lines for specialized extractors via extras on sheet name convention
+        sheet.raw_rows = [[line] for line in lines]
+        return RawWorkbook(
+            sheets=[sheet],
+            source_kind="text",
+            filename=filename,
+            payload=payload,
+            encoding_note="utf-8-or-latin1",
+        )
+
+
+class ZipReader:
+    def can_read(self, filename: str, payload: bytes) -> bool:
+        return Path(filename).suffix.lower() == ".zip" or payload[:2] == b"PK"
+
+    def read(self, filename: str, payload: bytes) -> RawWorkbook:
+        registry = ReaderRegistry()
+        sheets: list[TableSheet] = []
+        with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+            for info in zf.infolist():
+                if info.is_dir() or info.filename.startswith("__"):
+                    continue
+                inner = zf.read(info.filename)
+                reader = registry.resolve(info.filename, inner)
+                if reader is None:
+                    continue
+                book = reader.read(info.filename, inner)
+                for sheet in book.sheets:
+                    sheet.name = f"{info.filename}::{sheet.name}"
+                    sheets.append(sheet)
+        return RawWorkbook(sheets=sheets, source_kind="zip", filename=filename, payload=payload)
+
+
+class ReaderRegistry:
+    def __init__(self) -> None:
+        self._readers: list[FileReader] = [CsvReader(), ExcelReader(), TextReader(), ZipReader()]
+
+    def resolve(self, filename: str, payload: bytes) -> FileReader | None:
+        for reader in self._readers:
+            if reader.can_read(filename, payload):
+                return reader
+        return None
+
+    def read(self, filename: str, payload: bytes) -> RawWorkbook:
+        reader = self.resolve(filename, payload)
+        if reader is None:
+            raise ValueError(f"No file reader for {filename}")
+        return reader.read(filename, payload)
