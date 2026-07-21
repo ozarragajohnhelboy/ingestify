@@ -38,7 +38,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="BT Upload GCS Pub/Sub Push Worker",
+    title="Ingestify GCS Pub/Sub Push Worker",
     description="Receives Pub/Sub push notifications and plots GCS JSON/TRJ exports to PostgreSQL.",
     version="1.0.0",
     lifespan=lifespan,

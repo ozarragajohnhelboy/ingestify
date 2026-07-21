@@ -24,7 +24,7 @@ describe("auth routes", () => {
   it("GET /health returns ok", async () => {
     const res = await request(app).get("/health");
     expect(res.status).toBe(200);
-    expect(res.body.service).toBe("bt-upload-auth-server");
+    expect(res.body.service).toBe("ingestify-auth-server");
   });
 
   it("POST /api/auth/login rejects missing credentials", async () => {
