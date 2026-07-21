@@ -1,6 +1,6 @@
 # User Management — NTLM Seamless Login & Hybrid Access
 
-This document describes authentication and user identity in BT Upload App: office seamless login via **NTLM → JWT**, plus **hybrid access** for clients outside the office network (login page + admin-managed accounts).
+This document describes authentication and user identity in Ingestify App: office seamless login via **NTLM → JWT**, plus **hybrid access** for clients outside the office network (login page + admin-managed accounts).
 
 ---
 
