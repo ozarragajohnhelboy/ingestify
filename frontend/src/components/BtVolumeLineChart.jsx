@@ -25,8 +25,8 @@ import {
 } from "./BtLineChartShared.jsx";
 
 /** Card colors for Issues Review only (line overlays stay on BT_VIS_ANOMALY). */
-const SPIKE = { solid: "#f97316", gradStart: "#fdba74", gradEnd: "#f97316" };
-const DROP = { solid: "#ea580c", gradStart: "#fb923c", gradEnd: "#ea580c" };
+const SPIKE = { solid: "#fb923c", gradStart: "#fdba74", gradEnd: "#fb923c" };
+const DROP = { solid: "#ea580c", gradStart: "#f97316", gradEnd: "#ea580c" };
 const FLATLINE_DOT = "#ef4444";
 
 function BtVolumeLineChartLegend({ d, theme, hasMissing, hasRiseDrop, hasFlatline }) {
@@ -201,7 +201,7 @@ export function BtVolumeLineChart({
                   )}
                   {anomaly && anomaly.type !== "flatline" ? (
                     <p className="mt-1 text-[10px] font-semibold" style={{ color: BT_VIS_ANOMALY }}>
-                      {anomaly.type === "spike" ? "Spike" : "Drop"}: {anomaly.baseline} → {anomaly.nextLevel} ({anomaly.change > 0 ? "+" : ""}{anomaly.pctChange}%)
+                      {anomaly.type === "spike" ? "Spike" : "Drop"}: {anomaly.baseline} → {anomaly.nextLevel} ({anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%)
                     </p>
                   ) : null}
                   {anomaly && anomaly.type === "flatline" ? (
@@ -329,7 +329,7 @@ export function BtVolumeLineChart({
                         className="font-bold tabular-nums"
                         style={{ color: isSpike ? SPIKE.solid : DROP.solid }}
                       >
-                        {anomaly.change > 0 ? "+" : ""}{anomaly.pctChange}%
+                        {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
                       </div>
                     </>
                   )}

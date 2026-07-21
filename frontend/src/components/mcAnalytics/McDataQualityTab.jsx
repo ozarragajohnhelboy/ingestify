@@ -175,7 +175,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           className="w-20 text-right font-bold tabular-nums"
           style={{ color: row.type === "spike" ? RISE.solid : DROP.solid }}
         >
-          {row.pctChange > 0 ? "+" : ""}{row.pctChange}%
+          {row.change > 0 ? "+" : "-"}{row.pctChange}%
         </span>
       </>
     ),

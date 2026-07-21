@@ -126,7 +126,7 @@ export default function McVolumeOverTimeChart({
           >
             ⚠ {anomaly.type === "flatline"
               ? `Flatline: flat at 0 for ${anomaly.length} interval${anomaly.length === 1 ? "" : "s"}`
-              : `${anomaly.type === "spike" ? "Spike" : "Drop"}: ${anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → ${anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()} (${anomaly.pctChange > 0 ? "+" : ""}${anomaly.pctChange}%)`}
+              : `${anomaly.type === "spike" ? "Spike" : "Drop"}: ${anomaly.baseline?.toLocaleString?.() ?? anomaly.baseline} → ${anomaly.nextLevel?.toLocaleString?.() ?? anomaly.value?.toLocaleString?.()} (${anomaly.change > 0 ? "+" : "-"}${anomaly.pctChange}%)`}
           </p>
         )}
       </div>
@@ -530,7 +530,7 @@ export default function McVolumeOverTimeChart({
                       className="font-bold tabular-nums"
                       style={{ color: anomaly.type === "spike" ? RISE.solid : DROP.solid }}
                     >
-                      {anomaly.change > 0 ? "+" : ""}{anomaly.pctChange}%
+                      {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
                     </div>
                   </>
                 )}
