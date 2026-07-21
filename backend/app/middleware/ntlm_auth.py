@@ -195,7 +195,7 @@ def _session_secret() -> str:
     bind_pw = (settings.ad_bind_password or "").strip()
     if bind_pw:
         return hashlib.sha256(f"bt-ntlm:{bind_pw}".encode()).hexdigest()
-    return "bt-upload-ntlm-dev-only"
+    return "ingestify-ntlm-dev-only"
 
 
 def _sign_session(username: str) -> str:

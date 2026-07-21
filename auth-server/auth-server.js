@@ -320,7 +320,7 @@ app.get("/api/auth/me", (req, res) => {
 });
 
 // ── Health ────────────────────────────────────────────────────────────────────
-app.get("/health", (_req, res) => res.json({ status: "ok", service: "bt-upload-auth-server" }));
+app.get("/health", (_req, res) => res.json({ status: "ok", service: "ingestify-auth-server" }));
 
 if (require.main === module) {
   app.listen(PORT, () => {
