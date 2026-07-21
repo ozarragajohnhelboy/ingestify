@@ -41,7 +41,11 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
   const onPickFolder = async (e) => {
     const list = Array.from(e.target.files || []);
     e.target.value = "";
-    if (!list.length) return;
+    // onChange fires for an empty folder; cancel usually skips onChange entirely.
+    if (!list.length) {
+      setError("The selected folder is empty.");
+      return;
+    }
     const items = list.map((file) => ({
       file,
       relativePath: file.webkitRelativePath || file.name,
@@ -90,6 +94,15 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     for (const dirEntry of dirEntries) {
       const collected = await collectFilesFromDropDirectory(dirEntry, `${dirEntry.name}/`);
       allItems.push(...collected);
+    }
+    if (!allItems.length) {
+      const name = dirEntries[0]?.name;
+      setError(
+        name
+          ? `The selected folder "${name}" is empty.`
+          : "The selected folder is empty.",
+      );
+      return;
     }
     await runRouting(allItems);
   };
