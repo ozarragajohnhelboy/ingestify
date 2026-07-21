@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { formatMcQualityRowLabel } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
+import { formatSignedPctChange } from "../../lib/formatSignedPct.js";
 import McIntervalCoveragePanel from "./McIntervalCoveragePanel.jsx";
 
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
@@ -175,7 +176,7 @@ export default function McDataQualityTab({ d, theme, dataQuality, suddenShiftMet
           className="w-20 text-right font-bold tabular-nums"
           style={{ color: row.type === "spike" ? RISE.solid : DROP.solid }}
         >
-          {row.change > 0 ? "+" : "-"}{row.pctChange}%
+          {formatSignedPctChange(row.change, row.pctChange)}
         </span>
       </>
     ),

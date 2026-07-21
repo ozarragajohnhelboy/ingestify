@@ -26,6 +26,12 @@ describe("resolveGcsAppendPath", () => {
     expect(resolveGcsAppendPath("\\Cars\\26-99234.csv", taken)).toBe("Cars/26-99234.csv");
   });
 
+  it("treats nullish object names as empty paths", () => {
+    const taken = new Set();
+    expect(resolveGcsAppendPath(null, taken)).toBe("");
+    expect(resolveGcsAppendPath(undefined, taken)).toBe("");
+  });
+
   it("handles root-level filenames without extension", () => {
     const taken = new Set(["readme"]);
     expect(resolveGcsAppendPath("readme", taken)).toBe("readme(1)");

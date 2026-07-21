@@ -18,6 +18,11 @@ describe("blobNameForUpload", () => {
   it("normalizes backslashes", () => {
     expect(blobNameForUpload("prefix", "Cars\\a.csv")).toBe("prefix/Cars/a.csv");
   });
+
+  it("uses object path alone when prefix is blank", () => {
+    expect(blobNameForUpload("  ", "/Cars/a.csv")).toBe("Cars/a.csv");
+    expect(blobNameForUpload("", "Cars/a.csv")).toBe("Cars/a.csv");
+  });
 });
 
 describe("uploadDiffNeedsReview", () => {
@@ -28,12 +33,23 @@ describe("uploadDiffNeedsReview", () => {
   it("is true when overwrites exist", () => {
     expect(uploadDiffNeedsReview({ overwrites: [{ object_name: "a.csv" }] })).toBe(true);
   });
+
+  it("is false for nullish diff", () => {
+    expect(uploadDiffNeedsReview(null)).toBe(false);
+    expect(uploadDiffNeedsReview(undefined)).toBe(false);
+  });
 });
 
 describe("defaultOverwriteSelection", () => {
   it("selects all overwrite paths", () => {
     const diff = { overwrites: [{ object_name: "a.csv" }, { object_name: "b.csv" }] };
     expect([...defaultOverwriteSelection(diff)]).toEqual(["a.csv", "b.csv"]);
+  });
+
+  it("returns empty set when overwrites missing", () => {
+    expect([...defaultOverwriteSelection(null)]).toEqual([]);
+    expect([...defaultOverwriteSelection({})]).toEqual([]);
+    expect([...defaultOverwriteSelection({ overwrites: [] })]).toEqual([]);
   });
 });
 
@@ -70,6 +86,12 @@ describe("filterUploadItemsForReview", () => {
     const diff = { new_files: [], overwrites: [{ object_name: "a.csv" }] };
     const { tasks } = filterUploadItemsForReview(rows, diff, new Set(), { appendMode: true });
     expect(tasks.map((r) => r.generatedPath)).toEqual(["a.csv", "b.csv"]);
+  });
+
+  it("treats missing new_files/overwrites as empty lists", () => {
+    const { tasks, skipped } = filterUploadItemsForReview(rows, {}, new Set());
+    expect(tasks.map((r) => r.generatedPath)).toEqual(["a.csv", "b.csv"]);
+    expect(skipped).toHaveLength(0);
   });
 });
 

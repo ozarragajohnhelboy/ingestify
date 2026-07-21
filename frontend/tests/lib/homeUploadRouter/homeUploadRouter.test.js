@@ -52,18 +52,41 @@ describe("routeHomeUpload", () => {
     if (!result.ok) expect(result.reason).toBe("unsupported");
   });
 
-  it("rejects mixed BT and metrocount batches", async () => {
+  it("rejects mixed BT, metrocount, and TRJ together", async () => {
     const csv = new File(["a,b"], "26-360050-001.csv", { type: "text/csv" });
     const txt = new File(["x"], "00011394.txt", { type: "text/plain" });
+    const trj = new File(["trj"], "a.trj");
     const result = await routeHomeUpload([
       { file: csv, relativePath: csv.name },
       { file: txt, relativePath: txt.name },
+      { file: trj, relativePath: trj.name },
     ]);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.reason).toBe("mixed");
-      expect(result.kinds).toEqual(expect.arrayContaining(["bt", "metrocount"]));
+      expect(result.message).toMatch(/one source type/i);
+      expect(result.kinds).toEqual(expect.arrayContaining(["bt", "metrocount", "trj"]));
     }
+  });
+
+  it("rejects mixed BT and TRJ", async () => {
+    const csv = new File(["a,b"], "26-360050-001.csv", { type: "text/csv" });
+    const trj = new File(["trj"], "a.trj");
+    const result = await routeHomeUpload([
+      { file: csv, relativePath: csv.name },
+      { file: trj, relativePath: trj.name },
+    ]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("mixed");
+      expect(result.message).toMatch(/BT Manual counts with TRJ/i);
+    }
+  });
+
+  it("rejects empty selection when items lack file handles", async () => {
+    const result = await routeHomeUpload([{ relativePath: "a.csv" }]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("empty");
   });
 
   it("rejects mixed trj and metrocount", async () => {

@@ -18,6 +18,7 @@ import {
   missingCellText,
   negativeValueText,
 } from "../lib/btVisualColors.js";
+import { formatSignedPctChange } from "../lib/formatSignedPct.js";
 import {
   BtLineChartBrush,
   BtLineChartXAxis,
@@ -201,7 +202,7 @@ export function BtVolumeLineChart({
                   )}
                   {anomaly && anomaly.type !== "flatline" ? (
                     <p className="mt-1 text-[10px] font-semibold" style={{ color: BT_VIS_ANOMALY }}>
-                      {anomaly.type === "spike" ? "Spike" : "Drop"}: {anomaly.baseline} → {anomaly.nextLevel} ({anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%)
+                      {anomaly.type === "spike" ? "Spike" : "Drop"}: {anomaly.baseline} → {anomaly.nextLevel} ({formatSignedPctChange(anomaly.change, anomaly.pctChange)})
                     </p>
                   ) : null}
                   {anomaly && anomaly.type === "flatline" ? (
@@ -329,7 +330,7 @@ export function BtVolumeLineChart({
                         className="font-bold tabular-nums"
                         style={{ color: isSpike ? SPIKE.solid : DROP.solid }}
                       >
-                        {anomaly.change > 0 ? "+" : "-"}{anomaly.pctChange}%
+                        {formatSignedPctChange(anomaly.change, anomaly.pctChange)}
                       </div>
                     </>
                   )}

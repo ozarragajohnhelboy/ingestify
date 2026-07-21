@@ -50,4 +50,9 @@ describe("sha256HexOfFiles", () => {
     const hashes = await sha256HexOfFiles([badFile]);
     expect(hashes).toEqual([""]);
   });
+
+  it("treats nullish file lists as empty", async () => {
+    expect(await sha256HexOfFiles(null)).toEqual([]);
+    expect(await sha256HexOfFiles(undefined)).toEqual([]);
+  });
 });

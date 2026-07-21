@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildBtVolumeAnomalyChart, detectSuddenEdges } from "@/lib/btVolumeAnomalies.js";
+import {
+  buildBtVolumeAnomalyChart,
+  buildGapSpans,
+  buildGapSpansForAllNull,
+  detectSuddenEdges,
+} from "@/lib/btVolumeAnomalies.js";
 
 describe("btVolumeAnomalies", () => {
   it("detects a sudden drop between consecutive intervals", () => {
@@ -22,6 +27,38 @@ describe("btVolumeAnomalies", () => {
     expect(anomalies.some((a) => a.type === "drop" && a.baseline === 90 && a.nextLevel === 15)).toBe(true);
   });
 
+  it("detects a sudden spike and keeps the stronger of close duplicates", () => {
+    const points = [20, 22, 21, 120, 125, 24].map((value, index) => ({
+      index,
+      label: `t${index}`,
+      value,
+    }));
+    const anomalies = detectSuddenEdges(points);
+    expect(anomalies.some((a) => a.type === "spike")).toBe(true);
+  });
+
+  it("applies high-baseline spike thresholds", () => {
+    const points = [400, 400, 400, 700, 400].map((value, index) => ({
+      index,
+      label: `t${index}`,
+      value,
+    }));
+    const anomalies = detectSuddenEdges(points);
+    expect(anomalies.some((a) => a.type === "spike" && a.baseline === 400)).toBe(true);
+  });
+
+  it("keeps the larger jump when two same-type edges are adjacent", () => {
+    const points = [30, 30, 200, 210, 30].map((value, index) => ({
+      index,
+      label: `t${index}`,
+      value,
+    }));
+    const anomalies = detectSuddenEdges(points);
+    const spikes = anomalies.filter((a) => a.type === "spike");
+    expect(spikes.length).toBeGreaterThanOrEqual(1);
+    expect(spikes.some((a) => a.absChange >= 170)).toBe(true);
+  });
+
   it("does not treat null gaps as fake zero spikes", () => {
     const chart = buildBtVolumeAnomalyChart(
       ["06:00", "06:15", "06:30", "06:45", "07:00"],
@@ -41,6 +78,14 @@ describe("btVolumeAnomalies", () => {
     expect(chart.data).toHaveLength(4);
     expect(chart.data[2].count).toBeNull();
     expect(chart.gapSpans.length).toBeGreaterThan(0);
+    expect(chart.data[0].label).toBe("06:00");
+  });
+
+  it("returns an empty anomaly payload for short series", () => {
+    const chart = buildBtVolumeAnomalyChart(["06:00", "06:15"], [10, 12]);
+    expect(chart.anomalies).toEqual([]);
+    expect(chart.changeSegments).toEqual([]);
+    expect(chart.data).toHaveLength(2);
   });
 
   it("flags flatline after volume with two consecutive zeros (PRN 2-bin concept)", () => {
@@ -51,6 +96,7 @@ describe("btVolumeAnomalies", () => {
     const flats = chart.anomalies.filter((a) => a.type === "flatline");
     expect(flats.length).toBe(1);
     expect(flats[0].length).toBe(2);
+    expect(chart.flatSegments).toHaveLength(1);
   });
 
   it("does not flag a single zero after volume as flatline", () => {
@@ -59,5 +105,39 @@ describe("btVolumeAnomalies", () => {
       [40, 35, 38, 0, 42],
     );
     expect(chart.anomalies.some((a) => a.type === "flatline")).toBe(false);
+  });
+
+  it("builds mid-series and trailing gap spans", () => {
+    const mid = buildGapSpans([
+      { label: "a", count: 1 },
+      { label: "b", count: null },
+      { label: "c", count: 2 },
+    ]);
+    expect(mid).toEqual([{ x1: "a", x2: "c" }]);
+
+    const trailing = buildGapSpans([
+      { label: "a", count: 1 },
+      { label: "b", count: null },
+      { label: "c", count: null },
+    ]);
+    expect(trailing).toEqual([{ x1: "a", x2: "c" }]);
+  });
+
+  it("builds all-null multi-series gap spans", () => {
+    expect(buildGapSpansForAllNull([{ label: "a", x: 1 }], [])).toEqual([]);
+    const spans = buildGapSpansForAllNull(
+      [
+        { label: "a", cars: 1, bikes: 1 },
+        { label: "b", cars: null, bikes: null },
+        { label: "c", cars: 2, bikes: null },
+        { label: "d", cars: null, bikes: null },
+        { label: "e", cars: null, bikes: null },
+      ],
+      ["cars", "bikes"],
+    );
+    expect(spans).toEqual([
+      { x1: "a", x2: "c" },
+      { x1: "c", x2: "e" },
+    ]);
   });
 });

@@ -114,6 +114,8 @@ jobs:
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
             --ignorefile /src/.trivyignore.yaml \
+            --skip-dirs /src/.venv,/src/venv,/src/backend/.venv,/src/backend/venv,/src/frontend/node_modules,/src/auth-server/node_modules,/src/frontend/coverage,/src/auth-server/coverage,/src/node_modules,/src/backend/.pytest_cache,/src/reports \
+            --timeout 15m \
             --format json \
             --output /src/reports/trivy.json \
             --exit-code 0
