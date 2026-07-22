@@ -146,7 +146,7 @@ class AsyncpgDatabaseWorker:
             max_size=self._max_conn,
             command_timeout=self._command_timeout_s,
             server_settings={
-                "application_name": "bt_upload_ingestify_worker",
+                "application_name": "ingestify_worker",
                 "statement_timeout": str(self._statement_timeout_ms),
                 "lock_timeout": str(self._lock_timeout_ms),
                 "synchronous_commit": self._synchronous_commit,

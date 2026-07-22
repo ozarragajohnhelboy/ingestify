@@ -1,7 +1,7 @@
 {
-  "name": "bt-upload-auth-server",
+  "name": "ingestify-auth-server",
   "version": "1.0.0",
-  "description": "NTLM → LDAP → JWT auth gateway for BT Upload App",
+  "description": "NTLM → LDAP → JWT auth gateway for Ingestify App",
   "main": "auth-server.js",
   "scripts": {
     "start": "node auth-server.js",

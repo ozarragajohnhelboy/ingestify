@@ -55,10 +55,10 @@ async def lifespan(app: FastAPI):
                     logger.info("Startup: seeded %d dim_vehicle_type row(s)", seeded)
             except Exception as exc:
                 logger.warning("Startup: dim_vehicle_type seed skipped: %s", exc)
-        logger.info("BT Upload App startup — database plotting enabled")
+        logger.info("Ingestify App startup — database plotting enabled")
     else:
         logger.warning(
-            "BT Upload App startup — database plotting DISABLED "
+            "Ingestify App startup — database plotting DISABLED "
             "(set DATABASE_URL or GCS_KEY_FILE + DB_SECRET_NAME for Docker)"
         )
 
@@ -70,11 +70,11 @@ async def lifespan(app: FastAPI):
     yield
 
     stop_ingestify_runtime(app)
-    logger.info("BT Upload App shutdown")
+    logger.info("Ingestify App shutdown")
 
 
 app = FastAPI(
-    title="BT Upload App API",
+    title="Ingestify App API",
     description="Upload full folder contents to GCS (emulator or production).",
     version="1.0.0",
     lifespan=lifespan,
