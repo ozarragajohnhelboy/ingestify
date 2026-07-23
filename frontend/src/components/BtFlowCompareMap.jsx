@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Circle,
   GoogleMap,
+  Marker,
   OverlayView,
   useJsApiLoader,
 } from "@react-google-maps/api";
@@ -31,12 +32,11 @@ import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 
 const FLOW_COMPARE_HELP_LINES = [
-  "Select a Location to zoom and auto-place a pin once (picking it again focuses that pin; All locations only zooms).",
-  "Click the map to add numbered pins (001, 002, …). Deleted middle codes are reused next.",
+  "Select a Location to zoom and auto-place a pin once.",
+  "Click the map to add numbered pins.",
   "Drag a pin to reposition it on the map.",
-  "Use the yellow person (Street View) to look at a street. Press Pin here to drop a pin; the button hides until you move to another spot.",
-  "The blue circle is the data radius — pins outside it won't load data. Adjust it next to Clear.",
-  "After Clear or moving a pin, use Undo to restore the previous state.",
+  "Use the yellow person (Street View) for the full street view.",
+  "The blue circle is the data radius — pins outside it won't load data.",
   "Choose a Period and Flow Type(s) to load traffic data.",
   "Click a pin to view its TMC details.",
   "Select two or more adjacent pins to use Iterate.",
@@ -91,6 +91,7 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
 const MAP_MIN_HEIGHT_PX = 520;
 /** Comparison % badges only show at this zoom or closer (higher number = more zoomed in). */
 const COMPARISON_BADGE_MIN_ZOOM = 14;
+
 const MAP_OPTIONS = {
   disableDefaultUI: false,
   zoomControl: true,
@@ -98,6 +99,8 @@ const MAP_OPTIONS = {
   streetViewControl: true,
   mapTypeControl: true,
   fullscreenControl: true,
+  clickableIcons: false,
+  gestureHandling: "greedy",
 };
 
 const PIN_W = 40;
@@ -655,6 +658,70 @@ function ComparisonBadge({ badge, labelFor, d }) {
   );
 }
 
+const PIN_LEGEND_ITEMS = [
+  { color: "#2563eb", label: "Has data" },
+  { color: "#eab308", label: "No matching data" },
+  { color: "#d97706", label: "Selected (Iterate)" },
+  { color: "#9ca3af", label: "Out of data radius" },
+];
+
+function MapLegend({ theme, d }) {
+  const [open, setOpen] = useState(true);
+
+  const panelBg = d ? "rgba(10, 21, 37, 0.78)" : "rgba(255, 255, 255, 0.82)";
+  const shellCls = `overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
+    d ? "border-[#1e3052] ring-black/20" : "border-slate-200 ring-black/5"
+  }`;
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={`${shellCls} flex items-center gap-1.5 px-3 py-2 text-[11px] font-semibold ${theme.text}`}
+        style={{ pointerEvents: "auto", background: panelBg }}
+        title="Show legend"
+      >
+        <span aria-hidden>◔</span>
+        Legend
+      </button>
+    );
+  }
+
+  return (
+    <div
+      className={`${shellCls} w-[10.5rem]`}
+      style={{ pointerEvents: "auto", background: panelBg }}
+    >
+      <div className={`flex items-center justify-between border-b px-3 py-1.5 ${d ? "border-[#1e3052]" : "border-slate-100"}`}>
+        <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textSub}`}>Legend</span>
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          className={`rounded px-1 text-[11px] leading-none transition-colors ${
+            d ? "text-slate-400 hover:bg-[#1e3052] hover:text-slate-200" : "text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+          }`}
+          title="Hide legend"
+        >
+          ✕
+        </button>
+      </div>
+      <ul className="space-y-1.5 px-3 py-2">
+        {PIN_LEGEND_ITEMS.map((item) => (
+          <li key={item.label} className={`flex items-center gap-2 text-[11px] leading-tight ${theme.text}`}>
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/20"
+              style={{ background: item.color }}
+              aria-hidden
+            />
+            {item.label}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function MapIteratePanel({ iteratePairs, selectedCount, theme, d }) {
   const [minimized, setMinimized] = useState(false);
 
@@ -841,12 +908,20 @@ function ProjectLocationSelect({
         disabled={disabled || !locations.length}
         onChange={(e) => onSelect(e.target.value)}
         aria-label="Project location"
+        title={
+          selectedKey && selectedKey !== ALL_LOCATIONS_KEY
+            ? locationDropdownLabel(
+              projectId,
+              locations.find((loc) => locationRowKey(loc) === selectedKey),
+            )
+            : "All locations"
+        }
       >
         <option value={ALL_LOCATIONS_KEY}>All locations</option>
         {locations.map((loc) => {
           const rowKey = locationRowKey(loc);
           return (
-            <option key={rowKey} value={rowKey}>
+            <option key={rowKey} value={rowKey} title={locationDropdownLabel(projectId, loc)}>
               {locationDropdownLabel(projectId, loc)}
             </option>
           );
@@ -880,6 +955,282 @@ function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
   );
 }
 
+const SIDEBAR_PREVIEW_MIN_H = 150;
+const STREET_PREVIEW_RADIUS_M = 80;
+const SIDEBAR_MAP_CHROME_STYLE_ID = "bt-sidebar-map-hide-chrome";
+
+function ensureSidebarMapChromeHidden() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(SIDEBAR_MAP_CHROME_STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = SIDEBAR_MAP_CHROME_STYLE_ID;
+  // Hide Google attribution/legal chrome inside the compact sidebar map/preview only.
+  style.textContent = `
+.bt-sidebar-map-chrome .gm-style-cc,
+.bt-sidebar-map-chrome .gmnoprint,
+.bt-sidebar-map-chrome .gm-iv-address,
+.bt-sidebar-map-chrome .gm-bundled-control,
+.bt-sidebar-map-chrome button[title="Keyboard shortcuts"],
+.bt-sidebar-map-chrome button[aria-label="Report a problem"],
+.bt-sidebar-map-chrome button[aria-label="Map Data"],
+.bt-sidebar-map-chrome a[href*="terms"],
+.bt-sidebar-map-chrome a[href*="report"],
+.bt-sidebar-map-chrome a[target="_blank"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+`;
+  document.head.appendChild(style);
+}
+
+/** Live sidebar preview panorama — must be hidden before main pegman SV opens. */
+const sidebarStreetPreviewRef = { current: null };
+
+function hideSidebarStreetPreview() {
+  const pano = sidebarStreetPreviewRef.current;
+  if (!pano) return;
+  try {
+    pano.setVisible?.(false);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Compact live Street View for one pin (Maps JS only — no Street View Static API).
+ * Unmounted while main pegman Street View is open so the two never run together.
+ */
+function PinStreetPreview({ lat, lng, d }) {
+  const containerRef = useRef(null);
+  const [status, setStatus] = useState("loading");
+
+  useEffect(() => {
+    ensureSidebarMapChromeHidden();
+  }, []);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !window.google?.maps?.StreetViewPanorama) return undefined;
+
+    let cancelled = false;
+    let panorama = null;
+    setStatus("loading");
+
+    const request = { location: { lat, lng }, radius: STREET_PREVIEW_RADIUS_M };
+    const outdoor = window.google.maps.StreetViewSource?.OUTDOOR;
+    if (outdoor) request.source = outdoor;
+
+    const service = new window.google.maps.StreetViewService();
+    service.getPanorama(request, (data, svStatus) => {
+      if (cancelled || !containerRef.current) return;
+      if (svStatus !== "OK" || !data?.location?.latLng) {
+        setStatus("unavailable");
+        return;
+      }
+
+      const pos = data.location.latLng;
+      panorama = new window.google.maps.StreetViewPanorama(containerRef.current, {
+        position: pos,
+        pov: { heading: 34, pitch: 0 },
+        zoom: 0,
+        visible: true,
+        disableDefaultUI: true,
+        linksControl: false,
+        panControl: false,
+        zoomControl: false,
+        addressControl: false,
+        fullscreenControl: false,
+        motionTracking: false,
+        motionTrackingControl: false,
+        enableCloseButton: false,
+        clickToGo: false,
+        scrollwheel: false,
+      });
+      sidebarStreetPreviewRef.current = panorama;
+      setStatus("ok");
+      window.requestAnimationFrame(() => {
+        try {
+          window.google?.maps?.event?.trigger(panorama, "resize");
+        } catch {
+          // ignore
+        }
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      if (sidebarStreetPreviewRef.current === panorama) {
+        sidebarStreetPreviewRef.current = null;
+      }
+      try {
+        panorama?.setVisible?.(false);
+      } catch {
+        // ignore
+      }
+      panorama = null;
+      if (el) el.innerHTML = "";
+    };
+  }, [lat, lng]);
+
+  return (
+    <div className="bt-sidebar-map-chrome relative h-full w-full overflow-hidden rounded-lg">
+      <div ref={containerRef} className="h-full w-full" aria-label="Street View preview" />
+      {status === "loading" ? (
+        <div
+          className={`pointer-events-none absolute inset-0 flex items-center justify-center text-xs ${
+            d ? "bg-[#0a1525]/85 text-slate-400" : "bg-white/85 text-slate-500"
+          }`}
+        >
+          Loading Street View…
+        </div>
+      ) : null}
+      {status === "unavailable" ? (
+        <div
+          className={`absolute inset-0 flex items-center justify-center px-3 text-center text-xs leading-snug ${
+            d ? "bg-[#0a1525] text-slate-400" : "bg-slate-50 text-slate-500"
+          }`}
+        >
+          No Street View near this pin
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Mini map that tracks the yellow pegman while the main view is in Street View. */
+function StreetViewLocatorMiniMap({ position, theme, d }) {
+  useEffect(() => {
+    ensureSidebarMapChromeHidden();
+  }, []);
+
+  if (!position) {
+    return (
+      <div className={`flex h-full items-center justify-center px-3 text-center text-xs ${theme.textSub}`}>
+        Move in Street View to update location
+      </div>
+    );
+  }
+
+  return (
+    <div className="bt-sidebar-map-chrome h-full w-full overflow-hidden rounded-lg">
+      <GoogleMap
+        mapContainerStyle={{ width: "100%", height: "100%" }}
+        center={position}
+        zoom={17}
+        options={{
+          disableDefaultUI: true,
+          gestureHandling: "none",
+          keyboardShortcuts: false,
+          clickableIcons: false,
+          draggable: false,
+          scrollwheel: false,
+          disableDoubleClickZoom: true,
+          mapTypeControl: false,
+          streetViewControl: false,
+          fullscreenControl: false,
+          zoomControl: false,
+        }}
+      >
+        <Marker
+          position={position}
+          icon={
+            window.google?.maps?.SymbolPath
+              ? {
+                  path: window.google.maps.SymbolPath.CIRCLE,
+                  scale: 8,
+                  fillColor: "#facc15",
+                  fillOpacity: 1,
+                  strokeColor: "#ca8a04",
+                  strokeWeight: 2,
+                }
+              : undefined
+          }
+          title="Street View location"
+        />
+      </GoogleMap>
+    </div>
+  );
+}
+
+function SidebarContextPreview({
+  pins,
+  labels,
+  pinDisplayNames,
+  previewPinId,
+  onPreviewPinChange,
+  streetViewOpen,
+  streetViewPos,
+  mapsReady,
+  theme,
+  d,
+}) {
+  const selectCls = `w-full max-w-[4.75rem] rounded-lg border px-2 py-1 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
+  const previewPin = pins.find((p) => p.id === previewPinId) || pins[0] || null;
+  const pinCodeLabel = (pin) => {
+    if (!pin) return "";
+    return resolvePinLocDisplay(pinDisplayNames?.[pin.id], labels?.[pin.id]) || labels?.[pin.id] || "—";
+  };
+
+  return (
+    <section className="flex h-full min-h-0 flex-col gap-2">
+      <div className="flex shrink-0 items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] ${
+              d ? "bg-amber-500/15 text-amber-300" : "bg-amber-100 text-amber-700"
+            }`}
+            aria-hidden
+          >
+            {streetViewOpen ? "◎" : "👁"}
+          </span>
+          <span className={`truncate text-[11px] font-bold uppercase tracking-wider ${theme.text}`}>
+            {streetViewOpen ? "Your location" : "Street preview"}
+          </span>
+        </div>
+        {!streetViewOpen && pins.length > 1 ? (
+          <select
+            className={selectCls}
+            value={previewPin?.id || ""}
+            onChange={(e) => onPreviewPinChange(e.target.value)}
+            aria-label="Pin for Street View preview"
+          >
+            {pins.map((pin) => (
+              <option key={pin.id} value={pin.id}>
+                {pinCodeLabel(pin)}
+              </option>
+            ))}
+          </select>
+        ) : null}
+      </div>
+
+      <div
+        className={`min-h-0 flex-1 overflow-hidden rounded-xl border shadow-inner ${
+          d ? "border-[#1e3052] bg-[#071120]" : "border-slate-200 bg-slate-100"
+        }`}
+        style={{ minHeight: SIDEBAR_PREVIEW_MIN_H }}
+      >
+        {!mapsReady ? (
+          <div className={`flex h-full items-center justify-center text-xs ${theme.textSub}`}>
+            Loading…
+          </div>
+        ) : streetViewOpen ? (
+          <StreetViewLocatorMiniMap position={streetViewPos} theme={theme} d={d} />
+        ) : previewPin ? (
+          <PinStreetPreview lat={previewPin.lat} lng={previewPin.lng} d={d} />
+        ) : (
+          <div className={`flex h-full flex-col items-center justify-center gap-1 px-4 text-center ${theme.textSub}`}>
+            <p className="text-xs font-medium leading-snug">Place a pin to preview Street View</p>
+            <p className="text-[11px] leading-snug opacity-80">
+              Yellow person = full Street View
+            </p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function FlowCompareMapSidebar({
   theme,
   d,
@@ -896,6 +1247,14 @@ function FlowCompareMapSidebar({
   onScopeRadiusChange,
   scopeAvailable,
   sidebarFilters = null,
+  pins = [],
+  labels = {},
+  pinDisplayNames = {},
+  previewPinId = "",
+  onPreviewPinChange,
+  streetViewOpen = false,
+  streetViewPos = null,
+  mapsReady = false,
 }) {
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
@@ -903,7 +1262,20 @@ function FlowCompareMapSidebar({
   const undoCls = d
     ? "border-blue-500/40 bg-blue-500/10 text-blue-200 hover:bg-blue-500/20 disabled:opacity-40"
     : "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40";
-  const sectionCls = `flex flex-col gap-3 border-b pb-4 ${theme.divider}`;
+
+  const SectionHeader = ({ icon, title }) => (
+    <div className="flex items-center gap-2">
+      <span
+        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] ${
+          d ? "bg-blue-500/15 text-blue-300" : "bg-blue-50 text-blue-600"
+        }`}
+        aria-hidden
+      >
+        {icon}
+      </span>
+      <span className={`text-[11px] font-bold uppercase tracking-wider ${theme.text}`}>{title}</span>
+    </div>
+  );
 
   return (
     <aside
@@ -911,14 +1283,16 @@ function FlowCompareMapSidebar({
         d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
       }`}
     >
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4">
+      <div className="flex shrink-0 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
         {sidebarFilters ? (
-          <div className={`${sectionCls} space-y-4`}>
-            {sidebarFilters}
-          </div>
+          <section className={`flex flex-col gap-2.5 border-b pb-3.5 ${theme.divider}`}>
+            <SectionHeader icon="⏱" title="Filters" />
+            <div className="space-y-3">{sidebarFilters}</div>
+          </section>
         ) : null}
 
-        <div className="flex flex-col gap-3">
+        <section className="flex flex-col gap-2.5">
+          <SectionHeader icon="◎" title="Map controls" />
           <ProjectLocationSelect
             projectId={projectId}
             locations={projectLocations}
@@ -934,7 +1308,7 @@ function FlowCompareMapSidebar({
               type="button"
               onClick={onRequestClear}
               disabled={!canClear}
-              className={`rounded-lg border px-3 py-2 text-sm font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
             >
               Clear
             </button>
@@ -942,7 +1316,7 @@ function FlowCompareMapSidebar({
               type="button"
               onClick={onRequestUndo}
               disabled={!canUndo}
-              className={`rounded-lg border px-3 py-2 text-sm font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
               title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
             >
               Undo
@@ -956,13 +1330,28 @@ function FlowCompareMapSidebar({
             theme={theme}
             d={d}
           />
-        </div>
+        </section>
 
         {locationsError ? (
           <p className={`text-[11px] font-medium leading-snug ${d ? "text-amber-300" : "text-amber-700"}`}>
             {locationsError}
           </p>
         ) : null}
+      </div>
+
+      <div className={`flex min-h-0 flex-1 flex-col border-t px-3.5 py-2.5 ${theme.divider}`}>
+        <SidebarContextPreview
+          pins={pins}
+          labels={labels}
+          pinDisplayNames={pinDisplayNames}
+          previewPinId={previewPinId}
+          onPreviewPinChange={onPreviewPinChange}
+          streetViewOpen={streetViewOpen}
+          streetViewPos={streetViewPos}
+          mapsReady={mapsReady}
+          theme={theme}
+          d={d}
+        />
       </div>
     </aside>
   );
@@ -1010,6 +1399,8 @@ export default function BtFlowCompareMap({
   const [streetViewOpen, setStreetViewOpen] = useState(false);
   /** False after Pin here until the Street View camera moves to a new spot. */
   const [streetViewCanPin, setStreetViewCanPin] = useState(false);
+  const [streetViewPos, setStreetViewPos] = useState(null);
+  const [previewPinId, setPreviewPinId] = useState("");
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(ALL_LOCATIONS_KEY);
   const [locationsError, setLocationsError] = useState("");
@@ -1131,20 +1522,45 @@ export default function BtFlowCompareMap({
     });
 
     const syncStreetViewVisible = () => {
-      const visible = Boolean(mapInstance.getStreetView?.()?.getVisible?.());
+      const sv = mapInstance.getStreetView?.();
+      const visible = Boolean(sv?.getVisible?.());
+      // Tear down sidebar live preview BEFORE main pegman paints (avoids black SV).
+      if (visible) hideSidebarStreetPreview();
       setStreetViewOpen(visible);
       // Entering Street View → allow Pin here; leaving → hide and reset.
       setStreetViewCanPin(visible);
+      if (visible) {
+        const pos = sv?.getPosition?.();
+        if (pos && typeof pos.lat === "function") {
+          setStreetViewPos({ lat: pos.lat(), lng: pos.lng() });
+        }
+        // Wait for React to unmount PinStreetPreview, then force tiles to paint.
+        window.setTimeout(() => {
+          try {
+            window.google?.maps?.event?.trigger(sv, "resize");
+            window.google?.maps?.event?.trigger(mapInstance, "resize");
+          } catch {
+            // ignore
+          }
+        }, 80);
+      } else {
+        setStreetViewPos(null);
+      }
     };
     syncStreetViewVisible();
     const streetView = mapInstance.getStreetView?.();
     const streetViewVisible = streetView
       ? streetView.addListener("visible_changed", syncStreetViewVisible)
       : null;
-    // Moving to another Street View spot re-enables Pin here.
+    // Moving to another Street View spot re-enables Pin here + updates mini map.
     const streetViewMoved = streetView
       ? streetView.addListener("position_changed", () => {
-          if (streetView.getVisible?.()) setStreetViewCanPin(true);
+          if (!streetView.getVisible?.()) return;
+          setStreetViewCanPin(true);
+          const pos = streetView.getPosition?.();
+          if (pos && typeof pos.lat === "function") {
+            setStreetViewPos({ lat: pos.lat(), lng: pos.lng() });
+          }
         })
       : null;
 
@@ -1501,12 +1917,23 @@ export default function BtFlowCompareMap({
     };
   }, [map, pins, badgesOverlayKey, cells, nodeSlots, refreshOverlays]);
 
+  // Keep Street preview dropdown pointed at a valid pin (prefer last selection).
+  useEffect(() => {
+    if (!pins.length) {
+      setPreviewPinId("");
+      return;
+    }
+    if (previewPinId && pins.some((p) => p.id === previewPinId)) return;
+    setPreviewPinId(pins[pins.length - 1].id);
+  }, [pins, previewPinId]);
+
   useEffect(() => () => {
     mapListenersRef.current.forEach((l) => l.remove());
     mapListenersRef.current = [];
     mapRef.current = null;
     setStreetViewOpen(false);
     setStreetViewCanPin(false);
+    setStreetViewPos(null);
   }, []);
 
   const removePin = useCallback((pinId) => {
@@ -1561,6 +1988,14 @@ export default function BtFlowCompareMap({
         onScopeRadiusChange={handleScopeRadiusChange}
         scopeAvailable={Boolean(scopeCenter)}
         sidebarFilters={sidebarFilters}
+        pins={pins}
+        labels={labels}
+        pinDisplayNames={pinDisplayNames}
+        previewPinId={previewPinId}
+        onPreviewPinChange={setPreviewPinId}
+        streetViewOpen={streetViewOpen}
+        streetViewPos={streetViewPos}
+        mapsReady={isLoaded}
       />
       <div
         ref={mapContainerRef}
@@ -1572,8 +2007,14 @@ export default function BtFlowCompareMap({
         }
       >
         {!isLoaded ? (
-          <div className={`flex h-full items-center justify-center text-sm ${theme.textSub}`}>
-            Loading map…
+          <div className={`flex h-full flex-col items-center justify-center gap-3 ${theme.textSub}`}>
+            <span
+              className={`h-6 w-6 animate-spin rounded-full border-2 border-t-transparent ${
+                d ? "border-blue-400/70" : "border-blue-500/70"
+              }`}
+              aria-hidden
+            />
+            <span className="text-sm font-medium">Loading map…</span>
           </div>
         ) : (
           <GoogleMap
@@ -1644,6 +2085,12 @@ export default function BtFlowCompareMap({
             ))}
           </GoogleMap>
         )}
+
+        {pins.length > 0 ? (
+          <div className="pointer-events-none absolute bottom-3 left-3 z-20">
+            <MapLegend theme={theme} d={d} />
+          </div>
+        ) : null}
 
         <div className="pointer-events-none absolute bottom-3 right-3 z-20">
           <MapIteratePanel

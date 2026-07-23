@@ -1115,7 +1115,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   if (!open) return null;
 
-  const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
+  const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-xs ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
   const btnGhost = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60"
     : "border-slate-300 text-slate-600 hover:bg-slate-100";
@@ -1170,8 +1170,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         </span>
         <div
           className={`grid grid-cols-2 gap-1.5 ${
-            types.length >= 6
-              ? `max-h-[7.5rem] overflow-y-auto overscroll-contain pr-1 rounded-lg border p-1.5 ${
+            types.length >= 4
+              ? `max-h-[6.5rem] overflow-y-auto overscroll-contain pr-1 rounded-lg border p-1.5 ${
                   d ? "border-[#1e3052]/80" : "border-slate-200"
                 }`
               : ""
