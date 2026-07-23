@@ -95,8 +95,69 @@ _HEADER_HINTS = frozenset(
         "deliverable_type",
         "class_code",
         "movement_code",
+        "nl",
+        "nt",
+        "nr",
+        "nu",
+        "sl",
+        "st",
+        "sr",
+        "su",
+        "el",
+        "et",
+        "er",
+        "eu",
+        "wl",
+        "wt",
+        "wr",
+        "wu",
+        "osp-1",
+        "osp-2",
+        "total",
+        "inventory",
+        "peds",
+        "bikes",
+        "am period",
+        "pm period",
+        "< 15",
+        "15 - 19",
+        "#1",
+        "#2",
+        "in",
+        "out",
+        "eastbound",
+        "westbound",
+        "volume",
     }
 )
+
+
+def _xls_cell_value(book: Any, cell: Any) -> Any:
+    """Convert an xlrd cell into a Python value matching openpyxl semantics."""
+    import xlrd
+
+    ctype = cell.ctype
+    value = cell.value
+    if ctype == xlrd.XL_CELL_DATE:
+        try:
+            y, mo, d, h, mi, s = xlrd.xldate_as_tuple(value, book.datemode)
+            from datetime import datetime as _dt, time as _t
+
+            if (y, mo, d) == (0, 0, 0):
+                return _t(h, mi, s)
+            return _dt(y, mo, d, h, mi, s)
+        except Exception:
+            return value
+    if ctype == xlrd.XL_CELL_NUMBER:
+        # Preserve integers without a trailing .0 so headers like "1".."13" match.
+        if float(value).is_integer():
+            return int(value)
+        return value
+    if ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
+        return None
+    if ctype == xlrd.XL_CELL_BOOLEAN:
+        return bool(value)
+    return value
 
 
 def _norm_cell(value: Any) -> str:
@@ -196,6 +257,20 @@ class ExcelReader:
         return Path(filename).suffix.lower() in {".xlsx", ".xls", ".xlsm"}
 
     def read(self, filename: str, payload: bytes) -> RawWorkbook:
+        suffix = Path(filename).suffix.lower()
+        # Legacy BIFF .xls files are not zip-based; openpyxl cannot read them.
+        # Detect by extension OR by the OLE2 compound-file magic header.
+        is_legacy_xls = suffix == ".xls" or payload[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        if is_legacy_xls:
+            return self._read_legacy_xls(filename, payload)
+        try:
+            return self._read_openpyxl(filename, payload)
+        except Exception:
+            # Some ".xlsx"/".xlsm" are actually legacy .xls with a wrong extension.
+            return self._read_legacy_xls(filename, payload)
+
+    @staticmethod
+    def _read_openpyxl(filename: str, payload: bytes) -> RawWorkbook:
         from openpyxl import load_workbook
 
         wb = load_workbook(io.BytesIO(payload), read_only=True, data_only=True)
@@ -208,6 +283,28 @@ class ExcelReader:
                     break
             sheets.append(_rows_from_matrix(matrix, sheet_name=ws.title))
         wb.close()
+        return RawWorkbook(
+            sheets=sheets or [TableSheet(name="Sheet1", headers=[], rows=[])],
+            source_kind="excel",
+            filename=filename,
+            payload=payload,
+        )
+
+    @staticmethod
+    def _read_legacy_xls(filename: str, payload: bytes) -> RawWorkbook:
+        import xlrd
+
+        book = xlrd.open_workbook(file_contents=payload)
+        sheets: list[TableSheet] = []
+        for ws in book.sheets():
+            matrix: list[list[Any]] = []
+            for r in range(min(ws.nrows, 50000)):
+                row_vals: list[Any] = []
+                for c in range(ws.ncols):
+                    cell = ws.cell(r, c)
+                    row_vals.append(_xls_cell_value(book, cell))
+                matrix.append(row_vals)
+            sheets.append(_rows_from_matrix(matrix, sheet_name=ws.name))
         return RawWorkbook(
             sheets=sheets or [TableSheet(name="Sheet1", headers=[], rows=[])],
             source_kind="excel",

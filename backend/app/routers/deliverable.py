@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -24,6 +25,12 @@ _MAX_TOTAL_BYTES = int(settings.upload_max_total_mb) * 1024 * 1024
 
 def _cid(request: Request) -> str:
     return getattr(request.state, "correlation_id", "unknown")
+
+
+def _safe_header_filename(value: str, fallback: str = "asset.bin") -> str:
+    cleaned = value.replace("\r", "").replace("\n", "").replace('"', "").strip()
+    name = Path(cleaned).name
+    return name or fallback
 
 
 class DimDelivTypeItem(BaseModel):
@@ -54,6 +61,11 @@ class DeliverableUploadResult(BaseModel):
     fact_count: int | None = None
     etl_status: str | None = None
     etl_message: str | None = None
+    file_role: str | None = None
+    supplemental_id: str | None = None
+    project_id: str | None = None
+    content_type: str | None = None
+    file_hash_sha256: str | None = None
     error: str | None = None
 
 
@@ -218,7 +230,7 @@ def check_deliverable_duplicates_by_hash(
     payload: DeliverableDuplicateHashCheckRequest,
     db: Session = Depends(get_db),
 ) -> DeliverableDuplicateCheckResponse:
-    """Check queued deliverable file hashes against dim_deliv_job_trans."""
+    """Check queued deliverable file hashes against dim_job_trans.payload.file_hash."""
     if not payload.items:
         raise HTTPException(status_code=400, detail="At least one file hash is required.")
     if len(payload.items) > _MAX_FILES:
@@ -249,6 +261,39 @@ def download_deliverable_template(request: Request) -> Response:
     )
 
 
+@router.get("/coverage")
+@limiter.limit(_RL_READ)
+def deliverable_coverage(request: Request) -> dict:
+    """Debug: which catalog types have config plugins and which extensions are supported."""
+    from app.ingest.coverage import coverage_report
+
+    return coverage_report()
+
+
+@router.get("/assets/{asset_id}")
+@limiter.limit(_RL_READ)
+def get_deliverable_asset(
+    request: Request,
+    asset_id: str,
+    db: Session = Depends(get_db),
+    disposition: Annotated[Literal["inline", "attachment"], Query()] = "inline",
+) -> Response:
+    """Download or view a stored deliverable asset (image/pdf/kmz/docx/…).
+
+    Assets are tracked in dim_deliv_assets, linked to the project (and, when
+    known, the parent deliverable upload). Pass disposition=attachment to force
+    a download instead of an inline (view-in-browser) response.
+    """
+    asset = deliverable_store.get_deliverable_asset(db, asset_id)
+    mode = disposition
+    filename = _safe_header_filename(asset.file_name or f"{asset_id}.bin")
+    return Response(
+        content=asset.file_data,
+        media_type=asset.content_type or "application/octet-stream",
+        headers={"Content-Disposition": f'{mode}; filename="{filename}"'},
+    )
+
+
 @router.post("/upload", response_model=DeliverableUploadResponse)
 @limiter.limit(_RL_UPLOAD)
 async def upload_deliverable_files(
@@ -257,9 +302,14 @@ async def upload_deliverable_files(
     project_code: Annotated[str, Form()] = "",
     deliv_type_name: Annotated[str, Form()] = "",
     file_overrides: Annotated[str, Form()] = "",
+    parent_trans_id: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> DeliverableUploadResponse:
-    """Parse deliverable files and load into count-data star schema."""
+    """Parse deliverable files and load into count-data star schema.
+
+    Tabular files are primary. pdf/jpg/png/kmz/docx are supplemental and link to
+    a primary dim_job_trans UUID (same batch or parent_trans_id).
+    """
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required.")
     if len(files) > _MAX_FILES:
@@ -298,6 +348,7 @@ async def upload_deliverable_files(
         request_id=_cid(request),
         deliv_type_name=deliv_type_name.strip() or None,
         file_type_overrides=per_file_types or None,
+        parent_trans_id=parent_trans_id.strip() or None,
     )
     return DeliverableUploadResponse(
         registered=[DeliverableUploadResult(**row) for row in registered],

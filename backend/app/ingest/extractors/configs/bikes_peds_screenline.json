@@ -1,0 +1,41 @@
+{
+  "id": "bikes_peds_screenline",
+  "deliverable_type": "Bikes and Peds",
+  "priority": 80,
+  "min_confidence": 0.55,
+  "any_of_headers": [
+    "peds",
+    "bikes",
+    "sidewalk",
+    "bike lane"
+  ],
+  "forbidden_headers": [
+    "nbl",
+    "intid",
+    "osp-1"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "time",
+      "interval",
+      "date",
+      "col"
+    ],
+    "project_id": [
+      "project_id",
+      "project id",
+      "project #"
+    ],
+    "location_on": [
+      "location"
+    ],
+    "wide_value_columns": [
+      "NB",
+      "SB",
+      "EB",
+      "WB"
+    ],
+    "wide_column_as": "direction"
+  }
+}

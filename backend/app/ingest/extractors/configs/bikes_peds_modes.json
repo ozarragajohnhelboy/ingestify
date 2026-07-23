@@ -1,0 +1,54 @@
+{
+  "id": "bikes_peds_modes",
+  "deliverable_type": "Bikes and Peds",
+  "priority": 69,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "start time"
+  ],
+  "any_of_headers": [
+    "bike",
+    "ebike",
+    "moped",
+    "scooter",
+    "pedestrian",
+    "pedestrian/jogger"
+  ],
+  "forbidden_headers": [
+    "nbl",
+    "intid",
+    "osp-1"
+  ],
+  "default_metric": "Bicycle Count",
+  "columns": {
+    "obs_timestamp": [
+      "date",
+      "start time",
+      "time",
+      "interval"
+    ],
+    "direction": [
+      "direction",
+      "approach"
+    ],
+    "project_id": [
+      "project_id",
+      "project #"
+    ],
+    "location_on": [
+      "location"
+    ],
+    "wide_value_prefixes": [
+      "bike",
+      "ebike",
+      "moped",
+      "scooter",
+      "commercial cargo bike",
+      "child bike/scooter",
+      "pedestrian/jogger",
+      "pedestrian",
+      "jogger"
+    ],
+    "wide_column_as": "vehicle_class"
+  }
+}

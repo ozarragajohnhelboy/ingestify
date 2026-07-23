@@ -1,40 +1,24 @@
-"""Resolve deliverable dims and map observations to fact columns."""
+"""Resolve shared raw dims and map observations to deliverable fact columns."""
 
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.deliverable.deliverable_types import deliverable_type_uuid
-from app.models.db import DimDelivLoc, DimDelivProj, DimDelivType, DimDelivVehicleType
-from app.services.project_identity import parse_project_code
-from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
+from app.models.db import DimLoc, DimVehicleType, ProjDetails
+from app.services.job_trans_store import ensure_project
+from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 
 if TYPE_CHECKING:
     from app.ingest.model.canonical import Observation
 
-_FALLBACK_TYPE = "Other Final Deliverable"
-
-
-def ensure_deliv_type_id(db: Session, deliverable_type: str | None) -> uuid.UUID:
-    name = str(deliverable_type or "").strip() or _FALLBACK_TYPE
-    row = db.scalars(select(DimDelivType).where(DimDelivType.deliv_type_name == name)).first()
-    if row:
-        return row.deliv_type_id
-    type_id = deliverable_type_uuid(name)
-    existing_id = db.scalars(select(DimDelivType).where(DimDelivType.deliv_type_id == type_id)).first()
-    if existing_id:
-        return existing_id.deliv_type_id
-    row = DimDelivType(deliv_type_id=type_id, deliv_type_name=name)
-    db.add(row)
-    db.flush()
-    return row.deliv_type_id
+_DELIV_DETAIL_TYPE = "deliverable_ingest"
 
 
 def ensure_deliv_proj_id(
@@ -43,32 +27,9 @@ def ensure_deliv_proj_id(
     *,
     created_by: str | None = None,
 ) -> uuid.UUID | None:
-    if not project_ref:
-        return None
-    raw = str(project_ref).strip()
-    if not raw:
-        return None
-    project_code = parse_project_code(raw) or raw
-
-    existing = db.scalars(
-        select(DimDelivProj).where(DimDelivProj.project_code == project_code)
-    ).first()
-    if existing:
-        return existing.proj_id
-
-    values: dict[str, Any] = {
-        "proj_id": uuid.uuid4(),
-        "project_code": project_code,
-        "created_by": created_by,
-    }
-    db.execute(
-        insert(DimDelivProj)
-        .values(**values)
-        .on_conflict_do_nothing(index_elements=["project_code"])
-    )
-    db.flush()
-    row = db.scalars(select(DimDelivProj).where(DimDelivProj.project_code == project_code)).first()
-    return row.proj_id if row else None
+    """Resolve or create shared dim_proj (same table as raw uploads)."""
+    project = ensure_project(db, project_ref, created_by=created_by)
+    return project.proj_id if project else None
 
 
 def ensure_deliv_loc_id(
@@ -79,14 +40,15 @@ def ensure_deliv_loc_id(
     city: str | None = None,
     payload: dict[str, Any] | None = None,
 ) -> uuid.UUID | None:
+    """Resolve or create shared dim_loc under dim_proj."""
     index = str(location_index or "").strip()
     if not proj_id or not index:
         return None
 
     existing = db.scalars(
-        select(DimDelivLoc)
-        .where(DimDelivLoc.proj_id == proj_id)
-        .where(func.lower(DimDelivLoc.loc_index) == index.lower())
+        select(DimLoc)
+        .where(DimLoc.proj_id == proj_id)
+        .where(func.lower(DimLoc.loc_index) == index.lower())
         .limit(1)
     ).first()
     if existing:
@@ -97,7 +59,7 @@ def ensure_deliv_loc_id(
         db.flush()
         return existing.loc_id
 
-    row = DimDelivLoc(
+    row = DimLoc(
         proj_id=proj_id,
         loc_index=index,
         loc_city=str(city).strip() or None if city else None,
@@ -106,6 +68,49 @@ def ensure_deliv_loc_id(
     db.add(row)
     db.flush()
     return row.loc_id
+
+
+def upsert_deliv_proj_details(
+    db: Session,
+    *,
+    proj_id: uuid.UUID | None,
+    detail_desc: dict[str, Any] | str | None,
+    created_by: str | None = None,
+) -> uuid.UUID | None:
+    """Write deliverable ingest metadata into shared tbl_proj_details."""
+    if not proj_id or detail_desc is None:
+        return None
+    if isinstance(detail_desc, dict):
+        if not detail_desc:
+            return None
+        text = json.dumps(detail_desc, default=str)
+    else:
+        text = str(detail_desc).strip()
+        if not text:
+            return None
+
+    existing = db.scalars(
+        select(ProjDetails)
+        .where(ProjDetails.proj_id == proj_id)
+        .where(ProjDetails.detail_type == _DELIV_DETAIL_TYPE)
+        .limit(1)
+    ).first()
+    if existing:
+        existing.detail_desc = text
+        if created_by:
+            existing.modified_by = created_by
+        db.flush()
+        return existing.id
+
+    row = ProjDetails(
+        proj_id=proj_id,
+        detail_type=_DELIV_DETAIL_TYPE,
+        detail_desc=text,
+        created_by=created_by,
+    )
+    db.add(row)
+    db.flush()
+    return row.id
 
 
 def location_index_from_study_fields(
@@ -142,55 +147,46 @@ def entry_exit_from_movement(movement: str | None) -> tuple[str | None, str | No
     return entry_name, exit_name, normalized
 
 
-def _text_storage_value(value: Any) -> str | None:
-    if value is None:
+_FHWA_CLASS_RE = re.compile(r"^(?:fhwa|class|cls|c|f|type|bin)?[\s_\-#]*([0-9]{1,2})$")
+
+
+def fhwa_class_number_from_text(value: str | None) -> int | None:
+    """Map class labels like 'CLASS 1', 'Class 13', 'F1', 'Bin 5', '7' -> FHWA number.
+
+    Traffic classification deliverables label the FHWA 1-13 vehicle scheme in many
+    ways; normalize any of them to the FHWA number so they resolve to dim_vehicle_type.
+    """
+    text = str(value or "").strip().lower()
+    if not text:
         return None
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, default=str)
-    return str(value)
+    match = _FHWA_CLASS_RE.match(text)
+    if not match:
+        return None
+    number = int(match.group(1))
+    return number if 1 <= number <= 15 else None
 
 
 def _type_tokens(obs: Observation) -> list[str]:
     tokens: list[str] = []
+    fhwa_number = obs.fhwa_class_number
     if obs.vehicle_class:
-        tokens.append(str(obs.vehicle_class).strip())
-    if obs.fhwa_class_number is not None:
-        tokens.append(f"FHWA{int(obs.fhwa_class_number)}")
+        raw = str(obs.vehicle_class).strip()
+        if raw:
+            tokens.append(raw)
+        if fhwa_number is None:
+            fhwa_number = fhwa_class_number_from_text(raw)
+    if fhwa_number is not None:
+        tokens.append(f"FHWA{int(fhwa_number)}")
     return [token for token in tokens if token]
 
 
-def ensure_deliv_vehicle_types_seeded(db: Session) -> None:
-    """Seed dim_deliv_vehicle_type only — never touches raw dim_vehicle_type."""
-    existing = db.scalars(select(DimDelivVehicleType.vehicle_type_id).limit(1)).first()
-    if existing:
-        return
-    for row in VEHICLE_TYPE_SEED:
-        db.add(
-            DimDelivVehicleType(
-                vehicle_type_id=uuid.uuid4(),
-                type_code=row["type_code"],
-                display_name=row["display_name"],
-                source_system=row["source_system"],
-                category=row.get("category"),
-                fhwa_number=row.get("fhwa_number"),
-                manual_count_folder=row.get("manual_count_folder"),
-                legacy_codes=row.get("legacy_codes"),
-                sort_order=row.get("sort_order", 0),
-            )
-        )
-    db.flush()
-
-
-class DelivVehicleTypeResolver:
-    """Resolve vehicle types from isolated dim_deliv_vehicle_type."""
+class VehicleTypeResolver:
+    """Resolve vehicle types from shared dim_vehicle_type."""
 
     def __init__(self, db: Session) -> None:
-        ensure_deliv_vehicle_types_seeded(db)
-        self._db = db
+        ensure_vehicle_types_ready(db.connection())
         self._by_token: dict[str, uuid.UUID] = {}
-        rows = db.scalars(select(DimDelivVehicleType).where(DimDelivVehicleType.is_active.is_(True))).all()
+        rows = db.scalars(select(DimVehicleType).where(DimVehicleType.is_active.is_(True))).all()
         for row in rows:
             self._by_token[str(row.type_code).upper()] = row.vehicle_type_id
             if row.manual_count_folder:
@@ -203,9 +199,11 @@ class DelivVehicleTypeResolver:
             key = str(token or "").strip().upper()
             if key and key in self._by_token:
                 return self._by_token[key]
-            if key.startswith("FHWA") and key in self._by_token:
-                return self._by_token[key]
         return None
+
+
+# Back-compat alias for callers/tests still using the old name.
+DelivVehicleTypeResolver = VehicleTypeResolver
 
 
 def resolve_vehicle_type(
@@ -213,10 +211,10 @@ def resolve_vehicle_type(
     obs: Observation,
     *,
     filename: str,
-    resolver: DelivVehicleTypeResolver | None = None,
+    resolver: VehicleTypeResolver | None = None,
 ) -> uuid.UUID | None:
     del filename
-    active = resolver or DelivVehicleTypeResolver(db)
+    active = resolver or VehicleTypeResolver(db)
     return active.resolve(_type_tokens(obs))
 
 
@@ -256,7 +254,7 @@ def fact_fields_from_observation(
     obs: Observation,
     *,
     filename: str,
-    resolver: DelivVehicleTypeResolver | None = None,
+    resolver: VehicleTypeResolver | None = None,
 ) -> dict[str, Any]:
     movement = (obs.movement or obs.direction or "").upper() or None
     entry_name, exit_name, movement = entry_exit_from_movement(movement)

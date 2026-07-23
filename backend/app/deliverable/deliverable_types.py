@@ -1,10 +1,13 @@
-"""Stable deliverable type identifiers for API + dim_deliv_type seeding."""
+"""In-memory deliverable type labels for detect/upload UX (not a DB catalog).
+
+Deliverable uploads are identified by dim_job_trans.source = 'deliverable'.
+"""
 
 from __future__ import annotations
 
 import uuid
 
-# Fixed namespace — uuid5(name) is stable across environments.
+# Fixed namespace — uuid5(name) is stable across environments (API list ids only).
 _DELIVERABLE_TYPE_NAMESPACE = uuid.UUID("a7f3c2e1-4b5d-6e8f-9a0b-1c2d3e4f5a6b")
 
 DELIVERABLE_TYPE_NAMES: tuple[str, ...] = (

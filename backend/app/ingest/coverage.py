@@ -1,0 +1,91 @@
+"""Deliverable type ↔ config coverage matrix (debug / ops).
+
+Add a row when introducing a new deliverable type or config plugin.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from app.deliverable.deliverable_types import DELIVERABLE_TYPE_NAMES
+from app.ingest.extractors.config_schema import config_from_dict
+from app.ingest.file_roles import PRIMARY_EXTENSIONS, SUPPLEMENTAL_EXTENSIONS
+
+_CONFIG_DIR = Path(__file__).resolve().parent / "extractors" / "configs"
+
+# Explicit notes for layouts that need legacy adapters or have no samples yet.
+_TYPE_NOTES: dict[str, str] = {
+    "ATR Volume": "Configs: atr_volume*, atr_volume_direction, classification, prn_*; NDS VOLUME xlsx/xls + PRN.",
+    "ATR Speed": "Configs: atr_speed, atr_speed_bins, nds_speed_bin_15min.",
+    "Turning Movement Count": "Configs: nds_tmc, tmc_long; complex NDS multi-sheet also via legacy_parse_adapter.",
+    "Bikes and Peds": "Configs: bikes_peds, bikes_peds_screenline; PDF/JPG sketches are supplemental.",
+    "Parking": "Configs: parking_osp, parking_occupancy_zone; KMZ/PDF are supplemental.",
+    "Drone": "Config: drone_trip_gen (TIME/IN/OUT trip generation). PDF is supplemental.",
+    "Synchro": "Config: synchro_tmc (Date/TIME/INTID + NBL..WBR CSV).",
+    "Traffix": "Config: traffix_tmc for tabular; UTF-16 Traffix .txt via legacy_parse_adapter.",
+    "PRN": "Configs: prn_atr_15min, prn_lane_volume, prn_class_fhwa13 + legacy PRN parser.",
+    "Queue Length": "Config: queue_length (tabular). No samples in current Sample Deliverable Files folder.",
+    "Travel Time": "Config: travel_time (tabular). No samples in current Sample Deliverable Files folder.",
+    "Gap Studies": "Config: gap_study for tabular gaps; CoD gap form/xls is form-like — prefer legacy or PDF supplemental.",
+    "Other Final Deliverable": "Config: manual_template + legacy_parse_adapter fallback.",
+}
+
+
+def _load_config_summaries() -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    if not _CONFIG_DIR.is_dir():
+        return rows
+    for path in sorted(_CONFIG_DIR.glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        cfg = config_from_dict(data)
+        rows.append(
+            {
+                "id": cfg.id,
+                "deliverable_type": cfg.deliverable_type,
+                "priority": cfg.priority,
+                "path": str(path.name),
+                "required_headers": list(cfg.required_headers),
+                "any_of_headers": list(cfg.any_of_headers),
+            }
+        )
+    return rows
+
+
+def coverage_report() -> dict[str, Any]:
+    """Machine-readable coverage for UI/debug scripts."""
+    configs = _load_config_summaries()
+    by_type: dict[str, list[dict[str, Any]]] = {name: [] for name in DELIVERABLE_TYPE_NAMES}
+    unknown: list[dict[str, Any]] = []
+    for row in configs:
+        dtype = row["deliverable_type"]
+        if dtype in by_type:
+            by_type[dtype].append(row)
+        else:
+            unknown.append(row)
+
+    types = []
+    for name in DELIVERABLE_TYPE_NAMES:
+        cfgs = by_type[name]
+        types.append(
+            {
+                "deliverable_type": name,
+                "config_count": len(cfgs),
+                "config_ids": [c["id"] for c in cfgs],
+                "covered": len(cfgs) > 0,
+                "notes": _TYPE_NOTES.get(name),
+            }
+        )
+
+    missing = [t["deliverable_type"] for t in types if not t["covered"]]
+    return {
+        "ok": not missing,
+        "deliverable_types": types,
+        "missing_config_types": missing,
+        "configs": configs,
+        "unknown_config_types": unknown,
+        "primary_extensions": sorted(PRIMARY_EXTENSIONS),
+        "supplemental_extensions": sorted(SUPPLEMENTAL_EXTENSIONS),
+        "adapters": ["legacy_parse_adapter"],
+    }

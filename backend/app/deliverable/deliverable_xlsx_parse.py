@@ -174,7 +174,7 @@ def _deliv_type_from_filename(filename: str) -> str:
         return "Drone"
     if any(token in lowered for token in ("tmc", "turning", "intersection")):
         return "Turning Movement Count"
-    # Unknown layout — let dim_deliv_type fall back to Other, not guess ATR.
+    # Unknown layout — let type label fall back to Other, not guess ATR.
     return "Other Final Deliverable"
 
 

@@ -1,0 +1,38 @@
+{
+  "id": "drone_trip_gen",
+  "deliverable_type": "Drone",
+  "priority": 88,
+  "min_confidence": 0.5,
+  "required_headers": [
+    "in",
+    "out"
+  ],
+  "forbidden_headers": [
+    "nbl",
+    "intid",
+    "osp-1",
+    "fhwa1"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "time",
+      "interval",
+      "date",
+      "col"
+    ],
+    "project_id": [
+      "project_id",
+      "project id",
+      "project #"
+    ],
+    "location_on": [
+      "location"
+    ],
+    "wide_value_prefixes": [
+      "in",
+      "out"
+    ],
+    "wide_column_as": "direction"
+  }
+}

@@ -21,6 +21,7 @@ class ColumnMap:
 
     # Wide-format: movement/class columns expand into multiple observations per row
     wide_value_columns: list[str] = field(default_factory=list)
+    wide_value_prefixes: list[str] = field(default_factory=list)
     wide_column_as: str = "movement"  # movement | vehicle_class | direction | lane
 
     # Metadata fields pulled from first matching row or dedicated columns
@@ -43,6 +44,10 @@ class ExtractorConfig:
     default_metric: str = "Volume Count"
     columns: ColumnMap = field(default_factory=ColumnMap)
     min_confidence: float = 0.55
+    # When true, column headers that parse as times-of-day (e.g. "06:00:00") are each
+    # treated as a timestamp for that column's values, instead of a dedicated date/time
+    # column — used for "hour-of-day across the top" layouts (e.g. parking occupancy).
+    time_wide: bool = False
 
 
 def config_from_dict(data: dict[str, Any]) -> ExtractorConfig:
@@ -64,4 +69,5 @@ def config_from_dict(data: dict[str, Any]) -> ExtractorConfig:
         default_metric=str(data.get("default_metric") or "Volume Count"),
         columns=column_map,
         min_confidence=float(data.get("min_confidence", 0.55)),
+        time_wide=bool(data.get("time_wide", False)),
     )

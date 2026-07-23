@@ -3,7 +3,12 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from app.count_data.lookups import entry_exit_from_movement, fact_fields_from_observation, is_speed_metric
+from app.count_data.lookups import (
+    entry_exit_from_movement,
+    fact_fields_from_observation,
+    fhwa_class_number_from_text,
+    is_speed_metric,
+)
 from app.ingest.model.canonical import Observation
 
 
@@ -12,6 +17,19 @@ def test_entry_exit_from_tmc_movement() -> None:
     assert movement == "NBL"
     assert entry == "S"
     assert exit_ == "W"
+
+
+def test_fhwa_class_number_from_text() -> None:
+    assert fhwa_class_number_from_text("CLASS 1") == 1
+    assert fhwa_class_number_from_text("Class 13") == 13
+    assert fhwa_class_number_from_text("FHWA5") == 5
+    assert fhwa_class_number_from_text("F2") == 2
+    assert fhwa_class_number_from_text("bin 7") == 7
+    assert fhwa_class_number_from_text("9") == 9
+    # Non-FHWA labels and out-of-range values return None.
+    assert fhwa_class_number_from_text("Autos") is None
+    assert fhwa_class_number_from_text("CLASS 99") is None
+    assert fhwa_class_number_from_text("") is None
 
 
 def test_is_speed_metric() -> None:

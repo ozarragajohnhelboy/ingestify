@@ -11,7 +11,6 @@ from sqlalchemy.exc import OperationalError
 from app.config import get_settings
 from app.db import Base
 from app.models import db as _models  # noqa: F401
-from app.deliverable.deliverable_types import deliverable_type_catalog
 from app.services.job_trans_indexes import ensure_job_trans_indexes
 from app.services.deliverable_bin_type import deliverable_bin_seed_rows, seed_deliverable_bin_types
 from app.services.vehicle_type_seed import ensure_vehicle_type_schema, ensure_vehicle_types_seeded
@@ -299,36 +298,6 @@ def _migrate_count_data_integer_ids_to_uuid(conn: Connection, *, schema: str) ->
         _upgrade_dim_pk_to_uuid(conn, schema=schema, dim_table=dim_table, pk_col=pk_col)
 
     _upgrade_fact_pk_to_uuid(conn, schema=schema)
-
-
-def _upgrade_dim_deliv_type_table(conn: Connection, *, schema: str) -> None:
-    """Replace legacy smallint dim_deliv_type with UUID-backed count-data catalog."""
-    if not table_exists(conn, "dim_deliv_type", schema):
-        return
-    if column_udt_name(conn, "dim_deliv_type", "deliv_type_id", schema) == "uuid":
-        return
-    print("[schema] Replacing legacy dim_deliv_type (integer PK) with UUID catalog", flush=True)
-    conn.execute(text(f"DROP TABLE {_qname(schema, 'dim_deliv_type')} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
-
-
-def _seed_dim_deliv_types(conn: Connection, *, schema: str) -> None:
-    rows = [
-        {
-            "deliv_type_id": item["deliv_type_id"],
-            "deliv_type_name": item["deliv_type_name"],
-        }
-        for item in deliverable_type_catalog()
-    ]
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text
-            f"""
-            INSERT INTO {_qname(schema, "dim_deliv_type")} (deliv_type_id, deliv_type_name)
-            VALUES (CAST(:deliv_type_id AS uuid), :deliv_type_name)
-            ON CONFLICT (deliv_type_name) DO NOTHING
-            """
-        ),
-        rows,
-    )
 
 
 def primary_key_columns(conn: Connection, table: str, schema: str | None = None) -> list[str]:
@@ -925,11 +894,19 @@ def ensure_deliverable_schema(
 
 
 _COUNT_DATA_TABLES = (
+    "dim_deliv_assets",
     "tbl_deliv_object",
     "tbl_deliv_job_trans",
+)
+
+# Parallel dim mirrors retired when deliverables share raw upload dims / dim_job_trans.
+_DELIV_PARALLEL_DIM_TABLES = (
     "dim_deliv_job_trans",
     "dim_deliv_loc",
     "dim_deliv_proj",
+    "dim_deliv_client_info",
+    "dim_deliv_zone",
+    "dim_deliv_vehicle_type",
 )
 
 # Legacy / previous count-data names → deliv_ parallel naming (safe rename when old tables still exist).
@@ -945,6 +922,7 @@ _COUNT_DATA_RENAMES = (
     ("dim_metric", "dim_deliv_metric"),
     ("audit_log", "tbl_deliv_audit_log"),
     ("tbl_audit_log", "tbl_deliv_audit_log"),
+    ("tbl_deliv_supplemental", "dim_deliv_assets"),
 )
 
 
@@ -981,31 +959,21 @@ def _rename_count_data_legacy_tables(conn: Connection, *, schema: str) -> None:
 
 
 def _deliv_core_tables_need_rebuild(conn: Connection, *, schema: str) -> bool:
-    """True when deliverable tables are from a superseded layout and must be recreated."""
+    """True when deliverable tables still use retired dim_deliv_* or wrong FKs."""
     for legacy_table in (
         "dim_deliv_movement",
         "dim_deliv_class",
         "dim_deliv_metric",
+        *_DELIV_PARALLEL_DIM_TABLES,
     ):
         if table_exists(conn, legacy_table, schema):
             return True
 
     for table, audit_col in (
-        ("dim_deliv_job_trans", "modified_at"),
-        ("dim_deliv_job_trans", "modified_by"),
         ("tbl_deliv_job_trans", "modified_at"),
         ("tbl_deliv_job_trans", "modified_by"),
     ):
         if table_exists(conn, table, schema) and column_exists(conn, table, audit_col, schema):
-            return True
-
-    if table_exists(conn, "dim_deliv_job_trans", schema):
-        for raw_col in ("parent_trans_id", "trans_type", "source", "parsing_method", "parse_date"):
-            if column_exists(conn, "dim_deliv_job_trans", raw_col, schema):
-                return True
-        if _fk_targets_table(
-            conn, schema=schema, table="dim_deliv_job_trans", column="proj_id", ref_table="dim_proj"
-        ):
             return True
 
     if table_exists(conn, "tbl_deliv_job_trans", schema):
@@ -1020,41 +988,32 @@ def _deliv_core_tables_need_rebuild(conn: Connection, *, schema: str) -> bool:
         ):
             if column_exists(conn, "tbl_deliv_job_trans", trj_col, schema):
                 return True
+        # Must point at shared dim_job_trans (not retired dim_deliv_job_trans).
         if _fk_targets_table(
-            conn, schema=schema, table="tbl_deliv_job_trans", column="loc_id", ref_table="dim_loc"
+            conn, schema=schema, table="tbl_deliv_job_trans", column="trans_id", ref_table="dim_deliv_job_trans"
         ):
             return True
+        if _fk_targets_table(
+            conn, schema=schema, table="tbl_deliv_job_trans", column="loc_id", ref_table="dim_deliv_loc"
+        ):
+            return True
+        if not _fk_targets_table(
+            conn, schema=schema, table="tbl_deliv_job_trans", column="trans_id", ref_table="dim_job_trans"
+        ):
+            # Missing/wrong FK — rebuild once dim_job_trans exists.
+            if table_exists(conn, "dim_job_trans", schema):
+                return True
 
     if table_exists(conn, "tbl_deliv_object", schema):
         for legacy_col in ("obs_timestamp", "metric_id", "class_id", "movement_id", "confidence_value"):
             if column_exists(conn, "tbl_deliv_object", legacy_col, schema):
                 return True
-
-    if table_exists(conn, "dim_deliv_loc", schema):
-        if _fk_targets_table(
-            conn, schema=schema, table="dim_deliv_loc", column="zone_id", ref_table="dim_zone"
-        ):
-            return True
-
-    if table_exists(conn, "dim_deliv_proj", schema):
-        if _fk_targets_table(
-            conn, schema=schema, table="dim_deliv_proj", column="client_id", ref_table="dim_client_info"
-        ):
-            return True
-        if _fk_targets_table(
-            conn, schema=schema, table="dim_deliv_proj", column="client_id", ref_table="dim_proj"
-        ):
-            return True
-
-    if table_exists(conn, "tbl_deliv_object", schema) and column_exists(
-        conn, "tbl_deliv_object", "vehicle_type_id", schema
-    ):
-        if _fk_targets_table(
+        if column_exists(conn, "tbl_deliv_object", "vehicle_type_id", schema) and _fk_targets_table(
             conn,
             schema=schema,
             table="tbl_deliv_object",
             column="vehicle_type_id",
-            ref_table="dim_vehicle_type",
+            ref_table="dim_deliv_vehicle_type",
         ):
             return True
 
@@ -1100,12 +1059,15 @@ def _fk_targets_table(
 
 
 def _drop_deliv_core_tables(conn: Connection, *, schema: str) -> None:
-    """Drop deliverable fact/dim tables (children first). Leaves dim_deliv_type."""
+    """Drop deliverable fact/dim tables (children first)."""
     _drop_count_data_views(conn, schema=schema)
     _drop_count_data_audit_triggers(conn, schema=schema)
     for table in (
+        "dim_deliv_assets",
+        "tbl_deliv_supplemental",
         "tbl_deliv_object",
         "tbl_deliv_job_trans",
+        "dim_deliv_type",
         "dim_deliv_job_trans",
         "dim_deliv_loc",
         "dim_deliv_proj",
@@ -1130,79 +1092,68 @@ def _drop_deliv_core_tables(conn: Connection, *, schema: str) -> None:
             print(f"[schema] Dropped deliverable table {schema}.{table} for rebuild", flush=True)
 
 
-def _seed_dim_deliv_vehicle_types(conn: Connection, *, schema: str) -> None:
-    import json
+def _upgrade_deliv_assets_columns(conn: Connection, *, schema: str) -> None:
+    """Migrate dim_deliv_assets (formerly tbl_deliv_supplemental) in place.
 
-    from app.services.vehicle_type_constants import VEHICLE_TYPE_SEED
-
-    if not table_exists(conn, "dim_deliv_vehicle_type", schema):
+    - Rename legacy PK column supplemental_id -> asset_id.
+    - Add proj_id (linked to dim_proj) and file_data (BYTEA, downloadable bytes).
+    - Drop the file_size_bytes column (size is now computed from file_data).
+    - Relax trans_id to nullable so standalone (no primary-in-batch) uploads work.
+    """
+    table = "dim_deliv_assets"
+    if not table_exists(conn, table, schema):
         return
-    for row in VEHICLE_TYPE_SEED:
+    qtable = _qname(schema, table)
+
+    if column_exists(conn, table, "supplemental_id", schema) and not column_exists(conn, table, "asset_id", schema):
+        conn.execute(text(f"ALTER TABLE {qtable} RENAME COLUMN supplemental_id TO asset_id"))  # nosemgrep: avoid-sqlalchemy-text
+        print(f"[schema] Renamed {schema}.{table}.supplemental_id -> asset_id", flush=True)
+
+    if not column_exists(conn, table, "proj_id", schema):
         conn.execute(
             text(  # nosemgrep: avoid-sqlalchemy-text
                 f"""
-                INSERT INTO {_qname(schema, "dim_deliv_vehicle_type")} (
-                    vehicle_type_id, type_code, display_name, source_system,
-                    category, fhwa_number, manual_count_folder, legacy_codes,
-                    sort_order, is_active
-                )
-                SELECT
-                    gen_random_uuid(), :type_code, :display_name, :source_system,
-                    :category, :fhwa_number, :manual_count_folder,
-                    CAST(:legacy_codes AS jsonb), :sort_order, true
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM {_qname(schema, "dim_deliv_vehicle_type")}
-                    WHERE type_code = :type_code
-                )
+                ALTER TABLE {qtable} ADD COLUMN IF NOT EXISTS proj_id UUID
+                REFERENCES {_qname(schema, "dim_proj")} (proj_id) ON DELETE SET NULL
                 """
-            ),
-            {
-                "type_code": row["type_code"],
-                "display_name": row["display_name"],
-                "source_system": row["source_system"],
-                "category": row.get("category"),
-                "fhwa_number": row.get("fhwa_number"),
-                "manual_count_folder": row.get("manual_count_folder"),
-                "legacy_codes": json.dumps(row.get("legacy_codes")),
-                "sort_order": row.get("sort_order", 0),
-            },
+            )
+        )
+        print(f"[schema] Added {schema}.{table}.proj_id", flush=True)
+
+    if not column_exists(conn, table, "file_data", schema):
+        conn.execute(text(f"ALTER TABLE {qtable} ADD COLUMN IF NOT EXISTS file_data BYTEA"))  # nosemgrep: avoid-sqlalchemy-text
+        print(f"[schema] Added {schema}.{table}.file_data", flush=True)
+
+    if column_exists(conn, table, "file_size_bytes", schema):
+        conn.execute(text(f"ALTER TABLE {qtable} DROP COLUMN IF EXISTS file_size_bytes"))  # nosemgrep: avoid-sqlalchemy-text
+        print(f"[schema] Dropped {schema}.{table}.file_size_bytes", flush=True)
+
+    if column_exists(conn, table, "trans_id", schema):
+        conn.execute(text(f"ALTER TABLE {qtable} ALTER COLUMN trans_id DROP NOT NULL"))  # nosemgrep: avoid-sqlalchemy-text
+
+    # Backfill proj_id from the linked dim_job_trans row where possible.
+    if column_exists(conn, table, "trans_id", schema) and table_exists(conn, "dim_job_trans", schema):
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"""
+                UPDATE {qtable} AS a
+                SET proj_id = j.proj_id
+                FROM {_qname(schema, "dim_job_trans")} AS j
+                WHERE a.trans_id = j.trans_id AND a.proj_id IS NULL
+                """
+            )
         )
 
 
-def _upgrade_deliv_parallel_columns(conn: Connection, *, schema: str) -> None:
-    """Add deliverable columns; FKs target dim_deliv_* only (never raw upload dims)."""
-    import json
-
-    q_vehicle = _qname(schema, "dim_deliv_vehicle_type")
-    q_client = _qname(schema, "dim_deliv_client_info")
-    q_zone = _qname(schema, "dim_deliv_zone")
+def _upgrade_deliv_fact_columns(conn: Connection, *, schema: str) -> None:
+    """Add missing deliverable fact columns; FKs target shared raw dims."""
+    q_vehicle = _qname(schema, "dim_vehicle_type")
 
     if table_exists(conn, "tbl_deliv_object", schema) and column_exists(conn, "tbl_deliv_object", "types", schema):
         conn.execute(text(f"ALTER TABLE {_qname(schema, 'tbl_deliv_object')} DROP COLUMN IF EXISTS types"))  # nosemgrep: avoid-sqlalchemy-text
         print(f"[schema] Dropped {schema}.tbl_deliv_object.types", flush=True)
 
     column_defs: list[tuple[str, str, str]] = [
-        ("dim_deliv_zone", "zone_code", "TEXT"),
-        ("dim_deliv_zone", "zone_name", "TEXT"),
-        ("dim_deliv_zone", "zone_type", "TEXT"),
-        ("dim_deliv_zone", "created_by", "TEXT"),
-        ("dim_deliv_zone", "created_at", "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"),
-        ("dim_deliv_proj", "client_id", f"UUID REFERENCES {q_client} (client_id) ON DELETE SET NULL"),
-        ("dim_deliv_proj", "psu", "TEXT"),
-        ("dim_deliv_proj", "proj_date", "DATE"),
-        ("dim_deliv_proj", "status", "TEXT"),
-        ("dim_deliv_proj", "active_flag", "BOOLEAN NOT NULL DEFAULT true"),
-        ("dim_deliv_proj", "created_at", "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"),
-        ("dim_deliv_proj", "created_by", "TEXT"),
-        ("dim_deliv_loc", "zone_id", f"UUID REFERENCES {q_zone} (zone_id) ON DELETE SET NULL"),
-        ("dim_deliv_loc", "loc_city", "TEXT"),
-        ("dim_deliv_loc", "loc_county", "TEXT"),
-        ("dim_deliv_loc", "loc_street_ns", "TEXT"),
-        ("dim_deliv_loc", "loc_street_ew", "TEXT"),
-        ("dim_deliv_loc", "payload", "JSONB"),
-        ("dim_deliv_loc", "created_at", "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"),
-        ("dim_deliv_job_trans", "created_by", "TEXT"),
-        ("dim_deliv_job_trans", "payload", "JSONB"),
         ("tbl_deliv_job_trans", "payload", "TEXT"),
         ("tbl_deliv_job_trans", "created_by", "TEXT"),
         ("tbl_deliv_job_trans", "created_at", "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"),
@@ -1220,57 +1171,7 @@ def _upgrade_deliv_parallel_columns(conn: Connection, *, schema: str) -> None:
 
     if (
         table_exists(conn, "tbl_deliv_object", schema)
-        and table_exists(conn, "dim_deliv_vehicle_type", schema)
-        and column_exists(conn, "tbl_deliv_object", "vehicle_type_id", schema)
-        and _fk_targets_table(
-            conn,
-            schema=schema,
-            table="tbl_deliv_object",
-            column="vehicle_type_id",
-            ref_table="dim_vehicle_type",
-        )
-    ):
-        _drop_fk_on_column(conn, schema=schema, table="tbl_deliv_object", column="vehicle_type_id")
-        conn.execute(
-            text(  # nosemgrep: avoid-sqlalchemy-text
-                f"""
-                ALTER TABLE {_qname(schema, "tbl_deliv_object")}
-                ADD CONSTRAINT tbl_deliv_object_vehicle_type_id_fkey
-                FOREIGN KEY (vehicle_type_id)
-                REFERENCES {q_vehicle} (vehicle_type_id) ON DELETE SET NULL
-                """
-            )
-        )
-        print(f"[schema] Repointed {schema}.tbl_deliv_object.vehicle_type_id -> dim_deliv_vehicle_type", flush=True)
-
-    if (
-        table_exists(conn, "dim_deliv_proj", schema)
-        and table_exists(conn, "dim_deliv_client_info", schema)
-        and column_exists(conn, "dim_deliv_proj", "client_id", schema)
-        and _fk_targets_table(
-            conn,
-            schema=schema,
-            table="dim_deliv_proj",
-            column="client_id",
-            ref_table="dim_client_info",
-        )
-    ):
-        _drop_fk_on_column(conn, schema=schema, table="dim_deliv_proj", column="client_id")
-        conn.execute(
-            text(  # nosemgrep: avoid-sqlalchemy-text
-                f"""
-                ALTER TABLE {_qname(schema, "dim_deliv_proj")}
-                ADD CONSTRAINT dim_deliv_proj_client_id_fkey
-                FOREIGN KEY (client_id)
-                REFERENCES {q_client} (client_id) ON DELETE SET NULL
-                """
-            )
-        )
-        print(f"[schema] Repointed {schema}.dim_deliv_proj.client_id -> dim_deliv_client_info", flush=True)
-
-    if (
-        table_exists(conn, "tbl_deliv_object", schema)
-        and table_exists(conn, "dim_deliv_vehicle_type", schema)
+        and table_exists(conn, "dim_vehicle_type", schema)
         and not column_exists(conn, "tbl_deliv_object", "vehicle_type_id", schema)
     ):
         conn.execute(
@@ -1282,11 +1183,11 @@ def _upgrade_deliv_parallel_columns(conn: Connection, *, schema: str) -> None:
                 """
             )
         )
-        print(f"[schema] Added {schema}.tbl_deliv_object.vehicle_type_id", flush=True)
+        print(f"[schema] Added {schema}.tbl_deliv_object.vehicle_type_id -> dim_vehicle_type", flush=True)
 
 
 def ensure_count_data_schema(conn: Connection, *, schema: str | None = None) -> None:
-    """Deliverable star schema parallel to raw uploads (no TRJ / modified columns)."""
+    """Deliverable facts sharing dim_job_trans + raw dims (proj/loc/vehicle_type)."""
     schema = schema or schema_name()
     conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
     _rename_count_data_legacy_tables(conn, schema=schema)
@@ -1296,146 +1197,24 @@ def ensure_count_data_schema(conn: Connection, *, schema: str | None = None) -> 
 
     if _deliv_core_tables_need_rebuild(conn, schema=schema):
         print(
-            "[schema] Rebuilding deliverable tables to raw-upload parallel schema",
+            "[schema] Rebuilding deliverable tables onto shared dim_job_trans",
             flush=True,
         )
         _drop_deliv_core_tables(conn, schema=schema)
 
-    _upgrade_dim_deliv_type_table(conn, schema=schema)
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text
-            f"""
-            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_type")} (
-                deliv_type_id UUID PRIMARY KEY,
-                deliv_type_name TEXT NOT NULL UNIQUE
-            )
-            """
-        )
-    )
-    if column_exists(conn, "dim_deliv_type", "description", schema):
-        conn.execute(
-            text(f"ALTER TABLE {_qname(schema, 'dim_deliv_type')} DROP COLUMN IF EXISTS description")  # nosemgrep: avoid-sqlalchemy-text
-        )
-    _seed_dim_deliv_types(conn, schema=schema)
+    # Drop any leftover parallel dim mirrors (including retired dim_deliv_job_trans / type catalog).
+    for table in (*_DELIV_PARALLEL_DIM_TABLES, "dim_deliv_type"):
+        if table_exists(conn, table, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
+            print(f"[schema] Dropped retired parallel dim {schema}.{table}", flush=True)
 
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text
-            f"""
-            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_client_info")} (
-                client_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                client_name TEXT,
-                client_contact_name TEXT,
-                client_contact_number TEXT,
-                client_email TEXT,
-                client_email_to TEXT,
-                client_email_cc TEXT,
-                client_email_bcc TEXT,
-                client_map BOOLEAN,
-                client_locations_list BOOLEAN,
-                client_template_provided BOOLEAN,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                created_by TEXT
-            )
-            """
-        )
-    )
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text
-            f"""
-            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_vehicle_type")} (
-                vehicle_type_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                type_code TEXT NOT NULL UNIQUE,
-                display_name TEXT NOT NULL,
-                source_system TEXT NOT NULL,
-                category TEXT,
-                fhwa_number INT,
-                manual_count_folder TEXT,
-                legacy_codes JSONB,
-                sort_order INT NOT NULL DEFAULT 0,
-                is_active BOOLEAN NOT NULL DEFAULT true,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-    )
-    _seed_dim_deliv_vehicle_types(conn, schema=schema)
-
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text
-            f"""
-            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_zone")} (
-                zone_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                zone_code TEXT,
-                zone_name TEXT,
-                zone_type TEXT,
-                created_by TEXT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                CONSTRAINT uq_dim_deliv_zone_type_code UNIQUE (zone_type, zone_code)
-            )
-            """
-        )
-    )
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text
-            f"""
-            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_proj")} (
-                proj_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                project_code TEXT NOT NULL,
-                client_id UUID REFERENCES {_qname(schema, "dim_deliv_client_info")} (client_id) ON DELETE SET NULL,
-                psu TEXT,
-                proj_date DATE,
-                status TEXT,
-                active_flag BOOLEAN NOT NULL DEFAULT true,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                created_by TEXT,
-                CONSTRAINT uq_dim_deliv_proj_project_code UNIQUE (project_code)
-            )
-            """
-        )
-    )
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text
-            f"""
-            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_loc")} (
-                loc_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                proj_id UUID REFERENCES {_qname(schema, "dim_deliv_proj")} (proj_id) ON DELETE SET NULL,
-                zone_id UUID REFERENCES {_qname(schema, "dim_deliv_zone")} (zone_id) ON DELETE SET NULL,
-                loc_index TEXT,
-                loc_city TEXT,
-                loc_county TEXT,
-                loc_street_ns TEXT,
-                loc_street_ew TEXT,
-                payload JSONB,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-    )
-    conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text
-            f"""
-            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_job_trans")} (
-                trans_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                proj_id UUID REFERENCES {_qname(schema, "dim_deliv_proj")} (proj_id) ON DELETE SET NULL,
-                deliv_type_id UUID REFERENCES {_qname(schema, "dim_deliv_type")} (deliv_type_id),
-                file_name TEXT,
-                file_hash TEXT,
-                status TEXT NOT NULL DEFAULT 'LOADED',
-                row_count INT NOT NULL DEFAULT 0,
-                payload JSONB,
-                created_by TEXT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-    )
     conn.execute(
         text(  # nosemgrep: avoid-sqlalchemy-text
             f"""
             CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_deliv_job_trans")} (
                 job_txn_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                trans_id UUID NOT NULL REFERENCES {_qname(schema, "dim_deliv_job_trans")} (trans_id) ON DELETE CASCADE,
-                loc_id UUID REFERENCES {_qname(schema, "dim_deliv_loc")} (loc_id) ON DELETE SET NULL,
+                trans_id UUID NOT NULL REFERENCES {_qname(schema, "dim_job_trans")} (trans_id) ON DELETE CASCADE,
+                loc_id UUID REFERENCES {_qname(schema, "dim_loc")} (loc_id) ON DELETE SET NULL,
                 interval_start TIMESTAMPTZ,
                 payload TEXT,
                 created_by TEXT,
@@ -1453,40 +1232,50 @@ def ensure_count_data_schema(conn: Connection, *, schema: str | None = None) -> 
                 entry_name TEXT,
                 exit_name TEXT,
                 movement TEXT,
-                vehicle_type_id UUID REFERENCES {_qname(schema, "dim_deliv_vehicle_type")} (vehicle_type_id) ON DELETE SET NULL,
+                vehicle_type_id UUID REFERENCES {_qname(schema, "dim_vehicle_type")} (vehicle_type_id) ON DELETE SET NULL,
                 count_value INT,
                 speed DOUBLE PRECISION
             )
             """
         )
     )
+    conn.execute(
+        text(  # nosemgrep: avoid-sqlalchemy-text
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_assets")} (
+                asset_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                proj_id UUID REFERENCES {_qname(schema, "dim_proj")} (proj_id) ON DELETE SET NULL,
+                trans_id UUID REFERENCES {_qname(schema, "dim_job_trans")} (trans_id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_ext TEXT,
+                content_type TEXT,
+                file_hash TEXT,
+                file_data BYTEA,
+                payload JSONB,
+                created_by TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+    )
 
-    _upgrade_deliv_parallel_columns(conn, schema=schema)
+    _upgrade_deliv_fact_columns(conn, schema=schema)
+    _upgrade_deliv_assets_columns(conn, schema=schema)
 
     for stmt in (
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_zone_zone_id ON {_qname(schema, 'dim_deliv_zone')} (zone_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_zone_zone_code ON {_qname(schema, 'dim_deliv_zone')} (zone_code)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_proj_proj_id ON {_qname(schema, 'dim_deliv_proj')} (proj_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_proj_project_code ON {_qname(schema, 'dim_deliv_proj')} (project_code)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_proj_client_id ON {_qname(schema, 'dim_deliv_proj')} (client_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_loc_proj_id ON {_qname(schema, 'dim_deliv_loc')} (proj_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_loc_zone_id ON {_qname(schema, 'dim_deliv_loc')} (zone_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_loc_loc_index ON {_qname(schema, 'dim_deliv_loc')} (loc_index)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_job_trans_proj_id ON {_qname(schema, 'dim_deliv_job_trans')} (proj_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_job_trans_file_hash ON {_qname(schema, 'dim_deliv_job_trans')} (file_hash)",
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_job_trans_trans_id ON {_qname(schema, 'tbl_deliv_job_trans')} (trans_id)",
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_job_trans_loc_id ON {_qname(schema, 'tbl_deliv_job_trans')} (loc_id)",
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_job_trans_interval ON {_qname(schema, 'tbl_deliv_job_trans')} (interval_start)",
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_job_txn_id ON {_qname(schema, 'tbl_deliv_object')} (job_txn_id)",
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_movement ON {_qname(schema, 'tbl_deliv_object')} (movement)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_client_info_client_id ON {_qname(schema, 'dim_deliv_client_info')} (client_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_vehicle_type_source_system ON {_qname(schema, 'dim_deliv_vehicle_type')} (source_system)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_vehicle_type_manual_count_folder ON {_qname(schema, 'dim_deliv_vehicle_type')} (manual_count_folder)",
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_vehicle_type_id ON {_qname(schema, 'tbl_deliv_object')} (vehicle_type_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_assets_trans_id ON {_qname(schema, 'dim_deliv_assets')} (trans_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_assets_proj_id ON {_qname(schema, 'dim_deliv_assets')} (proj_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_assets_file_hash ON {_qname(schema, 'dim_deliv_assets')} (file_hash)",
     ):
         conn.execute(text(stmt))  # nosemgrep: avoid-sqlalchemy-text
 
-    _ensure_deliv_isolated_dim_fks(conn, schema=schema)
+    _ensure_deliv_shared_dim_fks(conn, schema=schema)
 
 
 def _fk_on_column_exists(conn: Connection, *, schema: str, table: str, column: str) -> bool:
@@ -1513,61 +1302,61 @@ def _fk_on_column_exists(conn: Connection, *, schema: str, table: str, column: s
     )
 
 
-def _ensure_deliv_isolated_dim_fks(conn: Connection, *, schema: str) -> None:
-    """Wire deliv fact tables to isolated dim_deliv_* dimensions."""
+def _ensure_deliv_shared_dim_fks(conn: Connection, *, schema: str) -> None:
+    """Wire deliverable fact tables to shared dim_job_trans / dim_loc / dim_vehicle_type."""
     fks = (
         (
-            "dim_deliv_proj",
-            "client_id",
-            "dim_deliv_proj_client_id_fkey",
-            "dim_deliv_client_info",
-            "client_id",
-        ),
-        (
-            "tbl_deliv_object",
-            "vehicle_type_id",
-            "tbl_deliv_object_vehicle_type_id_fkey",
-            "dim_deliv_vehicle_type",
-            "vehicle_type_id",
-        ),
-        (
-            "dim_deliv_job_trans",
-            "proj_id",
-            "dim_deliv_job_trans_proj_id_fkey",
-            "dim_deliv_proj",
-            "proj_id",
+            "tbl_deliv_job_trans",
+            "trans_id",
+            "tbl_deliv_job_trans_trans_id_fkey",
+            "dim_job_trans",
+            "trans_id",
+            "CASCADE",
         ),
         (
             "tbl_deliv_job_trans",
             "loc_id",
             "tbl_deliv_job_trans_loc_id_fkey",
-            "dim_deliv_loc",
+            "dim_loc",
             "loc_id",
+            "SET NULL",
         ),
         (
-            "dim_deliv_loc",
-            "proj_id",
-            "dim_deliv_loc_proj_id_fkey",
-            "dim_deliv_proj",
-            "proj_id",
+            "tbl_deliv_object",
+            "vehicle_type_id",
+            "tbl_deliv_object_vehicle_type_id_fkey",
+            "dim_vehicle_type",
+            "vehicle_type_id",
+            "SET NULL",
         ),
         (
-            "dim_deliv_loc",
-            "zone_id",
-            "dim_deliv_loc_zone_id_fkey",
-            "dim_deliv_zone",
-            "zone_id",
+            "dim_deliv_assets",
+            "trans_id",
+            "dim_deliv_assets_trans_id_fkey",
+            "dim_job_trans",
+            "trans_id",
+            "CASCADE",
+        ),
+        (
+            "dim_deliv_assets",
+            "proj_id",
+            "dim_deliv_assets_proj_id_fkey",
+            "dim_proj",
+            "proj_id",
+            "SET NULL",
         ),
     )
-    for table, column, constraint, ref_table, ref_column in fks:
+    for table, column, constraint, ref_table, ref_column, on_delete in fks:
         if not table_exists(conn, table, schema):
             continue
         if not table_exists(conn, ref_table, schema):
             continue
         if not column_exists(conn, table, column, schema):
             continue
-        if _fk_on_column_exists(conn, schema=schema, table=table, column=column):
+        if _fk_targets_table(conn, schema=schema, table=table, column=column, ref_table=ref_table):
             continue
+        if _fk_on_column_exists(conn, schema=schema, table=table, column=column):
+            _drop_fk_on_column(conn, schema=schema, table=table, column=column)
         print(
             f"[schema] Adding FK {table}.{column} -> {ref_table}.{ref_column}",
             flush=True,
@@ -1579,7 +1368,7 @@ def _ensure_deliv_isolated_dim_fks(conn: Connection, *, schema: str) -> None:
                 ADD CONSTRAINT {_ident(constraint)}
                 FOREIGN KEY ({_ident(column)})
                 REFERENCES {_qname(schema, ref_table)} ({_ident(ref_column)})
-                ON DELETE SET NULL
+                ON DELETE {on_delete}
                 """
             )
         )
@@ -1588,7 +1377,14 @@ def _ensure_deliv_isolated_dim_fks(conn: Connection, *, schema: str) -> None:
 def drop_legacy_tbl_deliverable_schema(conn: Connection, *, schema: str | None = None) -> None:
     """Remove superseded tbl_deliverable / dim_deliv_* tables (replaced by count-data star schema)."""
     schema = schema or schema_name()
-    for table in _DELIVERABLE_TABLES:
+    for table in (
+        *_DELIVERABLE_TABLES,
+        "dim_deliv_type",
+        "dim_deliv_interval_type",
+        "dim_deliv_direction",
+        "dim_deliv_bin_type",
+        "dim_deliv_interval",
+    ):
         if table_exists(conn, table, schema):
             conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
             print(f"[schema] Dropped legacy deliverable table {schema}.{table}", flush=True)
@@ -1677,20 +1473,21 @@ def print_deliverable_schema_summary(
     count_tables = [
         t
         for t in (
-            "dim_deliv_job_trans",
-            "dim_deliv_type",
-            "dim_deliv_proj",
-            "dim_deliv_client_info",
-            "dim_deliv_zone",
-            "dim_deliv_loc",
-            "dim_deliv_vehicle_type",
+            "dim_job_trans",
             "tbl_deliv_job_trans",
             "tbl_deliv_object",
+            "dim_deliv_assets",
+            "dim_proj",
+            "dim_loc",
+            "dim_zone",
+            "dim_client_info",
+            "dim_vehicle_type",
+            "tbl_proj_details",
         )
         if table_exists(conn, t, schema)
     ]
     print(
-        f"[schema] deliverable tables in {schema} ({len(count_tables)}): "
+        f"[schema] deliverable + shared dims in {schema} ({len(count_tables)}): "
         + ", ".join(count_tables),
         flush=True,
     )

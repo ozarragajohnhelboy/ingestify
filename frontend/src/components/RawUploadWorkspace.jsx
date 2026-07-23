@@ -122,7 +122,7 @@ export default function RawUploadWorkspace({
                   ) : u.isDeliverableUpload ? (
                     <>
                       Select the <strong className={u.theme.text}>Project ID</strong>, add deliverable files to the
-                      queue, review auto-detected dimensions per file, adjust as needed, then upload. For types
+                      queue, then upload. For types
                       without a dedicated parser, use the{" "}
                       <button
                         type="button"
@@ -638,11 +638,11 @@ export default function RawUploadWorkspace({
                               ) : (
                                 <>
                                   <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
-                                    Detected: {item.detectedSummary || "None"}
+                                    {item.detectedSummary || "None"}
                                   </p>
                                   {item.isPreviouslyUploaded ? (
                                     <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
-                                      Already ingested (same file hash in dim_deliv_job_trans).
+                                      Already ingested (same file hash in dim_job_trans).
                                     </p>
                                   ) : null}
                                 </>

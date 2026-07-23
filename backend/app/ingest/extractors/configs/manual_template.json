@@ -4,37 +4,46 @@
   "priority": 90,
   "min_confidence": 0.55,
   "required_headers": [
-    "obs_timestamp",
-    "value",
-    "deliverable_type",
-    "project_id"
+    "project_id",
+    "deliverable_type"
   ],
   "any_of_headers": [
+    "time",
+    "obs_timestamp",
+    "count",
+    "value",
+    "speed",
+    "movement",
     "movement_code",
-    "metric_name",
+    "direction",
+    "class",
     "class_code",
     "interval_min"
   ],
   "default_metric": "Volume Count",
   "columns": {
     "obs_timestamp": [
+      "time",
       "obs_timestamp",
       "timestamp",
       "interval",
       "date_time"
     ],
     "value": [
-      "value",
       "count",
-      "volume"
+      "value",
+      "volume",
+      "speed",
+      "speed_mph"
     ],
     "metric": [
       "metric_name",
       "metric"
     ],
     "movement": [
+      "movement",
       "movement_code",
-      "movement"
+      "turn"
     ],
     "direction": [
       "direction",
@@ -42,8 +51,8 @@
       "approach"
     ],
     "vehicle_class": [
-      "class_code",
       "class",
+      "class_code",
       "vehicle_class"
     ],
     "lane": [
@@ -61,6 +70,7 @@
       "proj_id"
     ],
     "station_id": [
+      "location_id",
       "station_id",
       "station",
       "site_id"
@@ -71,6 +81,7 @@
       "location_index"
     ],
     "location_on": [
+      "location_name",
       "location_on",
       "location",
       "site_name"

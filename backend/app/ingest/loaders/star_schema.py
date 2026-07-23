@@ -1,4 +1,4 @@
-"""Load CanonicalDataset into deliverable star schema (parallel to raw uploads)."""
+"""Load CanonicalDataset into deliverable facts using shared dim_job_trans."""
 
 from __future__ import annotations
 
@@ -12,16 +12,18 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.count_data.lookups import (
-    DelivVehicleTypeResolver,
+    VehicleTypeResolver,
     ensure_deliv_loc_id,
     ensure_deliv_proj_id,
-    ensure_deliv_type_id,
     fact_fields_from_observation,
     interval_payload,
     location_index_from_study_fields,
+    upsert_deliv_proj_details,
 )
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
-from app.models.db import DelivJobTrans, DelivTransObject, DimDelivJobTrans
+from app.models.db import DelivJobTrans, DelivTransObject, DimJobTrans
+
+DELIVERABLE_SOURCE = "deliverable"
 
 
 def _worksheet_key(obs: Observation, meta: StudyMetadata) -> str | None:
@@ -32,9 +34,26 @@ def _worksheet_key(obs: Observation, meta: StudyMetadata) -> str | None:
     return text or None
 
 
-def _find_by_file_hash(db: Session, file_hash: str) -> DimDelivJobTrans | None:
+def _payload_status(row: DimJobTrans) -> str:
+    return str(row._payload_get("status") or "").strip().upper() or "pending"
+
+
+def _payload_row_count(row: DimJobTrans) -> int:
+    try:
+        return int(row._payload_get("row_count") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _find_by_file_hash(db: Session, file_hash: str) -> DimJobTrans | None:
+    normalized = str(file_hash or "").strip().lower()
+    if not normalized:
+        return None
     return db.scalars(
-        select(DimDelivJobTrans).where(func.lower(DimDelivJobTrans.file_hash) == file_hash)
+        select(DimJobTrans)
+        .where(DimJobTrans.source == DELIVERABLE_SOURCE)
+        .where(func.lower(DimJobTrans.payload["file_hash"].astext) == normalized)
+        .limit(1)
     ).first()
 
 
@@ -50,7 +69,7 @@ def load_canonical_dataset(
 ) -> dict[str, Any]:
     normalized_hash = str(file_hash or "").strip().lower()
     existing = _find_by_file_hash(db, normalized_hash)
-    if existing and existing.status == "LOADED":
+    if existing and _payload_status(existing) == "LOADED":
         study = db.scalars(
             select(DelivJobTrans).where(DelivJobTrans.trans_id == existing.trans_id)
         ).first()
@@ -59,7 +78,7 @@ def load_canonical_dataset(
             "ingest_id": str(existing.trans_id),
             "study_id": str(study.job_txn_id) if study else None,
             "study_ids": [str(study.job_txn_id)] if study else [],
-            "fact_count": int(existing.row_count or 0),
+            "fact_count": _payload_row_count(existing),
             "status": "duplicate",
             "message": "File already ingested (same SHA-256 hash).",
             "extractor_id": dataset.extractor_id,
@@ -69,7 +88,6 @@ def load_canonical_dataset(
     source_file = Path(filename).name
     meta = dataset.metadata
     resolved_project = project_code or meta.project_id
-    deliv_type_id = ensure_deliv_type_id(db, meta.deliverable_type)
     proj_id = ensure_deliv_proj_id(db, resolved_project, created_by=actor)
     loc_index = location_index_from_study_fields(
         station_id=meta.station_id,
@@ -78,59 +96,84 @@ def load_canonical_dataset(
         segment_id=meta.segment_id,
         location_on=meta.location_on,
     )
+    loc_payload = {
+        key: value
+        for key, value in {
+            "location_from": meta.location_from,
+            "location_to": meta.location_to,
+            "borough_code": meta.borough_code,
+            "latitude": str(meta.latitude) if meta.latitude is not None else None,
+            "longitude": str(meta.longitude) if meta.longitude is not None else None,
+        }.items()
+        if value is not None
+    } or None
     loc_id = ensure_deliv_loc_id(
         db,
         proj_id=proj_id,
         location_index=loc_index,
         city=meta.city,
-        payload={
-            key: value
-            for key, value in {
-                "location_from": meta.location_from,
-                "location_to": meta.location_to,
-                "borough_code": meta.borough_code,
-                "latitude": str(meta.latitude) if meta.latitude is not None else None,
-                "longitude": str(meta.longitude) if meta.longitude is not None else None,
-            }.items()
-            if value is not None
-        }
-        or None,
+        payload=loc_payload,
     )
 
     grouped: dict[tuple[str | None, datetime], list[Observation]] = defaultdict(list)
     for obs in dataset.observations:
         grouped[(_worksheet_key(obs, meta), obs.obs_timestamp)].append(obs)
 
-    ingest = existing or DimDelivJobTrans(
+    worksheets = sorted({ws for ws, _ts in grouped.keys() if ws})
+    ingest = existing or DimJobTrans(
         trans_id=uuid.uuid4(),
+        parent_trans_id=None,
+        trans_type="source_file",
         proj_id=proj_id,
-        deliv_type_id=deliv_type_id,
+        source=DELIVERABLE_SOURCE,
+        capture_date=None,
         file_name=source_file,
-        file_hash=normalized_hash,
-        status="LOADED",
-        row_count=0,
+        parsing_method=None,
+        parse_date=None,
         created_by=actor,
     )
-    ingest.file_name = source_file
     ingest.proj_id = proj_id
-    ingest.deliv_type_id = deliv_type_id
-    ingest.file_hash = normalized_hash
-    ingest.status = "LOADED"
-    ingest.row_count = 0
+    ingest.source = DELIVERABLE_SOURCE
+    ingest.trans_type = "source_file"
+    ingest.parent_trans_id = None
+    ingest.capture_date = None
+    ingest.file_name = source_file
+    ingest.parsing_method = None
+    ingest.parse_date = None
     ingest.created_by = actor
+    # Deliverable-only fields live in payload (do not alter dim_job_trans schema).
+    # Identity of this upload path is source='deliverable' — no type catalog table.
     ingest.payload = {
-        "deliverable_type": meta.deliverable_type,
+        "file_hash": normalized_hash,
+        "content_hash": normalized_hash,
+        "status": "LOADED",
+        "row_count": 0,
         "source_format": dataset.source_format,
         "extractor_id": dataset.extractor_id,
         "file_size_bytes": file_size,
-        "worksheets": sorted({ws for ws, _ts in grouped.keys() if ws}),
+        "worksheets": worksheets,
+        "project_code": resolved_project,
+        "loc_index": loc_index,
     }
     if not existing:
         db.add(ingest)
     db.flush()
 
-    resolver = DelivVehicleTypeResolver(db)
+    upsert_deliv_proj_details(
+        db,
+        proj_id=proj_id,
+        created_by=actor,
+        detail_desc={
+            "last_file_name": source_file,
+            "last_file_hash": normalized_hash,
+            "extractor_id": dataset.extractor_id,
+            "source_format": dataset.source_format,
+            "loc_index": loc_index,
+            "worksheets": worksheets,
+        },
+    )
 
+    resolver = VehicleTypeResolver(db)
     study_ids: list[str] = []
     count = 0
     for (worksheet, ts), obs_list in grouped.items():
@@ -154,7 +197,8 @@ def load_canonical_dataset(
             )
             count += 1
 
-    ingest.row_count = count
+    ingest._payload_set("row_count", count)
+    ingest._payload_set("status", "LOADED")
     db.flush()
     return {
         "ok": True,
@@ -167,7 +211,7 @@ def load_canonical_dataset(
         "extractor_id": dataset.extractor_id,
         "deliverable_type": meta.deliverable_type,
         "source_format": dataset.source_format,
-        "worksheets": sorted({ws for ws, _ts in grouped.keys() if ws}),
+        "worksheets": worksheets,
         "proj_id": str(proj_id) if proj_id else None,
         "loc_id": str(loc_id) if loc_id else None,
     }

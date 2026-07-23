@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -18,7 +19,7 @@ _TIME_ALIASES = {"time", "clock", "start_time", "start time"}
 
 
 def _norm(h: str) -> str:
-    return str(h or "").strip().lower()
+    return str(h or "").strip().lower().rstrip(":")
 
 
 def _find_col(headers: list[str], aliases: list[str]) -> str | None:
@@ -156,6 +157,27 @@ def _sheet_usable(name: str) -> bool:
     return _norm(name) not in _SKIP_SHEET_NAMES
 
 
+_MONTH_DAY_RE = re.compile(r"(\d{1,2})[.\-/](\d{1,2})")
+_YEAR_PREFIX_RE = re.compile(r"\b(\d{2})-\d{5,6}\b")
+
+
+def _date_from_sheet_name(name: str, *, hint_text: str) -> date | None:
+    """Best-effort date for 'hour-of-day across columns' sheets named e.g. '12.11 (Thu)'.
+
+    Day/month comes from the sheet name; year comes from the YY-NNNNNN project code
+    convention used across deliverable filenames/hints.
+    """
+    md = _MONTH_DAY_RE.search(name)
+    if not md:
+        return None
+    yr = _YEAR_PREFIX_RE.search(hint_text)
+    year = 2000 + int(yr.group(1)) if yr else datetime.now().year
+    try:
+        return date(year, int(md.group(1)), int(md.group(2)))
+    except ValueError:
+        return None
+
+
 class ConfigDrivenExtractor:
     def __init__(self, config: ExtractorConfig) -> None:
         self.config = config
@@ -185,6 +207,11 @@ class ConfigDrivenExtractor:
         # Prefer workbooks that resolve timestamp + value (or wide columns) on a usable sheet
         for sheet in workbook.sheets:
             if not _sheet_usable(sheet.name):
+                continue
+            if self.config.time_wide:
+                if any(_parse_time_only(h) for h in sheet.headers):
+                    score += 0.2
+                    break
                 continue
             date_col, time_col, val_col = self._resolve_core(sheet)
             has_ts = bool(date_col)
@@ -289,6 +316,10 @@ class ConfigDrivenExtractor:
         project_hint: str | None,
         source_file: str,
     ) -> tuple[list[Observation], list[str]]:
+        if self.config.time_wide:
+            return self._extract_time_wide_sheet(
+                sheet, cols=cols, meta=meta, project_hint=project_hint, source_file=source_file
+            )
         date_col, time_col, val_col = self._resolve_core(sheet)
         if not date_col:
             return [], []
@@ -382,14 +413,72 @@ class ConfigDrivenExtractor:
 
         return observations, warnings
 
+    def _extract_time_wide_sheet(
+        self,
+        sheet: TableSheet,
+        *,
+        cols: ColumnMap,
+        meta: StudyMetadata,
+        project_hint: str | None,
+        source_file: str,
+    ) -> tuple[list[Observation], list[str]]:
+        time_cols = [(h, t) for h in sheet.headers if (t := _parse_time_only(h))]
+        if not time_cols:
+            return [], []
+        study_date = _study_date_from_preamble(sheet) or _date_from_sheet_name(
+            sheet.name, hint_text=f"{project_hint or ''} {source_file}"
+        )
+        if study_date is None:
+            return [], [f"Sheet '{sheet.name}': time-wide columns found but no resolvable date"]
+        if meta.study_date is None:
+            meta.study_date = datetime.combine(study_date, time.min)
+        segment_col = _find_col(sheet.headers, cols.segment)
+        if meta.project_id is None and sheet.rows:
+            self._fill_metadata(meta, sheet, cols, project_hint)
+
+        observations: list[Observation] = []
+        for row in sheet.rows:
+            segment = (row.get(segment_col) or "").strip() if segment_col else None
+            for header, t in time_cols:
+                value = _dec(row.get(header))
+                if value is None:
+                    continue
+                observations.append(
+                    Observation(
+                        obs_timestamp=datetime.combine(study_date, t),
+                        metric=self.config.default_metric,
+                        value=value,
+                        segment=segment or None,
+                        worksheet=sheet.name,
+                        source_file=source_file,
+                    )
+                )
+        return observations, []
+
     def _resolve_wide_columns(self, headers: list[str], cols: ColumnMap) -> list[tuple[str, str]]:
-        if not cols.wide_value_columns:
+        wanted = {_norm(c) for c in (cols.wide_value_columns or [])}
+        prefixes = [_norm(p) for p in (cols.wide_value_prefixes or []) if str(p or "").strip()]
+        if not wanted and not prefixes:
             return []
-        wanted = {_norm(c) for c in cols.wide_value_columns}
         out: list[tuple[str, str]] = []
+        seen: set[str] = set()
         for h in headers:
-            if _norm(h) in wanted:
-                out.append((h, h.strip().upper()))
+            key = _norm(h)
+            if not key or key in seen:
+                continue
+            matched = key in wanted
+            if not matched and prefixes:
+                matched = any(key == p or key.startswith(f"{p}_") or key.startswith(p) for p in prefixes)
+            if not matched:
+                continue
+            seen.add(key)
+            # Label uses base token (IN_3 -> IN) when prefixed duplicates exist.
+            label = h.strip().upper()
+            for p in prefixes:
+                if key == p or key.startswith(f"{p}_"):
+                    label = p.upper()
+                    break
+            out.append((h, label))
         return out
 
     def _fill_metadata(

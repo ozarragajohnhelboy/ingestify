@@ -1,0 +1,48 @@
+{
+  "id": "parking_osp",
+  "deliverable_type": "Parking",
+  "priority": 90,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "interval"
+  ],
+  "any_of_headers": [
+    "osp-1",
+    "osp-2",
+    "osp-3",
+    "osp-4",
+    "osp-5",
+    "osp-6"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "time",
+      "date"
+    ],
+    "project_id": [
+      "project_id",
+      "project id",
+      "project #"
+    ],
+    "location_on": [
+      "location"
+    ],
+    "wide_value_columns": [
+      "OSP-1",
+      "OSP-2",
+      "OSP-3",
+      "OSP-4",
+      "OSP-5",
+      "OSP-6",
+      "OSP-7",
+      "OSP-8",
+      "OSP-9",
+      "OSP-10",
+      "OSP-11",
+      "OSP-12"
+    ],
+    "wide_column_as": "lane"
+  }
+}

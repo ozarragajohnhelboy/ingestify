@@ -15,13 +15,16 @@ from app.deliverable.manual_template_parse import (
 def test_manual_template_csv_bytes_has_required_headers() -> None:
     text = manual_template_csv_bytes().decode("utf-8-sig")
     header = next(csv.reader(io.StringIO(text)))
-    assert "obs_timestamp" in header
-    assert "value" in header
+    assert "project_id" in header
     assert "deliverable_type" in header
+    assert "time" in header
+    assert "count" in header
+    assert "location_id" in header
+    assert "location_name" in header
+    assert "movement" in header
     assert "direction" in header
-    assert "lane" in header
-    assert "worksheet" in header
-    assert "fhwa_class_number" in header
+    assert "class" in header
+    assert "speed" in header
 
 
 def test_manual_template_xlsx_has_readme_lookups_data() -> None:
@@ -32,8 +35,9 @@ def test_manual_template_xlsx_has_readme_lookups_data() -> None:
     wb = load_workbook(io.BytesIO(manual_template_xlsx_bytes()), read_only=True)
     assert set(wb.sheetnames) == {"README", "LOOKUPS", "Data"}
     headers = [c.value for c in next(wb["Data"].iter_rows(min_row=1, max_row=1))]
-    assert "obs_timestamp" in headers
-    assert "deliverable_type" in headers
+    assert "time" in headers
+    assert "count" in headers
+    assert "location_id" in headers
     wb.close()
 
 
@@ -57,9 +61,9 @@ def test_parse_manual_template_skips_example_rows() -> None:
 
 def test_parse_manual_template_csv() -> None:
     lines = [
-        "project_id,deliverable_type,interval_min,obs_timestamp,movement_code,class_code,metric_name,value",
-        "PRJ-1,Parking,15,2024-06-01T08:00:00,NB-L,Auto,Volume Count,5",
-        "PRJ-1,Parking,15,2024-06-01T08:15:00,NB-T,Auto,Volume Count,3",
+        "project_id,deliverable_type,interval_min,time,movement,class,count",
+        "PRJ-1,Parking,15,2024-06-01T08:00:00,NB-L,Auto,5",
+        "PRJ-1,Parking,15,2024-06-01T08:15:00,NB-T,Auto,3",
     ]
     parsed = parse_manual_template_csv("parking.csv", "\n".join(lines).encode("utf-8"), "PRJ-1")
     assert parsed.parse_summary["format"] == "manual_template_csv"
@@ -67,6 +71,17 @@ def test_parse_manual_template_csv() -> None:
     assert len(observations) == 2
     assert observations[0].value == 5
     assert observations[0].obs_timestamp == datetime(2024, 6, 1, 8, 0, 0)
+
+
+def test_parse_manual_template_csv_legacy_headers() -> None:
+    lines = [
+        "project_id,deliverable_type,interval_min,obs_timestamp,movement_code,class_code,metric_name,value",
+        "PRJ-1,Parking,15,2024-06-01T08:00:00,NB-L,Auto,Volume Count,5",
+    ]
+    parsed = parse_manual_template_csv("legacy.csv", "\n".join(lines).encode("utf-8"), "PRJ-1")
+    observations = transform_parsed_deliverable(parsed)
+    assert len(observations) == 1
+    assert observations[0].movement_code == "NB-L"
 
 
 def test_transform_bt_manual_rows() -> None:
