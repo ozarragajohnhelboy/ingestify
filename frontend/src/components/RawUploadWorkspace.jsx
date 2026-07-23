@@ -642,7 +642,7 @@ export default function RawUploadWorkspace({
                                   </p>
                                   {item.isPreviouslyUploaded ? (
                                     <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
-                                      Already ingested (same file hash in tbl_ingest_log).
+                                      Already ingested (same file hash in dim_deliv_job_trans).
                                     </p>
                                   ) : null}
                                 </>

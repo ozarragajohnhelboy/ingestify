@@ -1,19 +1,27 @@
-"""Load CanonicalDataset into tbl_ingest_log / dim_study / tbl_count_observation."""
+"""Load CanonicalDataset into deliverable star schema (parallel to raw uploads)."""
 
 from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from decimal import Decimal
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.count_data.lookups import ensure_class_id, ensure_metric_id, ensure_movement_id
+from app.count_data.lookups import (
+    DelivVehicleTypeResolver,
+    ensure_deliv_loc_id,
+    ensure_deliv_proj_id,
+    ensure_deliv_type_id,
+    fact_fields_from_observation,
+    interval_payload,
+    location_index_from_study_fields,
+)
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
-from app.models.db import DimStudy, FactCountObservation, IngestLog
+from app.models.db import DelivJobTrans, DelivTransObject, DimDelivJobTrans
 
 
 def _worksheet_key(obs: Observation, meta: StudyMetadata) -> str | None:
@@ -22,6 +30,12 @@ def _worksheet_key(obs: Observation, meta: StudyMetadata) -> str | None:
         return None
     text = str(raw).strip()
     return text or None
+
+
+def _find_by_file_hash(db: Session, file_hash: str) -> DimDelivJobTrans | None:
+    return db.scalars(
+        select(DimDelivJobTrans).where(func.lower(DimDelivJobTrans.file_hash) == file_hash)
+    ).first()
 
 
 def load_canonical_dataset(
@@ -35,15 +49,17 @@ def load_canonical_dataset(
     project_code: str | None = None,
 ) -> dict[str, Any]:
     normalized_hash = str(file_hash or "").strip().lower()
-    existing = db.scalars(select(IngestLog).where(IngestLog.file_hash == normalized_hash)).first()
+    existing = _find_by_file_hash(db, normalized_hash)
     if existing and existing.status == "LOADED":
-        study = db.scalars(select(DimStudy).where(DimStudy.ingest_id == existing.ingest_id)).first()
+        study = db.scalars(
+            select(DelivJobTrans).where(DelivJobTrans.trans_id == existing.trans_id)
+        ).first()
         return {
             "ok": True,
-            "ingest_id": str(existing.ingest_id),
-            "study_id": str(study.study_id) if study else None,
-            "study_ids": [str(study.study_id)] if study else [],
-            "fact_count": existing.row_count or 0,
+            "ingest_id": str(existing.trans_id),
+            "study_id": str(study.job_txn_id) if study else None,
+            "study_ids": [str(study.job_txn_id)] if study else [],
+            "fact_count": int(existing.row_count or 0),
             "status": "duplicate",
             "message": "File already ingested (same SHA-256 hash).",
             "extractor_id": dataset.extractor_id,
@@ -51,86 +67,89 @@ def load_canonical_dataset(
 
     actor = created_by or "system"
     source_file = Path(filename).name
-    ingest = existing or IngestLog(
-        ingest_id=uuid.uuid4(),
+    meta = dataset.metadata
+    resolved_project = project_code or meta.project_id
+    deliv_type_id = ensure_deliv_type_id(db, meta.deliverable_type)
+    proj_id = ensure_deliv_proj_id(db, resolved_project, created_by=actor)
+    loc_index = location_index_from_study_fields(
+        station_id=meta.station_id,
+        intersection_int_id=meta.intersection_int_id,
+        node_id=meta.node_id,
+        segment_id=meta.segment_id,
+        location_on=meta.location_on,
+    )
+    loc_id = ensure_deliv_loc_id(
+        db,
+        proj_id=proj_id,
+        location_index=loc_index,
+        city=meta.city,
+        payload={
+            key: value
+            for key, value in {
+                "location_from": meta.location_from,
+                "location_to": meta.location_to,
+                "borough_code": meta.borough_code,
+                "latitude": str(meta.latitude) if meta.latitude is not None else None,
+                "longitude": str(meta.longitude) if meta.longitude is not None else None,
+            }.items()
+            if value is not None
+        }
+        or None,
+    )
+
+    grouped: dict[tuple[str | None, datetime], list[Observation]] = defaultdict(list)
+    for obs in dataset.observations:
+        grouped[(_worksheet_key(obs, meta), obs.obs_timestamp)].append(obs)
+
+    ingest = existing or DimDelivJobTrans(
+        trans_id=uuid.uuid4(),
+        proj_id=proj_id,
+        deliv_type_id=deliv_type_id,
         file_name=source_file,
         file_hash=normalized_hash,
-        file_size_bytes=file_size,
-        deliverable_type_detected=dataset.metadata.deliverable_type,
         status="LOADED",
-        ingested_by=actor,
+        row_count=0,
+        created_by=actor,
     )
+    ingest.file_name = source_file
+    ingest.proj_id = proj_id
+    ingest.deliv_type_id = deliv_type_id
+    ingest.file_hash = normalized_hash
+    ingest.status = "LOADED"
+    ingest.row_count = 0
+    ingest.created_by = actor
+    ingest.payload = {
+        "deliverable_type": meta.deliverable_type,
+        "source_format": dataset.source_format,
+        "extractor_id": dataset.extractor_id,
+        "file_size_bytes": file_size,
+        "worksheets": sorted({ws for ws, _ts in grouped.keys() if ws}),
+    }
     if not existing:
         db.add(ingest)
-    else:
-        ingest.status = "LOADED"
-        ingest.error_message = None
-        ingest.deliverable_type_detected = dataset.metadata.deliverable_type
-        ingest.file_name = source_file
     db.flush()
 
-    meta = dataset.metadata
-    grouped: dict[str | None, list[Observation]] = defaultdict(list)
-    for obs in dataset.observations:
-        grouped[_worksheet_key(obs, meta)].append(obs)
+    resolver = DelivVehicleTypeResolver(db)
 
-    metric_cache: dict[str, uuid.UUID] = {}
-    movement_cache: dict[str, uuid.UUID | None] = {}
-    class_cache: dict[str, uuid.UUID | None] = {}
     study_ids: list[str] = []
     count = 0
-
-    for worksheet, obs_list in grouped.items():
-        study = DimStudy(
-            ingest_id=ingest.ingest_id,
-            deliverable_type=meta.deliverable_type,
-            project_id=meta.project_id or project_code,
-            segment_id=meta.segment_id,
-            node_id=meta.node_id,
-            station_id=meta.station_id,
-            intersection_int_id=meta.intersection_int_id,
-            location_on=meta.location_on,
-            location_from=meta.location_from,
-            location_to=meta.location_to,
-            city=meta.city,
-            borough_code=meta.borough_code,
-            fhwa_code=meta.fhwa_code,
-            control_type=meta.control_type,
-            latitude=meta.latitude,
-            longitude=meta.longitude,
-            interval_min=meta.interval_min,
-            machine_number=meta.machine_number,
-            source_file=meta.source_file or source_file,
-            worksheet=worksheet,
-            notes=meta.notes,
+    for (worksheet, ts), obs_list in grouped.items():
+        study = DelivJobTrans(
+            trans_id=ingest.trans_id,
+            loc_id=loc_id,
+            interval_start=ts,
+            payload=interval_payload(worksheet=worksheet, observations=obs_list),
             created_by=actor,
         )
         db.add(study)
         db.flush()
-        study_ids.append(str(study.study_id))
+        study_ids.append(str(study.job_txn_id))
 
         for obs in obs_list:
-            metric_key = obs.metric or "Volume Count"
-            if metric_key not in metric_cache:
-                metric_cache[metric_key] = ensure_metric_id(db, metric_key)
-            movement_key = (obs.movement or obs.direction or "").upper()
-            if movement_key not in movement_cache:
-                movement_cache[movement_key] = ensure_movement_id(db, movement_key or None)
-            class_key = obs.vehicle_class or ""
-            if class_key not in class_cache:
-                class_cache[class_key] = ensure_class_id(
-                    db, obs.vehicle_class, fhwa_class_number=obs.fhwa_class_number
-                )
             db.add(
-                FactCountObservation(
-                    study_id=study.study_id,
-                    ingest_id=ingest.ingest_id,
-                    movement_id=movement_cache[movement_key],
-                    class_id=class_cache[class_key],
-                    metric_id=metric_cache[metric_key],
-                    obs_timestamp=obs.obs_timestamp,
-                    value=obs.value if isinstance(obs.value, Decimal) else Decimal(str(obs.value)),
-                    created_by=actor,
+                DelivTransObject(
+                    job_txn_id=study.job_txn_id,
+                    **fact_fields_from_observation(db, obs, filename=source_file, resolver=resolver),
                 )
             )
             count += 1
@@ -139,7 +158,7 @@ def load_canonical_dataset(
     db.flush()
     return {
         "ok": True,
-        "ingest_id": str(ingest.ingest_id),
+        "ingest_id": str(ingest.trans_id),
         "study_id": study_ids[0] if study_ids else None,
         "study_ids": study_ids,
         "fact_count": count,
@@ -148,5 +167,7 @@ def load_canonical_dataset(
         "extractor_id": dataset.extractor_id,
         "deliverable_type": meta.deliverable_type,
         "source_format": dataset.source_format,
-        "worksheets": [ws for ws in grouped.keys() if ws],
+        "worksheets": sorted({ws for ws, _ts in grouped.keys() if ws}),
+        "proj_id": str(proj_id) if proj_id else None,
+        "loc_id": str(loc_id) if loc_id else None,
     }

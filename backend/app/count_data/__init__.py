@@ -1,5 +1,3 @@
-"""Count-data star schema ETL."""
+"""Deliverable star-schema helpers."""
 
-from app.count_data.etl import load_count_data
-
-__all__ = ["load_count_data"]
+__all__: list[str] = []

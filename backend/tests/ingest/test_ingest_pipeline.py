@@ -141,6 +141,39 @@ def test_synchro_tmc_wide_with_date_time() -> None:
     assert non_zero[0].obs_timestamp.hour == 8
 
 
+def test_atr_volume_wide_channels_accepted() -> None:
+    """atr_volume must accept channel_a/channel_b (forbidden 'channel' used to substring-block them)."""
+    csv = (
+        "interval,channel_a,channel_b\n"
+        "2024-06-01T08:00:00,10,12\n"
+    ).encode("utf-8")
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("atr_wide.csv", csv)
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "atr_volume"
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="PRJ-1")
+    assert extractor_id == "atr_volume"
+    assert dataset.row_count == 2
+    assert {o.lane for o in dataset.observations} == {"CHANNEL_A", "CHANNEL_B"}
+
+
+def test_traffix_tmc_accepts_date_time() -> None:
+    """traffix_tmc previously forbade date/time and had no timestamp columns — uploads failed."""
+    csv = (
+        "Date,Time,INTID,NBL,NBT,NBR,SBL,SBT,SBR,EBL,EBT,EBR,WBL,WBT,WBR\n"
+        "06/01/2024,08:00,99,1,2,3,0,0,0,0,0,0,0,0,0\n"
+    ).encode("utf-8")
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("traffix.csv", csv)
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="PRJ-1")
+    # synchro_tmc also matches; either is fine as long as extraction succeeds
+    assert extractor_id in {"traffix_tmc", "synchro_tmc"}
+    non_zero = [o for o in dataset.observations if float(o.value) > 0]
+    assert len(non_zero) == 3
+    assert non_zero[0].obs_timestamp.hour == 8
+
+
 def test_config_extractor_parses_all_worksheets() -> None:
     from openpyxl import Workbook
 

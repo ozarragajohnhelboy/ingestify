@@ -167,8 +167,10 @@ class ConfigDrivenExtractor:
         headers = workbook.header_set()
         if not headers:
             return 0.0
+        # Exact header match only — substring forbids broke configs like atr_volume
+        # (forbidden "channel" incorrectly zeroed out channel_a / channel_b).
         for forbidden in self.config.forbidden_headers:
-            if forbidden in headers or any(forbidden in h for h in headers):
+            if _norm(forbidden) in headers:
                 return 0.0
         required = self.config.required_headers
         if required and not self._headers_satisfied(required, headers):

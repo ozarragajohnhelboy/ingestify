@@ -27,7 +27,7 @@ _TEMPLATE_HEADERS = frozenset(
 
 # Full header order for the downloadable Data sheet / CSV
 TEMPLATE_COLUMNS: tuple[str, ...] = (
-    # Study / location (→ dim_study)
+    # Study / location (→ tbl_deliv_job_trans)
     "project_id",
     "deliverable_type",
     "segment_id",
@@ -45,7 +45,7 @@ TEMPLATE_COLUMNS: tuple[str, ...] = (
     "machine_number",
     "interval_min",
     "worksheet",
-    # Observation (→ tbl_count_observation + dims)
+    # Observation (→ tbl_deliv_object + dims)
     "obs_timestamp",
     "metric_name",
     "value",
@@ -295,7 +295,7 @@ def manual_template_xlsx_bytes() -> bytes:
         ["2. Fill one row per observation (long format). Wide matrices (NBL/NBT/...) belong in type-specific files."],
         ["3. Set deliverable_type from the LOOKUPS sheet for every row."],
         ["4. Delete all EXAMPLE rows before uploading."],
-        ["5. Upload this .xlsx (or export Data as CSV). Worksheet name is stored on dim_study for traceability."],
+        ["5. Upload this .xlsx (or export Data as CSV). Worksheet name is stored on tbl_deliv_job_trans for traceability."],
         [""],
         ["Required columns"],
         ["project_id, deliverable_type, interval_min, obs_timestamp, movement_code, class_code, metric_name, value"],
@@ -304,9 +304,9 @@ def manual_template_xlsx_bytes() -> bytes:
         ["ISO-8601 preferred: 2024-06-01T08:00:00  (also accepts 2024-06-01 08:00:00)"],
         [""],
         ["Star-schema mapping"],
-        ["Study fields → dim_study (incl. source_file + worksheet on ingest)"],
-        ["movement_code → dim_movement | class_code / fhwa_class_number → dim_class | metric_name → dim_metric"],
-        ["value + obs_timestamp → tbl_count_observation"],
+        ["Study fields → tbl_deliv_job_trans (incl. source_file + worksheet on ingest)"],
+        ["movement_code → tbl_deliv_object.movement | class_code / metric_name → types | value → count_value/speed"],
+        ["value + obs_timestamp → tbl_deliv_job_trans.interval_start + tbl_deliv_object"],
         [""],
         ["Scalability"],
         ["Add new deliverable types by using Other Final Deliverable or extending LOOKUPS + configs/*.json."],

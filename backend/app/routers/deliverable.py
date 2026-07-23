@@ -218,7 +218,7 @@ def check_deliverable_duplicates_by_hash(
     payload: DeliverableDuplicateHashCheckRequest,
     db: Session = Depends(get_db),
 ) -> DeliverableDuplicateCheckResponse:
-    """Check queued deliverable file hashes against tbl_ingest_log."""
+    """Check queued deliverable file hashes against dim_deliv_job_trans."""
     if not payload.items:
         raise HTTPException(status_code=400, detail="At least one file hash is required.")
     if len(payload.items) > _MAX_FILES:

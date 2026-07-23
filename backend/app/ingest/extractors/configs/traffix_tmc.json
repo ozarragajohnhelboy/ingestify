@@ -18,12 +18,15 @@
     "wbt",
     "wbr"
   ],
-  "forbidden_headers": [
-    "date",
-    "time"
-  ],
   "default_metric": "Volume Count",
   "columns": {
+    "obs_timestamp": [
+      "date",
+      "time",
+      "interval",
+      "timestamp",
+      "date_time"
+    ],
     "intersection_int_id": [
       "intid"
     ],

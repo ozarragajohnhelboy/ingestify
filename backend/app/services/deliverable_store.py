@@ -1,4 +1,4 @@
-"""Parse deliverable files via plugin pipeline → count-data star schema."""
+"""Parse deliverable files via plugin pipeline → dim_deliv_* / tbl_deliv_* star schema."""
 
 from __future__ import annotations
 
@@ -26,7 +26,10 @@ def _existing_hash_count(db: Session, file_hash_sha256: str) -> int:
         return 0
     return int(
         db.scalar(
-            text("SELECT COUNT(*) FROM tbl_ingest_log WHERE LOWER(file_hash) = :file_hash"),
+            text(
+                "SELECT COUNT(*) FROM dim_deliv_job_trans "
+                "WHERE LOWER(file_hash) = :file_hash"
+            ),
             {"file_hash": normalized},
         )
         or 0
@@ -103,7 +106,7 @@ def get_deliverable_dimensions(db: Session) -> dict[str, list[dict[str, Any]]]:
     rows = db.execute(
         text(
             """
-            SELECT deliv_type_id::text, deliv_type_name, description
+            SELECT deliv_type_id::text, deliv_type_name
             FROM dim_deliv_type
             ORDER BY deliv_type_name
             """
@@ -113,7 +116,6 @@ def get_deliverable_dimensions(db: Session) -> dict[str, list[dict[str, Any]]]:
         {
             "deliv_type_id": row["deliv_type_id"],
             "deliv_type_name": row["deliv_type_name"],
-            "description": row["description"],
         }
         for row in rows
     ]

@@ -2,9 +2,9 @@
   "id": "atr_volume",
   "deliverable_type": "ATR Volume",
   "priority": 65,
+  "min_confidence": 0.55,
   "forbidden_headers": [
-    "channel",
-    "date"
+    "channel"
   ],
   "any_of_headers": [
     "channel_a",
@@ -20,7 +20,8 @@
       "interval",
       "timestamp",
       "time",
-      "date_time"
+      "date_time",
+      "date"
     ],
     "value": [
       "count",
@@ -30,8 +31,7 @@
     ],
     "movement": [
       "movement",
-      "direction",
-      "channel"
+      "direction"
     ],
     "lane": [
       "lane",
