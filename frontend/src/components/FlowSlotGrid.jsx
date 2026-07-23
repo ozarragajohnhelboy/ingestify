@@ -18,18 +18,28 @@ export function FlowSlotGrid({
   ariaPrefix = "",
 }) {
   const slotSet = new Set(visibleSlots || []);
-  const inputCls = `w-10 rounded border text-center text-[11px] font-mono tabular-nums py-0.5 focus:outline-none focus:ring-1 ${theme.input} ${theme.inputFocus}`;
-  const centerCls = `absolute flex items-center justify-center overflow-hidden rounded-lg border-2 px-1 text-center text-[11px] font-bold leading-tight break-words ${
+  const inputCls = `w-10 rounded-md border text-center text-[11px] font-mono tabular-nums py-0.5 shadow-sm transition-shadow focus:outline-none focus:ring-2 focus:shadow ${theme.input} ${theme.inputFocus}`;
+  const centerCls = `absolute flex items-center justify-center overflow-hidden rounded-xl border-2 px-1 text-center text-[11px] font-bold leading-tight break-words shadow-md ${
     d
-      ? "bg-[#1d1733] border-violet-800/60 text-violet-200"
-      : "bg-violet-100 border-violet-300 text-violet-800"
+      ? "bg-gradient-to-br from-[#241d40] to-[#1d1733] border-violet-700/60 text-violet-200"
+      : "bg-gradient-to-br from-violet-50 to-violet-100 border-violet-300 text-violet-800"
   }`;
-  const shellCls = `relative overflow-hidden rounded-xl border ${
+  const shellCls = `relative overflow-hidden rounded-xl border shadow-inner ${
     d ? "border-[#1e3052] bg-[#0d1a2e]/40" : "border-slate-200 bg-slate-50/80"
   }`;
 
   return (
     <div className={`mx-auto ${shellCls}`} style={{ width, height }}>
+      {/* Faint crosshair guides toward the center — reinforces the N/S/E/W intersection layout. */}
+      <div
+        className={`pointer-events-none absolute left-1/2 top-0 h-full w-px ${d ? "bg-[#1e3052]/70" : "bg-slate-200/80"}`}
+        aria-hidden
+      />
+      <div
+        className={`pointer-events-none absolute top-1/2 left-0 h-px w-full ${d ? "bg-[#1e3052]/70" : "bg-slate-200/80"}`}
+        aria-hidden
+      />
+
       <div
         className={centerCls}
         style={{ left: "30%", top: "30%", width: "40%", height: "40%" }}

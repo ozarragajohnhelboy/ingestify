@@ -36,6 +36,7 @@ const FLOW_COMPARE_HELP_LINES = [
   "Drag a pin to reposition it on the map.",
   "Use the yellow person (Street View) to look at a street. Press Pin here to drop a pin; the button hides until you move to another spot.",
   "The blue circle is the data radius — pins outside it won't load data. Adjust it next to Clear.",
+  "After Clear or moving a pin, use Undo to restore the previous state.",
   "Choose a Period and Flow Type(s) to load traffic data.",
   "Click a pin to view its TMC details.",
   "Select two or more adjacent pins to use Iterate.",
@@ -52,18 +53,26 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
     >
       <button
         type="button"
-        className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+        className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${
           d
             ? "border-slate-500 text-slate-300 hover:border-slate-400 hover:bg-[#1e3052]"
             : "border-slate-400 text-slate-600 hover:border-slate-500 hover:bg-slate-100"
         }`}
         aria-label="How to use flow comparison"
       >
-        How to use?
+        <span
+          className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
+            d ? "bg-blue-500/20 text-blue-300" : "bg-blue-100 text-blue-700"
+          }`}
+          aria-hidden
+        >
+          ?
+        </span>
+        How to use
       </button>
       {open && (
         <div
-          className={`absolute right-0 top-full z-[80] mt-1.5 w-72 rounded-lg border p-3 text-left shadow-xl ${
+          className={`absolute right-0 top-full z-[80] mt-1.5 w-72 rounded-xl border p-3 text-left shadow-2xl ${
             d ? "border-[#1e3052] bg-[#0a1525] text-slate-200" : "border-slate-200 bg-white text-slate-700"
           }`}
         >
@@ -80,7 +89,6 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
 }
 
 const MAP_MIN_HEIGHT_PX = 520;
-const MAP_HEIGHT_CSS = "min(520px, calc(92vh - 280px))";
 /** Comparison % badges only show at this zoom or closer (higher number = more zoomed in). */
 const COMPARISON_BADGE_MIN_ZOOM = 14;
 const MAP_OPTIONS = {
@@ -180,6 +188,8 @@ function PinMarker({
   onNameChange,
   onValueChange,
   onMove,
+  onMoveStart,
+  onMoveEnd,
   checked,
   onCheckedChange,
   onRemove,
@@ -306,6 +316,7 @@ function PinMarker({
       moved: false,
     };
     setPinDragging(true);
+    onMoveStart?.();
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
 
@@ -336,8 +347,8 @@ function PinMarker({
       // ignore
     }
     onInteractionEnd?.();
-    // Clear moved flag after click handler runs
     if (wasDrag) {
+      onMoveEnd?.();
       window.setTimeout(() => {
         if (pinDragRef.current && !pinDragRef.current.pointerId) pinDragRef.current = null;
       }, 0);
@@ -375,16 +386,17 @@ function PinMarker({
               transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)`,
               cursor: dragging ? "grabbing" : undefined,
             }}
-            className={`rounded-xl border shadow-2xl ${
-              d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"
+            className={`overflow-hidden rounded-xl border shadow-2xl ring-1 ${
+              d ? "border-[#1e3052] bg-[#0a1525] ring-black/20" : "border-slate-200 bg-white ring-black/5"
             }`}
             onMouseDown={startPinInteraction}
             onMouseUp={endPinInteraction}
             onClick={stopMapClick}
           >
+            <div className="h-[3px] w-full" style={{ background: pinColor }} aria-hidden />
             <div
               className={`flex cursor-grab items-start gap-2 border-b px-3 py-2.5 active:cursor-grabbing ${
-                d ? "border-[#1e3052]" : "border-slate-100"
+                d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"
               }`}
               title="Drag to move — reopen pin to reset position"
               onPointerDown={onInfoDragPointerDown}
@@ -646,9 +658,9 @@ function ComparisonBadge({ badge, labelFor, d }) {
 function MapIteratePanel({ iteratePairs, selectedCount, theme, d }) {
   const [minimized, setMinimized] = useState(false);
 
-  const panelBg = d ? "rgba(10, 21, 37, 0.7)" : "rgba(255, 255, 255, 0.7)";
-  const shellCls = `flex flex-col overflow-hidden rounded-xl border shadow-2xl backdrop-blur-sm ${
-    d ? "border-[#1e3052]" : "border-slate-200"
+  const panelBg = d ? "rgba(10, 21, 37, 0.75)" : "rgba(255, 255, 255, 0.75)";
+  const shellCls = `flex flex-col overflow-hidden rounded-xl border shadow-2xl ring-1 backdrop-blur-sm ${
+    d ? "border-[#1e3052] ring-black/20" : "border-slate-200 ring-black/5"
   }`;
 
   if (selectedCount < 2) return null;
@@ -710,10 +722,20 @@ function MapIteratePanel({ iteratePairs, selectedCount, theme, d }) {
       className={`${shellCls} max-h-[55vh] w-[min(520px,92vw)]`}
       style={{ pointerEvents: "auto", background: panelBg }}
     >
-      <div className={`flex shrink-0 items-start justify-between gap-2 border-b px-3 py-2 ${d ? "border-[#1e3052]" : "border-slate-100"}`}>
-        <div className="min-w-0">
-          <p className={`text-xs font-bold ${theme.text}`}>Iterate</p>
-          <p className={`text-[10px] ${theme.textSub}`}>{iteratePairs.length} pair(s) · {selectedCount} checked</p>
+      <div className={`flex shrink-0 items-start justify-between gap-2 border-b px-3 py-2 ${d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"}`}>
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
+              d ? "bg-amber-500/15 text-amber-300" : "bg-amber-100 text-amber-700"
+            }`}
+            aria-hidden
+          >
+            ⇌
+          </span>
+          <div className="min-w-0">
+            <p className={`text-xs font-bold ${theme.text}`}>Iterate</p>
+            <p className={`text-[10px] ${theme.textSub}`}>{iteratePairs.length} pair(s) · {selectedCount} checked</p>
+          </div>
         </div>
         <button type="button" onClick={() => setMinimized(true)} className={headerBtnCls} title="Minimize">
           ▼
@@ -808,11 +830,11 @@ function ProjectLocationSelect({
   d,
   disabled,
 }) {
-  const selectCls = `min-w-[14rem] max-w-[min(26rem,46vw)] rounded-lg border px-2.5 py-1.5 text-xs ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
+  const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
 
   return (
-    <label className="flex shrink-0 flex-col gap-0.5">
-      <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textMuted}`}>Location</span>
+    <label className="flex w-full flex-col gap-1.5">
+      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>Location</span>
       <select
         className={selectCls}
         value={selectedKey}
@@ -838,8 +860,8 @@ function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
   const value = Number.isFinite(radiusMeters) ? radiusMeters : LOCATION_SCOPE_MIN_RADIUS_M;
 
   return (
-    <label className="flex shrink-0 flex-col gap-0.5">
-      <span className={`text-[11px] font-semibold uppercase tracking-wide ${theme.textMuted}`}>
+    <label className="flex w-full flex-col gap-1.5">
+      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
         Data radius{disabled ? "" : `: ${formatScopeRadiusLabel(value)}`}
       </span>
       <input
@@ -850,7 +872,7 @@ function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="h-1.5 w-36 cursor-pointer accent-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+        className="h-1.5 w-full cursor-pointer accent-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
         aria-label="Pin data radius"
         title="How far a pin can be from a project location and still load data"
       />
@@ -858,7 +880,7 @@ function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
   );
 }
 
-function FlowCompareMapToolbar({
+function FlowCompareMapSidebar({
   theme,
   d,
   projectId,
@@ -867,49 +889,82 @@ function FlowCompareMapToolbar({
   onLocationSelect,
   onRequestClear,
   canClear,
+  onRequestUndo,
+  canUndo,
   locationsError,
   scopeRadiusMeters,
   onScopeRadiusChange,
   scopeAvailable,
+  sidebarFilters = null,
 }) {
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
     : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
+  const undoCls = d
+    ? "border-blue-500/40 bg-blue-500/10 text-blue-200 hover:bg-blue-500/20 disabled:opacity-40"
+    : "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40";
+  const sectionCls = `flex flex-col gap-3 border-b pb-4 ${theme.divider}`;
 
   return (
-    <div className={`flex flex-col gap-1 border-b px-4 py-1.5 ${theme.divider}`}>
-      <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
-        <ProjectLocationSelect
-          projectId={projectId}
-          locations={projectLocations}
-          selectedKey={selectedLocationKey}
-          onSelect={onLocationSelect}
-          theme={theme}
-          d={d}
-          disabled={!projectLocations.length}
-        />
-        {/* Nudge Clear right so it roughly lines up under the To time dropdown above. */}
-        <button
-          type="button"
-          onClick={onRequestClear}
-          disabled={!canClear}
-          className={`ml-8 shrink-0 self-end rounded-lg border px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed sm:ml-12 ${clearCls}`}
-        >
-          Clear
-        </button>
-        <ScopeRadiusAdjuster
-          radiusMeters={scopeRadiusMeters}
-          onChange={onScopeRadiusChange}
-          disabled={!scopeAvailable}
-          theme={theme}
-          d={d}
-        />
-        <FlowCompareHelp theme={theme} d={d} className="ml-auto shrink-0 self-center" />
+    <aside
+      className={`flex h-full w-[min(300px,34vw)] shrink-0 flex-col border-r ${theme.divider} ${
+        d ? "bg-[#0a1525]/60" : "bg-slate-50/80"
+      }`}
+    >
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4">
+        {sidebarFilters ? (
+          <div className={`${sectionCls} space-y-4`}>
+            {sidebarFilters}
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-3">
+          <ProjectLocationSelect
+            projectId={projectId}
+            locations={projectLocations}
+            selectedKey={selectedLocationKey}
+            onSelect={onLocationSelect}
+            theme={theme}
+            d={d}
+            disabled={!projectLocations.length}
+          />
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onRequestClear}
+              disabled={!canClear}
+              className={`rounded-lg border px-3 py-2 text-sm font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={onRequestUndo}
+              disabled={!canUndo}
+              className={`rounded-lg border px-3 py-2 text-sm font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
+              title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
+            >
+              Undo
+            </button>
+          </div>
+
+          <ScopeRadiusAdjuster
+            radiusMeters={scopeRadiusMeters}
+            onChange={onScopeRadiusChange}
+            disabled={!scopeAvailable}
+            theme={theme}
+            d={d}
+          />
+        </div>
+
+        {locationsError ? (
+          <p className={`text-[11px] font-medium leading-snug ${d ? "text-amber-300" : "text-amber-700"}`}>
+            {locationsError}
+          </p>
+        ) : null}
       </div>
-      {locationsError ? (
-        <p className={`text-[11px] ${d ? "text-amber-300" : "text-amber-700"}`}>{locationsError}</p>
-      ) : null}
-    </div>
+    </aside>
   );
 }
 
@@ -933,9 +988,13 @@ export default function BtFlowCompareMap({
   iteratePairs,
   onRequestClear,
   canClear,
+  onRequestUndo,
+  canUndo,
+  onPinMoveCommit,
   projectId,
   fileLocIndexes = [],
   fillViewport = false,
+  sidebarFilters = null,
   theme,
   d,
 }) {
@@ -965,6 +1024,8 @@ export default function BtFlowCompareMap({
   const navigateMapToRef = useRef(null);
   /** Coords ready before GoogleMap onLoad — applied as soon as the map instance exists. */
   const pendingFitCoordsRef = useRef(null);
+  /** { pinId, from: { lat, lng, inScope } } — captured at drag start for Undo. */
+  const pinDragUndoRef = useRef(null);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "";
 
   useEffect(() => {
@@ -1248,12 +1309,41 @@ export default function BtFlowCompareMap({
     }
   }, [focusProjectLocation, autoPinForLocation]);
 
+  const handlePinMoveStart = useCallback((pinId) => {
+    const pin = pins.find((p) => p.id === pinId);
+    if (!pin) {
+      pinDragUndoRef.current = null;
+      return;
+    }
+    pinDragUndoRef.current = {
+      pinId,
+      from: { lat: pin.lat, lng: pin.lng, inScope: pin.inScope !== false },
+      to: null,
+    };
+  }, [pins]);
+
   const handlePinMove = useCallback((pinId, lat, lng) => {
     const inScope = isPointInScopeRadius(lat, lng, scopeCenterRef.current, scopeRadiusRef.current);
+    if (pinDragUndoRef.current?.pinId === pinId) {
+      pinDragUndoRef.current.to = { lat, lng, inScope };
+    }
     setPins((prev) => prev.map((pin) => (
       pin.id === pinId ? { ...pin, lat, lng, inScope } : pin
     )));
   }, [setPins]);
+
+  const handlePinMoveEnd = useCallback((pinId) => {
+    const session = pinDragUndoRef.current;
+    pinDragUndoRef.current = null;
+    if (!session || session.pinId !== pinId || !session.to) return;
+    if (
+      Math.abs(session.to.lat - session.from.lat) < 1e-8 &&
+      Math.abs(session.to.lng - session.from.lng) < 1e-8
+    ) {
+      return;
+    }
+    onPinMoveCommit?.(pinId, session.from);
+  }, [onPinMoveCommit]);
 
   const handleScopeRadiusChange = useCallback((nextRadius) => {
     if (!Number.isFinite(nextRadius)) return;
@@ -1454,8 +1544,8 @@ export default function BtFlowCompareMap({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <FlowCompareMapToolbar
+    <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
+      <FlowCompareMapSidebar
         theme={theme}
         d={d}
         projectId={projectId}
@@ -1464,18 +1554,21 @@ export default function BtFlowCompareMap({
         onLocationSelect={handleLocationSelect}
         onRequestClear={onRequestClear}
         canClear={canClear}
+        onRequestUndo={onRequestUndo}
+        canUndo={canUndo}
         locationsError={locationsError}
         scopeRadiusMeters={scopeRadiusMeters}
         onScopeRadiusChange={handleScopeRadiusChange}
         scopeAvailable={Boolean(scopeCenter)}
+        sidebarFilters={sidebarFilters}
       />
       <div
         ref={mapContainerRef}
-        className="relative w-full flex-1"
+        className="relative min-h-0 min-w-0 flex-1"
         style={
           fillViewport
             ? { height: "100%", minHeight: 0 }
-            : { height: MAP_HEIGHT_CSS, minHeight: MAP_MIN_HEIGHT_PX }
+            : { minHeight: MAP_MIN_HEIGHT_PX }
         }
       >
         {!isLoaded ? (
@@ -1536,6 +1629,8 @@ export default function BtFlowCompareMap({
                   }));
                 }}
                 onMove={(lat, lng) => handlePinMove(pin.id, lat, lng)}
+                onMoveStart={() => handlePinMoveStart(pin.id)}
+                onMoveEnd={() => handlePinMoveEnd(pin.id)}
                 checked={selectedKeys.includes(pin.id)}
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
                 isOpen={openPinIds.has(pin.id)}

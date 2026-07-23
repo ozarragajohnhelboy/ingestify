@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import BtFlowCompareMap from "./BtFlowCompareMap.jsx";
+import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import {
   activePeriodsForRange,
   detectFlowType,
@@ -437,7 +437,7 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
   let totalB = 0;
 
   return (
-    <div className="overflow-x-auto rounded-lg">
+    <div className="overflow-x-auto rounded-lg shadow-sm">
       <table className={`w-full min-w-[32rem] border-collapse text-sm ${d ? "border border-[#1e3052]" : "border border-slate-200"}`}>
         <thead>
           <tr>
@@ -465,7 +465,12 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
                 : dif > 0 ? "text-emerald-500" : "text-red-400";
             const fmt = (v) => (v == null ? "null" : v);
             return (
-              <tr key={r.label} className={d ? "hover:bg-[#0d1a2e]/60" : "hover:bg-slate-50"}>
+              <tr
+                key={r.label}
+                className={`transition-colors ${
+                  d ? "odd:bg-[#0a1525]/40 hover:bg-[#132445]" : "odd:bg-slate-50/70 hover:bg-blue-50/60"
+                }`}
+              >
                 <td className={tdTime}>{minutesToHHMM(intervalMinutes(r.label))}</td>
                 <td className={`${tdCls} ${difCls}`}>{fmt(dif)}</td>
                 <td className={`${tdCls} ${difCls}`}>{fmt(dif)}</td>
@@ -509,13 +514,13 @@ function IterateView({ iteratePairs, hasSelection, theme, d }) {
       {iteratePairs.map((pair, i) => (
         <div
           key={i}
-          className={`rounded-xl border ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"}`}
+          className={`overflow-hidden rounded-xl border shadow-sm transition-shadow hover:shadow-md ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-white"}`}
         >
-          <div className={`flex flex-wrap items-center gap-2 border-b px-5 py-3.5 ${d ? "border-[#1e3052]" : "border-slate-100"}`}>
+          <div className={`flex flex-wrap items-center gap-2 border-b px-5 py-3.5 ${d ? "border-[#1e3052] bg-[#0d1a2e]/60" : "border-slate-100 bg-slate-50/70"}`}>
             <span className={`text-sm font-bold ${theme.text}`}>{pair.labelA}</span>
             <span className={`text-sm ${d ? "text-slate-500" : "text-slate-400"}`}>↔</span>
             <span className={`text-sm font-bold ${theme.text}`}>{pair.labelB}</span>
-            <span className={`ml-2 rounded-full px-3 py-1 text-xs font-semibold ${
+            <span className={`ml-2 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${
               d ? "bg-[#1e3052] text-slate-300" : "bg-slate-100 text-slate-600"
             }`}>
               {pair.sections.map((s) => s.title).join(" · ")}
@@ -575,7 +580,7 @@ function ClearConfirmModal({ onConfirm, onCancel, d, theme }) {
               Clear all pins?
             </h2>
             <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
-              This removes every pin from the map. Period, type, and time settings stay as they are. The next pin will start again at 001.
+              This removes every pin from the map. Period, type, and time settings stay as they are. You can restore the pins with Undo right after clearing.
             </p>
           </div>
         </div>
@@ -650,6 +655,23 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [mapSessionKey, setMapSessionKey] = useState(0);
+  /** Undo stack: { type: 'clear', ...snapshot } | { type: 'move', pinId, lat, lng, inScope } */
+  const undoStackRef = useRef([]);
+  const [canUndo, setCanUndo] = useState(false);
+
+  const syncCanUndo = useCallback(() => {
+    setCanUndo(undoStackRef.current.length > 0);
+  }, []);
+
+  const pushUndo = useCallback((entry) => {
+    undoStackRef.current = [...undoStackRef.current, entry];
+    syncCanUndo();
+  }, [syncCanUndo]);
+
+  const clearUndoStack = useCallback(() => {
+    undoStackRef.current = [];
+    setCanUndo(false);
+  }, []);
 
   useEffect(() => {
     mapPinsRef.current = mapPins;
@@ -815,11 +837,12 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setPinNameEdits({});
     syncReleasedPinCodes([]);
     locationScopeRef.current = null;
+    clearUndoStack();
     setShowClearConfirm(false);
     setActivePeriods(["AM"]);
     setFromMin(null);
     setToMin(null);
-  }, [open, types, syncReleasedPinCodes]);
+  }, [open, types, syncReleasedPinCodes, clearUndoStack]);
 
   const applyPeriodPreset = useCallback((nextPeriod) => {
     setActivePeriods([nextPeriod]);
@@ -959,6 +982,19 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [fromMin, toMin, cells]);
 
   const clearPinsOnly = () => {
+    if (mapPins.length) {
+      pushUndo({
+        type: "clear",
+        mapPins: mapPins.map((p) => ({ ...p })),
+        cells: { ...cells },
+        nodeSlots: { ...nodeSlots },
+        nodeKeys: [...nodeKeys],
+        labels: { ...labels },
+        pinNameEdits: { ...pinNameEdits },
+        selectedKeys: [...selectedKeys],
+        releasedPinCodes: [...releasedPinCodesRef.current],
+      });
+    }
     setMapPins([]);
     setCells({});
     setNodeSlots({});
@@ -968,6 +1004,45 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setSelectedKeys([]);
     syncReleasedPinCodes([]);
   };
+
+  const pushPinMoveUndo = useCallback((pinId, from) => {
+    if (!from) return;
+    pushUndo({
+      type: "move",
+      pinId,
+      lat: from.lat,
+      lng: from.lng,
+      inScope: from.inScope !== false,
+    });
+  }, [pushUndo]);
+
+  const undoLast = useCallback(() => {
+    const stack = undoStackRef.current;
+    if (!stack.length) return;
+    const entry = stack[stack.length - 1];
+    undoStackRef.current = stack.slice(0, -1);
+    syncCanUndo();
+
+    if (entry.type === "clear") {
+      setMapPins(entry.mapPins || []);
+      setCells(entry.cells || {});
+      setNodeSlots(entry.nodeSlots || {});
+      setNodeKeys(entry.nodeKeys || []);
+      setLabels(entry.labels || {});
+      setPinNameEdits(entry.pinNameEdits || {});
+      setSelectedKeys(entry.selectedKeys || []);
+      syncReleasedPinCodes(entry.releasedPinCodes || []);
+      return;
+    }
+
+    if (entry.type === "move") {
+      setMapPins((prev) => prev.map((pin) => (
+        pin.id === entry.pinId
+          ? { ...pin, lat: entry.lat, lng: entry.lng, inScope: entry.inScope !== false }
+          : pin
+      )));
+    }
+  }, [syncCanUndo, syncReleasedPinCodes]);
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
 
@@ -1040,94 +1115,140 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   if (!open) return null;
 
-  const selectCls = `rounded-lg border px-2.5 py-1.5 text-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
+  const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2`;
   const btnGhost = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60"
     : "border-slate-300 text-slate-600 hover:bg-slate-100";
 
-  const shell = (
+  const labelCls = `text-[10px] font-bold uppercase tracking-wider ${theme.textSub}`;
+
+  const sidebarFilters = (
     <>
-      <div className={`flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4 ${theme.divider}`}>
-        <div>
-          <h2 className={`text-base font-bold ${theme.text}`}>Flow Comparison</h2>
-          <p className={`mt-0.5 text-xs ${theme.textSub}`}>
-            Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
-          </p>
+      <div className="flex flex-col gap-1.5">
+        <span className={labelCls}>Period</span>
+        <div className={`flex flex-wrap overflow-hidden rounded-lg border shadow-sm ${d ? "border-[#1e3052]" : "border-slate-300"}`}>
+          {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => applyPeriodPreset(p.id)}
+              className={`flex-1 px-2 py-1.5 text-xs font-semibold transition-all ${
+                activePeriods.includes(p.id)
+                  ? "bg-blue-600 text-white shadow-inner"
+                  : d ? "text-slate-300 hover:bg-[#1e3052]/60" : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
         </div>
-        <button type="button" onClick={onClose}
-          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${btnGhost}`}>
-          {isPage ? "Close tab" : "Close"}
-        </button>
       </div>
 
-      <div className={`flex flex-wrap items-end gap-3 border-b px-5 py-3 ${theme.divider}`}>
-        <div className="flex flex-col gap-1">
-          <span className={`text-[11px] font-semibold ${theme.textSub}`}>Period</span>
-          <div className={`flex overflow-hidden rounded-lg border ${d ? "border-[#1e3052]" : "border-slate-300"}`}>
-            {FLOW_COMPARE_PERIOD_OPTIONS.map((p) => (
-              <button key={p.id} type="button" onClick={() => applyPeriodPreset(p.id)}
-                className={`px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  activePeriods.includes(p.id) ? "bg-blue-600 text-white"
-                    : d ? "text-slate-300 hover:bg-[#1e3052]/60" : "text-slate-600 hover:bg-slate-100"
-                }`}>
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <label className="flex flex-col gap-1">
-          <span className={`text-[11px] font-semibold ${theme.textSub}`}>From</span>
-          <select className={selectCls} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="flex flex-col gap-1.5">
+          <span className={labelCls}>From</span>
+          <select className={`${selectCls} shadow-sm`} value={fromMin ?? ""} onChange={(e) => handleFromMinChange(e.target.value)}>
             {availableTimes
               .filter((t) => toMin == null || t < toMin)
               .map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
           </select>
         </label>
 
-        <label className="flex flex-col gap-1">
-          <span className={`text-[11px] font-semibold ${theme.textSub}`}>To</span>
-          <select className={selectCls} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
+        <label className="flex flex-col gap-1.5">
+          <span className={labelCls}>To</span>
+          <select className={`${selectCls} shadow-sm`} value={toMin ?? ""} onChange={(e) => handleToMinChange(e.target.value)}>
             {availableTimes
               .filter((t) => fromMin == null || t > fromMin)
               .map((t) => <option key={t} value={t}>{minutesToHHMM(t)}</option>)}
           </select>
         </label>
+      </div>
 
-        <div className="ml-6 flex flex-col gap-1 sm:ml-8">
-          <span className={`text-[11px] font-semibold ${theme.textSub}`}>
-            Flow Type{selectedTypes.length > 1 ? "s (added together)" : ""}
+      <div className="flex flex-col gap-1.5">
+        <span className={labelCls}>
+          Flow Type{selectedTypes.length > 1 ? "s (added together)" : ""}
+        </span>
+        <div
+          className={`grid grid-cols-2 gap-1.5 ${
+            types.length >= 6
+              ? `max-h-[7.5rem] overflow-y-auto overscroll-contain pr-1 rounded-lg border p-1.5 ${
+                  d ? "border-[#1e3052]/80" : "border-slate-200"
+                }`
+              : ""
+          }`}
+        >
+          {types.map((t) => {
+            const checked = selectedTypes.includes(t);
+            return (
+              <label
+                key={t}
+                className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-colors cursor-pointer ${
+                  checked
+                    ? d ? "border-blue-500/50 bg-blue-500/15 text-blue-200" : "border-blue-300 bg-blue-50 text-blue-700"
+                    : d ? "border-[#1e3052] text-slate-400 hover:bg-[#1e3052]/40" : "border-slate-300 text-slate-500 hover:bg-slate-50"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  className="h-3.5 w-3.5 shrink-0 rounded accent-blue-600"
+                  checked={checked}
+                  onChange={(e) => handleTypeToggle(t, e.target.checked)}
+                />
+                <span className="truncate">{t}</span>
+              </label>
+            );
+          })}
+          {!types.length ? (
+            <span className={`col-span-2 text-xs ${theme.textSub}`}>No vehicle types found in the uploaded CSVs.</span>
+          ) : null}
+        </div>
+      </div>
+    </>
+  );
+
+  const shell = (
+    <>
+      <div className={`relative flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4 shadow-sm ${theme.divider}`}>
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-2xl"
+          style={{
+            background: "linear-gradient(90deg, rgba(59,130,246,0.75), rgba(99,102,241,0.4) 45%, transparent 90%)",
+          }}
+          aria-hidden
+        />
+        <div className="flex items-center gap-3">
+          <span
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base font-bold shadow-sm ${
+              d ? "bg-blue-500/15 text-blue-300 ring-1 ring-inset ring-blue-500/30" : "bg-blue-50 text-blue-600 ring-1 ring-inset ring-blue-200"
+            }`}
+            aria-hidden
+          >
+            ⇄
           </span>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {types.map((t) => {
-              const checked = selectedTypes.includes(t);
-              return (
-                <label
-                  key={t}
-                  className={`flex items-center gap-1.5 text-xs font-medium ${theme.text} cursor-pointer`}
-                >
-                  <input
-                    type="checkbox"
-                    className="h-3.5 w-3.5 rounded accent-blue-600"
-                    checked={checked}
-                    onChange={(e) => handleTypeToggle(t, e.target.checked)}
-                  />
-                  {t}
-                </label>
-              );
-            })}
-            {!types.length ? (
-              <span className={`text-xs ${theme.textSub}`}>No vehicle types found in the uploaded CSVs.</span>
-            ) : null}
+          <div>
+            <h2 className={`text-base font-bold tracking-tight ${theme.text}`}>Flow Comparison</h2>
+            <p className={`mt-0.5 text-xs ${theme.textSub}`}>
+              Project: <span className={`font-semibold ${theme.text}`}>{projectId || "—"}</span>
+            </p>
           </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <FlowCompareHelp theme={theme} d={d} />
+          <button type="button" onClick={onClose}
+            className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
+            {isPage ? "Close tab" : "Close"}
+          </button>
         </div>
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {!hasFlowCompareFiles ? (
-          <p className={`px-5 py-5 text-sm ${theme.textSub}`}>
-            No locations found for Flow Compare. Upload manual-count CSVs and run DB Check first.
-          </p>
+          <div className="flex flex-1 items-center justify-center px-5 py-10">
+            <div className={`max-w-sm rounded-xl border px-5 py-6 text-center shadow-sm ${d ? "border-[#1e3052] bg-[#0a1525]" : "border-slate-200 bg-slate-50"}`}>
+              <p className={`text-sm font-semibold ${theme.text}`}>No locations found for Flow Compare</p>
+              <p className={`mt-1 text-xs ${theme.textSub}`}>Upload manual-count CSVs and run DB Check first.</p>
+            </div>
+          </div>
         ) : (
           <BtFlowCompareMap
             key={mapSessionKey}
@@ -1150,9 +1271,13 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             iteratePairs={iteratePairs}
             onRequestClear={() => setShowClearConfirm(true)}
             canClear={mapPins.length > 0}
+            onRequestUndo={undoLast}
+            canUndo={canUndo}
+            onPinMoveCommit={pushPinMoveUndo}
             projectId={projectId}
             fileLocIndexes={fileLocIndexes}
             fillViewport={isPage}
+            sidebarFilters={sidebarFilters}
             theme={theme}
             d={d}
           />
