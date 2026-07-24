@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-# Count/data extractors operate on these.
+# Tabular count files — parsed when a matching extractor exists.
 PRIMARY_EXTENSIONS: frozenset[str] = frozenset(
     {".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".txt", ".prn"}
 )
 
-# Linked attachments — stored in dim_deliv_assets, not fact-extracted.
-SUPPLEMENTAL_EXTENSIONS: frozenset[str] = frozenset(
+# Project deliverable assets stored in dim_deliv_assets (no count extraction).
+ASSET_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".pdf",
         ".jpg",
@@ -26,10 +26,16 @@ SUPPLEMENTAL_EXTENSIONS: frozenset[str] = frozenset(
         ".docx",
         ".doc",
         ".svg",
+        ".ppt",
+        ".pptx",
+        ".xps",
+        ".zip",
     }
 )
 
-# Containers may hold either; try as primary first.
+# Backward-compatible alias
+SUPPLEMENTAL_EXTENSIONS = ASSET_EXTENSIONS
+
 CONTAINER_EXTENSIONS: frozenset[str] = frozenset({".zip"})
 
 _CONTENT_TYPES: dict[str, str] = {
@@ -47,6 +53,11 @@ _CONTENT_TYPES: dict[str, str] = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".doc": "application/msword",
     ".svg": "image/svg+xml",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".txt": "text/plain",
+    ".csv": "text/csv",
+    ".prn": "text/plain",
 }
 
 
@@ -58,19 +69,27 @@ def content_type_for(filename: str) -> str | None:
     return _CONTENT_TYPES.get(file_ext(filename))
 
 
+def is_asset_file(filename: str) -> bool:
+    return file_ext(filename) in ASSET_EXTENSIONS
+
+
 def is_supplemental_file(filename: str) -> bool:
-    return file_ext(filename) in SUPPLEMENTAL_EXTENSIONS
+    return is_asset_file(filename)
 
 
 def is_primary_file(filename: str) -> bool:
     ext = file_ext(filename)
-    return ext in PRIMARY_EXTENSIONS or ext in CONTAINER_EXTENSIONS
+    return ext in PRIMARY_EXTENSIONS
 
 
 def classify_file_role(filename: str) -> str:
-    """Return primary | supplemental | unsupported."""
-    if is_supplemental_file(filename):
-        return "supplemental"
+    """Return primary | asset.
+
+    Any unknown extension is treated as a project asset so uploads never fail
+    solely because there is no parser.
+    """
+    if is_asset_file(filename):
+        return "asset"
     if is_primary_file(filename):
         return "primary"
-    return "unsupported"
+    return "asset"

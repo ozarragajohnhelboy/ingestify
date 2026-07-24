@@ -55,6 +55,7 @@ class DeliverableUploadResult(BaseModel):
     parsed_format: str | None = None
     extractor_id: str | None = None
     location_index: str | None = None
+    loc_id: str | None = None
     movement_count: int | None = None
     ingest_id: str | None = None
     study_id: str | None = None
@@ -89,6 +90,8 @@ class DeliverableDetectResult(BaseModel):
     location_index: str | None = None
     movement_count: int | None = None
     row_count: int | None = None
+    file_role: str | None = None
+    detect_note: str | None = None
     file_hash_sha256: str | None = None
     existing_count: int = 0
     is_previously_uploaded: bool = False
@@ -158,6 +161,7 @@ async def detect_deliverable_files(
     request: Request,
     files: Annotated[list[UploadFile], File(...)],
     project_code: Annotated[str, Form()] = "",
+    location_id: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> DeliverableDetectResponse:
     """Parse deliverable files and infer metadata for the upload queue."""
@@ -249,15 +253,29 @@ def check_deliverable_duplicates_by_hash(
 
 @router.get("/template")
 @limiter.limit(_RL_READ)
-def download_deliverable_template(request: Request) -> Response:
-    """Download universal XLSX template (README + LOOKUPS + Data) for any deliverable type."""
-    from app.deliverable.manual_template_parse import manual_template_xlsx_bytes
+def download_deliverable_template(
+    request: Request,
+    format: Annotated[Literal["csv", "xlsx"], Query(alias="format")] = "csv",
+) -> Response:
+    """Download the universal blank count template (CSV by default)."""
+    from app.deliverable.manual_template_parse import (
+        manual_template_csv_bytes,
+        manual_template_xlsx_bytes,
+        template_download_filename,
+    )
 
-    payload = manual_template_xlsx_bytes()
+    if format == "xlsx":
+        payload = manual_template_xlsx_bytes()
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = template_download_filename(ext="xlsx")
+    else:
+        payload = manual_template_csv_bytes()
+        media_type = "text/csv; charset=utf-8"
+        filename = template_download_filename(ext="csv")
     return Response(
         content=payload,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="deliverable_count_template.xlsx"'},
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -300,6 +318,7 @@ async def upload_deliverable_files(
     request: Request,
     files: Annotated[list[UploadFile], File(...)],
     project_code: Annotated[str, Form()] = "",
+    location_id: Annotated[str, Form()] = "",
     deliv_type_name: Annotated[str, Form()] = "",
     file_overrides: Annotated[str, Form()] = "",
     parent_trans_id: Annotated[str, Form()] = "",
@@ -307,8 +326,9 @@ async def upload_deliverable_files(
 ) -> DeliverableUploadResponse:
     """Parse deliverable files and load into count-data star schema.
 
-    Tabular files are primary. pdf/jpg/png/kmz/docx are supplemental and link to
-    a primary dim_job_trans UUID (same batch or parent_trans_id).
+    Tabular files (CSV/XLSX/TXT/PRN) are parsed when a matching extractor exists;
+    otherwise they are stored as project assets. PDF, images, KMZ, DOCX, and other
+    files are always stored in dim_deliv_assets for the project.
     """
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required.")
@@ -343,6 +363,7 @@ async def upload_deliverable_files(
     registered = deliverable_store.plot_deliverable_files(
         db,
         project_code=project_code.strip() or None,
+        location_index=location_id.strip() or None,
         files=payloads,
         created_by=created_by,
         request_id=_cid(request),

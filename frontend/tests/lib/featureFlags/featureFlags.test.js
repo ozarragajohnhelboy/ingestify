@@ -4,6 +4,8 @@ import {
   BT_FLOW_COMPARE_ENABLED,
   BT_GCS_APPEND_ON_REUPLOAD,
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
+  DELIVERABLE_ANALYTICS_EXPLORER_ENABLED,
+  DELIVERABLE_UPLOAD_ENABLED,
   SIDEBAR_NAV_ENABLED,
   SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
   SIDEBAR_NAV_TAB_DEFS,
@@ -19,6 +21,11 @@ describe("featureFlags", () => {
     expect(typeof BT_DB_CHECK_ENABLED).toBe("boolean");
     expect(typeof BT_FLOW_COMPARE_ENABLED).toBe("boolean");
     expect(typeof BT_GCS_APPEND_ON_REUPLOAD).toBe("boolean");
+  });
+
+  it("exports deliverable flags", () => {
+    expect(typeof DELIVERABLE_UPLOAD_ENABLED).toBe("boolean");
+    expect(typeof DELIVERABLE_ANALYTICS_EXPLORER_ENABLED).toBe("boolean");
   });
 
   it("derives post-upload minimal UI from DB check / data visual flags", () => {

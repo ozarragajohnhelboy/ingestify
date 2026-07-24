@@ -1,28 +1,22 @@
 {
   "id": "manual_template",
   "deliverable_type": "Other Final Deliverable",
-  "priority": 90,
+  "priority": 95,
   "min_confidence": 0.55,
   "required_headers": [
-    "project_id",
-    "deliverable_type"
+    "date",
+    "count"
   ],
   "any_of_headers": [
     "time",
-    "obs_timestamp",
-    "count",
-    "value",
-    "speed",
-    "movement",
-    "movement_code",
     "direction",
     "class",
-    "class_code",
-    "interval_min"
+    "speed"
   ],
   "default_metric": "Volume Count",
   "columns": {
     "obs_timestamp": [
+      "date",
       "time",
       "obs_timestamp",
       "timestamp",
@@ -32,15 +26,14 @@
     "value": [
       "count",
       "value",
-      "volume",
-      "speed",
-      "speed_mph"
+      "volume"
     ],
     "metric": [
       "metric_name",
       "metric"
     ],
     "movement": [
+      "direction",
       "movement",
       "movement_code",
       "turn"
@@ -71,6 +64,7 @@
     ],
     "station_id": [
       "location_id",
+      "location id",
       "station_id",
       "station",
       "site_id"
@@ -81,9 +75,9 @@
       "location_index"
     ],
     "location_on": [
+      "location",
       "location_name",
       "location_on",
-      "location",
       "site_name"
     ],
     "interval_min": [

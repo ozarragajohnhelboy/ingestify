@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from app.deliverable.deliverable_parse import parse_deliverable_file
+from app.count_data.lookups import sync_obs_movement
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.ingest.readers import RawWorkbook
 
@@ -61,18 +62,18 @@ class LegacyParseAdapter:
             worksheet = row.worksheet or meta.worksheet
             if worksheet:
                 worksheets.add(str(worksheet))
-            observations.append(
-                Observation(
-                    obs_timestamp=row.obs_timestamp,
-                    metric=row.metric_name,
-                    value=row.value if isinstance(row.value, Decimal) else Decimal(str(row.value)),
-                    movement=row.movement_code,
-                    vehicle_class=row.class_code,
-                    fhwa_class_number=row.fhwa_class_number,
-                    worksheet=worksheet,
-                    source_file=row.source_file or source_file,
-                )
+            obs = Observation(
+                obs_timestamp=row.obs_timestamp,
+                metric=row.metric_name,
+                value=row.value if isinstance(row.value, Decimal) else Decimal(str(row.value)),
+                movement=row.movement_code,
+                vehicle_class=row.class_code,
+                fhwa_class_number=row.fhwa_class_number,
+                worksheet=worksheet,
+                source_file=row.source_file or source_file,
             )
+            sync_obs_movement(obs)
+            observations.append(obs)
         if not observations:
             raise ValueError(
                 f"Legacy adapter produced no observations for {Path(workbook.filename).name} "

@@ -17,7 +17,8 @@ from app.count_data.lookups import (
     ensure_deliv_proj_id,
     fact_fields_from_observation,
     interval_payload,
-    location_index_from_study_fields,
+    resolve_deliv_location_index,
+    should_skip_observation_for_plot,
     upsert_deliv_proj_details,
 )
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
@@ -57,6 +58,14 @@ def _find_by_file_hash(db: Session, file_hash: str) -> DimJobTrans | None:
     ).first()
 
 
+def _backfill_deliv_job_trans_loc_id(db: Session, *, trans_id: uuid.UUID, loc_id: uuid.UUID) -> None:
+    rows = db.scalars(select(DelivJobTrans).where(DelivJobTrans.trans_id == trans_id)).all()
+    for row in rows:
+        if row.loc_id is None:
+            row.loc_id = loc_id
+    db.flush()
+
+
 def load_canonical_dataset(
     db: Session,
     *,
@@ -66,36 +75,22 @@ def load_canonical_dataset(
     file_size: int,
     created_by: str | None,
     project_code: str | None = None,
+    location_index: str | None = None,
 ) -> dict[str, Any]:
     normalized_hash = str(file_hash or "").strip().lower()
     existing = _find_by_file_hash(db, normalized_hash)
-    if existing and _payload_status(existing) == "LOADED":
-        study = db.scalars(
-            select(DelivJobTrans).where(DelivJobTrans.trans_id == existing.trans_id)
-        ).first()
-        return {
-            "ok": True,
-            "ingest_id": str(existing.trans_id),
-            "study_id": str(study.job_txn_id) if study else None,
-            "study_ids": [str(study.job_txn_id)] if study else [],
-            "fact_count": _payload_row_count(existing),
-            "status": "duplicate",
-            "message": "File already ingested (same SHA-256 hash).",
-            "extractor_id": dataset.extractor_id,
-        }
-
-    actor = created_by or "system"
-    source_file = Path(filename).name
     meta = dataset.metadata
     resolved_project = project_code or meta.project_id
-    proj_id = ensure_deliv_proj_id(db, resolved_project, created_by=actor)
-    loc_index = location_index_from_study_fields(
+    actor = created_by or "system"
+    loc_index = resolve_deliv_location_index(
+        ui_location_index=location_index,
         station_id=meta.station_id,
         intersection_int_id=meta.intersection_int_id,
         node_id=meta.node_id,
         segment_id=meta.segment_id,
         location_on=meta.location_on,
     )
+    proj_id = ensure_deliv_proj_id(db, resolved_project, created_by=actor)
     loc_payload = {
         key: value
         for key, value in {
@@ -114,12 +109,41 @@ def load_canonical_dataset(
         city=meta.city,
         payload=loc_payload,
     )
+    if existing and _payload_status(existing) == "LOADED":
+        if loc_index:
+            existing._payload_set("loc_index", loc_index)
+        if loc_id:
+            _backfill_deliv_job_trans_loc_id(db, trans_id=existing.trans_id, loc_id=loc_id)
+        study = db.scalars(
+            select(DelivJobTrans).where(DelivJobTrans.trans_id == existing.trans_id)
+        ).first()
+        return {
+            "ok": True,
+            "ingest_id": str(existing.trans_id),
+            "study_id": str(study.job_txn_id) if study else None,
+            "study_ids": [str(study.job_txn_id)] if study else [],
+            "fact_count": _payload_row_count(existing),
+            "status": "duplicate",
+            "message": "File already ingested (same SHA-256 hash).",
+            "extractor_id": dataset.extractor_id,
+            "proj_id": str(proj_id) if proj_id else None,
+            "loc_id": str(loc_id) if loc_id else None,
+            "loc_index": loc_index,
+        }
+
+    source_file = Path(filename).name
 
     grouped: dict[tuple[str | None, datetime], list[Observation]] = defaultdict(list)
     for obs in dataset.observations:
+        if should_skip_observation_for_plot(obs):
+            continue
         grouped[(_worksheet_key(obs, meta), obs.obs_timestamp)].append(obs)
 
     worksheets = sorted({ws for ws, _ts in grouped.keys() if ws})
+    worksheet_counts = {
+        ws: sum(len(obs_list) for (w, _ts), obs_list in grouped.items() if w == ws)
+        for ws in worksheets
+    }
     ingest = existing or DimJobTrans(
         trans_id=uuid.uuid4(),
         parent_trans_id=None,
@@ -150,8 +174,10 @@ def load_canonical_dataset(
         "row_count": 0,
         "source_format": dataset.source_format,
         "extractor_id": dataset.extractor_id,
+        "deliverable_type": meta.deliverable_type,
         "file_size_bytes": file_size,
         "worksheets": worksheets,
+        "worksheet_counts": worksheet_counts,
         "project_code": resolved_project,
         "loc_index": loc_index,
     }
@@ -170,6 +196,7 @@ def load_canonical_dataset(
             "source_format": dataset.source_format,
             "loc_index": loc_index,
             "worksheets": worksheets,
+            "worksheet_counts": worksheet_counts,
         },
     )
 
@@ -212,6 +239,8 @@ def load_canonical_dataset(
         "deliverable_type": meta.deliverable_type,
         "source_format": dataset.source_format,
         "worksheets": worksheets,
+        "worksheet_counts": worksheet_counts,
         "proj_id": str(proj_id) if proj_id else None,
         "loc_id": str(loc_id) if loc_id else None,
+        "loc_index": loc_index,
     }

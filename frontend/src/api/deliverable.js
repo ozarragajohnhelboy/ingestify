@@ -7,11 +7,13 @@ function correlationHeaders(requestId) {
 }
 
 /**
+ * @param {{ format?: "csv" | "xlsx" }} [options]
  * @param {string | undefined} requestId
  */
-export async function fetchDeliverableTemplate(requestId) {
+export async function fetchDeliverableTemplate({ format = "csv" } = {}, requestId) {
   try {
     const { data } = await api.get("/deliverable/template", {
+      params: { format },
       headers: correlationHeaders(requestId),
       responseType: "blob",
     });
@@ -40,10 +42,13 @@ export async function fetchDeliverableDimensions(requestId) {
  * @param {{ project_code?: string }} options
  * @param {string | undefined} requestId
  */
-export async function detectDeliverableFiles(files, { project_code = "" } = {}, requestId) {
+export async function detectDeliverableFiles(files, { project_code = "", location_id = "" } = {}, requestId) {
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
+  }
+  if (location_id.trim()) {
+    form.append("location_id", location_id.trim());
   }
   for (const file of files) {
     form.append("files", file, file.name);
@@ -93,10 +98,13 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
  * @param {string | undefined} requestId
  */
 export async function uploadDeliverableFiles(files, options = {}, requestId) {
-  const { project_code = "", file_overrides = [] } = options;
+  const { project_code = "", location_id = "", file_overrides = [] } = options;
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
+  }
+  if (location_id.trim()) {
+    form.append("location_id", location_id.trim());
   }
   form.append("file_overrides", JSON.stringify(file_overrides));
   for (const file of files) {

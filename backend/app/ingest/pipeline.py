@@ -20,6 +20,14 @@ from app.ingest.validation import validate_dataset
 from app.services.project_identity import parse_project_code
 
 
+def _apply_location_hint(dataset: CanonicalDataset, location_index: str | None) -> None:
+    from app.count_data.lookups import normalize_location_index
+
+    ui = normalize_location_index(location_index)
+    if ui:
+        dataset.metadata.station_id = ui
+
+
 @dataclass(slots=True)
 class IngestResult:
     ok: bool
@@ -37,6 +45,8 @@ class IngestResult:
     etl_status: str | None = None
     etl_message: str | None = None
     location_index: str | None = None
+    project_id: str | None = None
+    loc_id: str | None = None
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
 
@@ -55,6 +65,8 @@ class IngestResult:
             "fact_count": self.fact_count,
             "etl_status": self.etl_status,
             "etl_message": self.etl_message,
+            "project_id": self.project_id,
+            "loc_id": self.loc_id,
             "error": self.error,
         }
 
@@ -138,6 +150,7 @@ class IngestPipeline:
         project_code: str | None,
         created_by: str | None,
         deliv_type_override: str | None = None,
+        location_index: str | None = None,
     ) -> IngestResult:
         name = str(filename or "").strip()
         file_hash = hashlib.sha256(payload).hexdigest().lower()
@@ -165,6 +178,8 @@ class IngestPipeline:
                     warnings=validation.warnings,
                 )
 
+            _apply_location_hint(dataset, location_index)
+
             code = parse_project_code(project_code or dataset.metadata.project_id or name)
             if not code:
                 return IngestResult(
@@ -183,6 +198,17 @@ class IngestPipeline:
                 file_size=size,
                 created_by=created_by,
                 project_code=code,
+                location_index=location_index,
+            )
+            from app.count_data.lookups import resolve_deliv_location_index
+
+            resolved_loc_index = resolve_deliv_location_index(
+                ui_location_index=location_index,
+                station_id=dataset.metadata.station_id,
+                intersection_int_id=dataset.metadata.intersection_int_id,
+                node_id=dataset.metadata.node_id,
+                segment_id=dataset.metadata.segment_id,
+                location_on=dataset.metadata.location_on,
             )
             return IngestResult(
                 ok=bool(loaded.get("ok")),
@@ -199,7 +225,9 @@ class IngestPipeline:
                 fact_count=loaded.get("fact_count"),
                 etl_status=loaded.get("status"),
                 etl_message=loaded.get("message"),
-                location_index=dataset.metadata.intersection_int_id or dataset.metadata.station_id,
+                location_index=resolved_loc_index,
+                project_id=loaded.get("proj_id"),
+                loc_id=loaded.get("loc_id"),
                 warnings=validation.warnings,
                 error=None if loaded.get("ok") else loaded.get("message"),
             )

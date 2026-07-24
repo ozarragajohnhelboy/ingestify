@@ -19,7 +19,10 @@
   ],
   "forbidden_headers": [
     "intid",
-    "nbl"
+    "nbl",
+    "paste raw data below",
+    "geometry",
+    "peak hour itm summary"
   ],
   "default_metric": "Volume Count",
   "columns": {

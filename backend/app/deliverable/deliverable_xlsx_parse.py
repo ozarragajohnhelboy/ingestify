@@ -341,7 +341,7 @@ def _parse_alg_channel_matrix(
         row_total = 0
         for col_idx, label in value_cols:
             count = _int_count(row[col_idx] if col_idx < len(row) else None)
-            if count:
+            if count is not None:
                 values[label] = count
                 row_total += count
                 if label == "VOLUME" and channel:
@@ -568,7 +568,7 @@ def _parse_tmc_data_total(
                 if movement == "TOTAL":
                     continue
                 count = _int_count(row[col_idx] if col_idx < len(row) else None)
-                if count:
+                if count is not None:
                     counts[movement] = count
                     movement_totals[movement] += count
 
@@ -757,7 +757,7 @@ def _parse_totals_matrix(
         for movement, col_idx in movement_cols.items():
             raw = row[col_idx] if col_idx < len(row) else None
             count = _int_count(raw)
-            if count:
+            if count is not None:
                 counts[movement] = count
                 movement_totals[movement] += count
         if interval is not None or counts:
@@ -856,7 +856,7 @@ def _parse_synchro_matrix(
         counts: dict[str, int] = {}
         for movement, col_idx in movement_cols.items():
             count = _int_count(row[col_idx] if col_idx < len(row) else None)
-            if count:
+            if count is not None:
                 counts[movement] = count
                 movement_totals[movement] += count
         if interval is not None or counts:
@@ -1023,7 +1023,7 @@ def _parse_fhwa_class_workbook(wb, *, filename: str, project_hint: str | None) -
             for class_name in class_cols:
                 col_idx = class_col_indices.get(class_name)
                 count = _int_count(row[col_idx] if col_idx is not None and col_idx < len(row) else None)
-                if count:
+                if count is not None:
                     class_counts[class_name.upper()] = count
                     class_totals[class_name.upper()] += count
                     row_total += count
@@ -1136,7 +1136,7 @@ def _parse_nds_class_workbook(wb, *, filename: str, project_hint: str | None) ->
                 row_total = 0
                 for class_name, col_idx in class_cols.items():
                     count = _int_count(row[col_idx] if col_idx < len(row) else None)
-                    if count:
+                    if count is not None:
                         class_counts[class_name] = count
                         class_totals[class_name] += count
                         row_total += count
@@ -1233,7 +1233,7 @@ def _parse_nyc_vehicle_class_workbook(wb, *, filename: str, project_hint: str | 
             row_total = 0
             for col_idx, class_name in class_cols:
                 count = _int_count(row[col_idx] if col_idx < len(row) else None)
-                if count:
+                if count is not None:
                     class_counts[class_name] = count
                     class_totals[class_name] += count
                     row_total += count

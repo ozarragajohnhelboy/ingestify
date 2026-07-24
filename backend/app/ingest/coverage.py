@@ -22,13 +22,13 @@ _TYPE_NOTES: dict[str, str] = {
     "Turning Movement Count": "Configs: nds_tmc, tmc_long; complex NDS multi-sheet also via legacy_parse_adapter.",
     "Bikes and Peds": "Configs: bikes_peds, bikes_peds_screenline; PDF/JPG sketches are supplemental.",
     "Parking": "Configs: parking_osp, parking_occupancy_zone; KMZ/PDF are supplemental.",
-    "Drone": "Config: drone_trip_gen (TIME/IN/OUT trip generation). PDF is supplemental.",
+    "Drone": "Adapter: cod_drone_trip_gen (CoD trip generation IN/OUT + approach row). Config drone_trip_gen for simple tabular IN/OUT. PDF is supplemental.",
     "Synchro": "Config: synchro_tmc (Date/TIME/INTID + NBL..WBR CSV).",
     "Traffix": "Config: traffix_tmc for tabular; UTF-16 Traffix .txt via legacy_parse_adapter.",
     "PRN": "Configs: prn_atr_15min, prn_lane_volume, prn_class_fhwa13 + legacy PRN parser.",
     "Queue Length": "Config: queue_length (tabular). No samples in current Sample Deliverable Files folder.",
     "Travel Time": "Config: travel_time (tabular). No samples in current Sample Deliverable Files folder.",
-    "Gap Studies": "Config: gap_study for tabular gaps; CoD gap form/xls is form-like — prefer legacy or PDF supplemental.",
+    "Gap Studies": "Adapter: cod_gap_study for CoD gap form/xls. Config: gap_study for tabular gaps. PDF is supplemental.",
     "Other Final Deliverable": "Config: manual_template + legacy_parse_adapter fallback.",
 }
 
@@ -87,5 +87,5 @@ def coverage_report() -> dict[str, Any]:
         "unknown_config_types": unknown,
         "primary_extensions": sorted(PRIMARY_EXTENSIONS),
         "supplemental_extensions": sorted(SUPPLEMENTAL_EXTENSIONS),
-        "adapters": ["legacy_parse_adapter"],
+        "adapters": ["cod_drone_trip_gen", "cod_gap_study", "nycdot_tmc_grid", "nycdot_peds_grid", "legacy_parse_adapter"],
     }

@@ -55,7 +55,7 @@ def test_register_supplemental_file_standalone_image_links_to_project(monkeypatc
     )
 
     assert result["ok"] is True
-    assert result["file_role"] == "supplemental"
+    assert result["file_role"] == "asset"
     assert result["project_id"] == str(proj_id)
     assert result["ingest_id"] is None
     db.add.assert_called_once()

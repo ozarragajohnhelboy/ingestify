@@ -7,7 +7,9 @@ from app.count_data.lookups import (
     entry_exit_from_movement,
     fact_fields_from_observation,
     fhwa_class_number_from_text,
+    is_parseable_deliverable_movement,
     is_speed_metric,
+    movement_validation_error,
 )
 from app.ingest.model.canonical import Observation
 
@@ -35,6 +37,18 @@ def test_fhwa_class_number_from_text() -> None:
 def test_is_speed_metric() -> None:
     assert is_speed_metric("Speed Observation") is True
     assert is_speed_metric("Volume Count") is False
+
+
+def test_entry_exit_from_approach_movement() -> None:
+    entry, exit_, movement = entry_exit_from_movement("NB")
+    assert movement == "NB"
+    assert entry == "S"
+    assert exit_ == "N"
+
+    entry, exit_, movement = entry_exit_from_movement("EB")
+    assert movement == "EB"
+    assert entry == "W"
+    assert exit_ == "E"
 
 
 def test_fact_fields_split_count_and_speed() -> None:
@@ -75,3 +89,13 @@ def test_fact_fields_split_count_and_speed() -> None:
     assert count_fields["entry_name"] == "S"
     assert speed_fields["speed"] == 32.5
     assert speed_fields["count_value"] is None
+    assert speed_fields["entry_name"] == "S"
+    assert speed_fields["exit_name"] == "N"
+
+
+def test_movement_validation_helpers() -> None:
+    assert is_parseable_deliverable_movement("NBL") is True
+    assert is_parseable_deliverable_movement("IN") is False
+    assert movement_validation_error("IN") is None
+    assert movement_validation_error("OUTCOME") is not None
+    assert movement_validation_error(None) is None

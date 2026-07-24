@@ -9,9 +9,13 @@ from app.ingest.readers import ReaderRegistry
 
 def test_manual_template_config_extractor() -> None:
     csv = (
-        "project_id,deliverable_type,interval_min,obs_timestamp,movement_code,class_code,metric_name,value\n"
-        "PRJ-9,Parking,15,2024-06-01T08:00:00,NB-L,Auto,Volume Count,4\n"
-        "PRJ-9,Parking,15,2024-06-01T08:15:00,NB-T,Auto,Volume Count,6\n"
+        "Project ID:,PRJ-9,,,,,\n"
+        "Location ID:,42,,,,,\n"
+        "Location:,Main,,,,,\n"
+        ",,,,,,\n"
+        "date,time,direction,class,count,speed\n"
+        "6/10/2025,7:00,NBL,2,8,\n"
+        "6/10/2025,7:15,NBT,2,6,\n"
     ).encode("utf-8")
 
     pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
@@ -24,8 +28,8 @@ def test_manual_template_config_extractor() -> None:
     assert extractor_id == "manual_template"
     assert confidence >= 0.55
     assert dataset.row_count == 2
-    assert dataset.metadata.deliverable_type == "Parking"
-    assert dataset.observations[0].movement == "NB-L"
+    assert dataset.metadata.deliverable_type == "Other Final Deliverable"
+    assert dataset.observations[0].movement == "NBL"
     assert float(dataset.observations[1].value) == 6.0
 
 
@@ -180,33 +184,19 @@ def test_config_extractor_parses_all_worksheets() -> None:
     wb = Workbook()
     ws1 = wb.active
     ws1.title = "Day1"
-    ws1.append(
-        [
-            "project_id",
-            "deliverable_type",
-            "interval_min",
-            "obs_timestamp",
-            "movement_code",
-            "class_code",
-            "metric_name",
-            "value",
-        ]
-    )
-    ws1.append(["PRJ-9", "Parking", 15, "2024-06-01T08:00:00", "NB-L", "Auto", "Volume Count", 4])
+    ws1.append(["Project ID:", "PRJ-9", "", "", "", ""])
+    ws1.append(["Location ID:", "42", "", "", "", ""])
+    ws1.append(["Location:", "Main", "", "", "", ""])
+    ws1.append(["", "", "", "", "", ""])
+    ws1.append(["date", "time", "direction", "class", "count", "speed"])
+    ws1.append(["6/10/2025", "7:00", "NBL", "2", "8", ""])
     ws2 = wb.create_sheet("Day2")
-    ws2.append(
-        [
-            "project_id",
-            "deliverable_type",
-            "interval_min",
-            "obs_timestamp",
-            "movement_code",
-            "class_code",
-            "metric_name",
-            "value",
-        ]
-    )
-    ws2.append(["PRJ-9", "Parking", 15, "2024-06-01T08:15:00", "NB-T", "Auto", "Volume Count", 6])
+    ws2.append(["Project ID:", "PRJ-9", "", "", "", ""])
+    ws2.append(["Location ID:", "42", "", "", "", ""])
+    ws2.append(["Location:", "Main", "", "", "", ""])
+    ws2.append(["", "", "", "", "", ""])
+    ws2.append(["date", "time", "direction", "class", "count", "speed"])
+    ws2.append(["6/10/2025", "7:15", "NBT", "2", "6", ""])
     ws3 = wb.create_sheet("Totals")
     ws3.append(["total", "value"])
     ws3.append(["all", 10])

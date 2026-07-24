@@ -32,6 +32,62 @@ def ensure_deliv_proj_id(
     return project.proj_id if project else None
 
 
+def normalize_location_index(value: str | None) -> str | None:
+    from app.bt.bt_parse import parse_location_index
+
+    normalized = parse_location_index(value) or str(value or "").strip()
+    return normalized or None
+
+
+def location_index_lookup_values(value: str | None) -> list[str]:
+    """Return normalized and raw variants for dim_loc matching (053, 53, etc.)."""
+    normalized = normalize_location_index(value)
+    values: list[str] = []
+    seen: set[str] = set()
+
+    def add(candidate: str | None) -> None:
+        text = str(candidate or "").strip()
+        if not text:
+            return
+        key = text.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        values.append(text)
+
+    add(normalized)
+    add(value)
+    if normalized and normalized.isdigit():
+        try:
+            add(str(int(normalized)))
+        except ValueError:
+            pass
+    return values
+
+
+def resolve_deliv_location_index(
+    *,
+    ui_location_index: str | None = None,
+    station_id: str | None = None,
+    intersection_int_id: str | None = None,
+    node_id: str | None = None,
+    segment_id: str | None = None,
+    location_on: str | None = None,
+) -> str | None:
+    """Prefer explicit upload Location ID; otherwise infer from parsed study metadata."""
+    ui = normalize_location_index(ui_location_index)
+    if ui:
+        return ui
+    parsed = location_index_from_study_fields(
+        station_id=station_id,
+        intersection_int_id=intersection_int_id,
+        node_id=node_id,
+        segment_id=segment_id,
+        location_on=location_on,
+    )
+    return normalize_location_index(parsed) or (str(parsed).strip() if parsed else None) or None
+
+
 def ensure_deliv_loc_id(
     db: Session,
     *,
@@ -41,21 +97,41 @@ def ensure_deliv_loc_id(
     payload: dict[str, Any] | None = None,
 ) -> uuid.UUID | None:
     """Resolve or create shared dim_loc under dim_proj."""
-    index = str(location_index or "").strip()
+    index = normalize_location_index(location_index) or ""
     if not proj_id or not index:
         return None
 
-    existing = db.scalars(
-        select(DimLoc)
-        .where(DimLoc.proj_id == proj_id)
-        .where(func.lower(DimLoc.loc_index) == index.lower())
-        .limit(1)
-    ).first()
+    from app.services.job_trans_store import _acquire_trj_dim_loc_lock
+
+    _acquire_trj_dim_loc_lock(db, proj_id=proj_id, location_index=index)
+
+    existing: DimLoc | None = None
+    for candidate in location_index_lookup_values(index):
+        existing = db.scalars(
+            select(DimLoc)
+            .where(DimLoc.proj_id == proj_id)
+            .where(func.lower(DimLoc.loc_index) == candidate.lower())
+            .order_by(DimLoc.created_at.asc())
+            .limit(1)
+        ).first()
+        if existing:
+            break
+
+    merged_payload = dict(payload or {})
+    merged_payload["location_index"] = index
+
     if existing:
         if city and not existing.loc_city:
             existing.loc_city = city
-        if payload and not existing.payload:
-            existing.payload = payload
+        if not str(existing.loc_index or "").strip():
+            existing.loc_index = index
+        current = dict(existing.payload or {})
+        for key, val in merged_payload.items():
+            if val is None:
+                continue
+            if key not in current or not str(current.get(key) or "").strip():
+                current[key] = val
+        existing.payload = current or None
         db.flush()
         return existing.loc_id
 
@@ -63,7 +139,7 @@ def ensure_deliv_loc_id(
         proj_id=proj_id,
         loc_index=index,
         loc_city=str(city).strip() or None if city else None,
-        payload=payload or None,
+        payload=merged_payload or None,
     )
     db.add(row)
     db.flush()
@@ -128,14 +204,91 @@ def location_index_from_study_fields(
     return None
 
 
-def entry_exit_from_movement(movement: str | None) -> tuple[str | None, str | None, str | None]:
+_APPROACH_TO_THROUGH = {
+    "NB": "NT",
+    "SB": "ST",
+    "EB": "ET",
+    "WB": "WT",
+}
+
+_FLOW_TOKENS = frozenset({"IN", "OUT"})
+_SKIP_MOVEMENT_HEADER_TOKENS = frozenset(
+    {
+        "TOTAL",
+        "TOTALS",
+        "SUM",
+        "ALL",
+        "DATE",
+        "TIME",
+        "INTERVAL",
+        "NOTES",
+        "NOTE",
+        "CLASS",
+        "COUNT",
+        "VOLUME",
+        "SPEED",
+        "LANE",
+        "VALUE",
+    }
+)
+_AGGREGATE_MOVEMENT_TOKENS = frozenset(
+    {
+        "TOTAL",
+        "TOTALS",
+        "SUM",
+        "ALL",
+        "GRAND TOTAL",
+        "DAILY TOTAL",
+        "DAILY TOTALS",
+    }
+)
+
+
+def is_aggregate_movement_label(value: str | None) -> bool:
+    """True for TOTAL / SUM / ALL rollup labels that must not be plotted to the DB."""
+    text = str(value or "").strip().upper()
+    if not text:
+        return False
+    if text in _AGGREGATE_MOVEMENT_TOKENS:
+        return True
+    if "TOTAL" in text:
+        return True
+    return False
+
+
+def should_skip_observation_for_plot(obs: "Observation") -> bool:
+    """Skip rollup rows (TOTAL columns, etc.) so they are never written to facts."""
+    for raw in (obs.movement, obs.direction):
+        if is_aggregate_movement_label(raw):
+            return True
+    return False
+
+
+def _flow_token_from_text(value: str | None) -> str | None:
+    text = str(value or "").strip().upper()
+    if not text:
+        return None
+    if text in _FLOW_TOKENS:
+        return text
+    from app.ingest.extractors.adapters.cod_form_utils import flow_from_header
+
+    return flow_from_header(text)
+
+
+def obs_flow_token(obs: "Observation") -> str | None:
+    """Return IN/OUT when present on movement or direction (CoD trip-gen flow)."""
+    for raw in (obs.direction, obs.movement):
+        flow = _flow_token_from_text(raw)
+        if flow:
+            return flow
+    return None
+
+
+def _entry_exit_lookup(normalized: str) -> tuple[str | None, str | None]:
+    """Map a single TMC/approach token to entry/exit names (no composite handling)."""
     from app.services.job_trans_store import TMC_MOVEMENT_TO_ENTRY_EXIT, apply_csv_entry_exit_for_row
 
-    normalized = str(movement or "").strip().upper() or None
-    if not normalized:
-        return None, None, None
-
-    lookup_movement = normalized
+    lookup_movement = _APPROACH_TO_THROUGH.get(normalized, normalized)
     if len(normalized) == 3 and normalized[0] in "NSEW" and normalized[2] in "LTRU":
         compact = f"{normalized[0]}{normalized[2]}"
         if compact in TMC_MOVEMENT_TO_ENTRY_EXIT:
@@ -144,7 +297,165 @@ def entry_exit_from_movement(movement: str | None) -> tuple[str | None, str | No
     entry_name, exit_name, _movement = apply_csv_entry_exit_for_row({"movement": lookup_movement})
     if entry_name is None and exit_name is None and lookup_movement != normalized:
         entry_name, exit_name, _movement = apply_csv_entry_exit_for_row({"movement": normalized})
-    return entry_name, exit_name, normalized
+    if (not entry_name or not exit_name) and normalized:
+        from app.bt.bt_movement_columns import parse_manual_count_movement
+
+        parsed = parse_manual_count_movement(normalized) or {}
+        if parsed.get("kind") == "peds":
+            entry_name = parsed.get("entry_name")
+            exit_name = parsed.get("exit_name")
+    return entry_name, exit_name
+
+
+def movement_token_from_text(value: str | None) -> str | None:
+    """Normalize NB / Northbound / NBL / E2L2 labels to a movement token."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    upper = text.upper()
+    # Composites like "EB IN" — return the approach token only.
+    if " " in upper:
+        first = upper.split()[0]
+        if first not in _FLOW_TOKENS:
+            nested = movement_token_from_text(first)
+            if nested:
+                return nested
+    entry_name, exit_name = _entry_exit_lookup(upper)
+    if entry_name and exit_name:
+        return upper
+    from app.ingest.extractors.adapters.cod_form_utils import approach_from_direction_label
+
+    approach = approach_from_direction_label(text)
+    if approach:
+        entry_name, exit_name = _entry_exit_lookup(approach)
+        if entry_name and exit_name:
+            return approach
+    for part in re.split(r"[\s_/\-]+", upper):
+        if not part or part in _SKIP_MOVEMENT_HEADER_TOKENS or part in _FLOW_TOKENS:
+            continue
+        entry_name, exit_name = _entry_exit_lookup(part)
+        if entry_name and exit_name:
+            return part
+        part_approach = approach_from_direction_label(part)
+        if part_approach:
+            entry_name, exit_name = _entry_exit_lookup(part_approach)
+            if entry_name and exit_name:
+                return part_approach
+    return None
+
+
+def header_movement_token(header: str | None) -> str | None:
+    """Return a movement code when a worksheet column header is NB, NL, Northbound, etc."""
+    text = str(header or "").strip()
+    if not text:
+        return None
+    upper = text.upper()
+    if upper in _SKIP_MOVEMENT_HEADER_TOKENS:
+        return None
+    return movement_token_from_text(text)
+
+
+def obs_approach_token(obs: "Observation") -> str | None:
+    """Return a parseable TMC/approach code from movement or direction."""
+    for raw in (obs.movement, obs.direction):
+        token = movement_token_from_text(raw)
+        if token:
+            return token
+    return None
+
+
+def resolve_fact_movement_fields(
+    obs: "Observation",
+) -> tuple[str | None, str | None, str | None]:
+    """Resolve entry/exit plus the movement label written to tbl_deliv_object.
+
+    Persists approach and IN/OUT together when both are present (e.g. "EB IN"),
+    and still stores non-TMC labels (IN/OUT alone, CH_*, …) so analytics can plot them.
+    """
+    approach = obs_approach_token(obs)
+    flow = obs_flow_token(obs)
+    if approach and flow:
+        entry_name, exit_name = _entry_exit_lookup(approach)
+        return entry_name, exit_name, f"{approach} {flow}"
+    if approach:
+        entry_name, exit_name = _entry_exit_lookup(approach)
+        return entry_name, exit_name, approach
+
+    raw_movement = str(obs.movement or "").strip().upper() or None
+    raw_direction = str(obs.direction or "").strip().upper() or None
+    if flow:
+        return None, None, flow
+    for raw in (raw_movement, raw_direction):
+        if not raw:
+            continue
+        entry_name, exit_name = _entry_exit_lookup(raw)
+        if entry_name and exit_name:
+            return entry_name, exit_name, raw
+        return None, None, raw
+    return None, None, None
+
+
+def resolve_obs_movement(obs: "Observation") -> str | None:
+    """Pick the movement label that should be stored / validated for an observation."""
+    _entry, _exit, movement = resolve_fact_movement_fields(obs)
+    return movement
+
+
+def sync_obs_movement(obs: "Observation") -> None:
+    """Normalize movement for downstream validation without dropping flow direction."""
+    resolved = resolve_obs_movement(obs)
+    if not resolved:
+        return
+    flow = obs_flow_token(obs)
+    obs.movement = resolved
+    if flow and not _flow_token_from_text(obs.direction):
+        obs.direction = flow
+
+
+def entry_exit_from_movement(movement: str | None) -> tuple[str | None, str | None, str | None]:
+    normalized = str(movement or "").strip().upper() or None
+    if not normalized:
+        return None, None, None
+
+    parts = normalized.split()
+    lookup = parts[0] if len(parts) >= 2 and parts[-1] in _FLOW_TOKENS else normalized
+    approach = movement_token_from_text(lookup) or lookup
+    entry_name, exit_name = _entry_exit_lookup(approach)
+    if entry_name and exit_name:
+        return entry_name, exit_name, normalized
+    if lookup != normalized:
+        entry_name, exit_name = _entry_exit_lookup(lookup)
+        if entry_name and exit_name:
+            return entry_name, exit_name, normalized
+    return None, None, normalized
+
+
+def is_parseable_deliverable_movement(movement: str | None) -> bool:
+    """True when movement is blank or maps to both entry_name and exit_name."""
+    normalized = str(movement or "").strip().upper()
+    if not normalized:
+        return True
+    if normalized in _FLOW_TOKENS:
+        return False
+    entry_name, exit_name, _movement = entry_exit_from_movement(normalized)
+    return bool(entry_name and exit_name)
+
+
+def movement_validation_error(movement: str | None) -> str | None:
+    """Return a soft warning when movement has no entry/exit mapping (still stored)."""
+    normalized = str(movement or "").strip().upper()
+    if not normalized:
+        return None
+    if normalized in _FLOW_TOKENS:
+        return None
+    if is_parseable_deliverable_movement(normalized):
+        return None
+    if re.match(r"^CH_\d+$", normalized):
+        return None
+    return (
+        f"movement '{normalized}' has no entry/exit mapping "
+        "(will store movement as-is; expected values like NB, NT, NBL, NL, NEB, E2L2, …)"
+    )
 
 
 _FHWA_CLASS_RE = re.compile(r"^(?:fhwa|class|cls|c|f|type|bin)?[\s_\-#]*([0-9]{1,2})$")
@@ -246,6 +557,9 @@ def interval_payload(*, worksheet: str | None, observations: list[Observation]) 
     segments = sorted({str(obs.segment).strip() for obs in observations if obs.segment})
     if segments:
         payload["segment"] = segments[0] if len(segments) == 1 else segments
+    flows = sorted({flow for obs in observations if (flow := obs_flow_token(obs))})
+    if flows:
+        payload["flow"] = flows[0] if len(flows) == 1 else flows
     return json.dumps(payload, default=str) if payload else None
 
 
@@ -256,8 +570,7 @@ def fact_fields_from_observation(
     filename: str,
     resolver: VehicleTypeResolver | None = None,
 ) -> dict[str, Any]:
-    movement = (obs.movement or obs.direction or "").upper() or None
-    entry_name, exit_name, movement = entry_exit_from_movement(movement)
+    entry_name, exit_name, movement = resolve_fact_movement_fields(obs)
     vehicle_type_id = resolve_vehicle_type(db, obs, filename=filename, resolver=resolver)
     value = obs.value if isinstance(obs.value, Decimal) else Decimal(str(obs.value))
     if is_speed_metric(obs.metric):

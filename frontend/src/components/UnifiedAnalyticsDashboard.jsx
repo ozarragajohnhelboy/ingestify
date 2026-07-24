@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import McAnalytics from "./McAnalytics.jsx";
 import TrjAnalytics from "./TrjAnalytics.jsx";
+import DelivAnalytics from "./DelivAnalytics.jsx";
 import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import { fetchUnifiedAnalytics, fetchProjectLocations } from "../api/ops.js";
 import { validateTrjJobTransData } from "../api/upload.js";
+import { DELIVERABLE_ANALYTICS_EXPLORER_ENABLED } from "../lib/featureFlags.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
 import { sanitizeTrjIdInput, buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
@@ -63,6 +65,7 @@ const TAB_META = {
   metrocount: { id: "metrocount", label: "Metrocount", badge: "MC" },
   trj: { id: "trj", label: "TRJ", badge: "TRJ" },
   bt: { id: "bt", label: "BT", badge: "BT" },
+  deliverable: { id: "deliverable", label: "Deliverable", badge: "DLV" },
 };
 
 export default function UnifiedAnalyticsDashboard({ d, theme }) {
@@ -123,6 +126,11 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
 
   const trjAnalyticsRows = useMemo(() => {
     return buildTrjAnalyticsRows(result?.trj);
+  }, [result]);
+
+  const deliverableFiles = useMemo(() => {
+    if (!DELIVERABLE_ANALYTICS_EXPLORER_ENABLED) return [];
+    return Array.isArray(result?.deliverable?.files) ? result.deliverable.files : [];
   }, [result]);
 
   // ── Upload history ("Uploaded At") per source ───────────────────────────────
@@ -237,7 +245,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
 
   const availableTabs = useMemo(() => {
     const serverTabs = Array.isArray(result?.available_upload_types)
-      ? result.available_upload_types.filter((tab) => tab in TAB_META)
+      ? result.available_upload_types.filter(
+          (tab) => tab in TAB_META && (tab !== "deliverable" || DELIVERABLE_ANALYTICS_EXPLORER_ENABLED),
+        )
       : [];
     if (serverTabs.length > 0) return serverTabs;
 
@@ -245,8 +255,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     if (metrocountRows.length > 0) fallback.push("metrocount");
     if (trjAnalyticsRows.length > 0) fallback.push("trj");
     if (result?.bt && !result.bt?.error) fallback.push("bt");
+    if (DELIVERABLE_ANALYTICS_EXPLORER_ENABLED && deliverableFiles.length > 0) fallback.push("deliverable");
     return fallback;
-  }, [result, metrocountRows, trjAnalyticsRows]);
+  }, [result, metrocountRows, trjAnalyticsRows, deliverableFiles.length]);
 
   useEffect(() => {
     if (!availableTabs.length) return;
@@ -423,7 +434,11 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         }
         locationOptions={locationOptions}
         onSelectLocationOption={onSelectLocationOption}
-        notice="Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."
+        notice={
+          DELIVERABLE_ANALYTICS_EXPLORER_ENABLED
+            ? "Review source uploads (MC/TRJ/BT) and final deliverable facts (DLV tab)."
+            : "Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."
+        }
       />
 
       {error ? (
@@ -523,6 +538,10 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
               theme={theme}
               d={d}
             />
+          ) : null}
+
+          {activeTab === "deliverable" && availableTabs.includes("deliverable") ? (
+            <DelivAnalytics files={deliverableFiles} d={d} theme={theme} />
           ) : null}
         </>
       ) : null}

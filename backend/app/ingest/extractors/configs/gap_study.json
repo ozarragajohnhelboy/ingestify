@@ -7,7 +7,7 @@
     "gap_sec",
     "headway"
   ],
-  "default_metric": "Volume Count",
+  "default_metric": "Gap Seconds",
   "columns": {
     "obs_timestamp": [
       "interval",

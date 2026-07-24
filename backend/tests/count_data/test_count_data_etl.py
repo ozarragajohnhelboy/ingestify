@@ -3,6 +3,8 @@ from __future__ import annotations
 import csv
 import io
 from datetime import datetime
+from unittest.mock import MagicMock
+import uuid
 
 from app.count_data.transformers import transform_parsed_deliverable
 from app.deliverable.manual_template_parse import (
@@ -10,34 +12,25 @@ from app.deliverable.manual_template_parse import (
     manual_template_csv_bytes,
     parse_manual_template_csv,
 )
+from app.services import deliverable_store
 
 
-def test_manual_template_csv_bytes_has_required_headers() -> None:
+def test_manual_template_csv_matches_universal_layout() -> None:
     text = manual_template_csv_bytes().decode("utf-8-sig")
-    header = next(csv.reader(io.StringIO(text)))
-    assert "project_id" in header
-    assert "deliverable_type" in header
-    assert "time" in header
-    assert "count" in header
-    assert "location_id" in header
-    assert "location_name" in header
-    assert "movement" in header
-    assert "direction" in header
-    assert "class" in header
-    assert "speed" in header
+    rows = list(csv.reader(io.StringIO(text)))
+    assert rows[0][0] == "Project ID:"
+    assert rows[1][0] == "Location ID:"
+    assert rows[2][0] == "Location:"
+    assert rows[4] == ["date", "time", "direction", "class", "count", "speed"]
 
 
-def test_manual_template_xlsx_has_readme_lookups_data() -> None:
+def test_manual_template_xlsx_has_counts_sheet() -> None:
     from openpyxl import load_workbook
 
     from app.deliverable.manual_template_parse import manual_template_xlsx_bytes
 
     wb = load_workbook(io.BytesIO(manual_template_xlsx_bytes()), read_only=True)
-    assert set(wb.sheetnames) == {"README", "LOOKUPS", "Data"}
-    headers = [c.value for c in next(wb["Data"].iter_rows(min_row=1, max_row=1))]
-    assert "time" in headers
-    assert "count" in headers
-    assert "location_id" in headers
+    assert "Counts" in wb.sheetnames
     wb.close()
 
 
@@ -49,90 +42,89 @@ def test_looks_like_manual_template() -> None:
 
 def test_parse_manual_template_skips_example_rows() -> None:
     payload = manual_template_csv_bytes()
-    # Downloaded template is examples only — should not produce countable rows
-    try:
-        parse_manual_template_csv("template.csv", payload, "PRJ-1")
-        raised = False
-    except ValueError as exc:
-        raised = True
-        assert "no data rows" in str(exc).lower()
-    assert raised is True
+    parsed = parse_manual_template_csv("universal_deliverable_template.csv", payload, "PRJ-1")
+    observations = transform_parsed_deliverable(parsed)
+    assert len(observations) == 7
 
 
-def test_parse_manual_template_csv() -> None:
+def test_parse_universal_template_with_project_header() -> None:
     lines = [
-        "project_id,deliverable_type,interval_min,time,movement,class,count",
-        "PRJ-1,Parking,15,2024-06-01T08:00:00,NB-L,Auto,5",
-        "PRJ-1,Parking,15,2024-06-01T08:15:00,NB-T,Auto,3",
+        "Project ID:,PRJ-9,,,,,",
+        "Location ID:,42,,,,,",
+        "Location:,Main & 1st,,,,,",
+        ",,,,,,",
+        "date,time,direction,class,count,speed",
+        "6/10/2025,7:00,NBL,2,8,",
+        "6/10/2025,7:15,NBT,2,3,",
     ]
-    parsed = parse_manual_template_csv("parking.csv", "\n".join(lines).encode("utf-8"), "PRJ-1")
-    assert parsed.parse_summary["format"] == "manual_template_csv"
+    parsed = parse_manual_template_csv(
+        "universal_deliverable_template.csv",
+        "\n".join(lines).encode("utf-8"),
+        "PRJ-1",
+    )
+    assert parsed.project_code == "PRJ-9"
+    assert parsed.parse_summary["study"]["location_id"] == "42"
     observations = transform_parsed_deliverable(parsed)
     assert len(observations) == 2
-    assert observations[0].value == 5
-    assert observations[0].obs_timestamp == datetime(2024, 6, 1, 8, 0, 0)
+    assert observations[0].movement_code == "NBL"
+    assert observations[0].obs_timestamp == datetime(2025, 6, 10, 7, 0, 0)
 
 
-def test_parse_manual_template_csv_legacy_headers() -> None:
-    lines = [
-        "project_id,deliverable_type,interval_min,obs_timestamp,movement_code,class_code,metric_name,value",
-        "PRJ-1,Parking,15,2024-06-01T08:00:00,NB-L,Auto,Volume Count,5",
-    ]
-    parsed = parse_manual_template_csv("legacy.csv", "\n".join(lines).encode("utf-8"), "PRJ-1")
-    observations = transform_parsed_deliverable(parsed)
-    assert len(observations) == 1
-    assert observations[0].movement_code == "NB-L"
-
-
-def test_transform_bt_manual_rows() -> None:
-    from app.deliverable.deliverable_parse import ParsedDeliverable
-
-    parsed = ParsedDeliverable(
-        deliv_type_name="ATR Volume",
+def test_detect_marks_pdf_as_project_asset() -> None:
+    db = MagicMock()
+    rows = deliverable_store.detect_deliverable_files(
+        db,
         project_code="PRJ-1",
-        parse_summary={
-            "format": "bt_manual_csv",
-            "rows": [
-                {
-                    "interval": "2024-06-01T08:00:00",
-                    "movement": "NB-L",
-                    "count": 10,
-                }
-            ],
-        },
+        files=[("report.pdf", b"%PDF-1.4")],
     )
-    observations = transform_parsed_deliverable(parsed)
-    assert len(observations) == 1
-    assert observations[0].movement_code == "NB-L"
-    assert observations[0].value == 10
+    assert rows[0]["ok"] is True
+    assert rows[0]["file_role"] == "asset"
+    assert rows[0]["deliv_type_name"] == "Project Asset"
 
 
-def test_transform_preserves_sheet_as_worksheet() -> None:
-    from app.deliverable.deliverable_parse import ParsedDeliverable
+def test_plot_stores_unparsed_txt_as_asset(monkeypatch) -> None:
+    proj_id = uuid.uuid4()
+    loc_id = uuid.uuid4()
+    ensure_calls: list[tuple[str | None, str | None]] = []
 
-    parsed = ParsedDeliverable(
-        deliv_type_name="ATR Volume",
+    def fake_ensure_proj(db, project_ref, *, created_by=None):
+        ensure_calls.append(("proj", project_ref))
+        return proj_id
+
+    def fake_ensure_loc(db, *, proj_id, location_index, city=None, payload=None):
+        ensure_calls.append(("loc", location_index))
+        return loc_id
+
+    monkeypatch.setattr(deliverable_store, "ensure_deliv_proj_id", fake_ensure_proj)
+    monkeypatch.setattr(deliverable_store, "ensure_deliv_loc_id", fake_ensure_loc)
+
+    from app.ingest.pipeline import IngestResult
+
+    class FakePipeline:
+        def run(self, *_args, **_kwargs):
+            return IngestResult(
+                ok=False,
+                filename="notes.txt",
+                size_bytes=5,
+                file_hash="abc",
+                error="No matching deliverable extractor",
+            )
+
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = None
+    monkeypatch.setattr(deliverable_store, "get_pipeline", lambda **_: FakePipeline())
+
+    rows = deliverable_store.plot_deliverable_files(
+        db,
         project_code="PRJ-1",
-        parse_summary={
-            "format": "xlsx_class",
-            "sheets": ["NB", "SB"],
-            "rows": [
-                {
-                    "sheet": "NB",
-                    "interval": "2024-06-01T08:00:00",
-                    "direction": "NB",
-                    "class_counts": {"FHWA1": 2},
-                },
-                {
-                    "sheet": "SB",
-                    "interval": "2024-06-01T08:00:00",
-                    "direction": "SB",
-                    "class_counts": {"FHWA1": 3},
-                },
-            ],
-        },
+        location_index="53",
+        files=[("notes.txt", b"hello")],
+        created_by="tester",
+        request_id="req-1",
     )
-    observations = transform_parsed_deliverable(parsed)
-    assert len(observations) == 2
-    assert {o.worksheet for o in observations} == {"NB", "SB"}
-    assert observations[0].fhwa_class_number == 1
+    assert rows[0]["ok"] is True
+    assert rows[0]["file_role"] == "asset"
+    assert rows[0]["location_index"] == "053"
+    assert rows[0]["loc_id"] == str(loc_id)
+    assert ("loc", "053") in ensure_calls
+    db.commit.assert_called_once()

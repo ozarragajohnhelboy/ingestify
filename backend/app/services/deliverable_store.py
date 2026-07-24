@@ -11,7 +11,8 @@ from fastapi import HTTPException
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.count_data.lookups import ensure_deliv_proj_id
+from app.bt.bt_parse import parse_location_index
+from app.count_data.lookups import ensure_deliv_loc_id, ensure_deliv_proj_id, normalize_location_index
 from app.deliverable.deliverable_types import deliverable_type_catalog
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
@@ -20,6 +21,45 @@ from app.models.db import DelivAsset, DimJobTrans
 from app.services.project_identity import parse_project_code
 
 DELIVERABLE_TYPE_NAMES = tuple(item["deliv_type_name"] for item in deliverable_type_catalog())
+
+
+def _normalized_location_index(value: str | None) -> str | None:
+    return normalize_location_index(value)
+
+
+def _ensure_upload_scope(
+    db: Session,
+    *,
+    project_code: str | None,
+    location_index: str | None,
+    created_by: str | None,
+) -> tuple[uuid.UUID | None, uuid.UUID | None, str | None]:
+    """Ensure dim_proj + dim_loc exist before parsing so location is always persisted."""
+    resolved_location = _normalized_location_index(location_index)
+    code = parse_project_code(project_code) if project_code else None
+    if not code or not resolved_location:
+        return None, None, resolved_location
+    proj_id = ensure_deliv_proj_id(db, code, created_by=created_by)
+    if not proj_id:
+        return None, None, resolved_location
+    loc_id = ensure_deliv_loc_id(db, proj_id=proj_id, location_index=resolved_location)
+    return proj_id, loc_id, resolved_location
+
+
+def _apply_upload_scope_to_row(
+    row: dict[str, Any],
+    *,
+    scope_proj_id: uuid.UUID | None,
+    scope_loc_id: uuid.UUID | None,
+    resolved_location: str | None,
+) -> dict[str, Any]:
+    if resolved_location and not str(row.get("location_index") or "").strip():
+        row["location_index"] = resolved_location
+    if scope_proj_id and not row.get("project_id"):
+        row["project_id"] = str(scope_proj_id)
+    if scope_loc_id and not row.get("loc_id"):
+        row["loc_id"] = str(scope_loc_id)
+    return row
 
 
 def _file_sha256_hex(payload: bytes) -> str:
@@ -143,6 +183,25 @@ def detect_deliverable_files(
             continue
         file_hash = _file_sha256_hex(payload)
         existing_count = _existing_hash_count(db, file_hash)
+        role = classify_file_role(name)
+        if role == "asset":
+            results.append(
+                {
+                    "ok": True,
+                    "uploaded_filename": name,
+                    "size_bytes": len(payload),
+                    "file_role": "asset",
+                    "deliv_type_name": "Project Asset",
+                    "parsed_format": file_ext(name) or "asset",
+                    "extractor_id": None,
+                    "confidence": 1.0,
+                    "file_hash_sha256": file_hash,
+                    "existing_count": existing_count,
+                    "is_previously_uploaded": existing_count > 0,
+                    "project_code": parse_project_code(project_code or name),
+                }
+            )
+            continue
         try:
             workbook = pipeline.read(name, payload)
             detected = pipeline.detect(workbook)
@@ -151,11 +210,17 @@ def detect_deliverable_files(
                     {
                         "uploaded_filename": name,
                         "size_bytes": len(payload),
-                        "ok": False,
-                        "error": detected.get("error") or "Detection failed.",
+                        "ok": True,
+                        "file_role": "asset",
+                        "deliv_type_name": "Project Asset",
+                        "parsed_format": file_ext(name) or "unknown",
+                        "extractor_id": None,
+                        "confidence": 0.0,
+                        "detect_note": detected.get("error") or "No parser — will store as project asset.",
                         "file_hash_sha256": file_hash,
                         "existing_count": existing_count,
                         "is_previously_uploaded": existing_count > 0,
+                        "project_code": parse_project_code(project_code or name),
                     }
                 )
                 continue
@@ -164,6 +229,7 @@ def detect_deliverable_files(
                     "ok": True,
                     "uploaded_filename": name,
                     "size_bytes": len(payload),
+                    "file_role": "primary",
                     "deliv_type_name": detected.get("deliv_type_name"),
                     "parsed_format": detected.get("parsed_format"),
                     "extractor_id": detected.get("extractor_id"),
@@ -179,11 +245,16 @@ def detect_deliverable_files(
                 {
                     "uploaded_filename": name,
                     "size_bytes": len(payload),
-                    "ok": False,
-                    "error": str(exc),
+                    "ok": True,
+                    "file_role": "asset",
+                    "deliv_type_name": "Project Asset",
+                    "parsed_format": file_ext(name) or "unknown",
+                    "extractor_id": None,
+                    "detect_note": str(exc),
                     "file_hash_sha256": file_hash,
                     "existing_count": existing_count,
                     "is_previously_uploaded": existing_count > 0,
+                    "project_code": parse_project_code(project_code or name),
                 }
             )
     return results
@@ -243,7 +314,7 @@ def register_supplemental_file(
                 "ok": False,
                 "uploaded_filename": name,
                 "size_bytes": len(payload),
-                "file_role": "supplemental",
+                "file_role": "asset",
                 "error": "Invalid parent_trans_id for supplemental file.",
             }
         parent = db.get(DimJobTrans, parent_id)
@@ -252,7 +323,7 @@ def register_supplemental_file(
                 "ok": False,
                 "uploaded_filename": name,
                 "size_bytes": len(payload),
-                "file_role": "supplemental",
+                "file_role": "asset",
                 "error": f"No deliverable upload found for parent_trans_id={parent_id}.",
             }
         proj_id = parent.proj_id
@@ -266,7 +337,7 @@ def register_supplemental_file(
             "ok": False,
             "uploaded_filename": name,
             "size_bytes": len(payload),
-            "file_role": "supplemental",
+            "file_role": "asset",
             "error": (
                 "Could not resolve a project for this asset. Provide a project_code, "
                 "an explicit parent_trans_id, or include it alongside a primary deliverable file."
@@ -284,7 +355,7 @@ def register_supplemental_file(
             "ok": True,
             "uploaded_filename": name,
             "size_bytes": len(payload),
-            "file_role": "supplemental",
+            "file_role": "asset",
             "ingest_id": str(parent_id) if parent_id else None,
             "project_id": str(proj_id) if proj_id else None,
             "supplemental_id": str(existing.asset_id),
@@ -310,7 +381,7 @@ def register_supplemental_file(
         "ok": True,
         "uploaded_filename": name,
         "size_bytes": len(payload),
-        "file_role": "supplemental",
+        "file_role": "asset",
         "ingest_id": str(parent_id) if parent_id else None,
         "project_id": str(proj_id) if proj_id else None,
         "supplemental_id": str(row.asset_id),
@@ -336,6 +407,7 @@ def plot_deliverable_files(
     db: Session,
     *,
     project_code: str | None,
+    location_index: str | None = None,
     files: list[tuple[str, bytes]],
     created_by: str | None,
     request_id: str,
@@ -349,26 +421,13 @@ def plot_deliverable_files(
 
     pipeline = get_pipeline(reload=True)
     primary_jobs: list[tuple[int, str, bytes, str | None]] = []
-    supplemental_jobs: list[tuple[int, str, bytes]] = []
+    asset_jobs: list[tuple[int, str, bytes]] = []
     results_by_index: dict[int, dict[str, Any]] = {}
 
     for index, (filename, payload) in enumerate(files):
         role = classify_file_role(filename)
-        if role == "unsupported":
-            results_by_index[index] = {
-                "ok": False,
-                "uploaded_filename": filename,
-                "size_bytes": len(payload),
-                "file_role": role,
-                "error": (
-                    f"Unsupported file type '{file_ext(filename) or '(none)'}'. "
-                    "Use tabular primary files or supplemental pdf/jpg/png/kmz/docx."
-                ),
-                "request_id": request_id,
-            }
-            continue
-        if role == "supplemental":
-            supplemental_jobs.append((index, filename, payload))
+        if role == "asset":
+            asset_jobs.append((index, filename, payload))
             continue
         override = deliv_type_name
         if file_type_overrides and index < len(file_type_overrides) and file_type_overrides[index]:
@@ -376,6 +435,12 @@ def plot_deliverable_files(
         primary_jobs.append((index, filename, payload, override))
 
     primary_results: list[dict[str, Any]] = []
+    scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
+        db,
+        project_code=project_code,
+        location_index=location_index,
+        created_by=created_by,
+    )
     for index, filename, payload, override in primary_jobs:
         result = pipeline.run(
             db,
@@ -384,21 +449,59 @@ def plot_deliverable_files(
             project_code=project_code,
             created_by=created_by,
             deliv_type_override=override,
+            location_index=resolved_location,
         )
         row = result.as_dict()
-        row["file_role"] = "primary"
-        row["request_id"] = request_id
-        results_by_index[index] = row
-        primary_results.append(row)
+        if result.ok:
+            row["file_role"] = "primary"
+            row["request_id"] = request_id
+            row = _apply_upload_scope_to_row(
+                row,
+                scope_proj_id=scope_proj_id,
+                scope_loc_id=scope_loc_id,
+                resolved_location=resolved_location,
+            )
+            results_by_index[index] = row
+            primary_results.append(row)
+            continue
 
-    for index, filename, payload in supplemental_jobs:
         parent_id = _pick_parent_ingest_id(
             filename=filename,
             primary_results=primary_results,
             parent_trans_id=parent_trans_id,
         )
-        # Standalone supplemental uploads (e.g. a single image with no tabular
-        # primary in the batch) are still saved — linked directly to the project.
+        asset_row = register_supplemental_file(
+            db,
+            parent_trans_id=parent_id,
+            project_code=project_code,
+            filename=filename,
+            payload=payload,
+            created_by=created_by,
+        )
+        asset_row["request_id"] = request_id
+        asset_row["file_role"] = "asset"
+        if asset_row.get("ok"):
+            asset_row["deliv_type_name"] = "Project Asset"
+            asset_row["etl_status"] = asset_row.get("etl_status") or "stored"
+            asset_row["etl_message"] = (
+                asset_row.get("etl_message")
+                or result.error
+                or "Stored as project asset (no parser matched this file)."
+            )
+        asset_row = _apply_upload_scope_to_row(
+            asset_row,
+            scope_proj_id=scope_proj_id,
+            scope_loc_id=scope_loc_id,
+            resolved_location=resolved_location,
+        )
+        results_by_index[index] = asset_row
+
+    for index, filename, payload in asset_jobs:
+        parent_id = _pick_parent_ingest_id(
+            filename=filename,
+            primary_results=primary_results,
+            parent_trans_id=parent_trans_id,
+        )
         row = register_supplemental_file(
             db,
             parent_trans_id=parent_id,
@@ -408,6 +511,15 @@ def plot_deliverable_files(
             created_by=created_by,
         )
         row["request_id"] = request_id
+        row["file_role"] = "asset"
+        if row.get("ok"):
+            row["deliv_type_name"] = "Project Asset"
+        row = _apply_upload_scope_to_row(
+            row,
+            scope_proj_id=scope_proj_id,
+            scope_loc_id=scope_loc_id,
+            resolved_location=resolved_location,
+        )
         results_by_index[index] = row
 
     results = [results_by_index[i] for i in range(len(files))]

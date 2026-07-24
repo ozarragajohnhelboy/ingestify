@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.count_data.lookups import movement_validation_error, resolve_obs_movement
 from app.ingest.model.canonical import CanonicalDataset
 
 _ALLOWED_METRICS = {
@@ -12,6 +13,7 @@ _ALLOWED_METRICS = {
     "Bike Count",
     "Speed Observation",
     "Speed Bin Count",
+    "Gap Seconds",
 }
 
 
@@ -40,6 +42,11 @@ def validate_dataset(dataset: CanonicalDataset) -> ValidationResult:
             break
         if obs.metric and obs.metric not in _ALLOWED_METRICS:
             warnings.append(f"observation[{i}] metric '{obs.metric}' not in seed set (will auto-register)")
+        movement_err = movement_validation_error(resolve_obs_movement(obs))
+        if movement_err:
+            # Soft warning — still load the row so IN/OUT, channel, and other
+            # non-TMC labels are plotted in tbl_deliv_object.movement.
+            warnings.append(f"observation[{i}] {movement_err}")
 
     if len(dataset.observations) > 2_000_000:
         errors.append("observation count exceeds hard limit (2,000,000)")

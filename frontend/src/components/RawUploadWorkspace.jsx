@@ -121,17 +121,10 @@ export default function RawUploadWorkspace({
                     )
                   ) : u.isDeliverableUpload ? (
                     <>
-                      Select the <strong className={u.theme.text}>Project ID</strong>, add deliverable files to the
-                      queue, then upload. For types
-                      without a dedicated parser, use the{" "}
-                      <button
-                        type="button"
-                        onClick={u.onDownloadDeliverableTemplate}
-                        className={`font-semibold underline underline-offset-2 ${u.theme.text}`}
-                      >
-                        universal Excel template
-                      </button>
-                      .
+                      Enter your <strong className={u.theme.text}>Project ID</strong> and{" "}
+                      <strong className={u.theme.text}>Location / Custom ID</strong>, then upload count files
+                      (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more). Files without a parser
+                      are saved as project assets.
                     </>
                   ) : (
                     <>
@@ -387,6 +380,27 @@ export default function RawUploadWorkspace({
                 )}
               </div>
               )}
+              {u.isDeliverableUpload && (
+                <div>
+                  <label className={u.labelCls}>
+                    Location / Custom ID <span className="text-red-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={u.locationId}
+                    onChange={(e) => u.setLocationId(u.sanitizeTrjIdInput(e.target.value))}
+                    placeholder="e.g. 001"
+                    className={u.inputCls}
+                    autoComplete="off"
+                    disabled={u.loading}
+                  />
+                  {u.locationId.trim() && !u.locationIdValid ? (
+                    <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                      Use letters, numbers, and hyphens only.
+                    </p>
+                  ) : null}
+                </div>
+              )}
               {u.isTrjUpload && (
                 <div>
                   <label className={u.labelCls}>
@@ -548,6 +562,32 @@ export default function RawUploadWorkspace({
 
             {u.isDeliverableUpload && (
             <div>
+              <div className={`mb-4 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                  Blank count sheet
+                </p>
+                <p className={`mt-1 text-sm ${u.theme.textSub}`}>
+                  Download the universal CSV template for manual count entry. Fill in Project ID and Location at the
+                  top, add your rows, delete the examples, then upload.
+                </p>
+                <button
+                  type="button"
+                  onClick={u.onDownloadDeliverableTemplate}
+                  disabled={u.templateLoading}
+                  className={`mt-3 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors ${
+                    u.templateLoading
+                      ? u.d
+                        ? "bg-slate-800 text-slate-500"
+                        : "bg-slate-200 text-slate-400"
+                      : u.d
+                        ? "bg-blue-600 text-white hover:bg-blue-500"
+                        : "bg-blue-600 text-white hover:bg-blue-700"
+                  }`}
+                >
+                  {u.templateLoading ? "Downloading…" : "Download universal template (CSV)"}
+                </button>
+              </div>
+
               <label className={u.labelCls}>Deliverable file(s)</label>
               <input ref={u.fileInputRef} type="file" multiple className="hidden" onChange={u.onPickFilesLegacy} />
               <button
@@ -584,8 +624,8 @@ export default function RawUploadWorkspace({
               >
                 <p className={`text-base font-bold ${u.theme.text}`}>Choose file(s)</p>
                 <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
-                  Click to browse, or drag files here. Each file is added to the queue with auto-detected
-                  dimensions you can edit before upload.
+                  Click to browse, or drag files here. Count data, reports, maps, photos, and other project files are
+                  all accepted.
                 </p>
               </button>
 
@@ -1362,9 +1402,9 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
                   </p>
                 )}
-                {u.isDeliverableUpload && !u.destinationReady && u.projectId.trim() && (
+                {u.isDeliverableUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
+                    Upload stays disabled until Project ID and Location / Custom ID are valid.
                   </p>
                 )}
                 {u.isDeliverableUpload && u.destinationReady && !u.fileItems.length && (

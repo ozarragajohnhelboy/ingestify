@@ -8,6 +8,13 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from app.count_data.lookups import (
+    header_movement_token,
+    is_aggregate_movement_label,
+    movement_token_from_text,
+    sync_obs_movement,
+)
+from app.ingest.numeric import is_present_obs_value, parse_decimal
 from app.ingest.extractors.config_schema import ColumnMap, ExtractorConfig
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.ingest.readers import RawWorkbook, TableSheet
@@ -99,6 +106,21 @@ def _study_date_from_preamble(sheet: TableSheet) -> date | None:
     return None
 
 
+def _preamble_label_value(sheet: TableSheet, *labels: str) -> str | None:
+    targets = {_norm(label).rstrip(":") for label in labels}
+    for row in sheet.preamble_rows or []:
+        if not row:
+            continue
+        head = _norm(str(row[0] or "")).rstrip(":")
+        if head not in targets:
+            continue
+        for cell in row[1:]:
+            text = str(cell or "").strip()
+            if text:
+                return text
+    return None
+
+
 def _resolve_row_timestamp(
     row: dict[str, str],
     *,
@@ -144,13 +166,7 @@ def _combine_date_time(date_raw: Any, time_raw: Any) -> datetime | None:
 
 
 def _dec(raw: Any) -> Decimal | None:
-    text = str(raw if raw is not None else "").strip().replace(",", "")
-    if not text or text in {"-", "n/a", "N/A"}:
-        return None
-    try:
-        return Decimal(text)
-    except (InvalidOperation, ValueError):
-        return None
+    return parse_decimal(raw)
 
 
 def _sheet_usable(name: str) -> bool:
@@ -162,11 +178,6 @@ _YEAR_PREFIX_RE = re.compile(r"\b(\d{2})-\d{5,6}\b")
 
 
 def _date_from_sheet_name(name: str, *, hint_text: str) -> date | None:
-    """Best-effort date for 'hour-of-day across columns' sheets named e.g. '12.11 (Thu)'.
-
-    Day/month comes from the sheet name; year comes from the YY-NNNNNN project code
-    convention used across deliverable filenames/hints.
-    """
     md = _MONTH_DAY_RE.search(name)
     if not md:
         return None
@@ -334,6 +345,7 @@ class ConfigDrivenExtractor:
         class_col = _find_col(sheet.headers, cols.vehicle_class)
         lane_col = _find_col(sheet.headers, cols.lane)
         segment_col = _find_col(sheet.headers, cols.segment)
+        speed_col = _find_col(sheet.headers, ["speed", "speed_mph", "speed (mph)"])
         notes_col = _find_col(sheet.headers, ["notes", "note", "comment"])
         wide_cols = self._resolve_wide_columns(sheet.headers, cols)
 
@@ -363,8 +375,10 @@ class ConfigDrivenExtractor:
 
             if wide_cols:
                 for header, dim_value in wide_cols:
+                    if is_aggregate_movement_label(dim_value) or is_aggregate_movement_label(header):
+                        continue
                     value = _dec(row.get(header))
-                    if value is None:
+                    if not is_present_obs_value(value):
                         continue
                     obs = Observation(
                         obs_timestamp=ts,
@@ -379,6 +393,9 @@ class ConfigDrivenExtractor:
                         obs.vehicle_class = dim_value
                     elif cols.wide_column_as == "direction":
                         obs.direction = dim_value
+                        token = movement_token_from_text(dim_value)
+                        if token:
+                            obs.movement = token
                     elif cols.wide_column_as == "lane":
                         obs.lane = dim_value
                     # Carry direction/lane from dedicated columns when wide expands another dim
@@ -386,6 +403,9 @@ class ConfigDrivenExtractor:
                         obs.direction = row.get(direction_col) or None
                     if lane_col and not obs.lane:
                         obs.lane = row.get(lane_col) or None
+                    if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
+                        continue
+                    sync_obs_movement(obs)
                     observations.append(obs)
                 continue
 
@@ -393,23 +413,35 @@ class ConfigDrivenExtractor:
                 warnings.append(f"Sheet '{worksheet}': no value column resolved")
                 break
             value = _dec(row.get(val_col))
-            if value is None:
-                continue
             metric = (row.get(metric_col) if metric_col else None) or self.config.default_metric
-            observations.append(
-                Observation(
-                    obs_timestamp=ts,
-                    metric=str(metric),
-                    value=value,
-                    movement=(row.get(movement_col) or None) if movement_col else None,
-                    direction=(row.get(direction_col) or None) if direction_col else None,
-                    vehicle_class=(row.get(class_col) or None) if class_col else None,
-                    lane=(row.get(lane_col) or None) if lane_col else None,
-                    segment=(row.get(segment_col) or None) if segment_col else None,
-                    worksheet=worksheet,
-                    source_file=source_file,
-                )
+            if value is None and speed_col:
+                value = _dec(row.get(speed_col))
+                metric = "Speed Observation"
+            if not is_present_obs_value(value):
+                continue
+            vehicle_class = (row.get(class_col) or None) if class_col else None
+            if vehicle_class and str(vehicle_class).strip().isdigit():
+                vehicle_class = f"FHWA{str(vehicle_class).strip()}"
+            movement = movement_token_from_text(row.get(movement_col) if movement_col else None)
+            if not movement and direction_col:
+                movement = movement_token_from_text(row.get(direction_col))
+            direction = (row.get(direction_col) or None) if direction_col else None
+            obs = Observation(
+                obs_timestamp=ts,
+                metric=str(metric),
+                value=value,
+                movement=movement,
+                direction=direction,
+                vehicle_class=vehicle_class,
+                lane=(row.get(lane_col) or None) if lane_col else None,
+                segment=(row.get(segment_col) or None) if segment_col else None,
+                worksheet=worksheet,
+                source_file=source_file,
             )
+            sync_obs_movement(obs)
+            if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
+                continue
+            observations.append(obs)
 
         return observations, warnings
 
@@ -441,7 +473,7 @@ class ConfigDrivenExtractor:
             segment = (row.get(segment_col) or "").strip() if segment_col else None
             for header, t in time_cols:
                 value = _dec(row.get(header))
-                if value is None:
+                if not is_present_obs_value(value):
                     continue
                 observations.append(
                     Observation(
@@ -478,7 +510,19 @@ class ConfigDrivenExtractor:
                 if key == p or key.startswith(f"{p}_"):
                     label = p.upper()
                     break
+            if is_aggregate_movement_label(label) or is_aggregate_movement_label(h):
+                continue
             out.append((h, label))
+        if cols.wide_column_as or wanted or prefixes:
+            for h in headers:
+                key = _norm(h)
+                if not key or key in seen:
+                    continue
+                token = header_movement_token(h)
+                if not token:
+                    continue
+                seen.add(key)
+                out.append((h, token))
         return out
 
     def _fill_metadata(
@@ -496,10 +540,14 @@ class ConfigDrivenExtractor:
             val = str(sample.get(col) or "").strip()
             return val or None
 
-        meta.project_id = parse_project_code(pick(cols.project_id) or project_hint)
-        meta.station_id = pick(cols.station_id)
+        meta.project_id = parse_project_code(
+            _preamble_label_value(sheet, "project id", "project_id")
+            or pick(cols.project_id)
+            or project_hint
+        )
+        meta.station_id = _preamble_label_value(sheet, "location id", "location_id") or pick(cols.station_id)
         meta.intersection_int_id = pick(cols.intersection_int_id)
-        meta.location_on = pick(cols.location_on)
+        meta.location_on = _preamble_label_value(sheet, "location") or pick(cols.location_on)
         dtype = pick(cols.deliverable_type)
         if dtype:
             meta.deliverable_type = dtype

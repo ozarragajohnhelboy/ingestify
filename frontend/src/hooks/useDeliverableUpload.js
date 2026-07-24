@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { fetchUploadLimits } from "../api/upload.js";
 import {
   checkDeliverableDuplicatesByHash,
@@ -11,8 +11,10 @@ import { sha256HexOfFiles } from "../lib/fileHash.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   isNumericProjectIdInput,
+  isTrjIdInput,
   parseProjectInput,
   sanitizeProjectIdInput,
+  sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { DELIVERABLE_UPLOAD_ENABLED } from "../lib/featureFlags.js";
@@ -62,11 +64,10 @@ function applyDetectResult(item, row) {
     };
   }
   const summaryParts = [
-    row.deliv_type_name,
-    row.extractor_id,
-    row.interval_type_name,
-    row.parsed_format,
-    row.direction_name,
+    row.file_role === "asset" ? "Project asset" : row.deliv_type_name,
+    row.file_role === "primary" ? row.extractor_id : null,
+    row.file_role === "primary" ? row.parsed_format : null,
+    row.detect_note,
   ].filter(Boolean);
   return {
     ...item,
@@ -108,6 +109,7 @@ export function useDeliverableUpload({
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
 
   const [projectId, setProjectId] = useState("");
+  const [locationId, setLocationId] = useState("");
   const [fileItems, setFileItems] = useState([]);
   const [folderLabel, setFolderLabel] = useState("");
   const [folderDragActive, setFolderDragActive] = useState(false);
@@ -118,6 +120,7 @@ export function useDeliverableUpload({
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
+  const [templateLoading, setTemplateLoading] = useState(false);
   const [duplicateFiles, setDuplicateFiles] = useState([]);
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
 
@@ -128,7 +131,8 @@ export function useDeliverableUpload({
 
   const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
   const projectIdValid = Boolean(projectPathSegments);
-  const destinationReady = projectIdValid;
+  const locationIdValid = isTrjIdInput(locationId);
+  const destinationReady = projectIdValid && locationIdValid;
   const queueDetecting = fileItems.some((item) => item.detectStatus === "loading");
   const canUpload =
     isDeliverableUpload &&
@@ -141,7 +145,7 @@ export function useDeliverableUpload({
 
   const hasActiveSession =
     isDeliverableUpload &&
-    (loading || fileItems.length > 0 || Boolean(projectId.trim()) || Boolean(result));
+    (loading || fileItems.length > 0 || Boolean(projectId.trim()) || Boolean(locationId.trim()) || Boolean(result));
 
   const resetUploadSession = useCallback(() => {
     setBannerAlert(null);
@@ -159,7 +163,7 @@ export function useDeliverableUpload({
       try {
         const detectResult = await detectDeliverableFiles(
           items.map((item) => item.file),
-          { project_code: projectId.trim() },
+          { project_code: projectId.trim(), location_id: locationId.trim() },
           requestId
         );
         if (detectRequestRef.current !== requestToken) return;
@@ -189,7 +193,7 @@ export function useDeliverableUpload({
         }
       }
     },
-    [projectId]
+    [projectId, locationId]
   );
 
   const appendFilesToQueue = useCallback(
@@ -248,6 +252,7 @@ export function useDeliverableUpload({
     setFolderLabel("");
     setFileItems([]);
     setProjectId("");
+    setLocationId("");
     resetUploadSession();
   };
 
@@ -274,6 +279,7 @@ export function useDeliverableUpload({
           tasks.map((item) => item.file),
           {
             project_code: projectId.trim(),
+            location_id: locationId.trim(),
             file_overrides: tasks.map((item) => ({
               deliv_type_name: item.delivTypeName || "",
             })),
@@ -308,7 +314,7 @@ export function useDeliverableUpload({
         setUploadProgress(null);
       }
     },
-    [fileItems.length, projectId]
+    [fileItems.length, projectId, locationId]
   );
 
   const onUpload = useCallback(
@@ -434,19 +440,22 @@ export function useDeliverableUpload({
   }, []);
 
   const onDownloadDeliverableTemplate = useCallback(async () => {
+    setTemplateLoading(true);
     try {
-      const blob = await fetchDeliverableTemplate(newRequestId());
+      const blob = await fetchDeliverableTemplate({ format: "csv" }, newRequestId());
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = "deliverable_count_template.xlsx";
+      anchor.download = "universal_deliverable_template.csv";
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (err) {
       setBannerAlert({
-        summary: "Could not download the deliverable template.",
+        summary: "Could not download the blank template.",
         technical: err?.message || "",
       });
+    } finally {
+      setTemplateLoading(false);
     }
   }, []);
 
@@ -466,6 +475,10 @@ export function useDeliverableUpload({
     isTrjUpload: false,
     projectId,
     setProjectId,
+    locationId,
+    setLocationId,
+    locationIdValid,
+    sanitizeTrjIdInput,
     projectPathSegments,
     projectIdValid,
     sanitizeProjectIdInput,
@@ -500,6 +513,7 @@ export function useDeliverableUpload({
     onConfirmDuplicateUpload,
     onCancelDuplicateUpload,
     onDownloadDeliverableTemplate,
+    templateLoading,
     deliverableFileKey,
     removeQueueItem,
   };

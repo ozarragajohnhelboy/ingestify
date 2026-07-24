@@ -35,9 +35,13 @@ class ExtractorRegistry:
 
     def _load_code_adapters(self) -> None:
         # Specialized structures (PRN / MetroCount / legacy binary-ish) as adapters
+        from app.ingest.extractors.adapters.cod_drone_trip_gen import CodDroneTripGenAdapter
+        from app.ingest.extractors.adapters.cod_gap_study import CodGapStudyAdapter
         from app.ingest.extractors.adapters.legacy_parse import LegacyParseAdapter
         from app.ingest.extractors.adapters.nycdot_grid import NycdotPedsGridAdapter, NycdotTmcGridAdapter
 
+        self._extractors.append(CodDroneTripGenAdapter())
+        self._extractors.append(CodGapStudyAdapter())
         self._extractors.append(NycdotTmcGridAdapter())
         self._extractors.append(NycdotPedsGridAdapter())
         self._extractors.append(LegacyParseAdapter())
