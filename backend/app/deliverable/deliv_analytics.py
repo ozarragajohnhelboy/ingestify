@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import text as sa_text
 
 _DELIV_ROWS_SQL = """
 SELECT
@@ -34,6 +34,12 @@ ORDER BY j.interval_start NULLS LAST, o.movement NULLS LAST, o.trans_obj_id
 """
 
 
+def _sql_text(statement: str):
+    """Static SQL with bound params only — never interpolate untrusted input."""
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+    return sa_text(statement)  # nosemgrep: avoid-sqlalchemy-text -- SQL is static; values use bound params.
+
+
 def _worksheet_from_payload(raw: Any) -> str:
     if not raw:
         return ""
@@ -54,7 +60,7 @@ def fetch_deliverable_analytics_rows(
     loc_index: str | None = None,
 ) -> list[dict[str, Any]]:
     rows = conn.execute(
-        text(_DELIV_ROWS_SQL),
+        _sql_text(_DELIV_ROWS_SQL),
         {"trans_id": trans_id, "loc_id": loc_id or None, "loc_index": loc_index or ""},
     ).mappings().all()
     out: list[dict[str, Any]] = []

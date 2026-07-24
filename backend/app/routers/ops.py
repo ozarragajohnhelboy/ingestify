@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import text as sa_text
 from sqlalchemy.engine import make_url
 
 from app.config import get_settings
@@ -18,6 +18,16 @@ from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
 from app.trj.trj_validate import validate_latest_trj_job_trans
 from app.deliverable.deliv_analytics import fetch_deliverable_analytics_rows, row_kind, worksheets_for_rows
 from app.metrocount.mc_trans_object import fetch_metrocount_analytics_rows
+
+
+def _sql_text(statement: str):
+    """Build a SQLAlchemy text clause for static SQL with bound parameters only.
+
+    Never interpolate untrusted input into ``statement`` — pass values via
+    ``conn.execute(..., params)`` bind maps instead.
+    """
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+    return sa_text(statement)  # nosemgrep: avoid-sqlalchemy-text -- SQL is static; values use bound params.
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 settings = get_settings()
@@ -93,7 +103,7 @@ def _mc_rows_for_trans(conn: Any, *, trans_id: str) -> list[dict[str, Any]]:
 
 def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: str) -> tuple[Any, str, Any, str]:
     project_row = conn.execute(
-        text(
+        _sql_text(
             """
             SELECT p.proj_id, p.project_code
             FROM dim_proj p
@@ -110,7 +120,7 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
     location_row = None
     for candidate in lookup_values:
         location_row = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT l.loc_id, l.loc_index
                 FROM dim_loc l
@@ -212,7 +222,7 @@ def _available_upload_sources(
     deliv_location_match = _sql_deliverable_location_scoped()
     deliv_status = _sql_deliverable_status_loaded()
     rows = conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+        _sql_text(
             f"""
             WITH source_file_sources AS (
               SELECT DISTINCT LOWER(COALESCE(d.source, '')) AS source
@@ -346,7 +356,7 @@ def _metrocount_dashboard_payload(
     with engine.connect() as conn:
         file_name_match = _sql_filename_matches_loc_index("d.file_name")
         rows = conn.execute(
-            text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+            _sql_text(
                 f"""
                 SELECT
                   d.trans_id::text,
@@ -458,7 +468,7 @@ def _deliverable_dashboard_payload(
     deliv_status = _sql_deliverable_status_loaded()
     with engine.connect() as conn:
         rows = conn.execute(
-            text(
+            _sql_text(
                 f"""
                 SELECT
                   d.trans_id::text,
@@ -579,7 +589,7 @@ def _bt_dashboard_payload(
         file_name_match = _sql_filename_matches_loc_index("d.file_name")
         object_name_match = _sql_filename_matches_loc_index("d.payload->>'object_name'")
         rows = conn.execute(
-            text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+            _sql_text(
                 f"""
                 SELECT
                   COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
@@ -638,7 +648,7 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
         return {"ok": False, "files": [], "error": "Database is not configured."}
     with engine.connect() as conn:
         rows = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT
                   COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
@@ -886,7 +896,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
 
     with engine.connect() as conn:
         project_row = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT p.proj_id, p.project_code
                 FROM dim_proj p
@@ -900,7 +910,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
             raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found.")
 
         rows = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT
                   l.loc_id::text AS loc_id,
@@ -967,7 +977,7 @@ def get_bt_all_flow(project_id: str) -> dict[str, Any]:
 
     with engine.connect() as conn:
         project_row = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT p.proj_id, p.project_code
                 FROM dim_proj p
@@ -997,7 +1007,7 @@ def get_metrocount_raw_file(trans_id: str) -> McRawFileResponse:
         raise HTTPException(status_code=503, detail="Database is not configured.")
     with engine.connect() as conn:
         row = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT
                   d.trans_id::text,

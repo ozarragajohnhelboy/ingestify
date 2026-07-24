@@ -8,6 +8,8 @@ source =
     app/services/vehicle_type_lookup
     app/bt/bt_movement_columns
     app/metrocount/mc_parse
+    app/ingest/readers/excel_sheets
+    app/deliverable/deliv_analytics
 
 [report]
 fail_under = 70
@@ -22,3 +24,5 @@ include =
     app/services/vehicle_type_lookup.py
     app/bt/bt_movement_columns.py
     app/metrocount/mc_parse.py
+    app/ingest/readers/excel_sheets.py
+    app/deliverable/deliv_analytics.py
