@@ -370,3 +370,74 @@ def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
     assert {o.movement for o in ped_obs} >= {"NEB", "ENB"}
     assert any(float(o.value) == 1.0 and o.movement == "NEB" for o in ped_obs)
     assert any(float(o.value) == 2.0 and o.movement == "ENB" for o in ped_obs)
+
+
+def test_nds_adt_speed_parses_15min_bins_and_volume_skips_mph() -> None:
+    """ADT Speed template: dynamic SPD bins + VOL directions; skip hourly/MPH."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    spd = wb.active
+    spd.title = "SPD Tue Mar-24-2026"
+    spd.append(["Prepared by National Data & Surveying Services"])
+    spd.append(["SPEED"])
+    spd.append(["Main St Bet A & B"])
+    spd.append([None, "Day:", "Tuesday"])
+    spd.append([None, "Date:", datetime(2026, 3, 24)])
+    spd.append([])
+    spd.append(["Time", None, "EASTBOUND", None, None, "Total", "WESTBOUND", None, None, "Total"])
+    spd.append([None, None, 5, 15, 20, None, 5, 15, 20, None])
+    spd.append([None, None, 15, 20, 25, None, 15, 20, 25, None])
+    spd.append(["HOURLY BREAKDOWN", time(0, 0), 9, 9, 9, 27, 8, 8, 8, 24])
+    spd.append([None, "Totals", 9, 9, 9, 27, 8, 8, 8, 24])
+    spd.append(["15-MINUTE BREAKDOWN", time(0, 0), 1, 0, 2, 3, 0, 1, 0, 1])
+    spd.append([None, time(0, 15), 0, 3, 0, 3, 2, 0, 1, 3])
+
+    vol = wb.create_sheet("VOL Tue Mar-24-2026")
+    vol.append(["Prepared by National Data & Surveying Services"])
+    vol.append(["VOLUME"])
+    vol.append(["Main St Bet A & B"])
+    vol.append(["Day:", "Tuesday", None, None, None, None, None, None, None, None, None, None, None, None, None, None, "City:", "Long Beach"])
+    vol.append(["Date:", datetime(2026, 3, 24), None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "CA26_020127_002"])
+    vol.append([])
+    vol.append(["DAILY TOTALS", None, None, None, None, None, None, "NB", "SB", "EB", "WB", "Total"])
+    vol.append([None, None, None, None, None, None, None, 0, 0, 10, 8, 18])
+    vol.append([])
+    vol.append(["15-Minutes Interval", None, None, None, None, None, None, None, None, None, None, None, None, "Hourly Intervals"])
+    vol.append(["TIME", "NB", "SB", "EB", "WB", "TOTAL", "TIME", "NB", "SB", "EB", "WB", "TOTAL", None, "TIME", None, "NB", "SB", "EB", "WB", "TOTAL"])
+    vol.append([time(0, 0), None, None, 1, 0, 1, time(12, 0), None, None, 4, 2, 6, None, "00:00", "01:00", None, None, 9, 9, 18])
+    vol.append([time(0, 15), None, None, 0, 1, 1, time(12, 15), None, None, 3, 1, 4, None, "01:00", "02:00", None, None, 8, 8, 16])
+
+    mph = wb.create_sheet("MPH")
+    mph.sheet_state = "hidden"
+    mph.append(["Input Data"])
+    mph.append(["Time Stamp", "Date/Time", "Time", "Lane", "Speed", "Date", "15-min interval"])
+    mph.append([1, datetime(2026, 3, 24, 0, 5), time(0, 5), "Eastbound", 27, datetime(2026, 3, 24), time(0, 0)])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("26-020127-002_Speed_Main.xlsx", buf.getvalue())
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-020127")
+
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+    assert dataset.metadata.project_id == "26-020127"
+    assert dataset.metadata.interval_min == 15
+    assert "MPH" not in {o.worksheet for o in dataset.observations}
+    assert any("MPH" in w for w in dataset.warnings)
+
+    speed_obs = [o for o in dataset.observations if o.metric == "Speed Bin Count"]
+    vol_obs = [o for o in dataset.observations if o.metric == "Volume Count"]
+    assert speed_obs
+    assert vol_obs
+    assert {o.vehicle_class for o in speed_obs} >= {"5-15", "15-20", "20-25"}
+    assert {o.direction for o in speed_obs} == {"EB", "WB"}
+    assert all(o.obs_timestamp.minute in {0, 15, 30, 45} for o in dataset.observations)
+    # Hourly SPD row (value 9s) must not appear as 00:00 all-bin nines without 15-min marker path
+    assert not any(float(o.value) == 9 and o.obs_timestamp.minute == 0 and o.vehicle_class == "5-15" for o in speed_obs)
+    assert any(float(o.value) == 1 and o.direction == "EB" and o.obs_timestamp.hour == 0 for o in vol_obs)
+    # Hourly volume block (9s) skipped
+    assert not any(float(o.value) == 9 for o in vol_obs)

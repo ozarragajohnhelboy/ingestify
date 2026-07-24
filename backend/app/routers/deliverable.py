@@ -298,7 +298,7 @@ def get_deliverable_asset(
 ) -> Response:
     """Download or view a stored deliverable asset (image/pdf/kmz/docx/…).
 
-    Assets are tracked in dim_deliv_assets, linked to the project (and, when
+    Assets are tracked in tbl_deliv_assets, linked to the project (and, when
     known, the parent deliverable upload). Pass disposition=attachment to force
     a download instead of an inline (view-in-browser) response.
     """
@@ -328,7 +328,7 @@ async def upload_deliverable_files(
 
     Tabular files (CSV/XLSX/TXT/PRN) are parsed when a matching extractor exists;
     otherwise they are stored as project assets. PDF, images, KMZ, DOCX, and other
-    files are always stored in dim_deliv_assets for the project.
+    files are always stored in tbl_deliv_assets for the project.
     """
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required.")

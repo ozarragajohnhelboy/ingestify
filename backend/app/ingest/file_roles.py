@@ -9,7 +9,7 @@ PRIMARY_EXTENSIONS: frozenset[str] = frozenset(
     {".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".txt", ".prn"}
 )
 
-# Project deliverable assets stored in dim_deliv_assets (no count extraction).
+# Project deliverable assets stored in tbl_deliv_assets (no count extraction).
 ASSET_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".pdf",

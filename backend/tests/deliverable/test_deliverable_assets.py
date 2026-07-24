@@ -16,7 +16,7 @@ def _db_with_no_duplicate() -> MagicMock:
 
 
 def test_deliv_asset_table_was_renamed() -> None:
-    assert DelivAsset.__tablename__ == "dim_deliv_assets"
+    assert DelivAsset.__tablename__ == "tbl_deliv_assets"
     # Back-compat alias so older imports keep working after the rename.
     assert DelivSupplemental is DelivAsset
 
