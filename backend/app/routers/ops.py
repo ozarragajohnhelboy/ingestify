@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from ipaddress import ip_address
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -40,6 +40,8 @@ class AnalyticsSearchRequest(BaseModel):
     location_id: str = Field(..., min_length=1)
     include_all_locations: bool = False
     include_all_direction_files: bool = False
+    # "raw" = MC/TRJ/BT source files; "deliverable" = final deliverable facts only.
+    source_scope: Literal["raw", "deliverable"] = "raw"
 
 
 class AnalyticsSearchResponse(BaseModel):
@@ -714,6 +716,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
     location_id = str(body.location_id or "").strip()
     include_all_locations = bool(body.include_all_locations)
     include_all_direction_files = bool(body.include_all_direction_files)
+    source_scope = "deliverable" if str(body.source_scope or "").strip().lower() == "deliverable" else "raw"
     engine = get_engine()
     if engine is None:
         raise HTTPException(status_code=500, detail="Database is not configured.")
@@ -730,17 +733,27 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
             loc_index=loc_index,
         )
 
+    if source_scope == "deliverable":
+        available_sources = [s for s in available_sources if _normalize_source(s) == "deliverable"]
+    else:
+        available_sources = [s for s in available_sources if _normalize_source(s) != "deliverable"]
+
     available_upload_types = _available_upload_types_from_sources(available_sources)
 
-    if "trj" in available_upload_types:
+    empty_raw = {"ok": False, "files": [], "results": [], "error": "Raw-file analytics are not included in deliverable search."}
+    empty_deliv = {"ok": False, "files": [], "error": "Deliverable analytics are not included in raw-file search."}
+
+    if source_scope == "raw" and "trj" in available_upload_types:
         try:
             trj = validate_latest_trj_job_trans(project_code=project_code, location_id=loc_index)
         except Exception as exc:
             trj = {"ok": False, "results": [], "error": f"TRJ analytics lookup failed: {exc}"}
-    else:
+    elif source_scope == "raw":
         trj = {"ok": False, "results": [], "error": "No TRJ source data found for this project/location."}
+    else:
+        trj = {**empty_raw, "results": []}
 
-    if "metrocount" in available_upload_types:
+    if source_scope == "raw" and "metrocount" in available_upload_types:
         try:
             metrocount = _metrocount_dashboard_payload(
                 proj_id=proj_id,
@@ -751,10 +764,12 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
             )
         except Exception as exc:
             metrocount = {"ok": False, "files": [], "error": f"Metrocount analytics lookup failed: {exc}"}
-    else:
+    elif source_scope == "raw":
         metrocount = {"ok": False, "files": [], "error": "No Metrocount source data found for this project/location."}
+    else:
+        metrocount = {k: empty_raw[k] for k in ("ok", "files", "error")}
 
-    if "bt" in available_upload_types:
+    if source_scope == "raw" and "bt" in available_upload_types:
         try:
             bt = _bt_dashboard_payload(
                 project_code=project_code,
@@ -765,10 +780,12 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
             )
         except Exception as exc:
             bt = {"ok": False, "files": [], "error": f"BT analytics lookup failed: {exc}"}
-    else:
+    elif source_scope == "raw":
         bt = {"ok": False, "files": [], "error": "No BT CSV source data found for this project/location."}
+    else:
+        bt = {k: empty_raw[k] for k in ("ok", "files", "error")}
 
-    if "deliverable" in available_upload_types:
+    if source_scope == "deliverable" and "deliverable" in available_upload_types:
         try:
             deliverable = _deliverable_dashboard_payload(
                 proj_id=proj_id,
@@ -778,8 +795,10 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
             )
         except Exception as exc:
             deliverable = {"ok": False, "files": [], "error": f"Deliverable analytics lookup failed: {exc}"}
-    else:
+    elif source_scope == "deliverable":
         deliverable = {"ok": False, "files": [], "error": "No deliverable source data found for this project/location."}
+    else:
+        deliverable = empty_deliv
 
     return AnalyticsSearchResponse(
         project_id=project_code,

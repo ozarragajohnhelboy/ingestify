@@ -81,12 +81,12 @@ def _empty_capture(format_name: str, *, note: str | None = None) -> dict[str, An
 
 def _capture_openpyxl_workbook(payload: bytes) -> dict[str, Any] | None:
     try:
-        import openpyxl
+        from app.ingest.readers.excel_sheets import load_workbook_all_sheets
     except Exception:
         return None
 
     try:
-        wb = openpyxl.load_workbook(io.BytesIO(payload), data_only=True, read_only=True)
+        wb = load_workbook_all_sheets(payload, data_only=True)
     except Exception:
         return None
 

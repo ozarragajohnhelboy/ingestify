@@ -306,3 +306,67 @@ def test_nycdot_peds_grid_parses_all_worksheets() -> None:
     assert dataset.row_count == 6
     assert {o.worksheet for o in dataset.observations} == {"Day1", "Day2"}
     assert dataset.metadata.extras.get("worksheets") == ["Day1", "Day2"]
+
+
+def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
+    """NDS ALG workbooks mix NL/NT tabs with NORTH LEG ped tabs (often hidden)."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.ingest.readers import ExcelReader
+
+    wb = Workbook()
+    tmc = wb.active
+    tmc.title = "Data - Total"
+    tmc.sheet_state = "visible"
+    tmc.append(["Location:", "Main & 1st"])
+    tmc.append(["Date:", datetime(2026, 2, 3)])
+    tmc.append(["AM", "NORTHBOUND", None, None, "SOUTHBOUND"])
+    tmc.append([None, "NL", "NT", "NR", "SL", "ST", "SR"])
+    tmc.append([time(7, 0), 1, 2, 3, 4, 5, 6])
+
+    peds = wb.create_sheet("Data - Total Peds")
+    peds.sheet_state = "hidden"
+    peds.append(["Location:", "Main & 1st", None, None, None, None, "Project ID:", "26-120066-001"])
+    peds.append(["City:", "Tampa", None, None, None, None, "Date:", datetime(2026, 2, 3)])
+    peds.append([None, "Data - Total Peds"])
+    peds.append(["NS/EW Streets:", "Main", None, "Main", None, "1st", None, "1st"])
+    peds.append(["AM", "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    peds.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    peds.append([time(7, 15), 1, 0, 0, 0, 2, 0, 0, 0, 3])
+    peds.append(["TOTAL VOLUMES :", 1, 0, 0, 0, 2, 0, 0, 0, 3])
+
+    cross = wb.create_sheet("Data - Pedestrians (Crosswalks)")
+    cross.sheet_state = "visible"
+    cross.append(["Location:", "Main & 1st", None, None, None, None, "Date:", datetime(2026, 2, 3)])
+    cross.append(["AM", "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    cross.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    cross.append([time(8, 0), 0, 1, 0, 0, 0, 0, 0, 0, 1])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("nds-mixed.xlsx", buf.getvalue())
+    assert {s.name for s in workbook.sheets} >= {
+        "Data - Total",
+        "Data - Total Peds",
+        "Data - Pedestrians (Crosswalks)",
+    }
+
+    dataset, _confidence, extractor_id = pipeline.extract(workbook, project_hint="26-120066")
+    assert extractor_id == "nds_tmc"
+    sheets = {o.worksheet for o in dataset.observations}
+    assert "Data - Total" in sheets
+    assert "Data - Total Peds" in sheets
+    assert "Data - Pedestrians (Crosswalks)" in sheets
+    assert dataset.metadata.extras.get("workbook_sheets") == [
+        "Data - Total",
+        "Data - Total Peds",
+        "Data - Pedestrians (Crosswalks)",
+    ]
+
+    ped_obs = [o for o in dataset.observations if o.worksheet == "Data - Total Peds"]
+    assert {o.movement for o in ped_obs} >= {"NEB", "ENB"}
+    assert any(float(o.value) == 1.0 and o.movement == "NEB" for o in ped_obs)
+    assert any(float(o.value) == 2.0 and o.movement == "ENB" for o in ped_obs)

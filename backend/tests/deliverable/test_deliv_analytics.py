@@ -20,3 +20,14 @@ def test_worksheets_from_rows() -> None:
         {"worksheet": "Sheet B"},
     ]
     assert worksheets_for_rows(rows) == ["Sheet B", "Sheet A"]
+
+
+def test_worksheets_prefer_workbook_fallback_order() -> None:
+    rows = [{"worksheet": "Data - Total"}, {"worksheet": "Data - Total Peds"}]
+    fallback = [
+        "Data - Total",
+        "Data - Total RTOR",
+        "Data - Total Peds",
+        "Peak Summary",
+    ]
+    assert worksheets_for_rows(rows, fallback=fallback) == fallback

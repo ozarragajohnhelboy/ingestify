@@ -139,7 +139,17 @@ def load_canonical_dataset(
             continue
         grouped[(_worksheet_key(obs, meta), obs.obs_timestamp)].append(obs)
 
-    worksheets = sorted({ws for ws, _ts in grouped.keys() if ws})
+    obs_worksheets = {ws for ws, _ts in grouped.keys() if ws}
+    workbook_sheets = [
+        str(name).strip()
+        for name in (meta.extras.get("workbook_sheets") or [])
+        if str(name).strip()
+    ]
+    # Prefer workbook order (includes hidden / empty data tabs) and keep any obs-only names.
+    if workbook_sheets:
+        worksheets = list(dict.fromkeys([*workbook_sheets, *sorted(obs_worksheets - set(workbook_sheets))]))
+    else:
+        worksheets = sorted(obs_worksheets)
     worksheet_counts = {
         ws: sum(len(obs_list) for (w, _ts), obs_list in grouped.items() if w == ws)
         for ws in worksheets

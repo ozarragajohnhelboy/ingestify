@@ -1353,16 +1353,19 @@ def _parse_locations_sheet_openpyxl(ws, project_base: str) -> list[dict[str, Any
 
 
 def parse_all_locations_rows_xlsx(file_bytes: bytes, project_base: str) -> list[dict[str, Any]]:
-    import openpyxl
+    from app.ingest.readers.excel_sheets import load_workbook_all_sheets
 
-    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    wb = load_workbook_all_sheets(file_bytes, data_only=True)
     results: list[dict[str, Any]] = []
     header_errors: list[str] = []
-    for ws in wb.worksheets:
-        try:
-            results.extend(_parse_locations_sheet_openpyxl(ws, project_base))
-        except ValueError as exc:
-            header_errors.append(str(exc))
+    try:
+        for ws in wb.worksheets:
+            try:
+                results.extend(_parse_locations_sheet_openpyxl(ws, project_base))
+            except ValueError as exc:
+                header_errors.append(str(exc))
+    finally:
+        wb.close()
     if results:
         return results
     if header_errors:

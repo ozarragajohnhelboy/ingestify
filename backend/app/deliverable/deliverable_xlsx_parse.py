@@ -183,9 +183,9 @@ def _project_code(filename: str, hint: str | None) -> str | None:
 
 
 def _load_openpyxl(payload: bytes):
-    import openpyxl
+    from app.ingest.readers.excel_sheets import load_workbook_all_sheets
 
-    return openpyxl.load_workbook(io.BytesIO(payload), data_only=True, read_only=True)
+    return load_workbook_all_sheets(payload, data_only=True)
 
 
 class _MatrixSheet:

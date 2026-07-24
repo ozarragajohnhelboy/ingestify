@@ -288,6 +288,8 @@ class ConfigDrivenExtractor:
         warnings: list[str] = []
         sheets_used: list[str] = []
 
+        workbook_sheets = [sheet.name for sheet in workbook.sheets if _sheet_usable(sheet.name)]
+
         for sheet in workbook.sheets:
             if not _sheet_usable(sheet.name):
                 continue
@@ -298,6 +300,17 @@ class ConfigDrivenExtractor:
                 project_hint=project_hint,
                 source_file=source_file,
             )
+            # NDS ALG workbooks mix NL/NT TMC tabs with NORTH LEG ped/crosswalk tabs.
+            if not sheet_obs:
+                from app.ingest.extractors.adapters.nds_crosswalk import extract_nds_crosswalk_sheet
+
+                sheet_obs, crosswalk_warnings = extract_nds_crosswalk_sheet(
+                    sheet,
+                    meta=meta,
+                    source_file=source_file,
+                    project_hint=project_hint,
+                )
+                sheet_warnings = list(sheet_warnings) + list(crosswalk_warnings)
             if sheet_obs:
                 sheets_used.append(sheet.name)
                 observations.extend(sheet_obs)
@@ -309,6 +322,7 @@ class ConfigDrivenExtractor:
         if len(sheets_used) == 1:
             meta.worksheet = sheets_used[0]
         meta.extras["worksheets"] = sheets_used
+        meta.extras["workbook_sheets"] = workbook_sheets
 
         return CanonicalDataset(
             metadata=meta,

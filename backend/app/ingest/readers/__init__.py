@@ -271,18 +271,20 @@ class ExcelReader:
 
     @staticmethod
     def _read_openpyxl(filename: str, payload: bytes) -> RawWorkbook:
-        from openpyxl import load_workbook
+        from app.ingest.readers.excel_sheets import load_workbook_all_sheets
 
-        wb = load_workbook(io.BytesIO(payload), read_only=True, data_only=True)
+        wb = load_workbook_all_sheets(payload, data_only=True)
         sheets: list[TableSheet] = []
-        for ws in wb.worksheets:
-            matrix: list[list[Any]] = []
-            for row in ws.iter_rows(values_only=True):
-                matrix.append(list(row))
-                if len(matrix) > 50000:
-                    break
-            sheets.append(_rows_from_matrix(matrix, sheet_name=ws.title))
-        wb.close()
+        try:
+            for ws in wb.worksheets:
+                matrix: list[list[Any]] = []
+                for row in ws.iter_rows(values_only=True):
+                    matrix.append(list(row))
+                    if len(matrix) > 50000:
+                        break
+                sheets.append(_rows_from_matrix(matrix, sheet_name=ws.title))
+        finally:
+            wb.close()
         return RawWorkbook(
             sheets=sheets or [TableSheet(name="Sheet1", headers=[], rows=[])],
             source_kind="excel",

@@ -24,7 +24,10 @@ from app.ingest.readers import RawWorkbook, TableSheet
 from app.services.project_identity import parse_project_code
 
 _GAP_STUDY_METRIC = "Gap Seconds"
-_VEHICLE_MOVEMENTS = ("NL", "NT", "NR", "NU", "SL", "ST", "SR", "SU", "EL", "ET", "ER", "EU", "WL", "WT", "WR", "WU")
+_VEHICLE_MOVEMENTS = (
+    "NL", "NT", "NR", "NU", "SL", "ST", "SR", "SU", "EL", "ET", "ER", "EU", "WL", "WT", "WR", "WU",
+    "NBL", "NBT", "NBR", "NBU", "SBL", "SBT", "SBR", "SBU", "EBL", "EBT", "EBR", "EBU", "WBL", "WBT", "WBR", "WBU",
+)
 
 
 class CodGapStudyAdapter:

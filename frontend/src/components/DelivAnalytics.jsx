@@ -10,22 +10,20 @@ import {
   YAxis,
 } from "recharts";
 
-/** Canonical TMC movement column group / order for volume tables. */
+/** Preferred display order — only codes present in the file are shown. */
+const SYNCHRO_MOVEMENT_ORDER = [
+  "NBL", "NBT", "NBR",
+  "SBL", "SBT", "SBR",
+  "EBL", "EBT", "EBR",
+  "WBL", "WBT", "WBR",
+];
+
 const TMC_MOVEMENT_ORDER = [
   "NL", "NT", "NR", "NU",
   "SL", "ST", "SR", "SU",
   "EL", "ET", "ER", "EU",
   "WL", "WT", "WR", "WU",
 ];
-
-const TMC_ORDER_INDEX = Object.fromEntries(TMC_MOVEMENT_ORDER.map((code, i) => [code, i]));
-
-const SYNCHRO_TO_TMC = {
-  NBL: "NL", NBT: "NT", NBR: "NR", NBU: "NU",
-  SBL: "SL", SBT: "ST", SBR: "SR", SBU: "SU",
-  EBL: "EL", EBT: "ET", EBR: "ER", EBU: "EU",
-  WBL: "WL", WBT: "WT", WBR: "WR", WBU: "WU",
-};
 
 const SERIES_COLORS_LIGHT = ["#2563eb", "#16a34a", "#ea580c", "#9333ea", "#0891b2", "#ca8a04", "#dc2626", "#4f46e5"];
 const SERIES_COLORS_DARK = ["#38bdf8", "#4ade80", "#fb923c", "#c084fc", "#22d3ee", "#facc15", "#f87171", "#818cf8"];
@@ -79,38 +77,23 @@ function normalizeMovementKey(value) {
   return String(value || "").trim().toUpperCase();
 }
 
-/** Map Synchro-style NBL → NL for ordering within the TMC group. */
-function tmcFamilyCode(movement) {
-  const key = normalizeMovementKey(movement);
-  if (!key) return null;
-  if (Object.prototype.hasOwnProperty.call(TMC_ORDER_INDEX, key)) return key;
-  if (Object.prototype.hasOwnProperty.call(SYNCHRO_TO_TMC, key)) return SYNCHRO_TO_TMC[key];
-  if (key.length === 3 && "NSEW".includes(key[0]) && "LTRU".includes(key[2])) {
-    const compact = `${key[0]}${key[2]}`;
-    if (Object.prototype.hasOwnProperty.call(TMC_ORDER_INDEX, compact)) return compact;
-  }
-  return null;
-}
-
 /**
- * Order movement columns: full NL…WU group first (when any TMC code is present),
- * then remaining movements alphabetically.
+ * Order movement columns dynamically: only codes present in the file.
+ * Synchro (NBL…) first when present, then compact TMC (NL…), then any extras A–Z.
  */
 function orderMovementColumns(dims) {
   const present = [...new Set((dims || []).map(normalizeMovementKey).filter(Boolean))];
-  const tmcPresent = new Set();
-  const extras = [];
-  for (const dim of present) {
-    const family = tmcFamilyCode(dim);
-    if (family) tmcPresent.add(family);
-    else extras.push(dim);
+  const presentSet = new Set(present);
+  const ordered = [];
+  const used = new Set();
+  for (const code of [...SYNCHRO_MOVEMENT_ORDER, ...TMC_MOVEMENT_ORDER]) {
+    if (presentSet.has(code) && !used.has(code)) {
+      ordered.push(code);
+      used.add(code);
+    }
   }
-  extras.sort((a, b) => a.localeCompare(b));
-  if (tmcPresent.size > 0) {
-    // Always emit the full TMC group in fixed order when any TMC movement appears.
-    return [...TMC_MOVEMENT_ORDER, ...extras];
-  }
-  return extras.length ? extras : present;
+  const extras = present.filter((code) => !used.has(code)).sort((a, b) => a.localeCompare(b));
+  return [...ordered, ...extras];
 }
 
 function chartSeriesKeys(dims, data) {
@@ -132,9 +115,7 @@ function pivotByInterval(rows, { dimKey, valueKey }) {
       byTs.set(ts, base);
     }
     const item = byTs.get(ts);
-    const rawDim = normalizeMovementKey(row[dimKey]) || "COUNT";
-    const family = tmcFamilyCode(rawDim);
-    const dim = family || rawDim;
+    const dim = normalizeMovementKey(row[dimKey]) || "COUNT";
     const value = Number(row[valueKey]) || 0;
     item[dim] = (item[dim] || 0) + value;
     item.total += value;
@@ -340,10 +321,9 @@ export default function DelivAnalytics({ files, d, theme }) {
     const present = new Set();
     for (const row of sheetRows) {
       const raw = normalizeMovementKey(row.movement);
-      if (!raw) continue;
-      present.add(tmcFamilyCode(raw) || raw);
+      if (raw) present.add(raw);
     }
-    return orderMovementColumns([...present]).filter((key) => present.has(key));
+    return orderMovementColumns([...present]);
   }, [sheetRows]);
 
   const availableDates = useMemo(() => {
@@ -393,8 +373,7 @@ export default function DelivAnalytics({ files, d, theme }) {
     return sheetRows.filter((row) => {
       if (movement !== "all") {
         const raw = normalizeMovementKey(row.movement);
-        const family = tmcFamilyCode(raw) || raw;
-        if (family !== movement) return false;
+        if (raw !== movement) return false;
       }
       if (dateFilter !== "all" && intervalDateKey(row.interval_start) !== dateFilter) {
         return false;

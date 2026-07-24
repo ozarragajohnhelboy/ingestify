@@ -79,14 +79,16 @@ def fetch_deliverable_analytics_rows(
 
 
 def worksheets_for_rows(rows: list[dict[str, Any]], *, fallback: list[str] | None = None) -> list[str]:
-    seen: list[str] = []
+    """Prefer workbook sheet order from payload; always include sheets that have facts."""
+    from_rows: list[str] = []
     for row in rows:
         ws = str(row.get("worksheet") or "").strip()
-        if ws and ws not in seen:
-            seen.append(ws)
-    if seen:
-        return seen
-    return list(fallback or [])
+        if ws and ws not in from_rows:
+            from_rows.append(ws)
+    fallback_list = [str(name).strip() for name in (fallback or []) if str(name).strip()]
+    if fallback_list:
+        return list(dict.fromkeys([*fallback_list, *[ws for ws in from_rows if ws not in fallback_list]]))
+    return from_rows
 
 
 def row_kind(rows: list[dict[str, Any]]) -> str:

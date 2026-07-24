@@ -12,7 +12,14 @@ from app.ingest.extractors.config_extractor import _parse_time_only, _parse_ts
 
 _LOCATION_BRACKET_RE = re.compile(r"\[(\d+)\]")
 _TMC_MOVEMENT_HEADERS = frozenset(
-    {"NL", "NT", "NR", "NU", "SL", "ST", "SR", "SU", "EL", "ET", "ER", "EU", "WL", "WT", "WR", "WU"}
+    {
+        # Compact TMC
+        "NL", "NT", "NR", "NU", "SL", "ST", "SR", "SU",
+        "EL", "ET", "ER", "EU", "WL", "WT", "WR", "WU",
+        # Synchro-style
+        "NBL", "NBT", "NBR", "NBU", "SBL", "SBT", "SBR", "SBU",
+        "EBL", "EBT", "EBR", "EBU", "WBL", "WBT", "WBR", "WBU",
+    }
 )
 _DIRECTION_LABELS = {
     "northbound": "NB",

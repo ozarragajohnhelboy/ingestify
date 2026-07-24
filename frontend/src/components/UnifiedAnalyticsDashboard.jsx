@@ -72,6 +72,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   const [projectId, setProjectId] = useState("");
   const [projectIdNotApplicable, setProjectIdNotApplicable] = useState(false);
   const [locationId, setLocationId] = useState("");
+  const [sourceScope, setSourceScope] = useState("raw");
   const [activeTab, setActiveTab] = useState("metrocount");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -326,6 +327,35 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     }
   }
 
+  function onSourceScopeChange(next) {
+    const scope = next === "deliverable" ? "deliverable" : "raw";
+    if (scope === sourceScope) return;
+    setSourceScope(scope);
+    setResult(null);
+    setError("");
+    setActiveTab(scope === "deliverable" ? "deliverable" : "metrocount");
+    setMcUploadedAt(null);
+    setBtUploadedAt(null);
+    setDlvUploadedAt(null);
+  }
+
+  function onClear() {
+    searchAbortRef.current?.abort();
+    setProjectId("");
+    setProjectIdNotApplicable(false);
+    setLocationId("");
+    setLocationOptions([]);
+    setLocationOptionsProjectId("");
+    setResult(null);
+    setError("");
+    setActiveTab(sourceScope === "deliverable" ? "deliverable" : "metrocount");
+    setMcUploadedAt(null);
+    setBtUploadedAt(null);
+    setDlvUploadedAt(null);
+    setLoading(false);
+    setLocationOptionsLoading(false);
+  }
+
   async function onSearch(overrides = {}) {
     const pid = projectIdNotApplicable
       ? METROCOUNT_NO_PROJECT_ID
@@ -407,6 +437,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         {
           project_id: pid,
           location_id: lid,
+          source_scope: sourceScope,
           // Keep explorer aligned with the unified analytics backend:
           // include all direction files so Metrocount rows are not dropped by
           // narrow recent-file limits when source records exist.
@@ -418,6 +449,13 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       setResult(payload);
       setMcUploadedAt(null);
       setBtUploadedAt(null);
+      setDlvUploadedAt(null);
+      const types = Array.isArray(payload?.available_upload_types) ? payload.available_upload_types : [];
+      if (sourceScope === "deliverable") {
+        setActiveTab("deliverable");
+      } else if (types.length && !types.includes(activeTab)) {
+        setActiveTab(types[0]);
+      }
     } catch (err) {
       if (isRequestCanceled(err) || controller.signal.aborted) return;
       setError(toGeneralWarning(err, "No analytics were found for this project/location."));
@@ -446,6 +484,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         onProjectIdNotApplicableChange={onProjectIdNotApplicableInput}
         onLocationIdChange={onLocationIdInput}
         onSearch={onSearch}
+        onClear={onClear}
         loading={loading}
         d={d}
         theme={theme}
@@ -461,9 +500,14 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         }
         locationOptions={locationOptions}
         onSelectLocationOption={onSelectLocationOption}
+        sourceScope={sourceScope}
+        onSourceScopeChange={onSourceScopeChange}
+        showSourceScope={DELIVERABLE_ANALYTICS_EXPLORER_ENABLED}
         notice={
           DELIVERABLE_ANALYTICS_EXPLORER_ENABLED
-            ? "Review raw files and final deliverable uploads."
+            ? sourceScope === "deliverable"
+              ? "Searching final deliverable facts only (dim_job_trans.source = deliverable)."
+              : "Searching raw source uploads only (MC / TRJ / BT)."
             : "Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."
         }
       />
@@ -524,7 +568,11 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
 
           {availableTabs.length === 0 ? (
             <div className={`rounded-2xl border p-3 sm:p-4 ${theme.cardInner}`}>
-              <p className={`text-sm ${theme.textSub}`}>No source-file analytics found for this project/location.</p>
+              <p className={`text-sm ${theme.textSub}`}>
+                {sourceScope === "deliverable"
+                  ? "No deliverable analytics found for this project/location."
+                  : "No raw files found for this project/location."}
+              </p>
             </div>
           ) : null}
 
