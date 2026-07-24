@@ -12,6 +12,7 @@ import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   isNumericProjectIdInput,
   isTrjIdInput,
+  parseDeliverableIdsFromFileName,
   parseProjectInput,
   sanitizeProjectIdInput,
   sanitizeTrjIdInput,
@@ -40,10 +41,13 @@ function deduplicateRelativePaths(items) {
 }
 
 function createQueueItem(file, relativePath) {
+  const ids = parseDeliverableIdsFromFileName(relativePath || file.name);
   return {
     file,
     relativePath,
     itemKey: deliverableFileKey(file),
+    projectId: ids.projectId,
+    locationId: ids.locationId,
     detectStatus: "loading",
     detectError: null,
     delivTypeName: "",
@@ -52,6 +56,10 @@ function createQueueItem(file, relativePath) {
     existingCount: 0,
     fileHashSha256: "",
   };
+}
+
+function itemReady(item) {
+  return Boolean(parseProjectInput(item.projectId || "")) && isTrjIdInput(item.locationId || "");
 }
 
 function applyDetectResult(item, row) {
@@ -108,8 +116,6 @@ export function useDeliverableUpload({
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
 
-  const [projectId, setProjectId] = useState("");
-  const [locationId, setLocationId] = useState("");
   const [fileItems, setFileItems] = useState([]);
   const [folderLabel, setFolderLabel] = useState("");
   const [folderDragActive, setFolderDragActive] = useState(false);
@@ -129,15 +135,11 @@ export function useDeliverableUpload({
   const uploadBusyRef = useRef(false);
   const pendingUploadRef = useRef(null);
 
-  const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
-  const projectIdValid = Boolean(projectPathSegments);
-  const locationIdValid = isTrjIdInput(locationId);
-  const destinationReady = projectIdValid && locationIdValid;
+  const destinationReady = fileItems.length > 0 && fileItems.every(itemReady);
   const queueDetecting = fileItems.some((item) => item.detectStatus === "loading");
   const canUpload =
     isDeliverableUpload &&
     destinationReady &&
-    fileItems.length > 0 &&
     !loading &&
     !checkingDuplicates &&
     !detecting &&
@@ -145,7 +147,7 @@ export function useDeliverableUpload({
 
   const hasActiveSession =
     isDeliverableUpload &&
-    (loading || fileItems.length > 0 || Boolean(projectId.trim()) || Boolean(locationId.trim()) || Boolean(result));
+    (loading || fileItems.length > 0 || Boolean(result));
 
   const resetUploadSession = useCallback(() => {
     setBannerAlert(null);
@@ -153,48 +155,51 @@ export function useDeliverableUpload({
     setUploadProgress(null);
   }, []);
 
-  const runDetectForItems = useCallback(
-    async (items) => {
-      if (!items.length) return;
-      const requestId = newRequestId();
-      const requestToken = detectRequestRef.current + 1;
-      detectRequestRef.current = requestToken;
-      setDetecting(true);
-      try {
-        const detectResult = await detectDeliverableFiles(
-          items.map((item) => item.file),
-          { project_code: projectId.trim(), location_id: locationId.trim() },
-          requestId
-        );
-        if (detectRequestRef.current !== requestToken) return;
-        const rows = detectResult.files || [];
-        setFileItems((prev) =>
-          prev.map((item) => {
-            const index = items.findIndex((candidate) => candidate.itemKey === item.itemKey);
-            if (index < 0) return item;
-            return applyDetectResult(item, rows[index]);
-          })
-        );
-      } catch (err) {
-        if (detectRequestRef.current !== requestToken) return;
-        setFileItems((prev) =>
-          prev.map((item) => {
-            if (!items.some((candidate) => candidate.itemKey === item.itemKey)) return item;
-            return {
-              ...item,
-              detectStatus: "error",
-              detectError: err?.message || "Detection failed.",
-            };
-          })
-        );
-      } finally {
-        if (detectRequestRef.current === requestToken) {
-          setDetecting(false);
-        }
+  const updateQueueItem = useCallback((itemKey, patch) => {
+    setFileItems((prev) =>
+      prev.map((item) => (item.itemKey === itemKey ? { ...item, ...patch } : item))
+    );
+  }, []);
+
+  const runDetectForItems = useCallback(async (items) => {
+    if (!items.length) return;
+    const requestId = newRequestId();
+    const requestToken = detectRequestRef.current + 1;
+    detectRequestRef.current = requestToken;
+    setDetecting(true);
+    try {
+      const detectResult = await detectDeliverableFiles(
+        items.map((item) => item.file),
+        { project_code: items[0]?.projectId || "", location_id: items[0]?.locationId || "" },
+        requestId
+      );
+      if (detectRequestRef.current !== requestToken) return;
+      const rows = detectResult.files || [];
+      setFileItems((prev) =>
+        prev.map((item) => {
+          const index = items.findIndex((candidate) => candidate.itemKey === item.itemKey);
+          if (index < 0) return item;
+          return applyDetectResult(item, rows[index]);
+        })
+      );
+    } catch (err) {
+      if (detectRequestRef.current !== requestToken) return;
+      setFileItems((prev) =>
+        prev.map((item) => {
+          if (!items.some((candidate) => candidate.itemKey === item.itemKey)) return item;
+          return {
+            ...item,
+            detectStatus: "error",
+            detectError: err?.message || "Detection failed.",
+          };
+        })
+      );
+    } finally {
+      if (detectRequestRef.current === requestToken) {
+        setDetecting(false);
       }
-    },
-    [projectId, locationId]
-  );
+    }
+  }, []);
 
   const appendFilesToQueue = useCallback(
     (files) => {
@@ -251,17 +256,13 @@ export function useDeliverableUpload({
     detectRequestRef.current += 1;
     setFolderLabel("");
     setFileItems([]);
-    setProjectId("");
-    setLocationId("");
     resetUploadSession();
   };
 
   const removeQueueItem = useCallback((itemKey) => {
     setFileItems((prev) => {
       const next = prev.filter((item) => item.itemKey !== itemKey);
-      if (!next.length) {
-        setFolderLabel("");
-      }
+      if (!next.length) setFolderLabel("");
       return next;
     });
     resetUploadSession();
@@ -278,10 +279,10 @@ export function useDeliverableUpload({
         const uploadResult = await uploadDeliverableFiles(
           tasks.map((item) => item.file),
           {
-            project_code: projectId.trim(),
-            location_id: locationId.trim(),
             file_overrides: tasks.map((item) => ({
               deliv_type_name: item.delivTypeName || "",
+              project_code: item.projectId.trim(),
+              location_id: item.locationId.trim(),
             })),
           },
           requestId
@@ -314,7 +315,7 @@ export function useDeliverableUpload({
         setUploadProgress(null);
       }
     },
-    [fileItems.length, projectId, locationId]
+    [fileItems.length]
   );
 
   const onUpload = useCallback(
@@ -473,17 +474,19 @@ export function useDeliverableUpload({
     isBtUpload: false,
     isMetrocountUpload: false,
     isTrjUpload: false,
-    projectId,
-    setProjectId,
-    locationId,
-    setLocationId,
-    locationIdValid,
+    // Compatibility stubs — deliverable IDs live on each queue item.
+    projectId: "",
+    setProjectId: () => {},
+    locationId: "",
+    setLocationId: () => {},
+    locationIdValid: true,
     sanitizeTrjIdInput,
-    projectPathSegments,
-    projectIdValid,
+    projectPathSegments: null,
+    projectIdValid: true,
     sanitizeProjectIdInput,
     isNumericProjectIdInput,
     destinationReady,
+    updateQueueItem,
     fileInputRef,
     folderLabel,
     fileItems,

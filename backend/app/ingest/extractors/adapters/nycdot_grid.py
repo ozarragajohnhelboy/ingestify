@@ -63,20 +63,24 @@ class NycdotPedsGridAdapter:
 
     def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
         source_file = Path(workbook.filename).name
+        meta = StudyMetadata(
+            deliverable_type=self.deliverable_type,
+            project_id=parse_project_code(project_hint),
+            source_file=source_file,
+        )
+        observations: list[Observation] = []
+        sheets_used: list[str] = []
+
         for sheet in workbook.sheets:
             hidx = self._header_row(sheet.raw_rows)
             if hidx is None:
                 continue
             labels = [c for c in _cells(sheet.raw_rows[hidx][1:]) if c]
             study_date = _find_date(sheet.raw_rows[:hidx]) or date.today()
-            meta = StudyMetadata(
-                deliverable_type=self.deliverable_type,
-                project_id=parse_project_code(project_hint),
-                study_date=datetime.combine(study_date, time.min),
-                source_file=source_file,
-                worksheet=sheet.name,
-            )
-            observations: list[Observation] = []
+            if meta.study_date is None:
+                meta.study_date = datetime.combine(study_date, time.min)
+
+            sheet_obs: list[Observation] = []
             for row in sheet.raw_rows[hidx + 1 :]:
                 cells = _cells(row)
                 t = _parse_time_only(cells[0]) if cells else None
@@ -87,7 +91,7 @@ class NycdotPedsGridAdapter:
                     value = _dec(cell)
                     if value is None:
                         continue
-                    observations.append(
+                    sheet_obs.append(
                         Observation(
                             obs_timestamp=ts,
                             metric="Pedestrian Count",
@@ -97,12 +101,19 @@ class NycdotPedsGridAdapter:
                             source_file=source_file,
                         )
                     )
-            if observations:
-                meta.extras["worksheets"] = [sheet.name]
-                return CanonicalDataset(
-                    metadata=meta, observations=observations, source_format="excel", extractor_id=self.id
-                )
-        raise ValueError(f"{self.id}: no observations produced for {source_file}")
+            if sheet_obs:
+                observations.extend(sheet_obs)
+                sheets_used.append(sheet.name)
+
+        if not observations:
+            raise ValueError(f"{self.id}: no observations produced for {source_file}")
+
+        if len(sheets_used) == 1:
+            meta.worksheet = sheets_used[0]
+        meta.extras["worksheets"] = sheets_used
+        return CanonicalDataset(
+            metadata=meta, observations=observations, source_format="excel", extractor_id=self.id
+        )
 
 
 class NycdotTmcGridAdapter:
@@ -128,6 +139,14 @@ class NycdotTmcGridAdapter:
 
     def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
         source_file = Path(workbook.filename).name
+        meta = StudyMetadata(
+            deliverable_type=self.deliverable_type,
+            project_id=parse_project_code(project_hint),
+            source_file=source_file,
+        )
+        observations: list[Observation] = []
+        sheets_used: list[str] = []
+
         for sheet in workbook.sheets:
             rows = sheet.raw_rows
             didx = self._dir_row(rows)
@@ -140,20 +159,19 @@ class NycdotTmcGridAdapter:
             interval_txt = _label_value(preamble, "interval") or ""
             interval_min = int("".join(ch for ch in interval_txt if ch.isdigit()) or 0) or None
             study_date = _find_date(preamble) or date.today()
-            meta = StudyMetadata(
-                deliverable_type=self.deliverable_type,
-                project_id=parse_project_code(project_hint),
-                station_id=_label_value(preamble, "node id"),
-                location_on=" / ".join(
+
+            if meta.study_date is None:
+                meta.study_date = datetime.combine(study_date, time.min)
+            if meta.station_id is None:
+                meta.station_id = _label_value(preamble, "node id")
+            if meta.location_on is None:
+                meta.location_on = " / ".join(
                     x for x in (_label_value(preamble, "location 1"), _label_value(preamble, "location 2")) if x
-                )
-                or None,
-                interval_min=interval_min,
-                study_date=datetime.combine(study_date, time.min),
-                source_file=source_file,
-                worksheet=sheet.name,
-            )
-            observations: list[Observation] = []
+                ) or None
+            if meta.interval_min is None:
+                meta.interval_min = interval_min
+
+            sheet_obs: list[Observation] = []
             last_from = None
             for row in rows[didx + 2 :]:  # +2 skips the From/To/Class label + daily-total row
                 cells = _cells(row)
@@ -169,7 +187,7 @@ class NycdotTmcGridAdapter:
                     value = _dec(cell)
                     if value is None:
                         continue
-                    observations.append(
+                    sheet_obs.append(
                         Observation(
                             obs_timestamp=ts,
                             metric="Volume Count",
@@ -180,9 +198,16 @@ class NycdotTmcGridAdapter:
                             source_file=source_file,
                         )
                     )
-            if observations:
-                meta.extras["worksheets"] = [sheet.name]
-                return CanonicalDataset(
-                    metadata=meta, observations=observations, source_format="excel", extractor_id=self.id
-                )
-        raise ValueError(f"{self.id}: no observations produced for {source_file}")
+            if sheet_obs:
+                observations.extend(sheet_obs)
+                sheets_used.append(sheet.name)
+
+        if not observations:
+            raise ValueError(f"{self.id}: no observations produced for {source_file}")
+
+        if len(sheets_used) == 1:
+            meta.worksheet = sheets_used[0]
+        meta.extras["worksheets"] = sheets_used
+        return CanonicalDataset(
+            metadata=meta, observations=observations, source_format="excel", extractor_id=self.id
+        )

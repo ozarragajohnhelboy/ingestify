@@ -413,6 +413,7 @@ def plot_deliverable_files(
     request_id: str,
     deliv_type_name: str | None = None,
     file_type_overrides: list[str | None] | None = None,
+    file_overrides: list[dict[str, Any]] | None = None,
     parent_trans_id: str | None = None,
     **_ignored: Any,
 ) -> list[dict[str, Any]]:
@@ -420,33 +421,44 @@ def plot_deliverable_files(
         raise HTTPException(status_code=400, detail="At least one file is required.")
 
     pipeline = get_pipeline(reload=True)
-    primary_jobs: list[tuple[int, str, bytes, str | None]] = []
-    asset_jobs: list[tuple[int, str, bytes]] = []
+    primary_jobs: list[tuple[int, str, bytes, str | None, str | None, str | None]] = []
+    asset_jobs: list[tuple[int, str, bytes, str | None, str | None]] = []
     results_by_index: dict[int, dict[str, Any]] = {}
 
+    def _override_at(index: int) -> dict[str, Any]:
+        if file_overrides and index < len(file_overrides) and isinstance(file_overrides[index], dict):
+            return file_overrides[index]
+        return {}
+
     for index, (filename, payload) in enumerate(files):
+        override = _override_at(index)
+        file_project = override.get("project_code") or project_code
+        file_location = override.get("location_id") or location_index
+        type_override = deliv_type_name
+        if override.get("deliv_type_name"):
+            type_override = override["deliv_type_name"]
+        elif file_type_overrides and index < len(file_type_overrides) and file_type_overrides[index]:
+            type_override = file_type_overrides[index]
+
         role = classify_file_role(filename)
         if role == "asset":
-            asset_jobs.append((index, filename, payload))
+            asset_jobs.append((index, filename, payload, file_project, file_location))
             continue
-        override = deliv_type_name
-        if file_type_overrides and index < len(file_type_overrides) and file_type_overrides[index]:
-            override = file_type_overrides[index]
-        primary_jobs.append((index, filename, payload, override))
+        primary_jobs.append((index, filename, payload, type_override, file_project, file_location))
 
     primary_results: list[dict[str, Any]] = []
-    scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
-        db,
-        project_code=project_code,
-        location_index=location_index,
-        created_by=created_by,
-    )
-    for index, filename, payload, override in primary_jobs:
+    for index, filename, payload, override, file_project, file_location in primary_jobs:
+        scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
+            db,
+            project_code=file_project,
+            location_index=file_location,
+            created_by=created_by,
+        )
         result = pipeline.run(
             db,
             filename=filename,
             payload=payload,
-            project_code=project_code,
+            project_code=file_project,
             created_by=created_by,
             deliv_type_override=override,
             location_index=resolved_location,
@@ -473,7 +485,7 @@ def plot_deliverable_files(
         asset_row = register_supplemental_file(
             db,
             parent_trans_id=parent_id,
-            project_code=project_code,
+            project_code=file_project,
             filename=filename,
             payload=payload,
             created_by=created_by,
@@ -496,7 +508,13 @@ def plot_deliverable_files(
         )
         results_by_index[index] = asset_row
 
-    for index, filename, payload in asset_jobs:
+    for index, filename, payload, file_project, file_location in asset_jobs:
+        scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
+            db,
+            project_code=file_project,
+            location_index=file_location,
+            created_by=created_by,
+        )
         parent_id = _pick_parent_ingest_id(
             filename=filename,
             primary_results=primary_results,
@@ -505,7 +523,7 @@ def plot_deliverable_files(
         row = register_supplemental_file(
             db,
             parent_trans_id=parent_id,
-            project_code=project_code,
+            project_code=file_project,
             filename=filename,
             payload=payload,
             created_by=created_by,

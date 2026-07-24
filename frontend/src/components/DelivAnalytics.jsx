@@ -30,10 +30,37 @@ const SYNCHRO_TO_TMC = {
 const SERIES_COLORS_LIGHT = ["#2563eb", "#16a34a", "#ea580c", "#9333ea", "#0891b2", "#ca8a04", "#dc2626", "#4f46e5"];
 const SERIES_COLORS_DARK = ["#38bdf8", "#4ade80", "#fb923c", "#c084fc", "#22d3ee", "#facc15", "#f87171", "#818cf8"];
 
+const DAYS = [
+  { id: 0, short: "Sun" },
+  { id: 1, short: "Mon" },
+  { id: 2, short: "Tue" },
+  { id: 3, short: "Wed" },
+  { id: 4, short: "Thu" },
+  { id: 5, short: "Fri" },
+  { id: 6, short: "Sat" },
+];
+
+const ALL_DAYS = DAYS.map((d) => d.id);
+
 function fmtTs(value) {
   if (!value) return "—";
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
+}
+
+function parseIntervalDate(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function intervalDateKey(value) {
+  const d = parseIntervalDate(value);
+  if (!d) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 function isVolumeRow(row) {
@@ -127,6 +154,16 @@ function chartTheme(d) {
     stickyBg: d ? "#081423" : "#ffffff",
     headerBg: d ? "#0e1829" : "#eef2f8",
   };
+}
+
+function chipCls(active, d) {
+  return `text-[10px] font-semibold px-2 py-0.5 rounded border transition-all ${
+    active
+      ? "bg-blue-600 border-blue-500 text-white"
+      : d
+        ? "bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-100"
+        : "bg-white border-slate-200 text-slate-500 hover:text-slate-800"
+  }`;
 }
 
 function IntervalPivotTable({ title, dims, data, d, theme, valueLabel = "count" }) {
@@ -241,6 +278,13 @@ function SeriesChart({ title, dims, data, d, theme, yLabel, chartKey }) {
 
 export default function DelivAnalytics({ files, d, theme }) {
   const [fileId, setFileId] = useState(() => files[0]?.trans_id ?? "");
+  const [movement, setMovement] = useState("all");
+  const [dateFilter, setDateFilter] = useState("all");
+  const [hourStart, setHourStart] = useState(0);
+  const [hourEnd, setHourEnd] = useState(23);
+  const [selectedDays, setSelectedDays] = useState(ALL_DAYS);
+  const [classType, setClassType] = useState("all");
+  const [dataKind, setDataKind] = useState("all");
 
   const activeFile = useMemo(
     () => files.find((f) => f.trans_id === fileId) ?? files[0] ?? null,
@@ -273,18 +317,119 @@ export default function DelivAnalytics({ files, d, theme }) {
     }
   }, [worksheets, worksheet]);
 
-  const wsKey = worksheet === "(default)" ? "" : worksheet;
-  const selectionKey = `${activeFile?.trans_id || ""}::${worksheet}`;
+  // Reset responsive filters when file/worksheet changes.
+  useEffect(() => {
+    setMovement("all");
+    setDateFilter("all");
+    setHourStart(0);
+    setHourEnd(23);
+    setSelectedDays(ALL_DAYS);
+    setClassType("all");
+    setDataKind("all");
+  }, [activeFile?.trans_id, worksheet]);
 
-  const rows = useMemo(() => {
+  const wsKey = worksheet === "(default)" ? "" : worksheet;
+
+  const sheetRows = useMemo(() => {
     const all = Array.isArray(activeFile?.rows) ? activeFile.rows : [];
     if (!wsKey) return all;
     return all.filter((row) => String(row.worksheet || "") === wsKey);
   }, [activeFile, wsKey]);
 
-  const volRows = useMemo(() => rows.filter(isVolumeRow), [rows]);
-  const classRows = useMemo(() => rows.filter(isClassRow), [rows]);
-  const speedRows = useMemo(() => rows.filter(isSpeedRow), [rows]);
+  const availableMovements = useMemo(() => {
+    const present = new Set();
+    for (const row of sheetRows) {
+      const raw = normalizeMovementKey(row.movement);
+      if (!raw) continue;
+      present.add(tmcFamilyCode(raw) || raw);
+    }
+    return orderMovementColumns([...present]).filter((key) => present.has(key));
+  }, [sheetRows]);
+
+  const availableDates = useMemo(() => {
+    const keys = [...new Set(sheetRows.map((r) => intervalDateKey(r.interval_start)).filter(Boolean))];
+    return keys.sort();
+  }, [sheetRows]);
+
+  const availableClassTypes = useMemo(
+    () => [...new Set(sheetRows.filter(isClassRow).map((r) => r.type_code).filter(Boolean))].sort(),
+    [sheetRows],
+  );
+
+  const availableKinds = useMemo(() => {
+    const kinds = [];
+    if (sheetRows.some(isVolumeRow)) kinds.push("volume");
+    if (sheetRows.some(isClassRow)) kinds.push("class");
+    if (sheetRows.some(isSpeedRow)) kinds.push("speed");
+    return kinds;
+  }, [sheetRows]);
+
+  useEffect(() => {
+    if (movement !== "all" && !availableMovements.includes(movement)) {
+      setMovement("all");
+    }
+  }, [availableMovements, movement]);
+
+  useEffect(() => {
+    if (dateFilter !== "all" && !availableDates.includes(dateFilter)) {
+      setDateFilter("all");
+    }
+  }, [availableDates, dateFilter]);
+
+  useEffect(() => {
+    if (classType !== "all" && !availableClassTypes.includes(classType)) {
+      setClassType("all");
+    }
+  }, [availableClassTypes, classType]);
+
+  useEffect(() => {
+    if (dataKind !== "all" && !availableKinds.includes(dataKind)) {
+      setDataKind("all");
+    }
+  }, [availableKinds, dataKind]);
+
+  const filteredRows = useMemo(() => {
+    const daySet = new Set(selectedDays);
+    return sheetRows.filter((row) => {
+      if (movement !== "all") {
+        const raw = normalizeMovementKey(row.movement);
+        const family = tmcFamilyCode(raw) || raw;
+        if (family !== movement) return false;
+      }
+      if (dateFilter !== "all" && intervalDateKey(row.interval_start) !== dateFilter) {
+        return false;
+      }
+      const dt = parseIntervalDate(row.interval_start);
+      if (dt) {
+        const hour = dt.getHours();
+        if (hour < hourStart || hour > hourEnd) return false;
+        if (!daySet.has(dt.getDay())) return false;
+      }
+      if (classType !== "all" && isClassRow(row) && row.type_code !== classType) {
+        return false;
+      }
+      if (dataKind === "volume" && !isVolumeRow(row)) return false;
+      if (dataKind === "class" && !isClassRow(row)) return false;
+      if (dataKind === "speed" && !isSpeedRow(row)) return false;
+      return true;
+    });
+  }, [sheetRows, movement, dateFilter, hourStart, hourEnd, selectedDays, classType, dataKind]);
+
+  const selectionKey = [
+    activeFile?.trans_id || "",
+    worksheet,
+    movement,
+    dateFilter,
+    hourStart,
+    hourEnd,
+    selectedDays.join(""),
+    classType,
+    dataKind,
+  ].join("::");
+
+  const volRows = useMemo(() => filteredRows.filter(isVolumeRow), [filteredRows]);
+  const classRows = useMemo(() => filteredRows.filter(isClassRow), [filteredRows]);
+  const speedRows = useMemo(() => filteredRows.filter(isSpeedRow), [filteredRows]);
 
   const volumePivot = useMemo(
     () => pivotByInterval(volRows, { dimKey: "movement", valueKey: "count_value" }),
@@ -324,6 +469,37 @@ export default function DelivAnalytics({ files, d, theme }) {
     };
   }, [speedRows]);
 
+  const hourFilterActive = hourStart !== 0 || hourEnd !== 23;
+  const dayFilterActive = selectedDays.length !== 7;
+  const activeFilterCount = [
+    movement !== "all",
+    dateFilter !== "all",
+    hourFilterActive,
+    dayFilterActive,
+    classType !== "all",
+    dataKind !== "all",
+  ].filter(Boolean).length;
+
+  function toggleDay(dayId) {
+    setSelectedDays((prev) => {
+      if (prev.includes(dayId)) {
+        const next = prev.filter((id) => id !== dayId);
+        return next.length ? next : prev;
+      }
+      return [...prev, dayId].sort((a, b) => a - b);
+    });
+  }
+
+  function resetFilters() {
+    setMovement("all");
+    setDateFilter("all");
+    setHourStart(0);
+    setHourEnd(23);
+    setSelectedDays(ALL_DAYS);
+    setClassType("all");
+    setDataKind("all");
+  }
+
   if (!files.length) {
     return (
       <p className={`text-sm ${theme?.textSub || (d ? "text-slate-400" : "text-slate-600")}`}>
@@ -336,11 +512,33 @@ export default function DelivAnalytics({ files, d, theme }) {
   const selectCls = theme?.input
     ? `rounded-lg border px-2 py-1.5 text-xs ${theme.input} ${theme.inputFocus || ""}`
     : `rounded-lg border px-2 py-1.5 text-xs ${d ? "bg-[#081423] border-[#2b4b76] text-slate-100" : "bg-white border-slate-300 text-slate-900"}`;
+  const muted = theme?.textMuted || (d ? "text-slate-400" : "text-slate-500");
 
   return (
     <div className={`rounded-2xl border p-3 sm:p-4 space-y-4 ${card}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className={`text-sm font-semibold tracking-wide ${theme?.text || (d ? "text-slate-100" : "text-slate-900")}`}>
+          Deliverable
+        </h2>
+        <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+          d ? "border-emerald-700/50 bg-emerald-900/30 text-emerald-300" : "border-emerald-200 bg-emerald-50 text-emerald-700"
+        }`}>
+          DLV
+        </span>
+        {activeFile?.deliv_type_name ? (
+          <span className={`text-xs ${theme?.textSub || (d ? "text-slate-400" : "text-slate-600")}`}>
+            {activeFile.deliv_type_name}
+          </span>
+        ) : null}
+        {activeFilterCount > 0 ? (
+          <span className="text-[9px] min-w-[18px] h-[18px] inline-flex items-center justify-center px-1.5 rounded-full bg-blue-600 text-white font-bold">
+            {activeFilterCount}
+          </span>
+        ) : null}
+      </div>
+
       <div className="flex flex-wrap gap-2 items-center">
-        <label className={`text-xs font-semibold uppercase tracking-wider ${theme?.textMuted || (d ? "text-slate-400" : "text-slate-500")}`}>
+        <label className={`text-xs font-semibold uppercase tracking-wider ${muted}`}>
           File
         </label>
         <select
@@ -360,7 +558,7 @@ export default function DelivAnalytics({ files, d, theme }) {
             </option>
           ))}
         </select>
-        <label className={`text-xs font-semibold uppercase tracking-wider ${theme?.textMuted || (d ? "text-slate-400" : "text-slate-500")}`}>
+        <label className={`text-xs font-semibold uppercase tracking-wider ${muted}`}>
           Worksheet
         </label>
         <select
@@ -372,9 +570,151 @@ export default function DelivAnalytics({ files, d, theme }) {
             <option key={ws} value={ws}>{ws}</option>
           ))}
         </select>
-        <span className={`text-[10px] ${theme?.textMuted || (d ? "text-slate-500" : "text-slate-400")}`}>
-          {rows.length} fact row{rows.length === 1 ? "" : "s"}
+        <span className={`text-[10px] ${muted}`}>
+          {filteredRows.length} of {sheetRows.length} fact row{sheetRows.length === 1 ? "" : "s"}
         </span>
+      </div>
+
+      <div className={`rounded-xl border p-3 space-y-3 ${theme?.cardInner || (d ? "border-[#2b4b76]/60" : "border-slate-200")}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className={`text-[10px] font-bold uppercase tracking-widest ${muted}`}>
+            Filters
+          </span>
+          {activeFilterCount > 0 ? (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className={`text-[10px] px-2 py-0.5 rounded border font-semibold ${
+                d ? "border-slate-700 text-slate-400 hover:text-red-400" : "border-slate-300 text-slate-500 hover:text-red-600"
+              }`}
+            >
+              Reset
+            </button>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap gap-3 items-end">
+          {availableKinds.length > 1 ? (
+            <div className="flex flex-col gap-0.5">
+              <span className={`text-[9px] font-bold uppercase tracking-widest ${muted}`}>Kind</span>
+              <div className="flex flex-wrap items-center gap-0.5">
+                {["all", ...availableKinds].map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => setDataKind(kind)}
+                    className={chipCls(dataKind === kind, d)}
+                  >
+                    {kind === "all" ? "All" : kind}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {availableMovements.length > 1 ? (
+            <div className="flex flex-col gap-0.5">
+              <span className={`text-[9px] font-bold uppercase tracking-widest ${muted}`}>Movement</span>
+              <select
+                value={movement}
+                onChange={(e) => setMovement(e.target.value)}
+                className={`${selectCls} min-w-[7rem]`}
+              >
+                <option value="all">All movements</option>
+                {availableMovements.map((mv) => (
+                  <option key={mv} value={mv}>{mv}</option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          {availableDates.length > 1 ? (
+            <div className="flex flex-col gap-0.5">
+              <span className={`text-[9px] font-bold uppercase tracking-widest ${muted}`}>Date</span>
+              <select
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value)}
+                className={`${selectCls} min-w-[9rem]`}
+              >
+                <option value="all">All dates</option>
+                {availableDates.map((dt) => (
+                  <option key={dt} value={dt}>
+                    {new Date(`${dt}T12:00:00`).toLocaleDateString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    })}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          {(dataKind === "class" || availableKinds.includes("class")) && availableClassTypes.length > 1 ? (
+            <div className="flex flex-col gap-0.5">
+              <span className={`text-[9px] font-bold uppercase tracking-widest ${muted}`}>Class</span>
+              <select
+                value={classType}
+                onChange={(e) => setClassType(e.target.value)}
+                className={`${selectCls} min-w-[8rem]`}
+              >
+                <option value="all">All classes</option>
+                {availableClassTypes.map((ct) => (
+                  <option key={ct} value={ct}>{ct}</option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          <div className="flex flex-col gap-0.5">
+            <span className={`text-[9px] font-bold uppercase tracking-widest ${muted}`}>Hour range</span>
+            <div className="flex items-center gap-1">
+              <select
+                value={hourStart}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setHourStart(next);
+                  if (next > hourEnd) setHourEnd(next);
+                }}
+                className={selectCls}
+              >
+                {Array.from({ length: 24 }, (_, h) => (
+                  <option key={`start-${h}`} value={h}>{`${String(h).padStart(2, "0")}:00`}</option>
+                ))}
+              </select>
+              <span className={`text-[10px] ${muted}`}>–</span>
+              <select
+                value={hourEnd}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setHourEnd(next);
+                  if (next < hourStart) setHourStart(next);
+                }}
+                className={selectCls}
+              >
+                {Array.from({ length: 24 }, (_, h) => (
+                  <option key={`end-${h}`} value={h}>{`${String(h).padStart(2, "0")}:00`}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-0.5">
+            <span className={`text-[9px] font-bold uppercase tracking-widest ${muted}`}>Day of week</span>
+            <div className="flex flex-wrap items-center gap-0.5">
+              {DAYS.map((day) => (
+                <button
+                  key={day.id}
+                  type="button"
+                  onClick={() => toggleDay(day.id)}
+                  className={chipCls(selectedDays.includes(day.id), d)}
+                >
+                  {day.short}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
 
       {volRows.length > 0 ? (
@@ -407,7 +747,7 @@ export default function DelivAnalytics({ files, d, theme }) {
 
       {classTables.length > 0 && (
         <div className="space-y-4" key={`class-${selectionKey}`}>
-          <span className={`text-xs font-semibold uppercase tracking-wider ${theme?.textMuted || (d ? "text-slate-400" : "text-slate-500")}`}>
+          <span className={`text-xs font-semibold uppercase tracking-wider ${muted}`}>
             Class
           </span>
           {classTables.map(({ typeCode, dims, data }) => (

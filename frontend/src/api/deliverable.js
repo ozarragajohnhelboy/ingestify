@@ -88,11 +88,11 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
  * @param {File[]} files
  * @param {{
  *   project_code?: string,
- *   file_dimensions?: Array<{
- *     deliv_type_id?: string,
- *     interval_type_id?: string,
- *     bin_type_id?: string,
- *     direction_id?: string,
+ *   location_id?: string,
+ *   file_overrides?: Array<{
+ *     deliv_type_name?: string,
+ *     project_code?: string,
+ *     location_id?: string,
  *   }>,
  * }} options
  * @param {string | undefined} requestId

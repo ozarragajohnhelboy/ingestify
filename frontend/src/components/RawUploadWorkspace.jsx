@@ -121,10 +121,9 @@ export default function RawUploadWorkspace({
                     )
                   ) : u.isDeliverableUpload ? (
                     <>
-                      Enter your <strong className={u.theme.text}>Project ID</strong> and{" "}
-                      <strong className={u.theme.text}>Location / Custom ID</strong>, then upload count files
-                      (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more). Files without a parser
-                      are saved as project assets.
+                      Upload count files (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more).
+                      Project ID and Location are auto-filled from each filename and can be edited per file.
+                      Files without a parser are saved as project assets.
                     </>
                   ) : (
                     <>
@@ -336,6 +335,7 @@ export default function RawUploadWorkspace({
                 <strong className={u.theme.text}>Location / Custom ID</strong> for the records.
               </p>
             )}
+            {!u.isDeliverableUpload ? (
             <div className="grid items-start gap-4 sm:grid-cols-2">
               {!u.isMetrocountUpload && (
               <div>
@@ -379,27 +379,6 @@ export default function RawUploadWorkspace({
                   </p>
                 )}
               </div>
-              )}
-              {u.isDeliverableUpload && (
-                <div>
-                  <label className={u.labelCls}>
-                    Location / Custom ID <span className="text-red-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={u.locationId}
-                    onChange={(e) => u.setLocationId(u.sanitizeTrjIdInput(e.target.value))}
-                    placeholder="e.g. 001"
-                    className={u.inputCls}
-                    autoComplete="off"
-                    disabled={u.loading}
-                  />
-                  {u.locationId.trim() && !u.locationIdValid ? (
-                    <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                      Use letters, numbers, and hyphens only.
-                    </p>
-                  ) : null}
-                </div>
               )}
               {u.isTrjUpload && (
                 <div>
@@ -559,6 +538,7 @@ export default function RawUploadWorkspace({
                 </div>
               )}
             </div>
+            ) : null}
 
             {u.isDeliverableUpload && (
             <div>
@@ -687,6 +667,54 @@ export default function RawUploadWorkspace({
                                   ) : null}
                                 </>
                               )}
+                            </div>
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              <div>
+                                <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                                  Project ID <span className="text-red-400">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.projectId || ""}
+                                  onChange={(e) =>
+                                    u.updateQueueItem(item.itemKey, {
+                                      projectId: sanitizeProjectIdInput(e.target.value),
+                                    })
+                                  }
+                                  placeholder="e.g. 26-360050"
+                                  className={u.inputCls}
+                                  autoComplete="off"
+                                  disabled={u.loading}
+                                />
+                                {item.projectId?.trim() && !parseProjectInput(item.projectId) ? (
+                                  <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
+                                    Use <span className="font-mono">YY-NNNNNN</span>
+                                  </p>
+                                ) : null}
+                              </div>
+                              <div>
+                                <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                                  Location ID <span className="text-red-400">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.locationId || ""}
+                                  onChange={(e) =>
+                                    u.updateQueueItem(item.itemKey, {
+                                      locationId: sanitizeTrjIdInput(e.target.value),
+                                    })
+                                  }
+                                  placeholder="e.g. 001"
+                                  className={u.inputCls}
+                                  autoComplete="off"
+                                  disabled={u.loading}
+                                />
+                                {item.locationId?.trim() && !isTrjIdInput(item.locationId) ? (
+                                  <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
+                                    Letters, numbers, and hyphens only
+                                  </p>
+                                ) : null}
+                              </div>
                             </div>
                           </div>
                           <button
@@ -1402,12 +1430,12 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
                   </p>
                 )}
-                {u.isDeliverableUpload && !u.destinationReady && (u.projectId.trim() || u.locationId.trim()) && (
+                {u.isDeliverableUpload && !u.destinationReady && u.fileItems.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until Project ID and Location / Custom ID are valid.
+                    Upload stays disabled until every queued file has a valid Project ID and Location ID.
                   </p>
                 )}
-                {u.isDeliverableUpload && u.destinationReady && !u.fileItems.length && (
+                {u.isDeliverableUpload && !u.fileItems.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Add one or more files to the upload queue.</p>
                 )}
                 {u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && (u.queueDetecting || u.detecting) && (

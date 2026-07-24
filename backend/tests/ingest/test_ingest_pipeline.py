@@ -276,3 +276,33 @@ def test_transform_preserves_worksheet() -> None:
     assert len(observations) == 2
     assert {o.worksheet for o in observations} == {"Lane1", "Lane2"}
     assert {float(o.value) for o in observations} == {5.0, 7.0}
+
+
+def test_nycdot_peds_grid_parses_all_worksheets() -> None:
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.ingest.extractors.adapters.nycdot_grid import NycdotPedsGridAdapter
+    from app.ingest.readers import ExcelReader
+
+    wb = Workbook()
+    ws1 = wb.active
+    ws1.title = "Day1"
+    ws1.append(["Date", datetime(2025, 6, 10)])
+    ws1.append(["Start Time", "1", "2", "3"])
+    ws1.append([time(7, 0), 4, 5, 6])
+    ws2 = wb.create_sheet("Day2")
+    ws2.append(["Date", datetime(2025, 6, 11)])
+    ws2.append(["Start Time", "1", "2", "3"])
+    ws2.append([time(8, 0), 7, 8, 9])
+    ws3 = wb.create_sheet("Cover")
+    ws3.append(["Notes", "ignore"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    workbook = ExcelReader().read("nycdot-peds.xlsx", buf.getvalue())
+    dataset = NycdotPedsGridAdapter().extract(workbook, project_hint="PRJ-1")
+    assert dataset.row_count == 6
+    assert {o.worksheet for o in dataset.observations} == {"Day1", "Day2"}
+    assert dataset.metadata.extras.get("worksheets") == ["Day1", "Day2"]

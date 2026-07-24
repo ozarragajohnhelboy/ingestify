@@ -79,6 +79,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   // "Uploaded At" history selections (null = latest upload).
   const [mcUploadedAt, setMcUploadedAt] = useState(null);
   const [btUploadedAt, setBtUploadedAt] = useState(null);
+  const [dlvUploadedAt, setDlvUploadedAt] = useState(null);
   const [trjRunSwitching, setTrjRunSwitching] = useState(false);
   const [locationOptions, setLocationOptions] = useState([]);
   const [locationOptionsLoading, setLocationOptionsLoading] = useState(false);
@@ -180,6 +181,23 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     };
   }, [result, btFiles, btSnapshots, btSelectedUploadedAt]);
 
+  const dlvSnapshots = useMemo(
+    () => buildUploadSnapshots(deliverableFiles.map((file) => file.created_at)),
+    [deliverableFiles],
+  );
+  const dlvSelectedUploadedAt = dlvUploadedAt && dlvSnapshots.some((s) => s.value === dlvUploadedAt)
+    ? dlvUploadedAt
+    : (dlvSnapshots[0]?.value ?? "");
+  const dlvVisibleFiles = useMemo(() => {
+    if (!dlvSnapshots.length) return deliverableFiles;
+    const snapshot = dlvSnapshots.find((s) => s.value === dlvSelectedUploadedAt) || dlvSnapshots[0];
+    return filterFilesAsOfSnapshot(deliverableFiles, {
+      nameOf: (file) => file.file_name || file.trans_id,
+      createdAtOf: (file) => file.created_at,
+      snapshotEpoch: snapshot.epoch,
+    });
+  }, [deliverableFiles, dlvSnapshots, dlvSelectedUploadedAt]);
+
   const trjRuns = useMemo(() => {
     const runs = Array.isArray(result?.trj?.available_runs)
       ? result.trj.available_runs.filter((run) => run?.run_trans_id)
@@ -237,6 +255,15 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         value: btSelectedUploadedAt,
         options: btSnapshots.map((s) => ({ value: s.value, label: s.label })),
         onChange: setBtUploadedAt,
+        busy: false,
+      };
+    }
+    if (activeTab === "deliverable" && dlvSnapshots.length > 1) {
+      return {
+        badge: TAB_META.deliverable.badge,
+        value: dlvSelectedUploadedAt,
+        options: dlvSnapshots.map((s) => ({ value: s.value, label: s.label })),
+        onChange: setDlvUploadedAt,
         busy: false,
       };
     }
@@ -436,7 +463,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         onSelectLocationOption={onSelectLocationOption}
         notice={
           DELIVERABLE_ANALYTICS_EXPLORER_ENABLED
-            ? "Review source uploads (MC/TRJ/BT) and final deliverable facts (DLV tab)."
+            ? "Review raw files and final deliverable uploads."
             : "Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."
         }
       />
@@ -481,7 +508,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
             </div>
           ) : null}
 
-          {availableTabs.length > 1 ? (
+          {availableTabs.length > 0 ? (
             <div className={`rounded-2xl border p-3 sm:p-4 ${theme.cardInner}`}>
               <SegmentedTabs
                 tabs={availableTabs.map((tabId) => {
@@ -541,7 +568,12 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
           ) : null}
 
           {activeTab === "deliverable" && availableTabs.includes("deliverable") ? (
-            <DelivAnalytics files={deliverableFiles} d={d} theme={theme} />
+            <DelivAnalytics
+              key={`${result?.project_id || "p"}-${result?.location_id || "l"}-${dlvSelectedUploadedAt || "latest"}`}
+              files={dlvVisibleFiles}
+              d={d}
+              theme={theme}
+            />
           ) : null}
         </>
       ) : null}

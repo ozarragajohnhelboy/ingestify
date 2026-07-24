@@ -347,15 +347,23 @@ async def upload_deliverable_files(
             )
         payloads.append((filename, payload))
 
-    per_file_types: list[str | None] = []
+    per_file_overrides: list[dict[str, str | None]] = []
     raw = (file_overrides or "").strip()
     if raw:
         try:
             parsed = json.loads(raw)
             if isinstance(parsed, list):
                 for item in parsed:
-                    if isinstance(item, dict):
-                        per_file_types.append(str(item.get("deliv_type_name") or "").strip() or None)
+                    if not isinstance(item, dict):
+                        per_file_overrides.append({})
+                        continue
+                    per_file_overrides.append(
+                        {
+                            "deliv_type_name": str(item.get("deliv_type_name") or "").strip() or None,
+                            "project_code": str(item.get("project_code") or "").strip() or None,
+                            "location_id": str(item.get("location_id") or "").strip() or None,
+                        }
+                    )
         except json.JSONDecodeError:
             pass
 
@@ -368,7 +376,7 @@ async def upload_deliverable_files(
         created_by=created_by,
         request_id=_cid(request),
         deliv_type_name=deliv_type_name.strip() or None,
-        file_type_overrides=per_file_types or None,
+        file_overrides=per_file_overrides or None,
         parent_trans_id=parent_trans_id.strip() or None,
     )
     return DeliverableUploadResponse(
