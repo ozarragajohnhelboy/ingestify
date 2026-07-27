@@ -500,26 +500,34 @@ Also see [apache-gssapi.md](./apache-gssapi.md) for `AUTH_METHOD=proxy`.
 
 ## 12. Hybrid access (outside office network)
 
+> **Implemented (auth-server + frontend AuthGate).** External clients get a
+> full-page Sign-in against `tbl_users` (SELECT + bcrypt only; no inserts of
+> staff). Internal clients get NTLM first; on failure, the staff Sign-in screen
+> (employee ID + device password via AD, optional Windows retry). Staff are
+> never written to `tbl_users`.
+
 ### Context
 
 | Audience | Auth path |
 |----------|-----------|
-| Local office | Domain-joined / same AD / intranet → seamless NTLM |
-| Other countries / external networks | Outside this AD → web login page with admin-created app accounts |
+| Local office | Domain-joined / same AD / intranet → seamless NTLM (staff form on fail) |
+| Other countries / external networks | Outside this AD → web login against `tbl_users` |
 
-Do **not** show the web login page whenever NTLM fails. That would incorrectly send office users with a temporary AD logout (or expired ticket) to the external login UI.
+Do **not** show the **external** (`tbl_users`) web login whenever NTLM fails on
+the office network — that UI is for outside IPs only. Office failures use the
+staff AD form instead.
 
 ### Rule (network-first)
 
 ```text
 Decide auth UX from network context FIRST — not from NTLM success/failure.
 
-  Trusted office / VPN IP  →  SSO path only (NTLM)
-                              on failure: retry / Windows prompt / AuthCredentialsModal
-                              NEVER the web login page
+  Trusted office / VPN IP  →  SSO path (NTLM)
+                              on failure: staff Sign-in (AD password) / Windows retry
+                              NEVER the external tbl_users form
 
-  External / unknown IP    →  Web login page
-                              auth against app-managed accounts (not office AD)
+  External / unknown IP    →  External Sign-in page
+                              auth against tbl_users (not office AD)
 ```
 
 ```mermaid
@@ -527,9 +535,9 @@ flowchart TD
     A[User opens app] --> B{Client IP in trusted office / VPN ranges?}
     B -->|Yes| C[SSO path: NTLM bootstrap]
     C -->|Success| D[Issue JWT → load app]
-    C -->|Fail| E[Office UX only:<br/>Windows prompt / retry modal<br/>NOT web login form]
-    B -->|No| F[Web login page]
-    F --> G[Validate app_user username + password]
+    C -->|Fail| E[Staff Sign-in UI:<br/>employee ID + device password]
+    B -->|No| F[External Sign-in page]
+    F --> G[Validate tbl_users username + password]
     G -->|Success| D
 ```
 
@@ -537,14 +545,31 @@ flowchart TD
 
 | Area | Responsibility |
 |------|----------------|
-| Network gate | `auth_mode: "sso" \| "form"` from client IP vs CIDR allowlist |
-| App accounts | `app_user` table + password hash → same JWT shape (`created_by` = display name) |
-| UI | Login page + admin CRUD (create / disable / reset password) |
+| `auth-server` `/api/auth/mode` | Classify client IP → internal / external |
+| `auth-server` `/api/auth/login` | External form → `tbl_users` only |
+| `auth-server` `/api/auth/login/ad` | Staff AD bind (intranet IPs only) |
+| `tbl_users` | Admin-created external accounts (hand INSERT) |
+| `frontend` `AuthGate` | Gate app; choose External vs Internal screens |
+
+### Create an external user
+
+```sql
+-- With pgcrypto:
+INSERT INTO tbl_users (username, password_hash, display_name)
+VALUES (
+  lower('partner1'),
+  crypt('choose-a-password', gen_salt('bf')),
+  'Partner One'
+);
+
+-- Or hash outside the DB (bcrypt) and insert password_hash directly.
+-- display_name becomes JWT "name" → request.state.created_by on uploads.
+```
 
 ### Office NTLM isolation
 
-- Office IPs always take the **SSO** path — login page is never shown for that network.
-- Reject `POST /api/auth/app-login` when the request comes from an office IP (force SSO on-site).
+- Office IPs take the **SSO / staff** path — the external `tbl_users` form is never shown there.
+- `POST /api/auth/login/ad` is rejected from outside IPs (403).
 - Existing upload tables stay unchanged — still store `created_by` as a string.
 
 ---

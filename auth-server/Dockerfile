@@ -2,7 +2,7 @@ FROM node:24-alpine
 WORKDIR /app
 COPY package.json .
 RUN npm install --omit=dev
-COPY auth-server.js auth-utils.js ./
+COPY auth-server.js auth-utils.js users.js ./
 RUN chown -R node:node /app
 EXPOSE 3001
 HEALTHCHECK --interval=15s --timeout=5s --retries=5 \

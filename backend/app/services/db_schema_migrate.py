@@ -30,6 +30,7 @@ _APP_TABLES = (
     "dim_client_info",
     "dim_vehicle_type",
     "cfg_template_asset",
+    "tbl_users",
 )
 
 _DELIVERABLE_TABLES = (
@@ -1495,6 +1496,40 @@ def drop_app_tables(conn: Connection, *, schema: str | None = None) -> None:
         conn.execute(text(f'DROP TABLE IF EXISTS "{schema}"."{table}" CASCADE'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
 
+def ensure_tbl_users_schema(conn: Connection, *, schema: str | None = None) -> None:
+    """External partner accounts only — never used for AD/NTLM staff identities."""
+    schema = schema or schema_name()
+    # Optional: hand INSERT with crypt(..., gen_salt('bf')) when pgcrypto is available.
+    try:
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))  # nosemgrep: avoid-sqlalchemy-text -- fixed DDL
+    except Exception as exc:  # noqa: BLE001 — managed DBs may deny CREATE EXTENSION
+        logger.info("pgcrypto unavailable for tbl_users: %s", exc)
+
+    conn.execute(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- identifiers from schema_name / fixed table name
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_users")} (
+                username TEXT PRIMARY KEY CHECK (username = lower(username)),
+                password_hash TEXT NOT NULL,
+                display_name TEXT NOT NULL
+            )
+            """
+        )
+    )
+
+    # Drop legacy last_login_at if an earlier migrate created it.
+    if column_exists(conn, "tbl_users", "last_login_at", schema):
+        conn.execute(
+            text(f"DROP INDEX IF EXISTS {_qname(schema, 'ix_tbl_users_last_login')}")  # nosemgrep: avoid-sqlalchemy-text -- fixed identifiers
+        )
+        conn.execute(
+            text(f"ALTER TABLE {_qname(schema, 'tbl_users')} DROP COLUMN last_login_at")  # nosemgrep: avoid-sqlalchemy-text -- fixed identifiers
+        )
+        print(f"[schema] Dropped {schema}.tbl_users.last_login_at", flush=True)
+
+    print(f"[schema] Ensured {schema}.tbl_users", flush=True)
+
+
 def print_schema_summary(conn: Connection, *, schema: str | None = None) -> None:
     schema = schema or schema_name()
     tables = conn.execute(
@@ -1636,6 +1671,9 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
         print("[schema] Ensuring count-data star schema...", flush=True)
         ensure_count_data_schema(conn, schema=schema)
         drop_legacy_tbl_deliverable_schema(conn, schema=schema)
+
+        print("[schema] Ensuring tbl_users (external accounts)...", flush=True)
+        ensure_tbl_users_schema(conn, schema=schema)
 
     with engine.connect() as conn:
         conn.execute(text(f'SET search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.

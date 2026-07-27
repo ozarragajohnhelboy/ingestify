@@ -104,3 +104,11 @@ export const MC_ANALYTICS_EXPORT_FORMATS = "csvonly";
 /** Post-upload minimal UI (hide Upload, show side tabs) — only when a BT post-upload feature is on. */
 export const BT_POST_UPLOAD_MINIMAL_UI_ENABLED =
   BT_DB_CHECK_ENABLED || BT_DATA_VISUAL_ENABLED;
+
+/**
+ * AuthGate: when true, always show the external partner Sign-in (`tbl_users`)
+ * and skip NTLM / staff UI — for local testing of the external login screen.
+ * Real internal/external detection still lives on auth-server
+ * (`INTERNAL_NETWORKS_CIDRS` in auth-server.js). Leave false in shared envs.
+ */
+export const AUTH_FORCE_EXTERNAL_UI = false;
