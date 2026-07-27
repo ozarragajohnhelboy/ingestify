@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+NO_PROJECT_ID = "NO_PROJ_ID"
+
 _TRJ_CODE_RE = re.compile(r"(?P<year>\d{4})-?\d{2}-?\d{2}[_-](?P<code>\d{6})")
 _PROJECT_CODE_RE = re.compile(r"(?P<yy>\d{2})-(?P<code>\d{6})(?:-(?P<zone>\d{1,4}))?")
 _DATETIME_TRJ_FILENAME_RE = re.compile(
@@ -15,6 +17,10 @@ def parse_project_code(value: str | None) -> str | None:
     if not value:
         return None
     text = str(value).strip()
+    if not text:
+        return None
+    if text.upper() == NO_PROJECT_ID:
+        return NO_PROJECT_ID
     name = Path(text).name
 
     project_match = _PROJECT_CODE_RE.search(text)

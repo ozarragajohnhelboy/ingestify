@@ -11,14 +11,16 @@ import { sha256HexOfFiles } from "../lib/fileHash.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   isNumericProjectIdInput,
-  isTrjIdInput,
   parseDeliverableIdsFromFileName,
-  parseProjectInput,
   sanitizeProjectIdInput,
   sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { DELIVERABLE_UPLOAD_ENABLED } from "../lib/featureFlags.js";
+import {
+  deliverableProjectCodeForItem,
+  isDeliverableQueueItemReady,
+} from "../lib/deliverableUploadHelpers.js";
 
 export function deliverableFileKey(file) {
   return `${file.name}::${file.size}::${file.lastModified}`;
@@ -48,6 +50,7 @@ function createQueueItem(file, relativePath) {
     itemKey: deliverableFileKey(file),
     projectId: ids.projectId,
     locationId: ids.locationId,
+    projectIdNotApplicable: false,
     detectStatus: "loading",
     detectError: null,
     delivTypeName: "",
@@ -59,7 +62,7 @@ function createQueueItem(file, relativePath) {
 }
 
 function itemReady(item) {
-  return Boolean(parseProjectInput(item.projectId || "")) && isTrjIdInput(item.locationId || "");
+  return isDeliverableQueueItemReady(item);
 }
 
 function applyDetectResult(item, row) {
@@ -281,7 +284,7 @@ export function useDeliverableUpload({
           {
             file_overrides: tasks.map((item) => ({
               deliv_type_name: item.delivTypeName || "",
-              project_code: item.projectId.trim(),
+              project_code: deliverableProjectCodeForItem(item),
               location_id: item.locationId.trim(),
             })),
           },

@@ -123,6 +123,8 @@ export default function RawUploadWorkspace({
                     <>
                       Upload count files (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more).
                       Project ID and Location are auto-filled from each filename and can be edited per file.
+                      Check <strong className={u.theme.text}>Project ID not applicable</strong> when no project code
+                      applies — it stores as <span className="font-mono">NO_PROJ_ID</span>.
                     </>
                   ) : (
                     <>
@@ -541,19 +543,16 @@ export default function RawUploadWorkspace({
 
             {u.isDeliverableUpload && (
             <div>
-              <div className={`mb-4 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
-                <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                  Blank count sheet
-                </p>
-                <p className={`mt-1 text-sm ${u.theme.textSub}`}>
-                  Download the universal CSV template for manual count entry. Fill in Project ID and Location at the
-                  top, add your rows, then upload.
+              <div className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                <p className={`min-w-0 flex-1 text-sm ${u.theme.textSub}`}>
+                  <span className={`font-semibold ${u.theme.text}`}>Blank count sheet.</span> Download the universal CSV
+                  template, fill Project ID and Location, add rows, then upload.
                 </p>
                 <button
                   type="button"
                   onClick={u.onDownloadDeliverableTemplate}
                   disabled={u.templateLoading}
-                  className={`mt-3 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors ${
+                  className={`shrink-0 rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
                     u.templateLoading
                       ? u.d
                         ? "bg-slate-800 text-slate-500"
@@ -670,26 +669,55 @@ export default function RawUploadWorkspace({
                             <div className="grid gap-2 sm:grid-cols-2">
                               <div>
                                 <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                                  Project ID <span className="text-red-400">*</span>
+                                  Project ID{" "}
+                                  {item.projectIdNotApplicable ? (
+                                    <span className={`font-normal normal-case ${u.theme.textMuted}`}>(not applicable)</span>
+                                  ) : (
+                                    <span className="text-red-400">*</span>
+                                  )}
                                 </label>
                                 <input
                                   type="text"
-                                  value={item.projectId || ""}
+                                  value={item.projectIdNotApplicable ? "" : item.projectId || ""}
                                   onChange={(e) =>
                                     u.updateQueueItem(item.itemKey, {
                                       projectId: sanitizeProjectIdInput(e.target.value),
+                                      projectIdNotApplicable: false,
                                     })
                                   }
-                                  placeholder="e.g. 26-360050"
+                                  placeholder={
+                                    item.projectIdNotApplicable ? "Not required" : "e.g. 26-360050"
+                                  }
                                   className={u.inputCls}
                                   autoComplete="off"
-                                  disabled={u.loading}
+                                  disabled={u.loading || Boolean(item.projectIdNotApplicable)}
                                 />
-                                {item.projectId?.trim() && !parseProjectInput(item.projectId) ? (
+                                {item.projectIdNotApplicable ? (
+                                  <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
+                                    Maps to <span className="font-mono">NO_PROJ_ID</span> in the database.
+                                  </p>
+                                ) : item.projectId?.trim() && !parseProjectInput(item.projectId) ? (
                                   <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
                                     Use <span className="font-mono">YY-NNNNNN</span>
                                   </p>
                                 ) : null}
+                                <label
+                                  className={`mt-2 flex items-center gap-2 text-[11px] cursor-pointer ${u.theme.textSub}`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(item.projectIdNotApplicable)}
+                                    onChange={(e) =>
+                                      u.updateQueueItem(item.itemKey, {
+                                        projectIdNotApplicable: e.target.checked,
+                                        ...(e.target.checked ? { projectId: "" } : {}),
+                                      })
+                                    }
+                                    className="accent-blue-500"
+                                    disabled={u.loading}
+                                  />
+                                  Project ID not applicable
+                                </label>
                               </div>
                               <div>
                                 <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
@@ -1431,7 +1459,8 @@ export default function RawUploadWorkspace({
                 )}
                 {u.isDeliverableUpload && !u.destinationReady && u.fileItems.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until every queued file has a valid Project ID and Location ID.
+                    Upload stays disabled until every queued file has a Location ID and a valid Project ID (or Project ID
+                    not applicable).
                   </p>
                 )}
                 {u.isDeliverableUpload && !u.fileItems.length && (

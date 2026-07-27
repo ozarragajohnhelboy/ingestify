@@ -19,6 +19,7 @@ from app.ingest.extractors.config_schema import ColumnMap, ExtractorConfig
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.ingest.readers import RawWorkbook, TableSheet
 from app.services.project_identity import parse_project_code
+from app.services.vehicle_type_constants import vehicle_type_code_from_worksheet
 
 _SKIP_SHEET_NAMES = {"totals", "summary", "cover", "instructions", "readme", "lookups"}
 _DATE_ALIASES = {"date", "study_date", "study date"}
@@ -370,6 +371,7 @@ class ConfigDrivenExtractor:
         observations: list[Observation] = []
         warnings: list[str] = []
         worksheet = sheet.name
+        sheet_vehicle_class = vehicle_type_code_from_worksheet(worksheet)
 
         for row in sheet.rows:
             if notes_col:
@@ -412,6 +414,8 @@ class ConfigDrivenExtractor:
                             obs.movement = token
                     elif cols.wide_column_as == "lane":
                         obs.lane = dim_value
+                    if not obs.vehicle_class and sheet_vehicle_class:
+                        obs.vehicle_class = sheet_vehicle_class
                     # Carry direction/lane from dedicated columns when wide expands another dim
                     if direction_col and not obs.direction:
                         obs.direction = row.get(direction_col) or None
@@ -436,6 +440,8 @@ class ConfigDrivenExtractor:
             vehicle_class = (row.get(class_col) or None) if class_col else None
             if vehicle_class and str(vehicle_class).strip().isdigit():
                 vehicle_class = f"FHWA{str(vehicle_class).strip()}"
+            if not vehicle_class and sheet_vehicle_class:
+                vehicle_class = sheet_vehicle_class
             movement = movement_token_from_text(row.get(movement_col) if movement_col else None)
             if not movement and direction_col:
                 movement = movement_token_from_text(row.get(direction_col))
@@ -483,6 +489,7 @@ class ConfigDrivenExtractor:
             self._fill_metadata(meta, sheet, cols, project_hint)
 
         observations: list[Observation] = []
+        sheet_vehicle_class = vehicle_type_code_from_worksheet(sheet.name)
         for row in sheet.rows:
             segment = (row.get(segment_col) or "").strip() if segment_col else None
             for header, t in time_cols:
@@ -495,6 +502,7 @@ class ConfigDrivenExtractor:
                         metric=self.config.default_metric,
                         value=value,
                         segment=segment or None,
+                        vehicle_class=sheet_vehicle_class,
                         worksheet=sheet.name,
                         source_file=source_file,
                     )

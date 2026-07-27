@@ -3,6 +3,14 @@
 from app.services.project_identity import parse_project_code, parse_zone_code, project_name_from_input
 
 
+def test_parse_project_code_no_proj_id_placeholder() -> None:
+    from app.services.project_identity import NO_PROJECT_ID
+
+    assert parse_project_code("NO_PROJ_ID") == NO_PROJECT_ID
+    assert parse_project_code("no_proj_id") == NO_PROJECT_ID
+    assert parse_project_code("  NO_PROJ_ID  ") == NO_PROJECT_ID
+
+
 def test_parse_project_code_none_and_blank() -> None:
     assert parse_project_code(None) is None
     assert parse_project_code("") is None

@@ -21,6 +21,7 @@ from app.ingest.extractors.config_extractor import (
 from app.ingest.model.canonical import Observation, StudyMetadata
 from app.ingest.numeric import is_present_obs_value
 from app.ingest.readers import TableSheet
+from app.services.vehicle_type_constants import vehicle_type_code_from_worksheet
 
 _LEG_DIR_TO_PED = {
     ("NORTH", "EB"): "NEB",
@@ -161,12 +162,7 @@ def _metric_for_sheet(sheet_name: str) -> str:
 
 
 def _vehicle_class_for_sheet(sheet_name: str) -> str | None:
-    key = sheet_name.lower()
-    if "bike" in key:
-        return "Bikes"
-    if "ped" in key:
-        return "Peds"
-    return None
+    return vehicle_type_code_from_worksheet(sheet_name)
 
 
 def sheet_has_nds_crosswalk_layout(sheet: TableSheet) -> bool:

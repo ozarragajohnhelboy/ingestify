@@ -22,26 +22,42 @@ export const UPLOAD_TABS = [
   { id: "analytics", label: "Data Analytics Explorer", short: "Data Analytics", subtitle: "Explore uploaded source data" },
 ];
 
-/** dim_proj.project_code placeholder when MetroCount upload has loc_index only (no project ID). */
-export const METROCOUNT_NO_PROJECT_ID = "NO_PROJ_ID";
+/** dim_proj.project_code placeholder when upload has no applicable Project ID. */
+export const NO_PROJECT_ID = "NO_PROJ_ID";
 
-/** Resolve API project_ref from a bucket's Project ID field. */
-export function resolveMetrocountProjectRef(projectId, projectIdNotApplicable = false) {
-  if (projectIdNotApplicable) return METROCOUNT_NO_PROJECT_ID;
+/** @deprecated Prefer NO_PROJECT_ID — kept for MetroCount call sites. */
+export const METROCOUNT_NO_PROJECT_ID = NO_PROJECT_ID;
+
+/**
+ * Resolve API/DB project_code from a Project ID field + "not applicable" checkbox.
+ * When not applicable (or blank), returns NO_PROJ_ID.
+ */
+export function resolveProjectRef(projectId, projectIdNotApplicable = false) {
+  if (projectIdNotApplicable) return NO_PROJECT_ID;
   const text = String(projectId || "").trim();
-  return text || METROCOUNT_NO_PROJECT_ID;
+  return text || NO_PROJECT_ID;
+}
+
+/** Resolve API project_ref from a MetroCount bucket's Project ID field. */
+export function resolveMetrocountProjectRef(projectId, projectIdNotApplicable = false) {
+  return resolveProjectRef(projectId, projectIdNotApplicable);
+}
+
+/** Resolve deliverable upload project_code (same NO_PROJ_ID contract). */
+export function resolveDeliverableProjectRef(projectId, projectIdNotApplicable = false) {
+  return resolveProjectRef(projectId, projectIdNotApplicable);
 }
 
 /** Scope key for existing-file checks: same filename under different projects are distinct. */
 export function metrocountUploadScopeKey(projectRef, fileName) {
-  const project = String(projectRef || "").trim() || METROCOUNT_NO_PROJECT_ID;
+  const project = String(projectRef || "").trim() || NO_PROJECT_ID;
   const name = String(fileName || "").trim().toLowerCase();
   return name ? `${project}:${name}` : "";
 }
 
 /** Scope key for unchanged content within a project (hash duplicate under a different filename). */
 export function metrocountUploadContentScopeKey(projectRef, contentHash) {
-  const project = String(projectRef || "").trim() || METROCOUNT_NO_PROJECT_ID;
+  const project = String(projectRef || "").trim() || NO_PROJECT_ID;
   const hash = String(contentHash || "").trim().toLowerCase();
   return hash ? `${project}:hash:${hash}` : "";
 }

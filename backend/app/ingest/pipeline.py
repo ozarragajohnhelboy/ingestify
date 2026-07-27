@@ -28,6 +28,39 @@ def _apply_location_hint(dataset: CanonicalDataset, location_index: str | None) 
         dataset.metadata.station_id = ui
 
 
+def _resolved_deliverable_type(extractor: Any, workbook: RawWorkbook) -> str:
+    """Prefer structure-aware type (e.g. CLS/VOL → ATR Volume) over static catalog type."""
+    infer = getattr(extractor, "infer_deliverable_type", None)
+    if callable(infer):
+        try:
+            inferred = infer(workbook)
+            if inferred:
+                return str(inferred)
+        except Exception:
+            pass
+    return str(getattr(extractor, "deliverable_type", "") or "")
+
+
+def _apply_deliv_type_override(
+    dataset: CanonicalDataset,
+    extractor: Any,
+    workbook: RawWorkbook,
+    deliv_type_override: str | None,
+) -> None:
+    """Apply UI type override, but don't let detect's static default clobber inferred type."""
+    override = str(deliv_type_override or "").strip()
+    if not override:
+        return
+    static_type = str(getattr(extractor, "deliverable_type", "") or "").strip()
+    inferred = _resolved_deliverable_type(extractor, workbook)
+    # Upload flow echoes detect → often the adapter's static type (ATR Speed for
+    # nds_adt_speed). Keep CLS/VOL-derived ATR Volume instead of mislabeling.
+    if override == static_type and inferred and inferred != static_type:
+        dataset.metadata.deliverable_type = inferred
+        return
+    dataset.metadata.deliverable_type = override
+
+
 @dataclass(slots=True)
 class IngestResult:
     ok: bool
@@ -84,12 +117,29 @@ class IngestPipeline:
     def read(self, filename: str, payload: bytes) -> RawWorkbook:
         return self.readers.read(filename, payload)
 
-    def detect(self, workbook: RawWorkbook) -> dict[str, Any]:
+    def _rank_extractors(self, workbook: RawWorkbook) -> list[tuple[Any, float]]:
         ranked = self.extractors.rank(workbook)
+        if not ranked:
+            return []
+        # Deliverables: MPH Input Data is the complete raw speed+volume table — prefer it.
+        try:
+            from app.ingest.extractors.adapters.nds_adt_speed import workbook_has_mph_input
+
+            if workbook_has_mph_input(workbook):
+                preferred = [(ext, conf) for ext, conf in ranked if ext.id == "nds_adt_speed"]
+                others = [(ext, conf) for ext, conf in ranked if ext.id != "nds_adt_speed"]
+                if preferred:
+                    return preferred + others
+        except Exception:
+            pass
+        return ranked
+
+    def detect(self, workbook: RawWorkbook) -> dict[str, Any]:
+        ranked = self._rank_extractors(workbook)
         if not ranked:
             return {"ok": False, "error": "No matching deliverable extractor for table structure."}
         extractor, confidence = ranked[0]
-        deliv_type = extractor.deliverable_type
+        deliv_type = _resolved_deliverable_type(extractor, workbook)
         # Legacy adapter's static type is a placeholder — prefer format-derived type when possible
         if extractor.id == "legacy_parse_adapter" and workbook.payload:
             try:
@@ -111,7 +161,11 @@ class IngestPipeline:
             "confidence": confidence,
             "parsed_format": workbook.source_kind,
             "candidates": [
-                {"extractor_id": ext.id, "confidence": conf, "deliverable_type": ext.deliverable_type}
+                {
+                    "extractor_id": ext.id,
+                    "confidence": conf,
+                    "deliverable_type": _resolved_deliverable_type(ext, workbook),
+                }
                 for ext, conf in ranked[:5]
             ],
         }
@@ -123,7 +177,7 @@ class IngestPipeline:
         project_hint: str | None = None,
         deliv_type_override: str | None = None,
     ) -> tuple[CanonicalDataset, float, str]:
-        ranked = self.extractors.rank(workbook)
+        ranked = self._rank_extractors(workbook)
         if not ranked:
             raise ValueError("No matching deliverable extractor for table structure.")
 
@@ -134,8 +188,7 @@ class IngestPipeline:
             except Exception as exc:
                 errors.append(f"{extractor.id}: {exc}")
                 continue
-            if deliv_type_override:
-                dataset.metadata.deliverable_type = deliv_type_override
+            _apply_deliv_type_override(dataset, extractor, workbook, deliv_type_override)
             return dataset, confidence, extractor.id
 
         detail = "; ".join(errors[:3]) if errors else "unknown error"
