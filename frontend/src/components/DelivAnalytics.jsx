@@ -147,6 +147,64 @@ function chipCls(active, d) {
   }`;
 }
 
+function StatCard({ label, value, sub, d, theme }) {
+  const cardInner = theme?.cardInner || (d ? "border-[#2b4b76]/60 bg-[#081423]" : "border-slate-200 bg-white");
+  const muted = theme?.textMuted || (d ? "text-slate-500" : "text-slate-400");
+  const text = theme?.text || (d ? "text-slate-100" : "text-slate-900");
+  const subText = theme?.textSub || (d ? "text-slate-400" : "text-slate-500");
+  return (
+    <div className={`rounded-xl border px-4 py-3 ${cardInner}`}>
+      <p className={`text-[10px] font-bold uppercase tracking-wider mb-1.5 ${muted}`}>{label}</p>
+      <p className={`text-sm font-bold leading-tight truncate ${text}`}>{value}</p>
+      {sub ? <p className={`text-[11px] mt-0.5 truncate ${subText}`}>{sub}</p> : null}
+    </div>
+  );
+}
+
+function summarizeRows(rows) {
+  const total = rows.reduce((sum, row) => sum + (Number(row.count_value) || 0), 0);
+  const perHour = new Map();
+  const dates = new Set();
+  for (const row of rows) {
+    const dt = parseIntervalDate(row.interval_start);
+    if (!dt) continue;
+    const hourKey = `${intervalDateKey(row.interval_start)}T${String(dt.getHours()).padStart(2, "0")}:00`;
+    perHour.set(hourKey, (perHour.get(hourKey) || 0) + (Number(row.count_value) || 0));
+    const dateKey = intervalDateKey(row.interval_start);
+    if (dateKey) dates.add(dateKey);
+  }
+  const hourEntries = [...perHour.entries()].sort((a, b) => b[1] - a[1]);
+  const peak = hourEntries[0];
+  const peakCount = peak?.[1] || 0;
+  const peakLabel = peak
+    ? new Date(peak[0]).toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : "—";
+  const avg = hourEntries.length ? Math.round(total / hourEntries.length) : 0;
+  const sortedDates = [...dates].sort();
+  const fmt = (key) =>
+    key
+      ? new Date(`${key}T12:00:00`).toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        })
+      : "—";
+  const dateRange =
+    sortedDates.length === 0
+      ? "—"
+      : sortedDates[0] === sortedDates.at(-1)
+        ? fmt(sortedDates[0])
+        : `${fmt(sortedDates[0])} – ${fmt(sortedDates.at(-1))}`;
+  const intervals = new Set(rows.map((r) => r.interval_start).filter(Boolean)).size;
+  const classes = new Set(rows.filter(isClassRow).map((r) => r.type_code).filter(Boolean)).size;
+  return { total, avg, peakLabel, peakCount, dateRange, intervals, classes };
+}
+
 function IntervalPivotTable({ title, dims, data, d, theme, valueLabel = "count" }) {
   if (!data.length) return null;
   const columns = dims.length ? dims : ["COUNT"];
@@ -459,6 +517,8 @@ export default function DelivAnalytics({ files, d, theme }) {
     dataKind !== "all",
   ].filter(Boolean).length;
 
+  const summary = useMemo(() => summarizeRows(filteredRows), [filteredRows]);
+
   function toggleDay(dayId) {
     setSelectedDays((prev) => {
       if (prev.includes(dayId)) {
@@ -695,6 +755,38 @@ export default function DelivAnalytics({ files, d, theme }) {
           </div>
         </div>
       </div>
+
+      {filteredRows.length > 0 ? (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <StatCard
+            label="Total Count"
+            value={summary.total.toLocaleString()}
+            sub={`${summary.intervals.toLocaleString()} interval${summary.intervals === 1 ? "" : "s"}`}
+            d={d}
+            theme={theme}
+          />
+          <StatCard
+            label="Avg / Hour"
+            value={summary.avg.toLocaleString()}
+            d={d}
+            theme={theme}
+          />
+          <StatCard
+            label="Peak Hour"
+            value={summary.peakLabel}
+            sub={summary.peakCount ? `${summary.peakCount.toLocaleString()} vehicles` : undefined}
+            d={d}
+            theme={theme}
+          />
+          <StatCard
+            label="Date Range"
+            value={summary.dateRange}
+            sub={summary.classes ? `${summary.classes} class type${summary.classes === 1 ? "" : "s"}` : undefined}
+            d={d}
+            theme={theme}
+          />
+        </div>
+      ) : null}
 
       {volRows.length > 0 ? (
         <div className="space-y-3" key={`vol-${selectionKey}`}>

@@ -123,7 +123,6 @@ export default function RawUploadWorkspace({
                     <>
                       Upload count files (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more).
                       Project ID and Location are auto-filled from each filename and can be edited per file.
-                      Files without a parser are saved as project assets.
                     </>
                   ) : (
                     <>
@@ -548,7 +547,7 @@ export default function RawUploadWorkspace({
                 </p>
                 <p className={`mt-1 text-sm ${u.theme.textSub}`}>
                   Download the universal CSV template for manual count entry. Fill in Project ID and Location at the
-                  top, add your rows, delete the examples, then upload.
+                  top, add your rows, then upload.
                 </p>
                 <button
                   type="button"

@@ -1,7 +1,8 @@
-"""NDS ADT Speed template: SPD (speed bins) + VOL (direction volumes).
+"""NDS ADT Speed/Class/Volume template.
 
-Workbook layout (New Speed Template):
+Workbook layout (New Speed / Class templates):
 - SPD*: multi-row speed-bin headers per direction + HOURLY / 15-MINUTE BREAKDOWN
+- CLS*: FHWA #1..#13 class headers per direction + HOURLY / 15-MINUTE BREAKDOWN
 - VOL*: 15-Minutes Interval NB/SB/EB/WB (+ derivable Hourly / Daily Totals)
 - MPH: hidden per-vehicle raw speeds / percentiles (derived / source detail)
 
@@ -45,8 +46,14 @@ _STOP_SPEED_ROW = re.compile(
 )
 _HOURLY_LABEL = re.compile(r"hourly", re.I)
 _FIFTEEN_LABEL = re.compile(r"15[\s\-]*minute", re.I)
+_HASH_CLASS_RE = re.compile(r"^#\s*(\d{1,2})(?:_\d+)?$", re.I)
 _PROJECT_RE = re.compile(r"(?:[A-Za-z]+)?(\d{2})[_-](\d{6})(?:[_-](\d{1,4}))?", re.I)
 _HEADER_SUFFIX_RE = re.compile(r"_\d+$")
+_KIND_HEADERS = {
+    "SPEED": "speed",
+    "VOLUME": "volume",
+    "CLASSIFICATION": "class",
+}
 
 
 def _header_token(value: Any) -> str:
@@ -85,12 +92,13 @@ def _sheet_kind(sheet: TableSheet) -> str | None:
         if not cells:
             continue
         head = cells[0]
-        if head == "SPEED" or head.startswith("SPEED"):
-            return "speed"
-        if head == "VOLUME" or head.startswith("VOLUME"):
-            return "volume"
+        for label, kind in _KIND_HEADERS.items():
+            if head == label or head.startswith(label):
+                return kind
     if name.startswith("SPD") or "SPEED" in name:
         return "speed"
+    if name.startswith("CLS") or "CLASS" in name:
+        return "class"
     if name.startswith("VOL") or "VOLUME" in name:
         return "volume"
     return None
@@ -143,7 +151,7 @@ def _location_from_matrix(matrix: list[list[Any]]) -> str | None:
         if not cells:
             continue
         head = cells[0].upper()
-        if head in {"SPEED", "VOLUME", "PREPARED BY NATIONAL DATA & SURVEYING SERVICES"}:
+        if head in {"SPEED", "VOLUME", "CLASSIFICATION", "PREPARED BY NATIONAL DATA & SURVEYING SERVICES"}:
             continue
         if head.startswith("DAY") or head.startswith("DATE") or head.startswith("CITY"):
             continue
@@ -308,6 +316,111 @@ def _extract_speed_sheet(
     return observations
 
 
+def _find_class_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
+    """Direction headers + FHWA #1..#13 class columns (NDS CLASSIFICATION template)."""
+    for idx, row in enumerate(matrix[:40]):
+        cells = [_norm_upper(c) for c in row]
+        dir_hits = [c for c in cells if c in _DIR_HEADERS]
+        if len(dir_hits) < 1:
+            continue
+        class_idx = idx + 1
+        if class_idx >= len(matrix):
+            continue
+        class_row = matrix[class_idx]
+        columns: list[tuple[int, str, str, int]] = []
+        active_dir: str | None = None
+        width = max(len(row), len(class_row))
+        for col in range(width):
+            label = _norm_upper(row[col] if col < len(row) else None)
+            if label in _DIR_HEADERS:
+                active_dir = _direction_token(label)
+            elif label in {"TOTAL", "TOTALS"} or is_aggregate_movement_label(label):
+                active_dir = None
+                continue
+            elif label in {"TIME"}:
+                continue
+            if not active_dir:
+                continue
+            match = _HASH_CLASS_RE.match(_norm(class_row[col] if col < len(class_row) else None))
+            if not match:
+                continue
+            number = int(match.group(1))
+            if not 1 <= number <= 15:
+                continue
+            columns.append((col, active_dir, f"FHWA{number}", number))
+        if len(columns) >= 3:
+            return {"header_idx": idx, "class_row_idx": class_idx, "columns": columns}
+    return None
+
+
+def _extract_class_sheet(
+    sheet: TableSheet,
+    *,
+    meta: StudyMetadata,
+    source_file: str,
+    project_hint: str | None,
+) -> list[Observation]:
+    matrix = _sheet_matrix(sheet)
+    layout = _find_class_layout(matrix)
+    if not layout:
+        return []
+
+    study_date = _study_date(matrix)
+    if study_date is None and meta.study_date is not None:
+        study_date = meta.study_date.date()
+    if study_date is None:
+        return []
+    if meta.study_date is None:
+        meta.study_date = datetime.combine(study_date, time.min)
+    if meta.project_id is None:
+        meta.project_id = _project_from_matrix(matrix, filename=source_file, project_hint=project_hint)
+    if meta.location_on is None:
+        meta.location_on = _location_from_matrix(matrix)
+    meta.interval_min = 15
+
+    columns: list[tuple[int, str, str, int]] = layout["columns"]
+    observations: list[Observation] = []
+    in_fifteen = False
+
+    for row in matrix[layout["class_row_idx"] + 1 :]:
+        first = _norm(row[0] if row else "")
+        first_u = first.upper()
+        if _FIFTEEN_LABEL.search(first):
+            in_fifteen = True
+        if _HOURLY_LABEL.search(first):
+            in_fifteen = False
+            continue
+        if _STOP_SPEED_ROW.match(first_u):
+            in_fifteen = False
+            continue
+        if not in_fifteen:
+            continue
+
+        t = _row_time(row)
+        if t is None:
+            continue
+        ts = datetime.combine(study_date, t)
+        for col_idx, direction, class_name, fhwa_number in columns:
+            raw = row[col_idx] if col_idx < len(row) else None
+            value = _dec(raw)
+            if not is_present_obs_value(value):
+                continue
+            obs = Observation(
+                obs_timestamp=ts,
+                metric="Volume Count",
+                value=value,
+                direction=direction,
+                movement=direction,
+                vehicle_class=class_name,
+                fhwa_class_number=fhwa_number,
+                worksheet=sheet.name,
+                source_file=source_file,
+            )
+            sync_obs_movement(obs)
+            observations.append(obs)
+    return observations
+
+
 def _find_volume_header(matrix: list[list[Any]]) -> tuple[int, list[tuple[int, str]]] | None:
     for idx, row in enumerate(matrix):
         cells = [_header_token(c) for c in row]
@@ -439,8 +552,32 @@ def _extract_volume_sheet(
     return observations
 
 
+def _volume_sheet_is_nds_fifteen(sheet: TableSheet) -> bool:
+    """True when a VOLUME sheet has the NDS 15-minute TIME / NB-SB-EB-WB layout."""
+    matrix = _sheet_matrix(sheet)
+    if not any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row if _norm(c)):
+        return False
+    found = _find_volume_header(matrix)
+    if not found:
+        return False
+    return _volume_section_is_fifteen(matrix, found[0])
+
+
+def _class_sheet_is_nds_fifteen(sheet: TableSheet) -> bool:
+    """True when a CLASSIFICATION sheet has FHWA bins + 15-MINUTE BREAKDOWN."""
+    matrix = _sheet_matrix(sheet)
+    if not _find_class_layout(matrix):
+        return False
+    return any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
+
+
 class NdsAdtSpeedAdapter:
-    """NDS ADT Speed workbook: 15-min SPD bins + 15-min VOL directions only."""
+    """NDS ADT Speed/Class/Volume template: 15-min SPD/CLS bins + 15-min VOL only.
+
+    Owns standalone NDS VOLUME and CLASSIFICATION workbooks as well. Hourly /
+    daily / statistics blocks are skipped so only the lowest available
+    granularity is kept.
+    """
 
     id = "nds_adt_speed"
     deliverable_type = "ATR Speed"
@@ -453,6 +590,10 @@ class NdsAdtSpeedAdapter:
         kinds = {_sheet_kind(sheet) for sheet in workbook.sheets}
         if "speed" in kinds and "volume" in kinds:
             return 0.95
+        if "class" in kinds and "volume" in kinds:
+            for sheet in workbook.sheets:
+                if _sheet_kind(sheet) == "class" and _class_sheet_is_nds_fifteen(sheet):
+                    return 0.94
         if "speed" in kinds:
             # SPD alone with 15-minute breakdown
             for sheet in workbook.sheets:
@@ -462,12 +603,23 @@ class NdsAdtSpeedAdapter:
                 if any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c)):
                     if _find_speed_layout(matrix):
                         return 0.9
+        if "class" in kinds:
+            for sheet in workbook.sheets:
+                if _sheet_kind(sheet) == "class" and _class_sheet_is_nds_fifteen(sheet):
+                    return 0.93
+        if "volume" in kinds:
+            # Standalone VOL report: prefer 15-min over side-by-side hourly block
+            for sheet in workbook.sheets:
+                if _sheet_kind(sheet) == "volume" and _volume_sheet_is_nds_fifteen(sheet):
+                    return 0.92
         return 0.0
 
     def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
         source_file = Path(workbook.filename).name
+        kinds = {_sheet_kind(sheet) for sheet in workbook.sheets}
+        deliverable = "ATR Speed" if "speed" in kinds else "ATR Volume"
         meta = StudyMetadata(
-            deliverable_type=self.deliverable_type,
+            deliverable_type=deliverable,
             source_file=source_file,
             project_id=parse_project_code(project_hint),
             interval_min=15,
@@ -485,6 +637,10 @@ class NdsAdtSpeedAdapter:
                 sheet_obs = _extract_speed_sheet(
                     sheet, meta=meta, source_file=source_file, project_hint=project_hint
                 )
+            elif kind == "class":
+                sheet_obs = _extract_class_sheet(
+                    sheet, meta=meta, source_file=source_file, project_hint=project_hint
+                )
             elif kind == "volume":
                 sheet_obs = _extract_volume_sheet(
                     sheet, meta=meta, source_file=source_file, project_hint=project_hint
@@ -496,7 +652,7 @@ class NdsAdtSpeedAdapter:
                 sheets_used.append(sheet.name)
 
         if not observations:
-            raise ValueError(f"{self.id}: no 15-minute SPD/VOL observations in {source_file}")
+            raise ValueError(f"{self.id}: no 15-minute SPD/CLS/VOL observations in {source_file}")
 
         if len(sheets_used) == 1:
             meta.worksheet = sheets_used[0]

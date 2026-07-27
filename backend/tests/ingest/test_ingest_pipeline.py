@@ -441,3 +441,127 @@ def test_nds_adt_speed_parses_15min_bins_and_volume_skips_mph() -> None:
     assert any(float(o.value) == 1 and o.direction == "EB" and o.obs_timestamp.hour == 0 for o in vol_obs)
     # Hourly volume block (9s) skipped
     assert not any(float(o.value) == 9 for o in vol_obs)
+
+
+def test_nds_volume_only_keeps_15min_skips_hourly() -> None:
+    """Standalone NDS VOLUME workbook: keep 15-min AM/PM blocks, skip hourly."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    vol = wb.active
+    vol.title = "VOL Wed Jan-14-2026"
+    vol.append(["Prepared by National Data & Surveying Services"])
+    vol.append(["VOLUME"])
+    vol.append(["University Dr / US 380"])
+    vol.append(["Day:", "Wednesday", None, None, None, None, None, None, None, None, None, None, None, None, None, None, "City:", "Frisco"])
+    vol.append(["Date:", datetime(2026, 1, 14), None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "TX26_470014_001"])
+    vol.append([])
+    vol.append(["DAILY TOTALS", None, None, None, None, None, None, "NB", "SB", "EB", "WB", "Total"])
+    vol.append([None, None, None, None, None, None, None, 0, 0, 100, 90, 190])
+    vol.append([])
+    vol.append(["15-Minutes Interval", None, None, None, None, None, None, None, None, None, None, None, None, "Hourly Intervals"])
+    vol.append(["TIME", "NB", "SB", "EB", "WB", "TOTAL", "TIME", "NB", "SB", "EB", "WB", "TOTAL", None, "TIME", None, "NB", "SB", "EB", "WB", "TOTAL"])
+    # AM 15-min | PM 15-min | Hourly (should be skipped)
+    vol.append([time(0, 0), None, None, 56, 75, 131, time(12, 0), None, None, 433, 457, 890, None, "00:00", "01:00", None, None, 180, 292, 472])
+    vol.append([time(0, 15), None, None, 48, 74, 122, time(12, 15), None, None, 520, 461, 981, None, "01:00", "02:00", None, None, 124, 195, 319])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(
+        "26-470014-001_Volume_University Dr.xlsx",
+        buf.getvalue(),
+    )
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-470014")
+
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+    assert dataset.metadata.deliverable_type == "ATR Volume"
+    assert dataset.metadata.interval_min == 15
+    assert dataset.metadata.project_id == "26-470014"
+    assert len(dataset.observations) == 8  # 2 times x 2 dirs (AM) + 2 times x 2 dirs (PM)
+    assert all(o.metric == "Volume Count" for o in dataset.observations)
+    assert all(o.obs_timestamp.minute in {0, 15, 30, 45} for o in dataset.observations)
+
+    by_key = {(o.obs_timestamp.hour, o.obs_timestamp.minute, o.direction): float(o.value) for o in dataset.observations}
+    assert by_key[(0, 0, "EB")] == 56
+    assert by_key[(0, 0, "WB")] == 75
+    assert by_key[(12, 0, "EB")] == 433
+    assert by_key[(12, 15, "EB")] == 520
+    # Hourly totals must not appear
+    assert 180 not in {float(o.value) for o in dataset.observations}
+    assert 292 not in {float(o.value) for o in dataset.observations}
+    # No duplicate timestamp+direction pairs
+    keys = [(o.obs_timestamp, o.direction) for o in dataset.observations]
+    assert len(keys) == len(set(keys))
+
+
+def test_nds_class_volume_keeps_15min_class_bins() -> None:
+    """NDS Class+Volume workbook: extract CLS 15-min FHWA bins and VOL 15-min; skip hourly."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    cls = wb.active
+    cls.title = "CLS Tue Apr-28-2026"
+    cls.append(["Prepared by National Data & Surveying Services"])
+    cls.append(["CLASSIFICATION"])
+    cls.append(["Pebblewood Pines Dr E N/O Holly Ave"])
+    cls.append([None, "Day:", "Tuesday"])
+    cls.append([None, "Date:", datetime(2026, 4, 28), None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "CA26_100004_003"])
+    cls.append([])
+    cls.append(["Time", None, "NORTHBOUND", None, None, None, None, None, None, None, None, None, None, None, None, "Total", "SOUTHBOUND", None, None, None, None, None, None, None, None, None, None, None, None, None, "Total"])
+    cls.append([None, None, "#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9", "#10", "#11", "#12", "#13", None, "#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9", "#10", "#11", "#12", "#13", None])
+    cls.append(["HOURLY BREAKDOWN", time(0, 0), 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24])
+    cls.append([None, "Totals", 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24])
+    cls.append([])
+    cls.append(["STATISTICS", "00:00 - 12:00", 0, 1, 0])
+    cls.append([])
+    cls.append(["15-MINUTE BREAKDOWN", time(0, 0), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    cls.append([None, time(0, 15), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+    cls.append(["15-MINUTE BREAKDOWN", time(12, 0), 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3])
+
+    vol = wb.create_sheet("VOL Tue Apr-28-2026")
+    vol.append(["Prepared by National Data & Surveying Services"])
+    vol.append(["VOLUME"])
+    vol.append(["Pebblewood Pines Dr E N/O Holly Ave"])
+    vol.append(["Day:", "Tuesday", None, None, None, None, None, None, None, None, None, None, None, None, None, None, "City:", "Chico"])
+    vol.append(["Date:", datetime(2026, 4, 28), None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "CA26_100004_003"])
+    vol.append([])
+    vol.append(["DAILY TOTALS", None, None, None, None, None, None, "NB", "SB", "EB", "WB", "Total"])
+    vol.append([None, None, None, None, None, None, None, 1, 2, 0, 0, 3])
+    vol.append([])
+    vol.append(["15-Minutes Interval", None, None, None, None, None, None, None, None, None, None, None, None, "Hourly Intervals"])
+    vol.append(["TIME", "NB", "SB", "EB", "WB", "TOTAL", "TIME", "NB", "SB", "EB", "WB", "TOTAL", None, "TIME", None, "NB", "SB", "EB", "WB", "TOTAL"])
+    vol.append([time(0, 0), 1, 0, None, None, 1, time(12, 0), 5, 3, None, None, 8, None, "00:00", "01:00", 9, 9, None, None, 18])
+    vol.append([time(0, 15), 0, 2, None, None, 2, time(12, 15), 3, 1, None, None, 4, None, "01:00", "02:00", 8, 8, None, None, 16])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("26-100004-003_Class_Pebblewood.xlsx", buf.getvalue())
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-100004")
+
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+    assert dataset.metadata.deliverable_type == "ATR Volume"
+    assert dataset.metadata.interval_min == 15
+
+    class_obs = [o for o in dataset.observations if o.worksheet and o.worksheet.startswith("CLS")]
+    vol_obs = [o for o in dataset.observations if o.worksheet and o.worksheet.startswith("VOL")]
+    assert class_obs
+    assert vol_obs
+    assert all(o.obs_timestamp.minute in {0, 15, 30, 45} for o in dataset.observations)
+    assert {o.vehicle_class for o in class_obs if o.vehicle_class} >= {"FHWA1", "FHWA2", "FHWA3"}
+    assert {o.direction for o in class_obs} == {"NB", "SB"}
+    # 15-min class values present
+    assert any(float(o.value) == 1 and o.vehicle_class == "FHWA2" and o.direction == "NB" and o.obs_timestamp.hour == 0 for o in class_obs)
+    assert any(float(o.value) == 4 and o.vehicle_class == "FHWA2" and o.direction == "NB" and o.obs_timestamp.hour == 12 for o in class_obs)
+    # Hourly class marker values (9s) must not appear as sole class counts at :00 without 15-min path
+    assert not any(float(o.value) == 9 and o.vehicle_class == "FHWA1" for o in class_obs)
+    # Hourly volume block skipped
+    assert not any(float(o.value) == 9 for o in vol_obs)
+    assert any(float(o.value) == 1 and o.direction == "NB" and o.obs_timestamp.hour == 0 for o in vol_obs)
