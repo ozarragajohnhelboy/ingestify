@@ -68,6 +68,37 @@ function LocationOptionsDropdown({ d, theme, locationId, locationOptions, onSele
   );
 }
 
+function ScopeToggle({ value, onChange, d, disabled }) {
+  const options = [
+    { id: "raw", label: "Raw files" },
+    { id: "deliverable", label: "Deliverable" },
+  ];
+  return (
+    <div className={`inline-flex rounded-xl border p-0.5 ${d ? "border-[#2b4b76] bg-[#081423]" : "border-slate-300 bg-slate-100"}`}>
+      {options.map((opt) => {
+        const active = value === opt.id;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            disabled={disabled}
+            onClick={() => onChange?.(opt.id)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              active
+                ? "bg-blue-600 text-white"
+                : d
+                  ? "text-slate-400 hover:text-slate-100"
+                  : "text-slate-600 hover:text-slate-900"
+            } ${disabled ? "opacity-60" : ""}`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function AnalyticsSearchForm({
   projectId,
   projectIdNotApplicable = false,
@@ -76,6 +107,7 @@ export default function AnalyticsSearchForm({
   onProjectIdNotApplicableChange,
   onLocationIdChange,
   onSearch,
+  onClear,
   loading,
   d,
   theme,
@@ -89,6 +121,9 @@ export default function AnalyticsSearchForm({
   locationOptions = [],
   onSelectLocationOption,
   notice = null,
+  sourceScope = "raw",
+  onSourceScopeChange,
+  showSourceScope = false,
 }) {
   const resolvedSubtitle = showLocationId
     ? subtitle
@@ -104,6 +139,19 @@ export default function AnalyticsSearchForm({
           ) : null}
           <p className={`mt-2 text-xs sm:text-sm ${theme.textSub}`}>{resolvedSubtitle}</p>
         </div>
+        {showSourceScope ? (
+          <div className="flex flex-col items-end gap-1">
+            <span className={`text-[10px] font-bold uppercase tracking-widest ${theme.textMuted}`}>
+              Search source
+            </span>
+            <ScopeToggle
+              value={sourceScope}
+              onChange={onSourceScopeChange}
+              d={d}
+              disabled={loading}
+            />
+          </div>
+        ) : null}
       </div>
 
       <div className={`grid grid-cols-1 gap-3 ${showLocationId ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
@@ -160,16 +208,32 @@ export default function AnalyticsSearchForm({
         ) : null}
         <div className="flex flex-col sm:col-span-1">
           <p className="mb-1 hidden text-xs font-semibold uppercase tracking-wider invisible sm:block" aria-hidden="true">&nbsp;</p>
-          <button
-            type="button"
-            onClick={() => void onSearch?.()}
-            disabled={loading}
-            className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition-all ${
-              loading ? theme.btnDisabled : theme.btn
-            }`}
-          >
-            {buttonLabel}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void onSearch?.()}
+              disabled={loading}
+              className={`min-w-0 flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all ${
+                loading ? theme.btnDisabled : theme.btn
+              }`}
+            >
+              {buttonLabel}
+            </button>
+            {onClear ? (
+              <button
+                type="button"
+                onClick={() => onClear?.()}
+                disabled={loading}
+                className={`shrink-0 rounded-xl border px-3 py-2.5 text-sm font-semibold transition-colors ${
+                  d
+                    ? "border-[#2b4b76] text-slate-300 hover:bg-[#0e1829]"
+                    : "border-slate-300 text-slate-600 hover:bg-slate-50"
+                } ${loading ? "opacity-60" : ""}`}
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

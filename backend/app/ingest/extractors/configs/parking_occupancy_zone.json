@@ -1,0 +1,31 @@
+{
+  "id": "parking_occupancy_zone",
+  "deliverable_type": "Parking",
+  "priority": 85,
+  "min_confidence": 0.55,
+  "any_of_headers": [
+    "zone 1",
+    "zone 2",
+    "overall",
+    "inventory"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "date",
+      "time"
+    ],
+    "project_id": [
+      "project_id",
+      "project id"
+    ],
+    "wide_value_columns": [
+      "Zone 1",
+      "Zone 2",
+      "Overall",
+      "Inventory"
+    ],
+    "wide_column_as": "lane"
+  }
+}

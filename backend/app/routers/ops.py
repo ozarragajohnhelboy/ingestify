@@ -2,20 +2,32 @@ from __future__ import annotations
 
 import re
 from ipaddress import ip_address
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import text as sa_text
 from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_paths import is_bt_flowed_csv_path, normalize_plot_object_name
+from app.count_data.lookups import normalize_location_index, location_index_lookup_values
 from app.metrocount.mc_parse import extract_mc_loc_index_from_filename
 from app.trj.trj_validate import validate_latest_trj_job_trans
+from app.deliverable.deliv_analytics import fetch_deliverable_analytics_rows, row_kind, worksheets_for_rows
 from app.metrocount.mc_trans_object import fetch_metrocount_analytics_rows
+
+
+def _sql_text(statement: str):
+    """Build a SQLAlchemy text clause for static SQL with bound parameters only.
+
+    Never interpolate untrusted input into ``statement`` — pass values via
+    ``conn.execute(..., params)`` bind maps instead.
+    """
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+    return sa_text(statement)  # nosemgrep: avoid-sqlalchemy-text -- SQL is static; values use bound params.
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 settings = get_settings()
@@ -38,6 +50,8 @@ class AnalyticsSearchRequest(BaseModel):
     location_id: str = Field(..., min_length=1)
     include_all_locations: bool = False
     include_all_direction_files: bool = False
+    # "raw" = MC/TRJ/BT source files; "deliverable" = final deliverable facts only.
+    source_scope: Literal["raw", "deliverable"] = "raw"
 
 
 class AnalyticsSearchResponse(BaseModel):
@@ -48,6 +62,7 @@ class AnalyticsSearchResponse(BaseModel):
     metrocount: dict[str, Any]
     trj: dict[str, Any]
     bt: dict[str, Any]
+    deliverable: dict[str, Any] = Field(default_factory=dict)
 
 
 def _is_local_host(host: str) -> bool:
@@ -88,7 +103,7 @@ def _mc_rows_for_trans(conn: Any, *, trans_id: str) -> list[dict[str, Any]]:
 
 def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: str) -> tuple[Any, str, Any, str]:
     project_row = conn.execute(
-        text(
+        _sql_text(
             """
             SELECT p.proj_id, p.project_code
             FROM dim_proj p
@@ -101,26 +116,32 @@ def _resolve_project_and_location(conn: Any, *, project_id: str, location_id: st
     if not project_row:
         raise HTTPException(status_code=404, detail=f"Project ID '{project_id}' was not found.")
 
-    location_row = conn.execute(
-        text(
-            """
-            SELECT l.loc_id, l.loc_index
-            FROM dim_loc l
-            WHERE l.proj_id = :proj_id
-              AND (
-                LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
-                OR LOWER(COALESCE(l.payload->>'location_index', '')) = LOWER(:location_id)
-              )
-            ORDER BY l.created_at ASC NULLS LAST, l.loc_id ASC
-            LIMIT 1
-            """
-        ),
-        {"proj_id": project_row[0], "location_id": location_id},
-    ).fetchone()
+    lookup_values = location_index_lookup_values(location_id) or [str(location_id or "").strip()]
+    location_row = None
+    for candidate in lookup_values:
+        location_row = conn.execute(
+            _sql_text(
+                """
+                SELECT l.loc_id, l.loc_index
+                FROM dim_loc l
+                WHERE l.proj_id = :proj_id
+                  AND (
+                    LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                    OR LOWER(COALESCE(l.payload->>'location_index', '')) = LOWER(:location_id)
+                  )
+                ORDER BY l.created_at ASC NULLS LAST, l.loc_id ASC
+                LIMIT 1
+                """
+            ),
+            {"proj_id": project_row[0], "location_id": candidate},
+        ).fetchone()
+        if location_row:
+            break
     if not location_row:
+        normalized = normalize_location_index(location_id) or location_id
         raise HTTPException(
             status_code=404,
-            detail=f"Location ID '{location_id}' was not found for project '{project_id}'.",
+            detail=f"Location ID '{normalized}' was not found for project '{project_id}'.",
         )
 
     return project_row[0], str(project_row[1]), location_row[0], str(location_row[1])
@@ -160,6 +181,34 @@ def _sql_filename_matches_loc_index(column_sql: str) -> str:
     )
 
 
+def _sql_deliverable_status_loaded(column_sql: str = "d.payload->>'status'") -> str:
+    return f"UPPER(COALESCE(NULLIF({column_sql}, ''), 'LOADED')) = 'LOADED'"
+
+
+def _sql_deliverable_location_scoped(*, file_name_col: str = "d.file_name") -> str:
+    file_name_match = _sql_filename_matches_loc_index(file_name_col)
+    return f"""(
+      EXISTS (
+        SELECT 1
+        FROM tbl_deliv_job_trans dj
+        LEFT JOIN dim_loc l ON l.loc_id = dj.loc_id
+        WHERE dj.trans_id = d.trans_id
+          AND (
+            dj.loc_id = :loc_id
+            OR LOWER(COALESCE(l.loc_index, '')) = LOWER(:loc_index)
+          )
+        LIMIT 1
+      )
+      OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
+      OR {file_name_match}
+    )"""
+
+
+def _sql_deliverable_location_match(*, file_name_col: str = "d.file_name") -> str:
+    scoped = _sql_deliverable_location_scoped(file_name_col=file_name_col)
+    return f"(:include_all_locations = TRUE OR {scoped[1:-1]})"
+
+
 def _available_upload_sources(
     conn: Any,
     *,
@@ -170,24 +219,43 @@ def _available_upload_sources(
 ) -> list[str]:
     path_fragment = f"{project_code}/{loc_index}/".lower()
     file_name_match = _sql_filename_matches_loc_index("d.file_name")
+    deliv_location_match = _sql_deliverable_location_scoped()
+    deliv_status = _sql_deliverable_status_loaded()
     rows = conn.execute(
-        text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+        _sql_text(
             f"""
             WITH source_file_sources AS (
               SELECT DISTINCT LOWER(COALESCE(d.source, '')) AS source
               FROM dim_job_trans d
-              WHERE d.proj_id = :proj_id
+              INNER JOIN dim_proj p ON p.proj_id = d.proj_id
+              WHERE p.proj_id = :proj_id
                 AND d.trans_type = 'source_file'
                 AND (
-                  EXISTS (
-                    SELECT 1
-                    FROM tbl_job_trans t
-                    WHERE t.trans_id = d.trans_id
-                      AND t.loc_id = :loc_id
-                    LIMIT 1
+                  (
+                    d.source <> 'deliverable'
+                    AND (
+                      EXISTS (
+                        SELECT 1
+                        FROM tbl_job_trans t
+                        WHERE t.trans_id = d.trans_id
+                          AND t.loc_id = :loc_id
+                        LIMIT 1
+                      )
+                      OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
+                      OR {file_name_match}
+                    )
                   )
-                  OR LOWER(COALESCE(d.payload->>'loc_index', '')) = LOWER(:loc_index)
-                  OR {file_name_match}
+                  OR (
+                    d.source = 'deliverable'
+                    AND {deliv_status}
+                    AND EXISTS (
+                      SELECT 1
+                      FROM tbl_deliv_job_trans dj
+                      WHERE dj.trans_id = d.trans_id
+                      LIMIT 1
+                    )
+                    AND {deliv_location_match}
+                  )
                 )
             ),
             trj_run_sources AS (
@@ -264,6 +332,8 @@ def _available_upload_types_from_sources(sources: list[str]) -> list[str]:
         upload_types.append("trj")
     if "csv" in source_set:
         upload_types.append("bt")
+    if "deliverable" in source_set:
+        upload_types.append("deliverable")
     return upload_types
 
 
@@ -286,7 +356,7 @@ def _metrocount_dashboard_payload(
     with engine.connect() as conn:
         file_name_match = _sql_filename_matches_loc_index("d.file_name")
         rows = conn.execute(
-            text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+            _sql_text(
                 f"""
                 SELECT
                   d.trans_id::text,
@@ -384,6 +454,87 @@ def _metrocount_dashboard_payload(
     }
 
 
+def _deliverable_dashboard_payload(
+    *,
+    proj_id: Any,
+    loc_id: Any,
+    loc_index: str,
+    include_all_locations: bool = False,
+) -> dict[str, Any]:
+    engine = get_engine()
+    if engine is None:
+        return {"ok": False, "files": [], "error": "Database is not configured."}
+    deliv_location_match = _sql_deliverable_location_match()
+    deliv_status = _sql_deliverable_status_loaded()
+    with engine.connect() as conn:
+        rows = conn.execute(
+            _sql_text(
+                f"""
+                SELECT
+                  d.trans_id::text,
+                  d.file_name,
+                  d.created_at,
+                  COALESCE(d.payload->>'deliverable_type', '') AS deliverable_type,
+                  COALESCE(d.payload->'worksheets', '[]'::jsonb) AS worksheets,
+                  COALESCE(
+                    NULLIF(d.payload->>'loc_index', ''),
+                    (
+                      SELECT l.loc_index
+                      FROM tbl_deliv_job_trans dj
+                      JOIN dim_loc l ON l.loc_id = dj.loc_id
+                      WHERE dj.trans_id = d.trans_id
+                      ORDER BY dj.created_at ASC NULLS LAST, dj.job_txn_id ASC
+                      LIMIT 1
+                    ),
+                    ''
+                  ) AS resolved_loc_index
+                FROM dim_job_trans d
+                INNER JOIN dim_proj p ON p.proj_id = d.proj_id
+                WHERE p.proj_id = :proj_id
+                  AND d.trans_type = 'source_file'
+                  AND d.source = 'deliverable'
+                  AND {deliv_status}
+                  AND {deliv_location_match}
+                ORDER BY d.created_at DESC
+                LIMIT :row_limit
+                """
+            ),
+            {
+                "proj_id": proj_id,
+                "loc_id": loc_id,
+                "loc_index": loc_index,
+                "include_all_locations": include_all_locations,
+                "row_limit": _ANALYTICS_EXPLORER_RECENT_FILE_LIMIT,
+            },
+        ).fetchall()
+
+        files: list[dict[str, Any]] = []
+        fetch_loc_id = None if include_all_locations else str(loc_id)
+        for trans_id, file_name, created_at, deliverable_type, worksheets_raw, resolved_loc_index in rows:
+            db_rows = fetch_deliverable_analytics_rows(
+                conn,
+                trans_id=str(trans_id),
+                loc_id=fetch_loc_id,
+                loc_index=loc_index,
+            )
+            payload_ws = worksheets_raw if isinstance(worksheets_raw, list) else []
+            payload_ws = [str(ws).strip() for ws in payload_ws if str(ws or "").strip()]
+            worksheets = worksheets_for_rows(db_rows, fallback=payload_ws)
+            files.append(
+                {
+                    "trans_id": str(trans_id),
+                    "file_name": str(file_name or ""),
+                    "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+                    "deliv_type_name": str(deliverable_type or "").strip() or None,
+                    "loc_index": str(resolved_loc_index or loc_index or "").strip(),
+                    "worksheets": worksheets,
+                    "kind": row_kind(db_rows),
+                    "rows": db_rows,
+                }
+            )
+    return {"ok": True, "files": files, "source": "deliverable"}
+
+
 def _bt_plottable_source_file_versions(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
     """Every BT CSV source-file version (newest first) within the Flowed/csv-first scope."""
     versions: list[dict[str, Any]] = []
@@ -438,7 +589,7 @@ def _bt_dashboard_payload(
         file_name_match = _sql_filename_matches_loc_index("d.file_name")
         object_name_match = _sql_filename_matches_loc_index("d.payload->>'object_name'")
         rows = conn.execute(
-            text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+            _sql_text(
                 f"""
                 SELECT
                   COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
@@ -497,7 +648,7 @@ def _bt_all_locations_payload(*, project_code: str, proj_id: Any) -> dict[str, A
         return {"ok": False, "files": [], "error": "Database is not configured."}
     with engine.connect() as conn:
         rows = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT
                   COALESCE(d.payload->>'object_name', d.file_name) AS object_name,
@@ -575,6 +726,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
     location_id = str(body.location_id or "").strip()
     include_all_locations = bool(body.include_all_locations)
     include_all_direction_files = bool(body.include_all_direction_files)
+    source_scope = "deliverable" if str(body.source_scope or "").strip().lower() == "deliverable" else "raw"
     engine = get_engine()
     if engine is None:
         raise HTTPException(status_code=500, detail="Database is not configured.")
@@ -591,17 +743,27 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
             loc_index=loc_index,
         )
 
+    if source_scope == "deliverable":
+        available_sources = [s for s in available_sources if _normalize_source(s) == "deliverable"]
+    else:
+        available_sources = [s for s in available_sources if _normalize_source(s) != "deliverable"]
+
     available_upload_types = _available_upload_types_from_sources(available_sources)
 
-    if "trj" in available_upload_types:
+    empty_raw = {"ok": False, "files": [], "results": [], "error": "Raw-file analytics are not included in deliverable search."}
+    empty_deliv = {"ok": False, "files": [], "error": "Deliverable analytics are not included in raw-file search."}
+
+    if source_scope == "raw" and "trj" in available_upload_types:
         try:
             trj = validate_latest_trj_job_trans(project_code=project_code, location_id=loc_index)
         except Exception as exc:
             trj = {"ok": False, "results": [], "error": f"TRJ analytics lookup failed: {exc}"}
-    else:
+    elif source_scope == "raw":
         trj = {"ok": False, "results": [], "error": "No TRJ source data found for this project/location."}
+    else:
+        trj = {**empty_raw, "results": []}
 
-    if "metrocount" in available_upload_types:
+    if source_scope == "raw" and "metrocount" in available_upload_types:
         try:
             metrocount = _metrocount_dashboard_payload(
                 proj_id=proj_id,
@@ -612,10 +774,12 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
             )
         except Exception as exc:
             metrocount = {"ok": False, "files": [], "error": f"Metrocount analytics lookup failed: {exc}"}
-    else:
+    elif source_scope == "raw":
         metrocount = {"ok": False, "files": [], "error": "No Metrocount source data found for this project/location."}
+    else:
+        metrocount = {k: empty_raw[k] for k in ("ok", "files", "error")}
 
-    if "bt" in available_upload_types:
+    if source_scope == "raw" and "bt" in available_upload_types:
         try:
             bt = _bt_dashboard_payload(
                 project_code=project_code,
@@ -626,8 +790,25 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
             )
         except Exception as exc:
             bt = {"ok": False, "files": [], "error": f"BT analytics lookup failed: {exc}"}
-    else:
+    elif source_scope == "raw":
         bt = {"ok": False, "files": [], "error": "No BT CSV source data found for this project/location."}
+    else:
+        bt = {k: empty_raw[k] for k in ("ok", "files", "error")}
+
+    if source_scope == "deliverable" and "deliverable" in available_upload_types:
+        try:
+            deliverable = _deliverable_dashboard_payload(
+                proj_id=proj_id,
+                loc_id=loc_id,
+                loc_index=loc_index,
+                include_all_locations=include_all_locations,
+            )
+        except Exception as exc:
+            deliverable = {"ok": False, "files": [], "error": f"Deliverable analytics lookup failed: {exc}"}
+    elif source_scope == "deliverable":
+        deliverable = {"ok": False, "files": [], "error": "No deliverable source data found for this project/location."}
+    else:
+        deliverable = empty_deliv
 
     return AnalyticsSearchResponse(
         project_id=project_code,
@@ -637,6 +818,7 @@ def search_analytics_dashboard(body: AnalyticsSearchRequest) -> AnalyticsSearchR
         trj=trj,
         metrocount=metrocount,
         bt=bt,
+        deliverable=deliverable,
     )
 
 
@@ -714,7 +896,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
 
     with engine.connect() as conn:
         project_row = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT p.proj_id, p.project_code
                 FROM dim_proj p
@@ -728,7 +910,7 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
             raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found.")
 
         rows = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT
                   l.loc_id::text AS loc_id,
@@ -795,7 +977,7 @@ def get_bt_all_flow(project_id: str) -> dict[str, Any]:
 
     with engine.connect() as conn:
         project_row = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT p.proj_id, p.project_code
                 FROM dim_proj p
@@ -825,7 +1007,7 @@ def get_metrocount_raw_file(trans_id: str) -> McRawFileResponse:
         raise HTTPException(status_code=503, detail="Database is not configured.")
     with engine.connect() as conn:
         row = conn.execute(
-            text(
+            _sql_text(
                 """
                 SELECT
                   d.trans_id::text,

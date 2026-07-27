@@ -38,7 +38,6 @@ _DELIVERABLE_TABLES = (
     "dim_deliv_direction",
     "dim_deliv_bin_type",
     "dim_deliv_interval_type",
-    "dim_deliv_type",
 )
 
 # Generic id -> named PK columns (legacy SQLAlchemy default column names).
@@ -115,6 +114,190 @@ def column_exists(conn: Connection, table: str, column: str, schema: str | None 
             {"schema": schema, "table": table, "column": column},
         ).scalar()
     )
+
+
+def column_udt_name(conn: Connection, table: str, column: str, schema: str | None = None) -> str | None:
+    schema = schema or schema_name()
+    row = conn.execute(
+        text(
+            """
+            SELECT udt_name
+            FROM information_schema.columns
+            WHERE table_schema = :schema
+              AND table_name = :table
+              AND column_name = :column
+            """
+        ),
+        {"schema": schema, "table": table, "column": column},
+    ).first()
+    return str(row[0]) if row else None
+
+
+def _drop_fk_on_column(conn: Connection, *, schema: str, table: str, column: str) -> None:
+    rows = conn.execute(
+        text(
+            """
+            SELECT c.conname
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            JOIN pg_attribute a
+              ON a.attrelid = c.conrelid
+             AND a.attnum = ANY (c.conkey)
+            WHERE n.nspname = :schema
+              AND t.relname = :table
+              AND c.contype = 'f'
+              AND a.attname = :column
+            """
+        ),
+        {"schema": schema, "table": table, "column": column},
+    ).fetchall()
+    qtable = _qname(schema, table)
+    for (conname,) in rows:
+        conn.execute(text(f"ALTER TABLE {qtable} DROP CONSTRAINT IF EXISTS {_ident(conname)}"))  # nosemgrep: avoid-sqlalchemy-text
+
+
+def _drop_count_data_audit_triggers(conn: Connection, *, schema: str) -> None:
+    triggers = (
+        ("dim_deliv_job_trans", "trg_audit_dim_deliv_job_trans"),
+        ("tbl_deliv_job_trans", "trg_audit_tbl_deliv_job_trans"),
+        ("dim_deliv_movement", "trg_audit_dim_deliv_movement"),
+        ("dim_deliv_class", "trg_audit_dim_deliv_class"),
+        ("dim_deliv_metric", "trg_audit_dim_deliv_metric"),
+        ("tbl_deliv_object", "trg_audit_tbl_deliv_object"),
+    )
+    for table, trigger_name in triggers:
+        if table_exists(conn, table, schema):
+            conn.execute(
+                text(f"DROP TRIGGER IF EXISTS {_ident(trigger_name)} ON {_qname(schema, table)}")  # nosemgrep: avoid-sqlalchemy-text
+            )
+
+
+def _upgrade_dim_pk_to_uuid(
+    conn: Connection,
+    *,
+    schema: str,
+    dim_table: str,
+    pk_col: str,
+) -> None:
+    if not table_exists(conn, dim_table, schema):
+        return
+    if column_udt_name(conn, dim_table, pk_col, schema) == "uuid":
+        return
+
+    qdim = _qname(schema, dim_table)
+    qfact = _qname(schema, "tbl_deliv_object")
+    tmp_pk = f"{pk_col}_uuid"
+    print(f"[schema] Upgrading {dim_table}.{pk_col} to UUID", flush=True)
+
+    conn.execute(text(f"ALTER TABLE {qdim} ADD COLUMN IF NOT EXISTS {_ident(tmp_pk)} UUID"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"UPDATE {qdim} SET {_ident(tmp_pk)} = gen_random_uuid() WHERE {_ident(tmp_pk)} IS NULL"))  # nosemgrep: avoid-sqlalchemy-text
+
+    if table_exists(conn, "tbl_deliv_object", schema) and column_exists(
+        conn, "tbl_deliv_object", pk_col, schema
+    ):
+        conn.execute(text(f"ALTER TABLE {qfact} ADD COLUMN IF NOT EXISTS {_ident(tmp_pk)} UUID"))  # nosemgrep: avoid-sqlalchemy-text
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"""
+                UPDATE {qfact} f
+                SET {_ident(tmp_pk)} = d.{_ident(tmp_pk)}
+                FROM {qdim} d
+                WHERE f.{_ident(pk_col)} = d.{_ident(pk_col)}
+                """
+            )
+        )
+        _drop_fk_on_column(conn, schema=schema, table="tbl_deliv_object", column=pk_col)
+        conn.execute(text(f"ALTER TABLE {qfact} DROP COLUMN IF EXISTS {_ident(pk_col)}"))  # nosemgrep: avoid-sqlalchemy-text
+        conn.execute(text(f"ALTER TABLE {qfact} RENAME COLUMN {_ident(tmp_pk)} TO {_ident(pk_col)}"))  # nosemgrep: avoid-sqlalchemy-text
+
+    conn.execute(text(f"ALTER TABLE {qdim} DROP CONSTRAINT IF EXISTS {_ident(f'{dim_table}_pkey')}"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qdim} DROP COLUMN IF EXISTS {_ident(pk_col)}"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qdim} RENAME COLUMN {_ident(tmp_pk)} TO {_ident(pk_col)}"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qdim} ALTER COLUMN {_ident(pk_col)} SET DEFAULT gen_random_uuid()"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qdim} ALTER COLUMN {_ident(pk_col)} SET NOT NULL"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qdim} ADD PRIMARY KEY ({_ident(pk_col)})"))  # nosemgrep: avoid-sqlalchemy-text
+
+    if table_exists(conn, "tbl_deliv_object", schema) and column_exists(
+        conn, "tbl_deliv_object", pk_col, schema
+    ):
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"""
+                ALTER TABLE {qfact}
+                ADD CONSTRAINT {_ident(f'tbl_deliv_object_{pk_col}_fkey')}
+                FOREIGN KEY ({_ident(pk_col)}) REFERENCES {qdim} ({_ident(pk_col)})
+                """
+            )
+        )
+
+
+def _upgrade_fact_pk_to_uuid(conn: Connection, *, schema: str) -> None:
+    table = "tbl_deliv_object"
+    if not table_exists(conn, table, schema):
+        return
+    pk_col = "trans_obj_id" if column_exists(conn, table, "trans_obj_id", schema) else "fact_id"
+    if column_udt_name(conn, table, pk_col, schema) == "uuid":
+        return
+
+    qfact = _qname(schema, table)
+    print(f"[schema] Upgrading tbl_deliv_object.{pk_col} to UUID", flush=True)
+    tmp = f"{pk_col}_uuid"
+    conn.execute(text(f"ALTER TABLE {qfact} ADD COLUMN IF NOT EXISTS {_ident(tmp)} UUID"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"UPDATE {qfact} SET {_ident(tmp)} = gen_random_uuid() WHERE {_ident(tmp)} IS NULL"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qfact} DROP CONSTRAINT IF EXISTS {_ident('tbl_deliv_object_pkey')}"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qfact} DROP COLUMN IF EXISTS {_ident(pk_col)}"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qfact} RENAME COLUMN {_ident(tmp)} TO {_ident(pk_col)}"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qfact} ALTER COLUMN {_ident(pk_col)} SET DEFAULT gen_random_uuid()"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qfact} ALTER COLUMN {_ident(pk_col)} SET NOT NULL"))  # nosemgrep: avoid-sqlalchemy-text
+    conn.execute(text(f"ALTER TABLE {qfact} ADD PRIMARY KEY ({_ident(pk_col)})"))  # nosemgrep: avoid-sqlalchemy-text
+
+
+_COUNT_DATA_VIEW_NAMES = (
+    "v_fact_traceability",
+    "v_fact_with_interval_end",
+    "v_study_period",
+    "v_movement_parsed",
+    "v_class_heavy",
+)
+
+
+def _drop_count_data_views(conn: Connection, *, schema: str) -> None:
+    for view_name in _COUNT_DATA_VIEW_NAMES:
+        conn.execute(text(f"DROP VIEW IF EXISTS {_qname(schema, view_name)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
+
+
+def _drop_deliv_audit_log(conn: Connection, *, schema: str) -> None:
+    """Remove deliverable audit log + triggers (no longer used)."""
+    _drop_count_data_audit_triggers(conn, schema=schema)
+    for table in ("tbl_deliv_audit_log", "tbl_audit_log", "audit_log"):
+        if table_exists(conn, table, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
+            print(f"[schema] Dropped {schema}.{table}", flush=True)
+    # Audit helper functions are unused after audit log removal
+    for fn in ("fn_audit_trigger",):
+        conn.execute(text(f"DROP FUNCTION IF EXISTS {_qname(schema, fn)}() CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
+
+
+def _migrate_count_data_integer_ids_to_uuid(conn: Connection, *, schema: str) -> None:
+    movement_table = "dim_deliv_movement" if table_exists(conn, "dim_deliv_movement", schema) else "dim_movement"
+    if not table_exists(conn, movement_table, schema):
+        return
+    if column_udt_name(conn, movement_table, "movement_id", schema) == "uuid":
+        return
+
+    print("[schema] Migrating count-data integer/bigint IDs to UUID...", flush=True)
+    _drop_count_data_views(conn, schema=schema)
+    _drop_count_data_audit_triggers(conn, schema=schema)
+
+    for dim_table, pk_col in (
+        ("dim_deliv_metric", "metric_id"),
+        ("dim_deliv_movement", "movement_id"),
+        ("dim_deliv_class", "class_id"),
+    ):
+        _upgrade_dim_pk_to_uuid(conn, schema=schema, dim_table=dim_table, pk_col=pk_col)
+
+    _upgrade_fact_pk_to_uuid(conn, schema=schema)
 
 
 def primary_key_columns(conn: Connection, table: str, schema: str | None = None) -> list[str]:
@@ -710,6 +893,593 @@ def ensure_deliverable_schema(
     seed_deliverable_dimensions(conn, schema=schema)
 
 
+_COUNT_DATA_TABLES = (
+    "tbl_deliv_assets",
+    "tbl_deliv_object",
+    "tbl_deliv_job_trans",
+)
+
+# Parallel dim mirrors retired when deliverables share raw upload dims / dim_job_trans.
+_DELIV_PARALLEL_DIM_TABLES = (
+    "dim_deliv_job_trans",
+    "dim_deliv_loc",
+    "dim_deliv_proj",
+    "dim_deliv_client_info",
+    "dim_deliv_zone",
+    "dim_deliv_vehicle_type",
+)
+
+# Legacy / previous count-data names → deliv_ parallel naming (safe rename when old tables still exist).
+_COUNT_DATA_RENAMES = (
+    ("ingest_log", "dim_deliv_job_trans"),
+    ("tbl_ingest_log", "dim_deliv_job_trans"),
+    ("dim_study", "tbl_deliv_job_trans"),
+    ("fact_count_observation", "tbl_deliv_object"),
+    ("tbl_count_observation", "tbl_deliv_object"),
+    ("tbl_deliv_trans_object", "tbl_deliv_object"),
+    ("dim_movement", "dim_deliv_movement"),
+    ("dim_class", "dim_deliv_class"),
+    ("dim_metric", "dim_deliv_metric"),
+    ("audit_log", "tbl_deliv_audit_log"),
+    ("tbl_audit_log", "tbl_deliv_audit_log"),
+    ("tbl_deliv_supplemental", "tbl_deliv_assets"),
+    ("dim_deliv_assets", "tbl_deliv_assets"),
+)
+
+
+def _rename_count_data_legacy_tables(conn: Connection, *, schema: str) -> None:
+    """Rename legacy/previous deliverable tables to dim_deliv_* / tbl_deliv_* names.
+
+    SQLAlchemy create_all may create empty target tables first; if so, drop the empty
+    target and rename the legacy table that still holds data.
+    """
+    for old_name, new_name in _COUNT_DATA_RENAMES:
+        old_exists = table_exists(conn, old_name, schema)
+        new_exists = table_exists(conn, new_name, schema)
+        if not old_exists:
+            continue
+        if new_exists:
+            new_count = conn.execute(text(f'SELECT COUNT(*) FROM {_qname(schema, new_name)}')).scalar()  # nosemgrep: avoid-sqlalchemy-text
+            old_count = conn.execute(text(f'SELECT COUNT(*) FROM {_qname(schema, old_name)}')).scalar()  # nosemgrep: avoid-sqlalchemy-text
+            if int(new_count or 0) == 0 and int(old_count or 0) >= 0:
+                # Drop empty new table (and dependent views) so rename can proceed.
+                _drop_count_data_views(conn, schema=schema)
+                conn.execute(text(f'DROP TABLE {_qname(schema, new_name)} CASCADE'))  # nosemgrep: avoid-sqlalchemy-text
+                print(f"[schema] Dropped empty {schema}.{new_name} to allow rename from {old_name}", flush=True)
+            else:
+                print(
+                    f"[schema] Keeping {schema}.{new_name} (rows={new_count}); "
+                    f"legacy {old_name} still present (rows={old_count}) - drop manually if unused.",
+                    flush=True,
+                )
+                continue
+        conn.execute(
+            text(f'ALTER TABLE {_qname(schema, old_name)} RENAME TO "{new_name}"')  # nosemgrep: avoid-sqlalchemy-text
+        )
+        print(f"[schema] Renamed {schema}.{old_name} -> {new_name}", flush=True)
+
+
+def _deliv_core_tables_need_rebuild(conn: Connection, *, schema: str) -> bool:
+    """True when deliverable tables still use retired dim_deliv_* or wrong FKs."""
+    for legacy_table in (
+        "dim_deliv_movement",
+        "dim_deliv_class",
+        "dim_deliv_metric",
+        *_DELIV_PARALLEL_DIM_TABLES,
+    ):
+        if table_exists(conn, legacy_table, schema):
+            return True
+
+    for table, audit_col in (
+        ("tbl_deliv_job_trans", "modified_at"),
+        ("tbl_deliv_job_trans", "modified_by"),
+    ):
+        if table_exists(conn, table, schema) and column_exists(conn, table, audit_col, schema):
+            return True
+
+    if table_exists(conn, "tbl_deliv_job_trans", schema):
+        for trj_col in (
+            "zone_index",
+            "trajectory_index",
+            "sequence_index",
+            "start_frame",
+            "end_frame",
+            "track_points_count",
+            "wheel_records_count",
+        ):
+            if column_exists(conn, "tbl_deliv_job_trans", trj_col, schema):
+                return True
+        # Must point at shared dim_job_trans (not retired dim_deliv_job_trans).
+        if _fk_targets_table(
+            conn, schema=schema, table="tbl_deliv_job_trans", column="trans_id", ref_table="dim_deliv_job_trans"
+        ):
+            return True
+        if _fk_targets_table(
+            conn, schema=schema, table="tbl_deliv_job_trans", column="loc_id", ref_table="dim_deliv_loc"
+        ):
+            return True
+        if not _fk_targets_table(
+            conn, schema=schema, table="tbl_deliv_job_trans", column="trans_id", ref_table="dim_job_trans"
+        ):
+            # Missing/wrong FK — rebuild once dim_job_trans exists.
+            if table_exists(conn, "dim_job_trans", schema):
+                return True
+
+    if table_exists(conn, "tbl_deliv_object", schema):
+        for legacy_col in ("obs_timestamp", "metric_id", "class_id", "movement_id", "confidence_value"):
+            if column_exists(conn, "tbl_deliv_object", legacy_col, schema):
+                return True
+        if column_exists(conn, "tbl_deliv_object", "vehicle_type_id", schema) and _fk_targets_table(
+            conn,
+            schema=schema,
+            table="tbl_deliv_object",
+            column="vehicle_type_id",
+            ref_table="dim_deliv_vehicle_type",
+        ):
+            return True
+
+    return False
+
+
+def _fk_targets_table(
+    conn: Connection,
+    *,
+    schema: str,
+    table: str,
+    column: str,
+    ref_table: str,
+) -> bool:
+    return bool(
+        conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                JOIN pg_attribute a
+                  ON a.attrelid = c.conrelid
+                 AND a.attnum = ANY (c.conkey)
+                JOIN pg_class rt ON rt.oid = c.confrelid
+                WHERE n.nspname = :schema
+                  AND t.relname = :table
+                  AND c.contype = 'f'
+                  AND a.attname = :column
+                  AND rt.relname = :ref_table
+                LIMIT 1
+                """
+            ),
+            {
+                "schema": schema,
+                "table": table,
+                "column": column,
+                "ref_table": ref_table,
+            },
+        ).scalar()
+    )
+
+
+def _drop_deliv_core_tables(conn: Connection, *, schema: str) -> None:
+    """Drop deliverable fact/dim tables (children first)."""
+    _drop_count_data_views(conn, schema=schema)
+    _drop_count_data_audit_triggers(conn, schema=schema)
+    for table in (
+        "tbl_deliv_assets",
+        "dim_deliv_assets",
+        "tbl_deliv_supplemental",
+        "tbl_deliv_object",
+        "tbl_deliv_job_trans",
+        "dim_deliv_type",
+        "dim_deliv_job_trans",
+        "dim_deliv_loc",
+        "dim_deliv_proj",
+        "dim_deliv_client_info",
+        "dim_deliv_zone",
+        "dim_deliv_vehicle_type",
+        "dim_deliv_movement",
+        "dim_deliv_class",
+        "dim_deliv_metric",
+        "tbl_deliv_audit_log",
+        "tbl_count_observation",
+        "dim_study",
+        "tbl_ingest_log",
+        "dim_movement",
+        "dim_class",
+        "dim_metric",
+        "tbl_audit_log",
+        "tbl_deliv_trans_object",
+    ):
+        if table_exists(conn, table, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
+            print(f"[schema] Dropped deliverable table {schema}.{table} for rebuild", flush=True)
+
+
+def _upgrade_deliv_assets_columns(conn: Connection, *, schema: str) -> None:
+    """Migrate tbl_deliv_assets (formerly dim_deliv_assets / tbl_deliv_supplemental) in place.
+
+    - Rename legacy PK column supplemental_id -> asset_id.
+    - Add proj_id (linked to dim_proj) and file_data (BYTEA, downloadable bytes).
+    - Drop the file_size_bytes column (size is now computed from file_data).
+    - Relax trans_id to nullable so standalone (no primary-in-batch) uploads work.
+    - Rename leftover dim_deliv_assets indexes/constraints to tbl_deliv_assets_*.
+    """
+    table = "tbl_deliv_assets"
+    if not table_exists(conn, table, schema):
+        return
+    qtable = _qname(schema, table)
+
+    if column_exists(conn, table, "supplemental_id", schema) and not column_exists(conn, table, "asset_id", schema):
+        conn.execute(text(f"ALTER TABLE {qtable} RENAME COLUMN supplemental_id TO asset_id"))  # nosemgrep: avoid-sqlalchemy-text
+        print(f"[schema] Renamed {schema}.{table}.supplemental_id -> asset_id", flush=True)
+
+    if not column_exists(conn, table, "proj_id", schema):
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"""
+                ALTER TABLE {qtable} ADD COLUMN IF NOT EXISTS proj_id UUID
+                REFERENCES {_qname(schema, "dim_proj")} (proj_id) ON DELETE SET NULL
+                """
+            )
+        )
+        print(f"[schema] Added {schema}.{table}.proj_id", flush=True)
+
+    if not column_exists(conn, table, "file_data", schema):
+        conn.execute(text(f"ALTER TABLE {qtable} ADD COLUMN IF NOT EXISTS file_data BYTEA"))  # nosemgrep: avoid-sqlalchemy-text
+        print(f"[schema] Added {schema}.{table}.file_data", flush=True)
+
+    if column_exists(conn, table, "file_size_bytes", schema):
+        conn.execute(text(f"ALTER TABLE {qtable} DROP COLUMN IF EXISTS file_size_bytes"))  # nosemgrep: avoid-sqlalchemy-text
+        print(f"[schema] Dropped {schema}.{table}.file_size_bytes", flush=True)
+
+    if column_exists(conn, table, "trans_id", schema):
+        conn.execute(text(f"ALTER TABLE {qtable} ALTER COLUMN trans_id DROP NOT NULL"))  # nosemgrep: avoid-sqlalchemy-text
+
+    # Backfill proj_id from the linked dim_job_trans row where possible.
+    if column_exists(conn, table, "trans_id", schema) and table_exists(conn, "dim_job_trans", schema):
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"""
+                UPDATE {qtable} AS a
+                SET proj_id = j.proj_id
+                FROM {_qname(schema, "dim_job_trans")} AS j
+                WHERE a.trans_id = j.trans_id AND a.proj_id IS NULL
+                """
+            )
+        )
+
+    for old_idx, new_idx in (
+        ("idx_dim_deliv_assets_trans_id", "idx_tbl_deliv_assets_trans_id"),
+        ("idx_dim_deliv_assets_proj_id", "idx_tbl_deliv_assets_proj_id"),
+        ("idx_dim_deliv_assets_file_hash", "idx_tbl_deliv_assets_file_hash"),
+    ):
+        old_exists = conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_class i
+                JOIN pg_namespace n ON n.oid = i.relnamespace
+                WHERE n.nspname = :schema
+                  AND i.relkind = 'i'
+                  AND i.relname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": old_idx},
+        ).scalar()
+        if not old_exists:
+            continue
+        new_exists = conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_class i
+                JOIN pg_namespace n ON n.oid = i.relnamespace
+                WHERE n.nspname = :schema
+                  AND i.relkind = 'i'
+                  AND i.relname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": new_idx},
+        ).scalar()
+        if new_exists:
+            conn.execute(text(f"DROP INDEX IF EXISTS {_qname(schema, old_idx)}"))  # nosemgrep: avoid-sqlalchemy-text
+            print(f"[schema] Dropped duplicate legacy index {schema}.{old_idx}", flush=True)
+            continue
+        conn.execute(
+            text(f'ALTER INDEX {_qname(schema, old_idx)} RENAME TO {_ident(new_idx)}')  # nosemgrep: avoid-sqlalchemy-text
+        )
+        print(f"[schema] Renamed index {schema}.{old_idx} -> {new_idx}", flush=True)
+
+    for old_con, new_con in (
+        ("dim_deliv_assets_trans_id_fkey", "tbl_deliv_assets_trans_id_fkey"),
+        ("dim_deliv_assets_proj_id_fkey", "tbl_deliv_assets_proj_id_fkey"),
+        ("tbl_deliv_supplemental_trans_id_fkey", "tbl_deliv_assets_trans_id_fkey"),
+        ("tbl_deliv_supplemental_proj_id_fkey", "tbl_deliv_assets_proj_id_fkey"),
+    ):
+        old_exists = conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_constraint c
+                JOIN pg_namespace n ON n.oid = c.connamespace
+                WHERE n.nspname = :schema
+                  AND c.conname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": old_con},
+        ).scalar()
+        if not old_exists:
+            continue
+        new_exists = conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_constraint c
+                JOIN pg_namespace n ON n.oid = c.connamespace
+                WHERE n.nspname = :schema
+                  AND c.conname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": new_con},
+        ).scalar()
+        if new_exists:
+            continue
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"ALTER TABLE {qtable} RENAME CONSTRAINT {_ident(old_con)} TO {_ident(new_con)}"
+            )
+        )
+        print(f"[schema] Renamed constraint {schema}.{old_con} -> {new_con}", flush=True)
+
+
+def _upgrade_deliv_fact_columns(conn: Connection, *, schema: str) -> None:
+    """Add missing deliverable fact columns; FKs target shared raw dims."""
+    q_vehicle = _qname(schema, "dim_vehicle_type")
+
+    if table_exists(conn, "tbl_deliv_object", schema) and column_exists(conn, "tbl_deliv_object", "types", schema):
+        conn.execute(text(f"ALTER TABLE {_qname(schema, 'tbl_deliv_object')} DROP COLUMN IF EXISTS types"))  # nosemgrep: avoid-sqlalchemy-text
+        print(f"[schema] Dropped {schema}.tbl_deliv_object.types", flush=True)
+
+    column_defs: list[tuple[str, str, str]] = [
+        ("tbl_deliv_job_trans", "payload", "TEXT"),
+        ("tbl_deliv_job_trans", "created_by", "TEXT"),
+        ("tbl_deliv_job_trans", "created_at", "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"),
+        ("tbl_deliv_object", "entry_name", "TEXT"),
+        ("tbl_deliv_object", "exit_name", "TEXT"),
+        ("tbl_deliv_object", "movement", "TEXT"),
+        ("tbl_deliv_object", "speed", "DOUBLE PRECISION"),
+    ]
+    for table, column, ddl in column_defs:
+        if table_exists(conn, table, schema) and not column_exists(conn, table, column, schema):
+            conn.execute(
+                text(f"ALTER TABLE {_qname(schema, table)} ADD COLUMN IF NOT EXISTS {_ident(column)} {ddl}")  # nosemgrep: avoid-sqlalchemy-text
+            )
+            print(f"[schema] Added {schema}.{table}.{column}", flush=True)
+
+    if (
+        table_exists(conn, "tbl_deliv_object", schema)
+        and table_exists(conn, "dim_vehicle_type", schema)
+        and not column_exists(conn, "tbl_deliv_object", "vehicle_type_id", schema)
+    ):
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"""
+                ALTER TABLE {_qname(schema, "tbl_deliv_object")}
+                ADD COLUMN IF NOT EXISTS vehicle_type_id UUID
+                REFERENCES {q_vehicle} (vehicle_type_id) ON DELETE SET NULL
+                """
+            )
+        )
+        print(f"[schema] Added {schema}.tbl_deliv_object.vehicle_type_id -> dim_vehicle_type", flush=True)
+
+
+def ensure_count_data_schema(conn: Connection, *, schema: str | None = None) -> None:
+    """Deliverable facts sharing dim_job_trans + raw dims (proj/loc/vehicle_type)."""
+    schema = schema or schema_name()
+    conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+    _rename_count_data_legacy_tables(conn, schema=schema)
+
+    _drop_count_data_views(conn, schema=schema)
+    _drop_deliv_audit_log(conn, schema=schema)
+
+    if _deliv_core_tables_need_rebuild(conn, schema=schema):
+        print(
+            "[schema] Rebuilding deliverable tables onto shared dim_job_trans",
+            flush=True,
+        )
+        _drop_deliv_core_tables(conn, schema=schema)
+
+    # Drop any leftover parallel dim mirrors (including retired dim_deliv_job_trans / type catalog).
+    for table in (*_DELIV_PARALLEL_DIM_TABLES, "dim_deliv_type"):
+        if table_exists(conn, table, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
+            print(f"[schema] Dropped retired parallel dim {schema}.{table}", flush=True)
+
+    conn.execute(
+        text(  # nosemgrep: avoid-sqlalchemy-text
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_deliv_job_trans")} (
+                job_txn_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                trans_id UUID NOT NULL REFERENCES {_qname(schema, "dim_job_trans")} (trans_id) ON DELETE CASCADE,
+                loc_id UUID REFERENCES {_qname(schema, "dim_loc")} (loc_id) ON DELETE SET NULL,
+                interval_start TIMESTAMPTZ,
+                payload TEXT,
+                created_by TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+    )
+    conn.execute(
+        text(  # nosemgrep: avoid-sqlalchemy-text
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_deliv_object")} (
+                trans_obj_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                job_txn_id UUID NOT NULL REFERENCES {_qname(schema, "tbl_deliv_job_trans")} (job_txn_id) ON DELETE CASCADE,
+                entry_name TEXT,
+                exit_name TEXT,
+                movement TEXT,
+                vehicle_type_id UUID REFERENCES {_qname(schema, "dim_vehicle_type")} (vehicle_type_id) ON DELETE SET NULL,
+                count_value INT,
+                speed DOUBLE PRECISION
+            )
+            """
+        )
+    )
+    conn.execute(
+        text(  # nosemgrep: avoid-sqlalchemy-text
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_deliv_assets")} (
+                asset_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                proj_id UUID REFERENCES {_qname(schema, "dim_proj")} (proj_id) ON DELETE SET NULL,
+                trans_id UUID REFERENCES {_qname(schema, "dim_job_trans")} (trans_id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_ext TEXT,
+                content_type TEXT,
+                file_hash TEXT,
+                file_data BYTEA,
+                payload JSONB,
+                created_by TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+    )
+
+    _upgrade_deliv_fact_columns(conn, schema=schema)
+    _upgrade_deliv_assets_columns(conn, schema=schema)
+
+    for stmt in (
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_job_trans_trans_id ON {_qname(schema, 'tbl_deliv_job_trans')} (trans_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_job_trans_loc_id ON {_qname(schema, 'tbl_deliv_job_trans')} (loc_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_job_trans_interval ON {_qname(schema, 'tbl_deliv_job_trans')} (interval_start)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_job_txn_id ON {_qname(schema, 'tbl_deliv_object')} (job_txn_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_movement ON {_qname(schema, 'tbl_deliv_object')} (movement)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_vehicle_type_id ON {_qname(schema, 'tbl_deliv_object')} (vehicle_type_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_assets_trans_id ON {_qname(schema, 'tbl_deliv_assets')} (trans_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_assets_proj_id ON {_qname(schema, 'tbl_deliv_assets')} (proj_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_assets_file_hash ON {_qname(schema, 'tbl_deliv_assets')} (file_hash)",
+    ):
+        conn.execute(text(stmt))  # nosemgrep: avoid-sqlalchemy-text
+
+    _ensure_deliv_shared_dim_fks(conn, schema=schema)
+
+
+def _fk_on_column_exists(conn: Connection, *, schema: str, table: str, column: str) -> bool:
+    return bool(
+        conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                JOIN pg_attribute a
+                  ON a.attrelid = c.conrelid
+                 AND a.attnum = ANY (c.conkey)
+                WHERE n.nspname = :schema
+                  AND t.relname = :table
+                  AND c.contype = 'f'
+                  AND a.attname = :column
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "table": table, "column": column},
+        ).scalar()
+    )
+
+
+def _ensure_deliv_shared_dim_fks(conn: Connection, *, schema: str) -> None:
+    """Wire deliverable fact tables to shared dim_job_trans / dim_loc / dim_vehicle_type."""
+    fks = (
+        (
+            "tbl_deliv_job_trans",
+            "trans_id",
+            "tbl_deliv_job_trans_trans_id_fkey",
+            "dim_job_trans",
+            "trans_id",
+            "CASCADE",
+        ),
+        (
+            "tbl_deliv_job_trans",
+            "loc_id",
+            "tbl_deliv_job_trans_loc_id_fkey",
+            "dim_loc",
+            "loc_id",
+            "SET NULL",
+        ),
+        (
+            "tbl_deliv_object",
+            "vehicle_type_id",
+            "tbl_deliv_object_vehicle_type_id_fkey",
+            "dim_vehicle_type",
+            "vehicle_type_id",
+            "SET NULL",
+        ),
+        (
+            "tbl_deliv_assets",
+            "trans_id",
+            "tbl_deliv_assets_trans_id_fkey",
+            "dim_job_trans",
+            "trans_id",
+            "CASCADE",
+        ),
+        (
+            "tbl_deliv_assets",
+            "proj_id",
+            "tbl_deliv_assets_proj_id_fkey",
+            "dim_proj",
+            "proj_id",
+            "SET NULL",
+        ),
+    )
+    for table, column, constraint, ref_table, ref_column, on_delete in fks:
+        if not table_exists(conn, table, schema):
+            continue
+        if not table_exists(conn, ref_table, schema):
+            continue
+        if not column_exists(conn, table, column, schema):
+            continue
+        if _fk_targets_table(conn, schema=schema, table=table, column=column, ref_table=ref_table):
+            continue
+        if _fk_on_column_exists(conn, schema=schema, table=table, column=column):
+            _drop_fk_on_column(conn, schema=schema, table=table, column=column)
+        print(
+            f"[schema] Adding FK {table}.{column} -> {ref_table}.{ref_column}",
+            flush=True,
+        )
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"""
+                ALTER TABLE {_qname(schema, table)}
+                ADD CONSTRAINT {_ident(constraint)}
+                FOREIGN KEY ({_ident(column)})
+                REFERENCES {_qname(schema, ref_table)} ({_ident(ref_column)})
+                ON DELETE {on_delete}
+                """
+            )
+        )
+
+
+def drop_legacy_tbl_deliverable_schema(conn: Connection, *, schema: str | None = None) -> None:
+    """Remove superseded tbl_deliverable / dim_deliv_* tables (replaced by count-data star schema)."""
+    schema = schema or schema_name()
+    for table in (
+        *_DELIVERABLE_TABLES,
+        "dim_deliv_type",
+        "dim_deliv_interval_type",
+        "dim_deliv_direction",
+        "dim_deliv_bin_type",
+        "dim_deliv_interval",
+    ):
+        if table_exists(conn, table, schema):
+            conn.execute(text(f"DROP TABLE {_qname(schema, table)} CASCADE"))  # nosemgrep: avoid-sqlalchemy-text
+            print(f"[schema] Dropped legacy deliverable table {schema}.{table}", flush=True)
+
+
 def drop_legacy_json_export_chunk_tables(conn: Connection, *, schema: str | None = None) -> None:
     """Remove deprecated chunk tracking tables (state now lives in dim_job_trans.payload)."""
     schema = schema or schema_name()
@@ -790,10 +1560,25 @@ def print_deliverable_schema_summary(
     schema: str | None = None,
 ) -> None:
     schema = schema or schema_name()
-    tables = [t for t in _DELIVERABLE_TABLES if table_exists(conn, t, schema)]
+    count_tables = [
+        t
+        for t in (
+            "dim_job_trans",
+            "tbl_deliv_job_trans",
+            "tbl_deliv_object",
+            "tbl_deliv_assets",
+            "dim_proj",
+            "dim_loc",
+            "dim_zone",
+            "dim_client_info",
+            "dim_vehicle_type",
+            "tbl_proj_details",
+        )
+        if table_exists(conn, t, schema)
+    ]
     print(
-        f"[schema] deliverable tables in {schema} ({len(tables)}): "
-        + ", ".join(tables),
+        f"[schema] deliverable + shared dims in {schema} ({len(count_tables)}): "
+        + ", ".join(count_tables),
         flush=True,
     )
 
@@ -817,6 +1602,8 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
 
         rename_preserved_tables(conn, schema=schema)
         drop_legacy_json_export_chunk_tables(conn, schema=schema)
+        # Rename count-data tables before create_all so models don't create empty tbl_* shells.
+        _rename_count_data_legacy_tables(conn, schema=schema)
 
     print("[schema] Creating / updating tables from SQLAlchemy models...", flush=True)
     Base.metadata.create_all(bind=engine)
@@ -846,8 +1633,9 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
         seeded = ensure_vehicle_types_seeded(conn)
         print(f"[schema] Seeded {seeded} new dim_vehicle_type row(s).", flush=True)
 
-        print("[schema] Ensuring final deliverable schema...", flush=True)
-        ensure_deliverable_schema(conn, schema=schema)
+        print("[schema] Ensuring count-data star schema...", flush=True)
+        ensure_count_data_schema(conn, schema=schema)
+        drop_legacy_tbl_deliverable_schema(conn, schema=schema)
 
     with engine.connect() as conn:
         conn.execute(text(f'SET search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.

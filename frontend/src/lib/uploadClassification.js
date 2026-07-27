@@ -57,6 +57,17 @@ export function sanitizeProjectIdInput(value) {
   return String(value ?? "").replace(/[^\d-]/g, "");
 }
 
+/** Deliverable filename → `{ projectId: YY-NNNNNN, locationId: NNN }` (location optional). */
+export function parseDeliverableIdsFromFileName(fileName) {
+  const stem = getBaseName(String(fileName || "")).replace(/\.[^.]+$/i, "");
+  const match = stem.match(/(\d{2}-\d{6})(?:-(\d{1,4}))?/);
+  if (!match) return { projectId: "", locationId: "" };
+  return {
+    projectId: match[1],
+    locationId: match[2] ? match[2].padStart(3, "0") : "",
+  };
+}
+
 /** TRJ Project ID and Location / Custom ID: letters, numbers, and hyphens only. */
 export function isTrjIdInput(value) {
   const trimmed = String(value ?? "").trim();

@@ -1,0 +1,57 @@
+{
+  "id": "atr_volume_datetime",
+  "deliverable_type": "ATR Volume",
+  "priority": 66,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "date",
+    "time",
+    "count"
+  ],
+  "forbidden_headers": [
+    "movement",
+    "nbl",
+    "sbl",
+    "ebl",
+    "wbl",
+    "intid",
+    "class",
+    "fhwa1"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "date",
+      "time"
+    ],
+    "value": [
+      "count",
+      "volume",
+      "total"
+    ],
+    "direction": [
+      "direction",
+      "bound",
+      "approach"
+    ],
+    "lane": [
+      "lane",
+      "channel"
+    ],
+    "project_id": [
+      "project_id",
+      "project #",
+      "project id"
+    ],
+    "station_id": [
+      "station_id",
+      "site_id",
+      "count id",
+      "location id"
+    ],
+    "interval_min": [
+      "interval_min",
+      "interval_minutes"
+    ]
+  }
+}

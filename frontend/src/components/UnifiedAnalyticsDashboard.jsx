@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import McAnalytics from "./McAnalytics.jsx";
 import TrjAnalytics from "./TrjAnalytics.jsx";
+import DelivAnalytics from "./DelivAnalytics.jsx";
 import AnalyticsSearchForm from "./AnalyticsSearchForm.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import { fetchUnifiedAnalytics, fetchProjectLocations } from "../api/ops.js";
 import { validateTrjJobTransData } from "../api/upload.js";
+import { DELIVERABLE_ANALYTICS_EXPLORER_ENABLED } from "../lib/featureFlags.js";
 import { METROCOUNT_NO_PROJECT_ID } from "../lib/uploadConstants.js";
 import { buildTrjAnalyticsRows } from "../lib/trjAnalyticsRows.js";
 import { sanitizeTrjIdInput, buildBtDestinationPrefix, parseProjectInput } from "../lib/uploadClassification.js";
@@ -63,12 +65,14 @@ const TAB_META = {
   metrocount: { id: "metrocount", label: "Metrocount", badge: "MC" },
   trj: { id: "trj", label: "TRJ", badge: "TRJ" },
   bt: { id: "bt", label: "BT", badge: "BT" },
+  deliverable: { id: "deliverable", label: "Deliverable", badge: "DLV" },
 };
 
 export default function UnifiedAnalyticsDashboard({ d, theme }) {
   const [projectId, setProjectId] = useState("");
   const [projectIdNotApplicable, setProjectIdNotApplicable] = useState(false);
   const [locationId, setLocationId] = useState("");
+  const [sourceScope, setSourceScope] = useState("raw");
   const [activeTab, setActiveTab] = useState("metrocount");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -76,6 +80,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
   // "Uploaded At" history selections (null = latest upload).
   const [mcUploadedAt, setMcUploadedAt] = useState(null);
   const [btUploadedAt, setBtUploadedAt] = useState(null);
+  const [dlvUploadedAt, setDlvUploadedAt] = useState(null);
   const [trjRunSwitching, setTrjRunSwitching] = useState(false);
   const [locationOptions, setLocationOptions] = useState([]);
   const [locationOptionsLoading, setLocationOptionsLoading] = useState(false);
@@ -125,6 +130,11 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     return buildTrjAnalyticsRows(result?.trj);
   }, [result]);
 
+  const deliverableFiles = useMemo(() => {
+    if (!DELIVERABLE_ANALYTICS_EXPLORER_ENABLED) return [];
+    return Array.isArray(result?.deliverable?.files) ? result.deliverable.files : [];
+  }, [result]);
+
   // ── Upload history ("Uploaded At") per source ───────────────────────────────
   const mcSnapshots = useMemo(
     () => buildUploadSnapshots(metrocountRows.map((row) => row.createdAt)),
@@ -171,6 +181,23 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       }),
     };
   }, [result, btFiles, btSnapshots, btSelectedUploadedAt]);
+
+  const dlvSnapshots = useMemo(
+    () => buildUploadSnapshots(deliverableFiles.map((file) => file.created_at)),
+    [deliverableFiles],
+  );
+  const dlvSelectedUploadedAt = dlvUploadedAt && dlvSnapshots.some((s) => s.value === dlvUploadedAt)
+    ? dlvUploadedAt
+    : (dlvSnapshots[0]?.value ?? "");
+  const dlvVisibleFiles = useMemo(() => {
+    if (!dlvSnapshots.length) return deliverableFiles;
+    const snapshot = dlvSnapshots.find((s) => s.value === dlvSelectedUploadedAt) || dlvSnapshots[0];
+    return filterFilesAsOfSnapshot(deliverableFiles, {
+      nameOf: (file) => file.file_name || file.trans_id,
+      createdAtOf: (file) => file.created_at,
+      snapshotEpoch: snapshot.epoch,
+    });
+  }, [deliverableFiles, dlvSnapshots, dlvSelectedUploadedAt]);
 
   const trjRuns = useMemo(() => {
     const runs = Array.isArray(result?.trj?.available_runs)
@@ -232,12 +259,23 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         busy: false,
       };
     }
+    if (activeTab === "deliverable" && dlvSnapshots.length > 1) {
+      return {
+        badge: TAB_META.deliverable.badge,
+        value: dlvSelectedUploadedAt,
+        options: dlvSnapshots.map((s) => ({ value: s.value, label: s.label })),
+        onChange: setDlvUploadedAt,
+        busy: false,
+      };
+    }
     return null;
   })();
 
   const availableTabs = useMemo(() => {
     const serverTabs = Array.isArray(result?.available_upload_types)
-      ? result.available_upload_types.filter((tab) => tab in TAB_META)
+      ? result.available_upload_types.filter(
+          (tab) => tab in TAB_META && (tab !== "deliverable" || DELIVERABLE_ANALYTICS_EXPLORER_ENABLED),
+        )
       : [];
     if (serverTabs.length > 0) return serverTabs;
 
@@ -245,8 +283,9 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     if (metrocountRows.length > 0) fallback.push("metrocount");
     if (trjAnalyticsRows.length > 0) fallback.push("trj");
     if (result?.bt && !result.bt?.error) fallback.push("bt");
+    if (DELIVERABLE_ANALYTICS_EXPLORER_ENABLED && deliverableFiles.length > 0) fallback.push("deliverable");
     return fallback;
-  }, [result, metrocountRows, trjAnalyticsRows]);
+  }, [result, metrocountRows, trjAnalyticsRows, deliverableFiles.length]);
 
   useEffect(() => {
     if (!availableTabs.length) return;
@@ -286,6 +325,35 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
     if (next.trim()) {
       setLocationOptions([]);
     }
+  }
+
+  function onSourceScopeChange(next) {
+    const scope = next === "deliverable" ? "deliverable" : "raw";
+    if (scope === sourceScope) return;
+    setSourceScope(scope);
+    setResult(null);
+    setError("");
+    setActiveTab(scope === "deliverable" ? "deliverable" : "metrocount");
+    setMcUploadedAt(null);
+    setBtUploadedAt(null);
+    setDlvUploadedAt(null);
+  }
+
+  function onClear() {
+    searchAbortRef.current?.abort();
+    setProjectId("");
+    setProjectIdNotApplicable(false);
+    setLocationId("");
+    setLocationOptions([]);
+    setLocationOptionsProjectId("");
+    setResult(null);
+    setError("");
+    setActiveTab(sourceScope === "deliverable" ? "deliverable" : "metrocount");
+    setMcUploadedAt(null);
+    setBtUploadedAt(null);
+    setDlvUploadedAt(null);
+    setLoading(false);
+    setLocationOptionsLoading(false);
   }
 
   async function onSearch(overrides = {}) {
@@ -369,6 +437,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         {
           project_id: pid,
           location_id: lid,
+          source_scope: sourceScope,
           // Keep explorer aligned with the unified analytics backend:
           // include all direction files so Metrocount rows are not dropped by
           // narrow recent-file limits when source records exist.
@@ -380,6 +449,13 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
       setResult(payload);
       setMcUploadedAt(null);
       setBtUploadedAt(null);
+      setDlvUploadedAt(null);
+      const types = Array.isArray(payload?.available_upload_types) ? payload.available_upload_types : [];
+      if (sourceScope === "deliverable") {
+        setActiveTab("deliverable");
+      } else if (types.length && !types.includes(activeTab)) {
+        setActiveTab(types[0]);
+      }
     } catch (err) {
       if (isRequestCanceled(err) || controller.signal.aborted) return;
       setError(toGeneralWarning(err, "No analytics were found for this project/location."));
@@ -408,6 +484,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         onProjectIdNotApplicableChange={onProjectIdNotApplicableInput}
         onLocationIdChange={onLocationIdInput}
         onSearch={onSearch}
+        onClear={onClear}
         loading={loading}
         d={d}
         theme={theme}
@@ -423,7 +500,16 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
         }
         locationOptions={locationOptions}
         onSelectLocationOption={onSelectLocationOption}
-        notice="Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."
+        sourceScope={sourceScope}
+        onSourceScopeChange={onSourceScopeChange}
+        showSourceScope={DELIVERABLE_ANALYTICS_EXPLORER_ENABLED}
+        notice={
+          DELIVERABLE_ANALYTICS_EXPLORER_ENABLED
+            ? sourceScope === "deliverable"
+              ? "Searching final deliverable facts only (dim_job_trans.source = deliverable)."
+              : "Searching raw source uploads only (MC / TRJ / BT)."
+            : "Review and analyze data extracted directly from uploaded source files. This view does not reflect uploaded final deliverable data."
+        }
       />
 
       {error ? (
@@ -466,7 +552,7 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
             </div>
           ) : null}
 
-          {availableTabs.length > 1 ? (
+          {availableTabs.length > 0 ? (
             <div className={`rounded-2xl border p-3 sm:p-4 ${theme.cardInner}`}>
               <SegmentedTabs
                 tabs={availableTabs.map((tabId) => {
@@ -482,7 +568,11 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
 
           {availableTabs.length === 0 ? (
             <div className={`rounded-2xl border p-3 sm:p-4 ${theme.cardInner}`}>
-              <p className={`text-sm ${theme.textSub}`}>No source-file analytics found for this project/location.</p>
+              <p className={`text-sm ${theme.textSub}`}>
+                {sourceScope === "deliverable"
+                  ? "No deliverable analytics found for this project/location."
+                  : "No raw files found for this project/location."}
+              </p>
             </div>
           ) : null}
 
@@ -522,6 +612,15 @@ export default function UnifiedAnalyticsDashboard({ d, theme }) {
               onRecheck={onSearch}
               theme={theme}
               d={d}
+            />
+          ) : null}
+
+          {activeTab === "deliverable" && availableTabs.includes("deliverable") ? (
+            <DelivAnalytics
+              key={`${result?.project_id || "p"}-${result?.location_id || "l"}-${dlvSelectedUploadedAt || "latest"}`}
+              files={dlvVisibleFiles}
+              d={d}
+              theme={theme}
             />
           ) : null}
         </>

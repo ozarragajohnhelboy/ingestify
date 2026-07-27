@@ -1,0 +1,48 @@
+{
+  "id": "atr_volume_direction",
+  "deliverable_type": "ATR Volume",
+  "priority": 72,
+  "min_confidence": 0.55,
+  "any_of_headers": [
+    "time",
+    "am period",
+    "pm period",
+    "nb",
+    "sb",
+    "eb",
+    "wb",
+    "daily totals",
+    "15-minutes interval"
+  ],
+  "forbidden_headers": [
+    "nbl",
+    "intid",
+    "osp-1",
+    "#1"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "time",
+      "am period",
+      "pm period",
+      "interval",
+      "date"
+    ],
+    "project_id": [
+      "project #",
+      "project_id",
+      "project id"
+    ],
+    "location_on": [
+      "location"
+    ],
+    "wide_value_columns": [
+      "NB",
+      "SB",
+      "EB",
+      "WB"
+    ],
+    "wide_column_as": "direction"
+  }
+}

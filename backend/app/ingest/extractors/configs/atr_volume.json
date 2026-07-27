@@ -1,0 +1,60 @@
+{
+  "id": "atr_volume",
+  "deliverable_type": "ATR Volume",
+  "priority": 65,
+  "min_confidence": 0.55,
+  "forbidden_headers": [
+    "channel"
+  ],
+  "any_of_headers": [
+    "channel_a",
+    "channel_b",
+    "lane_1",
+    "lane_2",
+    "volume",
+    "count"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "timestamp",
+      "time",
+      "date_time",
+      "date"
+    ],
+    "value": [
+      "count",
+      "value",
+      "volume",
+      "total"
+    ],
+    "movement": [
+      "movement",
+      "direction"
+    ],
+    "lane": [
+      "lane",
+      "lane_code"
+    ],
+    "wide_value_columns": [
+      "channel_a",
+      "channel_b",
+      "lane_1",
+      "lane_2"
+    ],
+    "wide_column_as": "lane",
+    "project_id": [
+      "project_id",
+      "project"
+    ],
+    "station_id": [
+      "station_id",
+      "site_id"
+    ],
+    "interval_min": [
+      "interval_min",
+      "interval_minutes"
+    ]
+  }
+}

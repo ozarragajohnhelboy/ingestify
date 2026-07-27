@@ -1,0 +1,45 @@
+{
+  "id": "atr_speed",
+  "deliverable_type": "ATR Speed",
+  "priority": 68,
+  "any_of_headers": [
+    "speed",
+    "speed_mph",
+    "mph"
+  ],
+  "default_metric": "Speed Observation",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "timestamp",
+      "time",
+      "date_time",
+      "obs_timestamp"
+    ],
+    "value": [
+      "speed",
+      "speed_mph",
+      "mph",
+      "value"
+    ],
+    "movement": [
+      "movement",
+      "direction",
+      "lane"
+    ],
+    "lane": [
+      "lane",
+      "lane_code"
+    ],
+    "project_id": [
+      "project_id"
+    ],
+    "station_id": [
+      "station_id",
+      "site_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ]
+  }
+}

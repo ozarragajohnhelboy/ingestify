@@ -11,6 +11,7 @@ import {
   isBtManualCountCsvInScope,
   isNumericProjectIdInput,
   normalizeTypedProjectBase,
+  parseDeliverableIdsFromFileName,
   parseProjectInput,
   resolveBtManualCountCsvScope,
   sanitizeProjectIdInput,
@@ -19,6 +20,37 @@ import {
 describe("sanitizeProjectIdInput", () => {
   it("keeps digits and hyphens only", () => {
     expect(sanitizeProjectIdInput("26-430064x")).toBe("26-430064");
+  });
+});
+
+describe("parseDeliverableIdsFromFileName", () => {
+  it("parses project and padded location from deliverable stem", () => {
+    expect(
+      parseDeliverableIdsFromFileName(
+        "26-120066-001 Country Hallow Dr West & W Waters Ave_CR 584_FDOT.xlsx",
+      ),
+    ).toEqual({ projectId: "26-120066", locationId: "001" });
+  });
+
+  it("returns project only when location suffix is absent", () => {
+    expect(parseDeliverableIdsFromFileName("26-120066 Total.xlsx")).toEqual({
+      projectId: "26-120066",
+      locationId: "",
+    });
+  });
+
+  it("pads short location ids to three digits", () => {
+    expect(parseDeliverableIdsFromFileName("26-120066-1 AM.xlsx")).toEqual({
+      projectId: "26-120066",
+      locationId: "001",
+    });
+  });
+
+  it("returns empty ids when filename has no project token", () => {
+    expect(parseDeliverableIdsFromFileName("Peak Summary.xlsx")).toEqual({
+      projectId: "",
+      locationId: "",
+    });
   });
 });
 

@@ -1,0 +1,42 @@
+{
+  "id": "prn_lane_volume",
+  "deliverable_type": "PRN",
+  "priority": 87,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "station_id",
+    "time",
+    "lane_1",
+    "lane_2"
+  ],
+  "any_of_headers": [
+    "direction",
+    "interval_min"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "time",
+      "interval",
+      "timestamp"
+    ],
+    "direction": [
+      "direction"
+    ],
+    "lane": [
+      "lane"
+    ],
+    "station_id": [
+      "station_id",
+      "site_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ],
+    "wide_value_columns": [
+      "lane_1",
+      "lane_2"
+    ],
+    "wide_column_as": "lane"
+  }
+}

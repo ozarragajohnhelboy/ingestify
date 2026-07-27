@@ -21,6 +21,14 @@ PEDS_MOVEMENT_COLUMNS = {
 # Microtally extra-leg headers: optional approach/turn leg digits (E2L2, NL2, S2T2, …).
 _TMC_EXTRA_LEG_PATTERN = re.compile(r"^([NSEW])(\d*)([LTRU])(\d*)$")
 
+# Synchro / Traffix 3-letter turn codes → compact TMC base used for compass mapping.
+_SYNCHRO_TO_BASE_TMC = {
+    "NBL": "NL", "NBT": "NT", "NBR": "NR", "NBU": "NU",
+    "SBL": "SL", "SBT": "ST", "SBR": "SR", "SBU": "SU",
+    "EBL": "EL", "EBT": "ET", "EBR": "ER", "EBU": "EU",
+    "WBL": "WL", "WBT": "WT", "WBR": "WR", "WBU": "WU",
+}
+
 
 class ParsedMovement(TypedDict, total=False):
     movement: str
@@ -39,6 +47,7 @@ def parse_manual_count_movement(movement: str) -> ParsedMovement | None:
     Parse a manual-count CSV movement column header.
 
     Standard TMC: NT, EL, NU
+    Synchro: NBL, NBT, NBR, …
     Turn leg suffix: NL2, WT2, EU2
     Extra approach legs: E2L, E2L2, S2T2, E3L3, …
     """
@@ -55,6 +64,20 @@ def parse_manual_count_movement(movement: str) -> ParsedMovement | None:
             "base_tmc": None,
             "approach_leg": None,
             "turn_leg": None,
+        }
+
+    if movement in _SYNCHRO_TO_BASE_TMC:
+        base = _SYNCHRO_TO_BASE_TMC[movement]
+        return {
+            "movement": movement,
+            "kind": "tmc",
+            "approach": base[0],
+            "turn": base[1],
+            "approach_leg": None,
+            "turn_leg": None,
+            "base_tmc": base,
+            "entry_name": base[0],
+            "exit_name": base[1],
         }
 
     match = _TMC_EXTRA_LEG_PATTERN.fullmatch(movement)

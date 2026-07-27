@@ -27,8 +27,11 @@ export const METROCOUNT_ANALYTICS_ENABLED = true;
 /** Metrocount analytics chart type selector options (false = default chart types only). */
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
-/** Final deliverable upload feature (files only → tbl_deliverable). */
+/** Final deliverable upload feature (files → dim_job_trans / tbl_deliv_*). */
 export const DELIVERABLE_UPLOAD_ENABLED = true;
+
+/** Deliverable tab inside Data Analytics Explorer. */
+export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = true;
 
 /** Unified DB analytics explorer feature. */
 export const DATA_ANALYTICS_EXPLORER_ENABLED = true;

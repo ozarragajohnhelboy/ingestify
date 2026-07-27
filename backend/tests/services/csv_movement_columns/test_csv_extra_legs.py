@@ -45,6 +45,46 @@ def test_parse_extra_leg_movements(movement, base, approach_leg, turn_leg, entry
 
 
 @pytest.mark.parametrize(
+    ("movement", "base"),
+    [
+        ("NBL", "NL"),
+        ("NBT", "NT"),
+        ("NBR", "NR"),
+        ("NBU", "NU"),
+        ("SBL", "SL"),
+        ("SBT", "ST"),
+        ("SBR", "SR"),
+        ("EBL", "EL"),
+        ("EBT", "ET"),
+        ("EBR", "ER"),
+        ("WBL", "WL"),
+        ("WBT", "WT"),
+        ("WBR", "WR"),
+        ("WBU", "WU"),
+    ],
+)
+def test_parse_synchro_movements(movement, base):
+    from app.bt.bt_movement_columns import is_peds_movement, is_plottable_manual_count_column
+
+    parsed = parse_manual_count_movement(movement)
+    assert parsed is not None
+    assert parsed["kind"] == "tmc"
+    assert parsed["base_tmc"] == base
+    assert parsed["movement"] == movement
+    assert tmc_base_movement(movement) == base
+    assert is_tmc_movement(movement)
+    assert is_peds_movement(movement) is False
+    assert is_plottable_manual_count_column(movement) is True
+
+
+def test_parse_manual_count_movement_rejects_blank_and_unknown():
+    assert parse_manual_count_movement("") is None
+    assert parse_manual_count_movement("   ") is None
+    assert parse_manual_count_movement("TOTAL") is None
+    assert tmc_base_movement("TOTAL") is None
+
+
+@pytest.mark.parametrize(
     ("movement", "entry", "exit"),
     [
         ("E2L2", "E2", "L2"),

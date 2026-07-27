@@ -1,0 +1,42 @@
+{
+  "id": "prn_atr_15min",
+  "deliverable_type": "PRN",
+  "priority": 88,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "station_id",
+    "time",
+    "count"
+  ],
+  "any_of_headers": [
+    "direction",
+    "interval_min",
+    "lane"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "time",
+      "interval",
+      "timestamp"
+    ],
+    "value": [
+      "count",
+      "value",
+      "volume"
+    ],
+    "direction": [
+      "direction"
+    ],
+    "lane": [
+      "lane"
+    ],
+    "station_id": [
+      "station_id",
+      "site_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ]
+  }
+}

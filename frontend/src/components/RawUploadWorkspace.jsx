@@ -121,8 +121,8 @@ export default function RawUploadWorkspace({
                     )
                   ) : u.isDeliverableUpload ? (
                     <>
-                      Select the <strong className={u.theme.text}>Project ID</strong>, add deliverable files to the
-                      queue, review auto-detected dimensions per file, adjust as needed, then upload.
+                      Upload count files (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more).
+                      Project ID and Location are auto-filled from each filename and can be edited per file.
                     </>
                   ) : (
                     <>
@@ -334,6 +334,7 @@ export default function RawUploadWorkspace({
                 <strong className={u.theme.text}>Location / Custom ID</strong> for the records.
               </p>
             )}
+            {!u.isDeliverableUpload ? (
             <div className="grid items-start gap-4 sm:grid-cols-2">
               {!u.isMetrocountUpload && (
               <div>
@@ -536,9 +537,36 @@ export default function RawUploadWorkspace({
                 </div>
               )}
             </div>
+            ) : null}
 
             {u.isDeliverableUpload && (
             <div>
+              <div className={`mb-4 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                <p className={`text-xs font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                  Blank count sheet
+                </p>
+                <p className={`mt-1 text-sm ${u.theme.textSub}`}>
+                  Download the universal CSV template for manual count entry. Fill in Project ID and Location at the
+                  top, add your rows, then upload.
+                </p>
+                <button
+                  type="button"
+                  onClick={u.onDownloadDeliverableTemplate}
+                  disabled={u.templateLoading}
+                  className={`mt-3 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors ${
+                    u.templateLoading
+                      ? u.d
+                        ? "bg-slate-800 text-slate-500"
+                        : "bg-slate-200 text-slate-400"
+                      : u.d
+                        ? "bg-blue-600 text-white hover:bg-blue-500"
+                        : "bg-blue-600 text-white hover:bg-blue-700"
+                  }`}
+                >
+                  {u.templateLoading ? "Downloading…" : "Download universal template (CSV)"}
+                </button>
+              </div>
+
               <label className={u.labelCls}>Deliverable file(s)</label>
               <input ref={u.fileInputRef} type="file" multiple className="hidden" onChange={u.onPickFilesLegacy} />
               <button
@@ -575,8 +603,8 @@ export default function RawUploadWorkspace({
               >
                 <p className={`text-base font-bold ${u.theme.text}`}>Choose file(s)</p>
                 <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
-                  Click to browse, or drag files here. Each file is added to the queue with auto-detected
-                  dimensions you can edit before upload.
+                  Click to browse, or drag files here. Count data, reports, maps, photos, and other project files are
+                  all accepted.
                 </p>
               </button>
 
@@ -621,7 +649,7 @@ export default function RawUploadWorkspace({
                             <div>
                               <p className={`text-xs font-mono break-all ${u.theme.text}`}>{item.relativePath}</p>
                               {item.detectStatus === "loading" ? (
-                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>Detecting dimensions…</p>
+                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>Detecting file metadata…</p>
                               ) : item.detectStatus === "error" ? (
                                 <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
                                   {item.detectError || "Detection failed."}
@@ -629,97 +657,64 @@ export default function RawUploadWorkspace({
                               ) : (
                                 <>
                                   <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
-                                    Detected: {item.detectedSummary || "None"}
+                                    {item.detectedSummary || "None"}
                                   </p>
                                   {item.isPreviouslyUploaded ? (
                                     <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
-                                      Matched previous upload (same file content).
+                                      Already ingested (same file hash in dim_job_trans).
                                     </p>
                                   ) : null}
                                 </>
                               )}
                             </div>
-
-                            {!u.dimensionsLoading && !u.dimensionsError ? (
-                              <div className="grid gap-2 sm:grid-cols-2">
-                                <div>
-                                  <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
-                                    Deliverable type
-                                  </label>
-                                  <select
-                                    value={item.delivTypeId}
-                                    onChange={(e) =>
-                                      u.setQueueDimension(item.itemKey, "delivTypeId", e.target.value)
-                                    }
-                                    className={u.compactSelectCls}
-                                  >
-                                    <option value="">Not applicable (auto-detect)</option>
-                                    {u.dimensions.deliv_types.map((row) => (
-                                      <option key={row.deliv_type_id} value={String(row.deliv_type_id)}>
-                                        {row.deliv_type_name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div>
-                                  <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
-                                    Interval type
-                                  </label>
-                                  <select
-                                    value={item.intervalTypeId}
-                                    onChange={(e) =>
-                                      u.setQueueDimension(item.itemKey, "intervalTypeId", e.target.value)
-                                    }
-                                    className={u.compactSelectCls}
-                                  >
-                                    <option value="">Not applicable</option>
-                                    {u.dimensions.interval_types.map((row) => (
-                                      <option key={row.interval_type_id} value={String(row.interval_type_id)}>
-                                        {row.interval_type_name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div>
-                                  <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
-                                    Bin type
-                                  </label>
-                                  <select
-                                    value={item.binTypeId}
-                                    onChange={(e) =>
-                                      u.setQueueDimension(item.itemKey, "binTypeId", e.target.value)
-                                    }
-                                    className={u.compactSelectCls}
-                                  >
-                                    <option value="">Not applicable</option>
-                                    {u.dimensions.bin_types.map((row) => (
-                                      <option key={row.bin_type_id} value={String(row.bin_type_id)}>
-                                        {row.bin_category} / {row.bin_name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div>
-                                  <label className={`text-[10px] uppercase tracking-wide ${u.theme.textMuted}`}>
-                                    Direction
-                                  </label>
-                                  <select
-                                    value={item.directionId}
-                                    onChange={(e) =>
-                                      u.setQueueDimension(item.itemKey, "directionId", e.target.value)
-                                    }
-                                    className={u.compactSelectCls}
-                                  >
-                                    <option value="">Not applicable</option>
-                                    {u.dimensions.directions.map((row) => (
-                                      <option key={row.direction_id} value={String(row.direction_id)}>
-                                        {row.direction_name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              <div>
+                                <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                                  Project ID <span className="text-red-400">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.projectId || ""}
+                                  onChange={(e) =>
+                                    u.updateQueueItem(item.itemKey, {
+                                      projectId: sanitizeProjectIdInput(e.target.value),
+                                    })
+                                  }
+                                  placeholder="e.g. 26-360050"
+                                  className={u.inputCls}
+                                  autoComplete="off"
+                                  disabled={u.loading}
+                                />
+                                {item.projectId?.trim() && !parseProjectInput(item.projectId) ? (
+                                  <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
+                                    Use <span className="font-mono">YY-NNNNNN</span>
+                                  </p>
+                                ) : null}
                               </div>
-                            ) : null}
+                              <div>
+                                <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                                  Location ID <span className="text-red-400">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.locationId || ""}
+                                  onChange={(e) =>
+                                    u.updateQueueItem(item.itemKey, {
+                                      locationId: sanitizeTrjIdInput(e.target.value),
+                                    })
+                                  }
+                                  placeholder="e.g. 001"
+                                  className={u.inputCls}
+                                  autoComplete="off"
+                                  disabled={u.loading}
+                                />
+                                {item.locationId?.trim() && !isTrjIdInput(item.locationId) ? (
+                                  <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
+                                    Letters, numbers, and hyphens only
+                                  </p>
+                                ) : null}
+                              </div>
+                            </div>
                           </div>
                           <button
                             type="button"
@@ -1434,12 +1429,12 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
                   </p>
                 )}
-                {u.isDeliverableUpload && !u.destinationReady && u.projectId.trim() && (
+                {u.isDeliverableUpload && !u.destinationReady && u.fileItems.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
+                    Upload stays disabled until every queued file has a valid Project ID and Location ID.
                   </p>
                 )}
-                {u.isDeliverableUpload && u.destinationReady && !u.fileItems.length && (
+                {u.isDeliverableUpload && !u.fileItems.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Add one or more files to the upload queue.</p>
                 )}
                 {u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && (u.queueDetecting || u.detecting) && (
@@ -1626,7 +1621,7 @@ export default function RawUploadWorkspace({
                 </p>
                 <ul className="space-y-2 text-sm">
                   {u.result.registered.map((row) => (
-                    <li key={row.deliv_id || row.uploaded_filename} className={`rounded-lg border px-3 py-2 ${u.theme.cardInner}`}>
+                    <li key={row.ingest_id || row.uploaded_filename} className={`rounded-lg border px-3 py-2 ${u.theme.cardInner}`}>
                       <p className={`font-mono break-all ${u.theme.text}`}>{row.uploaded_filename}</p>
                       <p className={`mt-1 text-xs ${u.theme.textSub}`}>
                         {row.deliv_type_name || "Deliverable"}
@@ -1635,7 +1630,9 @@ export default function RawUploadWorkspace({
                       </p>
                       <p className={`text-xs ${u.theme.textMuted}`}>
                         {row.parsed_format ? `format: ${row.parsed_format}` : null}
-                        {row.deliv_id ? ` · Reference: ${row.deliv_id}` : null}
+                        {row.fact_count != null ? ` · ${row.fact_count} observation(s)` : ""}
+                        {row.etl_status ? ` · ${row.etl_status}` : ""}
+                        {row.ingest_id ? ` · ingest: ${row.ingest_id}` : null}
                       </p>
                     </li>
                   ))}

@@ -1,0 +1,56 @@
+{
+  "id": "atr_speed_bins",
+  "deliverable_type": "ATR Speed",
+  "priority": 75,
+  "min_confidence": 0.55,
+  "any_of_headers": [
+    "< 15",
+    "15 - 19",
+    "20 - 24",
+    "70 +",
+    "north bound",
+    "south bound"
+  ],
+  "forbidden_headers": [
+    "nbl",
+    "intid",
+    "osp-1"
+  ],
+  "default_metric": "Speed Observation",
+  "columns": {
+    "obs_timestamp": [
+      "time",
+      "interval",
+      "date",
+      "col",
+      "col_1"
+    ],
+    "project_id": [
+      "project #",
+      "project_id",
+      "project id"
+    ],
+    "location_on": [
+      "location"
+    ],
+    "direction": [
+      "direction"
+    ],
+    "wide_value_columns": [
+      "< 15",
+      "15 - 19",
+      "20 - 24",
+      "25 - 29",
+      "30 - 34",
+      "35 - 39",
+      "40 - 44",
+      "45 - 49",
+      "50 - 54",
+      "55 - 59",
+      "60 - 64",
+      "65 - 69",
+      "70 +"
+    ],
+    "wide_column_as": "lane"
+  }
+}

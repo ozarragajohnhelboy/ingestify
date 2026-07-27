@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { fetchUploadLimits } from "../api/upload.js";
 import {
   checkDeliverableDuplicatesByHash,
   detectDeliverableFiles,
-  fetchDeliverableDimensions,
+  fetchDeliverableTemplate,
   uploadDeliverableFiles,
 } from "../api/deliverable.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
@@ -11,18 +11,14 @@ import { sha256HexOfFiles } from "../lib/fileHash.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import {
   isNumericProjectIdInput,
+  isTrjIdInput,
+  parseDeliverableIdsFromFileName,
   parseProjectInput,
   sanitizeProjectIdInput,
+  sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { DELIVERABLE_UPLOAD_ENABLED } from "../lib/featureFlags.js";
-
-const EMPTY_DIMENSIONS = {
-  deliv_types: [],
-  interval_types: [],
-  directions: [],
-  bin_types: [],
-};
 
 export function deliverableFileKey(file) {
   return `${file.name}::${file.size}::${file.lastModified}`;
@@ -44,25 +40,17 @@ function deduplicateRelativePaths(items) {
   });
 }
 
-function dimensionId(value) {
-  return value == null || value === "" ? "" : String(value);
-}
-
-function hasJwtToken() {
-  return typeof sessionStorage !== "undefined" && Boolean(sessionStorage.getItem("bt_jwt"));
-}
-
 function createQueueItem(file, relativePath) {
+  const ids = parseDeliverableIdsFromFileName(relativePath || file.name);
   return {
     file,
     relativePath,
     itemKey: deliverableFileKey(file),
+    projectId: ids.projectId,
+    locationId: ids.locationId,
     detectStatus: "loading",
     detectError: null,
-    delivTypeId: "",
-    intervalTypeId: "",
-    binTypeId: "",
-    directionId: "",
+    delivTypeName: "",
     detectedSummary: null,
     isPreviouslyUploaded: false,
     existingCount: 0,
@@ -70,30 +58,31 @@ function createQueueItem(file, relativePath) {
   };
 }
 
+function itemReady(item) {
+  return Boolean(parseProjectInput(item.projectId || "")) && isTrjIdInput(item.locationId || "");
+}
+
 function applyDetectResult(item, row) {
   if (!row?.ok) {
     return {
       ...item,
       detectStatus: "error",
-      detectError: row?.error || "Could not detect dimensions for this file.",
+      detectError: row?.error || "Could not detect file metadata.",
       detectedSummary: null,
     };
   }
   const summaryParts = [
-    row.deliv_type_name,
-    row.interval_type_name,
-    row.bin_type_label,
-    row.direction_name,
+    row.file_role === "asset" ? "Project asset" : row.deliv_type_name,
+    row.file_role === "primary" ? row.extractor_id : null,
+    row.file_role === "primary" ? row.parsed_format : null,
+    row.detect_note,
   ].filter(Boolean);
   return {
     ...item,
     detectStatus: "done",
     detectError: null,
-    delivTypeId: dimensionId(row.deliv_type_id),
-    intervalTypeId: dimensionId(row.interval_type_id),
-    binTypeId: dimensionId(row.bin_type_id),
-    directionId: dimensionId(row.direction_id),
-    detectedSummary: summaryParts.length ? summaryParts.join(" · ") : "No dimensions detected",
+    delivTypeName: row.deliv_type_name || "",
+    detectedSummary: summaryParts.length ? summaryParts.join(" · ") : "Parsed",
     isPreviouslyUploaded: !!row.is_previously_uploaded,
     existingCount: Number(row.existing_count || 0),
     fileHashSha256: row.file_hash_sha256 || "",
@@ -126,12 +115,7 @@ export function useDeliverableUpload({
   const theme = useMemo(() => getUploadTheme(d), [d]);
   const inputCls = `w-full rounded-lg border px-3.5 py-2.5 text-sm transition-all duration-150 focus:outline-none focus:ring-2 ${theme.input} ${theme.inputFocus}`;
   const labelCls = `block text-xs font-semibold uppercase tracking-wider mb-1.5 ${theme.textMuted}`;
-  const selectCls = inputCls;
-  const compactSelectCls = `w-full rounded border px-1.5 py-1 text-[11px] focus:outline-none focus:ring-1 ${
-    d ? "bg-[#0a1525] border-[#2a3a57] text-slate-100 focus:ring-blue-500/40" : "bg-white border-slate-300 text-slate-900 focus:ring-blue-400/50"
-  }`;
 
-  const [projectId, setProjectId] = useState("");
   const [fileItems, setFileItems] = useState([]);
   const [folderLabel, setFolderLabel] = useState("");
   const [folderDragActive, setFolderDragActive] = useState(false);
@@ -141,10 +125,8 @@ export function useDeliverableUpload({
   const [result, setResult] = useState(null);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
-  const [dimensions, setDimensions] = useState(EMPTY_DIMENSIONS);
-  const [dimensionsLoading, setDimensionsLoading] = useState(false);
-  const [dimensionsError, setDimensionsError] = useState(null);
   const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
+  const [templateLoading, setTemplateLoading] = useState(false);
   const [duplicateFiles, setDuplicateFiles] = useState([]);
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
 
@@ -153,23 +135,19 @@ export function useDeliverableUpload({
   const uploadBusyRef = useRef(false);
   const pendingUploadRef = useRef(null);
 
-  const projectPathSegments = useMemo(() => parseProjectInput(projectId), [projectId]);
-  const projectIdValid = Boolean(projectPathSegments);
-  const destinationReady = projectIdValid;
+  const destinationReady = fileItems.length > 0 && fileItems.every(itemReady);
   const queueDetecting = fileItems.some((item) => item.detectStatus === "loading");
   const canUpload =
     isDeliverableUpload &&
     destinationReady &&
-    fileItems.length > 0 &&
     !loading &&
     !checkingDuplicates &&
-    !dimensionsLoading &&
     !detecting &&
     !queueDetecting;
 
   const hasActiveSession =
     isDeliverableUpload &&
-    (loading || fileItems.length > 0 || Boolean(projectId.trim()) || Boolean(result));
+    (loading || fileItems.length > 0 || Boolean(result));
 
   const resetUploadSession = useCallback(() => {
     setBannerAlert(null);
@@ -177,94 +155,51 @@ export function useDeliverableUpload({
     setUploadProgress(null);
   }, []);
 
-  useEffect(() => {
-    if (!isDeliverableUpload) return;
-    let cancelled = false;
-    const loadDimensions = () => {
-      if (!hasJwtToken()) return false;
-      const requestId = newRequestId();
-      setDimensionsLoading(true);
-      setDimensionsError(null);
-      fetchDeliverableDimensions(requestId)
-        .then((data) => {
-          if (cancelled) return;
-          setDimensions({
-            deliv_types: data?.deliv_types ?? [],
-            interval_types: data?.interval_types ?? [],
-            directions: data?.directions ?? [],
-            bin_types: data?.bin_types ?? [],
-          });
+  const updateQueueItem = useCallback((itemKey, patch) => {
+    setFileItems((prev) =>
+      prev.map((item) => (item.itemKey === itemKey ? { ...item, ...patch } : item))
+    );
+  }, []);
+
+  const runDetectForItems = useCallback(async (items) => {
+    if (!items.length) return;
+    const requestId = newRequestId();
+    const requestToken = detectRequestRef.current + 1;
+    detectRequestRef.current = requestToken;
+    setDetecting(true);
+    try {
+      const detectResult = await detectDeliverableFiles(
+        items.map((item) => item.file),
+        { project_code: items[0]?.projectId || "", location_id: items[0]?.locationId || "" },
+        requestId
+      );
+      if (detectRequestRef.current !== requestToken) return;
+      const rows = detectResult.files || [];
+      setFileItems((prev) =>
+        prev.map((item) => {
+          const index = items.findIndex((candidate) => candidate.itemKey === item.itemKey);
+          if (index < 0) return item;
+          return applyDetectResult(item, rows[index]);
         })
-        .catch((err) => {
-          if (cancelled) return;
-          setDimensions(EMPTY_DIMENSIONS);
-          setDimensionsError(err?.message || "Could not load deliverable dimension values.");
+      );
+    } catch (err) {
+      if (detectRequestRef.current !== requestToken) return;
+      setFileItems((prev) =>
+        prev.map((item) => {
+          if (!items.some((candidate) => candidate.itemKey === item.itemKey)) return item;
+          return {
+            ...item,
+            detectStatus: "error",
+            detectError: err?.message || "Detection failed.",
+          };
         })
-        .finally(() => {
-          if (!cancelled) setDimensionsLoading(false);
-        });
-      return true;
-    };
-
-    if (!loadDimensions()) {
-      setDimensionsLoading(false);
-      setDimensionsError(null);
-      setDimensions(EMPTY_DIMENSIONS);
-    }
-
-    const onAuthReady = () => {
-      if (cancelled) return;
-      loadDimensions();
-    };
-    window.addEventListener("bt-auth-ready", onAuthReady);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("bt-auth-ready", onAuthReady);
-    };
-  }, [isDeliverableUpload]);
-
-  const runDetectForItems = useCallback(
-    async (items) => {
-      if (!items.length) return;
-      const requestId = newRequestId();
-      const requestToken = detectRequestRef.current + 1;
-      detectRequestRef.current = requestToken;
-      setDetecting(true);
-      try {
-        const detectResult = await detectDeliverableFiles(
-          items.map((item) => item.file),
-          { project_code: projectId.trim() },
-          requestId
-        );
-        if (detectRequestRef.current !== requestToken) return;
-        const rows = detectResult.files || [];
-        setFileItems((prev) =>
-          prev.map((item) => {
-            const index = items.findIndex((candidate) => candidate.itemKey === item.itemKey);
-            if (index < 0) return item;
-            return applyDetectResult(item, rows[index]);
-          })
-        );
-      } catch (err) {
-        if (detectRequestRef.current !== requestToken) return;
-        setFileItems((prev) =>
-          prev.map((item) => {
-            if (!items.some((candidate) => candidate.itemKey === item.itemKey)) return item;
-            return {
-              ...item,
-              detectStatus: "error",
-              detectError: err?.message || "Dimension detection failed.",
-            };
-          })
-        );
-      } finally {
-        if (detectRequestRef.current === requestToken) {
-          setDetecting(false);
-        }
+      );
+    } finally {
+      if (detectRequestRef.current === requestToken) {
+        setDetecting(false);
       }
-    },
-    [projectId]
-  );
+    }
+  }, []);
 
   const appendFilesToQueue = useCallback(
     (files) => {
@@ -321,25 +256,15 @@ export function useDeliverableUpload({
     detectRequestRef.current += 1;
     setFolderLabel("");
     setFileItems([]);
-    setProjectId("");
     resetUploadSession();
   };
 
   const removeQueueItem = useCallback((itemKey) => {
     setFileItems((prev) => {
       const next = prev.filter((item) => item.itemKey !== itemKey);
-      if (!next.length) {
-        setFolderLabel("");
-      }
+      if (!next.length) setFolderLabel("");
       return next;
     });
-    resetUploadSession();
-  }, [resetUploadSession]);
-
-  const setQueueDimension = useCallback((itemKey, field, value) => {
-    setFileItems((prev) =>
-      prev.map((item) => (item.itemKey === itemKey ? { ...item, [field]: value } : item))
-    );
     resetUploadSession();
   }, [resetUploadSession]);
 
@@ -354,12 +279,10 @@ export function useDeliverableUpload({
         const uploadResult = await uploadDeliverableFiles(
           tasks.map((item) => item.file),
           {
-            project_code: projectId.trim(),
-            file_dimensions: tasks.map((item) => ({
-              deliv_type_id: item.delivTypeId,
-              interval_type_id: item.intervalTypeId,
-              bin_type_id: item.binTypeId,
-              direction_id: item.directionId,
+            file_overrides: tasks.map((item) => ({
+              deliv_type_name: item.delivTypeName || "",
+              project_code: item.projectId.trim(),
+              location_id: item.locationId.trim(),
             })),
           },
           requestId
@@ -392,7 +315,7 @@ export function useDeliverableUpload({
         setUploadProgress(null);
       }
     },
-    [fileItems.length, projectId]
+    [fileItems.length]
   );
 
   const onUpload = useCallback(
@@ -517,13 +440,31 @@ export function useDeliverableUpload({
     pendingUploadRef.current = null;
   }, []);
 
+  const onDownloadDeliverableTemplate = useCallback(async () => {
+    setTemplateLoading(true);
+    try {
+      const blob = await fetchDeliverableTemplate({ format: "csv" }, newRequestId());
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "universal_deliverable_template.csv";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setBannerAlert({
+        summary: "Could not download the blank template.",
+        technical: err?.message || "",
+      });
+    } finally {
+      setTemplateLoading(false);
+    }
+  }, []);
+
   return {
     d,
     theme,
     inputCls,
     labelCls,
-    selectCls,
-    compactSelectCls,
     isDarkMode,
     setIsDarkMode,
     activeUploadTab,
@@ -533,13 +474,19 @@ export function useDeliverableUpload({
     isBtUpload: false,
     isMetrocountUpload: false,
     isTrjUpload: false,
-    projectId,
-    setProjectId,
-    projectPathSegments,
-    projectIdValid,
+    // Compatibility stubs — deliverable IDs live on each queue item.
+    projectId: "",
+    setProjectId: () => {},
+    locationId: "",
+    setLocationId: () => {},
+    locationIdValid: true,
+    sanitizeTrjIdInput,
+    projectPathSegments: null,
+    projectIdValid: true,
     sanitizeProjectIdInput,
     isNumericProjectIdInput,
     destinationReady,
+    updateQueueItem,
     fileInputRef,
     folderLabel,
     fileItems,
@@ -564,15 +511,13 @@ export function useDeliverableUpload({
     showBtDataVisualTab: false,
     dbValidationOpen: false,
     dataVisualOpen: false,
-    dimensions,
-    dimensionsLoading,
-    dimensionsError,
     showDuplicateConfirm,
     duplicateFiles,
     onConfirmDuplicateUpload,
     onCancelDuplicateUpload,
+    onDownloadDeliverableTemplate,
+    templateLoading,
     deliverableFileKey,
     removeQueueItem,
-    setQueueDimension,
   };
 }

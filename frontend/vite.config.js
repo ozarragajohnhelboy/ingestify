@@ -16,6 +16,8 @@ const COVERAGE_INCLUDE = [
   "src/lib/formatSignedPct.js",
   "src/lib/btVolumeAnomalies.js",
   "src/lib/plotBulkChunks.js",
+  "src/lib/featureFlags.js",
+  "src/lib/uploadClassification.js",
   "src/components/mcAnalytics/constants.js",
 ];
 

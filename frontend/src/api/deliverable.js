@@ -7,6 +7,23 @@ function correlationHeaders(requestId) {
 }
 
 /**
+ * @param {{ format?: "csv" | "xlsx" }} [options]
+ * @param {string | undefined} requestId
+ */
+export async function fetchDeliverableTemplate({ format = "csv" } = {}, requestId) {
+  try {
+    const { data } = await api.get("/deliverable/template", {
+      params: { format },
+      headers: correlationHeaders(requestId),
+      responseType: "blob",
+    });
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
+/**
  * @param {string | undefined} requestId
  */
 export async function fetchDeliverableDimensions(requestId) {
@@ -25,10 +42,13 @@ export async function fetchDeliverableDimensions(requestId) {
  * @param {{ project_code?: string }} options
  * @param {string | undefined} requestId
  */
-export async function detectDeliverableFiles(files, { project_code = "" } = {}, requestId) {
+export async function detectDeliverableFiles(files, { project_code = "", location_id = "" } = {}, requestId) {
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
+  }
+  if (location_id.trim()) {
+    form.append("location_id", location_id.trim());
   }
   for (const file of files) {
     form.append("files", file, file.name);
@@ -68,22 +88,25 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
  * @param {File[]} files
  * @param {{
  *   project_code?: string,
- *   file_dimensions?: Array<{
- *     deliv_type_id?: string,
- *     interval_type_id?: string,
- *     bin_type_id?: string,
- *     direction_id?: string,
+ *   location_id?: string,
+ *   file_overrides?: Array<{
+ *     deliv_type_name?: string,
+ *     project_code?: string,
+ *     location_id?: string,
  *   }>,
  * }} options
  * @param {string | undefined} requestId
  */
 export async function uploadDeliverableFiles(files, options = {}, requestId) {
-  const { project_code = "", file_dimensions = [] } = options;
+  const { project_code = "", location_id = "", file_overrides = [] } = options;
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
   }
-  form.append("file_dimensions", JSON.stringify(file_dimensions));
+  if (location_id.trim()) {
+    form.append("location_id", location_id.trim());
+  }
+  form.append("file_overrides", JSON.stringify(file_overrides));
   for (const file of files) {
     form.append("files", file, file.name);
   }

@@ -1,0 +1,65 @@
+{
+  "id": "nds_tmc",
+  "deliverable_type": "Turning Movement Count",
+  "priority": 88,
+  "min_confidence": 0.55,
+  "any_of_headers": [
+    "nl",
+    "nt",
+    "nr",
+    "sl",
+    "st",
+    "sr",
+    "el",
+    "et",
+    "er",
+    "wl",
+    "wt",
+    "wr"
+  ],
+  "forbidden_headers": [
+    "intid",
+    "nbl",
+    "paste raw data below",
+    "geometry",
+    "peak hour itm summary"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "time",
+      "interval",
+      "date",
+      "col",
+      "am",
+      "pm"
+    ],
+    "project_id": [
+      "project id",
+      "project_id",
+      "project #"
+    ],
+    "location_on": [
+      "location"
+    ],
+    "wide_value_columns": [
+      "NL",
+      "NT",
+      "NR",
+      "NU",
+      "SL",
+      "ST",
+      "SR",
+      "SU",
+      "EL",
+      "ET",
+      "ER",
+      "EU",
+      "WL",
+      "WT",
+      "WR",
+      "WU"
+    ],
+    "wide_column_as": "movement"
+  }
+}

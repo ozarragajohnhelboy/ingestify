@@ -1,0 +1,47 @@
+{
+  "id": "nds_weekday_class_report",
+  "deliverable_type": "Other Final Deliverable",
+  "priority": 82,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "vehicle class",
+    "f1",
+    "f13"
+  ],
+  "any_of_headers": [
+    "ending hour",
+    "direction",
+    "no. of axles"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "ending hour"
+    ],
+    "direction": [
+      "direction"
+    ],
+    "vehicle_class": [
+      "vehicle_class"
+    ],
+    "project_id": [
+      "project_id"
+    ],
+    "wide_value_columns": [
+      "F1",
+      "F2",
+      "F3",
+      "F4",
+      "F5",
+      "F6",
+      "F7",
+      "F8",
+      "F9",
+      "F10",
+      "F11",
+      "F12",
+      "F13"
+    ],
+    "wide_column_as": "vehicle_class"
+  }
+}

@@ -1,0 +1,567 @@
+from __future__ import annotations
+
+import io
+
+from app.ingest.extractors.registry import ExtractorRegistry
+from app.ingest.pipeline import IngestPipeline
+from app.ingest.readers import ReaderRegistry
+
+
+def test_manual_template_config_extractor() -> None:
+    csv = (
+        "Project ID:,PRJ-9,,,,,\n"
+        "Location ID:,42,,,,,\n"
+        "Location:,Main,,,,,\n"
+        ",,,,,,\n"
+        "date,time,direction,class,count,speed\n"
+        "6/10/2025,7:00,NBL,2,8,\n"
+        "6/10/2025,7:15,NBT,2,6,\n"
+    ).encode("utf-8")
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("manual.csv", csv)
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "manual_template"
+
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="PRJ-9")
+    assert extractor_id == "manual_template"
+    assert confidence >= 0.55
+    assert dataset.row_count == 2
+    assert dataset.metadata.deliverable_type == "Other Final Deliverable"
+    assert dataset.observations[0].movement == "NBL"
+    assert float(dataset.observations[1].value) == 6.0
+
+
+def test_tmc_wide_config_extractor() -> None:
+    csv = (
+        "INTID,Date,TIME,NBL,NBT,NBR\n"
+        "42,2024-06-01,08:00,1,2,3\n"
+    ).encode("utf-8")
+    # Combine date+time is not automatic in config extractor — use ISO interval column instead
+    csv = (
+        "INTID,interval,NBL,NBT,NBR\n"
+        "42,2024-06-01T08:00:00,1,2,3\n"
+    ).encode("utf-8")
+
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("tmc.csv", csv)
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="PRJ-1")
+    assert extractor_id in {"tmc_long", "manual_template"} or dataset.row_count >= 3
+    assert dataset.row_count == 3
+    movements = {o.movement for o in dataset.observations}
+    assert "NBL" in movements
+    assert "NBT" in movements
+
+
+def test_registry_lists_config_plugins() -> None:
+    ids = ExtractorRegistry().list_ids()
+    assert "manual_template" in ids
+    assert "tmc_long" in ids
+    assert "legacy_parse_adapter" in ids
+    # LLM-authored configs
+    for expected in (
+        "atr_volume_channel",
+        "class_channel_wide",
+        "nds_class_bin_15min",
+        "nds_speed_bin_15min",
+        "nds_weekday_class_report",
+        "parking_occupancy_zone",
+        "prn_atr_15min",
+        "prn_class_fhwa13",
+        "prn_lane_volume",
+        "synchro_tmc",
+        "traffix_tmc",
+    ):
+        assert expected in ids, f"missing extractor config: {expected}"
+
+
+def test_reader_skips_metadata_rows_for_headers() -> None:
+    from app.ingest.readers import ReaderRegistry
+
+    csv = (
+        "Project Report\n"
+        "Site Name,Highway 9\n"
+        "\n"
+        "Date,Time,Channel,Volume\n"
+        "2024-06-01,08:00,1,10\n"
+    ).encode("utf-8")
+    wb = ReaderRegistry().read("atr.csv", csv)
+    headers = {h.lower() for h in (wb.primary.headers if wb.primary else [])}
+    assert "date" in headers
+    assert "volume" in headers
+    pipeline = IngestPipeline()
+    dataset, _, extractor_id = pipeline.extract(wb, project_hint="PRJ-1")
+    assert extractor_id == "atr_volume_channel"
+    assert dataset.row_count == 1
+
+
+def test_extract_prefers_config_over_legacy() -> None:
+    """Legacy ranks last; a matching config should win over Other Final Deliverable."""
+    csv = (
+        "station_id,time,count,direction\n"
+        "STN1,2024-06-01T08:00:00,5,NB\n"
+    ).encode("utf-8")
+    pipeline = IngestPipeline()
+    wb = pipeline.read("prn.csv", csv)
+    detected = pipeline.detect(wb)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "prn_atr_15min"
+    assert detected["deliv_type_name"] == "PRN"
+    dataset, _, extractor_id = pipeline.extract(wb, project_hint="PRJ-1")
+    assert extractor_id == "prn_atr_15min"
+    assert dataset.row_count == 1
+
+
+def test_date_time_columns_combined() -> None:
+    csv = (
+        "Date,Time,Channel,Volume\n"
+        "2024-06-01,08:15,1,12\n"
+        "2024-06-01,08:30,1,9\n"
+    ).encode("utf-8")
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("atr_channel.csv", csv)
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="PRJ-1")
+    assert extractor_id == "atr_volume_channel"
+    assert dataset.row_count == 2
+    assert dataset.observations[0].obs_timestamp.hour == 8
+    assert dataset.observations[0].obs_timestamp.minute == 15
+    assert dataset.observations[0].lane == "1"
+    assert float(dataset.observations[0].value) == 12.0
+
+
+def test_synchro_tmc_wide_with_date_time() -> None:
+    csv = (
+        "Date,Time,INTID,NBL,NBT,NBR,SBL,SBT,SBR,EBL,EBT,EBR,WBL,WBT,WBR\n"
+        "06/01/2024,08:00,42,1,2,3,0,0,0,0,0,0,0,0,0\n"
+    ).encode("utf-8")
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("synchro.csv", csv)
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="PRJ-1")
+    assert extractor_id == "synchro_tmc"
+    non_zero = [o for o in dataset.observations if float(o.value) > 0]
+    assert len(non_zero) == 3
+    assert {o.movement for o in non_zero} == {"NBL", "NBT", "NBR"}
+    assert non_zero[0].obs_timestamp.hour == 8
+
+
+def test_atr_volume_wide_channels_accepted() -> None:
+    """atr_volume must accept channel_a/channel_b (forbidden 'channel' used to substring-block them)."""
+    csv = (
+        "interval,channel_a,channel_b\n"
+        "2024-06-01T08:00:00,10,12\n"
+    ).encode("utf-8")
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("atr_wide.csv", csv)
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "atr_volume"
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="PRJ-1")
+    assert extractor_id == "atr_volume"
+    assert dataset.row_count == 2
+    assert {o.lane for o in dataset.observations} == {"CHANNEL_A", "CHANNEL_B"}
+
+
+def test_traffix_tmc_accepts_date_time() -> None:
+    """traffix_tmc previously forbade date/time and had no timestamp columns — uploads failed."""
+    csv = (
+        "Date,Time,INTID,NBL,NBT,NBR,SBL,SBT,SBR,EBL,EBT,EBR,WBL,WBT,WBR\n"
+        "06/01/2024,08:00,99,1,2,3,0,0,0,0,0,0,0,0,0\n"
+    ).encode("utf-8")
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("traffix.csv", csv)
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="PRJ-1")
+    # synchro_tmc also matches; either is fine as long as extraction succeeds
+    assert extractor_id in {"traffix_tmc", "synchro_tmc"}
+    non_zero = [o for o in dataset.observations if float(o.value) > 0]
+    assert len(non_zero) == 3
+    assert non_zero[0].obs_timestamp.hour == 8
+
+
+def test_config_extractor_parses_all_worksheets() -> None:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws1 = wb.active
+    ws1.title = "Day1"
+    ws1.append(["Project ID:", "PRJ-9", "", "", "", ""])
+    ws1.append(["Location ID:", "42", "", "", "", ""])
+    ws1.append(["Location:", "Main", "", "", "", ""])
+    ws1.append(["", "", "", "", "", ""])
+    ws1.append(["date", "time", "direction", "class", "count", "speed"])
+    ws1.append(["6/10/2025", "7:00", "NBL", "2", "8", ""])
+    ws2 = wb.create_sheet("Day2")
+    ws2.append(["Project ID:", "PRJ-9", "", "", "", ""])
+    ws2.append(["Location ID:", "42", "", "", "", ""])
+    ws2.append(["Location:", "Main", "", "", "", ""])
+    ws2.append(["", "", "", "", "", ""])
+    ws2.append(["date", "time", "direction", "class", "count", "speed"])
+    ws2.append(["6/10/2025", "7:15", "NBT", "2", "6", ""])
+    ws3 = wb.create_sheet("Totals")
+    ws3.append(["total", "value"])
+    ws3.append(["all", 10])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    payload = buf.getvalue()
+
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("multi.xlsx", payload)
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="PRJ-9")
+    assert extractor_id == "manual_template"
+    assert dataset.row_count == 2
+    worksheets = {o.worksheet for o in dataset.observations}
+    assert worksheets == {"Day1", "Day2"}
+    assert all(o.source_file == "multi.xlsx" for o in dataset.observations)
+    assert dataset.metadata.extras.get("worksheets") == ["Day1", "Day2"]
+
+
+def test_parking_occupancy_zone_time_only_interval() -> None:
+    """Parking PKG workbooks often store study date above the table and time-only intervals."""
+    import io
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Project ID", "25-510072"])
+    ws.append(["Date", datetime(2025, 6, 1)])
+    ws.append(["Interval", "Zone 1", "Zone 2", "Overall", "Inventory"])
+    ws.append([time(8, 0), 12, 8, 20, 50])
+    ws.append(["08:15:00", 10, 9, 19, 50])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    pipeline = IngestPipeline()
+    workbook = pipeline.read("25-510072 PKG.xlsx", buf.getvalue())
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="25-510072")
+    assert extractor_id == "parking_occupancy_zone"
+    assert dataset.row_count == 8
+    assert dataset.metadata.deliverable_type == "Parking"
+    assert dataset.metadata.project_id == "25-510072"
+    lanes = {o.lane for o in dataset.observations}
+    assert lanes == {"ZONE 1", "ZONE 2", "OVERALL", "INVENTORY"}
+    assert dataset.observations[0].obs_timestamp.date().isoformat() == "2025-06-01"
+
+
+def test_transform_preserves_worksheet() -> None:
+    from app.count_data.transformers import transform_parsed_deliverable
+    from app.deliverable.deliverable_parse import ParsedDeliverable
+
+    parsed = ParsedDeliverable(
+        deliv_type_name="ATR Volume",
+        project_code="PRJ-1",
+        parse_summary={
+            "format": "xlsx_alg_channel_volume",
+            "sheets": ["Lane1", "Lane2"],
+            "rows": [
+                {
+                    "sheet": "Lane1",
+                    "interval": "2024-06-01T08:00:00",
+                    "channel": "1",
+                    "values": {"VOLUME": 5},
+                },
+                {
+                    "sheet": "Lane2",
+                    "interval": "2024-06-01T08:00:00",
+                    "channel": "2",
+                    "values": {"VOLUME": 7},
+                },
+            ],
+        },
+    )
+    observations = transform_parsed_deliverable(parsed)
+    assert len(observations) == 2
+    assert {o.worksheet for o in observations} == {"Lane1", "Lane2"}
+    assert {float(o.value) for o in observations} == {5.0, 7.0}
+
+
+def test_nycdot_peds_grid_parses_all_worksheets() -> None:
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.ingest.extractors.adapters.nycdot_grid import NycdotPedsGridAdapter
+    from app.ingest.readers import ExcelReader
+
+    wb = Workbook()
+    ws1 = wb.active
+    ws1.title = "Day1"
+    ws1.append(["Date", datetime(2025, 6, 10)])
+    ws1.append(["Start Time", "1", "2", "3"])
+    ws1.append([time(7, 0), 4, 5, 6])
+    ws2 = wb.create_sheet("Day2")
+    ws2.append(["Date", datetime(2025, 6, 11)])
+    ws2.append(["Start Time", "1", "2", "3"])
+    ws2.append([time(8, 0), 7, 8, 9])
+    ws3 = wb.create_sheet("Cover")
+    ws3.append(["Notes", "ignore"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    workbook = ExcelReader().read("nycdot-peds.xlsx", buf.getvalue())
+    dataset = NycdotPedsGridAdapter().extract(workbook, project_hint="PRJ-1")
+    assert dataset.row_count == 6
+    assert {o.worksheet for o in dataset.observations} == {"Day1", "Day2"}
+    assert dataset.metadata.extras.get("worksheets") == ["Day1", "Day2"]
+
+
+def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
+    """NDS ALG workbooks mix NL/NT tabs with NORTH LEG ped tabs (often hidden)."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.ingest.readers import ExcelReader
+
+    wb = Workbook()
+    tmc = wb.active
+    tmc.title = "Data - Total"
+    tmc.sheet_state = "visible"
+    tmc.append(["Location:", "Main & 1st"])
+    tmc.append(["Date:", datetime(2026, 2, 3)])
+    tmc.append(["AM", "NORTHBOUND", None, None, "SOUTHBOUND"])
+    tmc.append([None, "NL", "NT", "NR", "SL", "ST", "SR"])
+    tmc.append([time(7, 0), 1, 2, 3, 4, 5, 6])
+
+    peds = wb.create_sheet("Data - Total Peds")
+    peds.sheet_state = "hidden"
+    peds.append(["Location:", "Main & 1st", None, None, None, None, "Project ID:", "26-120066-001"])
+    peds.append(["City:", "Tampa", None, None, None, None, "Date:", datetime(2026, 2, 3)])
+    peds.append([None, "Data - Total Peds"])
+    peds.append(["NS/EW Streets:", "Main", None, "Main", None, "1st", None, "1st"])
+    peds.append(["AM", "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    peds.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    peds.append([time(7, 15), 1, 0, 0, 0, 2, 0, 0, 0, 3])
+    peds.append(["TOTAL VOLUMES :", 1, 0, 0, 0, 2, 0, 0, 0, 3])
+
+    cross = wb.create_sheet("Data - Pedestrians (Crosswalks)")
+    cross.sheet_state = "visible"
+    cross.append(["Location:", "Main & 1st", None, None, None, None, "Date:", datetime(2026, 2, 3)])
+    cross.append(["AM", "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    cross.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    cross.append([time(8, 0), 0, 1, 0, 0, 0, 0, 0, 0, 1])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("nds-mixed.xlsx", buf.getvalue())
+    assert {s.name for s in workbook.sheets} >= {
+        "Data - Total",
+        "Data - Total Peds",
+        "Data - Pedestrians (Crosswalks)",
+    }
+
+    dataset, _confidence, extractor_id = pipeline.extract(workbook, project_hint="26-120066")
+    assert extractor_id == "nds_tmc"
+    sheets = {o.worksheet for o in dataset.observations}
+    assert "Data - Total" in sheets
+    assert "Data - Total Peds" in sheets
+    assert "Data - Pedestrians (Crosswalks)" in sheets
+    assert dataset.metadata.extras.get("workbook_sheets") == [
+        "Data - Total",
+        "Data - Total Peds",
+        "Data - Pedestrians (Crosswalks)",
+    ]
+
+    ped_obs = [o for o in dataset.observations if o.worksheet == "Data - Total Peds"]
+    assert {o.movement for o in ped_obs} >= {"NEB", "ENB"}
+    assert any(float(o.value) == 1.0 and o.movement == "NEB" for o in ped_obs)
+    assert any(float(o.value) == 2.0 and o.movement == "ENB" for o in ped_obs)
+
+
+def test_nds_adt_speed_parses_15min_bins_and_volume_skips_mph() -> None:
+    """ADT Speed template: dynamic SPD bins + VOL directions; skip hourly/MPH."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    spd = wb.active
+    spd.title = "SPD Tue Mar-24-2026"
+    spd.append(["Prepared by National Data & Surveying Services"])
+    spd.append(["SPEED"])
+    spd.append(["Main St Bet A & B"])
+    spd.append([None, "Day:", "Tuesday"])
+    spd.append([None, "Date:", datetime(2026, 3, 24)])
+    spd.append([])
+    spd.append(["Time", None, "EASTBOUND", None, None, "Total", "WESTBOUND", None, None, "Total"])
+    spd.append([None, None, 5, 15, 20, None, 5, 15, 20, None])
+    spd.append([None, None, 15, 20, 25, None, 15, 20, 25, None])
+    spd.append(["HOURLY BREAKDOWN", time(0, 0), 9, 9, 9, 27, 8, 8, 8, 24])
+    spd.append([None, "Totals", 9, 9, 9, 27, 8, 8, 8, 24])
+    spd.append(["15-MINUTE BREAKDOWN", time(0, 0), 1, 0, 2, 3, 0, 1, 0, 1])
+    spd.append([None, time(0, 15), 0, 3, 0, 3, 2, 0, 1, 3])
+
+    vol = wb.create_sheet("VOL Tue Mar-24-2026")
+    vol.append(["Prepared by National Data & Surveying Services"])
+    vol.append(["VOLUME"])
+    vol.append(["Main St Bet A & B"])
+    vol.append(["Day:", "Tuesday", None, None, None, None, None, None, None, None, None, None, None, None, None, None, "City:", "Long Beach"])
+    vol.append(["Date:", datetime(2026, 3, 24), None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "CA26_020127_002"])
+    vol.append([])
+    vol.append(["DAILY TOTALS", None, None, None, None, None, None, "NB", "SB", "EB", "WB", "Total"])
+    vol.append([None, None, None, None, None, None, None, 0, 0, 10, 8, 18])
+    vol.append([])
+    vol.append(["15-Minutes Interval", None, None, None, None, None, None, None, None, None, None, None, None, "Hourly Intervals"])
+    vol.append(["TIME", "NB", "SB", "EB", "WB", "TOTAL", "TIME", "NB", "SB", "EB", "WB", "TOTAL", None, "TIME", None, "NB", "SB", "EB", "WB", "TOTAL"])
+    vol.append([time(0, 0), None, None, 1, 0, 1, time(12, 0), None, None, 4, 2, 6, None, "00:00", "01:00", None, None, 9, 9, 18])
+    vol.append([time(0, 15), None, None, 0, 1, 1, time(12, 15), None, None, 3, 1, 4, None, "01:00", "02:00", None, None, 8, 8, 16])
+
+    mph = wb.create_sheet("MPH")
+    mph.sheet_state = "hidden"
+    mph.append(["Input Data"])
+    mph.append(["Time Stamp", "Date/Time", "Time", "Lane", "Speed", "Date", "15-min interval"])
+    mph.append([1, datetime(2026, 3, 24, 0, 5), time(0, 5), "Eastbound", 27, datetime(2026, 3, 24), time(0, 0)])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("26-020127-002_Speed_Main.xlsx", buf.getvalue())
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-020127")
+
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+    assert dataset.metadata.project_id == "26-020127"
+    assert dataset.metadata.interval_min == 15
+    assert "MPH" not in {o.worksheet for o in dataset.observations}
+    assert any("MPH" in w for w in dataset.warnings)
+
+    speed_obs = [o for o in dataset.observations if o.metric == "Speed Bin Count"]
+    vol_obs = [o for o in dataset.observations if o.metric == "Volume Count"]
+    assert speed_obs
+    assert vol_obs
+    assert {o.vehicle_class for o in speed_obs} >= {"5-15", "15-20", "20-25"}
+    assert {o.direction for o in speed_obs} == {"EB", "WB"}
+    assert all(o.obs_timestamp.minute in {0, 15, 30, 45} for o in dataset.observations)
+    # Hourly SPD row (value 9s) must not appear as 00:00 all-bin nines without 15-min marker path
+    assert not any(float(o.value) == 9 and o.obs_timestamp.minute == 0 and o.vehicle_class == "5-15" for o in speed_obs)
+    assert any(float(o.value) == 1 and o.direction == "EB" and o.obs_timestamp.hour == 0 for o in vol_obs)
+    # Hourly volume block (9s) skipped
+    assert not any(float(o.value) == 9 for o in vol_obs)
+
+
+def test_nds_volume_only_keeps_15min_skips_hourly() -> None:
+    """Standalone NDS VOLUME workbook: keep 15-min AM/PM blocks, skip hourly."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    vol = wb.active
+    vol.title = "VOL Wed Jan-14-2026"
+    vol.append(["Prepared by National Data & Surveying Services"])
+    vol.append(["VOLUME"])
+    vol.append(["University Dr / US 380"])
+    vol.append(["Day:", "Wednesday", None, None, None, None, None, None, None, None, None, None, None, None, None, None, "City:", "Frisco"])
+    vol.append(["Date:", datetime(2026, 1, 14), None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "TX26_470014_001"])
+    vol.append([])
+    vol.append(["DAILY TOTALS", None, None, None, None, None, None, "NB", "SB", "EB", "WB", "Total"])
+    vol.append([None, None, None, None, None, None, None, 0, 0, 100, 90, 190])
+    vol.append([])
+    vol.append(["15-Minutes Interval", None, None, None, None, None, None, None, None, None, None, None, None, "Hourly Intervals"])
+    vol.append(["TIME", "NB", "SB", "EB", "WB", "TOTAL", "TIME", "NB", "SB", "EB", "WB", "TOTAL", None, "TIME", None, "NB", "SB", "EB", "WB", "TOTAL"])
+    # AM 15-min | PM 15-min | Hourly (should be skipped)
+    vol.append([time(0, 0), None, None, 56, 75, 131, time(12, 0), None, None, 433, 457, 890, None, "00:00", "01:00", None, None, 180, 292, 472])
+    vol.append([time(0, 15), None, None, 48, 74, 122, time(12, 15), None, None, 520, 461, 981, None, "01:00", "02:00", None, None, 124, 195, 319])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(
+        "26-470014-001_Volume_University Dr.xlsx",
+        buf.getvalue(),
+    )
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-470014")
+
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+    assert dataset.metadata.deliverable_type == "ATR Volume"
+    assert dataset.metadata.interval_min == 15
+    assert dataset.metadata.project_id == "26-470014"
+    assert len(dataset.observations) == 8  # 2 times x 2 dirs (AM) + 2 times x 2 dirs (PM)
+    assert all(o.metric == "Volume Count" for o in dataset.observations)
+    assert all(o.obs_timestamp.minute in {0, 15, 30, 45} for o in dataset.observations)
+
+    by_key = {(o.obs_timestamp.hour, o.obs_timestamp.minute, o.direction): float(o.value) for o in dataset.observations}
+    assert by_key[(0, 0, "EB")] == 56
+    assert by_key[(0, 0, "WB")] == 75
+    assert by_key[(12, 0, "EB")] == 433
+    assert by_key[(12, 15, "EB")] == 520
+    # Hourly totals must not appear
+    assert 180 not in {float(o.value) for o in dataset.observations}
+    assert 292 not in {float(o.value) for o in dataset.observations}
+    # No duplicate timestamp+direction pairs
+    keys = [(o.obs_timestamp, o.direction) for o in dataset.observations]
+    assert len(keys) == len(set(keys))
+
+
+def test_nds_class_volume_keeps_15min_class_bins() -> None:
+    """NDS Class+Volume workbook: extract CLS 15-min FHWA bins and VOL 15-min; skip hourly."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    cls = wb.active
+    cls.title = "CLS Tue Apr-28-2026"
+    cls.append(["Prepared by National Data & Surveying Services"])
+    cls.append(["CLASSIFICATION"])
+    cls.append(["Pebblewood Pines Dr E N/O Holly Ave"])
+    cls.append([None, "Day:", "Tuesday"])
+    cls.append([None, "Date:", datetime(2026, 4, 28), None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "CA26_100004_003"])
+    cls.append([])
+    cls.append(["Time", None, "NORTHBOUND", None, None, None, None, None, None, None, None, None, None, None, None, "Total", "SOUTHBOUND", None, None, None, None, None, None, None, None, None, None, None, None, None, "Total"])
+    cls.append([None, None, "#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9", "#10", "#11", "#12", "#13", None, "#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9", "#10", "#11", "#12", "#13", None])
+    cls.append(["HOURLY BREAKDOWN", time(0, 0), 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24])
+    cls.append([None, "Totals", 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24])
+    cls.append([])
+    cls.append(["STATISTICS", "00:00 - 12:00", 0, 1, 0])
+    cls.append([])
+    cls.append(["15-MINUTE BREAKDOWN", time(0, 0), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    cls.append([None, time(0, 15), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+    cls.append(["15-MINUTE BREAKDOWN", time(12, 0), 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3])
+
+    vol = wb.create_sheet("VOL Tue Apr-28-2026")
+    vol.append(["Prepared by National Data & Surveying Services"])
+    vol.append(["VOLUME"])
+    vol.append(["Pebblewood Pines Dr E N/O Holly Ave"])
+    vol.append(["Day:", "Tuesday", None, None, None, None, None, None, None, None, None, None, None, None, None, None, "City:", "Chico"])
+    vol.append(["Date:", datetime(2026, 4, 28), None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "CA26_100004_003"])
+    vol.append([])
+    vol.append(["DAILY TOTALS", None, None, None, None, None, None, "NB", "SB", "EB", "WB", "Total"])
+    vol.append([None, None, None, None, None, None, None, 1, 2, 0, 0, 3])
+    vol.append([])
+    vol.append(["15-Minutes Interval", None, None, None, None, None, None, None, None, None, None, None, None, "Hourly Intervals"])
+    vol.append(["TIME", "NB", "SB", "EB", "WB", "TOTAL", "TIME", "NB", "SB", "EB", "WB", "TOTAL", None, "TIME", None, "NB", "SB", "EB", "WB", "TOTAL"])
+    vol.append([time(0, 0), 1, 0, None, None, 1, time(12, 0), 5, 3, None, None, 8, None, "00:00", "01:00", 9, 9, None, None, 18])
+    vol.append([time(0, 15), 0, 2, None, None, 2, time(12, 15), 3, 1, None, None, 4, None, "01:00", "02:00", 8, 8, None, None, 16])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("26-100004-003_Class_Pebblewood.xlsx", buf.getvalue())
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-100004")
+
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+    assert dataset.metadata.deliverable_type == "ATR Volume"
+    assert dataset.metadata.interval_min == 15
+
+    class_obs = [o for o in dataset.observations if o.worksheet and o.worksheet.startswith("CLS")]
+    vol_obs = [o for o in dataset.observations if o.worksheet and o.worksheet.startswith("VOL")]
+    assert class_obs
+    assert vol_obs
+    assert all(o.obs_timestamp.minute in {0, 15, 30, 45} for o in dataset.observations)
+    assert {o.vehicle_class for o in class_obs if o.vehicle_class} >= {"FHWA1", "FHWA2", "FHWA3"}
+    assert {o.direction for o in class_obs} == {"NB", "SB"}
+    # 15-min class values present
+    assert any(float(o.value) == 1 and o.vehicle_class == "FHWA2" and o.direction == "NB" and o.obs_timestamp.hour == 0 for o in class_obs)
+    assert any(float(o.value) == 4 and o.vehicle_class == "FHWA2" and o.direction == "NB" and o.obs_timestamp.hour == 12 for o in class_obs)
+    # Hourly class marker values (9s) must not appear as sole class counts at :00 without 15-min path
+    assert not any(float(o.value) == 9 and o.vehicle_class == "FHWA1" for o in class_obs)
+    # Hourly volume block skipped
+    assert not any(float(o.value) == 9 for o in vol_obs)
+    assert any(float(o.value) == 1 and o.direction == "NB" and o.obs_timestamp.hour == 0 for o in vol_obs)

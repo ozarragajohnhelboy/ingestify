@@ -1,0 +1,573 @@
+"""Configuration-driven tabular extractor — one class covers many deliverable templates."""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, time
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from app.count_data.lookups import (
+    header_movement_token,
+    is_aggregate_movement_label,
+    movement_token_from_text,
+    sync_obs_movement,
+)
+from app.ingest.numeric import is_present_obs_value, parse_decimal
+from app.ingest.extractors.config_schema import ColumnMap, ExtractorConfig
+from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
+from app.ingest.readers import RawWorkbook, TableSheet
+from app.services.project_identity import parse_project_code
+
+_SKIP_SHEET_NAMES = {"totals", "summary", "cover", "instructions", "readme", "lookups"}
+_DATE_ALIASES = {"date", "study_date", "study date"}
+_TIME_ALIASES = {"time", "clock", "start_time", "start time"}
+
+
+def _norm(h: str) -> str:
+    return str(h or "").strip().lower().rstrip(":")
+
+
+def _find_col(headers: list[str], aliases: list[str]) -> str | None:
+    lookup = {_norm(h): h for h in headers}
+    for alias in aliases:
+        key = _norm(alias)
+        if key in lookup:
+            return lookup[key]
+    # substring soft match
+    for alias in aliases:
+        a = _norm(alias)
+        for h in headers:
+            if a and a in _norm(h):
+                return h
+    return None
+
+
+def _parse_ts(raw: Any) -> datetime | None:
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw.replace(tzinfo=None) if raw.tzinfo else raw
+    if isinstance(raw, date):
+        return datetime.combine(raw, time.min)
+    if isinstance(raw, time):
+        return datetime.combine(date.today(), raw)
+    text = str(raw).strip()
+    if not text:
+        return None
+    for fmt in (
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%m/%d/%Y %H:%M:%S",
+        "%m/%d/%Y %H:%M",
+        "%m/%d/%Y",
+        "%Y-%m-%d",
+    ):
+        try:
+            return datetime.strptime(text[:19], fmt) if len(fmt) <= 19 else datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _parse_time_only(raw: Any) -> time | None:
+    if isinstance(raw, time):
+        return raw
+    if isinstance(raw, datetime):
+        return raw.time()
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    for fmt in ("%H:%M:%S", "%H:%M", "%I:%M %p", "%I:%M:%S %p"):
+        try:
+            return datetime.strptime(text, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def _study_date_from_preamble(sheet: TableSheet) -> date | None:
+    """Read study date from label/value rows above the detected header row."""
+    for row in sheet.preamble_rows or []:
+        cells = [row[i] if i < len(row) else None for i in range(len(row))]
+        for idx, cell in enumerate(cells):
+            label = _norm(str(cell or ""))
+            if label not in _DATE_ALIASES:
+                continue
+            for value in cells[idx + 1 :]:
+                parsed = _parse_ts(value)
+                if parsed is not None:
+                    return parsed.date()
+    return None
+
+
+def _preamble_label_value(sheet: TableSheet, *labels: str) -> str | None:
+    targets = {_norm(label).rstrip(":") for label in labels}
+    for row in sheet.preamble_rows or []:
+        if not row:
+            continue
+        head = _norm(str(row[0] or "")).rstrip(":")
+        if head not in targets:
+            continue
+        for cell in row[1:]:
+            text = str(cell or "").strip()
+            if text:
+                return text
+    return None
+
+
+def _resolve_row_timestamp(
+    row: dict[str, str],
+    *,
+    date_col: str | None,
+    time_col: str | None,
+    study_date: date | None,
+) -> datetime | None:
+    if not date_col:
+        return None
+    if time_col and time_col != date_col:
+        combined = _combine_date_time(row.get(date_col, ""), row.get(time_col, ""))
+        if combined is not None:
+            return combined
+
+    raw = row.get(date_col, "")
+    parsed = _parse_ts(raw)
+    if parsed is not None:
+        if parsed.time() != time.min:
+            return parsed
+        if time_col and time_col != date_col:
+            time_part = _parse_time_only(row.get(time_col, ""))
+            if time_part is not None:
+                return datetime.combine(parsed.date(), time_part)
+        if study_date is not None:
+            return datetime.combine(study_date, parsed.time())
+        return parsed
+
+    time_only = _parse_time_only(raw)
+    if time_only is not None and study_date is not None:
+        return datetime.combine(study_date, time_only)
+    return None
+
+
+def _combine_date_time(date_raw: Any, time_raw: Any) -> datetime | None:
+    date_part = _parse_ts(str(date_raw if date_raw is not None else ""))
+    if date_part is None:
+        return None
+    time_part = _parse_time_only(str(time_raw if time_raw is not None else ""))
+    if time_part is None:
+        # date column already includes time, or time missing
+        return date_part
+    return datetime.combine(date_part.date(), time_part)
+
+
+def _dec(raw: Any) -> Decimal | None:
+    return parse_decimal(raw)
+
+
+def _sheet_usable(name: str) -> bool:
+    return _norm(name) not in _SKIP_SHEET_NAMES
+
+
+_MONTH_DAY_RE = re.compile(r"(\d{1,2})[.\-/](\d{1,2})")
+_YEAR_PREFIX_RE = re.compile(r"\b(\d{2})-\d{5,6}\b")
+
+
+def _date_from_sheet_name(name: str, *, hint_text: str) -> date | None:
+    md = _MONTH_DAY_RE.search(name)
+    if not md:
+        return None
+    yr = _YEAR_PREFIX_RE.search(hint_text)
+    year = 2000 + int(yr.group(1)) if yr else datetime.now().year
+    try:
+        return date(year, int(md.group(1)), int(md.group(2)))
+    except ValueError:
+        return None
+
+
+class ConfigDrivenExtractor:
+    def __init__(self, config: ExtractorConfig) -> None:
+        self.config = config
+        self.id = config.id
+        self.deliverable_type = config.deliverable_type
+        self.priority = config.priority
+
+    def matches(self, workbook: RawWorkbook) -> float:
+        headers = workbook.header_set()
+        if not headers:
+            return 0.0
+        # Exact header match only — substring forbids broke configs like atr_volume
+        # (forbidden "channel" incorrectly zeroed out channel_a / channel_b).
+        for forbidden in self.config.forbidden_headers:
+            if _norm(forbidden) in headers:
+                return 0.0
+        required = self.config.required_headers
+        if required and not self._headers_satisfied(required, headers):
+            return 0.0
+        score = 0.4 if required else 0.2
+        any_of = self.config.any_of_headers
+        if any_of:
+            hits = sum(1 for h in any_of if self._header_present(h, headers))
+            if hits == 0:
+                return 0.0
+            score += 0.45 * (hits / len(any_of))
+        # Prefer workbooks that resolve timestamp + value (or wide columns) on a usable sheet
+        for sheet in workbook.sheets:
+            if not _sheet_usable(sheet.name):
+                continue
+            if self.config.time_wide:
+                if any(_parse_time_only(h) for h in sheet.headers):
+                    score += 0.2
+                    break
+                continue
+            date_col, time_col, val_col = self._resolve_core(sheet)
+            has_ts = bool(date_col)
+            if has_ts and (val_col or self._resolve_wide_columns(sheet.headers, self.config.columns)):
+                score += 0.2
+                break
+            del time_col
+        return min(score, 1.0)
+
+    @staticmethod
+    def _header_present(needle: str, headers: set[str]) -> bool:
+        key = _norm(needle)
+        if not key:
+            return False
+        if key in headers:
+            return True
+        # Short tokens (tt, nb, …) must match exactly to avoid "tt" ⊆ "time"
+        if len(key) <= 2:
+            return False
+        # Allow required token to appear inside a longer header ("class 1" ⊆ "class 1 count")
+        return any(key in h for h in headers if h)
+
+    def _headers_satisfied(self, required: list[str], headers: set[str]) -> bool:
+        return all(self._header_present(h, headers) for h in required)
+
+    def _resolve_timestamp_cols(self, sheet: TableSheet) -> tuple[str | None, str | None]:
+        """Return (date_or_datetime_col, optional_time_col)."""
+        aliases = list(self.config.columns.obs_timestamp or [])
+        combined_aliases = [a for a in aliases if _norm(a) not in _DATE_ALIASES | _TIME_ALIASES]
+        # Prefer a single datetime/interval column when present
+        combined = _find_col(sheet.headers, combined_aliases) if combined_aliases else None
+        if combined and _norm(combined) not in _DATE_ALIASES | _TIME_ALIASES:
+            return combined, None
+
+        date_aliases = [a for a in aliases if _norm(a) in _DATE_ALIASES] or list(_DATE_ALIASES)
+        time_aliases = [a for a in aliases if _norm(a) in _TIME_ALIASES] or list(_TIME_ALIASES)
+        date_col = _find_col(sheet.headers, date_aliases)
+        time_col = _find_col(sheet.headers, time_aliases)
+        if date_col and time_col and date_col != time_col:
+            return date_col, time_col
+        if combined:
+            return combined, None
+        if date_col:
+            return date_col, time_col if time_col and time_col != date_col else None
+        # Last resort: any obs_timestamp alias
+        single = _find_col(sheet.headers, aliases)
+        return single, None
+
+    def _resolve_core(self, sheet: TableSheet) -> tuple[str | None, str | None, str | None]:
+        cols = self.config.columns
+        date_col, time_col = self._resolve_timestamp_cols(sheet)
+        val = _find_col(sheet.headers, cols.value)
+        return date_col, time_col, val
+
+    def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
+        if not workbook.sheets:
+            raise ValueError("Workbook has no sheets")
+
+        source_file = Path(workbook.filename).name
+        cols = self.config.columns
+        meta = StudyMetadata(deliverable_type=self.deliverable_type, source_file=source_file)
+        observations: list[Observation] = []
+        warnings: list[str] = []
+        sheets_used: list[str] = []
+
+        workbook_sheets = [sheet.name for sheet in workbook.sheets if _sheet_usable(sheet.name)]
+
+        for sheet in workbook.sheets:
+            if not _sheet_usable(sheet.name):
+                continue
+            sheet_obs, sheet_warnings = self._extract_sheet(
+                sheet,
+                cols=cols,
+                meta=meta,
+                project_hint=project_hint,
+                source_file=source_file,
+            )
+            # NDS ALG workbooks mix NL/NT TMC tabs with NORTH LEG ped/crosswalk tabs.
+            if not sheet_obs:
+                from app.ingest.extractors.adapters.nds_crosswalk import extract_nds_crosswalk_sheet
+
+                sheet_obs, crosswalk_warnings = extract_nds_crosswalk_sheet(
+                    sheet,
+                    meta=meta,
+                    source_file=source_file,
+                    project_hint=project_hint,
+                )
+                sheet_warnings = list(sheet_warnings) + list(crosswalk_warnings)
+            if sheet_obs:
+                sheets_used.append(sheet.name)
+                observations.extend(sheet_obs)
+            warnings.extend(sheet_warnings)
+
+        if not observations:
+            raise ValueError(f"Extractor {self.id}: no observations produced")
+
+        if len(sheets_used) == 1:
+            meta.worksheet = sheets_used[0]
+        meta.extras["worksheets"] = sheets_used
+        meta.extras["workbook_sheets"] = workbook_sheets
+
+        return CanonicalDataset(
+            metadata=meta,
+            observations=observations,
+            source_format=workbook.source_kind,
+            extractor_id=self.id,
+            warnings=warnings,
+        )
+
+    def _extract_sheet(
+        self,
+        sheet: TableSheet,
+        *,
+        cols: ColumnMap,
+        meta: StudyMetadata,
+        project_hint: str | None,
+        source_file: str,
+    ) -> tuple[list[Observation], list[str]]:
+        if self.config.time_wide:
+            return self._extract_time_wide_sheet(
+                sheet, cols=cols, meta=meta, project_hint=project_hint, source_file=source_file
+            )
+        date_col, time_col, val_col = self._resolve_core(sheet)
+        if not date_col:
+            return [], []
+
+        sheet_study_date = _study_date_from_preamble(sheet)
+        if sheet_study_date and meta.study_date is None:
+            meta.study_date = datetime.combine(sheet_study_date, time.min)
+
+        metric_col = _find_col(sheet.headers, cols.metric)
+        movement_col = _find_col(sheet.headers, cols.movement)
+        direction_col = _find_col(sheet.headers, cols.direction)
+        class_col = _find_col(sheet.headers, cols.vehicle_class)
+        lane_col = _find_col(sheet.headers, cols.lane)
+        segment_col = _find_col(sheet.headers, cols.segment)
+        speed_col = _find_col(sheet.headers, ["speed", "speed_mph", "speed (mph)"])
+        notes_col = _find_col(sheet.headers, ["notes", "note", "comment"])
+        wide_cols = self._resolve_wide_columns(sheet.headers, cols)
+
+        # Fill metadata from the first sheet that yields usable sample values
+        if meta.project_id is None and sheet.rows:
+            self._fill_metadata(meta, sheet, cols, project_hint)
+
+        observations: list[Observation] = []
+        warnings: list[str] = []
+        worksheet = sheet.name
+
+        for row in sheet.rows:
+            if notes_col:
+                note = str(row.get(notes_col) or "").strip().upper()
+                if note.startswith("EXAMPLE"):
+                    continue
+            ts = _resolve_row_timestamp(
+                row,
+                date_col=date_col,
+                time_col=time_col,
+                study_date=sheet_study_date or (meta.study_date.date() if meta.study_date else None),
+            )
+            if ts is None:
+                continue
+            if meta.study_date is None:
+                meta.study_date = ts
+
+            if wide_cols:
+                for header, dim_value in wide_cols:
+                    if is_aggregate_movement_label(dim_value) or is_aggregate_movement_label(header):
+                        continue
+                    value = _dec(row.get(header))
+                    if not is_present_obs_value(value):
+                        continue
+                    obs = Observation(
+                        obs_timestamp=ts,
+                        metric=self.config.default_metric,
+                        value=value,
+                        worksheet=worksheet,
+                        source_file=source_file,
+                    )
+                    if cols.wide_column_as == "movement":
+                        obs.movement = dim_value
+                    elif cols.wide_column_as == "vehicle_class":
+                        obs.vehicle_class = dim_value
+                    elif cols.wide_column_as == "direction":
+                        obs.direction = dim_value
+                        token = movement_token_from_text(dim_value)
+                        if token:
+                            obs.movement = token
+                    elif cols.wide_column_as == "lane":
+                        obs.lane = dim_value
+                    # Carry direction/lane from dedicated columns when wide expands another dim
+                    if direction_col and not obs.direction:
+                        obs.direction = row.get(direction_col) or None
+                    if lane_col and not obs.lane:
+                        obs.lane = row.get(lane_col) or None
+                    if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
+                        continue
+                    sync_obs_movement(obs)
+                    observations.append(obs)
+                continue
+
+            if not val_col:
+                warnings.append(f"Sheet '{worksheet}': no value column resolved")
+                break
+            value = _dec(row.get(val_col))
+            metric = (row.get(metric_col) if metric_col else None) or self.config.default_metric
+            if value is None and speed_col:
+                value = _dec(row.get(speed_col))
+                metric = "Speed Observation"
+            if not is_present_obs_value(value):
+                continue
+            vehicle_class = (row.get(class_col) or None) if class_col else None
+            if vehicle_class and str(vehicle_class).strip().isdigit():
+                vehicle_class = f"FHWA{str(vehicle_class).strip()}"
+            movement = movement_token_from_text(row.get(movement_col) if movement_col else None)
+            if not movement and direction_col:
+                movement = movement_token_from_text(row.get(direction_col))
+            direction = (row.get(direction_col) or None) if direction_col else None
+            obs = Observation(
+                obs_timestamp=ts,
+                metric=str(metric),
+                value=value,
+                movement=movement,
+                direction=direction,
+                vehicle_class=vehicle_class,
+                lane=(row.get(lane_col) or None) if lane_col else None,
+                segment=(row.get(segment_col) or None) if segment_col else None,
+                worksheet=worksheet,
+                source_file=source_file,
+            )
+            sync_obs_movement(obs)
+            if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
+                continue
+            observations.append(obs)
+
+        return observations, warnings
+
+    def _extract_time_wide_sheet(
+        self,
+        sheet: TableSheet,
+        *,
+        cols: ColumnMap,
+        meta: StudyMetadata,
+        project_hint: str | None,
+        source_file: str,
+    ) -> tuple[list[Observation], list[str]]:
+        time_cols = [(h, t) for h in sheet.headers if (t := _parse_time_only(h))]
+        if not time_cols:
+            return [], []
+        study_date = _study_date_from_preamble(sheet) or _date_from_sheet_name(
+            sheet.name, hint_text=f"{project_hint or ''} {source_file}"
+        )
+        if study_date is None:
+            return [], [f"Sheet '{sheet.name}': time-wide columns found but no resolvable date"]
+        if meta.study_date is None:
+            meta.study_date = datetime.combine(study_date, time.min)
+        segment_col = _find_col(sheet.headers, cols.segment)
+        if meta.project_id is None and sheet.rows:
+            self._fill_metadata(meta, sheet, cols, project_hint)
+
+        observations: list[Observation] = []
+        for row in sheet.rows:
+            segment = (row.get(segment_col) or "").strip() if segment_col else None
+            for header, t in time_cols:
+                value = _dec(row.get(header))
+                if not is_present_obs_value(value):
+                    continue
+                observations.append(
+                    Observation(
+                        obs_timestamp=datetime.combine(study_date, t),
+                        metric=self.config.default_metric,
+                        value=value,
+                        segment=segment or None,
+                        worksheet=sheet.name,
+                        source_file=source_file,
+                    )
+                )
+        return observations, []
+
+    def _resolve_wide_columns(self, headers: list[str], cols: ColumnMap) -> list[tuple[str, str]]:
+        wanted = {_norm(c) for c in (cols.wide_value_columns or [])}
+        prefixes = [_norm(p) for p in (cols.wide_value_prefixes or []) if str(p or "").strip()]
+        if not wanted and not prefixes:
+            return []
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for h in headers:
+            key = _norm(h)
+            if not key or key in seen:
+                continue
+            matched = key in wanted
+            if not matched and prefixes:
+                matched = any(key == p or key.startswith(f"{p}_") or key.startswith(p) for p in prefixes)
+            if not matched:
+                continue
+            seen.add(key)
+            # Label uses base token (IN_3 -> IN) when prefixed duplicates exist.
+            label = h.strip().upper()
+            for p in prefixes:
+                if key == p or key.startswith(f"{p}_"):
+                    label = p.upper()
+                    break
+            if is_aggregate_movement_label(label) or is_aggregate_movement_label(h):
+                continue
+            out.append((h, label))
+        if cols.wide_column_as or wanted or prefixes:
+            for h in headers:
+                key = _norm(h)
+                if not key or key in seen:
+                    continue
+                token = header_movement_token(h)
+                if not token:
+                    continue
+                seen.add(key)
+                out.append((h, token))
+        return out
+
+    def _fill_metadata(
+        self,
+        meta: StudyMetadata,
+        sheet: TableSheet,
+        cols: ColumnMap,
+        project_hint: str | None,
+    ) -> None:
+        sample = sheet.rows[0] if sheet.rows else {}
+        def pick(aliases: list[str]) -> str | None:
+            col = _find_col(sheet.headers, aliases)
+            if not col:
+                return None
+            val = str(sample.get(col) or "").strip()
+            return val or None
+
+        meta.project_id = parse_project_code(
+            _preamble_label_value(sheet, "project id", "project_id")
+            or pick(cols.project_id)
+            or project_hint
+        )
+        meta.station_id = _preamble_label_value(sheet, "location id", "location_id") or pick(cols.station_id)
+        meta.intersection_int_id = pick(cols.intersection_int_id)
+        meta.location_on = _preamble_label_value(sheet, "location") or pick(cols.location_on)
+        dtype = pick(cols.deliverable_type)
+        if dtype:
+            meta.deliverable_type = dtype
+        interval_raw = pick(cols.interval_min)
+        if interval_raw:
+            try:
+                meta.interval_min = int(float(interval_raw))
+            except ValueError:
+                pass

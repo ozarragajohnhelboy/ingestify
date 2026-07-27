@@ -1,0 +1,29 @@
+{
+  "id": "atr_volume_channel",
+  "deliverable_type": "ATR Volume",
+  "priority": 75,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "date",
+    "time",
+    "channel",
+    "volume"
+  ],
+  "default_metric": "Volume Count",
+  "columns": {
+    "obs_timestamp": [
+      "date",
+      "time"
+    ],
+    "value": [
+      "volume"
+    ],
+    "lane": [
+      "channel"
+    ],
+    "station_id": [
+      "station_id",
+      "site_id"
+    ]
+  }
+}

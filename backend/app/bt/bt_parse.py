@@ -1316,11 +1316,7 @@ def _build_locations_row_result(
     )
 
 
-def parse_all_locations_rows_xlsx(file_bytes: bytes, project_base: str) -> list[dict[str, Any]]:
-    import openpyxl
-
-    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
-    ws = wb.active
+def _parse_locations_sheet_openpyxl(ws, project_base: str) -> list[dict[str, Any]]:
     header_row_idx, col_map, movement_map = _find_openpyxl_header_row(ws)
 
     def cover_cell(row_idx: int, col_idx: int) -> Any:
@@ -1356,11 +1352,31 @@ def parse_all_locations_rows_xlsx(file_bytes: bytes, project_base: str) -> list[
     return results
 
 
-def parse_all_locations_rows_xls(file_bytes: bytes, project_base: str) -> list[dict[str, Any]]:
-    import xlrd
+def parse_all_locations_rows_xlsx(file_bytes: bytes, project_base: str) -> list[dict[str, Any]]:
+    from app.ingest.readers.excel_sheets import load_workbook_all_sheets
 
-    wb = xlrd.open_workbook(file_contents=file_bytes)
-    sheet = wb.sheet_by_index(0)
+    wb = load_workbook_all_sheets(file_bytes, data_only=True)
+    results: list[dict[str, Any]] = []
+    header_errors: list[str] = []
+    try:
+        for ws in wb.worksheets:
+            try:
+                results.extend(_parse_locations_sheet_openpyxl(ws, project_base))
+            except ValueError as exc:
+                header_errors.append(str(exc))
+    finally:
+        wb.close()
+    if results:
+        return results
+    if header_errors:
+        raise ValueError(header_errors[0])
+    raise ValueError(
+        "Could not find the Locations List header row. "
+        "Expected columns for Location #, NS Street, and EW Street."
+    )
+
+
+def _parse_locations_sheet_xlrd(sheet, project_base: str, *, datemode: int) -> list[dict[str, Any]]:
     header_row_idx, col_map, movement_map = _find_xlrd_header_row(sheet)
 
     sheet_metadata = parse_locations_list_cover_metadata(
@@ -1386,11 +1402,32 @@ def parse_all_locations_rows_xls(file_bytes: bytes, project_base: str) -> list[d
             read_movement=read_movement,
             sheet_metadata=sheet_metadata,
             fallback_index=data_row_num,
-            datemode=wb.datemode,
+            datemode=datemode,
         )
         if row:
             results.append(row)
     return results
+
+
+def parse_all_locations_rows_xls(file_bytes: bytes, project_base: str) -> list[dict[str, Any]]:
+    import xlrd
+
+    wb = xlrd.open_workbook(file_contents=file_bytes)
+    results: list[dict[str, Any]] = []
+    header_errors: list[str] = []
+    for sheet in wb.sheets():
+        try:
+            results.extend(_parse_locations_sheet_xlrd(sheet, project_base, datemode=wb.datemode))
+        except ValueError as exc:
+            header_errors.append(str(exc))
+    if results:
+        return results
+    if header_errors:
+        raise ValueError(header_errors[0])
+    raise ValueError(
+        "Could not find the Locations List header row. "
+        "Expected columns for Location #, NS Street, and EW Street."
+    )
 
 
 def _header_maps_from_cells(

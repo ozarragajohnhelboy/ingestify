@@ -1,0 +1,45 @@
+{
+  "id": "bikes_peds",
+  "deliverable_type": "Bikes and Peds",
+  "priority": 67,
+  "any_of_headers": [
+    "bike",
+    "ped",
+    "pedestrian",
+    "bicycle",
+    "scooters"
+  ],
+  "default_metric": "Pedestrian Count",
+  "columns": {
+    "obs_timestamp": [
+      "interval",
+      "timestamp",
+      "time",
+      "obs_timestamp"
+    ],
+    "value": [
+      "count",
+      "value",
+      "total"
+    ],
+    "metric": [
+      "metric",
+      "metric_name",
+      "mode"
+    ],
+    "movement": [
+      "movement",
+      "direction"
+    ],
+    "direction": [
+      "direction",
+      "approach"
+    ],
+    "project_id": [
+      "project_id"
+    ],
+    "interval_min": [
+      "interval_min"
+    ]
+  }
+}

@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import csv
+import io
+from datetime import datetime
+from unittest.mock import MagicMock
+import uuid
+
+from app.count_data.transformers import transform_parsed_deliverable
+from app.deliverable.manual_template_parse import (
+    looks_like_manual_template,
+    manual_template_csv_bytes,
+    parse_manual_template_csv,
+)
+from app.services import deliverable_store
+
+
+def test_manual_template_csv_matches_universal_layout() -> None:
+    text = manual_template_csv_bytes().decode("utf-8-sig")
+    rows = list(csv.reader(io.StringIO(text)))
+    assert rows[0][0] == "Project ID:"
+    assert rows[1][0] == "Location ID:"
+    assert rows[2][0] == "Location:"
+    assert rows[4] == ["date", "time", "direction", "class", "count", "speed"]
+
+
+def test_manual_template_xlsx_has_counts_sheet() -> None:
+    from openpyxl import load_workbook
+
+    from app.deliverable.manual_template_parse import manual_template_xlsx_bytes
+
+    wb = load_workbook(io.BytesIO(manual_template_xlsx_bytes()), read_only=True)
+    assert "Counts" in wb.sheetnames
+    wb.close()
+
+
+def test_looks_like_manual_template() -> None:
+    payload = manual_template_csv_bytes()
+    assert looks_like_manual_template(payload) is True
+    assert looks_like_manual_template(b"col1,col2\n1,2\n") is False
+
+
+def test_parse_manual_template_skips_example_rows() -> None:
+    payload = manual_template_csv_bytes()
+    parsed = parse_manual_template_csv("universal_deliverable_template.csv", payload, "PRJ-1")
+    observations = transform_parsed_deliverable(parsed)
+    assert len(observations) == 7
+
+
+def test_parse_universal_template_with_project_header() -> None:
+    lines = [
+        "Project ID:,PRJ-9,,,,,",
+        "Location ID:,42,,,,,",
+        "Location:,Main & 1st,,,,,",
+        ",,,,,,",
+        "date,time,direction,class,count,speed",
+        "6/10/2025,7:00,NBL,2,8,",
+        "6/10/2025,7:15,NBT,2,3,",
+    ]
+    parsed = parse_manual_template_csv(
+        "universal_deliverable_template.csv",
+        "\n".join(lines).encode("utf-8"),
+        "PRJ-1",
+    )
+    assert parsed.project_code == "PRJ-9"
+    assert parsed.parse_summary["study"]["location_id"] == "42"
+    observations = transform_parsed_deliverable(parsed)
+    assert len(observations) == 2
+    assert observations[0].movement_code == "NBL"
+    assert observations[0].obs_timestamp == datetime(2025, 6, 10, 7, 0, 0)
+
+
+def test_detect_marks_pdf_as_project_asset() -> None:
+    db = MagicMock()
+    rows = deliverable_store.detect_deliverable_files(
+        db,
+        project_code="PRJ-1",
+        files=[("report.pdf", b"%PDF-1.4")],
+    )
+    assert rows[0]["ok"] is True
+    assert rows[0]["file_role"] == "asset"
+    assert rows[0]["deliv_type_name"] == "Project Asset"
+
+
+def test_plot_stores_unparsed_txt_as_asset(monkeypatch) -> None:
+    proj_id = uuid.uuid4()
+    loc_id = uuid.uuid4()
+    ensure_calls: list[tuple[str | None, str | None]] = []
+
+    def fake_ensure_proj(db, project_ref, *, created_by=None):
+        ensure_calls.append(("proj", project_ref))
+        return proj_id
+
+    def fake_ensure_loc(db, *, proj_id, location_index, city=None, payload=None):
+        ensure_calls.append(("loc", location_index))
+        return loc_id
+
+    monkeypatch.setattr(deliverable_store, "ensure_deliv_proj_id", fake_ensure_proj)
+    monkeypatch.setattr(deliverable_store, "ensure_deliv_loc_id", fake_ensure_loc)
+
+    from app.ingest.pipeline import IngestResult
+
+    class FakePipeline:
+        def run(self, *_args, **_kwargs):
+            return IngestResult(
+                ok=False,
+                filename="notes.txt",
+                size_bytes=5,
+                file_hash="abc",
+                error="No matching deliverable extractor",
+            )
+
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = None
+    monkeypatch.setattr(deliverable_store, "get_pipeline", lambda **_: FakePipeline())
+
+    rows = deliverable_store.plot_deliverable_files(
+        db,
+        project_code="PRJ-1",
+        location_index="53",
+        files=[("notes.txt", b"hello")],
+        created_by="tester",
+        request_id="req-1",
+    )
+    assert rows[0]["ok"] is True
+    assert rows[0]["file_role"] == "asset"
+    assert rows[0]["location_index"] == "053"
+    assert rows[0]["loc_id"] == str(loc_id)
+    assert ("loc", "053") in ensure_calls
+    db.commit.assert_called_once()

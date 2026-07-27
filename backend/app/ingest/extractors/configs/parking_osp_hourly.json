@@ -1,0 +1,26 @@
+{
+  "id": "parking_osp_hourly",
+  "deliverable_type": "Parking",
+  "priority": 88,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "spaces"
+  ],
+  "any_of_headers": [
+    "segment",
+    "lot",
+    "sector"
+  ],
+  "time_wide": true,
+  "default_metric": "Occupied Spaces",
+  "columns": {
+    "segment": [
+      "segment",
+      "lot"
+    ],
+    "project_id": [
+      "project_id",
+      "project #"
+    ]
+  }
+}
