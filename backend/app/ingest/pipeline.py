@@ -117,8 +117,25 @@ class IngestPipeline:
     def read(self, filename: str, payload: bytes) -> RawWorkbook:
         return self.readers.read(filename, payload)
 
-    def detect(self, workbook: RawWorkbook) -> dict[str, Any]:
+    def _rank_extractors(self, workbook: RawWorkbook) -> list[tuple[Any, float]]:
         ranked = self.extractors.rank(workbook)
+        if not ranked:
+            return []
+        # Deliverables: MPH Input Data is the complete raw speed+volume table — prefer it.
+        try:
+            from app.ingest.extractors.adapters.nds_adt_speed import workbook_has_mph_input
+
+            if workbook_has_mph_input(workbook):
+                preferred = [(ext, conf) for ext, conf in ranked if ext.id == "nds_adt_speed"]
+                others = [(ext, conf) for ext, conf in ranked if ext.id != "nds_adt_speed"]
+                if preferred:
+                    return preferred + others
+        except Exception:
+            pass
+        return ranked
+
+    def detect(self, workbook: RawWorkbook) -> dict[str, Any]:
+        ranked = self._rank_extractors(workbook)
         if not ranked:
             return {"ok": False, "error": "No matching deliverable extractor for table structure."}
         extractor, confidence = ranked[0]
@@ -160,7 +177,7 @@ class IngestPipeline:
         project_hint: str | None = None,
         deliv_type_override: str | None = None,
     ) -> tuple[CanonicalDataset, float, str]:
-        ranked = self.extractors.rank(workbook)
+        ranked = self._rank_extractors(workbook)
         if not ranked:
             raise ValueError("No matching deliverable extractor for table structure.")
 

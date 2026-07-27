@@ -1,24 +1,37 @@
 import { describe, expect, it } from "vitest";
 import {
   METROCOUNT_NO_PROJECT_ID,
+  NO_PROJECT_ID,
   isMetrocountLocationOnlyGroup,
   metrocountProjectDisplayLabel,
   metrocountUploadContentScopeKey,
   metrocountUploadScopeKey,
+  resolveDeliverableProjectRef,
   resolveMetrocountProjectRef,
+  resolveProjectRef,
 } from "@/lib/uploadConstants.js";
 
-describe("resolveMetrocountProjectRef", () => {
+describe("resolveProjectRef / deliverable / metrocount aliases", () => {
   it("uses NO_PROJ_ID when not applicable", () => {
+    expect(resolveProjectRef("", true)).toBe(NO_PROJECT_ID);
+    expect(resolveDeliverableProjectRef("26-1", true)).toBe(NO_PROJECT_ID);
     expect(resolveMetrocountProjectRef("", true)).toBe(METROCOUNT_NO_PROJECT_ID);
   });
 
   it("uses trimmed project id", () => {
+    expect(resolveProjectRef(" 26-430064 ")).toBe("26-430064");
+    expect(resolveDeliverableProjectRef(" 26-430064 ")).toBe("26-430064");
     expect(resolveMetrocountProjectRef(" 26-430064 ")).toBe("26-430064");
   });
 
   it("falls back when project id is blank", () => {
+    expect(resolveProjectRef("   ")).toBe(NO_PROJECT_ID);
+    expect(resolveDeliverableProjectRef("")).toBe(NO_PROJECT_ID);
     expect(resolveMetrocountProjectRef("   ")).toBe(METROCOUNT_NO_PROJECT_ID);
+  });
+
+  it("keeps metrocount constant aliased to shared NO_PROJECT_ID", () => {
+    expect(METROCOUNT_NO_PROJECT_ID).toBe(NO_PROJECT_ID);
   });
 });
 
@@ -33,7 +46,7 @@ describe("metrocountUploadContentScopeKey", () => {
   });
 
   it("falls back to NO_PROJ_ID when project ref blank", () => {
-    expect(metrocountUploadContentScopeKey("  ", "abc")).toBe(`${METROCOUNT_NO_PROJECT_ID}:hash:abc`);
+    expect(metrocountUploadContentScopeKey("  ", "abc")).toBe(`${NO_PROJECT_ID}:hash:abc`);
   });
 });
 
@@ -47,7 +60,7 @@ describe("metrocountUploadScopeKey", () => {
   });
 
   it("falls back to NO_PROJ_ID when project blank", () => {
-    expect(metrocountUploadScopeKey("", "A.TXT")).toBe(`${METROCOUNT_NO_PROJECT_ID}:a.txt`);
+    expect(metrocountUploadScopeKey("", "A.TXT")).toBe(`${NO_PROJECT_ID}:a.txt`);
   });
 });
 

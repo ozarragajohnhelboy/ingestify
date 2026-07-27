@@ -774,6 +774,16 @@ def _class_sheet_is_nds_fifteen(sheet: TableSheet) -> bool:
     return any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
 
 
+def workbook_has_mph_input(workbook: RawWorkbook) -> bool:
+    """True when a sheet named MPH (or MPH*) has the Input Data Lane/Speed table."""
+    for sheet in workbook.sheets:
+        if _sheet_kind(sheet) != "mph":
+            continue
+        if _find_mph_input_layout(_sheet_matrix(sheet)):
+            return True
+    return False
+
+
 def _infer_deliverable_type(kinds: set[str]) -> str:
     """ATR Speed when SPD/MPH present; otherwise ATR Volume (CLS/VOL class reports)."""
     return "ATR Speed" if ("speed" in kinds or "mph" in kinds) else "ATR Volume"
@@ -870,7 +880,7 @@ class NdsAdtSpeedAdapter:
                 )
                 break
 
-        # No usable MPH Input Data ΓåÆ CLS/SPD/VOL at 15-minute granularity only.
+        # No usable MPH Input Data → CLS/SPD/VOL at 15-minute granularity only.
         if not mph_obs:
             for sheet in workbook.sheets:
                 kind = _sheet_kind(sheet)
