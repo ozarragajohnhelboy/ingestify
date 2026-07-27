@@ -1501,12 +1501,12 @@ def ensure_tbl_users_schema(conn: Connection, *, schema: str | None = None) -> N
     schema = schema or schema_name()
     # Optional: hand INSERT with crypt(..., gen_salt('bf')) when pgcrypto is available.
     try:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))  # nosemgrep: avoid-sqlalchemy-text -- fixed DDL
     except Exception as exc:  # noqa: BLE001 — managed DBs may deny CREATE EXTENSION
         logger.info("pgcrypto unavailable for tbl_users: %s", exc)
 
     conn.execute(
-        text(
+        text(  # nosemgrep: avoid-sqlalchemy-text -- identifiers from schema_name / fixed table name
             f"""
             CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_users")} (
                 username TEXT PRIMARY KEY CHECK (username = lower(username)),
@@ -1515,16 +1515,16 @@ def ensure_tbl_users_schema(conn: Connection, *, schema: str | None = None) -> N
             )
             """
         )
-    )  # nosemgrep: avoid-sqlalchemy-text -- identifiers from schema_name / fixed table name
+    )
 
     # Drop legacy last_login_at if an earlier migrate created it.
     if column_exists(conn, "tbl_users", "last_login_at", schema):
         conn.execute(
-            text(f"DROP INDEX IF EXISTS {_qname(schema, 'ix_tbl_users_last_login')}")
-        )  # nosemgrep: avoid-sqlalchemy-text
+            text(f"DROP INDEX IF EXISTS {_qname(schema, 'ix_tbl_users_last_login')}")  # nosemgrep: avoid-sqlalchemy-text -- fixed identifiers
+        )
         conn.execute(
-            text(f"ALTER TABLE {_qname(schema, 'tbl_users')} DROP COLUMN last_login_at")
-        )  # nosemgrep: avoid-sqlalchemy-text
+            text(f"ALTER TABLE {_qname(schema, 'tbl_users')} DROP COLUMN last_login_at")  # nosemgrep: avoid-sqlalchemy-text -- fixed identifiers
+        )
         print(f"[schema] Dropped {schema}.tbl_users.last_login_at", flush=True)
 
     print(f"[schema] Ensured {schema}.tbl_users", flush=True)
