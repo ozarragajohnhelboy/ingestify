@@ -12,10 +12,8 @@ vi.mock("express-ntlm", () => ({
 // Patch ./users before auth-server destructures it at load time.
 const users = require("./users.js");
 const verifyExternalUser = vi.fn();
-const recordSignIn = vi.fn().mockResolvedValue(undefined);
 const isEnabled = vi.fn(() => true);
 users.verifyExternalUser = verifyExternalUser;
-users.recordSignIn = recordSignIn;
 users.isEnabled = isEnabled;
 
 let app;
@@ -26,7 +24,6 @@ beforeAll(() => {
 
 beforeEach(() => {
   verifyExternalUser.mockReset();
-  recordSignIn.mockClear();
   isEnabled.mockReturnValue(true);
 });
 
@@ -72,7 +69,6 @@ describe("auth routes", () => {
     expect(res.status).toBe(200);
     expect(res.body.user.username).toBe("partner");
     expect(jwt.verify(res.body.token, process.env.JWT_SECRET).username).toBe("partner");
-    expect(recordSignIn).toHaveBeenCalled();
   });
 
   it("POST /api/auth/login returns 401 for invalid external credentials", async () => {

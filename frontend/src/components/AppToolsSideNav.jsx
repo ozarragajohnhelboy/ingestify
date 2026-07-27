@@ -51,7 +51,7 @@ function IconCollapse({ className, open }) {
   );
 }
 
-function ThemeModeToggle({ d, onToggle, compact = false }) {
+export function ThemeModeToggle({ d, onToggle, compact = false }) {
   const label = d ? "Switch to light mode" : "Switch to dark mode";
 
   if (compact) {

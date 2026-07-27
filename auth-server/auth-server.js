@@ -21,7 +21,6 @@ const {
 const {
   isEnabled: userTableEnabled,
   verifyExternalUser,
-  recordSignIn,
 } = require("./users");
 
 // ── Config (from environment) ─────────────────────────────────────────────────
@@ -315,7 +314,6 @@ app.post("/api/auth/login", async (req, res) => {
   const external = await verifyExternalUser(username, password);
   if (external.status === "ok") {
     console.log("[LOGIN] external account:", external.user.username);
-    await recordSignIn(external.user);
     return res.json({ token: signToken(external.user), user: external.user });
   }
   if (external.status === "unavailable") {

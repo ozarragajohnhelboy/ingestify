@@ -3,10 +3,10 @@
 /**
  * `tbl_users` — external partner/contractor accounts only.
  *
- *   verifyExternalUser() — SELECT + bcrypt check on login
- *   recordSignIn()       — UPDATE last_login_at only (never INSERT)
+ *   verifyExternalUser() — SELECT + bcrypt check on login (never INSERT)
  *
  * Staff authenticate via NTLM/AD and are never written here.
+ * JWT `name` = display_name → backend `request.state.created_by` on uploads.
  */
 
 const bcrypt = require("bcryptjs");
@@ -86,23 +86,4 @@ async function verifyExternalUser(username, password) {
   };
 }
 
-/** Best-effort last_login stamp — never inserts a row. */
-async function recordSignIn(user) {
-  const db = getPool();
-  if (!db) return;
-  if (user?.source !== "external") return;
-
-  const login = String(user?.username || "").trim().toLowerCase();
-  if (!login) return;
-
-  try {
-    await db.query(
-      "UPDATE tbl_users SET last_login_at = now() WHERE username = $1",
-      [login]
-    );
-  } catch (err) {
-    console.warn("[users] sign-in not recorded for", login, "—", err.message);
-  }
-}
-
-module.exports = { isEnabled, verifyExternalUser, recordSignIn, getPool };
+module.exports = { isEnabled, verifyExternalUser, getPool };

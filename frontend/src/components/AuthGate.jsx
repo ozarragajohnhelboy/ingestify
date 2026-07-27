@@ -17,8 +17,10 @@ const FORCED_EXTERNAL_MODE = { network: "external", ntlm: false, externalAccount
 /**
  * Blocks the app until a JWT exists.
  * External → tbl_users form. Internal → NTLM then staff AD form on failure.
+ * Theme toggle on login screens persists into the app (localStorage).
+ * Seamless NTLM never shows these screens — theme stays as stored / default.
  */
-export function AuthGate({ children, onSignedIn, d = true }) {
+export function AuthGate({ children, onSignedIn, d = true, onToggleTheme }) {
   const [phase, setPhase] = useState("checking");
   const [mode, setMode] = useState(UNKNOWN_MODE);
   const [invalidCredentials, setInvalidCredentials] = useState(false);
@@ -129,6 +131,7 @@ export function AuthGate({ children, onSignedIn, d = true }) {
           error={error}
           showWindowsSignIn={mode.ntlm}
           d={d}
+          onToggleTheme={onToggleTheme}
         />
       );
     }
@@ -138,6 +141,7 @@ export function AuthGate({ children, onSignedIn, d = true }) {
         invalidCredentials={invalidCredentials}
         error={error}
         d={d}
+        onToggleTheme={onToggleTheme}
       />
     );
   }

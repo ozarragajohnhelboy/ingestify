@@ -35,9 +35,17 @@ import { fetchAppInfo } from "./api/ops.js";
 import { HOME_UPLOAD_TARGET, inferHomeProjectId } from "./lib/homeUploadRouter.js";
 import UnifiedAnalyticsDashboard from "./components/UnifiedAnalyticsDashboard.jsx";
 import { buildRawUploadProgress } from "./lib/rawUploadProgress.js";
+import { readThemeIsDark, writeThemeIsDark } from "./lib/themePreference.js";
 
 export default function App() {
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const [isDarkMode, setIsDarkModeState] = useState(readThemeIsDark);
+  const setIsDarkMode = useCallback((updater) => {
+    setIsDarkModeState((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      writeThemeIsDark(Boolean(next));
+      return Boolean(next);
+    });
+  }, []);
   const [showHomeUpload, setShowHomeUpload] = useState(true);
   const [fromHomeUpload, setFromHomeUpload] = useState(false);
   const [showReturnHomeConfirm, setShowReturnHomeConfirm] = useState(false);
@@ -328,7 +336,7 @@ export default function App() {
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (
-    <AuthGate onSignedIn={onAuthSignedIn} d={u.d}>
+    <AuthGate onSignedIn={onAuthSignedIn} d={u.d} onToggleTheme={() => setIsDarkMode((v) => !v)}>
     <BtAppFileSidebarProvider d={u.d} bgClass={u.theme.bg}>
       <>
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (

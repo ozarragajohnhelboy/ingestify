@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { INVALID_AD_CREDENTIALS_MESSAGE } from "../api/ad.js";
+import { ThemeModeToggle } from "./AppToolsSideNav.jsx";
 
 /**
  * Staff fallback when seamless Windows/NTLM sign-in did not complete.
@@ -12,6 +13,7 @@ export function InternalSignInScreen({
   error,
   showWindowsSignIn,
   d = true,
+  onToggleTheme,
 }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -42,6 +44,11 @@ export function InternalSignInScreen({
       className="fixed inset-0 z-[200] flex items-center justify-center px-4"
       style={{ background: d ? "#070d1a" : "#e8eef5" }}
     >
+      {onToggleTheme ? (
+        <div className="absolute right-4 top-4 sm:right-6 sm:top-6">
+          <ThemeModeToggle d={d} onToggle={onToggleTheme} compact />
+        </div>
+      ) : null}
       <div className={`w-full max-w-md rounded-2xl border p-8 shadow-2xl space-y-6 ${card}`}>
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.2em] text-blue-400">Ingestify</p>
@@ -55,7 +62,13 @@ export function InternalSignInScreen({
         {(invalidCredentials || error) && (
           <p
             className={`rounded-xl px-3 py-2 text-sm ${
-              error ? "bg-amber-500/15 text-amber-200" : "bg-red-500/15 text-red-300"
+              error
+                ? d
+                  ? "bg-amber-500/15 text-amber-200"
+                  : "bg-amber-50 text-amber-800"
+                : d
+                  ? "bg-red-500/15 text-red-300"
+                  : "bg-red-50 text-red-700"
             }`}
             role="alert"
           >

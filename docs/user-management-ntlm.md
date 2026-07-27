@@ -563,6 +563,7 @@ VALUES (
 );
 
 -- Or hash outside the DB (bcrypt) and insert password_hash directly.
+-- display_name becomes JWT "name" → request.state.created_by on uploads.
 ```
 
 ### Office NTLM isolation

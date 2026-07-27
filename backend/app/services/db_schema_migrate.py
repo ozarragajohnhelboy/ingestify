@@ -1421,20 +1421,22 @@ def ensure_tbl_users_schema(conn: Connection, *, schema: str | None = None) -> N
             CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_users")} (
                 username TEXT PRIMARY KEY CHECK (username = lower(username)),
                 password_hash TEXT NOT NULL,
-                display_name TEXT NOT NULL,
-                last_login_at TIMESTAMPTZ
+                display_name TEXT NOT NULL
             )
             """
         )
     )  # nosemgrep: avoid-sqlalchemy-text -- identifiers from schema_name / fixed table name
-    conn.execute(
-        text(
-            f"""
-            CREATE INDEX IF NOT EXISTS ix_tbl_users_last_login
-                ON {_qname(schema, "tbl_users")} (last_login_at DESC NULLS LAST)
-            """
-        )
-    )  # nosemgrep: avoid-sqlalchemy-text -- identifiers from schema_name / fixed table name
+
+    # Drop legacy last_login_at if an earlier migrate created it.
+    if column_exists(conn, "tbl_users", "last_login_at", schema):
+        conn.execute(
+            text(f"DROP INDEX IF EXISTS {_qname(schema, 'ix_tbl_users_last_login')}")
+        )  # nosemgrep: avoid-sqlalchemy-text
+        conn.execute(
+            text(f"ALTER TABLE {_qname(schema, 'tbl_users')} DROP COLUMN last_login_at")
+        )  # nosemgrep: avoid-sqlalchemy-text
+        print(f"[schema] Dropped {schema}.tbl_users.last_login_at", flush=True)
+
     print(f"[schema] Ensured {schema}.tbl_users", flush=True)
 
 
