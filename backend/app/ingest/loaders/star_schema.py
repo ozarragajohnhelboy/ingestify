@@ -19,7 +19,6 @@ from app.count_data.lookups import (
     interval_payload,
     resolve_deliv_location_index,
     should_skip_observation_for_plot,
-    upsert_deliv_proj_details,
 )
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.models.db import DelivJobTrans, DelivTransObject, DimJobTrans
@@ -194,21 +193,6 @@ def load_canonical_dataset(
     if not existing:
         db.add(ingest)
     db.flush()
-
-    upsert_deliv_proj_details(
-        db,
-        proj_id=proj_id,
-        created_by=actor,
-        detail_desc={
-            "last_file_name": source_file,
-            "last_file_hash": normalized_hash,
-            "extractor_id": dataset.extractor_id,
-            "source_format": dataset.source_format,
-            "loc_index": loc_index,
-            "worksheets": worksheets,
-            "worksheet_counts": worksheet_counts,
-        },
-    )
 
     resolver = VehicleTypeResolver(db)
     study_ids: list[str] = []

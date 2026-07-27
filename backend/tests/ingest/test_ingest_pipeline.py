@@ -368,6 +368,11 @@ def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
 
     ped_obs = [o for o in dataset.observations if o.worksheet == "Data - Total Peds"]
     assert {o.movement for o in ped_obs} >= {"NEB", "ENB"}
+    assert all(o.vehicle_class == "BT-PEDS" for o in ped_obs)
+
+    total_obs = [o for o in dataset.observations if o.worksheet == "Data - Total"]
+    assert total_obs
+    assert all(o.vehicle_class == "BT-TOTALS" for o in total_obs)
     assert any(float(o.value) == 1.0 and o.movement == "NEB" for o in ped_obs)
     assert any(float(o.value) == 2.0 and o.movement == "ENB" for o in ped_obs)
 
@@ -565,3 +570,19 @@ def test_nds_class_volume_keeps_15min_class_bins() -> None:
     # Hourly volume block skipped
     assert not any(float(o.value) == 9 for o in vol_obs)
     assert any(float(o.value) == 1 and o.direction == "NB" and o.obs_timestamp.hour == 0 for o in vol_obs)
+
+    # Detect must report ATR Volume (not static ATR Speed) so upload override stays correct.
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "nds_adt_speed"
+    assert detected["deliv_type_name"] == "ATR Volume"
+
+    # UI often echoes detect's type; even a stale ATR Speed override must not win.
+    dataset2, _conf2, _eid2 = pipeline.extract(
+        workbook,
+        project_hint="26-100004",
+        deliv_type_override="ATR Speed",
+    )
+    assert dataset2.metadata.deliverable_type == "ATR Volume"
+    assert dataset2.metadata.extras.get("source_mode") == "summary_15min"
+    assert dataset2.metadata.extras.get("granularity") == "15-minute"

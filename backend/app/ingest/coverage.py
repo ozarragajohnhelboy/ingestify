@@ -1,4 +1,4 @@
-"""Deliverable type ↔ config coverage matrix (debug / ops).
+﻿"""Deliverable type Γåö config coverage matrix (debug / ops).
 
 Add a row when introducing a new deliverable type or config plugin.
 """
@@ -18,7 +18,7 @@ _CONFIG_DIR = Path(__file__).resolve().parent / "extractors" / "configs"
 # Explicit notes for layouts that need legacy adapters or have no samples yet.
 _TYPE_NOTES: dict[str, str] = {
     "ATR Volume": "Configs: atr_volume*, atr_volume_direction, classification, prn_*; NDS VOLUME/CLASS (15-min only) via nds_adt_speed; PRN.",
-    "ATR Speed": "Configs: atr_speed, atr_speed_bins, nds_speed_bin_15min; NDS ADT SPD/VOL/CLS template via nds_adt_speed (15-min only).",
+    "ATR Speed": "Configs: atr_speed, atr_speed_bins, nds_speed_bin_15min; NDS ADT via nds_adt_speed (MPH Input Data preferred; else 15-min SPD/VOL/CLS). Class-only NDS workbooks (no MPH) stay ATR Volume via the same CLS/VOL 15-min fallback.",
     "Turning Movement Count": "Configs: nds_tmc, tmc_long; complex NDS multi-sheet also via legacy_parse_adapter.",
     "Bikes and Peds": "Configs: bikes_peds, bikes_peds_screenline; PDF/JPG sketches are supplemental.",
     "Parking": "Configs: parking_osp, parking_occupancy_zone; KMZ/PDF are supplemental.",

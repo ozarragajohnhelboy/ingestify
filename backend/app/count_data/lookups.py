@@ -11,14 +11,12 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models.db import DimLoc, DimVehicleType, ProjDetails
+from app.models.db import DimLoc, DimVehicleType
 from app.services.job_trans_store import ensure_project
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
 
 if TYPE_CHECKING:
     from app.ingest.model.canonical import Observation
-
-_DELIV_DETAIL_TYPE = "deliverable_ingest"
 
 
 def ensure_deliv_proj_id(
@@ -144,49 +142,6 @@ def ensure_deliv_loc_id(
     db.add(row)
     db.flush()
     return row.loc_id
-
-
-def upsert_deliv_proj_details(
-    db: Session,
-    *,
-    proj_id: uuid.UUID | None,
-    detail_desc: dict[str, Any] | str | None,
-    created_by: str | None = None,
-) -> uuid.UUID | None:
-    """Write deliverable ingest metadata into shared tbl_proj_details."""
-    if not proj_id or detail_desc is None:
-        return None
-    if isinstance(detail_desc, dict):
-        if not detail_desc:
-            return None
-        text = json.dumps(detail_desc, default=str)
-    else:
-        text = str(detail_desc).strip()
-        if not text:
-            return None
-
-    existing = db.scalars(
-        select(ProjDetails)
-        .where(ProjDetails.proj_id == proj_id)
-        .where(ProjDetails.detail_type == _DELIV_DETAIL_TYPE)
-        .limit(1)
-    ).first()
-    if existing:
-        existing.detail_desc = text
-        if created_by:
-            existing.modified_by = created_by
-        db.flush()
-        return existing.id
-
-    row = ProjDetails(
-        proj_id=proj_id,
-        detail_type=_DELIV_DETAIL_TYPE,
-        detail_desc=text,
-        created_by=created_by,
-    )
-    db.add(row)
-    db.flush()
-    return row.id
 
 
 def location_index_from_study_fields(

@@ -1,19 +1,22 @@
-"""NDS ADT Speed/Class/Volume template.
+﻿"""NDS ADT Speed/Class/Volume template.
 
 Workbook layout (New Speed / Class templates):
 - SPD*: multi-row speed-bin headers per direction + HOURLY / 15-MINUTE BREAKDOWN
 - CLS*: FHWA #1..#13 class headers per direction + HOURLY / 15-MINUTE BREAKDOWN
 - VOL*: 15-Minutes Interval NB/SB/EB/WB (+ derivable Hourly / Daily Totals)
-- MPH: hidden per-vehicle raw speeds / percentiles (derived / source detail)
+- MPH: hidden Input Data (cols A-I) with per-vehicle Date/Time, Lane, Speed
 
-We persist only the 15-minute main tables so hourly/stats/MPH can be rebuilt later.
-Speed-bin column labels are built dynamically from the numeric bound rows.
+When MPH Input Data is present, actual mph and movement come from that table;
+volume is derived by counting vehicles per 15-minute interval + direction.
+Otherwise fall back to 15-minute SPD/CLS bins + VOL directions (hourly/stats skipped).
+Class+Volume workbooks with no MPH sheet use that CLS/VOL 15-minute path only.
 """
 
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, time
+from collections import Counter
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +60,7 @@ _KIND_HEADERS = {
 
 
 def _header_token(value: Any) -> str:
-    """Normalize reader-deduped headers (TIME_1 → TIME, NB_2 → NB)."""
+    """Normalize reader-deduped headers (TIME_1 ΓåÆ TIME, NB_2 ΓåÆ NB)."""
     text = _norm_upper(value)
     return _HEADER_SUFFIX_RE.sub("", text)
 
@@ -192,6 +195,206 @@ def _direction_token(label: Any) -> str | None:
     return movement_token_from_text(key)
 
 
+def _col_idx(headers: list[str], *names: str) -> int | None:
+    wanted = {n.upper() for n in names}
+    for idx, header in enumerate(headers):
+        if header in wanted:
+            return idx
+    return None
+
+
+def _floor_to_15min(ts: datetime) -> datetime:
+    return ts.replace(minute=(ts.minute // 15) * 15, second=0, microsecond=0)
+
+
+def _parse_excel_serial(raw: Any) -> datetime | None:
+    """Excel day serial (e.g. 46105.00396) ΓåÆ naive datetime."""
+    try:
+        serial = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if serial < 20000 or serial > 80000:
+        return None
+    # Excel's day 0 is 1899-12-30 for the Windows serial system openpyxl uses.
+    base = datetime(1899, 12, 30)
+    whole = int(serial)
+    fraction = serial - whole
+    return base + timedelta(days=whole, seconds=round(fraction * 86400))
+
+
+def _mph_vehicle_timestamp(row: list[Any], cols: dict[str, int | None]) -> datetime | None:
+    dt_col = cols.get("datetime")
+    if dt_col is not None and dt_col < len(row):
+        parsed = _parse_ts(row[dt_col])
+        if parsed is not None and parsed.year > 1971:
+            # Prefer full date+time; ignore pure date-only when Time Stamp exists.
+            if parsed.time() != time.min or cols.get("stamp") is None:
+                return parsed.replace(microsecond=0)
+
+    stamp_col = cols.get("stamp")
+    if stamp_col is not None and stamp_col < len(row):
+        parsed = _parse_excel_serial(row[stamp_col]) or _parse_ts(row[stamp_col])
+        if parsed is not None and parsed.year > 1971:
+            return parsed.replace(microsecond=0)
+
+    date_col = cols.get("date")
+    time_col = cols.get("time")
+    day: date | None = None
+    if date_col is not None and date_col < len(row):
+        parsed = _parse_ts(row[date_col]) or _parse_excel_serial(row[date_col])
+        if parsed is not None and parsed.year > 1971:
+            day = parsed.date()
+    clock = _parse_time_only(row[time_col]) if time_col is not None and time_col < len(row) else None
+    if day is not None and clock is not None:
+        return datetime.combine(day, clock.replace(microsecond=0))
+    return None
+
+
+def _mph_interval_timestamp(row: list[Any], cols: dict[str, int | None], vehicle_ts: datetime) -> datetime:
+    date_col = cols.get("date")
+    interval_col = cols.get("interval")
+    day: date | None = None
+    clock: time | None = None
+    if date_col is not None and date_col < len(row):
+        parsed = _parse_ts(row[date_col]) or _parse_excel_serial(row[date_col])
+        if parsed is not None and parsed.year > 1971:
+            day = parsed.date()
+    if interval_col is not None and interval_col < len(row):
+        clock = _parse_time_only(row[interval_col])
+        if clock is None:
+            # Sometimes stored as Excel fraction-of-day.
+            try:
+                frac = float(row[interval_col])
+                if 0 <= frac < 1:
+                    seconds = int(round(frac * 86400))
+                    clock = (datetime.min + timedelta(seconds=seconds)).time()
+            except (TypeError, ValueError):
+                clock = None
+    if day is not None and clock is not None:
+        return datetime.combine(day, clock.replace(second=0, microsecond=0))
+    return _floor_to_15min(vehicle_ts)
+
+
+def _find_mph_input_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
+    """Locate MPH 'Input Data' header row; map columns A-I (Time Stamp...15-min interval)."""
+    for idx, row in enumerate(matrix[:40]):
+        headers = [_header_token(c) for c in row[:9]]
+        lane_col = _col_idx(headers, "LANE")
+        speed_col = _col_idx(headers, "SPEED")
+        if lane_col is None or speed_col is None:
+            continue
+        return {
+            "header_idx": idx,
+            "cols": {
+                "stamp": _col_idx(headers, "TIME STAMP", "TIMESTAMP"),
+                "datetime": _col_idx(headers, "DATE/TIME", "DATETIME", "DATE TIME"),
+                "time": _col_idx(headers, "TIME"),
+                "lane": lane_col,
+                "speed": speed_col,
+                "date": _col_idx(headers, "DATE"),
+                "interval": _col_idx(headers, "15-MIN INTERVAL", "15 MIN INTERVAL", "15-MINUTE INTERVAL"),
+            },
+        }
+    return None
+
+
+def _harvest_metadata_from_sheets(
+    sheets: list[TableSheet],
+    *,
+    meta: StudyMetadata,
+    source_file: str,
+    project_hint: str | None,
+) -> None:
+    """Fill study date / project / location from SPD/VOL/CLS preamble when MPH is primary."""
+    for sheet in sheets:
+        kind = _sheet_kind(sheet)
+        if kind not in {"speed", "volume", "class"}:
+            continue
+        matrix = _sheet_matrix(sheet)
+        if meta.study_date is None:
+            study_date = _study_date(matrix)
+            if study_date is not None:
+                meta.study_date = datetime.combine(study_date, time.min)
+        if meta.project_id is None:
+            meta.project_id = _project_from_matrix(matrix, filename=source_file, project_hint=project_hint)
+        if meta.location_on is None:
+            meta.location_on = _location_from_matrix(matrix)
+
+
+def _extract_mph_sheet(
+    sheet: TableSheet,
+    *,
+    meta: StudyMetadata,
+    source_file: str,
+    project_hint: str | None,
+) -> list[Observation]:
+    """Per-vehicle Speed Observation + derived 15-min Volume Count from MPH cols A-I."""
+    matrix = _sheet_matrix(sheet)
+    layout = _find_mph_input_layout(matrix)
+    if not layout:
+        return []
+
+    cols: dict[str, int | None] = layout["cols"]
+    if meta.project_id is None:
+        meta.project_id = parse_project_code(project_hint) or parse_project_code(source_file)
+    meta.interval_min = 15
+
+    observations: list[Observation] = []
+    volume_counts: Counter[tuple[datetime, str]] = Counter()
+    lane_by_dir: dict[str, str] = {}
+
+    for row in matrix[layout["header_idx"] + 1 :]:
+        cells = _cells(row)
+        if not any(_norm(c) for c in cells[:9]):
+            continue
+        lane_raw = cells[cols["lane"]] if cols["lane"] is not None and cols["lane"] < len(cells) else None
+        direction = _direction_token(lane_raw)
+        speed_raw = cells[cols["speed"]] if cols["speed"] is not None and cols["speed"] < len(cells) else None
+        speed_val = _dec(speed_raw)
+        if direction is None or not is_present_obs_value(speed_val):
+            continue
+        vehicle_ts = _mph_vehicle_timestamp(cells, cols)
+        if vehicle_ts is None:
+            continue
+        if meta.study_date is None:
+            meta.study_date = datetime.combine(vehicle_ts.date(), time.min)
+
+        lane_label = _norm(lane_raw) or None
+        if lane_label and direction not in lane_by_dir:
+            lane_by_dir[direction] = lane_label
+
+        obs = Observation(
+            obs_timestamp=vehicle_ts,
+            metric="Speed Observation",
+            value=speed_val,
+            direction=direction,
+            movement=direction,
+            lane=lane_label,
+            worksheet=sheet.name,
+            source_file=source_file,
+        )
+        sync_obs_movement(obs)
+        observations.append(obs)
+
+        interval_ts = _mph_interval_timestamp(cells, cols, vehicle_ts)
+        volume_counts[(interval_ts, direction)] += 1
+
+    for (interval_ts, direction), count in sorted(volume_counts.items()):
+        obs = Observation(
+            obs_timestamp=interval_ts,
+            metric="Volume Count",
+            value=_dec(count),
+            direction=direction,
+            movement=direction,
+            lane=lane_by_dir.get(direction),
+            worksheet=sheet.name,
+            source_file=source_file,
+        )
+        sync_obs_movement(obs)
+        observations.append(obs)
+    return observations
+
+
 def _find_speed_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
     for idx, row in enumerate(matrix[:40]):
         cells = [_norm_upper(c) for c in row]
@@ -226,7 +429,7 @@ def _find_speed_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
                 continue
             if not active_dir:
                 continue
-            # Reader fills merged cells with col_1/col_2 placeholders — still bins.
+            # Reader fills merged cells with col_1/col_2 placeholders ΓÇö still bins.
             if label.startswith("COL"):
                 pass
             bin_name = _bin_label(
@@ -571,12 +774,17 @@ def _class_sheet_is_nds_fifteen(sheet: TableSheet) -> bool:
     return any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
 
 
-class NdsAdtSpeedAdapter:
-    """NDS ADT Speed/Class/Volume template: 15-min SPD/CLS bins + 15-min VOL only.
+def _infer_deliverable_type(kinds: set[str]) -> str:
+    """ATR Speed when SPD/MPH present; otherwise ATR Volume (CLS/VOL class reports)."""
+    return "ATR Speed" if ("speed" in kinds or "mph" in kinds) else "ATR Volume"
 
-    Owns standalone NDS VOLUME and CLASSIFICATION workbooks as well. Hourly /
-    daily / statistics blocks are skipped so only the lowest available
-    granularity is kept.
+
+class NdsAdtSpeedAdapter:
+    """NDS ADT Speed/Class/Volume template.
+
+    Prefer MPH Input Data (per-vehicle mph + derived 15-min volume) when present.
+    Otherwise keep 15-min SPD/CLS bins + 15-min VOL. Hourly / daily / statistics
+    blocks are skipped so only the lowest available granularity is kept.
     """
 
     id = "nds_adt_speed"
@@ -584,10 +792,22 @@ class NdsAdtSpeedAdapter:
     priority = 96
     min_confidence = 0.55
 
+    def infer_deliverable_type(self, workbook: RawWorkbook) -> str:
+        kinds = {_sheet_kind(sheet) for sheet in workbook.sheets}
+        return _infer_deliverable_type(kinds)
+
     def matches(self, workbook: RawWorkbook) -> float:
         if workbook.source_kind not in {"excel", "xls"}:
             return 0.0
         kinds = {_sheet_kind(sheet) for sheet in workbook.sheets}
+        has_mph_input = any(
+            _sheet_kind(sheet) == "mph" and _find_mph_input_layout(_sheet_matrix(sheet))
+            for sheet in workbook.sheets
+        )
+        if has_mph_input and ("speed" in kinds or "volume" in kinds):
+            return 0.97
+        if has_mph_input:
+            return 0.96
         if "speed" in kinds and "volume" in kinds:
             return 0.95
         if "class" in kinds and "volume" in kinds:
@@ -617,7 +837,7 @@ class NdsAdtSpeedAdapter:
     def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
         source_file = Path(workbook.filename).name
         kinds = {_sheet_kind(sheet) for sheet in workbook.sheets}
-        deliverable = "ATR Speed" if "speed" in kinds else "ATR Volume"
+        deliverable = _infer_deliverable_type(kinds)
         meta = StudyMetadata(
             deliverable_type=deliverable,
             source_file=source_file,
@@ -628,36 +848,62 @@ class NdsAdtSpeedAdapter:
         sheets_used: list[str] = []
         warnings: list[str] = []
 
+        mph_obs: list[Observation] = []
         for sheet in workbook.sheets:
-            kind = _sheet_kind(sheet)
-            if kind == "mph":
-                warnings.append(f"Sheet '{sheet.name}': skipped raw MPH / derived percentile detail")
+            if _sheet_kind(sheet) != "mph":
                 continue
-            if kind == "speed":
-                sheet_obs = _extract_speed_sheet(
-                    sheet, meta=meta, source_file=source_file, project_hint=project_hint
-                )
-            elif kind == "class":
-                sheet_obs = _extract_class_sheet(
-                    sheet, meta=meta, source_file=source_file, project_hint=project_hint
-                )
-            elif kind == "volume":
-                sheet_obs = _extract_volume_sheet(
-                    sheet, meta=meta, source_file=source_file, project_hint=project_hint
-                )
-            else:
-                continue
-            if sheet_obs:
-                observations.extend(sheet_obs)
+            mph_obs = _extract_mph_sheet(
+                sheet, meta=meta, source_file=source_file, project_hint=project_hint
+            )
+            if mph_obs:
+                observations.extend(mph_obs)
                 sheets_used.append(sheet.name)
+                _harvest_metadata_from_sheets(
+                    workbook.sheets,
+                    meta=meta,
+                    source_file=source_file,
+                    project_hint=project_hint,
+                )
+                warnings.append(
+                    f"Sheet '{sheet.name}': using Input Data (A-I) for speed/volume; "
+                    "SPD/VOL summary sheets skipped"
+                )
+                break
+
+        # No usable MPH Input Data ΓåÆ CLS/SPD/VOL at 15-minute granularity only.
+        if not mph_obs:
+            for sheet in workbook.sheets:
+                kind = _sheet_kind(sheet)
+                if kind == "mph":
+                    warnings.append(f"Sheet '{sheet.name}': skipped (no Input Data Lane/Speed table)")
+                    continue
+                if kind == "speed":
+                    sheet_obs = _extract_speed_sheet(
+                        sheet, meta=meta, source_file=source_file, project_hint=project_hint
+                    )
+                elif kind == "class":
+                    sheet_obs = _extract_class_sheet(
+                        sheet, meta=meta, source_file=source_file, project_hint=project_hint
+                    )
+                elif kind == "volume":
+                    sheet_obs = _extract_volume_sheet(
+                        sheet, meta=meta, source_file=source_file, project_hint=project_hint
+                    )
+                else:
+                    continue
+                if sheet_obs:
+                    observations.extend(sheet_obs)
+                    sheets_used.append(sheet.name)
 
         if not observations:
-            raise ValueError(f"{self.id}: no 15-minute SPD/CLS/VOL observations in {source_file}")
+            raise ValueError(f"{self.id}: no SPD/CLS/VOL/MPH observations in {source_file}")
 
         if len(sheets_used) == 1:
             meta.worksheet = sheets_used[0]
         meta.extras["worksheets"] = sheets_used
         meta.extras["workbook_sheets"] = [s.name for s in workbook.sheets]
+        meta.extras["granularity"] = "15-minute"
+        meta.extras["source_mode"] = "mph_input" if mph_obs else "summary_15min"
         return CanonicalDataset(
             metadata=meta,
             observations=observations,
