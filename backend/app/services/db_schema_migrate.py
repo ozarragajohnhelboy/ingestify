@@ -30,6 +30,7 @@ _APP_TABLES = (
     "dim_client_info",
     "dim_vehicle_type",
     "cfg_template_asset",
+    "tbl_users",
 )
 
 _DELIVERABLE_TABLES = (
@@ -1405,6 +1406,38 @@ def drop_app_tables(conn: Connection, *, schema: str | None = None) -> None:
         conn.execute(text(f'DROP TABLE IF EXISTS "{schema}"."{table}" CASCADE'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
 
 
+def ensure_tbl_users_schema(conn: Connection, *, schema: str | None = None) -> None:
+    """External partner accounts only — never used for AD/NTLM staff identities."""
+    schema = schema or schema_name()
+    # Optional: hand INSERT with crypt(..., gen_salt('bf')) when pgcrypto is available.
+    try:
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+    except Exception as exc:  # noqa: BLE001 — managed DBs may deny CREATE EXTENSION
+        logger.info("pgcrypto unavailable for tbl_users: %s", exc)
+
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_users")} (
+                username TEXT PRIMARY KEY CHECK (username = lower(username)),
+                password_hash TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                last_login_at TIMESTAMPTZ
+            )
+            """
+        )
+    )  # nosemgrep: avoid-sqlalchemy-text -- identifiers from schema_name / fixed table name
+    conn.execute(
+        text(
+            f"""
+            CREATE INDEX IF NOT EXISTS ix_tbl_users_last_login
+                ON {_qname(schema, "tbl_users")} (last_login_at DESC NULLS LAST)
+            """
+        )
+    )  # nosemgrep: avoid-sqlalchemy-text -- identifiers from schema_name / fixed table name
+    print(f"[schema] Ensured {schema}.tbl_users", flush=True)
+
+
 def print_schema_summary(conn: Connection, *, schema: str | None = None) -> None:
     schema = schema or schema_name()
     tables = conn.execute(
@@ -1546,6 +1579,9 @@ def apply_schema_migrations(engine: Engine, *, reset: bool = False) -> None:
         print("[schema] Ensuring count-data star schema...", flush=True)
         ensure_count_data_schema(conn, schema=schema)
         drop_legacy_tbl_deliverable_schema(conn, schema=schema)
+
+        print("[schema] Ensuring tbl_users (external accounts)...", flush=True)
+        ensure_tbl_users_schema(conn, schema=schema)
 
     with engine.connect() as conn:
         conn.execute(text(f'SET search_path TO "{schema}"'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.

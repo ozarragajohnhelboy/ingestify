@@ -89,13 +89,19 @@ describe("resolveLoginUserDn", () => {
     expect(resolveLoginUserDn("user@test.local", "dc.test.local")).toBe("user@test.local");
   });
 
-  it("builds UPN from sAMAccountName", () => {
+  it("builds UPN from AD_BASE_DN when DC is an IP", () => {
+    expect(resolveLoginUserDn("jdoe", "192.168.0.5", "DC=ad,DC=one-nds,DC=net")).toBe(
+      "jdoe@ad.one-nds.net",
+    );
+  });
+
+  it("builds UPN from hostname when base DN is missing", () => {
     expect(resolveLoginUserDn("jdoe", "dc.test.local")).toBe("jdoe@test.local");
   });
 
-  it("handles blank username and host", () => {
-    expect(resolveLoginUserDn("", "dc.test.local")).toBe("@test.local");
-    expect(resolveLoginUserDn("jdoe", null)).toBe("jdoe@");
+  it("returns the bare name when neither base DN nor hostname yields a suffix", () => {
+    expect(resolveLoginUserDn("jdoe", "192.168.0.5")).toBe("jdoe");
+    expect(resolveLoginUserDn("jdoe", null)).toBe("jdoe");
   });
 });
 

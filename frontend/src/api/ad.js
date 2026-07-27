@@ -1,17 +1,22 @@
 /**
- * Current user from Apache GSSAPI + LDAP via GET /api/ad/me (must be behind Apache).
+ * Sign-in against the auth-server (NTLM → AD → JWT), plus external tbl_users form.
  */
 import axios from "axios";
 import { api } from "./client.js";
 
-const AUTH_BASE = "/auth";   // proxied to auth-server via Apache/nginx
+const AUTH_BASE = "/auth";
 
-/** Shown when NTLM / AD credentials are rejected. */
-export const AUTH_INVALID_CREDENTIALS_MESSAGE =
-  "Invalid credentials. Please log in with your employee ID and device password.";
+export const INVALID_CREDENTIALS_MESSAGE =
+  "Invalid credentials. Use the username and password NDS issued you.";
 
-/** Refresh when less than this many ms remain before JWT expiry. */
+export const INVALID_AD_CREDENTIALS_MESSAGE =
+  "Invalid credentials. Use your NDS employee ID and device password, or try Windows sign-in again.";
+
+/** Shown when NTLM / AD credentials are rejected (legacy modal copy). */
+export const AUTH_INVALID_CREDENTIALS_MESSAGE = INVALID_AD_CREDENTIALS_MESSAGE;
+
 const REFRESH_LEAD_MS = 60 * 60 * 1000;
+const AUTH_TIMEOUT_MS = 20000;
 
 function isAuthFailureStatus(status) {
   return status === 401 || status === 403;
@@ -28,17 +33,42 @@ function decodeJwtPayload(token) {
   }
 }
 
-/** True when the token should be renewed soon (active users stay signed in). */
 export function tokenNeedsRefresh(token) {
   const payload = decodeJwtPayload(token);
   if (!payload?.exp) return false;
   return payload.exp * 1000 - Date.now() < REFRESH_LEAD_MS;
 }
 
+function pageCanDoSilentSso() {
+  const host = window.location.hostname;
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") {
+    return false;
+  }
+  return true;
+}
+
+const EXTERNAL_MODE = { network: "external", ntlm: false, externalAccounts: true };
+
 /**
- * Silent JWT refresh — no NTLM round-trip, no page reload.
- * Returns true when sessionStorage was updated with a new token.
+ * Ask whether this client is inside the NDS network.
+ * Loopback still calls /mode (for UI choice) but forces ntlm off.
  */
+export async function fetchAuthMode() {
+  const allowNtlm = pageCanDoSilentSso();
+  try {
+    const { data } = await axios.get(`${AUTH_BASE}/api/auth/mode`, {
+      timeout: AUTH_TIMEOUT_MS,
+    });
+    return {
+      network: data?.network === "internal" ? "internal" : "external",
+      ntlm: allowNtlm && data?.ntlm === true,
+      externalAccounts: data?.externalAccounts !== false,
+    };
+  } catch {
+    return EXTERNAL_MODE;
+  }
+}
+
 export async function refreshAuthToken() {
   const token = sessionStorage.getItem("bt_jwt");
   if (!token) return false;
@@ -50,6 +80,7 @@ export async function refreshAuthToken() {
       {
         headers: { Authorization: `Bearer ${token}` },
         withCredentials: true,
+        timeout: AUTH_TIMEOUT_MS,
       },
     );
     if (data?.token) {
@@ -57,18 +88,17 @@ export async function refreshAuthToken() {
       return true;
     }
   } catch {
-    // Expired or invalid — next API call or page load will re-bootstrap via NTLM.
+    /* expired or unreachable */
   }
   return false;
 }
 
-/**
- * NTLM via express-ntlm — browser handles auth (native prompt on IP, seamless on hostname).
- * @returns {{ user: object|null, invalidCredentials: boolean }}
- */
 export async function bootstrapAuth() {
   try {
-    const { data } = await axios.get(`${AUTH_BASE}/api/auth/ntlm`, { withCredentials: true });
+    const { data } = await axios.get(`${AUTH_BASE}/api/auth/ntlm`, {
+      withCredentials: true,
+      timeout: AUTH_TIMEOUT_MS,
+    });
     if (data?.token) {
       sessionStorage.setItem("bt_jwt", data.token);
       return { user: data.user, invalidCredentials: false };
@@ -78,17 +108,77 @@ export async function bootstrapAuth() {
       sessionStorage.removeItem("bt_jwt");
       return { user: null, invalidCredentials: true };
     }
-    return { user: null, invalidCredentials: false };
+    const msg =
+      error.code === "ECONNABORTED"
+        ? "The sign-in service did not respond. Please try again."
+        : error.response?.data?.error ||
+          `Could not reach the sign-in service (${error.message || "network error"}).`;
+    return { user: null, invalidCredentials: false, error: msg };
   }
 
   sessionStorage.removeItem("bt_jwt");
   return { user: null, invalidCredentials: false };
 }
 
-/** Clear stale JWT and run NTLM bootstrap. */
 export async function ensureAuth() {
   sessionStorage.removeItem("bt_jwt");
   return bootstrapAuth();
+}
+
+/** External form → tbl_users only. */
+export async function loginWithPassword(username, password) {
+  try {
+    const { data } = await axios.post(
+      `${AUTH_BASE}/api/auth/login`,
+      { username, password },
+      { timeout: AUTH_TIMEOUT_MS },
+    );
+    if (data?.token) {
+      sessionStorage.setItem("bt_jwt", data.token);
+      return { user: data.user, invalidCredentials: false };
+    }
+  } catch (error) {
+    if (error.response?.status === 401) {
+      sessionStorage.removeItem("bt_jwt");
+      return { user: null, invalidCredentials: true };
+    }
+    const msg =
+      error.response?.data?.error ||
+      (error.code === "ECONNABORTED"
+        ? "The sign-in service did not respond. Please try again."
+        : `Could not reach the sign-in service (${error.message || "network error"}).`);
+    return { user: null, invalidCredentials: false, error: msg };
+  }
+  sessionStorage.removeItem("bt_jwt");
+  return { user: null, invalidCredentials: false, error: "Sign-in failed." };
+}
+
+/** Staff fallback on intranet → AD bind. */
+export async function loginWithAdPassword(username, password) {
+  try {
+    const { data } = await axios.post(
+      `${AUTH_BASE}/api/auth/login/ad`,
+      { username, password },
+      { timeout: AUTH_TIMEOUT_MS },
+    );
+    if (data?.token) {
+      sessionStorage.setItem("bt_jwt", data.token);
+      return { user: data.user, invalidCredentials: false };
+    }
+  } catch (error) {
+    if (error.response?.status === 401) {
+      sessionStorage.removeItem("bt_jwt");
+      return { user: null, invalidCredentials: true };
+    }
+    const msg =
+      error.response?.data?.error ||
+      (error.code === "ECONNABORTED"
+        ? "The sign-in service did not respond. Please try again."
+        : `Could not reach the sign-in service (${error.message || "network error"}).`);
+    return { user: null, invalidCredentials: false, error: msg };
+  }
+  sessionStorage.removeItem("bt_jwt");
+  return { user: null, invalidCredentials: false, error: "Sign-in failed." };
 }
 
 /** Use existing JWT if /api/ad/me succeeds; otherwise re-run NTLM. */
@@ -105,8 +195,11 @@ export async function ensureValidAuth() {
   return bootstrapAuth();
 }
 
-/** Step 2 — returns current user from the FastAPI backend (uses JWT in api client). */
 export async function fetchAdUser() {
   const { data } = await api.get("/ad/me");
   return data;
+}
+
+export function clearAuthToken() {
+  sessionStorage.removeItem("bt_jwt");
 }

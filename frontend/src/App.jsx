@@ -1,9 +1,9 @@
-﻿import { useEffect, useMemo, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useState } from "react";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { BT_GCS_APPEND_ON_REUPLOAD } from "./lib/featureFlags.js";
 import McUploadProgressPanel from "./components/McUploadProgressPanel.jsx";
 import { ReloadConfirmModal } from "./components/ReloadConfirmModal.jsx";
-import { AuthCredentialsModal } from "./components/AuthCredentialsModal.jsx";
+import { AuthGate } from "./components/AuthGate.jsx";
 import { ConfirmUploadModal } from "./components/ConfirmUploadModal.jsx";
 import { MetrocountExistingModal } from "./components/MetrocountExistingModal.jsx";
 import HomeUploadPage from "./components/HomeUploadPage.jsx";
@@ -29,7 +29,7 @@ import {
 import { buildTrjAnalyticsRows } from "./lib/trjAnalyticsRows.js";
 import { buildMetrocountResultRows } from "./lib/metrocountResultRows.js";
 import { APP_SHELL, APP_SHELL_STYLE, APP_VERSION } from "./lib/appShell.js";
-import { ensureValidAuth, fetchAdUser } from "./api/ad.js";
+import { fetchAdUser } from "./api/ad.js";
 import { useAuthRefresh } from "./hooks/useAuthRefresh.js";
 import { fetchAppInfo } from "./api/ops.js";
 import { HOME_UPLOAD_TARGET, inferHomeProjectId } from "./lib/homeUploadRouter.js";
@@ -92,7 +92,6 @@ export default function App() {
   );
   useAuthRefresh();
   const [adUser, setAdUser] = useState(null);
-  const [showAuthCredentialsPrompt, setShowAuthCredentialsPrompt] = useState(false);
   const [mcResultTab, setMcResultTab] = useState("results");
   const [trjResultTab, setTrjResultTab] = useState("results");
   const [showTrjProcessConfirm, setShowTrjProcessConfirm] = useState(false);
@@ -275,26 +274,23 @@ export default function App() {
     }
   }
 
-  // 1. NTLM bootstrap → JWT, then load app data.
-  useEffect(() => {
+  // Load profile + ops info once AuthGate has a JWT.
+  const onAuthSignedIn = useCallback(() => {
     const alive = { current: true };
-    (async () => {
-      try {
-        const auth = await ensureValidAuth();
-        if (auth?.invalidCredentials && alive.current) {
-          setShowAuthCredentialsPrompt(true);
-        }
-        if (auth?.user) window.dispatchEvent(new Event("bt-auth-ready"));
-      } catch {
-        // NTLM failed or browser blocked credentials — app still loads below.
-      }
-      if (!alive.current) return;
-      await loadAppData(alive);
-      if (!alive.current) return;
-      // limits hook may have skipped before JWT existed — fire again after auth
-      window.dispatchEvent(new Event("bt-auth-ready"));
-    })();
-    return () => { alive.current = false; };
+    void loadAppData(alive);
+  }, []);
+
+  useEffect(() => {
+    // If a token already exists from a prior tab session, hydrate chip ASAP
+    // (AuthGate will also fire onSignedIn after validation).
+    if (sessionStorage.getItem("bt_jwt")) {
+      const alive = { current: true };
+      void loadAppData(alive);
+      return () => {
+        alive.current = false;
+      };
+    }
+    return undefined;
   }, []);
   const uploadPct =
     u.uploadProgress && u.uploadProgress.total > 0
@@ -332,6 +328,7 @@ export default function App() {
   const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
 
   return (
+    <AuthGate onSignedIn={onAuthSignedIn} d={u.d}>
     <BtAppFileSidebarProvider d={u.d} bgClass={u.theme.bg}>
       <>
       {u.isBtUpload && u.showConfirmModal && u.confirmModalKind === "review" && (
@@ -416,14 +413,6 @@ export default function App() {
           theme={u.theme}
         />
       )}
-      {showAuthCredentialsPrompt && (
-        <AuthCredentialsModal
-          onRetry={() => window.location.reload()}
-          onDismiss={() => setShowAuthCredentialsPrompt(false)}
-          d={u.d}
-          theme={u.theme}
-        />
-      )}
       {showToolsNav ? (
         <AppToolsSideNav
           d={u.d}
@@ -504,5 +493,6 @@ export default function App() {
       </footer>
       </>
     </BtAppFileSidebarProvider>
+    </AuthGate>
   );
 }
