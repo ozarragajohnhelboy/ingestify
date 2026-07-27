@@ -895,7 +895,7 @@ def ensure_deliverable_schema(
 
 
 _COUNT_DATA_TABLES = (
-    "dim_deliv_assets",
+    "tbl_deliv_assets",
     "tbl_deliv_object",
     "tbl_deliv_job_trans",
 )
@@ -923,7 +923,8 @@ _COUNT_DATA_RENAMES = (
     ("dim_metric", "dim_deliv_metric"),
     ("audit_log", "tbl_deliv_audit_log"),
     ("tbl_audit_log", "tbl_deliv_audit_log"),
-    ("tbl_deliv_supplemental", "dim_deliv_assets"),
+    ("tbl_deliv_supplemental", "tbl_deliv_assets"),
+    ("dim_deliv_assets", "tbl_deliv_assets"),
 )
 
 
@@ -1064,6 +1065,7 @@ def _drop_deliv_core_tables(conn: Connection, *, schema: str) -> None:
     _drop_count_data_views(conn, schema=schema)
     _drop_count_data_audit_triggers(conn, schema=schema)
     for table in (
+        "tbl_deliv_assets",
         "dim_deliv_assets",
         "tbl_deliv_supplemental",
         "tbl_deliv_object",
@@ -1094,14 +1096,15 @@ def _drop_deliv_core_tables(conn: Connection, *, schema: str) -> None:
 
 
 def _upgrade_deliv_assets_columns(conn: Connection, *, schema: str) -> None:
-    """Migrate dim_deliv_assets (formerly tbl_deliv_supplemental) in place.
+    """Migrate tbl_deliv_assets (formerly dim_deliv_assets / tbl_deliv_supplemental) in place.
 
     - Rename legacy PK column supplemental_id -> asset_id.
     - Add proj_id (linked to dim_proj) and file_data (BYTEA, downloadable bytes).
     - Drop the file_size_bytes column (size is now computed from file_data).
     - Relax trans_id to nullable so standalone (no primary-in-batch) uploads work.
+    - Rename leftover dim_deliv_assets indexes/constraints to tbl_deliv_assets_*.
     """
-    table = "dim_deliv_assets"
+    table = "tbl_deliv_assets"
     if not table_exists(conn, table, schema):
         return
     qtable = _qname(schema, table)
@@ -1144,6 +1147,93 @@ def _upgrade_deliv_assets_columns(conn: Connection, *, schema: str) -> None:
                 """
             )
         )
+
+    for old_idx, new_idx in (
+        ("idx_dim_deliv_assets_trans_id", "idx_tbl_deliv_assets_trans_id"),
+        ("idx_dim_deliv_assets_proj_id", "idx_tbl_deliv_assets_proj_id"),
+        ("idx_dim_deliv_assets_file_hash", "idx_tbl_deliv_assets_file_hash"),
+    ):
+        old_exists = conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_class i
+                JOIN pg_namespace n ON n.oid = i.relnamespace
+                WHERE n.nspname = :schema
+                  AND i.relkind = 'i'
+                  AND i.relname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": old_idx},
+        ).scalar()
+        if not old_exists:
+            continue
+        new_exists = conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_class i
+                JOIN pg_namespace n ON n.oid = i.relnamespace
+                WHERE n.nspname = :schema
+                  AND i.relkind = 'i'
+                  AND i.relname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": new_idx},
+        ).scalar()
+        if new_exists:
+            conn.execute(text(f"DROP INDEX IF EXISTS {_qname(schema, old_idx)}"))  # nosemgrep: avoid-sqlalchemy-text
+            print(f"[schema] Dropped duplicate legacy index {schema}.{old_idx}", flush=True)
+            continue
+        conn.execute(
+            text(f'ALTER INDEX {_qname(schema, old_idx)} RENAME TO {_ident(new_idx)}')  # nosemgrep: avoid-sqlalchemy-text
+        )
+        print(f"[schema] Renamed index {schema}.{old_idx} -> {new_idx}", flush=True)
+
+    for old_con, new_con in (
+        ("dim_deliv_assets_trans_id_fkey", "tbl_deliv_assets_trans_id_fkey"),
+        ("dim_deliv_assets_proj_id_fkey", "tbl_deliv_assets_proj_id_fkey"),
+        ("tbl_deliv_supplemental_trans_id_fkey", "tbl_deliv_assets_trans_id_fkey"),
+        ("tbl_deliv_supplemental_proj_id_fkey", "tbl_deliv_assets_proj_id_fkey"),
+    ):
+        old_exists = conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_constraint c
+                JOIN pg_namespace n ON n.oid = c.connamespace
+                WHERE n.nspname = :schema
+                  AND c.conname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": old_con},
+        ).scalar()
+        if not old_exists:
+            continue
+        new_exists = conn.execute(
+            text(
+                """
+                SELECT 1
+                FROM pg_constraint c
+                JOIN pg_namespace n ON n.oid = c.connamespace
+                WHERE n.nspname = :schema
+                  AND c.conname = :name
+                LIMIT 1
+                """
+            ),
+            {"schema": schema, "name": new_con},
+        ).scalar()
+        if new_exists:
+            continue
+        conn.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"ALTER TABLE {qtable} RENAME CONSTRAINT {_ident(old_con)} TO {_ident(new_con)}"
+            )
+        )
+        print(f"[schema] Renamed constraint {schema}.{old_con} -> {new_con}", flush=True)
 
 
 def _upgrade_deliv_fact_columns(conn: Connection, *, schema: str) -> None:
@@ -1243,7 +1333,7 @@ def ensure_count_data_schema(conn: Connection, *, schema: str | None = None) -> 
     conn.execute(
         text(  # nosemgrep: avoid-sqlalchemy-text
             f"""
-            CREATE TABLE IF NOT EXISTS {_qname(schema, "dim_deliv_assets")} (
+            CREATE TABLE IF NOT EXISTS {_qname(schema, "tbl_deliv_assets")} (
                 asset_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 proj_id UUID REFERENCES {_qname(schema, "dim_proj")} (proj_id) ON DELETE SET NULL,
                 trans_id UUID REFERENCES {_qname(schema, "dim_job_trans")} (trans_id) ON DELETE CASCADE,
@@ -1270,9 +1360,9 @@ def ensure_count_data_schema(conn: Connection, *, schema: str | None = None) -> 
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_job_txn_id ON {_qname(schema, 'tbl_deliv_object')} (job_txn_id)",
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_movement ON {_qname(schema, 'tbl_deliv_object')} (movement)",
         f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_object_vehicle_type_id ON {_qname(schema, 'tbl_deliv_object')} (vehicle_type_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_assets_trans_id ON {_qname(schema, 'dim_deliv_assets')} (trans_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_assets_proj_id ON {_qname(schema, 'dim_deliv_assets')} (proj_id)",
-        f"CREATE INDEX IF NOT EXISTS idx_dim_deliv_assets_file_hash ON {_qname(schema, 'dim_deliv_assets')} (file_hash)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_assets_trans_id ON {_qname(schema, 'tbl_deliv_assets')} (trans_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_assets_proj_id ON {_qname(schema, 'tbl_deliv_assets')} (proj_id)",
+        f"CREATE INDEX IF NOT EXISTS idx_tbl_deliv_assets_file_hash ON {_qname(schema, 'tbl_deliv_assets')} (file_hash)",
     ):
         conn.execute(text(stmt))  # nosemgrep: avoid-sqlalchemy-text
 
@@ -1331,17 +1421,17 @@ def _ensure_deliv_shared_dim_fks(conn: Connection, *, schema: str) -> None:
             "SET NULL",
         ),
         (
-            "dim_deliv_assets",
+            "tbl_deliv_assets",
             "trans_id",
-            "dim_deliv_assets_trans_id_fkey",
+            "tbl_deliv_assets_trans_id_fkey",
             "dim_job_trans",
             "trans_id",
             "CASCADE",
         ),
         (
-            "dim_deliv_assets",
+            "tbl_deliv_assets",
             "proj_id",
-            "dim_deliv_assets_proj_id_fkey",
+            "tbl_deliv_assets_proj_id_fkey",
             "dim_proj",
             "proj_id",
             "SET NULL",
@@ -1511,7 +1601,7 @@ def print_deliverable_schema_summary(
             "dim_job_trans",
             "tbl_deliv_job_trans",
             "tbl_deliv_object",
-            "dim_deliv_assets",
+            "tbl_deliv_assets",
             "dim_proj",
             "dim_loc",
             "dim_zone",

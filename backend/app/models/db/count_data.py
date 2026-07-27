@@ -3,7 +3,7 @@
 Shared dims (unchanged raw schemas): dim_job_trans, dim_proj, dim_loc, dim_zone,
 dim_client_info, dim_vehicle_type, tbl_proj_details.
 
-Deliverable-only facts: tbl_deliv_job_trans, tbl_deliv_object, dim_deliv_assets.
+Deliverable-only facts: tbl_deliv_job_trans, tbl_deliv_object, tbl_deliv_assets.
 Deliverable uploads are identified by dim_job_trans.source = 'deliverable'.
 """
 
@@ -102,11 +102,11 @@ class DelivAsset(Base):
     File bytes are stored in file_data so assets can be downloaded/viewed later.
     """
 
-    __tablename__ = "dim_deliv_assets"
+    __tablename__ = "tbl_deliv_assets"
     __table_args__ = (
-        Index("idx_dim_deliv_assets_trans_id", "trans_id"),
-        Index("idx_dim_deliv_assets_proj_id", "proj_id"),
-        Index("idx_dim_deliv_assets_file_hash", "file_hash"),
+        Index("idx_tbl_deliv_assets_trans_id", "trans_id"),
+        Index("idx_tbl_deliv_assets_proj_id", "proj_id"),
+        Index("idx_tbl_deliv_assets_file_hash", "file_hash"),
     )
 
     asset_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -139,7 +139,7 @@ class DelivAsset(Base):
         return len(self.file_data) if self.file_data is not None else None
 
 
-# Back-compat alias — the table/model was renamed from tbl_deliv_supplemental to dim_deliv_assets.
+# Back-compat alias — formerly tbl_deliv_supplemental / dim_deliv_assets.
 DelivSupplemental = DelivAsset
 
 DimStudy = DelivJobTrans

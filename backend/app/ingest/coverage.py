@@ -17,8 +17,8 @@ _CONFIG_DIR = Path(__file__).resolve().parent / "extractors" / "configs"
 
 # Explicit notes for layouts that need legacy adapters or have no samples yet.
 _TYPE_NOTES: dict[str, str] = {
-    "ATR Volume": "Configs: atr_volume*, atr_volume_direction, classification, prn_*; NDS VOLUME xlsx/xls + PRN.",
-    "ATR Speed": "Configs: atr_speed, atr_speed_bins, nds_speed_bin_15min.",
+    "ATR Volume": "Configs: atr_volume*, atr_volume_direction, classification, prn_*; NDS VOLUME/CLASS (15-min only) via nds_adt_speed; PRN.",
+    "ATR Speed": "Configs: atr_speed, atr_speed_bins, nds_speed_bin_15min; NDS ADT SPD/VOL/CLS template via nds_adt_speed (15-min only).",
     "Turning Movement Count": "Configs: nds_tmc, tmc_long; complex NDS multi-sheet also via legacy_parse_adapter.",
     "Bikes and Peds": "Configs: bikes_peds, bikes_peds_screenline; PDF/JPG sketches are supplemental.",
     "Parking": "Configs: parking_osp, parking_occupancy_zone; KMZ/PDF are supplemental.",
@@ -87,5 +87,12 @@ def coverage_report() -> dict[str, Any]:
         "unknown_config_types": unknown,
         "primary_extensions": sorted(PRIMARY_EXTENSIONS),
         "supplemental_extensions": sorted(SUPPLEMENTAL_EXTENSIONS),
-        "adapters": ["cod_drone_trip_gen", "cod_gap_study", "nycdot_tmc_grid", "nycdot_peds_grid", "legacy_parse_adapter"],
+        "adapters": [
+            "nds_adt_speed",
+            "cod_drone_trip_gen",
+            "cod_gap_study",
+            "nycdot_tmc_grid",
+            "nycdot_peds_grid",
+            "legacy_parse_adapter",
+        ],
     }

@@ -19,7 +19,7 @@ for table in (
     "tbl_proj_details",
     "tbl_deliv_job_trans",
     "tbl_deliv_object",
-    "dim_deliv_assets",
+    "tbl_deliv_assets",
 ):
     reg = conn.execute(text("SELECT to_regclass(:n)"), {"n": f"public.{table}"}).scalar()
     print(f"{table}: {reg}")

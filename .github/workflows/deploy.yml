@@ -23,7 +23,6 @@ jobs:
       DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
       DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
       DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER }}
-      RUN_MIGRATIONS: ${{ vars.RUN_MIGRATIONS }}
     steps: &deploy_steps
       - name: Validate environment variables
         run: |
@@ -80,7 +79,6 @@ jobs:
           EOF
 
       - name: Run database migrations
-        if: ${{ vars.RUN_MIGRATIONS == 'true' }}
         run: |
           ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "set -euo pipefail; cd '${DEPLOY_APP_DIR}' && docker compose -f docker-compose.yml --profile migrate run --rm --build migrate"
 
