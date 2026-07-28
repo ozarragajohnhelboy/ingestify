@@ -511,10 +511,12 @@ def test_nds_adt_speed_falls_back_to_spd_vol_without_mph_input() -> None:
     vol_obs = [o for o in dataset.observations if o.metric == "Volume Count"]
     assert speed_obs
     assert vol_obs
-    assert {o.vehicle_class for o in speed_obs} >= {"5-15", "15-20", "20-25"}
+    assert {o.vehicle_class for o in speed_obs} >= {"Auto"}
+    assert {o.lane for o in speed_obs} >= {"5-15", "15-20", "20-25"}
+    assert {str(o.dimensions.get("speed_bin")) for o in speed_obs} >= {"5-15", "15-20", "20-25"}
     assert {o.direction for o in speed_obs} == {"EB", "WB"}
     assert all(o.obs_timestamp.minute in {0, 15, 30, 45} for o in dataset.observations)
-    assert not any(float(o.value) == 9 and o.obs_timestamp.minute == 0 and o.vehicle_class == "5-15" for o in speed_obs)
+    assert not any(float(o.value) == 9 and o.obs_timestamp.minute == 0 and o.lane == "5-15" for o in speed_obs)
     assert any(float(o.value) == 1 and o.direction == "EB" and o.obs_timestamp.hour == 0 for o in vol_obs)
     assert not any(float(o.value) == 9 for o in vol_obs)
 
