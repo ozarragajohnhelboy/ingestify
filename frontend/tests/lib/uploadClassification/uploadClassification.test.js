@@ -61,6 +61,7 @@ describe("parseProjectInput", () => {
 
   it("parses alphanumeric project ids", () => {
     expect(parseProjectInput("26-NYS720")).toEqual(["26-NYS720"]);
+    expect(parseProjectInput("26-380034NYS")).toEqual(["26-380034NYS"]);
   });
 
   it("rejects invalid project id", () => {
@@ -73,8 +74,9 @@ describe("isNumericProjectIdInput", () => {
     expect(isNumericProjectIdInput("26-430064")).toBe(true);
   });
 
-  it("accepts alphanumeric YY-XXXXXX", () => {
+  it("accepts alphanumeric YY-XXXXXX and longer codes", () => {
     expect(isNumericProjectIdInput("26-NYS720")).toBe(true);
+    expect(isNumericProjectIdInput("26-380034NYS")).toBe(true);
     expect(isNumericProjectIdInput("26-nys72")).toBe(false);
   });
 });

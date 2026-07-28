@@ -54,6 +54,39 @@ export async function collectFilesFromDropDirectory(dirEntry, basePath) {
   return items;
 }
 
+/**
+ * Collect files from a drag-and-drop DataTransfer, auto-detecting folders and loose files.
+ * @param {DataTransfer | null | undefined} dataTransfer
+ * @returns {Promise<FileItem[]>}
+ */
+export async function collectItemsFromDataTransfer(dataTransfer) {
+  const dtItems = [...(dataTransfer?.items || [])];
+  const collected = [];
+
+  for (const dtItem of dtItems) {
+    const entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
+    if (entry?.isDirectory) {
+      const nested = await collectFilesFromDropDirectory(
+        /** @type {FileSystemDirectoryEntry} */ (entry),
+        `${entry.name}/`,
+      );
+      collected.push(...nested);
+      continue;
+    }
+    if (entry?.isFile || typeof dtItem.getAsFile === "function") {
+      const file = typeof dtItem.getAsFile === "function" ? dtItem.getAsFile() : null;
+      if (file) collected.push({ file, relativePath: file.name });
+    }
+  }
+
+  if (collected.length) return collected;
+
+  return Array.from(dataTransfer?.files || []).map((file) => ({
+    file,
+    relativePath: file.webkitRelativePath || file.name,
+  }));
+}
+
 /** @param {FileItem[]} items */
 export function computeFolderSelectionSummary(items) {
   if (!items.length) return null;

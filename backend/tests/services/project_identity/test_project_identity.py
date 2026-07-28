@@ -28,6 +28,7 @@ def test_keeps_standard_project_pattern() -> None:
     assert parse_project_code("moved-from-storage/26-360050/001/file.txt") == "26-360050"
     assert parse_project_code("26-360050 Cars-001.csv") == "26-360050"
     assert parse_project_code("26-NYS720 deliverable.prn") == "26-NYS720"
+    assert parse_project_code("26-380034NYS") == "26-380034NYS"
 
 
 def test_parse_project_code_embedded_pattern() -> None:
