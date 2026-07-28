@@ -174,6 +174,21 @@ def _sheet_usable(name: str) -> bool:
     return _norm(name) not in _SKIP_SHEET_NAMES
 
 
+def _is_mph_sheet_name(name: str) -> bool:
+    text = _norm(name)
+    return text == "mph" or text.startswith("mph")
+
+
+def _workbook_has_mph_input(workbook: RawWorkbook) -> bool:
+    """Delegate to NDS ADT helper — MPH Input Data means skip derived sheets."""
+    try:
+        from app.ingest.extractors.adapters.nds_adt_speed import workbook_has_mph_input
+
+        return bool(workbook_has_mph_input(workbook))
+    except Exception:
+        return False
+
+
 _MONTH_DAY_RE = re.compile(r"(\d{1,2})[.\-/](\d{1,2})")
 _YEAR_PREFIX_RE = re.compile(r"\b(\d{2})-\d{5,6}\b")
 
@@ -289,10 +304,18 @@ class ConfigDrivenExtractor:
         warnings: list[str] = []
         sheets_used: list[str] = []
 
+        mph_only = _workbook_has_mph_input(workbook)
         workbook_sheets = [sheet.name for sheet in workbook.sheets if _sheet_usable(sheet.name)]
+        if mph_only:
+            workbook_sheets = [name for name in workbook_sheets if _is_mph_sheet_name(name)]
+            warnings.append(
+                "MPH Input Data present: skipping non-MPH worksheets (derived SPD/VOL/CLS aggregates)"
+            )
 
         for sheet in workbook.sheets:
             if not _sheet_usable(sheet.name):
+                continue
+            if mph_only and not _is_mph_sheet_name(sheet.name):
                 continue
             sheet_obs, sheet_warnings = self._extract_sheet(
                 sheet,
@@ -324,6 +347,8 @@ class ConfigDrivenExtractor:
             meta.worksheet = sheets_used[0]
         meta.extras["worksheets"] = sheets_used
         meta.extras["workbook_sheets"] = workbook_sheets
+        if mph_only:
+            meta.extras["source_mode"] = "mph_input"
 
         return CanonicalDataset(
             metadata=meta,

@@ -22,6 +22,7 @@ from app.count_data.lookups import (
 )
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.models.db import DelivJobTrans, DelivTransObject, DimJobTrans
+from app.services.interval_time import interval_start_for_db
 
 DELIVERABLE_SOURCE = "deliverable"
 
@@ -190,6 +191,12 @@ def load_canonical_dataset(
         "project_code": resolved_project,
         "loc_index": loc_index,
     }
+    if meta.extras.get("safe_gap_time_seconds") is not None:
+        ingest.payload["safe_gap_time_seconds"] = meta.extras["safe_gap_time_seconds"]
+    if meta.extras.get("source_mode"):
+        ingest.payload["source_mode"] = meta.extras["source_mode"]
+    if meta.interval_min is not None:
+        ingest.payload["interval_min"] = meta.interval_min
     if not existing:
         db.add(ingest)
     db.flush()
@@ -201,7 +208,7 @@ def load_canonical_dataset(
         study = DelivJobTrans(
             trans_id=ingest.trans_id,
             loc_id=loc_id,
-            interval_start=ts,
+            interval_start=interval_start_for_db(ts),
             payload=interval_payload(worksheet=worksheet, observations=obs_list),
             created_by=actor,
         )

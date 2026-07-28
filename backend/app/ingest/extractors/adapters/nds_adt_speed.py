@@ -6,10 +6,11 @@ Workbook layout (New Speed / Class templates):
 - VOL*: 15-Minutes Interval NB/SB/EB/WB (+ derivable Hourly / Daily Totals)
 - MPH: hidden Input Data (cols A-I) with per-vehicle Date/Time, Lane, Speed
 
-When MPH Input Data is present, actual mph and movement come from that table;
-volume is derived by counting vehicles per 15-minute interval + direction.
-Otherwise fall back to 15-minute SPD/CLS bins + VOL directions (hourly/stats skipped).
-Class+Volume workbooks with no MPH sheet use that CLS/VOL 15-minute path only.
+When MPH Input Data is present, only that sheet is plotted (per-vehicle mph +
+derived 15-min volume). SPD/VOL/CLS are derived aggregates and must not be
+written to the DB. Otherwise fall back to 15-minute SPD/CLS bins + VOL
+directions (hourly/stats skipped). Class+Volume workbooks with no MPH sheet use
+that CLS/VOL 15-minute path only.
 """
 
 from __future__ import annotations
@@ -86,8 +87,7 @@ def _sheet_matrix(sheet: TableSheet) -> list[list[Any]]:
 
 
 def _sheet_kind(sheet: TableSheet) -> str | None:
-    name = _norm_upper(sheet.name)
-    if name.startswith("MPH") or name == "MPH":
+    if is_mph_sheet_name(sheet.name):
         return "mph"
     matrix = _sheet_matrix(sheet)
     for row in matrix[:12]:
@@ -98,6 +98,7 @@ def _sheet_kind(sheet: TableSheet) -> str | None:
         for label, kind in _KIND_HEADERS.items():
             if head == label or head.startswith(label):
                 return kind
+    name = _norm_upper(sheet.name)
     if name.startswith("SPD") or "SPEED" in name:
         return "speed"
     if name.startswith("CLS") or "CLASS" in name:
@@ -774,14 +775,36 @@ def _class_sheet_is_nds_fifteen(sheet: TableSheet) -> bool:
     return any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row[:3] if _norm(c))
 
 
+def is_mph_sheet_name(name: str | None) -> bool:
+    """True for worksheets named MPH / MPH* (NDS raw vehicle Input Data tab)."""
+    text = _norm_upper(name)
+    return text == "MPH" or text.startswith("MPH")
+
+
+def iter_mph_sheets(workbook: RawWorkbook) -> list[TableSheet]:
+    return [sheet for sheet in workbook.sheets if _sheet_kind(sheet) == "mph"]
+
+
 def workbook_has_mph_input(workbook: RawWorkbook) -> bool:
     """True when a sheet named MPH (or MPH*) has the Input Data Lane/Speed table."""
-    for sheet in workbook.sheets:
-        if _sheet_kind(sheet) != "mph":
-            continue
+    for sheet in iter_mph_sheets(workbook):
         if _find_mph_input_layout(_sheet_matrix(sheet)):
             return True
     return False
+
+
+def mph_only_workbook(workbook: RawWorkbook) -> RawWorkbook:
+    """Return a workbook view limited to MPH sheets (for MPH-primary ingest)."""
+    mph_sheets = iter_mph_sheets(workbook)
+    if not mph_sheets or len(mph_sheets) == len(workbook.sheets):
+        return workbook
+    return RawWorkbook(
+        sheets=list(mph_sheets),
+        source_kind=workbook.source_kind,
+        filename=workbook.filename,
+        payload=workbook.payload,
+        encoding_note=workbook.encoding_note,
+    )
 
 
 def _infer_deliverable_type(kinds: set[str]) -> str:
@@ -793,8 +816,9 @@ class NdsAdtSpeedAdapter:
     """NDS ADT Speed/Class/Volume template.
 
     Prefer MPH Input Data (per-vehicle mph + derived 15-min volume) when present.
-    Otherwise keep 15-min SPD/CLS bins + 15-min VOL. Hourly / daily / statistics
-    blocks are skipped so only the lowest available granularity is kept.
+    Derived SPD/CLS/VOL sheets are never plotted alongside MPH. Otherwise keep
+    15-min SPD/CLS bins + 15-min VOL. Hourly / daily / statistics blocks are
+    skipped so only the lowest available granularity is kept.
     """
 
     id = "nds_adt_speed"
@@ -857,6 +881,7 @@ class NdsAdtSpeedAdapter:
         observations: list[Observation] = []
         sheets_used: list[str] = []
         warnings: list[str] = []
+        has_mph_input = workbook_has_mph_input(workbook)
 
         mph_obs: list[Observation] = []
         for sheet in workbook.sheets:
@@ -876,12 +901,20 @@ class NdsAdtSpeedAdapter:
                 )
                 warnings.append(
                     f"Sheet '{sheet.name}': using Input Data (A-I) for speed/volume; "
-                    "SPD/VOL summary sheets skipped"
+                    "SPD/VOL/CLS summary sheets skipped"
                 )
                 break
 
-        # No usable MPH Input Data → CLS/SPD/VOL at 15-minute granularity only.
-        if not mph_obs:
+        if mph_obs:
+            # MPH is the raw source — never plot derived SPD/VOL/CLS aggregates.
+            pass
+        elif has_mph_input:
+            raise ValueError(
+                f"{self.id}: MPH Input Data present but produced no observations in {source_file}; "
+                "refusing to plot derived SPD/VOL/CLS sheets"
+            )
+        else:
+            # No usable MPH Input Data → CLS/SPD/VOL at 15-minute granularity only.
             for sheet in workbook.sheets:
                 kind = _sheet_kind(sheet)
                 if kind == "mph":
@@ -911,7 +944,10 @@ class NdsAdtSpeedAdapter:
         if len(sheets_used) == 1:
             meta.worksheet = sheets_used[0]
         meta.extras["worksheets"] = sheets_used
-        meta.extras["workbook_sheets"] = [s.name for s in workbook.sheets]
+        # When MPH is primary, only list the raw sheet as plotted; keep full tab list for UI.
+        all_sheet_names = [s.name for s in workbook.sheets]
+        meta.extras["workbook_sheets"] = sheets_used if mph_obs else all_sheet_names
+        meta.extras["workbook_sheet_names"] = all_sheet_names
         meta.extras["granularity"] = "15-minute"
         meta.extras["source_mode"] = "mph_input" if mph_obs else "summary_15min"
         return CanonicalDataset(

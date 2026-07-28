@@ -121,18 +121,40 @@ class IngestPipeline:
         ranked = self.extractors.rank(workbook)
         if not ranked:
             return []
-        # Deliverables: MPH Input Data is the complete raw speed+volume table — prefer it.
+        # Deliverables: MPH Input Data is the complete raw speed+volume table.
+        # Use only nds_adt_speed so config/legacy parsers cannot also ingest SPD/VOL/CLS.
         try:
             from app.ingest.extractors.adapters.nds_adt_speed import workbook_has_mph_input
 
             if workbook_has_mph_input(workbook):
                 preferred = [(ext, conf) for ext, conf in ranked if ext.id == "nds_adt_speed"]
-                others = [(ext, conf) for ext, conf in ranked if ext.id != "nds_adt_speed"]
                 if preferred:
-                    return preferred + others
+                    return preferred
         except Exception:
             pass
         return ranked
+
+    @staticmethod
+    def _workbook_for_extract(workbook: RawWorkbook, *, extractor_id: str) -> RawWorkbook:
+        """
+        When MPH Input Data exists, non-NDS extractors only see MPH sheets.
+
+        nds_adt_speed keeps the full workbook so it can harvest study metadata from
+        SPD/VOL/CLS preambles while still skipping those sheets for observations.
+        """
+        if extractor_id == "nds_adt_speed":
+            return workbook
+        try:
+            from app.ingest.extractors.adapters.nds_adt_speed import (
+                mph_only_workbook,
+                workbook_has_mph_input,
+            )
+
+            if workbook_has_mph_input(workbook):
+                return mph_only_workbook(workbook)
+        except Exception:
+            pass
+        return workbook
 
     def detect(self, workbook: RawWorkbook) -> dict[str, Any]:
         ranked = self._rank_extractors(workbook)
@@ -183,8 +205,9 @@ class IngestPipeline:
 
         errors: list[str] = []
         for extractor, confidence in ranked:
+            extract_workbook = self._workbook_for_extract(workbook, extractor_id=extractor.id)
             try:
-                dataset = extractor.extract(workbook, project_hint=project_hint)
+                dataset = extractor.extract(extract_workbook, project_hint=project_hint)
             except Exception as exc:
                 errors.append(f"{extractor.id}: {exc}")
                 continue

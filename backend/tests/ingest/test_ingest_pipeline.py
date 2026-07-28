@@ -452,6 +452,12 @@ def test_nds_adt_speed_prefers_mph_input_over_spd_vol() -> None:
     assert by_key[(0, 0, "WB")] == 1
     assert by_key[(0, 30, "EB")] == 1
 
+    # Ranking must not fall through to config extractors that would re-parse SPD/VOL.
+    ranked_ids = [ext.id for ext, _conf in pipeline._rank_extractors(workbook)]
+    assert ranked_ids == ["nds_adt_speed"]
+    assert dataset.metadata.extras.get("workbook_sheets") == ["MPH"]
+    assert "SPD Tue Mar-24-2026" in (dataset.metadata.extras.get("workbook_sheet_names") or [])
+
 
 def test_nds_adt_speed_falls_back_to_spd_vol_without_mph_input() -> None:
     """ADT Speed without usable MPH Input Data: keep 15-min SPD bins + VOL."""
@@ -517,6 +523,60 @@ def test_nds_adt_speed_falls_back_to_spd_vol_without_mph_input() -> None:
     assert not any(float(o.value) == 9 and o.obs_timestamp.minute == 0 and o.vehicle_class == "5-15" for o in speed_obs)
     assert any(float(o.value) == 1 and o.direction == "EB" and o.obs_timestamp.hour == 0 for o in vol_obs)
     assert not any(float(o.value) == 9 for o in vol_obs)
+
+
+def test_config_extractor_skips_non_mph_when_mph_input_present() -> None:
+    """Config plugins must not plot derived SPD/VOL sheets when MPH Input Data exists."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.ingest.extractors.config_extractor import ConfigDrivenExtractor
+    from app.ingest.extractors.config_schema import config_from_dict
+
+    wb = Workbook()
+    spd = wb.active
+    spd.title = "SPD Tue Mar-24-2026"
+    spd.append(["Prepared by National Data & Surveying Services"])
+    spd.append(["SPEED"])
+    spd.append(["Main St"])
+    spd.append([None, "Date:", datetime(2026, 3, 24)])
+    spd.append([])
+    spd.append(["Time", None, "EASTBOUND", None, None, "Total"])
+    spd.append([None, None, 5, 15, 20, None])
+    spd.append([None, None, 15, 20, 25, None])
+    spd.append(["15-MINUTE BREAKDOWN", time(0, 0), 1, 0, 2, 3])
+
+    mph = wb.create_sheet("MPH")
+    mph.append(["Input Data"])
+    mph.append(["Time Stamp", "Date/Time", "Time", "Lane", "Speed", "Date", "15-min interval"])
+    mph.append([46105.00396, datetime(2026, 3, 24, 0, 5, 42), time(0, 5, 42), "Eastbound", 27.4, datetime(2026, 3, 24), time(0, 0)])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    workbook = ReaderRegistry().read("26-020127-002_Speed_Main.xlsx", buf.getvalue())
+
+    extractor = ConfigDrivenExtractor(
+        config_from_dict(
+            {
+                "id": "atr_speed",
+                "deliverable_type": "ATR Speed",
+                "priority": 68,
+                "any_of_headers": ["speed", "lane"],
+                "default_metric": "Speed Observation",
+                "columns": {
+                    "obs_timestamp": ["date/time", "datetime", "time"],
+                    "value": ["speed"],
+                    "movement": ["lane"],
+                    "lane": ["lane"],
+                },
+            }
+        )
+    )
+    dataset = extractor.extract(workbook, project_hint="26-020127")
+    assert {o.worksheet for o in dataset.observations} == {"MPH"}
+    assert dataset.metadata.extras.get("source_mode") == "mph_input"
+    assert any("skipping non-MPH" in w for w in dataset.warnings)
 
 
 def test_nds_volume_only_keeps_15min_skips_hourly() -> None:
