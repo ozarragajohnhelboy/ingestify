@@ -351,7 +351,7 @@ export default function RawUploadWorkspace({
                       ? sanitizeTrjIdInput(e.target.value)
                       : sanitizeProjectIdInput(e.target.value)
                   )}
-                  placeholder={u.isTrjUpload ? "e.g. 26-360050 or 26-NYS72" : "e.g. 26-360050"}
+                  placeholder={u.isTrjUpload ? "e.g. 26-360050 or 26-NYS72" : "e.g. 26-360050 or 26-NYS720"}
                   className={`${u.inputCls} ${
                     u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
                   }`}
@@ -372,9 +372,10 @@ export default function RawUploadWorkspace({
                       </>
                     ) : (
                       <>
-                        Use digits only: <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                        <span className="font-mono">26-360050</span>) or{" "}
-                        <span className="font-mono">26-360050-001</span> with a numeric extension. No letters.
+                        Use <span className="font-mono">YY-XXXXXX</span> (e.g.{" "}
+                        <span className="font-mono">26-360050</span> or{" "}
+                        <span className="font-mono">26-NYS720</span>) or{" "}
+                        <span className="font-mono">26-360050-001</span> with an extension. Letters and digits allowed.
                       </>
                     )}
                   </p>
@@ -698,7 +699,7 @@ export default function RawUploadWorkspace({
                                   </p>
                                 ) : item.projectId?.trim() && !parseProjectInput(item.projectId) ? (
                                   <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
-                                    Use <span className="font-mono">YY-NNNNNN</span>
+                                    Use <span className="font-mono">YY-XXXXXX</span> (letters and digits)
                                   </p>
                                 ) : null}
                                 <label
@@ -1004,7 +1005,7 @@ export default function RawUploadWorkspace({
                         onFocus={() => {
                           if (!u.metrocountSingleGroupMode) u.setActiveMetrocountBucketId(bucket.id);
                         }}
-                        placeholder={projectIdRequired ? "e.g. 26-360050" : "Not required for this group"}
+                        placeholder={projectIdRequired ? "e.g. 26-360050 or 26-NYS720" : "Not required for this group"}
                         className={u.inputCls}
                         autoComplete="off"
                         disabled={!projectIdRequired}
@@ -1012,13 +1013,15 @@ export default function RawUploadWorkspace({
                       />
                       {projectIdRequired && !bucket.projectId.trim() ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                          Project ID is required. Use <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                          <span className="font-mono">26-360050</span>), or check Project ID not applicable below.
+                          Project ID is required. Use <span className="font-mono">YY-XXXXXX</span> (e.g.{" "}
+                          <span className="font-mono">26-360050</span> or{" "}
+                          <span className="font-mono">26-NYS720</span>), or check Project ID not applicable below.
                         </p>
                       ) : projectIdRequired && bucket.projectId.trim() && !bucketProjectValid ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                          Use <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                          <span className="font-mono">26-360050</span>).
+                          Use <span className="font-mono">YY-XXXXXX</span> (e.g.{" "}
+                          <span className="font-mono">26-360050</span> or{" "}
+                          <span className="font-mono">26-NYS720</span>).
                         </p>
                       ) : locationOnly ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -1473,7 +1476,7 @@ export default function RawUploadWorkspace({
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
+                    Upload stays disabled until Project ID is valid (e.g. 26-360050 or 26-NYS720).
                   </p>
                 )}
                 {u.isBtUpload && u.mixedProjectCodes && (
@@ -1552,7 +1555,7 @@ export default function RawUploadWorkspace({
                 )}
                 {u.isMetrocountUpload && u.metrocountBucketsInvalidProjectId > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.warning}`}>
-                    Fix invalid Project IDs (use <span className="font-mono">YY-NNNNNN</span> format).
+                    Fix invalid Project IDs (use <span className="font-mono">YY-XXXXXX</span> format).
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountAnyPrevalidationChecking && (

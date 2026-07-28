@@ -116,7 +116,7 @@ describe("validateBtFolderStructure", () => {
     const result = validateBtFolderStructure(files);
     expect(result.ok).toBe(false);
     expect(result.summary).toMatch(/invalid Project ID/i);
-    expect(result.summary).toMatch(/YY-NNNNNN/i);
+    expect(result.summary).toMatch(/YY-XXXXXX/i);
     expect(result.summary).not.toMatch(/valid manual-count CSVs/i);
     expect(result.technical).toContain("26-30014");
   });

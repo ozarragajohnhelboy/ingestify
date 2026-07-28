@@ -37,7 +37,7 @@ export function isSafePathSegment(value) {
   return Boolean(trimmed) && !/[\\/]/.test(trimmed) && trimmed !== "." && trimmed !== "..";
 }
 
-/** BT/TRJ project ID: YY-NNNNNN with optional numeric extension (26-360050 or 26-360050-001). */
+/** BT project ID: YY-XXXXXX with optional extension (26-360050, 26-NYS720, or 26-360050-001). */
 export function isNumericProjectIdInput(value) {
   const trimmed = value.trim();
   if (!trimmed || !isSafePathSegment(trimmed)) return false;
@@ -45,25 +45,25 @@ export function isNumericProjectIdInput(value) {
   const parts = trimmed.split("-");
   if (parts.length < 2) return false;
   if (!/^\d{2}$/.test(parts[0])) return false;
-  if (!/^\d{6}$/.test(parts[1])) return false;
+  if (!/^[A-Za-z0-9]{6}$/i.test(parts[1])) return false;
   for (let i = 2; i < parts.length; i++) {
-    if (!parts[i] || !/^\d+$/.test(parts[i])) return false;
+    if (!parts[i] || !/^[A-Za-z0-9]+$/i.test(parts[i])) return false;
   }
   return true;
 }
 
-/** Strip non-digits and hyphens while typing in the Project ID field. */
+/** Keep letters, digits, and hyphens; uppercase letters while typing in the Project ID field. */
 export function sanitizeProjectIdInput(value) {
-  return String(value ?? "").replace(/[^\d-]/g, "");
+  return String(value ?? "").replace(/[^A-Za-z0-9-]/g, "").toUpperCase();
 }
 
-/** Deliverable filename → `{ projectId: YY-NNNNNN, locationId: NNN }` (location optional). */
+/** Deliverable filename → `{ projectId: YY-XXXXXX, locationId: NNN }` (location optional). */
 export function parseDeliverableIdsFromFileName(fileName) {
   const stem = getBaseName(String(fileName || "")).replace(/\.[^.]+$/i, "");
-  const match = stem.match(/(\d{2}-\d{6})(?:-(\d{1,4}))?/);
+  const match = stem.match(/(\d{2}-[A-Za-z0-9]{6})(?:-(\d{1,4}))?/i);
   if (!match) return { projectId: "", locationId: "" };
   return {
-    projectId: match[1],
+    projectId: match[1].toUpperCase(),
     locationId: match[2] ? match[2].padStart(3, "0") : "",
   };
 }
@@ -258,24 +258,21 @@ export function buildBtGeneratedUploadPlan(items) {
 
 /** @param {string} fileName */
 export function extractProjectCodeFromFileName(fileName) {
-  const match = fileName.match(/\d{2}-\d{6}/);
-  return match ? match[0] : null;
+  const match = fileName.match(/\d{2}-[A-Za-z0-9]{6}/i);
+  return match ? match[0].toUpperCase() : null;
 }
 
 /**
- * Project ID fragment in a filename or folder segment that looks like YY-… but is not YY-NNNNNN.
+ * Project ID fragment in a filename or folder segment that looks like YY-… but is not YY-XXXXXX.
  * @param {string} text
  * @returns {string | null}
  */
 export function extractMalformedProjectIdToken(text) {
   const value = String(text || "");
-  if (!value || /\d{2}-\d{6}/.test(value)) return null;
+  if (!value || /\d{2}-[A-Za-z0-9]{6}/i.test(value)) return null;
 
-  const withLetters = value.match(/\b(\d{2}-[0-9A-Za-z]*[A-Za-z][0-9A-Za-z]*)\b/);
-  if (withLetters) return withLetters[1];
-
-  const shortDigits = value.match(/\b(\d{2})-(\d{1,5})(?!\d)/);
-  if (shortDigits) return `${shortDigits[1]}-${shortDigits[2]}`;
+  const shortToken = value.match(/\b(\d{2}-[0-9A-Za-z]{1,5})(?![0-9A-Za-z])/i);
+  if (shortToken) return shortToken[1].toUpperCase();
 
   return null;
 }
@@ -297,7 +294,7 @@ export function collectMalformedProjectIdHints(relativePath) {
 
   for (const segment of path.split("/").filter(Boolean)) {
     if (segment === fileName) continue;
-    if (/^(\d{2}-\d{6})(?:-\d+)?$/i.test(segment)) continue;
+    if (/^(\d{2}-[A-Za-z0-9]{6})(?:-[A-Za-z0-9]+)?$/i.test(segment)) continue;
     const segmentHint = extractMalformedProjectIdToken(segment);
     if (segmentHint) hints.add(segmentHint);
   }
@@ -306,7 +303,7 @@ export function collectMalformedProjectIdHints(relativePath) {
 }
 
 /**
- * CSV files whose path/filename contains a project ID that is not valid YY-NNNNNN.
+ * CSV files whose path/filename contains a project ID that is not valid YY-XXXXXX.
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {{ relativePath: string; fileName: string; projectIdHint: string }[]}
  */
@@ -342,13 +339,13 @@ export function extractProjectCodeFromPath(relativePath) {
 
   for (const segment of path.split("/").filter(Boolean)) {
     if (segment === fileName) continue;
-    const exact = segment.match(/^(\d{2}-\d{6})(?:-\d+)?$/i);
-    if (exact) return exact[1];
+    const exact = segment.match(/^(\d{2}-[A-Za-z0-9]{6})(?:-[A-Za-z0-9]+)?$/i);
+    if (exact) return exact[1].toUpperCase();
   }
   return null;
 }
 
-/** Files whose paths lack an NN-NNNNNN project code (filename or folder). */
+/** Files whose paths lack an NN-XXXXXX project code (filename or folder). */
 export function findFilesWithoutProjectCode(items) {
   return items
     .filter((item) => !extractProjectCodeFromPath(item.relativePath || item.file?.name || ""))
@@ -358,11 +355,11 @@ export function findFilesWithoutProjectCode(items) {
     }));
 }
 
-/** Normalize typed Project ID to base NN-NNNNNN for filename comparison. */
+/** Normalize typed Project ID to base NN-XXXXXX for filename comparison. */
 export function normalizeTypedProjectBase(typedProjectId) {
-  const normalized = String(typedProjectId || "").trim().toLowerCase();
+  const normalized = String(typedProjectId || "").trim().toUpperCase();
   if (!normalized) return null;
-  const baseMatch = normalized.match(/^(\d{2}-\d{6})/);
+  const baseMatch = normalized.match(/^(\d{2}-[A-Z0-9]{6})/);
   return baseMatch ? baseMatch[1] : normalized;
 }
 
@@ -379,7 +376,7 @@ export function findFilesWithProjectCodeMismatch(items, typedProjectId) {
     const fileName = getBaseName(relativePath);
     const code = extractProjectCodeFromPath(relativePath);
     if (!code) continue;
-    if (code.toLowerCase() !== expected) {
+    if (code.toUpperCase() !== expected) {
       mismatched.push({
         relativePath,
         fileName,
@@ -437,17 +434,17 @@ export function inferDominantProjectCode(items) {
  * @returns {{ hasMismatch: boolean, dominantCode: string, dominantCount: number, totalWithCode: number } | null}
  */
 export function checkProjectIdMajorityMismatch(items, typedProjectId) {
-  const normalized = typedProjectId.trim().toLowerCase();
+  const normalized = typedProjectId.trim().toUpperCase();
   if (!normalized) return null;
 
-  const baseMatch = normalized.match(/^(\d{2}-\d{6})/);
+  const baseMatch = normalized.match(/^(\d{2}-[A-Z0-9]{6})/);
   const baseId = baseMatch ? baseMatch[1] : normalized;
 
   const dominant = inferDominantProjectCode(items);
   if (!dominant) return null;
 
   return {
-    hasMismatch: dominant.code.toLowerCase() !== baseId,
+    hasMismatch: dominant.code.toUpperCase() !== baseId,
     dominantCode: dominant.code,
     dominantCount: dominant.count,
     totalWithCode: dominant.total,

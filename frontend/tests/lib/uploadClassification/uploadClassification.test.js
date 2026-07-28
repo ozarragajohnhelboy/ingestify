@@ -18,8 +18,8 @@ import {
 } from "@/lib/uploadClassification.js";
 
 describe("sanitizeProjectIdInput", () => {
-  it("keeps digits and hyphens only", () => {
-    expect(sanitizeProjectIdInput("26-430064x")).toBe("26-430064");
+  it("keeps letters, digits, and hyphens, uppercasing letters", () => {
+    expect(sanitizeProjectIdInput("26-nys720x!")).toBe("26-NYS720X");
   });
 });
 
@@ -59,6 +59,10 @@ describe("parseProjectInput", () => {
     expect(parseProjectInput("26-430064-001")).toEqual(["26-430064", "001"]);
   });
 
+  it("parses alphanumeric project ids", () => {
+    expect(parseProjectInput("26-NYS720")).toEqual(["26-NYS720"]);
+  });
+
   it("rejects invalid project id", () => {
     expect(parseProjectInput("bad")).toBeNull();
   });
@@ -67,6 +71,11 @@ describe("parseProjectInput", () => {
 describe("isNumericProjectIdInput", () => {
   it("accepts YY-NNNNNN", () => {
     expect(isNumericProjectIdInput("26-430064")).toBe(true);
+  });
+
+  it("accepts alphanumeric YY-XXXXXX", () => {
+    expect(isNumericProjectIdInput("26-NYS720")).toBe(true);
+    expect(isNumericProjectIdInput("26-nys72")).toBe(false);
   });
 });
 
@@ -140,8 +149,12 @@ describe("malformed project id detection", () => {
     expect(extractMalformedProjectIdToken("26-30014 Bikes-001.csv")).toBe("26-30014");
   });
 
-  it("flags project ids with letters", () => {
-    expect(extractMalformedProjectIdToken("26-0234JI Bikes-001.csv")).toBe("26-0234JI");
+  it("flags project ids that are too short", () => {
+    expect(extractMalformedProjectIdToken("26-0234J Bikes-001.csv")).toBe("26-0234J");
+  });
+
+  it("accepts alphanumeric YY-XXXXXX as valid", () => {
+    expect(extractMalformedProjectIdToken("26-0234JI Bikes-001.csv")).toBeNull();
   });
 
   it("ignores valid project ids", () => {

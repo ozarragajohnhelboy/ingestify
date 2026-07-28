@@ -1547,7 +1547,7 @@ export function useBtUpload(shell = {}) {
     }
     if (metrocountBucketsInvalidProjectId > 0) {
       setBannerAlert({
-        summary: "Fix invalid Project IDs (use YY-NNNNNN format).",
+        summary: "Fix invalid Project IDs (use YY-XXXXXX format).",
       });
       return;
     }

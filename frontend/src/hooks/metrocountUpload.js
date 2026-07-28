@@ -764,7 +764,7 @@ export async function uploadMetrocountQueue({
   const trimmedProjectId = projectId.trim();
   if (!projectIdNotApplicable && !parseProjectInput(trimmedProjectId)) {
     setBannerAlert({
-      summary: "Enter a valid Project ID (YY-NNNNNN), or check Project ID not applicable.",
+      summary: "Enter a valid Project ID (YY-XXXXXX), or check Project ID not applicable.",
     });
     finishLoading();
     return { aborted: false };
