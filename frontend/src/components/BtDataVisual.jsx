@@ -1,5 +1,5 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
-import { BtVolumeLineChart } from "./BtVolumeLineChart.jsx";
+import { BtVolumeLineChart, BtVolumeMultiLineChart } from "./BtVolumeLineChart.jsx";
 import { BtPeakHoursPanel } from "./BtPeakHoursPanel.jsx";
 import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
 import {
@@ -48,6 +48,7 @@ function ScrollableSelect({
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
+  const listRef = useRef(null);
   const flatOptions = groups
     ? groups.flatMap((group) => group.options)
     : options;
@@ -68,6 +69,16 @@ function ScrollableSelect({
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+
+  // Keep the open list scrolled to the current value (don't jump back to top).
+  useEffect(() => {
+    if (!open) return undefined;
+    const id = window.requestAnimationFrame(() => {
+      const selectedEl = listRef.current?.querySelector('[aria-selected="true"]');
+      selectedEl?.scrollIntoView({ block: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [open, value]);
 
   const triggerCls = d
     ? "bg-[#0a1525] border-[#1e3052] text-slate-200"
@@ -145,6 +156,7 @@ function ScrollableSelect({
       </button>
       {open ? (
         <ul
+          ref={listRef}
           role="listbox"
           className={`absolute z-30 mt-1 overflow-y-auto rounded-lg border py-1 ${menuPosCls} ${menuCls}`}
           style={{ maxHeight: `${maxHeightPx}px` }}
@@ -1031,15 +1043,39 @@ export function BtDataVisualPanel({
   const movements = file?.movements || [];
   const movementGroups = useMemo(() => groupMovementsNsew(movements), [movements]);
   const orderedMovements = movementGroups.ordered;
+  const ALL_DIRECTIONS = "all";
 
-  // Auto-select first movement if none selected (NSEW order)
-  const activeMovement = selectedMovement && orderedMovements.includes(selectedMovement)
-    ? selectedMovement
-    : orderedMovements[0] ?? null;
+  const directionSelectGroups = useMemo(() => {
+    if (!orderedMovements.length) return [];
+    return [
+      {
+        id: "_all",
+        label: "Scope",
+        options: [{ value: ALL_DIRECTIONS, label: "All directions" }],
+      },
+      ...movementGroups.groups,
+    ];
+  }, [movementGroups.groups, orderedMovements.length]);
 
-  const series = activeMovement ? file?.series?.[activeMovement] : null;
+  // Auto-select first movement if none selected (NSEW order); "all" is explicit.
+  const activeMovement = selectedMovement === ALL_DIRECTIONS
+    ? ALL_DIRECTIONS
+    : selectedMovement && orderedMovements.includes(selectedMovement)
+      ? selectedMovement
+      : orderedMovements[0] ?? null;
+  const showAllDirections = activeMovement === ALL_DIRECTIONS;
+
+  const series = !showAllDirections && activeMovement ? file?.series?.[activeMovement] : null;
   const allIntervals = file?.intervals || [];
   const allValues = series?.values || [];
+  const multiSeries = useMemo(() => {
+    if (!showAllDirections || !file?.series) return [];
+    return orderedMovements.map((code) => ({
+      key: code,
+      label: code,
+      values: file.series?.[code]?.values || [],
+    }));
+  }, [showAllDirections, file, orderedMovements]);
 
   // Apply time-range filter (heatmap + title); line chart uses full series + brush range
   const fStart = fromIdx ?? 0;
@@ -1225,7 +1261,7 @@ export function BtDataVisualPanel({
                 label="Direction"
                 value={activeMovement || ""}
                 maxVisible={14}
-                groups={movementGroups.groups}
+                groups={directionSelectGroups}
                 onChange={(val) => {
                   setSelectedMovement(val);
                   setFromIdx(null);
@@ -1233,7 +1269,7 @@ export function BtDataVisualPanel({
                 }}
                 d={d}
                 theme={theme}
-                className="w-full min-w-[4.5rem] max-w-[5.5rem] sm:w-auto"
+                className="w-full min-w-[8rem] max-w-[10rem] sm:w-auto"
               />
             ) : null}
 
@@ -1321,17 +1357,22 @@ export function BtDataVisualPanel({
                   </>
                 ) : (
                   <>
-                    {displayUploadFileName(file.file_name)} — {activeMovement}
+                    {displayUploadFileName(file.file_name)}
+                    {" — "}
+                    {showAllDirections ? "All directions" : activeMovement}
                     <span className={`ml-2 font-normal ${theme.textSub}`}>
                       ({intervals.length} interval{intervals.length !== 1 ? "s" : ""}
                       {intervals.length < allIntervals.length
                         ? ` of ${allIntervals.length}`
+                        : ""}
+                      {showAllDirections
+                        ? ` · ${orderedMovements.length} direction${orderedMovements.length !== 1 ? "s" : ""}`
                         : ""})
                     </span>
                   </>
                 )}
               </p>
-              {visualType === "line" && visibleAnomalyCount > 0 ? (
+              {visualType === "line" && !showAllDirections && visibleAnomalyCount > 0 ? (
                 <span
                   className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
                     d
@@ -1352,16 +1393,28 @@ export function BtDataVisualPanel({
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
-              <BtVolumeLineChart
-                intervals={allIntervals}
-                values={allValues}
-                movement={activeMovement}
-                theme={theme}
-                d={d}
-                rangeStart={fStart}
-                rangeEnd={fEnd}
-                onRangeChange={handleChartRangeChange}
-              />
+              {showAllDirections ? (
+                <BtVolumeMultiLineChart
+                  intervals={allIntervals}
+                  seriesByMovement={multiSeries}
+                  theme={theme}
+                  d={d}
+                  rangeStart={fStart}
+                  rangeEnd={fEnd}
+                  onRangeChange={handleChartRangeChange}
+                />
+              ) : (
+                <BtVolumeLineChart
+                  intervals={allIntervals}
+                  values={allValues}
+                  movement={activeMovement}
+                  theme={theme}
+                  d={d}
+                  rangeStart={fStart}
+                  rangeEnd={fEnd}
+                  onRangeChange={handleChartRangeChange}
+                />
+              )}
             </div>
           )}
 
