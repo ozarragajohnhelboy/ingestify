@@ -240,6 +240,14 @@ def _bt_alias_to_type_code() -> dict[str, str]:
 _BT_ALIAS_TO_TYPE_CODE = _bt_alias_to_type_code()
 
 
+def vehicle_type_code_from_label(label: str | None) -> str | None:
+    """Map a deliverable cell/class label (Auto, Pedestrian, Bike, …) to a seeded type_code."""
+    key = _norm_type_key(label)
+    if not key:
+        return None
+    return _BT_ALIAS_TO_TYPE_CODE.get(key)
+
+
 def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
     """Map sheet titles like 'Data - Bikes' / 'Data - HT' to a seeded BT type_code.
 

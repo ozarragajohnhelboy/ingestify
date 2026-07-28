@@ -433,12 +433,17 @@ def fhwa_class_number_from_text(value: str | None) -> int | None:
 
 
 def _type_tokens(obs: Observation) -> list[str]:
+    from app.services.vehicle_type_constants import vehicle_type_code_from_label
+
     tokens: list[str] = []
     fhwa_number = obs.fhwa_class_number
     if obs.vehicle_class:
         raw = str(obs.vehicle_class).strip()
         if raw:
             tokens.append(raw)
+            alias = vehicle_type_code_from_label(raw)
+            if alias and alias.upper() not in {t.upper() for t in tokens}:
+                tokens.append(alias)
         if fhwa_number is None:
             fhwa_number = fhwa_class_number_from_text(raw)
     if fhwa_number is not None:
@@ -481,11 +486,31 @@ def resolve_vehicle_type(
 ) -> uuid.UUID | None:
     del filename
     active = resolver or VehicleTypeResolver(db)
-    return active.resolve(_type_tokens(obs))
+    tokens = _type_tokens(obs)
+    resolved = active.resolve(tokens)
+    if resolved is not None:
+        return resolved
+    # Speed-bin / unlabeled volume rows still need a vehicle_type_id when Auto is seeded.
+    metric = str(obs.metric or "").lower()
+    if (not tokens or not any(str(t).strip() for t in tokens)) and (
+        "bin" in metric or metric in {"volume count", "pedestrian count"}
+    ):
+        return active.resolve(["AUTO", "BT-AUTO", "Auto"])
+    return None
 
 
 def is_speed_metric(metric: str | None) -> bool:
-    return "speed" in str(metric or "").lower()
+    """True only for actual mph readings — not speed-bin vehicle counts.
+
+    Deliverable SPD sheets emit ``Speed Bin Count`` (how many vehicles fell in
+    5-15 mph, 15-20 mph, …). Those must land in ``count_value``, not ``speed``.
+    """
+    text = str(metric or "").strip().lower()
+    if not text:
+        return False
+    if "bin" in text:
+        return False
+    return "speed" in text
 
 
 def count_int(value: Decimal | float | int) -> int:
@@ -515,6 +540,16 @@ def interval_payload(*, worksheet: str | None, observations: list[Observation]) 
     flows = sorted({flow for obs in observations if (flow := obs_flow_token(obs))})
     if flows:
         payload["flow"] = flows[0] if len(flows) == 1 else flows
+    speed_bins = sorted(
+        {
+            str(obs.dimensions.get("speed_bin") or obs.lane).strip()
+            for obs in observations
+            if "bin" in str(obs.metric or "").lower()
+            and str(obs.dimensions.get("speed_bin") or obs.lane or "").strip()
+        }
+    )
+    if speed_bins:
+        payload["speed_bin"] = speed_bins[0] if len(speed_bins) == 1 else speed_bins
     return json.dumps(payload, default=str) if payload else None
 
 
