@@ -510,7 +510,11 @@ def _extract_speed_sheet(
                 value=value,
                 direction=direction,
                 movement=direction,
-                vehicle_class=bin_name,
+                # Bin range is not a vehicle class (would break dim_vehicle_type lookup).
+                # Keep Auto for vehicle_type_id; stash the mph bin on lane + dimensions.
+                vehicle_class="Auto",
+                lane=bin_name,
+                dimensions={"speed_bin": bin_name},
                 worksheet=sheet.name,
                 source_file=source_file,
             )

@@ -60,6 +60,13 @@ export function sanitizeProjectIdInput(value) {
 /** Deliverable filename → `{ projectId: YY-XXXXXX…, locationId: NNN }` (location optional). */
 export function parseDeliverableIdsFromFileName(fileName) {
   const stem = getBaseName(String(fileName || "")).replace(/\.[^.]+$/i, "");
+  const digitMatch = stem.match(/(\d{2}-\d{6})(?:-(\d{1,4}))?(?!\d)/i);
+  if (digitMatch) {
+    return {
+      projectId: digitMatch[1].toUpperCase(),
+      locationId: digitMatch[2] ? digitMatch[2].padStart(3, "0") : "",
+    };
+  }
   const match = stem.match(/(\d{2}-[A-Za-z0-9]{6,})(?:-(\d{1,4}))?/i);
   if (!match) return { projectId: "", locationId: "" };
   return {
@@ -258,8 +265,14 @@ export function buildBtGeneratedUploadPlan(items) {
 
 /** @param {string} fileName */
 export function extractProjectCodeFromFileName(fileName) {
-  const match = fileName.match(/\d{2}-[A-Za-z0-9]{6,}/i);
-  return match ? match[0].toUpperCase() : null;
+  const text = String(fileName || "");
+  // Prefer YY-NNNNNN. Letter suffixes glued on (ALT, SYNCHRO, TRAFFIX, NYS, …)
+  // are file/tool variants of the same project — not distinct project IDs.
+  const digitMatch = text.match(/\d{2}-\d{6}(?!\d)/);
+  if (digitMatch) return digitMatch[0].toUpperCase();
+
+  const alphaMatch = text.match(/\d{2}-[A-Za-z0-9]{6,}(?![A-Za-z0-9])/i);
+  return alphaMatch ? alphaMatch[0].toUpperCase() : null;
 }
 
 /**
@@ -339,6 +352,9 @@ export function extractProjectCodeFromPath(relativePath) {
 
   for (const segment of path.split("/").filter(Boolean)) {
     if (segment === fileName) continue;
+    // Folder names like 26-120066ALT / 26-120066-Manual still resolve to YY-NNNNNN.
+    const digit = segment.match(/^(\d{2}-\d{6})(?!\d)/i);
+    if (digit) return digit[1].toUpperCase();
     const exact = segment.match(/^(\d{2}-[A-Za-z0-9]{6,})(?:-[A-Za-z0-9]+)?$/i);
     if (exact) return exact[1].toUpperCase();
   }
@@ -359,6 +375,9 @@ export function findFilesWithoutProjectCode(items) {
 export function normalizeTypedProjectBase(typedProjectId) {
   const normalized = String(typedProjectId || "").trim().toUpperCase();
   if (!normalized) return null;
+  // Prefer YY-NNNNNN core (26-380034NYS / 26-430064-001 → 26-380034 / 26-430064).
+  const digitBase = normalized.match(/^(\d{2}-\d{6})/);
+  if (digitBase) return digitBase[1];
   const baseMatch = normalized.match(/^(\d{2}-[A-Z0-9]{6,})/);
   return baseMatch ? baseMatch[1] : normalized;
 }
@@ -434,11 +453,8 @@ export function inferDominantProjectCode(items) {
  * @returns {{ hasMismatch: boolean, dominantCode: string, dominantCount: number, totalWithCode: number } | null}
  */
 export function checkProjectIdMajorityMismatch(items, typedProjectId) {
-  const normalized = typedProjectId.trim().toUpperCase();
-  if (!normalized) return null;
-
-  const baseMatch = normalized.match(/^(\d{2}-[A-Z0-9]{6,})/);
-  const baseId = baseMatch ? baseMatch[1] : normalized;
+  const baseId = normalizeTypedProjectBase(typedProjectId);
+  if (!baseId) return null;
 
   const dominant = inferDominantProjectCode(items);
   if (!dominant) return null;

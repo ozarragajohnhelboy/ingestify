@@ -883,6 +883,8 @@ function MapIteratePanel({ iteratePairs, selectedCount, theme, d }) {
 
 const INTERSECTION_ZOOM = 19;
 const ALL_LOCATIONS_KEY = "all";
+/** Placeholder until the user picks All locations or a specific site (no auto-pin yet). */
+const PICK_LOCATION_KEY = "";
 /** Map viewport only — tighter than before; pin data scope uses the adjustable radius circle separately. */
 const FIT_BOUNDS_PADDING = 24;
 /** After fitBounds, don't zoom out past this (restores closer All locations view). */
@@ -898,6 +900,14 @@ function ProjectLocationSelect({
   disabled,
 }) {
   const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
+  const selectedLoc = selectedKey && selectedKey !== ALL_LOCATIONS_KEY && selectedKey !== PICK_LOCATION_KEY
+    ? locations.find((loc) => locationRowKey(loc) === selectedKey)
+    : null;
+  const title = selectedLoc
+    ? locationDropdownLabel(projectId, selectedLoc)
+    : selectedKey === ALL_LOCATIONS_KEY
+      ? "All locations"
+      : "Pick a location";
 
   return (
     <label className="flex w-full flex-col gap-1.5">
@@ -908,15 +918,9 @@ function ProjectLocationSelect({
         disabled={disabled || !locations.length}
         onChange={(e) => onSelect(e.target.value)}
         aria-label="Project location"
-        title={
-          selectedKey && selectedKey !== ALL_LOCATIONS_KEY
-            ? locationDropdownLabel(
-              projectId,
-              locations.find((loc) => locationRowKey(loc) === selectedKey),
-            )
-            : "All locations"
-        }
+        title={title}
       >
+        <option value={PICK_LOCATION_KEY}>Pick a location</option>
         <option value={ALL_LOCATIONS_KEY}>All locations</option>
         {locations.map((loc) => {
           const rowKey = locationRowKey(loc);
@@ -1402,7 +1406,7 @@ export default function BtFlowCompareMap({
   const [streetViewPos, setStreetViewPos] = useState(null);
   const [previewPinId, setPreviewPinId] = useState("");
   const [projectLocations, setProjectLocations] = useState([]);
-  const [selectedLocationKey, setSelectedLocationKey] = useState(ALL_LOCATIONS_KEY);
+  const [selectedLocationKey, setSelectedLocationKey] = useState(PICK_LOCATION_KEY);
   const [locationsError, setLocationsError] = useState("");
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
@@ -1410,13 +1414,15 @@ export default function BtFlowCompareMap({
   const scopeRadiusRef = useRef(null);
   const [scopeCenter, setScopeCenter] = useState(null);
   const [scopeRadiusMeters, setScopeRadiusMeters] = useState(null);
-  const selectedLocationKeyRef = useRef(ALL_LOCATIONS_KEY);
+  const selectedLocationKeyRef = useRef(PICK_LOCATION_KEY);
   const fitMapToCoordsRef = useRef(null);
   const navigateMapToRef = useRef(null);
   /** Coords ready before GoogleMap onLoad — applied as soon as the map instance exists. */
   const pendingFitCoordsRef = useRef(null);
   /** { pinId, from: { lat, lng, inScope } } — captured at drag start for Undo. */
   const pinDragUndoRef = useRef(null);
+  /** Location key whose pin should open its info box once the pin exists. */
+  const pendingAutoPinKeyRef = useRef(null);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "";
 
   useEffect(() => {
@@ -1665,6 +1671,7 @@ export default function BtFlowCompareMap({
   }, []);
 
   const focusProjectLocation = useCallback((key) => {
+    if (!key || key === PICK_LOCATION_KEY) return;
     if (key === ALL_LOCATIONS_KEY) {
       const coords = allProjectCoords();
       if (coords.length) fitMapToCoords(coords);
@@ -1674,25 +1681,45 @@ export default function BtFlowCompareMap({
     if (coord) navigateMapTo(coord.lat, coord.lng, INTERSECTION_ZOOM);
   }, [allProjectCoords, fitMapToCoords, navigateMapTo, resolveCoordForKey]);
 
+  const locationCodeForKey = useCallback((key) => {
+    const loc = projectLocations.find((row) => locationRowKey(row) === key);
+    return normalizeLocIndex(loc?.loc_index) || normalizeLocIndex(key) || key;
+  }, [projectLocations]);
+
+  /**
+   * Pin owned by a location key. Pins already bound to another location never
+   * match, so two sites geocoded to the same spot (001 / 002) keep separate pins;
+   * an untagged manual pin is adopted when its code is the location code.
+   */
+  const findPinForLocationKey = useCallback((key, pinList, labelMap) => {
+    const code = locationCodeForKey(key);
+    return pinList.find((pin) => (
+      pin.locationKey
+        ? pin.locationKey === key
+        : normalizeLocIndex(labelMap[pin.id]) === code
+    )) || null;
+  }, [locationCodeForKey]);
+
+  /** Only one location info box at a time; manually opened pins stay open. */
+  const openLocationInfoBox = useCallback((pinId, pinList) => {
+    setOpenPinIds((prev) => {
+      const next = new Set();
+      for (const id of prev) {
+        if (id === pinId) continue;
+        const pin = pinList.find((row) => row.id === id);
+        if (!pin?.locationKey) next.add(id);
+      }
+      next.add(pinId);
+      return next;
+    });
+  }, []);
+
   const autoPinForLocation = useCallback((key) => {
     if (!key || key === ALL_LOCATIONS_KEY) return;
     const coord = resolveCoordForKey(key);
     if (!coord) return;
-    const loc = projectLocations.find((row) => locationRowKey(row) === key);
-    const code = normalizeLocIndex(loc?.loc_index) || normalizeLocIndex(key) || key;
 
-    // Sync with existing pins: same location, same spot, or same pin code
-    // (manual map-click 002 === Location 002 — do not create a second pin).
-    const existing = pins.find((pin) => {
-      if (pin.locationKey && pin.locationKey === key) return true;
-      if (
-        Math.abs(pin.lat - coord.lat) < 1e-5 &&
-        Math.abs(pin.lng - coord.lng) < 1e-5
-      ) {
-        return true;
-      }
-      return normalizeLocIndex(labels[pin.id]) === code;
-    });
+    const existing = findPinForLocationKey(key, pins, labels);
     if (existing) {
       const inScope = isPointInScopeRadius(
         coord.lat,
@@ -1705,25 +1732,68 @@ export default function BtFlowCompareMap({
           ? { ...pin, lat: coord.lat, lng: coord.lng, inScope, locationKey: key }
           : pin
       )));
-      setOpenPinIds((prev) => {
-        if (prev.has(existing.id)) return prev;
-        const next = new Set(prev);
-        next.add(existing.id);
-        return next;
-      });
+      pendingAutoPinKeyRef.current = null;
+      openLocationInfoBox(existing.id, pins);
       return;
     }
-    addPin(coord.lat, coord.lng, { code, locationKey: key });
-  }, [resolveCoordForKey, projectLocations, addPin, pins, labels, setPins]);
+    // Info box opens once the new pin lands in state (see effect below).
+    pendingAutoPinKeyRef.current = key;
+    addPin(coord.lat, coord.lng, { code: locationCodeForKey(key), locationKey: key });
+  }, [
+    resolveCoordForKey,
+    findPinForLocationKey,
+    locationCodeForKey,
+    openLocationInfoBox,
+    addPin,
+    pins,
+    labels,
+    setPins,
+  ]);
+
+  const autoPinAllLocations = useCallback(() => {
+    const pinned = new Set(pins.map((pin) => pin.locationKey).filter(Boolean));
+    const manualCodes = new Set(
+      pins
+        .filter((pin) => !pin.locationKey)
+        .map((pin) => normalizeLocIndex(labels[pin.id]))
+        .filter(Boolean),
+    );
+    projectLocations.forEach((loc) => {
+      const key = locationRowKey(loc);
+      if (!key || pinned.has(key)) return;
+      const coord = resolveCoordForKey(key);
+      if (!coord) return;
+      const code = locationCodeForKey(key);
+      if (manualCodes.has(code)) return;
+      pinned.add(key);
+      addPin(coord.lat, coord.lng, { code, locationKey: key });
+    });
+  }, [pins, labels, projectLocations, resolveCoordForKey, locationCodeForKey, addPin]);
 
   const handleLocationSelect = useCallback((key) => {
     setSelectedLocationKey(key);
-    focusProjectLocation(key);
-    if (key !== ALL_LOCATIONS_KEY) {
-      // Defer slightly so the map can pan/zoom before the pin appears.
-      window.requestAnimationFrame(() => autoPinForLocation(key));
+    if (!key || key === PICK_LOCATION_KEY) {
+      pendingAutoPinKeyRef.current = null;
+      return;
     }
-  }, [focusProjectLocation, autoPinForLocation]);
+    focusProjectLocation(key);
+    // Defer slightly so the map can pan/zoom before the pin appears.
+    if (key === ALL_LOCATIONS_KEY) {
+      pendingAutoPinKeyRef.current = null;
+      window.requestAnimationFrame(() => autoPinAllLocations());
+      return;
+    }
+    window.requestAnimationFrame(() => autoPinForLocation(key));
+  }, [focusProjectLocation, autoPinForLocation, autoPinAllLocations]);
+
+  useEffect(() => {
+    const key = pendingAutoPinKeyRef.current;
+    if (!key) return;
+    const target = findPinForLocationKey(key, pins, labels);
+    if (!target) return;
+    pendingAutoPinKeyRef.current = null;
+    openLocationInfoBox(target.id, pins);
+  }, [pins, labels, findPinForLocationKey, openLocationInfoBox]);
 
   const handlePinMoveStart = useCallback((pinId) => {
     const pin = pins.find((p) => p.id === pinId);
@@ -1789,7 +1859,7 @@ export default function BtFlowCompareMap({
         const apiLocations = Array.isArray(payload?.locations) ? payload.locations : [];
         const locations = mergeProjectLocations(apiLocations, fileIndexes);
         setProjectLocations(locations);
-        setSelectedLocationKey(ALL_LOCATIONS_KEY);
+        setSelectedLocationKey(PICK_LOCATION_KEY);
         if (!locations.length) {
           locationCoordsByKeyRef.current = {};
           scopeCenterRef.current = null;
@@ -1849,7 +1919,8 @@ export default function BtFlowCompareMap({
           return;
         }
         const activeKey = selectedLocationKeyRef.current;
-        if (activeKey === ALL_LOCATIONS_KEY) {
+        if (!activeKey || activeKey === PICK_LOCATION_KEY || activeKey === ALL_LOCATIONS_KEY) {
+          // Overview only — auto-pin waits until the user picks a location / All locations.
           fitMapToCoordsRef.current?.(geocoded);
         } else {
           const coord = resolveCoordForKey(activeKey);

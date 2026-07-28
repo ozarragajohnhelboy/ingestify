@@ -37,6 +37,43 @@ def test_fhwa_class_number_from_text() -> None:
 def test_is_speed_metric() -> None:
     assert is_speed_metric("Speed Observation") is True
     assert is_speed_metric("Volume Count") is False
+    # mph-bin vehicle counts must NOT be treated as speed readings
+    assert is_speed_metric("Speed Bin Count") is False
+
+
+def test_fact_fields_speed_bin_count_uses_count_value() -> None:
+    """SPD template bins (5-15 mph, …) plot as count_value with movement filled."""
+    bin_obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Speed Bin Count",
+        value=Decimal("7"),
+        movement="NB",
+        direction="NB",
+        vehicle_class="Auto",
+        lane="5-15",
+        dimensions={"speed_bin": "5-15"},
+    )
+
+    class _FakeResolver:
+        def resolve(self, tokens):
+            # Auto / BT-AUTO style
+            upper = {str(t).upper() for t in tokens}
+            if upper & {"AUTO", "BT-AUTO"}:
+                return "vt-auto-uuid"
+            return None
+
+    fields = fact_fields_from_observation(
+        type("_FakeSession", (), {})(),
+        bin_obs,
+        filename="speed.xlsx",
+        resolver=_FakeResolver(),
+    )
+    assert fields["count_value"] == 7
+    assert fields["speed"] is None
+    assert fields["movement"] == "NB"
+    assert fields["entry_name"] == "S"
+    assert fields["exit_name"] == "N"
+    assert fields["vehicle_type_id"] == "vt-auto-uuid"
 
 
 def test_entry_exit_from_approach_movement() -> None:

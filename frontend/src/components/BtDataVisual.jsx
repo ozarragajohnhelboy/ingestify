@@ -1,5 +1,5 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
-import { BtVolumeLineChart } from "./BtVolumeLineChart.jsx";
+import { BtVolumeLineChart, BtVolumeMultiLineChart } from "./BtVolumeLineChart.jsx";
 import { BtPeakHoursPanel } from "./BtPeakHoursPanel.jsx";
 import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
 import {
@@ -21,6 +21,7 @@ import {
 import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED } from "../lib/featureFlags.js";
 import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
 import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
+import SegmentedTabs from "./SegmentedTabs.jsx";
 import { useBtAppFileSidebar } from "./BtAppFileSidebar.jsx";
 import { displayUploadFileName } from "../lib/uploadHistory.js";
 
@@ -31,46 +32,6 @@ function formatPanelError(error) {
     return error.technical ? `${error.summary} (${error.technical})` : error.summary;
   }
   return "Something went wrong loading chart data.";
-}
-
-/** Floating left-side tab button for Data Visual (BT upload only). */
-export function BtDataVisualTab({ open, onClick, loading, d }) {
-  const base =
-    "flex flex-col items-center justify-center gap-1 rounded-l-xl rounded-r-md border px-2 py-3 text-[10px] font-bold uppercase tracking-wider shadow-lg transition-all duration-150 w-[42px]";
-  const tone = open
-    ? d
-      ? "border-violet-500 bg-violet-600 text-white"
-      : "border-violet-400 bg-violet-600 text-white"
-    : d
-      ? "border-[#1e3052] bg-[#0a1525] text-slate-200 hover:border-violet-500/60"
-      : "border-slate-300 bg-white text-slate-700 hover:border-violet-400";
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-expanded={open}
-      aria-label="Open data visual"
-      title="Data Visual"
-      className={`${base} ${tone}`}
-    >
-      <svg
-        className={`w-3.5 h-3.5 flex-shrink-0 ${loading ? "animate-pulse" : ""}`}
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-      >
-        <polyline points="1,12 5,7 8,9 11,4 15,6" />
-        <line x1="1" y1="14" x2="15" y2="14" />
-      </svg>
-      <span className="[writing-mode:vertical-rl] rotate-180">Data Vis</span>
-      {loading ? <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" /> : null}
-    </button>
-  );
 }
 
 /** Custom select with scrollable list (~10 visible rows). */
@@ -87,6 +48,7 @@ function ScrollableSelect({
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
+  const listRef = useRef(null);
   const flatOptions = groups
     ? groups.flatMap((group) => group.options)
     : options;
@@ -107,6 +69,16 @@ function ScrollableSelect({
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+
+  // Keep the open list scrolled to the current value (don't jump back to top).
+  useEffect(() => {
+    if (!open) return undefined;
+    const id = window.requestAnimationFrame(() => {
+      const selectedEl = listRef.current?.querySelector('[aria-selected="true"]');
+      selectedEl?.scrollIntoView({ block: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [open, value]);
 
   const triggerCls = d
     ? "bg-[#0a1525] border-[#1e3052] text-slate-200"
@@ -184,6 +156,7 @@ function ScrollableSelect({
       </button>
       {open ? (
         <ul
+          ref={listRef}
           role="listbox"
           className={`absolute z-30 mt-1 overflow-y-auto rounded-lg border py-1 ${menuPosCls} ${menuCls}`}
           style={{ maxHeight: `${maxHeightPx}px` }}
@@ -1070,15 +1043,39 @@ export function BtDataVisualPanel({
   const movements = file?.movements || [];
   const movementGroups = useMemo(() => groupMovementsNsew(movements), [movements]);
   const orderedMovements = movementGroups.ordered;
+  const ALL_DIRECTIONS = "all";
 
-  // Auto-select first movement if none selected (NSEW order)
-  const activeMovement = selectedMovement && orderedMovements.includes(selectedMovement)
-    ? selectedMovement
-    : orderedMovements[0] ?? null;
+  const directionSelectGroups = useMemo(() => {
+    if (!orderedMovements.length) return [];
+    return [
+      {
+        id: "_all",
+        label: "Scope",
+        options: [{ value: ALL_DIRECTIONS, label: "All directions" }],
+      },
+      ...movementGroups.groups,
+    ];
+  }, [movementGroups.groups, orderedMovements.length]);
 
-  const series = activeMovement ? file?.series?.[activeMovement] : null;
+  // Auto-select first movement if none selected (NSEW order); "all" is explicit.
+  const activeMovement = selectedMovement === ALL_DIRECTIONS
+    ? ALL_DIRECTIONS
+    : selectedMovement && orderedMovements.includes(selectedMovement)
+      ? selectedMovement
+      : orderedMovements[0] ?? null;
+  const showAllDirections = activeMovement === ALL_DIRECTIONS;
+
+  const series = !showAllDirections && activeMovement ? file?.series?.[activeMovement] : null;
   const allIntervals = file?.intervals || [];
   const allValues = series?.values || [];
+  const multiSeries = useMemo(() => {
+    if (!showAllDirections || !file?.series) return [];
+    return orderedMovements.map((code) => ({
+      key: code,
+      label: code,
+      values: file.series?.[code]?.values || [],
+    }));
+  }, [showAllDirections, file, orderedMovements]);
 
   // Apply time-range filter (heatmap + title); line chart uses full series + brush range
   const fStart = fromIdx ?? 0;
@@ -1245,30 +1242,26 @@ export function BtDataVisualPanel({
       {/* Chart area — folder tree lives in the app-level left gutter, not here */}
       {hasFiles && (
         <div className="flex w-full flex-col items-start gap-4">
-          <div className="flex w-full flex-wrap items-end gap-3">
-            {/* Visual type */}
-            <ScrollableSelect
-              label="Visual Type"
-              value={visualType}
-              maxVisible={10}
-              options={[
-                { value: "line", label: "Line Graph" },
-                { value: "heatmap", label: "Heat Map" },
-                { value: "peak", label: "Peak Times by Stat" },
-              ]}
-              onChange={(val) => setVisualType(val)}
-              d={d}
-              theme={theme}
-              className="w-full max-w-xs min-w-[180px] sm:w-auto"
-            />
+          {/* Visual type */}
+          <SegmentedTabs
+            tabs={[
+              { id: "line", label: "Line Graph" },
+              { id: "heatmap", label: "Heat Map" },
+              { id: "peak", label: "Peak Times by Stat" },
+            ]}
+            activeId={visualType}
+            onChange={(val) => setVisualType(val)}
+            d={d}
+          />
 
+          <div className="flex w-full flex-wrap items-end gap-3">
             {/* Direction — hidden for heat map and peak table */}
             {visualType !== "heatmap" && visualType !== "peak" && orderedMovements.length > 0 ? (
               <ScrollableSelect
                 label="Direction"
                 value={activeMovement || ""}
                 maxVisible={14}
-                groups={movementGroups.groups}
+                groups={directionSelectGroups}
                 onChange={(val) => {
                   setSelectedMovement(val);
                   setFromIdx(null);
@@ -1276,7 +1269,7 @@ export function BtDataVisualPanel({
                 }}
                 d={d}
                 theme={theme}
-                className="w-full min-w-[4.5rem] max-w-[5.5rem] sm:w-auto"
+                className="w-full min-w-[8rem] max-w-[10rem] sm:w-auto"
               />
             ) : null}
 
@@ -1364,17 +1357,22 @@ export function BtDataVisualPanel({
                   </>
                 ) : (
                   <>
-                    {displayUploadFileName(file.file_name)} — {activeMovement}
+                    {displayUploadFileName(file.file_name)}
+                    {" — "}
+                    {showAllDirections ? "All directions" : activeMovement}
                     <span className={`ml-2 font-normal ${theme.textSub}`}>
                       ({intervals.length} interval{intervals.length !== 1 ? "s" : ""}
                       {intervals.length < allIntervals.length
                         ? ` of ${allIntervals.length}`
+                        : ""}
+                      {showAllDirections
+                        ? ` · ${orderedMovements.length} direction${orderedMovements.length !== 1 ? "s" : ""}`
                         : ""})
                     </span>
                   </>
                 )}
               </p>
-              {visualType === "line" && visibleAnomalyCount > 0 ? (
+              {visualType === "line" && !showAllDirections && visibleAnomalyCount > 0 ? (
                 <span
                   className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
                     d
@@ -1395,16 +1393,28 @@ export function BtDataVisualPanel({
                 d ? "bg-[#081020] border-[#1e3052]" : "bg-white border-slate-200"
               }`}
             >
-              <BtVolumeLineChart
-                intervals={allIntervals}
-                values={allValues}
-                movement={activeMovement}
-                theme={theme}
-                d={d}
-                rangeStart={fStart}
-                rangeEnd={fEnd}
-                onRangeChange={handleChartRangeChange}
-              />
+              {showAllDirections ? (
+                <BtVolumeMultiLineChart
+                  intervals={allIntervals}
+                  seriesByMovement={multiSeries}
+                  theme={theme}
+                  d={d}
+                  rangeStart={fStart}
+                  rangeEnd={fEnd}
+                  onRangeChange={handleChartRangeChange}
+                />
+              ) : (
+                <BtVolumeLineChart
+                  intervals={allIntervals}
+                  values={allValues}
+                  movement={activeMovement}
+                  theme={theme}
+                  d={d}
+                  rangeStart={fStart}
+                  rangeEnd={fEnd}
+                  onRangeChange={handleChartRangeChange}
+                />
+              )}
             </div>
           )}
 

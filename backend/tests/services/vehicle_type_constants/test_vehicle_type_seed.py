@@ -63,3 +63,15 @@ def test_vehicle_type_code_from_worksheet_data_tabs():
     assert vehicle_type_code_from_worksheet("Data - Total Crosswalks Bikes") == "BT-BIKES"
     assert vehicle_type_code_from_worksheet("Peak Summary") is None
     assert vehicle_type_code_from_worksheet("HT%") is None
+
+
+def test_vehicle_type_code_from_worksheet_bare_mode_tabs():
+    """Dallas-style peds/bikes tabs are named Pedestrian / Bikes / Scooter, not Data - …"""
+    assert vehicle_type_code_from_worksheet("Pedestrian") == "BT-PEDS"
+    assert vehicle_type_code_from_worksheet("Bikes") == "BT-BIKES"
+    assert vehicle_type_code_from_worksheet("Motorized Scooter (XWALK)") == "BT-SCOOTER"
+    assert vehicle_type_code_from_worksheet("Motorized Scooter (TMC)") == "BT-SCOOTER"
+    assert vehicle_type_code_from_worksheet("Non-Motorized Scooter (XWALK)") == "BT-SCOOTER"
+    assert vehicle_type_code_from_worksheet("Others (XWALK)") == "BT-OTHERS"
+    assert vehicle_type_code_from_worksheet("Instructions") is None
+    assert vehicle_type_code_from_worksheet("Peak Hour Summary") is None

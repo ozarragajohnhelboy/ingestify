@@ -377,7 +377,65 @@ def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
     assert any(float(o.value) == 2.0 and o.movement == "ENB" for o in ped_obs)
 
 
-def test_nds_adt_speed_prefers_mph_input_over_spd_vol() -> None:
+def test_nds_dallas_peds_bikes_bare_sheet_names_set_vehicle_class() -> None:
+    """Delmar-style workbooks name mode tabs Pedestrian / Bikes (no Data - prefix)."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.count_data.lookups import resolve_fact_movement_fields
+
+    wb = Workbook()
+    peds = wb.active
+    peds.title = "Pedestrian"
+    peds.append(["Prepared by National Data & Surveying Services"])
+    peds.append(["Dallas Pedestrian Bike Counts"])
+    peds.append(["Location:", "Delmar Ave & Monticello Ave", None, None, None, None, "Date:", datetime(2026, 5, 14)])
+    peds.append(["TIME", "PEDESTRIAN CROSSWALK COUNTS"])
+    peds.append([None, "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    peds.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    peds.append([time(4, 30), 1, 0, 0, 0, 1, 0, 0, 0, 2])
+
+    bikes = wb.create_sheet("Bikes")
+    bikes.append(["Prepared by National Data & Surveying Services"])
+    bikes.append(["Location:", "Delmar Ave & Monticello Ave", None, None, None, None, "Date:", datetime(2026, 5, 14)])
+    bikes.append(["TIME", "INTERSECTION BIKES VOLUMES"])
+    bikes.append([None, "NL", "NT", "NR", "SL", "ST", "SR", "EL", "ET", "ER", "WL", "WT", "WR"])
+    bikes.append([time(6, 0), 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+
+    scooters = wb.create_sheet("Motorized Scooter (XWALK)")
+    scooters.append(["Location:", "Delmar Ave & Monticello Ave", None, None, None, None, "Date:", datetime(2026, 5, 14)])
+    scooters.append([None, "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    scooters.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    scooters.append([time(7, 0), 0, 1, 0, 0, 0, 0, 0, 0, 1])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("delmar-peds-bikes.xlsx", buf.getvalue())
+    dataset, _confidence, extractor_id = pipeline.extract(workbook, project_hint="26-000017")
+    assert extractor_id == "nds_tmc"
+
+    by_sheet = {
+        name: [o for o in dataset.observations if o.worksheet == name]
+        for name in ("Pedestrian", "Bikes", "Motorized Scooter (XWALK)")
+    }
+    assert by_sheet["Pedestrian"]
+    assert by_sheet["Bikes"]
+    assert by_sheet["Motorized Scooter (XWALK)"]
+    assert all(o.vehicle_class == "BT-PEDS" for o in by_sheet["Pedestrian"])
+    assert all(o.vehicle_class == "BT-BIKES" for o in by_sheet["Bikes"])
+    assert all(o.vehicle_class == "BT-SCOOTER" for o in by_sheet["Motorized Scooter (XWALK)"])
+    assert {o.movement for o in by_sheet["Pedestrian"]} >= {"NEB", "ENB"}
+    assert any(o.movement == "NL" for o in by_sheet["Bikes"])
+
+    for obs in dataset.observations:
+        entry_name, exit_name, movement = resolve_fact_movement_fields(obs)
+        assert movement
+        assert entry_name
+        assert exit_name
+        assert obs.value is not None
+
     """When MPH Input Data exists, use it for speed+volume; skip SPD/VOL summary bins."""
     from datetime import datetime, time
 
@@ -511,10 +569,12 @@ def test_nds_adt_speed_falls_back_to_spd_vol_without_mph_input() -> None:
     vol_obs = [o for o in dataset.observations if o.metric == "Volume Count"]
     assert speed_obs
     assert vol_obs
-    assert {o.vehicle_class for o in speed_obs} >= {"5-15", "15-20", "20-25"}
+    assert {o.vehicle_class for o in speed_obs} >= {"Auto"}
+    assert {o.lane for o in speed_obs} >= {"5-15", "15-20", "20-25"}
+    assert {str(o.dimensions.get("speed_bin")) for o in speed_obs} >= {"5-15", "15-20", "20-25"}
     assert {o.direction for o in speed_obs} == {"EB", "WB"}
     assert all(o.obs_timestamp.minute in {0, 15, 30, 45} for o in dataset.observations)
-    assert not any(float(o.value) == 9 and o.obs_timestamp.minute == 0 and o.vehicle_class == "5-15" for o in speed_obs)
+    assert not any(float(o.value) == 9 and o.obs_timestamp.minute == 0 and o.lane == "5-15" for o in speed_obs)
     assert any(float(o.value) == 1 and o.direction == "EB" and o.obs_timestamp.hour == 0 for o in vol_obs)
     assert not any(float(o.value) == 9 for o in vol_obs)
 
