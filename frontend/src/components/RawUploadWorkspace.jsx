@@ -1,6 +1,6 @@
 ﻿import { Fragment } from "react";
-import { BtDbValidationPanel, BtDbValidationTab } from "./BtDbValidation.jsx";
-import { BtDataVisualPanel, BtDataVisualTab } from "./BtDataVisual.jsx";
+import { BtDbValidationPanel } from "./BtDbValidation.jsx";
+import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { TrjDbValidationPanel } from "./TrjDbValidation.jsx";
 import { UploadedFilesByType } from "./UploadedFilesByType.jsx";
 import { Spinner } from "./icons.jsx";
@@ -45,10 +45,21 @@ export default function RawUploadWorkspace({
   showTrjAnalytics,
   uploadProgressPanel,
 }) {
+  const btResultTab = u.dataVisualOpen ? "datavis" : u.dbValidationOpen ? "dbcheck" : "results";
+  const onBtResultTabChange = (id) => {
+    if (id === btResultTab) return;
+    if (id === "dbcheck") u.onToggleDbValidation?.();
+    else if (id === "datavis") u.onToggleDataVisual?.();
+    else {
+      u.onCloseDbValidation?.();
+      u.onCloseDataVisual?.();
+    }
+  };
+
   return (
     <>
         <section
-          className={`relative overflow-visible rounded-2xl border p-6 pl-8 transition-all duration-200 ${u.theme.card} ${
+          className={`relative overflow-visible rounded-2xl border p-6 transition-all duration-200 ${u.theme.card} ${
             u.isMetrocountUpload && u.postUploadMinimalUi ? "hidden" : ""
           } ${
             SIDEBAR_NAV_RETAIN_PAGE_ENABLED && isUnifiedAnalyticsTab ? "hidden" : ""
@@ -59,25 +70,22 @@ export default function RawUploadWorkspace({
           ) : null}
           {!isUnifiedAnalyticsTab ? (
             <>
-          {u.showDbValidationTab ? (
-            <div className="absolute left-0 top-8 z-20 flex flex-col gap-2 -translate-x-[calc(100%-6px)]">
-              <BtDbValidationTab
-                open={u.dbValidationOpen}
-                onClick={u.onToggleDbValidation}
-                loading={u.dbValidationLoading}
-                hasIssues={u.dbValidationHasIssues}
-                issueCount={u.dbValidationIssueCount}
-                theme={u.theme}
+          {u.showBtDbValidationTab ? (
+            <div className="mb-4">
+              <SegmentedTabs
+                tabs={[
+                  { id: "results", label: "File Results" },
+                  {
+                    id: "dbcheck",
+                    label: "DB Check",
+                    badge: u.dbValidationIssueCount > 0 ? u.dbValidationIssueCount : null,
+                  },
+                  ...(u.showBtDataVisualTab ? [{ id: "datavis", label: "Data Visual" }] : []),
+                ]}
+                activeId={btResultTab}
+                onChange={onBtResultTabChange}
                 d={u.d}
               />
-              {u.showBtDataVisualTab ? (
-                <BtDataVisualTab
-                  open={u.dataVisualOpen}
-                  onClick={u.onToggleDataVisual}
-                  loading={u.dataVisualLoading}
-                  d={u.d}
-                />
-              ) : null}
             </div>
           ) : null}
           {u.showBtDataVisualTab && u.dataVisualOpen ? (
@@ -1791,7 +1799,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.isTrjUpload && u.dbValidationOpen ? (
+            {u.isTrjUpload && u.showDbValidationTab ? (
               <div className="space-y-3">
                 <SegmentedTabs
                   tabs={[
@@ -1813,7 +1821,6 @@ export default function RawUploadWorkspace({
                     result={u.dbValidationResult}
                     loading={u.dbValidationLoading}
                     error={u.dbValidationError}
-                    onClose={u.onCloseDbValidation}
                     onRecheck={u.onRecheckDbValidation}
                     theme={u.theme}
                     d={u.d}

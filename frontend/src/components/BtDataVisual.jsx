@@ -21,6 +21,7 @@ import {
 import { BT_FLOW_COMPARE_ENABLED, BT_CSV_EXPORT_ENABLED } from "../lib/featureFlags.js";
 import { fetchCsvExportGroups, exportBtCsvBundle, formatApiError } from "../api/upload.js";
 import { BtFlowCompareLauncher } from "./BtFlowCompareLauncher.jsx";
+import SegmentedTabs from "./SegmentedTabs.jsx";
 import { useBtAppFileSidebar } from "./BtAppFileSidebar.jsx";
 import { displayUploadFileName } from "../lib/uploadHistory.js";
 
@@ -31,46 +32,6 @@ function formatPanelError(error) {
     return error.technical ? `${error.summary} (${error.technical})` : error.summary;
   }
   return "Something went wrong loading chart data.";
-}
-
-/** Floating left-side tab button for Data Visual (BT upload only). */
-export function BtDataVisualTab({ open, onClick, loading, d }) {
-  const base =
-    "flex flex-col items-center justify-center gap-1 rounded-l-xl rounded-r-md border px-2 py-3 text-[10px] font-bold uppercase tracking-wider shadow-lg transition-all duration-150 w-[42px]";
-  const tone = open
-    ? d
-      ? "border-violet-500 bg-violet-600 text-white"
-      : "border-violet-400 bg-violet-600 text-white"
-    : d
-      ? "border-[#1e3052] bg-[#0a1525] text-slate-200 hover:border-violet-500/60"
-      : "border-slate-300 bg-white text-slate-700 hover:border-violet-400";
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-expanded={open}
-      aria-label="Open data visual"
-      title="Data Visual"
-      className={`${base} ${tone}`}
-    >
-      <svg
-        className={`w-3.5 h-3.5 flex-shrink-0 ${loading ? "animate-pulse" : ""}`}
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-      >
-        <polyline points="1,12 5,7 8,9 11,4 15,6" />
-        <line x1="1" y1="14" x2="15" y2="14" />
-      </svg>
-      <span className="[writing-mode:vertical-rl] rotate-180">Data Vis</span>
-      {loading ? <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" /> : null}
-    </button>
-  );
 }
 
 /** Custom select with scrollable list (~10 visible rows). */
@@ -1245,23 +1206,19 @@ export function BtDataVisualPanel({
       {/* Chart area — folder tree lives in the app-level left gutter, not here */}
       {hasFiles && (
         <div className="flex w-full flex-col items-start gap-4">
-          <div className="flex w-full flex-wrap items-end gap-3">
-            {/* Visual type */}
-            <ScrollableSelect
-              label="Visual Type"
-              value={visualType}
-              maxVisible={10}
-              options={[
-                { value: "line", label: "Line Graph" },
-                { value: "heatmap", label: "Heat Map" },
-                { value: "peak", label: "Peak Times by Stat" },
-              ]}
-              onChange={(val) => setVisualType(val)}
-              d={d}
-              theme={theme}
-              className="w-full max-w-xs min-w-[180px] sm:w-auto"
-            />
+          {/* Visual type */}
+          <SegmentedTabs
+            tabs={[
+              { id: "line", label: "Line Graph" },
+              { id: "heatmap", label: "Heat Map" },
+              { id: "peak", label: "Peak Times by Stat" },
+            ]}
+            activeId={visualType}
+            onChange={(val) => setVisualType(val)}
+            d={d}
+          />
 
+          <div className="flex w-full flex-wrap items-end gap-3">
             {/* Direction — hidden for heat map and peak table */}
             {visualType !== "heatmap" && visualType !== "peak" && orderedMovements.length > 0 ? (
               <ScrollableSelect
