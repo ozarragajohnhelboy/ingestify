@@ -185,6 +185,30 @@ body {
   }
 }
 
+/* Draw attention to TRJ folder "Select (n)" when checkboxes are pending. */
+@keyframes trjSelectAttention {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55);
+  }
+  40% {
+    transform: scale(1.08);
+    box-shadow: 0 0 0 8px rgba(59, 130, 246, 0);
+  }
+  70% {
+    transform: scale(1.02);
+    box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.2);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0);
+  }
+}
+
+.trj-select-attention {
+  animation: trjSelectAttention 0.7s ease-out;
+}
+
 /* Determinate progress bar for TRJ Analytics exports. */
 .trj-export-progress {
   --trj-export-track: rgba(59, 130, 246, 0.16);

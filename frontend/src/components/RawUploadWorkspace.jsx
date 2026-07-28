@@ -183,17 +183,18 @@ export default function RawUploadWorkspace({
                   ))}
                   <button
                     type="button"
+                    key={`trj-select-${u.trjPendingFolderPrefixes?.length || 0}-${(u.trjSourcePrefixes?.length || 0) > 0 ? "done" : "pick"}`}
                     onClick={u.onConfirmTrjFolderSelection}
                     disabled={!u.canConfirmTrjFolderSelection && (u.trjSourcePrefixes?.length || 0) === 0}
-                    className={`ml-auto rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                    className={`ml-auto rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
                       (u.trjSourcePrefixes?.length || 0) > 0
                         ? u.d
                           ? "border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
                           : "border-emerald-400 bg-emerald-50 text-emerald-700"
                         : u.canConfirmTrjFolderSelection
                           ? u.d
-                            ? "border-blue-500/60 text-blue-200 hover:border-blue-400"
-                            : "border-blue-300 text-blue-700 hover:border-blue-500"
+                            ? "trj-select-attention border-blue-400 bg-blue-600 text-white shadow-md shadow-blue-500/30 hover:bg-blue-500"
+                            : "trj-select-attention border-blue-500 bg-blue-600 text-white shadow-md shadow-blue-500/25 hover:bg-blue-500"
                           : u.d
                             ? "cursor-not-allowed border-[#1e3052] text-slate-500"
                             : "cursor-not-allowed border-slate-200 text-slate-400"
