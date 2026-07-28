@@ -103,7 +103,7 @@ export function formatMalformedProjectIdAlert(rows) {
   const more = rows.length > 8 ? `\n(+${rows.length - 8} more)` : "";
   const fileLabel = rows.length === 1 ? "1 CSV file has" : `${rows.length} CSV files have`;
   return {
-    summary: `${fileLabel} an invalid Project ID in the filename. Use YY-NNNNNN (2 digits, hyphen, 6 digits), for example 26-030014 — not 26-30014.`,
+    summary: `${fileLabel} an invalid Project ID in the filename. Use YY- plus at least 6 letters/digits (for example 26-030014 — not 26-30014).`,
     technical: `${preview}${more}`,
   };
 }

@@ -18,7 +18,10 @@ import {
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { DELIVERABLE_UPLOAD_ENABLED } from "../lib/featureFlags.js";
 import {
+  deliverableMovementFromFilename,
+  deliverableMovementForItem,
   deliverableProjectCodeForItem,
+  isDeliverablePrnFile,
   isDeliverableQueueItemReady,
 } from "../lib/deliverableUploadHelpers.js";
 
@@ -43,10 +46,12 @@ function deduplicateRelativePaths(items) {
 }
 
 function createQueueItem(file, relativePath) {
-  const ids = parseDeliverableIdsFromFileName(relativePath || file.name);
+  const path = relativePath || file.name;
+  const ids = parseDeliverableIdsFromFileName(path);
+  const fromFile = isDeliverablePrnFile(path) ? deliverableMovementFromFilename(path) : "";
   return {
     file,
-    relativePath,
+    relativePath: path,
     itemKey: deliverableFileKey(file),
     projectId: ids.projectId,
     locationId: ids.locationId,
@@ -58,6 +63,9 @@ function createQueueItem(file, relativePath) {
     isPreviouslyUploaded: false,
     existingCount: 0,
     fileHashSha256: "",
+    movementFromFilename: fromFile,
+    requiresMovementChoice: Boolean(isDeliverablePrnFile(path) && !fromFile),
+    movementOverride: fromFile || "",
   };
 }
 
@@ -286,6 +294,7 @@ export function useDeliverableUpload({
               deliv_type_name: item.delivTypeName || "",
               project_code: deliverableProjectCodeForItem(item),
               location_id: item.locationId.trim(),
+              movement_override: deliverableMovementForItem(item) || "",
             })),
           },
           requestId

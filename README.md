@@ -106,7 +106,7 @@ Helper scripts:
 .\scripts\run_tests.ps1
 ```
 
-The backend coverage helper enforces the repo's 70% gate for the unit-tested business-logic scope.
+The backend coverage helper enforces the repo's 84% gate for the unit-tested business-logic scope.
 
 ### Frontend
 

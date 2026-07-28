@@ -2,9 +2,53 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/static/favicon.png" />
+    <!-- Browser light/dark tab chrome: dark logo on light tabs, light logo on dark tabs -->
+    <link
+      id="favicon-light"
+      rel="icon"
+      type="image/png"
+      href="/static/favicon-light.png"
+      media="(prefers-color-scheme: light)"
+    />
+    <link
+      id="favicon-dark"
+      rel="icon"
+      type="image/png"
+      href="/static/favicon-dark.png"
+      media="(prefers-color-scheme: dark)"
+    />
+    <link id="favicon" rel="icon" type="image/png" href="/static/favicon-light.png" />
+    <link rel="shortcut icon" href="/static/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Ingestify</title>
+    <script>
+      (function () {
+        var light = "/static/favicon-light.png";
+        var dark = "/static/favicon-dark.png";
+        function applyFavicon(isDark) {
+          var link = document.getElementById("favicon");
+          if (!link) {
+            link = document.createElement("link");
+            link.id = "favicon";
+            link.rel = "icon";
+            link.type = "image/png";
+            document.head.appendChild(link);
+          }
+          link.href = isDark ? dark : light;
+        }
+        var mq = window.matchMedia("(prefers-color-scheme: dark)");
+        applyFavicon(mq.matches);
+        if (typeof mq.addEventListener === "function") {
+          mq.addEventListener("change", function (e) {
+            applyFavicon(e.matches);
+          });
+        } else if (typeof mq.addListener === "function") {
+          mq.addListener(function (e) {
+            applyFavicon(e.matches);
+          });
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

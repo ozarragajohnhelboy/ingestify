@@ -362,6 +362,7 @@ async def upload_deliverable_files(
                             "deliv_type_name": str(item.get("deliv_type_name") or "").strip() or None,
                             "project_code": str(item.get("project_code") or "").strip() or None,
                             "location_id": str(item.get("location_id") or "").strip() or None,
+                            "movement_override": str(item.get("movement_override") or "").strip() or None,
                         }
                     )
         except json.JSONDecodeError:

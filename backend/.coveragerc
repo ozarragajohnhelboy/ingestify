@@ -10,9 +10,10 @@ source =
     app/metrocount/mc_parse
     app/ingest/readers/excel_sheets
     app/deliverable/deliv_analytics
+    app/deliverable/prn_movement
 
 [report]
-fail_under = 70
+fail_under = 84
 show_missing = true
 precision = 1
 skip_covered = false
@@ -26,3 +27,4 @@ include =
     app/metrocount/mc_parse.py
     app/ingest/readers/excel_sheets.py
     app/deliverable/deliv_analytics.py
+    app/deliverable/prn_movement.py

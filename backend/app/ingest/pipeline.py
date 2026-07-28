@@ -204,6 +204,7 @@ class IngestPipeline:
         created_by: str | None,
         deliv_type_override: str | None = None,
         location_index: str | None = None,
+        movement_override: str | None = None,
     ) -> IngestResult:
         name = str(filename or "").strip()
         file_hash = hashlib.sha256(payload).hexdigest().lower()
@@ -217,6 +218,13 @@ class IngestPipeline:
                 workbook,
                 project_hint=project_code,
                 deliv_type_override=deliv_type_override,
+            )
+            from app.deliverable.prn_movement import apply_deliverable_prn_movement
+
+            apply_deliverable_prn_movement(
+                dataset,
+                filename=name,
+                movement_override=movement_override,
             )
             validation = validate_dataset(dataset)
             if not validation.ok:

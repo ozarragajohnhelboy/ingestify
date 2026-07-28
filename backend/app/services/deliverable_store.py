@@ -421,7 +421,7 @@ def plot_deliverable_files(
         raise HTTPException(status_code=400, detail="At least one file is required.")
 
     pipeline = get_pipeline(reload=True)
-    primary_jobs: list[tuple[int, str, bytes, str | None, str | None, str | None]] = []
+    primary_jobs: list[tuple[int, str, bytes, str | None, str | None, str | None, str | None]] = []
     asset_jobs: list[tuple[int, str, bytes, str | None, str | None]] = []
     results_by_index: dict[int, dict[str, Any]] = {}
 
@@ -434,6 +434,7 @@ def plot_deliverable_files(
         override = _override_at(index)
         file_project = override.get("project_code") or project_code
         file_location = override.get("location_id") or location_index
+        file_movement = override.get("movement_override")
         type_override = deliv_type_name
         if override.get("deliv_type_name"):
             type_override = override["deliv_type_name"]
@@ -444,10 +445,12 @@ def plot_deliverable_files(
         if role == "asset":
             asset_jobs.append((index, filename, payload, file_project, file_location))
             continue
-        primary_jobs.append((index, filename, payload, type_override, file_project, file_location))
+        primary_jobs.append(
+            (index, filename, payload, type_override, file_project, file_location, file_movement)
+        )
 
     primary_results: list[dict[str, Any]] = []
-    for index, filename, payload, override, file_project, file_location in primary_jobs:
+    for index, filename, payload, override, file_project, file_location, file_movement in primary_jobs:
         scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
             db,
             project_code=file_project,
@@ -462,6 +465,7 @@ def plot_deliverable_files(
             created_by=created_by,
             deliv_type_override=override,
             location_index=resolved_location,
+            movement_override=file_movement,
         )
         row = result.as_dict()
         if result.ok:

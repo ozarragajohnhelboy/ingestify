@@ -55,4 +55,9 @@ describe("featureFlags", () => {
     expect(isSidebarNavTabEnabled("analytics")).toBe(SIDEBAR_TAB_DATA_ANALYTICS_ENABLED);
     expect(isSidebarNavTabEnabled("missing")).toBe(false);
   });
+
+  it("returns no tabs when sidebar master switch is forced off", () => {
+    expect(getEnabledSidebarNavTabs(false)).toEqual([]);
+    expect(isSidebarNavTabEnabled("raw", false)).toBe(false);
+  });
 });

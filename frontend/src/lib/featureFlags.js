@@ -31,7 +31,7 @@ export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 export const DELIVERABLE_UPLOAD_ENABLED = true;
 
 /** Deliverable tab inside Data Analytics Explorer. */
-export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = true;
+export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = false;
 
 /** Unified DB analytics explorer feature. */
 export const DATA_ANALYTICS_EXPLORER_ENABLED = true;
@@ -84,14 +84,14 @@ export const SIDEBAR_NAV_TAB_DEFS = [
 ];
 
 /** Visible sidebar tabs when the sidebar shell is on. */
-export function getEnabledSidebarNavTabs() {
-  if (!SIDEBAR_NAV_ENABLED) return [];
+export function getEnabledSidebarNavTabs(navEnabled = SIDEBAR_NAV_ENABLED) {
+  if (!navEnabled) return [];
   return SIDEBAR_NAV_TAB_DEFS.filter((tab) => tab.enabled);
 }
 
 /** Whether a specific sidebar tab id is available. */
-export function isSidebarNavTabEnabled(tabId) {
-  return getEnabledSidebarNavTabs().some((tab) => tab.id === tabId);
+export function isSidebarNavTabEnabled(tabId, navEnabled = SIDEBAR_NAV_ENABLED) {
+  return getEnabledSidebarNavTabs(navEnabled).some((tab) => tab.id === tabId);
 }
 
 /**

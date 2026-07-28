@@ -77,7 +77,7 @@ jobs:
     - name: Run Vitest coverage
       if: matrix.type == 'vitest'
       working-directory: ${{ matrix.dir }}
-      # 70% thresholds enforced in each project's vitest config
+      # Backend: 84% gate (.coveragerc); frontend: 95%/100%/85% vitest thresholds
       run: npm run test:coverage
 
     # ==========================================

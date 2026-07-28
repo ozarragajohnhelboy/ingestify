@@ -24,6 +24,7 @@ import {
   sanitizeProjectIdInput,
   sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
+import { DELIVERABLE_PRN_MOVEMENT_OPTIONS } from "../lib/deliverableUploadHelpers.js";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
@@ -121,10 +122,9 @@ export default function RawUploadWorkspace({
                     )
                   ) : u.isDeliverableUpload ? (
                     <>
-                      Upload count files (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more).
-                      Project ID and Location are auto-filled from each filename and can be edited per file.
+                      Upload deliverables (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more).
                       Check <strong className={u.theme.text}>Project ID not applicable</strong> when no project code
-                      applies — it stores as <span className="font-mono">NO_PROJ_ID</span>.
+                      applies.
                     </>
                   ) : (
                     <>
@@ -351,7 +351,7 @@ export default function RawUploadWorkspace({
                       ? sanitizeTrjIdInput(e.target.value)
                       : sanitizeProjectIdInput(e.target.value)
                   )}
-                  placeholder={u.isTrjUpload ? "e.g. 26-360050 or 26-NYS72" : "e.g. 26-360050"}
+                  placeholder={u.isTrjUpload ? "e.g. 26-360050 or 26-NYS72" : "e.g. 26-360050 or 26-NYS720"}
                   className={`${u.inputCls} ${
                     u.isTrjUpload && u.loading ? "cursor-not-allowed opacity-60" : ""
                   }`}
@@ -372,9 +372,10 @@ export default function RawUploadWorkspace({
                       </>
                     ) : (
                       <>
-                        Use digits only: <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                        <span className="font-mono">26-360050</span>) or{" "}
-                        <span className="font-mono">26-360050-001</span> with a numeric extension. No letters.
+                        Use <span className="font-mono">YY-</span> plus at least 6 letters/digits (e.g.{" "}
+                        <span className="font-mono">26-360050</span> or{" "}
+                        <span className="font-mono">26-380034NYS</span>) or{" "}
+                        <span className="font-mono">26-360050-001</span> with an extension.
                       </>
                     )}
                   </p>
@@ -545,8 +546,7 @@ export default function RawUploadWorkspace({
             <div>
               <div className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
                 <p className={`min-w-0 flex-1 text-sm ${u.theme.textSub}`}>
-                  <span className={`font-semibold ${u.theme.text}`}>Blank count sheet.</span> Download the universal CSV
-                  template, fill Project ID and Location, add rows, then upload.
+                  <span className={`font-semibold ${u.theme.text}`}>Blank count sheet</span> - Fill Project ID and Location, add data rows, then upload.
                 </p>
                 <button
                   type="button"
@@ -698,7 +698,7 @@ export default function RawUploadWorkspace({
                                   </p>
                                 ) : item.projectId?.trim() && !parseProjectInput(item.projectId) ? (
                                   <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
-                                    Use <span className="font-mono">YY-NNNNNN</span>
+                                    Use <span className="font-mono">YY-</span> plus at least 6 letters/digits
                                   </p>
                                 ) : null}
                                 <label
@@ -742,6 +742,50 @@ export default function RawUploadWorkspace({
                                   </p>
                                 ) : null}
                               </div>
+                              {item.requiresMovementChoice || item.movementFromFilename ? (
+                                <div className="sm:col-span-2">
+                                  <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                                    Direction bound{" "}
+                                    {item.requiresMovementChoice ? <span className="text-red-400">*</span> : null}
+                                  </label>
+                                  {item.requiresMovementChoice ? (
+                                    <>
+                                      <select
+                                        value={item.movementOverride || ""}
+                                        onChange={(e) =>
+                                          u.updateQueueItem(item.itemKey, {
+                                            movementOverride: e.target.value,
+                                          })
+                                        }
+                                        className={`${u.inputCls} !w-auto max-w-max min-w-[12.5rem]`}
+                                        disabled={u.loading}
+                                      >
+                                        <option value="">Select movement</option>
+                                        {DELIVERABLE_PRN_MOVEMENT_OPTIONS.map((group) => (
+                                          <optgroup key={group.group} label={group.group}>
+                                            {group.options.map((opt) => (
+                                              <option key={opt.value} value={opt.value}>
+                                                {opt.label}
+                                              </option>
+                                            ))}
+                                          </optgroup>
+                                        ))}
+                                      </select>
+                                      <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
+                                        No direction/TMC code in the PRN filename — choose left / through / right /
+                                        U-turn for plotting.
+                                      </p>
+                                    </>
+                                  ) : (
+                                    <p className={`inline-flex w-max max-w-full items-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-mono ${u.theme.cardInner} ${u.theme.text}`}>
+                                      {item.movementFromFilename}{" "}
+                                      <span className={`font-sans text-[11px] ${u.theme.textMuted}`}>
+                                        (from filename)
+                                      </span>
+                                    </p>
+                                  )}
+                                </div>
+                              ) : null}
                             </div>
                           </div>
                           <button
@@ -1004,7 +1048,7 @@ export default function RawUploadWorkspace({
                         onFocus={() => {
                           if (!u.metrocountSingleGroupMode) u.setActiveMetrocountBucketId(bucket.id);
                         }}
-                        placeholder={projectIdRequired ? "e.g. 26-360050" : "Not required for this group"}
+                        placeholder={projectIdRequired ? "e.g. 26-360050 or 26-NYS720" : "Not required for this group"}
                         className={u.inputCls}
                         autoComplete="off"
                         disabled={!projectIdRequired}
@@ -1012,13 +1056,15 @@ export default function RawUploadWorkspace({
                       />
                       {projectIdRequired && !bucket.projectId.trim() ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                          Project ID is required. Use <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                          <span className="font-mono">26-360050</span>), or check Project ID not applicable below.
+                          Project ID is required. Use <span className="font-mono">YY-XXXXXX</span> (e.g.{" "}
+                          <span className="font-mono">26-360050</span> or{" "}
+                          <span className="font-mono">26-NYS720</span>), or check Project ID not applicable below.
                         </p>
                       ) : projectIdRequired && bucket.projectId.trim() && !bucketProjectValid ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                          Use <span className="font-mono">YY-NNNNNN</span> (e.g.{" "}
-                          <span className="font-mono">26-360050</span>).
+                          Use <span className="font-mono">YY-XXXXXX</span> (e.g.{" "}
+                          <span className="font-mono">26-360050</span> or{" "}
+                          <span className="font-mono">26-NYS720</span>).
                         </p>
                       ) : locationOnly ? (
                         <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
@@ -1459,8 +1505,8 @@ export default function RawUploadWorkspace({
                 )}
                 {u.isDeliverableUpload && !u.destinationReady && u.fileItems.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until every queued file has a Location ID and a valid Project ID (or Project ID
-                    not applicable).
+                    Upload stays disabled until every queued file has a Location ID, a valid Project ID (or Project ID
+                    not applicable), and a movement for PRN files without a direction/TMC code in the filename.
                   </p>
                 )}
                 {u.isDeliverableUpload && !u.fileItems.length && (
@@ -1473,7 +1519,7 @@ export default function RawUploadWorkspace({
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until Project ID is valid (digits only, e.g. 26-360050).
+                    Upload stays disabled until Project ID is valid (e.g. 26-360050 or 26-NYS720).
                   </p>
                 )}
                 {u.isBtUpload && u.mixedProjectCodes && (
@@ -1552,7 +1598,7 @@ export default function RawUploadWorkspace({
                 )}
                 {u.isMetrocountUpload && u.metrocountBucketsInvalidProjectId > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.warning}`}>
-                    Fix invalid Project IDs (use <span className="font-mono">YY-NNNNNN</span> format).
+                    Fix invalid Project IDs (use <span className="font-mono">YY-XXXXXX</span> format).
                   </p>
                 )}
                 {u.isMetrocountUpload && u.metrocountAnyPrevalidationChecking && (

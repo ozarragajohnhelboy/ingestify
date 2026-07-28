@@ -196,11 +196,9 @@ export default function AppToolsSideNav({
         {open ? (
           <div className="min-w-0 flex-1 pl-2 mx-3">
             <img
-              src="/static/nds-logo.png"
+              src={d ? "/static/nds-logo-dark.png" : "/static/nds-logo-light.png"}
               alt="NDS"
-              className={`h-8 w-auto max-w-full object-contain object-left ${
-                d ? "" : "brightness-0"
-              }`}
+              className="h-6 w-auto max-w-full object-contain object-left"
             />
           </div>
         ) : null}

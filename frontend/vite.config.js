@@ -18,6 +18,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/plotBulkChunks.js",
   "src/lib/featureFlags.js",
   "src/lib/uploadClassification.js",
+  "src/lib/deliverableUploadHelpers.js",
   "src/components/mcAnalytics/constants.js",
 ];
 
@@ -48,10 +49,10 @@ export default defineConfig({
       reportsDirectory: "./coverage",
       reporter: ["text", "json-summary", "json", "cobertura"],
       thresholds: {
-        lines: 70,
-        functions: 70,
-        branches: 70,
-        statements: 70,
+        lines: 95,
+        functions: 100,
+        branches: 85,
+        statements: 95,
       },
     },
   },

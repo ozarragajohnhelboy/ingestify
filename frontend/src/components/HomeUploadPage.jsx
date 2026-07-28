@@ -1,15 +1,20 @@
 import { useRef, useState } from "react";
 import SegmentedTabs from "./SegmentedTabs.jsx";
 import { Spinner } from "./icons.jsx";
-import { collectFilesFromDropDirectory } from "../lib/folderPicker.js";
+import {
+  collectFilesFromDirectoryHandle,
+  collectItemsFromDataTransfer,
+} from "../lib/folderPicker.js";
 import { routeHomeUpload } from "../lib/homeUploadRouter.js";
 
 const PICK_AREA =
-  "w-full rounded-2xl border-2 border-dashed min-h-[240px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors cursor-pointer";
+  "w-full rounded-2xl border-2 border-dashed min-h-[240px] flex flex-col items-center justify-center gap-2 px-5 py-10 text-center transition-colors";
+
+const BROWSE_BTN =
+  "rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors";
 
 export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted }) {
   const [source, setSource] = useState("local");
-  const [pickMode, setPickMode] = useState("folder");
   const [dragActive, setDragActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -67,50 +72,44 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     setDragActive(false);
     if (source !== "local" || busy) return;
 
-    const dtItems = [...e.dataTransfer.items];
-    if (pickMode === "files") {
-      const files = dtItems
-        .map((dt) => (typeof dt.getAsFile === "function" ? dt.getAsFile() : null))
-        .filter(Boolean);
-      if (!files.length) {
-        setError("No files detected in the drop.");
+    try {
+      const allItems = await collectItemsFromDataTransfer(e.dataTransfer);
+      if (!allItems.length) {
+        setError("No files or folders detected in the drop.");
         return;
       }
-      await runRouting(files.map((file) => ({ file, relativePath: file.name })));
-      return;
+      await runRouting(allItems);
+    } catch (err) {
+      setError(err?.message || "Could not read the dropped files or folders.");
     }
-
-    const dirEntries = [];
-    for (const dtItem of dtItems) {
-      const entry = typeof dtItem.webkitGetAsEntry === "function" ? dtItem.webkitGetAsEntry() : null;
-      if (entry?.isDirectory) dirEntries.push(entry);
-    }
-    if (!dirEntries.length) {
-      setError("Drop a folder here, or switch to File selection.");
-      return;
-    }
-
-    const allItems = [];
-    for (const dirEntry of dirEntries) {
-      const collected = await collectFilesFromDropDirectory(dirEntry, `${dirEntry.name}/`);
-      allItems.push(...collected);
-    }
-    if (!allItems.length) {
-      const name = dirEntries[0]?.name;
-      setError(
-        name
-          ? `The selected folder "${name}" is empty.`
-          : "The selected folder is empty.",
-      );
-      return;
-    }
-    await runRouting(allItems);
   };
 
-  const openPicker = () => {
+  const openFilePicker = () => {
+    if (busy) return;
     setError("");
-    if (pickMode === "files") fileInputRef.current?.click();
-    else folderInputRef.current?.click();
+    fileInputRef.current?.click();
+  };
+
+  const openFolderPicker = async () => {
+    if (busy) return;
+    setError("");
+    if (typeof window.showDirectoryPicker === "function") {
+      try {
+        const dirHandle = await window.showDirectoryPicker();
+        const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`);
+        if (!items.length) {
+          setError(`The selected folder "${dirHandle.name}" is empty.`);
+          return;
+        }
+        await runRouting(items);
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        setError(err?.message || "Could not open folder.");
+        return;
+      }
+    }
+    folderInputRef.current?.click();
   };
 
   return (
@@ -118,7 +117,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
       <div>
         <h1 className={`text-xl font-bold ${theme.text}`}>Raw Files Upload</h1>
         <p className={`mt-1 text-sm ${theme.textSub}`}>
-          Pick Local or Cloud. Files are classified and opened in the matching workflow for configuration.
+          Use Local for BT manual counts, CSV, PRN, and TXT. Use Cloud for TRJ sources.
         </p>
       </div>
 
@@ -138,30 +137,6 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
 
       {source === "local" ? (
         <>
-          <div className="flex flex-wrap gap-2">
-            {["folder", "files"].map((mode) => {
-              const active = pickMode === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setPickMode(mode)}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    active
-                      ? d
-                        ? "border-blue-500/60 bg-blue-950/40 text-blue-200"
-                        : "border-blue-400 bg-blue-50 text-blue-700"
-                      : d
-                        ? "border-[#1e3052] text-slate-400 hover:border-blue-500/40"
-                        : "border-slate-300 text-slate-600 hover:border-slate-400"
-                  }`}
-                >
-                  {mode === "folder" ? "Folder" : "File(s)"}
-                </button>
-              );
-            })}
-          </div>
-
           <input
             ref={folderInputRef}
             type="file"
@@ -173,10 +148,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
           />
           <input ref={fileInputRef} type="file" multiple className="hidden" onChange={onPickFiles} />
 
-          <button
-            type="button"
-            onClick={openPicker}
-            disabled={busy}
+          <div
             className={`${PICK_AREA} ${
               dragActive
                 ? d
@@ -185,7 +157,7 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
                 : d
                   ? "border-[#1e3052] hover:border-blue-500/50 hover:bg-[#0a1525]/40"
                   : "border-slate-300 hover:border-slate-400 hover:bg-slate-50/80"
-            } ${busy ? "opacity-70 cursor-wait" : ""}`}
+            } ${busy ? "opacity-70" : ""}`}
             onDragEnter={(ev) => {
               ev.preventDefault();
               setDragActive(true);
@@ -209,16 +181,40 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
               </>
             ) : (
               <>
-                <p className={`text-base font-bold ${theme.text}`}>
-                  {pickMode === "folder" ? "Select folder" : "Select file(s)"}
-                </p>
+                <p className={`text-base font-bold ${theme.text}`}>Drop files or folders</p>
                 <p className={`text-sm max-w-md ${theme.textSub}`}>
-                  Drop here or browse. BT files, tube-count .txt/.prn, and .trj folders are detected
-                  automatically — one source type per selection.
+                  No need to choose a mode first — drop anything and we detect it. BT, tube-count,
+                  and TRJ types are classified automatically (one source type per selection).
                 </p>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={openFilePicker}
+                    className={`${BROWSE_BTN} ${
+                      d
+                        ? "border-blue-500/60 bg-blue-950/40 text-blue-200 hover:border-blue-400"
+                        : "border-blue-400 bg-blue-50 text-blue-700 hover:border-blue-500"
+                    }`}
+                  >
+                    Browse files
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void openFolderPicker()}
+                    className={`${BROWSE_BTN} ${
+                      d
+                        ? "border-[#1e3052] text-slate-300 hover:border-blue-500/40"
+                        : "border-slate-300 text-slate-700 hover:border-slate-400"
+                    }`}
+                  >
+                    Browse folder
+                  </button>
+                </div>
               </>
             )}
-          </button>
+          </div>
         </>
       ) : (
         <p className={`text-sm ${theme.textSub}`}>Opening cloud TRJ folder browser…</p>

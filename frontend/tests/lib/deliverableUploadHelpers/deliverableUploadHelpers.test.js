@@ -1,9 +1,55 @@
 import { describe, expect, it } from "vitest";
 import {
+  deliverableMovementForItem,
+  deliverableMovementFromFilename,
   deliverableProjectCodeForItem,
   isDeliverableQueueItemReady,
+  normalizeDeliverablePrnMovement,
 } from "@/lib/deliverableUploadHelpers.js";
 import { NO_PROJECT_ID } from "@/lib/uploadConstants.js";
+
+describe("normalizeDeliverablePrnMovement", () => {
+  it("accepts compact TMC, Synchro, and phrase forms", () => {
+    expect(normalizeDeliverablePrnMovement("et")).toBe("ET");
+    expect(normalizeDeliverablePrnMovement("E")).toBe("ET");
+    expect(normalizeDeliverablePrnMovement("NB")).toBe("NT");
+    expect(normalizeDeliverablePrnMovement("NL")).toBe("NL");
+    expect(normalizeDeliverablePrnMovement("NBL")).toBe("NL");
+    expect(normalizeDeliverablePrnMovement("north left")).toBe("NL");
+    expect(normalizeDeliverablePrnMovement("SOUTH RIGHT")).toBe("SR");
+    expect(normalizeDeliverablePrnMovement("west through")).toBe("WT");
+    expect(normalizeDeliverablePrnMovement("eastbound u-turn")).toBe("EU");
+    expect(normalizeDeliverablePrnMovement("NORTHLEFT")).toBe("NL");
+    expect(normalizeDeliverablePrnMovement("SOUTHBOUNDRIGHT")).toBe("SR");
+    expect(normalizeDeliverablePrnMovement("LANE_1")).toBe("");
+    expect(normalizeDeliverablePrnMovement("DIR_01")).toBe("");
+    expect(normalizeDeliverablePrnMovement("")).toBe("");
+  });
+});
+
+describe("deliverableMovementFromFilename", () => {
+  it("reads compact NSEW from PRN stems", () => {
+    expect(deliverableMovementFromFilename("11394E1.prn")).toBe("ET");
+    expect(deliverableMovementFromFilename("19284N.PRN")).toBe("NT");
+    expect(deliverableMovementFromFilename("26563W.prn")).toBe("WT");
+    expect(deliverableMovementFromFilename("19284S.prn")).toBe("ST");
+  });
+
+  it("reads token NSEW after underscore", () => {
+    expect(deliverableMovementFromFilename("230503006405_N11.PRN")).toBe("NT");
+  });
+
+  it("reads TMC / Synchro tokens from filename", () => {
+    expect(deliverableMovementFromFilename("120066_NL.prn")).toBe("NL");
+    expect(deliverableMovementFromFilename("120066_NBL.prn")).toBe("NL");
+    expect(deliverableMovementFromFilename("11394SR1.prn")).toBe("SR");
+  });
+
+  it("returns empty when no direction letter", () => {
+    expect(deliverableMovementFromFilename("392884.PRN")).toBe("");
+    expect(deliverableMovementFromFilename("18040.prn")).toBe("");
+  });
+});
 
 describe("isDeliverableQueueItemReady", () => {
   it("requires location id", () => {
@@ -17,9 +63,42 @@ describe("isDeliverableQueueItemReady", () => {
     ).toBe(false);
   });
 
-  it("accepts valid project + location", () => {
+  it("accepts valid project + location for non-PRN", () => {
     expect(
       isDeliverableQueueItemReady({ projectId: "26-360050", locationId: "001" })
+    ).toBe(true);
+  });
+
+  it("requires direction for PRN without filename movement", () => {
+    expect(
+      isDeliverableQueueItemReady({
+        projectId: "26-360050",
+        locationId: "001",
+        relativePath: "392884.PRN",
+        requiresMovementChoice: true,
+        movementOverride: "",
+      })
+    ).toBe(false);
+    expect(
+      isDeliverableQueueItemReady({
+        projectId: "26-360050",
+        locationId: "001",
+        relativePath: "392884.PRN",
+        requiresMovementChoice: true,
+        movementOverride: "NT",
+      })
+    ).toBe(true);
+  });
+
+  it("accepts PRN when filename already has direction", () => {
+    expect(
+      isDeliverableQueueItemReady({
+        projectId: "26-360050",
+        locationId: "001",
+        relativePath: "11394E1.prn",
+        movementFromFilename: "ET",
+        movementOverride: "ET",
+      })
     ).toBe(true);
   });
 
@@ -37,6 +116,36 @@ describe("isDeliverableQueueItemReady", () => {
     expect(
       isDeliverableQueueItemReady({ projectId: "bad", locationId: "001" })
     ).toBe(false);
+  });
+});
+
+describe("deliverableMovementForItem", () => {
+  it("prefers filename movement over UI override", () => {
+    expect(
+      deliverableMovementForItem({
+        relativePath: "11394E1.prn",
+        movementFromFilename: "ET",
+        movementOverride: "NT",
+      })
+    ).toBe("ET");
+  });
+
+  it("uses UI override when filename has no direction", () => {
+    expect(
+      deliverableMovementForItem({
+        relativePath: "392884.PRN",
+        movementOverride: "WT",
+      })
+    ).toBe("WT");
+  });
+
+  it("returns empty for non-PRN files", () => {
+    expect(
+      deliverableMovementForItem({
+        relativePath: "report.xlsx",
+        movementOverride: "NT",
+      })
+    ).toBe("");
   });
 });
 
