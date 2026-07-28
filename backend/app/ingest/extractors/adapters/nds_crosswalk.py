@@ -158,6 +158,10 @@ def _metric_for_sheet(sheet_name: str) -> str:
     key = sheet_name.lower()
     if "bike" in key:
         return "Bike Count"
+    if "scooter" in key:
+        return "Scooter Count"
+    if "other" in key:
+        return "Other Count"
     return "Pedestrian Count"
 
 

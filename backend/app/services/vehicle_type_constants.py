@@ -234,6 +234,9 @@ def _bt_alias_to_type_code() -> dict[str, str]:
     # Common worksheet wording not always in legacy_codes.
     mapping.setdefault(_norm_type_key("Pedestrians"), "BT-PEDS")
     mapping.setdefault(_norm_type_key("Pedestrian"), "BT-PEDS")
+    mapping.setdefault(_norm_type_key("Motorized Scooter"), "BT-SCOOTER")
+    mapping.setdefault(_norm_type_key("Non-Motorized Scooter"), "BT-SCOOTER")
+    mapping.setdefault(_norm_type_key("Non Motorized Scooter"), "BT-SCOOTER")
     return mapping
 
 
@@ -248,46 +251,23 @@ def vehicle_type_code_from_label(label: str | None) -> str | None:
     return _BT_ALIAS_TO_TYPE_CODE.get(key)
 
 
-def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
-    """Map sheet titles like 'Data - Bikes' / 'Data - HT' to a seeded BT type_code.
+_NON_COUNT_SHEET_RE = re.compile(
+    r"(?:^|\b)(?:peak|summary|instruction|instructions|headers|notes)(?:\b|$)|%",
+    re.I,
+)
 
-    Uses type_code, manual_count_folder, and legacy_codes. Unmatched sheets return None
-    so vehicle_type_id stays null at plot time.
-    """
-    raw = str(sheet_name or "").strip()
-    if not raw:
-        return None
-    # Only titled count tabs (Data - … / Total - …); skip Peak Summary, HT%, etc.
-    if not _SHEET_PREFIX_RE.match(raw):
-        return None
 
-    remainder = raw
-    for _ in range(3):
-        updated = _SHEET_PREFIX_RE.sub("", remainder, count=1).strip()
-        if updated == remainder:
-            break
-        remainder = updated
-    if not remainder:
-        return None
-
-    candidates = [remainder, _PAREN_RE.sub("", remainder).strip(), raw]
-    for candidate in candidates:
-        key = _norm_type_key(candidate)
-        if key and key in _BT_ALIAS_TO_TYPE_CODE:
-            return _BT_ALIAS_TO_TYPE_CODE[key]
-
-    haystack = _norm_type_key(remainder)
+def _match_bt_alias(haystack: str, *, allow_short_exact: bool = True) -> str | None:
+    """Longest alias contained in haystack; short tokens (HT, CV) need exact match."""
     if not haystack:
         return None
-
     best_code: str | None = None
     best_len = 0
     for alias_key, code in _BT_ALIAS_TO_TYPE_CODE.items():
         if not alias_key:
             continue
-        # Short tokens (HT, CV, …) require an exact remainder match only.
         if len(alias_key) < 3:
-            if alias_key == haystack and best_len < len(alias_key):
+            if allow_short_exact and alias_key == haystack and best_len < len(alias_key):
                 best_code = code
                 best_len = len(alias_key)
             continue
@@ -295,3 +275,38 @@ def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
             best_code = code
             best_len = len(alias_key)
     return best_code
+
+
+def vehicle_type_code_from_worksheet(sheet_name: str | None) -> str | None:
+    """Map sheet titles like 'Data - Bikes' / 'Pedestrian' to a seeded BT type_code.
+
+    Prefers Data-/Total- tabs (ALG multi-class workbooks). Also accepts bare mode
+    tabs used by Dallas-style peds/bikes deliverables (Pedestrian, Bikes,
+    Motorized Scooter (XWALK), …). Non-count sheets (Peak Summary, HT%, …) stay None.
+    """
+    raw = str(sheet_name or "").strip()
+    if not raw:
+        return None
+
+    has_data_total_prefix = bool(_SHEET_PREFIX_RE.match(raw))
+    if not has_data_total_prefix and _NON_COUNT_SHEET_RE.search(raw):
+        return None
+
+    remainder = raw
+    if has_data_total_prefix:
+        for _ in range(3):
+            updated = _SHEET_PREFIX_RE.sub("", remainder, count=1).strip()
+            if updated == remainder:
+                break
+            remainder = updated
+        if not remainder:
+            return None
+
+    candidates = [remainder, _PAREN_RE.sub("", remainder).strip(), raw]
+    for candidate in candidates:
+        key = _norm_type_key(candidate)
+        if key and key in _BT_ALIAS_TO_TYPE_CODE:
+            return _BT_ALIAS_TO_TYPE_CODE[key]
+
+    haystack = _norm_type_key(_PAREN_RE.sub("", remainder).strip() or remainder)
+    return _match_bt_alias(haystack, allow_short_exact=has_data_total_prefix)
