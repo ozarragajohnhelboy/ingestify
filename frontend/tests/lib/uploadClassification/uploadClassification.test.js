@@ -1,20 +1,44 @@
 import { describe, expect, it } from "vitest";
 import {
   buildBtDestinationPrefix,
+  buildBtGeneratedUploadPlan,
+  buildDestinationPrefix,
+  buildGeneratedUploadPlan,
+  btDbPlotType,
+  checkProjectIdMajorityMismatch,
+  classifyFileItem,
+  createBtDbPlotTypeFn,
   extractMalformedProjectIdToken,
   extractProjectCodeFromPath,
+  filterBtPlottableCsvUploads,
   findCsvFilesWithMalformedProjectId,
+  findFilesWithoutProjectCode,
   findFilesWithProjectCodeMismatch,
+  formatFromFolderDisplayPath,
+  getBaseName,
+  getExtension,
   getMixedProjectCodesSummary,
+  getPathInsideSelectedRoot,
+  groupUploadedByExtension,
+  inferDominantManualCountProject,
+  inferDominantProjectCode,
+  isBtAnyCsvPath,
   isBtFlowedCsvPath,
+  isBtLocationsListPath,
   isBtManualCountCsvFileName,
   isBtManualCountCsvInScope,
+  isBtPlottableManualCountCsvPath,
+  isLocationsListExcel,
+  isLocationsListPlotPath,
   isNumericProjectIdInput,
+  isSafePathSegment,
+  isTrjIdInput,
   normalizeTypedProjectBase,
   parseDeliverableIdsFromFileName,
   parseProjectInput,
   resolveBtManualCountCsvScope,
   sanitizeProjectIdInput,
+  sanitizeTrjIdInput,
 } from "@/lib/uploadClassification.js";
 
 describe("sanitizeProjectIdInput", () => {
@@ -248,5 +272,164 @@ describe("isBtManualCountCsvFileName flexible types", () => {
 
   it("rejects project-loc-only names with no type token", () => {
     expect(isBtManualCountCsvFileName("26-040072-003.csv")).toBe(false);
+  });
+});
+
+describe("path and id helpers", () => {
+  it("parses base names, extensions, and nested roots", () => {
+    expect(getBaseName("a/b/c.csv")).toBe("c.csv");
+    expect(getExtension("file.CSV")).toBe(".csv");
+    expect(getExtension("noext")).toBe("");
+    expect(getPathInsideSelectedRoot("root/inner/file.csv")).toBe("inner/file.csv");
+    expect(getPathInsideSelectedRoot("file.csv")).toBe("file.csv");
+  });
+
+  it("formats display paths with optional picked root", () => {
+    expect(formatFromFolderDisplayPath("", "Root")).toBe("Root");
+    expect(formatFromFolderDisplayPath("Root/inner", "Root")).toBe("Root/inner");
+    expect(formatFromFolderDisplayPath("other", "Root")).toBe("Root/other");
+    expect(formatFromFolderDisplayPath("inner", "")).toBe("inner");
+  });
+
+  it("validates safe segments and TRJ ids", () => {
+    expect(isSafePathSegment("ok-id")).toBe(true);
+    expect(isSafePathSegment("bad/id")).toBe(false);
+    expect(isSafePathSegment(".")).toBe(false);
+    expect(isTrjIdInput("LOC-01")).toBe(true);
+    expect(isTrjIdInput("bad/id")).toBe(false);
+    expect(sanitizeTrjIdInput("loc-01!")).toBe("LOC-01");
+  });
+
+  it("builds destination prefixes", () => {
+    expect(buildDestinationPrefix(["26-430064"], "001")).toBe(
+      "moved-from-storage/26-430064/001"
+    );
+    expect(buildDestinationPrefix(["26-430064"], "")).toBe("");
+    expect(buildBtDestinationPrefix([])).toBe("");
+  });
+});
+
+describe("locations list and plot helpers", () => {
+  it("detects locations-list excel names and paths", () => {
+    expect(isLocationsListExcel("Site Locations List.xlsx", ".xlsx")).toBe(true);
+    expect(isLocationsListExcel("readme.txt", ".txt")).toBe(false);
+    expect(isLocationsListPlotPath("Manual-counts/Locations List.xlsx")).toBe(true);
+    expect(isLocationsListPlotPath("Manual-counts/Cars/file.csv")).toBe(false);
+    expect(isBtLocationsListPath("Day 1/Locations List.xlsx")).toBe(true);
+  });
+
+  it("resolves plot types and filters plottable CSVs", () => {
+    expect(isBtPlottableManualCountCsvPath("Manual-counts/Cars/26-430064 Cars-001.csv")).toBe(
+      true
+    );
+    expect(isBtPlottableManualCountCsvPath("Day 1/SUV/25-480042 SUV-001.csv")).toBe(true);
+    expect(isBtPlottableManualCountCsvPath("Day 1/notes.txt")).toBe(false);
+    expect(isBtAnyCsvPath("other/file.csv")).toBe(true);
+    expect(btDbPlotType("Manual-counts/Locations List.xlsx")).toBe("excel");
+    expect(btDbPlotType("Day 1/Cars/a.csv")).toBe("csv");
+    expect(btDbPlotType("notes.txt")).toBeNull();
+
+    const plotFn = createBtDbPlotTypeFn([
+      { generatedPath: "Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv" },
+      { generatedPath: "Day 1/SUV/25-480042 SUV-001.csv" },
+    ]);
+    expect(plotFn("Data Archive BT/Flowed/CSV/26-430064 Cars-001.csv")).toBe("csv");
+    expect(plotFn("Day 1/SUV/25-480042 SUV-001.csv")).toBeNull();
+
+    expect(
+      filterBtPlottableCsvUploads([
+        { filename: "Day 1/Cars/a.csv" },
+        { filename: "notes.txt" },
+      ])
+    ).toEqual([{ filename: "Day 1/Cars/a.csv" }]);
+    expect(filterBtPlottableCsvUploads([])).toEqual([]);
+  });
+});
+
+describe("classify and generated upload plans", () => {
+  it("classifies locations list, supporting files, and vehicle folders", () => {
+    expect(
+      classifyFileItem({ relativePath: "root/Locations List.xlsx" })
+    ).toEqual({ folder: "Manual-counts", fileName: "Locations List.xlsx" });
+    expect(classifyFileItem({ relativePath: "root/photo.jpg" }).folder).toBe(
+      "Supporting-files"
+    );
+    expect(classifyFileItem({ relativePath: "root/site cars-001.csv" }).folder).toBe(
+      "Manual-counts/Cars"
+    );
+    expect(classifyFileItem({ relativePath: "root/class 3 volume.csv" }).folder).toBe(
+      "Manual-counts/Class 3"
+    );
+    expect(classifyFileItem({ relativePath: "root/unknown-token.csv" }).folder).toBe(
+      "Supporting-files"
+    );
+  });
+
+  it("builds generated and BT upload plans", () => {
+    const items = [
+      { relativePath: "root/26-430064 Cars-001.csv", file: { name: "26-430064 Cars-001.csv" } },
+      { relativePath: "root/notes.txt", file: { name: "notes.txt" } },
+    ];
+    const plan = buildGeneratedUploadPlan(items);
+    expect(plan.totalClassified).toBe(2);
+    expect(plan.uploadItems[0].generatedFolder).toBe("Manual-counts/Cars");
+    expect(plan.byFolder.some((row) => row.folder === "Manual-counts/Cars" && row.files.length)).toBe(
+      true
+    );
+
+    const btPlan = buildBtGeneratedUploadPlan(items);
+    expect(btPlan.totalClassified).toBe(2);
+    expect(btPlan.uploadItems[0].generatedPath).toBe("26-430064 Cars-001.csv");
+  });
+
+  it("groups uploaded files by extension", () => {
+    expect(groupUploadedByExtension(undefined)).toEqual([]);
+    expect(groupUploadedByExtension([])).toEqual([]);
+    const groups = groupUploadedByExtension([
+      { filename: "a/Cars/one.csv", relativePath: "a/Cars/one.csv" },
+      { filename: "a/two.csv", relativePath: "a/two.csv" },
+      { filename: "b/notes.txt", relativePath: "b/notes.txt" },
+      { filename: "bare", relativePath: "bare" },
+    ]);
+    expect(groups[0].ext).toBe(".csv");
+    expect(groups[0].count).toBe(2);
+    expect(groups.some((g) => g.ext === "(no extension)")).toBe(true);
+  });
+});
+
+describe("dominant project helpers", () => {
+  it("finds files without project codes", () => {
+    expect(
+      findFilesWithoutProjectCode([
+        { relativePath: "Cars/data.csv" },
+        { relativePath: "26-430064 Cars-001.csv" },
+      ])
+    ).toEqual([{ relativePath: "Cars/data.csv", fileName: "data.csv" }]);
+  });
+
+  it("infers dominant codes and majority mismatch", () => {
+    const items = [
+      { relativePath: "26-450017 Cars-001.csv" },
+      { relativePath: "26-450017 Cars-002.csv" },
+      { relativePath: "25-140415 Bikes-001.csv" },
+    ];
+    expect(inferDominantProjectCode(items)).toEqual({
+      code: "26-450017",
+      count: 2,
+      total: 3,
+    });
+    expect(inferDominantProjectCode([])).toBeNull();
+    expect(checkProjectIdMajorityMismatch(items, "")).toBeNull();
+    expect(checkProjectIdMajorityMismatch(items, "26-450017").hasMismatch).toBe(false);
+    expect(checkProjectIdMajorityMismatch(items, "25-140415").hasMismatch).toBe(true);
+    expect(
+      inferDominantManualCountProject([
+        { relativePath: "26-450017 Cars-001.csv" },
+        { relativePath: "notes.txt" },
+        { relativePath: "25-140415 Bikes-001.csv" },
+        { relativePath: "26-450017 Bikes-002.csv" },
+      ])
+    ).toBe("26-450017");
+    expect(inferDominantManualCountProject([{ relativePath: "notes.txt" }])).toBeNull();
   });
 });

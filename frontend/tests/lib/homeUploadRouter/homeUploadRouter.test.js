@@ -69,6 +69,20 @@ describe("routeHomeUpload", () => {
     }
   });
 
+  it("rejects mixed BT and metrocount", async () => {
+    const csv = new File(["a,b"], "26-360050-001.csv", { type: "text/csv" });
+    const txt = new File(["x"], "00011394.txt", { type: "text/plain" });
+    const result = await routeHomeUpload([
+      { file: csv, relativePath: csv.name },
+      { file: txt, relativePath: txt.name },
+    ]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("mixed");
+      expect(result.message).toMatch(/Tube counts .* with BT Manual counts/i);
+    }
+  });
+
   it("rejects mixed BT and TRJ", async () => {
     const csv = new File(["a,b"], "26-360050-001.csv", { type: "text/csv" });
     const trj = new File(["trj"], "a.trj");

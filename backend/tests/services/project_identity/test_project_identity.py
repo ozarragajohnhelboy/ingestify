@@ -45,8 +45,23 @@ def test_parse_project_code_from_trj_year_code() -> None:
 
 def test_parse_project_code_legacy_word_boundary() -> None:
     assert parse_project_code("archive 26-111111 copy") == "26-111111"
-    # Pattern match is not word-bounded, so embedded codes still resolve.
-    assert parse_project_code("xx26-111111yy") == "26-111111"
+    # Alphanumeric project codes absorb trailing letters when embedded without separators.
+    assert parse_project_code("xx26-111111yy") == "26-111111YY"
+
+
+def test_parse_project_code_from_filename_when_path_has_no_match() -> None:
+    # Full-path search misses; basename still matches (covers name-branch lookup).
+    assert parse_project_code("noise-only/26-222222.prn") == "26-222222"
+
+
+def test_parse_project_code_legacy_backslash_path() -> None:
+    assert parse_project_code(r"archive\26-333333\file.bin") == "26-333333"
+
+
+def test_parse_project_code_digit_first_path_variants() -> None:
+    assert parse_project_code("0007/notes.txt") == "7"
+    assert parse_project_code("42") == "42"
+    assert parse_project_code("0009.txt") == "9"
 
 
 def test_parse_project_code_digit_stem_variants() -> None:

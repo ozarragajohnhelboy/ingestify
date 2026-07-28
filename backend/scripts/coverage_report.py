@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print unit-test coverage summary vs the 70% gate (reads coverage.json from pytest-cov)."""
+"""Print unit-test coverage summary vs the 84% gate (reads coverage.json from pytest-cov)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-THRESHOLD = 70.0
+THRESHOLD = 84.0
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 COVERAGE_JSON_CANDIDATES = (
     BACKEND_ROOT / "coverage.json",
@@ -72,7 +72,7 @@ def main() -> int:
     print(f"  Progress  : [{bar}] {percent:.1f}%")
     print("=" * 60)
     if passed:
-        print("  Result: Meets the 70% coverage requirement.")
+        print("  Result: Meets the 84% coverage requirement.")
     else:
         gap = THRESHOLD - percent
         print(f"  Result: Below threshold by {gap:.1f} percentage points.")
@@ -82,7 +82,7 @@ def main() -> int:
     meta = data.get("meta", {})
     include = meta.get("include", [])
     if include:
-        print("  Scope (files in 70% gate — see backend/.coveragerc):")
+        print("  Scope (files in 84% gate — see backend/.coveragerc):")
         for line in include:
             print(f"    - {line}")
         print("  Out of gate: routers, workers, GCS/TRJ/plot integration modules.")

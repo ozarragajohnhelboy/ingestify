@@ -12,14 +12,18 @@ describe("normalizeDeliverablePrnMovement", () => {
   it("accepts compact TMC, Synchro, and phrase forms", () => {
     expect(normalizeDeliverablePrnMovement("et")).toBe("ET");
     expect(normalizeDeliverablePrnMovement("E")).toBe("ET");
+    expect(normalizeDeliverablePrnMovement("NB")).toBe("NT");
     expect(normalizeDeliverablePrnMovement("NL")).toBe("NL");
     expect(normalizeDeliverablePrnMovement("NBL")).toBe("NL");
     expect(normalizeDeliverablePrnMovement("north left")).toBe("NL");
     expect(normalizeDeliverablePrnMovement("SOUTH RIGHT")).toBe("SR");
     expect(normalizeDeliverablePrnMovement("west through")).toBe("WT");
     expect(normalizeDeliverablePrnMovement("eastbound u-turn")).toBe("EU");
+    expect(normalizeDeliverablePrnMovement("NORTHLEFT")).toBe("NL");
+    expect(normalizeDeliverablePrnMovement("SOUTHBOUNDRIGHT")).toBe("SR");
     expect(normalizeDeliverablePrnMovement("LANE_1")).toBe("");
     expect(normalizeDeliverablePrnMovement("DIR_01")).toBe("");
+    expect(normalizeDeliverablePrnMovement("")).toBe("");
   });
 });
 
@@ -133,6 +137,15 @@ describe("deliverableMovementForItem", () => {
         movementOverride: "WT",
       })
     ).toBe("WT");
+  });
+
+  it("returns empty for non-PRN files", () => {
+    expect(
+      deliverableMovementForItem({
+        relativePath: "report.xlsx",
+        movementOverride: "NT",
+      })
+    ).toBe("");
   });
 });
 

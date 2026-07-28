@@ -39,6 +39,30 @@ def test_rejects_non_tmc_tokens():
     assert resolve_deliverable_prn_movement("392884.PRN", movement_override="LANE_1") is None
 
 
+def test_normalize_approach_and_compound_words():
+    assert normalize_deliverable_prn_movement("NB") == "NT"
+    assert normalize_deliverable_prn_movement("N") == "NT"
+    assert normalize_deliverable_prn_movement("NORTHLEFT") == "NL"
+    assert normalize_deliverable_prn_movement("SOUTHBOUNDRIGHT") == "SR"
+    assert normalize_deliverable_prn_movement("") is None
+    assert normalize_deliverable_prn_movement(None) is None
+
+
+def test_resolve_empty_and_non_prn_apply():
+    assert resolve_deliverable_prn_movement("") is None
+    assert resolve_deliverable_prn_movement(".prn") is None
+    from app.deliverable.prn_movement import _movement_from_prn_filename
+
+    assert _movement_from_prn_filename(".prn") is None
+    assert _movement_from_prn_filename(None) is None
+    dataset = CanonicalDataset(
+        metadata=StudyMetadata(deliverable_type="CSV"),
+        observations=[],
+        source_format="csv",
+    )
+    apply_deliverable_prn_movement(dataset, filename="site.csv", movement_override="NL")
+
+
 def test_apply_forces_strict_movement_on_observations():
     dataset = CanonicalDataset(
         metadata=StudyMetadata(deliverable_type="PRN", source_file="392884.PRN"),
