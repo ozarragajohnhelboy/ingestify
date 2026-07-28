@@ -16,7 +16,7 @@
     "intid",
     "osp-1"
   ],
-  "default_metric": "Speed Observation",
+  "default_metric": "Speed Bin Count",
   "columns": {
     "obs_timestamp": [
       "time",
