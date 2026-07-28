@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   Area,
   CartesianGrid,
@@ -12,6 +12,7 @@ import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
 import {
   BT_VIS_ANOMALY,
   BT_LINE_CHART_LAYOUT,
+  directionLineColor,
   lineChartTheme,
   missingBandFill,
   missingBandStroke,
@@ -29,6 +30,12 @@ import {
 const SPIKE = { solid: "#fb923c", gradStart: "#fdba74", gradEnd: "#fb923c" };
 const DROP = { solid: "#ea580c", gradStart: "#f97316", gradEnd: "#ea580c" };
 const FLATLINE_DOT = "#ef4444";
+
+function intervalChartLabel(label) {
+  const text = String(label || "").trim();
+  if (text.includes(" ")) return text.split(" ").slice(1).join(" ");
+  return text || "—";
+}
 
 function BtVolumeLineChartLegend({ d, theme, hasMissing, hasRiseDrop, hasFlatline }) {
   const items = [
@@ -53,6 +60,215 @@ function BtVolumeLineChartLegend({ d, theme, hasMissing, hasRiseDrop, hasFlatlin
           <span>{item.label}</span>
         </span>
       ))}
+    </div>
+  );
+}
+
+function MultiDirectionLegend({ series, theme }) {
+  return (
+    <div className={`flex flex-wrap gap-x-3 gap-y-1 mb-2 text-[10px] ${theme.textSub}`}>
+      {series.map((item, index) => (
+        <span key={item.key} className="inline-flex items-center gap-1.5">
+          <span
+            className="inline-block h-0.5 w-5 rounded-full"
+            style={{ backgroundColor: directionLineColor(item.key, index) }}
+          />
+          <span className="font-semibold">{item.label}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Cursor-following tooltip; body scrolls via chart wheel (pointer-events none). */
+function MultiDirectionTooltipContent({
+  active,
+  payload,
+  series,
+  d,
+  bodyRef,
+  scrollTopRef,
+  activeIndexRef,
+}) {
+  const data = active && payload?.[0]?.payload ? payload[0].payload : null;
+  const index = data?.index;
+
+  useLayoutEffect(() => {
+    if (index == null) return;
+    if (activeIndexRef.current !== index) {
+      activeIndexRef.current = index;
+      scrollTopRef.current = 0;
+    }
+    const el = bodyRef.current;
+    if (el) el.scrollTop = scrollTopRef.current;
+  }, [index, active, bodyRef, scrollTopRef, activeIndexRef]);
+
+  if (!data) return null;
+
+  return (
+    <div
+      className={`w-[220px] rounded-lg border px-3 py-2 text-xs shadow-lg pointer-events-none ${
+        d ? "bg-slate-900/95 border-slate-600/60 text-slate-100" : "bg-white/95 border-slate-200 text-slate-800"
+      }`}
+    >
+      <p className={`mb-1.5 pb-1 font-semibold border-b ${d ? "border-slate-700 text-slate-300" : "border-slate-200 text-slate-600"}`}>
+        {data.fullLabel || data.label}
+      </p>
+      <div
+        ref={bodyRef}
+        className="max-h-[180px] overflow-y-auto overscroll-contain grid grid-cols-2 gap-x-3 gap-y-1 [scrollbar-width:thin]"
+      >
+        {series.map((item, i) => {
+          const value = data[item.key];
+          const color = directionLineColor(item.key, i);
+          return (
+            <p key={item.key} className="flex min-w-0 items-center justify-between gap-1">
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+                <span className="truncate">{item.label}</span>
+              </span>
+              <strong style={{ color }} className="tabular-nums shrink-0">
+                {value == null ? "—" : Number(value).toLocaleString()}
+              </strong>
+            </p>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Color-coded multi-direction line graph for “All directions”. */
+export function BtVolumeMultiLineChart({
+  intervals,
+  seriesByMovement,
+  theme,
+  d,
+  rangeStart,
+  rangeEnd,
+  onRangeChange,
+}) {
+  const colors = lineChartTheme(d);
+  const series = Array.isArray(seriesByMovement) ? seriesByMovement : [];
+  const tipBodyRef = useRef(null);
+  const tipScrollTopRef = useRef(0);
+  const tipActiveIndexRef = useRef(null);
+  const chartWrapRef = useRef(null);
+
+  const chartData = useMemo(
+    () =>
+      (intervals || []).map((label, index) => {
+        const row = {
+          index,
+          label: intervalChartLabel(label),
+          fullLabel: String(label || ""),
+        };
+        for (const item of series) {
+          const raw = item.values?.[index];
+          const num = raw == null || raw === "" ? null : Number(raw);
+          row[item.key] = Number.isFinite(num) ? num : null;
+        }
+        return row;
+      }),
+    [intervals, series],
+  );
+
+  const dataLen = chartData.length;
+  const brushStart = rangeStart ?? 0;
+  const brushEnd = rangeEnd ?? Math.max(dataLen - 1, 0);
+
+  const handleBrushChange = (brushData) => {
+    if (!onRangeChange || !brushData) return;
+    const { startIndex, endIndex } = brushData;
+    if (typeof startIndex !== "number" || typeof endIndex !== "number") return;
+    onRangeChange(startIndex, endIndex);
+  };
+
+  /** Scroll tooltip list with the wheel while the cursor stays on the chart/line. */
+  useEffect(() => {
+    const wrap = chartWrapRef.current;
+    if (!wrap) return undefined;
+
+    const onWheel = (e) => {
+      const el = tipBodyRef.current;
+      if (!el || el.scrollHeight <= el.clientHeight) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const next = Math.max(
+        0,
+        Math.min(el.scrollHeight - el.clientHeight, tipScrollTopRef.current + e.deltaY),
+      );
+      tipScrollTopRef.current = next;
+      el.scrollTop = next;
+    };
+
+    wrap.addEventListener("wheel", onWheel, { passive: false });
+    return () => wrap.removeEventListener("wheel", onWheel);
+  }, []);
+
+  if (!chartData.length || !series.length) {
+    return (
+      <p className={`text-sm text-center py-8 ${theme.textSub}`}>
+        No interval data available.
+      </p>
+    );
+  }
+
+  return (
+    <div className="w-full">
+      <MultiDirectionLegend series={series} theme={theme} />
+
+      <div ref={chartWrapRef} className="relative w-full">
+        <ResponsiveContainer width="100%" height={BT_LINE_CHART_LAYOUT.height}>
+          <ComposedChart data={chartData} margin={BT_LINE_CHART_LAYOUT.margin}>
+            <CartesianGrid strokeDasharray="3 3" stroke={colors.gridColor} />
+            <BtLineChartXAxis axisColor={colors.axisColor} />
+            <BtLineChartYAxis axisColor={colors.axisColor} />
+            <Tooltip
+              isAnimationActive={false}
+              allowEscapeViewBox={{ x: true, y: true }}
+              wrapperStyle={{ pointerEvents: "none", outline: "none" }}
+              cursor={{ stroke: d ? "#94a3b8" : "#64748b", strokeDasharray: "4 4" }}
+              content={(props) => (
+                <MultiDirectionTooltipContent
+                  active={props.active}
+                  payload={props.payload}
+                  series={series}
+                  d={d}
+                  bodyRef={tipBodyRef}
+                  scrollTopRef={tipScrollTopRef}
+                  activeIndexRef={tipActiveIndexRef}
+                />
+              )}
+            />
+            {series.map((item, index) => {
+              const color = directionLineColor(item.key, index);
+              return (
+                <Line
+                  key={item.key}
+                  type="linear"
+                  dataKey={item.key}
+                  name={item.label}
+                  stroke={color}
+                  strokeWidth={2}
+                  dot={false}
+                  activeDot={{ r: 3, fill: color }}
+                  connectNulls={false}
+                  isAnimationActive={false}
+                />
+              );
+            })}
+            <BtLineChartBrush
+              accentStroke={colors.accentStroke}
+              d={d}
+              data={chartData}
+              startIndex={brushStart}
+              endIndex={brushEnd}
+              onChange={onRangeChange ? handleBrushChange : undefined}
+            />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
     </div>
   );
 }

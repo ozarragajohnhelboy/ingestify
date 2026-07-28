@@ -278,13 +278,15 @@ export function TrjDbValidationPanel({ result, loading, error, onClose, onRechec
               Recheck
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={onClose}
-            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${theme.textSub} hover:text-blue-400`}
-          >
-            Close
-          </button>
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${theme.textSub} hover:text-blue-400`}
+            >
+              Close
+            </button>
+          ) : null}
         </div>
       </div>
 

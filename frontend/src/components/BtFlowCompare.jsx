@@ -747,8 +747,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     if (locKey && mapPinsRef.current.some((pin) => pin.locationKey === locKey)) {
       return;
     }
+    // Manual clicks can't stack on an existing pin, but location auto-pins are
+    // keyed by location: 001 and 002 geocoded to the same spot each keep a pin.
     if (
-      mapPinsRef.current.some(
+      !locKey
+      && mapPinsRef.current.some(
         (pin) => Math.abs(pin.lat - lat) < 1e-5 && Math.abs(pin.lng - lng) < 1e-5,
       )
     ) {

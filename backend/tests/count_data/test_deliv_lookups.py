@@ -3,10 +3,13 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
+import json
+
 from app.count_data.lookups import (
     entry_exit_from_movement,
     fact_fields_from_observation,
     fhwa_class_number_from_text,
+    interval_payload,
     is_parseable_deliverable_movement,
     is_speed_metric,
     movement_validation_error,
@@ -37,6 +40,43 @@ def test_fhwa_class_number_from_text() -> None:
 def test_is_speed_metric() -> None:
     assert is_speed_metric("Speed Observation") is True
     assert is_speed_metric("Volume Count") is False
+    # mph-bin vehicle counts must NOT be treated as speed readings
+    assert is_speed_metric("Speed Bin Count") is False
+
+
+def test_fact_fields_speed_bin_count_uses_count_value() -> None:
+    """SPD template bins (5-15 mph, …) plot as count_value with movement filled."""
+    bin_obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Speed Bin Count",
+        value=Decimal("7"),
+        movement="NB",
+        direction="NB",
+        vehicle_class="Auto",
+        lane="5-15",
+        dimensions={"speed_bin": "5-15"},
+    )
+
+    class _FakeResolver:
+        def resolve(self, tokens):
+            # Auto / BT-AUTO style
+            upper = {str(t).upper() for t in tokens}
+            if upper & {"AUTO", "BT-AUTO"}:
+                return "vt-auto-uuid"
+            return None
+
+    fields = fact_fields_from_observation(
+        type("_FakeSession", (), {})(),
+        bin_obs,
+        filename="speed.xlsx",
+        resolver=_FakeResolver(),
+    )
+    assert fields["count_value"] == 7
+    assert fields["speed"] is None
+    assert fields["movement"] == "NB"
+    assert fields["entry_name"] == "S"
+    assert fields["exit_name"] == "N"
+    assert fields["vehicle_type_id"] == "vt-auto-uuid"
 
 
 def test_entry_exit_from_approach_movement() -> None:
@@ -99,3 +139,50 @@ def test_movement_validation_helpers() -> None:
     assert movement_validation_error("IN") is None
     assert movement_validation_error("OUTCOME") is not None
     assert movement_validation_error(None) is None
+
+
+def test_interval_payload_includes_speed_bins() -> None:
+    obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Speed Bin Count",
+        value=Decimal("3"),
+        movement="NB",
+        lane="5-15",
+        dimensions={"speed_bin": "5-15"},
+    )
+    payload = json.loads(interval_payload(worksheet="SPD", observations=[obs]) or "{}")
+    assert payload["worksheet"] == "SPD"
+    assert payload["speed_bin"] == "5-15"
+
+
+def test_interval_payload_includes_gap_bins_and_safe_gap() -> None:
+    obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Gap Bin Count",
+        value=Decimal("4"),
+        movement="EB",
+        vehicle_class="1-5",
+        worksheet="EB",
+        dimensions={"gap_bin_seconds": "1-5", "safe_gap_time_seconds": 27},
+    )
+    payload = json.loads(interval_payload(worksheet="EB", observations=[obs]) or "{}")
+    assert payload["safe_gap_time_seconds"] == 27.0
+    assert payload["gap_bins"] == [{"gap_bin_seconds": "1-5", "count": 4.0}]
+
+
+def test_interval_payload_gap_bin_falls_back_to_vehicle_class() -> None:
+    obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Gap Bin Count",
+        value=Decimal("2"),
+        movement="WB",
+        vehicle_class=">29",
+        dimensions={"safe_gap_time_seconds": "not-a-number"},
+    )
+    payload = json.loads(interval_payload(worksheet=None, observations=[obs]) or "{}")
+    assert payload["gap_bins"] == [{"gap_bin_seconds": ">29", "count": 2.0}]
+    assert "safe_gap_time_seconds" not in payload
+
+
+def test_interval_payload_empty_observations_returns_none() -> None:
+    assert interval_payload(worksheet=None, observations=[]) is None

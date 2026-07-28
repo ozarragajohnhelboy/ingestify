@@ -125,6 +125,11 @@ describe("normalizeTypedProjectBase", () => {
   it("extracts base NN-NNNNNN from extended project id", () => {
     expect(normalizeTypedProjectBase("26-430064-001")).toBe("26-430064");
   });
+
+  it("strips letter suffixes glued onto YY-NNNNNN", () => {
+    expect(normalizeTypedProjectBase("26-380034NYS")).toBe("26-380034");
+    expect(normalizeTypedProjectBase("26-120066ALT")).toBe("26-120066");
+  });
 });
 
 describe("findFilesWithProjectCodeMismatch", () => {
@@ -149,6 +154,16 @@ describe("findFilesWithProjectCodeMismatch", () => {
     expect(findFilesWithProjectCodeMismatch(items, "26-450017")).toEqual([]);
   });
 
+  it("treats ALT/SYNCHRO/TRAFFIX glued suffixes as the same project", () => {
+    const items = [
+      { relativePath: "26-120066 Cars-001.csv" },
+      { relativePath: "26-120066ALT Synchro-001.kmz" },
+      { relativePath: "26-120066SYNCHRO report.xlsx" },
+      { relativePath: "26-120066TRAFFIX export.xls" },
+    ];
+    expect(findFilesWithProjectCodeMismatch(items, "26-120066")).toEqual([]);
+  });
+
   it("flags mismatched files in folder upload paths", () => {
     const items = [
       { relativePath: "26-450017/Cars/26-450017 Cars-001.csv" },
@@ -167,6 +182,12 @@ describe("extractProjectCodeFromPath", () => {
 
   it("prefers filename project code over folder", () => {
     expect(extractProjectCodeFromPath("26-450017/Cars/25-140415 Bikes-001.csv")).toBe("25-140415");
+  });
+
+  it("strips letter suffixes glued onto YY-NNNNNN in filenames and folders", () => {
+    expect(extractProjectCodeFromPath("26-120066ALT Synchro.kmz")).toBe("26-120066");
+    expect(extractProjectCodeFromPath("26-120066SYNCHRO/file.xlsx")).toBe("26-120066");
+    expect(extractProjectCodeFromPath("26-120066TRAFFIX/report.xls")).toBe("26-120066");
   });
 });
 
@@ -206,6 +227,17 @@ describe("getMixedProjectCodesSummary", () => {
     const summary = getMixedProjectCodesSummary(items);
     expect(summary?.codes).toHaveLength(2);
     expect(summary?.codes.map((row) => row.code).sort()).toEqual(["25-140415", "26-450017"]);
+  });
+
+  it("does not treat ALT/SYNCHRO/TRAFFIX variants as multiple projects", () => {
+    const items = [
+      { relativePath: "26-120066 Cars-001.csv" },
+      { relativePath: "26-120066ALT layout.kmz" },
+      { relativePath: "26-120066SYNCHRO am.xlsx" },
+      { relativePath: "26-120066TRAFFIX pm.xls" },
+    ];
+    expect(getMixedProjectCodesSummary(items)).toBeNull();
+    expect(inferDominantProjectCode(items)?.code).toBe("26-120066");
   });
 });
 

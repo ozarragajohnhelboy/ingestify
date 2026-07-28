@@ -33,6 +33,10 @@ def test_interval_start_for_db_none() -> None:
     assert interval_start_for_db(None) is None
 
 
+def test_interval_start_for_db_passes_through_non_datetime() -> None:
+    assert interval_start_for_db("2026-02-25 07:00:00") == "2026-02-25 07:00:00"
+
+
 def test_deliverable_star_schema_stores_utc_interval_start(monkeypatch) -> None:
     """Deliverable DelivJobTrans.interval_start must use UTC tagging."""
     from decimal import Decimal
