@@ -25,6 +25,13 @@ describe("normalizeDeliverablePrnMovement", () => {
     expect(normalizeDeliverablePrnMovement("DIR_01")).toBe("");
     expect(normalizeDeliverablePrnMovement("")).toBe("");
   });
+
+  it("maps bare cardinal words to through movements", () => {
+    expect(normalizeDeliverablePrnMovement("NORTH")).toBe("NT");
+    expect(normalizeDeliverablePrnMovement("southbound")).toBe("ST");
+    expect(normalizeDeliverablePrnMovement("EAST")).toBe("ET");
+    expect(normalizeDeliverablePrnMovement("Westbound")).toBe("WT");
+  });
 });
 
 describe("deliverableMovementFromFilename", () => {
@@ -144,6 +151,16 @@ describe("deliverableMovementForItem", () => {
       deliverableMovementForItem({
         relativePath: "report.xlsx",
         movementOverride: "NT",
+      })
+    ).toBe("");
+  });
+
+  it("returns empty when PRN has no filename movement or override", () => {
+    expect(
+      deliverableMovementForItem({
+        relativePath: "392884.PRN",
+        movementFromFilename: "",
+        movementOverride: "",
       })
     ).toBe("");
   });

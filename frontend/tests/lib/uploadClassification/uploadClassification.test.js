@@ -76,6 +76,17 @@ describe("parseDeliverableIdsFromFileName", () => {
       locationId: "",
     });
   });
+
+  it("parses alphanumeric project ids with optional location", () => {
+    expect(parseDeliverableIdsFromFileName("26-NYS720-12 Peak.xlsx")).toEqual({
+      projectId: "26-NYS720",
+      locationId: "012",
+    });
+    expect(parseDeliverableIdsFromFileName("26-ABCDEF Total.xlsx")).toEqual({
+      projectId: "26-ABCDEF",
+      locationId: "",
+    });
+  });
 });
 
 describe("parseProjectInput", () => {
@@ -129,6 +140,16 @@ describe("normalizeTypedProjectBase", () => {
   it("strips letter suffixes glued onto YY-NNNNNN", () => {
     expect(normalizeTypedProjectBase("26-380034NYS")).toBe("26-380034");
     expect(normalizeTypedProjectBase("26-120066ALT")).toBe("26-120066");
+  });
+
+  it("keeps alphanumeric YY-XXXXXX bases that are not pure digit cores", () => {
+    expect(normalizeTypedProjectBase("26-NYS720EXTRA")).toBe("26-NYS720EXTRA");
+    expect(normalizeTypedProjectBase("26-ABCDEF")).toBe("26-ABCDEF");
+  });
+
+  it("returns the normalized string when no YY- prefix base matches", () => {
+    expect(normalizeTypedProjectBase("FOOBAR")).toBe("FOOBAR");
+    expect(normalizeTypedProjectBase("")).toBeNull();
   });
 });
 

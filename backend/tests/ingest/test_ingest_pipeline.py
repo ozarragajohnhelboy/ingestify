@@ -437,7 +437,7 @@ def test_nds_dallas_peds_bikes_bare_sheet_names_set_vehicle_class() -> None:
         assert obs.value is not None
 
 def test_nds_adt_speed_prefers_mph_input_over_spd_vol() -> None:
-    """When MPH Input Data exists, use it for speed+volume; skip SPD/VOL summary bins."""
+    """When MPH Input Data exists, plot per-vehicle speed only; skip SPD/VOL rollups."""
     from datetime import datetime, time
 
     from openpyxl import Workbook
@@ -498,18 +498,14 @@ def test_nds_adt_speed_prefers_mph_input_over_spd_vol() -> None:
     assert dataset.metadata.extras.get("source_mode") == "mph_input"
     assert {o.worksheet for o in dataset.observations} == {"MPH"}
     assert not any(o.metric == "Speed Bin Count" for o in dataset.observations)
+    assert not any(o.metric == "Volume Count" for o in dataset.observations)
 
     speed_obs = [o for o in dataset.observations if o.metric == "Speed Observation"]
-    vol_obs = [o for o in dataset.observations if o.metric == "Volume Count"]
     assert len(speed_obs) == 3
+    assert len(dataset.observations) == 3
     assert all(is_speed_metric(o.metric) for o in speed_obs)
     assert {o.direction for o in speed_obs} == {"EB", "WB"}
     assert any(float(o.value) == 27.4 and o.direction == "EB" for o in speed_obs)
-
-    by_key = {(o.obs_timestamp.hour, o.obs_timestamp.minute, o.direction): float(o.value) for o in vol_obs}
-    assert by_key[(0, 0, "EB")] == 1
-    assert by_key[(0, 0, "WB")] == 1
-    assert by_key[(0, 30, "EB")] == 1
 
     # Ranking must not fall through to config extractors that would re-parse SPD/VOL.
     ranked_ids = [ext.id for ext, _conf in pipeline._rank_extractors(workbook)]

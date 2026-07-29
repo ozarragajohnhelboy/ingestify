@@ -70,6 +70,18 @@ def test_parse_project_code_digit_stem_variants() -> None:
     assert parse_project_code("ALPHA/file.txt") == "ALPHA"
 
 
+def test_parse_project_code_name_branch_when_full_text_differs() -> None:
+    # Path-like value where basename still carries a project code after Path.name.
+    assert parse_project_code(r"prefix\26-444444.dat") == "26-444444"
+
+
+def test_parse_project_code_first_segment_digit_variants() -> None:
+    # first_token digit (path segment with spaces after stem)
+    assert parse_project_code("0008 extra/notes.txt") == "8"
+    # bare digit-only first segment
+    assert parse_project_code("0005/") == "5"
+
+
 def test_parse_zone_none_and_missing() -> None:
     assert parse_zone_code(None) is None
     assert parse_zone_code("") is None

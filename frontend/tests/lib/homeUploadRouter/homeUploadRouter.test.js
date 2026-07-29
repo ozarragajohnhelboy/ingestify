@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as uploadClassification from "../../../src/lib/uploadClassification.js";
 import {
   HOME_UPLOAD_TARGET,
   inferHomeProjectId,
@@ -17,6 +18,10 @@ vi.mock("../../../src/hooks/metrocountUpload.js", async (importOriginal) => {
       return "unknown";
     }),
   };
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("isMetrocountTubeFilename", () => {
@@ -201,6 +206,24 @@ describe("routeHomeUpload", () => {
     const result = await routeHomeUpload([{ file: txt, relativePath: txt.name }]);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.target).toBe("metrocount");
+  });
+
+  it("rejects when filtering leaves no files for the selected upload type", async () => {
+    const realGetExtension = uploadClassification.getExtension;
+    let calls = 0;
+    vi.spyOn(uploadClassification, "getExtension").mockImplementation((fileName) => {
+      calls += 1;
+      // Classify as metrocount (.prn), then fail the post-target extension filter.
+      return calls === 1 ? ".prn" : ".csv";
+    });
+    const file = new File(["data"], "site.prn");
+    const result = await routeHomeUpload([{ file, relativePath: file.name }]);
+    expect(realGetExtension(file.name)).toBe(".prn");
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("unsupported");
+      expect(result.message).toMatch(/No valid files remained after filtering/i);
+    }
   });
 });
 

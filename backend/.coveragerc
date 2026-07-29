@@ -15,7 +15,7 @@ source =
     app/deliverable/prn_movement
 
 [report]
-fail_under = 84
+fail_under = 87
 show_missing = true
 precision = 1
 skip_covered = false

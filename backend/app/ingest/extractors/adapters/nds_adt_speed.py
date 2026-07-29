@@ -6,17 +6,16 @@ Workbook layout (New Speed / Class templates):
 - VOL*: 15-Minutes Interval NB/SB/EB/WB (+ derivable Hourly / Daily Totals)
 - MPH: hidden Input Data (cols A-I) with per-vehicle Date/Time, Lane, Speed
 
-When MPH Input Data is present, only that sheet is plotted (per-vehicle mph +
-derived 15-min volume). SPD/VOL/CLS are derived aggregates and must not be
-written to the DB. Otherwise fall back to 15-minute SPD/CLS bins + VOL
-directions (hourly/stats skipped). Class+Volume workbooks with no MPH sheet use
-that CLS/VOL 15-minute path only.
+When MPH Input Data is present, only per-vehicle Speed Observation rows from that
+sheet are plotted. SPD/VOL/CLS and any 15-min volume rollups are derived from the
+same MPH vehicles and must not be written to the DB. Otherwise fall back to
+15-minute SPD/CLS bins + VOL directions (hourly/stats skipped). Class+Volume
+workbooks with no MPH sheet use that CLS/VOL 15-minute path only.
 """
 
 from __future__ import annotations
 
 import re
-from collections import Counter
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -204,10 +203,6 @@ def _col_idx(headers: list[str], *names: str) -> int | None:
     return None
 
 
-def _floor_to_15min(ts: datetime) -> datetime:
-    return ts.replace(minute=(ts.minute // 15) * 15, second=0, microsecond=0)
-
-
 def _parse_excel_serial(raw: Any) -> datetime | None:
     """Excel day serial (e.g. 46105.00396) ΓåÆ naive datetime."""
     try:
@@ -251,33 +246,8 @@ def _mph_vehicle_timestamp(row: list[Any], cols: dict[str, int | None]) -> datet
     return None
 
 
-def _mph_interval_timestamp(row: list[Any], cols: dict[str, int | None], vehicle_ts: datetime) -> datetime:
-    date_col = cols.get("date")
-    interval_col = cols.get("interval")
-    day: date | None = None
-    clock: time | None = None
-    if date_col is not None and date_col < len(row):
-        parsed = _parse_ts(row[date_col]) or _parse_excel_serial(row[date_col])
-        if parsed is not None and parsed.year > 1971:
-            day = parsed.date()
-    if interval_col is not None and interval_col < len(row):
-        clock = _parse_time_only(row[interval_col])
-        if clock is None:
-            # Sometimes stored as Excel fraction-of-day.
-            try:
-                frac = float(row[interval_col])
-                if 0 <= frac < 1:
-                    seconds = int(round(frac * 86400))
-                    clock = (datetime.min + timedelta(seconds=seconds)).time()
-            except (TypeError, ValueError):
-                clock = None
-    if day is not None and clock is not None:
-        return datetime.combine(day, clock.replace(second=0, microsecond=0))
-    return _floor_to_15min(vehicle_ts)
-
-
 def _find_mph_input_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
-    """Locate MPH 'Input Data' header row; map columns A-I (Time Stamp...15-min interval)."""
+    """Locate MPH 'Input Data' header row; map Lane/Speed (+ timestamp) columns."""
     for idx, row in enumerate(matrix[:40]):
         headers = [_header_token(c) for c in row[:9]]
         lane_col = _col_idx(headers, "LANE")
@@ -293,7 +263,6 @@ def _find_mph_input_layout(matrix: list[list[Any]]) -> dict[str, Any] | None:
                 "lane": lane_col,
                 "speed": speed_col,
                 "date": _col_idx(headers, "DATE"),
-                "interval": _col_idx(headers, "15-MIN INTERVAL", "15 MIN INTERVAL", "15-MINUTE INTERVAL"),
             },
         }
     return None
@@ -329,7 +298,7 @@ def _extract_mph_sheet(
     source_file: str,
     project_hint: str | None,
 ) -> list[Observation]:
-    """Per-vehicle Speed Observation + derived 15-min Volume Count from MPH cols A-I."""
+    """Per-vehicle Speed Observation rows from MPH Input Data (cols A-I)."""
     matrix = _sheet_matrix(sheet)
     layout = _find_mph_input_layout(matrix)
     if not layout:
@@ -341,8 +310,6 @@ def _extract_mph_sheet(
     meta.interval_min = 15
 
     observations: list[Observation] = []
-    volume_counts: Counter[tuple[datetime, str]] = Counter()
-    lane_by_dir: dict[str, str] = {}
 
     for row in matrix[layout["header_idx"] + 1 :]:
         cells = _cells(row)
@@ -361,9 +328,6 @@ def _extract_mph_sheet(
             meta.study_date = datetime.combine(vehicle_ts.date(), time.min)
 
         lane_label = _norm(lane_raw) or None
-        if lane_label and direction not in lane_by_dir:
-            lane_by_dir[direction] = lane_label
-
         obs = Observation(
             obs_timestamp=vehicle_ts,
             metric="Speed Observation",
@@ -371,23 +335,6 @@ def _extract_mph_sheet(
             direction=direction,
             movement=direction,
             lane=lane_label,
-            worksheet=sheet.name,
-            source_file=source_file,
-        )
-        sync_obs_movement(obs)
-        observations.append(obs)
-
-        interval_ts = _mph_interval_timestamp(cells, cols, vehicle_ts)
-        volume_counts[(interval_ts, direction)] += 1
-
-    for (interval_ts, direction), count in sorted(volume_counts.items()):
-        obs = Observation(
-            obs_timestamp=interval_ts,
-            metric="Volume Count",
-            value=_dec(count),
-            direction=direction,
-            movement=direction,
-            lane=lane_by_dir.get(direction),
             worksheet=sheet.name,
             source_file=source_file,
         )
@@ -819,10 +766,11 @@ def _infer_deliverable_type(kinds: set[str]) -> str:
 class NdsAdtSpeedAdapter:
     """NDS ADT Speed/Class/Volume template.
 
-    Prefer MPH Input Data (per-vehicle mph + derived 15-min volume) when present.
-    Derived SPD/CLS/VOL sheets are never plotted alongside MPH. Otherwise keep
-    15-min SPD/CLS bins + 15-min VOL. Hourly / daily / statistics blocks are
-    skipped so only the lowest available granularity is kept.
+    Prefer MPH Input Data (per-vehicle mph only) when present.
+    Derived SPD/CLS/VOL sheets and MPH 15-min volume rollups are never plotted
+    alongside MPH. Otherwise keep 15-min SPD/CLS bins + 15-min VOL. Hourly /
+    daily / statistics blocks are skipped so only the lowest available
+    granularity is kept.
     """
 
     id = "nds_adt_speed"
@@ -904,8 +852,8 @@ class NdsAdtSpeedAdapter:
                     project_hint=project_hint,
                 )
                 warnings.append(
-                    f"Sheet '{sheet.name}': using Input Data (A-I) for speed/volume; "
-                    "SPD/VOL/CLS summary sheets skipped"
+                    f"Sheet '{sheet.name}': using Input Data (A-I) for per-vehicle speed; "
+                    "SPD/VOL/CLS and derived volume rollups skipped"
                 )
                 break
 

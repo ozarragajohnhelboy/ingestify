@@ -193,6 +193,325 @@ def test_cod_gap_study_excel_serial_date_helper() -> None:
     assert CodGapStudyAdapter._excel_serial_to_date(100) is None
 
 
+def test_cod_gap_study_skips_input_star_when_direction_mode() -> None:
+    adapter = CodGapStudyAdapter()
+    workbook = RawWorkbook(
+        sheets=[
+            _direction_gap_sheet("EB"),
+            TableSheet(
+                name="Input - Extra",
+                headers=[],
+                rows=[],
+                preamble_rows=[
+                    ["GAP STUDY"],
+                    ["DATE:", date(2026, 2, 25)],
+                    ["TIME", "1-5", "6-8", "27-28", ">29"],
+                    [time(7, 0), 9, 9, 9, 9],
+                ],
+                raw_rows=[],
+            ),
+        ],
+        source_kind="excel",
+        filename="gap-input-star-011.xls",
+    )
+    dataset = adapter.extract(workbook)
+    assert {o.worksheet for o in dataset.observations} == {"EB"}
+
+
+def test_cod_gap_study_empty_workbook_header_matrix() -> None:
+    adapter = CodGapStudyAdapter()
+    assert adapter._header_matrix(RawWorkbook(sheets=[], source_kind="excel", filename="x.xls")) == []
+
+
+def test_cod_gap_study_location_on_from_ns_only() -> None:
+    adapter = CodGapStudyAdapter()
+    sheet = TableSheet(
+        name="EB",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["GAP STUDY"],
+            ["North / South:", "Belt Line Road"],
+            ["LOCATION#:", "42"],
+            ["DATE:", date(2026, 2, 25)],
+            ["Safe Gap Time:", "27 seconds"],
+            ["TIME", "1-5", "6-8", "27-28", ">29"],
+            [time(7, 0), 1, 0, 0, 2],
+        ],
+        raw_rows=[],
+    )
+    workbook = RawWorkbook(sheets=[sheet], source_kind="excel", filename="site-042.xls")
+    dataset = adapter.extract(workbook, project_hint="26-000042")
+    assert dataset.metadata.location_on == "Belt Line Road"
+    assert dataset.metadata.station_id == "042"
+
+
+def test_cod_gap_study_numeric_location_hash_station_id() -> None:
+    adapter = CodGapStudyAdapter()
+    sheet = TableSheet(
+        name="NB",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["GAP STUDY"],
+            ["LOCATION#:", "007"],
+            ["DATE:", date(2026, 3, 1)],
+            ["Safe Gap Time:", "20 seconds"],
+            ["TIME", "1-5", "6-8", "9-11", ">29"],
+            [time(8, 0), 1, 1, 1, 1],
+        ],
+        raw_rows=[],
+    )
+    workbook = RawWorkbook(sheets=[sheet], source_kind="excel", filename="no-index-in-name.xls")
+    dataset = adapter.extract(workbook)
+    assert dataset.metadata.station_id == "007"
+
+
+def test_cod_gap_study_safe_gap_valueerror_path(monkeypatch) -> None:
+    assert CodGapStudyAdapter._safe_gap_seconds_from_matrix([["Safe Gap Time:", "n/a"]]) is None
+    assert CodGapStudyAdapter._safe_gap_seconds_from_matrix([["Safe Gap Time:", "12 seconds"]]) == 12.0
+
+    real_float = float
+
+    def _float_flaky(value):
+        text = str(value)
+        if text == "99":
+            raise ValueError("forced")
+        return real_float(value)
+
+    monkeypatch.setattr(
+        "app.ingest.extractors.adapters.cod_gap_study.float",
+        _float_flaky,
+        raising=False,
+    )
+    # First candidate raises, second succeeds
+    assert CodGapStudyAdapter._safe_gap_seconds_from_matrix(
+        [["Safe Gap Time:", "99", "15 seconds"]]
+    ) == 15.0
+
+
+def test_cod_gap_study_direction_layout_skips_empty_preamble_rows() -> None:
+    adapter = CodGapStudyAdapter()
+    sheet = TableSheet(
+        name="EB",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["GAP STUDY"],
+            [],
+            [None, None],
+            ["DATE:", date(2026, 2, 25)],
+            ["TIME", "1-5", "6-8", "27-28", ">29"],
+            [time(7, 0), 1, 0, 0, 1],
+        ],
+        raw_rows=[],
+    )
+    layout = adapter._direction_gap_layout(sheet)
+    assert layout is not None
+    assert layout["header_idx"] >= 3
+
+    adapter = CodGapStudyAdapter()
+    sheet = TableSheet(
+        name="EB",
+        headers=[],
+        rows=[],
+        preamble_rows=[["DIRECTION ONLY"], ["TIME", "1-5", "6-8", "9-11"], [time(7, 0), 1, 2, 3]],
+        raw_rows=[],
+    )
+    assert adapter._direction_gap_layout(sheet) is None
+
+
+def test_cod_gap_study_sets_safe_gap_on_meta_during_direction_extract() -> None:
+    adapter = CodGapStudyAdapter()
+    sheet = _direction_gap_sheet("EB", safe_gap=19.0)
+    layout = adapter._direction_gap_layout(sheet)
+    assert layout is not None
+    from app.ingest.model.canonical import StudyMetadata
+
+    meta = StudyMetadata(
+        deliverable_type="Gap Studies",
+        source_file="x.xls",
+        study_date=__import__("datetime").datetime(2026, 2, 25),
+    )
+    obs = adapter._extract_direction_gap_sheet(sheet, layout=layout, meta=meta, source_file="x.xls")
+    assert obs
+    assert meta.extras.get("safe_gap_time_seconds") == 19.0
+
+
+def test_cod_gap_study_paste_fallback_skips_combined() -> None:
+    adapter = CodGapStudyAdapter()
+    paste = TableSheet(
+        name="Input",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["GAP STUDY"],
+            ["DATE:", date(2026, 2, 25)],
+            ["PASTE RAW DATA BELOW"],
+            ["TIME", "NL", "NT", "NR", "SL", "ST", "SR"],
+            [time(7, 0), 1.0, 2.0, 0, 0.5, 0, 0],
+        ],
+        raw_rows=[],
+    )
+    combined = TableSheet(
+        name="Combined",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["PASTE RAW DATA BELOW"],
+            ["TIME", "NL", "NT", "NR", "SL", "ST", "SR"],
+            [time(7, 0), 99, 99, 99, 99, 99, 99],
+        ],
+        raw_rows=[],
+    )
+    workbook = RawWorkbook(
+        sheets=[combined, paste],
+        source_kind="excel",
+        filename="gap-paste-combined.xls",
+    )
+    dataset = adapter.extract(workbook)
+    assert {o.worksheet for o in dataset.observations} == {"Input"}
+    assert all(float(o.value) != 99 for o in dataset.observations)
+
+
+def test_cod_gap_study_excel_serial_date_from_matrix() -> None:
+    matrix = [
+        ["GAP STUDY"],
+        ["DATE:", 46078],
+        ["TIME", "1-5", "6-8", "27-28"],
+    ]
+    assert CodGapStudyAdapter._excel_serial_date_from_matrix(matrix) == date(2026, 2, 25)
+
+    # Fallback scan of any cell when no DATE: label
+    matrix2 = [["meta"], [46078]]
+    assert CodGapStudyAdapter._excel_serial_date_from_matrix(matrix2) == date(2026, 2, 25)
+    assert CodGapStudyAdapter._excel_serial_date_from_matrix([["no dates"]]) is None
+
+
+def test_cod_gap_study_paste_layout_no_movement_cols() -> None:
+    adapter = CodGapStudyAdapter()
+    paste = TableSheet(
+        name="Input",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["PASTE RAW DATA BELOW"],
+            ["TIME", "FOO", "BAR", "BAZ"],  # not vehicle movements
+            [time(7, 0), 1, 2, 3],
+        ],
+        raw_rows=[],
+    )
+    assert adapter._movement_layout(paste) is None
+    workbook = RawWorkbook(sheets=[paste], source_kind="excel", filename="gap-bad-paste.xls")
+    with pytest.raises(ValueError, match="no observations"):
+        adapter.extract(workbook)
+
+
+def test_cod_gap_study_direction_sheet_missing_study_date_returns_empty(monkeypatch) -> None:
+    adapter = CodGapStudyAdapter()
+    sheet = TableSheet(
+        name="EB",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["GAP STUDY"],
+            ["Safe Gap Time:", "27 seconds"],
+            ["TIME", "1-5", "6-8", "27-28", ">29"],
+            ["07:00", 2, 1, 0, 3],
+        ],
+        raw_rows=[],
+    )
+    layout = adapter._direction_gap_layout(sheet)
+    assert layout is not None
+    monkeypatch.setattr(
+        "app.ingest.extractors.adapters.cod_gap_study.study_date_from_matrix",
+        lambda _matrix: None,
+    )
+    from app.ingest.model.canonical import StudyMetadata
+
+    meta = StudyMetadata(deliverable_type="Gap Studies", source_file="x.xls")
+    assert adapter._extract_direction_gap_sheet(sheet, layout=layout, meta=meta, source_file="x.xls") == []
+
+
+def test_cod_gap_study_skips_short_rows_empty_cells_and_absent_values() -> None:
+    adapter = CodGapStudyAdapter()
+    sheet = TableSheet(
+        name="WB",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["GAP STUDY"],
+            ["DATE:", date(2026, 2, 25)],
+            ["Safe Gap Time:", "15 seconds"],
+            ["TIME", "1-5", "6-8", "27-28", ">29"],
+            [],  # empty row
+            [None, None, None],  # blank cells
+            ["not-a-time", 1, 2, 3, 4],  # unparseable timestamp
+            [time(7, 0), 1],  # short row — missing bin cols
+            [time(7, 5), None, "", 0, 2],  # absent / empty values skipped
+            [time(7, 10), 3, 0, 1, 4],
+        ],
+        raw_rows=[],
+    )
+    workbook = RawWorkbook(sheets=[sheet], source_kind="excel", filename="gap-short-011.xls")
+    dataset = adapter.extract(workbook)
+    assert dataset.row_count > 0
+    # 0 is a present value; None/"" skipped
+    assert any(float(o.value) == 0 and o.vehicle_class == "6-8" for o in dataset.observations)
+    assert any(float(o.value) == 3 and o.vehicle_class == "1-5" for o in dataset.observations)
+
+
+def test_cod_gap_study_paste_skips_bad_rows() -> None:
+    adapter = CodGapStudyAdapter()
+    paste = TableSheet(
+        name="Input",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["GAP STUDY"],
+            ["DATE:", date(2026, 2, 25)],
+            ["PASTE RAW DATA BELOW"],
+            ["TIME", "NL", "NT", "NR", "SL", "ST", "SR"],
+            [],
+            ["bad", 1, 2, 3, 4, 5, 6],
+            [time(7, 0), 1.0],  # short
+            [time(7, 5), None, 2.0, 0, 0, 0, 0],
+            [time(7, 10), 3.0, 4.0, 0, 0, 0, 0],
+        ],
+        raw_rows=[],
+    )
+    workbook = RawWorkbook(sheets=[paste], source_kind="excel", filename="gap-paste-skip.xls")
+    dataset = adapter.extract(workbook)
+    assert dataset.metadata.extras.get("source_mode") == "paste_movements"
+    assert any(float(o.value) == 3.0 and o.movement == "NL" for o in dataset.observations)
+    assert any(float(o.value) == 4.0 and o.movement == "NT" for o in dataset.observations)
+
+
+def test_cod_gap_study_paste_missing_study_date_returns_empty(monkeypatch) -> None:
+    adapter = CodGapStudyAdapter()
+    paste = TableSheet(
+        name="Input",
+        headers=[],
+        rows=[],
+        preamble_rows=[
+            ["PASTE RAW DATA BELOW"],
+            ["TIME", "NL", "NT", "NR", "SL", "ST", "SR"],
+            ["07:00", 1.0, 2.0, 0, 0, 0, 0],
+        ],
+        raw_rows=[],
+    )
+    layout = adapter._movement_layout(paste)
+    assert layout is not None
+    monkeypatch.setattr(
+        "app.ingest.extractors.adapters.cod_gap_study.study_date_from_matrix",
+        lambda _matrix: None,
+    )
+    from app.ingest.model.canonical import StudyMetadata
+
+    meta = StudyMetadata(deliverable_type="Gap Studies", source_file="x.xls")
+    assert adapter._extract_paste_sheet(paste, layout=layout, meta=meta, source_file="x.xls") == []
+
+
 def test_cod_drone_trip_gen_extracts_approaches_and_locations() -> None:
     if not DRONE_SAMPLE.exists():
         pytest.skip(f"missing sample file: {DRONE_SAMPLE}")

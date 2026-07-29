@@ -82,6 +82,10 @@ def test_parse_manual_count_movement_rejects_blank_and_unknown():
     assert parse_manual_count_movement("   ") is None
     assert parse_manual_count_movement("TOTAL") is None
     assert tmc_base_movement("TOTAL") is None
+    # Non-tmc (peds) and tmc-with-unknown-base both reject is_tmc_movement
+    assert is_tmc_movement("NEB") is False
+    assert is_tmc_movement("XX") is False
+    assert is_tmc_movement("TOTAL") is False
 
 
 @pytest.mark.parametrize(

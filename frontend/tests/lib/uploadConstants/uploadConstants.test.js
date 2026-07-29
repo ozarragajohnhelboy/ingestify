@@ -77,5 +77,7 @@ describe("metrocount display helpers", () => {
     expect(metrocountProjectDisplayLabel("", false)).toBe("Location only");
     expect(metrocountProjectDisplayLabel("26-430064")).toBe("26-430064");
     expect(metrocountProjectDisplayLabel(" 26-1 ", false)).toBe("26-1");
+    // projectIdNotApplicable wins even when a project id string is present
+    expect(metrocountProjectDisplayLabel("26-430064", true)).toBe("Location only");
   });
 });

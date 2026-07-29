@@ -37,7 +37,7 @@ function SourceChoiceModal({ d, theme, onLocalFiles, onLocalFolder, onCloud, onC
             Choose upload source
           </h2>
           <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-            One click opens the picker. Local files and folders need separate dialogs in the browser.
+          Select Local files/folder for manual counts, CSV, TXT, PRN, or local TRJ files. Use Cloud for TRJ sources stored in GCS.
           </p>
         </div>
 
