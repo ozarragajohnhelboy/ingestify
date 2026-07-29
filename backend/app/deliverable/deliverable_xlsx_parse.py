@@ -1495,11 +1495,40 @@ def _merge_parsed_deliverables(
     )
 
 
+def _is_mph_sheet_name(name: str | None) -> bool:
+    text = _clean_upper(name)
+    return text == "MPH" or text.startswith("MPH")
+
+
+def _matrix_has_mph_input(rows: list[list[Any]]) -> bool:
+    """True when an MPH tab has Lane + Speed Input Data headers (raw vehicle table)."""
+    for row in rows[:40]:
+        headers = [_clean_upper(c) for c in (row or [])[:12]]
+        headers = [re.sub(r"_\d+$", "", h) for h in headers if h]
+        if "LANE" in headers and "SPEED" in headers:
+            return True
+    return False
+
+
+def _workbook_mph_input_sheetnames(wb) -> list[str]:
+    names: list[str] = []
+    for sheet_name in list(getattr(wb, "sheetnames", []) or []):
+        if not _is_mph_sheet_name(sheet_name):
+            continue
+        if _matrix_has_mph_input(_sheet_matrix(wb[sheet_name])):
+            names.append(sheet_name)
+    return names
+
+
 def _try_parse_workbook(wb, *, filename: str, project_hint: str | None) -> ParsedDeliverable | None:
+    # When MPH Input Data exists it is the raw source — do not merge derived sheets.
+    mph_sheets = _workbook_mph_input_sheetnames(wb)
+    sheetnames = mph_sheets if mph_sheets else list(wb.sheetnames)
+
     # 1) Speed sheets — merge every matching sheet
     speed_parts: list[ParsedDeliverable] = []
     speed_sheets: list[str] = []
-    for sheet_name in wb.sheetnames:
+    for sheet_name in sheetnames:
         rows = _sheet_matrix(wb[sheet_name])
         if _is_speed_sheet(rows):
             parsed = _parse_speed_sheet(rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name)
@@ -1509,6 +1538,12 @@ def _try_parse_workbook(wb, *, filename: str, project_hint: str | None) -> Parse
     if speed_parts:
         return _merge_parsed_deliverables(speed_parts, sheets=speed_sheets)
 
+    # MPH Input Data is handled by nds_adt_speed in the ingest pipeline; legacy speed
+    # parser only understands entry/exit trajectory layouts. Stop here so derived
+    # SPD/VOL/CLS/class tabs are not plotted when MPH is present.
+    if mph_sheets:
+        return None
+
     # 2) Class workbook (movement tabs with FHWA columns) — already multi-sheet
     parsed_class = _parse_class_workbook(wb, filename=filename, project_hint=project_hint)
     if parsed_class:
@@ -1517,9 +1552,9 @@ def _try_parse_workbook(wb, *, filename: str, project_hint: str | None) -> Parse
     # 3) ALG TMC Data - Total sheets
     sheet_order_tmc = []
     for candidate in ("Data - Total", "Data"):
-        if candidate in wb.sheetnames:
+        if candidate in sheetnames:
             sheet_order_tmc.append(candidate)
-    sheet_order_tmc.extend(name for name in wb.sheetnames if name not in sheet_order_tmc)
+    sheet_order_tmc.extend(name for name in sheetnames if name not in sheet_order_tmc)
     tmc_parts: list[ParsedDeliverable] = []
     tmc_sheets: list[str] = []
     for sheet_name in sheet_order_tmc:
@@ -1536,7 +1571,7 @@ def _try_parse_workbook(wb, *, filename: str, project_hint: str | None) -> Parse
     # 4) ALG Date/Time/Channel/Volume|Class sheets — merge all matching
     alg_parts: list[ParsedDeliverable] = []
     alg_sheets: list[str] = []
-    for sheet_name in wb.sheetnames:
+    for sheet_name in sheetnames:
         rows = _sheet_matrix(wb[sheet_name])
         parsed = _parse_alg_channel_matrix(
             rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name
@@ -1550,9 +1585,9 @@ def _try_parse_workbook(wb, *, filename: str, project_hint: str | None) -> Parse
     # 5) Totals / Synchro on named or first sheets — merge all matching of same family
     sheet_order = []
     for candidate in ("Totals", "Sheet1", "Traffic Data", "Data"):
-        if candidate in wb.sheetnames:
+        if candidate in sheetnames:
             sheet_order.append(candidate)
-    sheet_order.extend(name for name in wb.sheetnames if name not in sheet_order)
+    sheet_order.extend(name for name in sheetnames if name not in sheet_order)
 
     synchro_parts: list[ParsedDeliverable] = []
     synchro_sheets: list[str] = []
@@ -1577,7 +1612,7 @@ def _try_parse_workbook(wb, *, filename: str, project_hint: str | None) -> Parse
     # 6) Generic tabular capture — merge every sheet with parseable data
     generic_parts: list[ParsedDeliverable] = []
     generic_sheets: list[str] = []
-    for sheet_name in wb.sheetnames:
+    for sheet_name in sheetnames:
         rows = _sheet_matrix(wb[sheet_name])
         parsed = _parse_generic_matrix(rows, filename=filename, project_hint=project_hint, sheet_name=sheet_name)
         if parsed:

@@ -40,3 +40,18 @@ def test_load_workbook_all_sheets_unhides_before_iterating() -> None:
         assert loaded["Data - Total Peds"]["A1"].value == "ok"
     finally:
         loaded.close()
+
+
+def test_unhide_all_worksheets_swallows_sheet_state_errors() -> None:
+    class BoomSheet:
+        sheet_state = "hidden"
+
+        def __setattr__(self, name, value):
+            if name == "sheet_state":
+                raise RuntimeError("read_only")
+            super().__setattr__(name, value)
+
+    class FakeWb:
+        worksheets = [BoomSheet()]
+
+    assert unhide_all_worksheets(FakeWb()) == 0

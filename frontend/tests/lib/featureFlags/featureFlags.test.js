@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BT_DB_CHECK_ENABLED,
+  BT_DATA_VISUAL_ENABLED,
   BT_FLOW_COMPARE_ENABLED,
   BT_GCS_APPEND_ON_REUPLOAD,
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
@@ -30,6 +31,9 @@ describe("featureFlags", () => {
 
   it("derives post-upload minimal UI from DB check / data visual flags", () => {
     expect(typeof BT_POST_UPLOAD_MINIMAL_UI_ENABLED).toBe("boolean");
+    expect(BT_POST_UPLOAD_MINIMAL_UI_ENABLED).toBe(
+      Boolean(Number(BT_DB_CHECK_ENABLED) + Number(BT_DATA_VISUAL_ENABLED)),
+    );
   });
 
   it("exposes sidebar master and per-tab flags", () => {

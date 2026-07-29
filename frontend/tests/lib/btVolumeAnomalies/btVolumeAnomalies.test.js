@@ -59,6 +59,42 @@ describe("btVolumeAnomalies", () => {
     expect(spikes.some((a) => a.absChange >= 170)).toBe(true);
   });
 
+  it("replaces an adjacent same-type anomaly when the later absChange is larger", () => {
+    // Long quiet baseline so localNoise stays low; two rising edges within 2 bins.
+    const values = [
+      50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+      120, 220,
+      50, 50, 50, 50, 50, 50,
+    ];
+    const points = values.map((value, index) => ({
+      index,
+      label: `t${index}`,
+      value,
+    }));
+    const anomalies = detectSuddenEdges(points);
+    const spikes = anomalies.filter((a) => a.type === "spike");
+    expect(spikes.some((a) => a.absChange === 100 && a.baseline === 120)).toBe(true);
+    // First edge (50→120) should have been replaced by the stronger 120→220.
+    expect(spikes.some((a) => a.baseline === 50 && a.nextLevel === 120)).toBe(false);
+  });
+
+  it("keeps the earlier anomaly when an adjacent same-type jump is weaker", () => {
+    const values = [
+      50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+      200, 210,
+      50, 50, 50, 50, 50, 50,
+    ];
+    const points = values.map((value, index) => ({
+      index,
+      label: `t${index}`,
+      value,
+    }));
+    const anomalies = detectSuddenEdges(points);
+    const spikes = anomalies.filter((a) => a.type === "spike");
+    expect(spikes.some((a) => a.absChange === 150 && a.baseline === 50)).toBe(true);
+    expect(spikes.filter((a) => a.type === "spike")).toHaveLength(1);
+  });
+
   it("does not treat null gaps as fake zero spikes", () => {
     const chart = buildBtVolumeAnomalyChart(
       ["06:00", "06:15", "06:30", "06:45", "07:00"],

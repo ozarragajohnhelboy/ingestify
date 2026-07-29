@@ -68,7 +68,19 @@ def test_resolve_gcs_append_path_root_file_without_dir() -> None:
     assert resolve_gcs_append_path("report.csv", taken) == "report(1).csv"
 
 
-def test_build_upload_path_plan_handles_batch_duplicates() -> None:
+def test_resolve_gcs_append_path_no_extension_stem() -> None:
+    taken = {"readme", "readme(1)"}
+    assert resolve_gcs_append_path("readme", taken) == "readme(2)"
+
+
+def test_build_upload_path_plan_skips_unmanaged_and_empty() -> None:
+    path_map, renames = build_upload_path_plan(
+        ["", "../escape.csv", "Manual-counts/Cars/a.csv"],
+        {},
+    )
+    assert path_map == {"Manual-counts/Cars/a.csv": "Manual-counts/Cars/a.csv"}
+    assert renames == []
+
     existing = {"Cars/26-99234.csv": 10}
     _path_map, renames = build_upload_path_plan(
         ["Cars/26-99234.csv", "Cars/26-99234.csv"],

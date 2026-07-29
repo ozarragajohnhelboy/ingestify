@@ -550,6 +550,33 @@ def interval_payload(*, worksheet: str | None, observations: list[Observation]) 
     )
     if speed_bins:
         payload["speed_bin"] = speed_bins[0] if len(speed_bins) == 1 else speed_bins
+
+    # Gap study: no dedicated gap-seconds column — keep bin labels + safe gap in payload.
+    gap_bins: list[dict[str, Any]] = []
+    safe_gap_values: list[float] = []
+    for obs in observations:
+        dims = obs.dimensions or {}
+        bin_label = dims.get("gap_bin_seconds") or (
+            str(obs.vehicle_class).strip() if obs.metric == "Gap Bin Count" and obs.vehicle_class else None
+        )
+        if bin_label:
+            entry: dict[str, Any] = {"gap_bin_seconds": str(bin_label)}
+            try:
+                entry["count"] = float(obs.value)
+            except Exception:
+                entry["count"] = obs.value
+            gap_bins.append(entry)
+        raw_safe = dims.get("safe_gap_time_seconds")
+        if raw_safe is not None:
+            try:
+                safe_gap_values.append(float(raw_safe))
+            except (TypeError, ValueError):
+                pass
+    if gap_bins:
+        payload["gap_bins"] = gap_bins
+    if safe_gap_values:
+        payload["safe_gap_time_seconds"] = safe_gap_values[0]
+
     return json.dumps(payload, default=str) if payload else None
 
 

@@ -6,14 +6,16 @@ source =
     app/services/project_identity
     app/services/vehicle_type_constants
     app/services/vehicle_type_lookup
+    app/services/interval_time
     app/bt/bt_movement_columns
     app/metrocount/mc_parse
     app/ingest/readers/excel_sheets
+    app/ingest/extractors/adapters/cod_gap_study
     app/deliverable/deliv_analytics
     app/deliverable/prn_movement
 
 [report]
-fail_under = 84
+fail_under = 87
 show_missing = true
 precision = 1
 skip_covered = false
@@ -23,8 +25,10 @@ include =
     app/services/project_identity.py
     app/services/vehicle_type_constants.py
     app/services/vehicle_type_lookup.py
+    app/services/interval_time.py
     app/bt/bt_movement_columns.py
     app/metrocount/mc_parse.py
     app/ingest/readers/excel_sheets.py
+    app/ingest/extractors/adapters/cod_gap_study.py
     app/deliverable/deliv_analytics.py
     app/deliverable/prn_movement.py

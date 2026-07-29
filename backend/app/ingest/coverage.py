@@ -18,7 +18,7 @@ _CONFIG_DIR = Path(__file__).resolve().parent / "extractors" / "configs"
 # Explicit notes for layouts that need legacy adapters or have no samples yet.
 _TYPE_NOTES: dict[str, str] = {
     "ATR Volume": "Configs: atr_volume*, atr_volume_direction, classification, prn_*; NDS VOLUME/CLASS (15-min only) via nds_adt_speed; PRN.",
-    "ATR Speed": "Configs: atr_speed, atr_speed_bins, nds_speed_bin_15min; NDS ADT via nds_adt_speed (MPH Input Data preferred; else 15-min SPD/VOL/CLS). Class-only NDS workbooks (no MPH) stay ATR Volume via the same CLS/VOL 15-min fallback.",
+    "ATR Speed": "Configs: atr_speed, atr_speed_bins, nds_speed_bin_15min; NDS ADT via nds_adt_speed (MPH Input Data only when present — SPD/VOL/CLS derived sheets are never plotted; else 15-min SPD/VOL/CLS). Class-only NDS workbooks (no MPH) stay ATR Volume via the same CLS/VOL 15-min fallback.",
     "Turning Movement Count": "Configs: nds_tmc, tmc_long; complex NDS multi-sheet also via legacy_parse_adapter.",
     "Bikes and Peds": "Configs: bikes_peds, bikes_peds_screenline; PDF/JPG sketches are supplemental.",
     "Parking": "Configs: parking_osp, parking_occupancy_zone; KMZ/PDF are supplemental.",
@@ -28,7 +28,7 @@ _TYPE_NOTES: dict[str, str] = {
     "PRN": "Configs: prn_atr_15min, prn_lane_volume, prn_class_fhwa13 + legacy PRN parser.",
     "Queue Length": "Config: queue_length (tabular). No samples in current Sample Deliverable Files folder.",
     "Travel Time": "Config: travel_time (tabular). No samples in current Sample Deliverable Files folder.",
-    "Gap Studies": "Adapter: cod_gap_study for CoD gap form/xls. Config: gap_study for tabular gaps. PDF is supplemental.",
+    "Gap Studies": "Adapter: cod_gap_study — CoD direction tabs (EB/WB/NB/SB) with Gap Size (In Seconds) bins; Combined skipped. Safe gap seconds stored in payload. Fallback: paste-form Input NL/NT grids. Config: gap_study for tabular gaps. PDF is supplemental.",
     "Other Final Deliverable": "Config: manual_template + legacy_parse_adapter fallback.",
 }
 

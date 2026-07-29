@@ -75,3 +75,36 @@ def test_vehicle_type_code_from_worksheet_bare_mode_tabs():
     assert vehicle_type_code_from_worksheet("Others (XWALK)") == "BT-OTHERS"
     assert vehicle_type_code_from_worksheet("Instructions") is None
     assert vehicle_type_code_from_worksheet("Peak Hour Summary") is None
+
+
+def test_vehicle_type_code_from_label_empty():
+    from app.services.vehicle_type_constants import vehicle_type_code_from_label
+
+    assert vehicle_type_code_from_label(None) is None
+    assert vehicle_type_code_from_label("") is None
+    assert vehicle_type_code_from_label("   ") is None
+
+
+def test_match_bt_alias_short_exact_and_empty():
+    from app.services.vehicle_type_constants import _BT_ALIAS_TO_TYPE_CODE, _match_bt_alias
+
+    assert _match_bt_alias("") is None
+    assert _match_bt_alias("HT") == "BT-TRUCKS"
+    assert _match_bt_alias("CV") == "BT-CV"
+    # Short aliases require exact equality — not a substring hit
+    assert _match_bt_alias("NIGHT") is None
+    # Empty alias keys are skipped
+    _BT_ALIAS_TO_TYPE_CODE[""] = "BT-SHOULD-SKIP"
+    try:
+        assert _match_bt_alias("CARS") == "BT-CARS"
+    finally:
+        _BT_ALIAS_TO_TYPE_CODE.pop("", None)
+
+
+def test_vehicle_type_code_from_worksheet_empty_remainder_after_prefix():
+    assert vehicle_type_code_from_worksheet(None) is None
+    assert vehicle_type_code_from_worksheet("") is None
+    # Prefix-only sheet name leaves empty remainder
+    assert vehicle_type_code_from_worksheet("Data -") is None
+    assert vehicle_type_code_from_worksheet("Data - ") is None
+    assert vehicle_type_code_from_worksheet("Total -") is None

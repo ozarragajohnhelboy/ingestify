@@ -3,10 +3,13 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
+import json
+
 from app.count_data.lookups import (
     entry_exit_from_movement,
     fact_fields_from_observation,
     fhwa_class_number_from_text,
+    interval_payload,
     is_parseable_deliverable_movement,
     is_speed_metric,
     movement_validation_error,
@@ -136,3 +139,50 @@ def test_movement_validation_helpers() -> None:
     assert movement_validation_error("IN") is None
     assert movement_validation_error("OUTCOME") is not None
     assert movement_validation_error(None) is None
+
+
+def test_interval_payload_includes_speed_bins() -> None:
+    obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Speed Bin Count",
+        value=Decimal("3"),
+        movement="NB",
+        lane="5-15",
+        dimensions={"speed_bin": "5-15"},
+    )
+    payload = json.loads(interval_payload(worksheet="SPD", observations=[obs]) or "{}")
+    assert payload["worksheet"] == "SPD"
+    assert payload["speed_bin"] == "5-15"
+
+
+def test_interval_payload_includes_gap_bins_and_safe_gap() -> None:
+    obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Gap Bin Count",
+        value=Decimal("4"),
+        movement="EB",
+        vehicle_class="1-5",
+        worksheet="EB",
+        dimensions={"gap_bin_seconds": "1-5", "safe_gap_time_seconds": 27},
+    )
+    payload = json.loads(interval_payload(worksheet="EB", observations=[obs]) or "{}")
+    assert payload["safe_gap_time_seconds"] == 27.0
+    assert payload["gap_bins"] == [{"gap_bin_seconds": "1-5", "count": 4.0}]
+
+
+def test_interval_payload_gap_bin_falls_back_to_vehicle_class() -> None:
+    obs = Observation(
+        obs_timestamp=datetime(2024, 6, 1, 8, 0),
+        metric="Gap Bin Count",
+        value=Decimal("2"),
+        movement="WB",
+        vehicle_class=">29",
+        dimensions={"safe_gap_time_seconds": "not-a-number"},
+    )
+    payload = json.loads(interval_payload(worksheet=None, observations=[obs]) or "{}")
+    assert payload["gap_bins"] == [{"gap_bin_seconds": ">29", "count": 2.0}]
+    assert "safe_gap_time_seconds" not in payload
+
+
+def test_interval_payload_empty_observations_returns_none() -> None:
+    assert interval_payload(worksheet=None, observations=[]) is None

@@ -69,6 +69,15 @@ describe("validateBtFolderStructure", () => {
     expect(result.summary).toMatch(/video or audio/i);
   });
 
+  it("rejects mixed video and audio in one summary", () => {
+    const result = validateBtFolderStructure([
+      { relativePath: "folder/clip.mp4", file: {} },
+      { relativePath: "folder/track.mp3", file: {} },
+    ]);
+    expect(result.ok).toBe(false);
+    expect(result.summary).toMatch(/1 video, 1 audio/);
+  });
+
   it("rejects audio files and truncates technical preview", () => {
     const files = Array.from({ length: 8 }, (_, i) => ({
       relativePath: `folder/track-${i}.mp3`,
@@ -78,6 +87,13 @@ describe("validateBtFolderStructure", () => {
     expect(result.ok).toBe(false);
     expect(result.summary).toMatch(/8 audio/);
     expect(result.technical).toMatch(/\+2 more/);
+  });
+
+  it("falls back to file.name when relativePath is missing for blocked media", () => {
+    expect(blockedMediaKind({ file: { name: "clip.mov", type: "" } })).toBe("video");
+    expect(
+      findBlockedMediaInSelection([{ file: { name: "song.wav", type: "" } }])[0].fileName,
+    ).toBe("song.wav");
   });
 
   it("accepts flowed csv selection", () => {
@@ -98,6 +114,25 @@ describe("validateBtFolderStructure", () => {
     ]);
     expect(result.ok).toBe(false);
     expect(result.summary).toMatch(/No manual-count CSV/i);
+  });
+
+  it("rejects when CSVs exist but none are in-scope manual-count files", async () => {
+    const uploadClassification = await import("@/lib/uploadClassification.js");
+    const scopeSpy = vi
+      .spyOn(uploadClassification, "resolveBtManualCountCsvScope")
+      .mockReturnValue("flowed");
+    try {
+      const result = validateBtFolderStructure([
+        {
+          relativePath: "26-430064/other/export.csv",
+          file: { name: "export.csv" },
+        },
+      ]);
+      expect(result.ok).toBe(false);
+      expect(result.summary).toMatch(/1 CSV file\(s\) were found, but none are valid manual-count/i);
+    } finally {
+      scopeSpy.mockRestore();
+    }
   });
 
   it("accepts unstructured csv when no Flowed/csv scope exists (all-csv)", () => {
@@ -168,6 +203,29 @@ describe("duplicate content among plottable CSVs", () => {
     expect(alert.technical).toContain(
       "25-140415 Bikes-001_Copyy.csv — same content as 25-140415 Bikes-001.csv"
     );
+  });
+
+  it("returns null for empty duplicate groups and truncates long lists", () => {
+    expect(formatDuplicateContentAlert([])).toBeNull();
+    expect(formatDuplicateContentAlert(null)).toBeNull();
+    const many = formatDuplicateContentAlert(
+      Array.from({ length: 8 }, (_, i) => ({
+        files: [`a${i}.csv`, `b${i}.csv`],
+        content_hash: `h${i}`,
+      })),
+    );
+    expect(many.summary).toMatch(/8 sets/);
+    expect(many.technical).toMatch(/\+2 more groups/);
+  });
+
+  it("returns no groups for a single plottable csv", async () => {
+    const groups = await findDuplicateContentGroupsAmongPlottableCsvs([
+      {
+        relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+        file: new File(["TIME,NL\n1/1/2024 8:00,1"], "26-430064 Cars-001.csv", { type: "text/csv" }),
+      },
+    ]);
+    expect(groups).toEqual([]);
   });
 });
 
@@ -274,6 +332,16 @@ describe("validatePlottableCsvsLocally", () => {
     const failures = await validatePlottableCsvsLocally([csvItem(file)]);
     expect(failures[0].error).toMatch(/empty/i);
   });
+
+  it("flags missing file handle as empty", async () => {
+    const failures = await validatePlottableCsvsLocally([
+      {
+        relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv",
+        file: null,
+      },
+    ]);
+    expect(failures[0].error).toMatch(/empty/i);
+  });
 });
 
 describe("plottableCsvUploadRows", () => {
@@ -296,6 +364,12 @@ describe("readFileBase64Limited", () => {
     const encoded = await readFileBase64Limited(file, 2);
     expect(typeof encoded).toBe("string");
     expect(encoded.length).toBeGreaterThan(0);
+  });
+
+  it("encodes whole file when under the byte limit", async () => {
+    const file = new File(["ab"], "a.csv", { type: "text/csv" });
+    const encoded = await readFileBase64Limited(file, 100);
+    expect(encoded).toBe(btoa("ab"));
   });
 });
 

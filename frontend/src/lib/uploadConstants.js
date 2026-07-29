@@ -67,7 +67,8 @@ export function isMetrocountLocationOnlyGroup(projectId, projectIdNotApplicable 
 }
 
 export function metrocountProjectDisplayLabel(projectId, projectIdNotApplicable = false) {
-  return isMetrocountLocationOnlyGroup(projectId, projectIdNotApplicable)
-    ? "Location only"
-    : String(projectId || "").trim();
+  if (isMetrocountLocationOnlyGroup(projectId, projectIdNotApplicable)) {
+    return "Location only";
+  }
+  return String(projectId).trim();
 }

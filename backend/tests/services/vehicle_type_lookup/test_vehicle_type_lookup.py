@@ -2,14 +2,19 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.bt.bt_parse import (
     csv_type_code_for_folder,
     manual_count_folder_from_object_name,
 )
 from app.services.vehicle_type_lookup import (
     VehicleTypeResolver,
+    attach_vehicle_type,
     canonicalize_types_for_storage,
+    derive_bt_register_type_code,
     normalize_bt_type_code,
+    primary_type_token,
     register_bt_csv_vehicle_type,
 )
 
@@ -168,3 +173,207 @@ def test_register_bt_csv_vehicle_type_inserts_bt_prefix(_mock_ready):
 
     assert code == "BT-MICRO-MOBILE"
     assert vehicle_type_id == "vt-1"
+
+
+def test_primary_type_token_empty_and_blank():
+    assert primary_type_token(None) is None
+    assert primary_type_token([]) is None
+    assert primary_type_token([""]) is None
+    assert primary_type_token(["  "]) is None
+    assert primary_type_token(["cars"]) == "CARS"
+
+
+def test_normalize_bt_type_code_empty_and_bt_dash_only():
+    assert normalize_bt_type_code(None) is None
+    assert normalize_bt_type_code("") is None
+    assert normalize_bt_type_code("   ") is None
+    assert normalize_bt_type_code("BT-") is None
+    assert normalize_bt_type_code("BT---") is None
+
+
+def test_derive_bt_register_type_code_branches():
+    assert derive_bt_register_type_code(token="Custom Type", folder=None) == "BT-CUSTOM-TYPE"
+    assert derive_bt_register_type_code(token="FHWA1", folder="Cars") == "BT-CARS"
+    assert derive_bt_register_type_code(token="FHWA1", folder=None) == "BT-FHWA1"
+    assert derive_bt_register_type_code(token=None, folder="Buses") == "BT-BUSES"
+    assert derive_bt_register_type_code(token=None, folder=None) is None
+    assert derive_bt_register_type_code(token="BT-", folder=None) is None
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_register_conflict_selects_existing(_mock_ready):
+    conn = MagicMock()
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = None
+    select_result = MagicMock()
+    select_result.fetchone.return_value = ("vt-existing", "BT-CARS")
+    conn.execute.side_effect = [insert_result, select_result]
+
+    code, vehicle_type_id = register_bt_csv_vehicle_type(conn, type_code="BT-CARS")
+    assert code == "BT-CARS"
+    assert vehicle_type_id == "vt-existing"
+    assert conn.execute.call_count == 2
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_register_conflict_missing_existing_raises(_mock_ready):
+    conn = MagicMock()
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = None
+    select_result = MagicMock()
+    select_result.fetchone.return_value = None
+    conn.execute.side_effect = [insert_result, select_result]
+
+    with pytest.raises(RuntimeError, match="Could not register or load"):
+        register_bt_csv_vehicle_type(conn, type_code="BT-GONE")
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_canonicalize_empty_and_none(_mock_ready):
+    conn = MagicMock()
+    assert canonicalize_types_for_storage(conn, None) is None
+    assert canonicalize_types_for_storage(conn, []) is None
+    assert canonicalize_types_for_storage(conn, ["", "  "]) is None
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_canonicalize_unresolved_token_kept(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = []
+    conn.execute.return_value = load_result
+
+    out = canonicalize_types_for_storage(conn, ["CUSTOM-TYPE"])
+    assert out == ["CUSTOM-TYPE"]
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_set_default_from_object_name_when_folder_missing(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-cars", "BT-CARS", "Cars", ["CARS"]),
+    ]
+    conn.execute.return_value = load_result
+
+    resolver = VehicleTypeResolver(conn)
+    resolver.set_default_from_object_name("not-a-manual-count-path.bin")
+    assert resolver._default_folder_entry is None
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_resolve_via_csv_folder_code_when_title_missing(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    # type_code cached, but no manual_count_folder / title alias registered
+    load_result.fetchall.return_value = [
+        ("vt-custom", "BT-CUSTOM", None, None),
+    ]
+    conn.execute.return_value = load_result
+
+    resolver = VehicleTypeResolver(conn)
+    types, vt_id = resolver.resolve(
+        {"types": ["UNKNOWN"], "manual_count_folder": "Custom"},
+    )
+    assert types == ["BT-CUSTOM"]
+    assert vt_id == "vt-custom"
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_resolve_uses_default_folder_entry(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-cars", "BT-CARS", "Cars", ["CARS"]),
+    ]
+    conn.execute.return_value = load_result
+
+    resolver = VehicleTypeResolver(conn)
+    resolver.set_default_from_object_name("Manual-counts/Cars/26-430064 Cars-001.csv")
+    types, vt_id = resolver.resolve({"types": ["NOT-IN-CACHE"]})
+    assert types == ["BT-CARS"]
+    assert vt_id == "vt-cars"
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_resolve_types_none_derives_from_folder(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-buses", "BT-BUSES", "Buses", ["BUSES"]),
+    ]
+    conn.execute.return_value = load_result
+
+    resolver = VehicleTypeResolver(conn)
+    types, vt_id = resolver.resolve(
+        {"types": None, "manual_count_folder": "Buses"},
+    )
+    assert types == ["BT-BUSES"]
+    assert vt_id == "vt-buses"
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_auto_register_skips_when_no_derivable_code(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = []
+    conn.execute.return_value = load_result
+
+    resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
+    types, vt_id = resolver.resolve({"types": ["BT-"]})
+    assert types == ["BT-"]
+    assert vt_id is None
+    # Only the initial dim_vehicle_type load — no INSERT
+    assert conn.execute.call_count == 1
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_auto_register_prefers_folder_over_fhwa_token(_mock_ready):
+    """FHWA tokens are skipped for registration; folder drives the BT code instead."""
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = []
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = ("vt-cars", "BT-CARS")
+    conn.execute.side_effect = [load_result, insert_result]
+
+    resolver = VehicleTypeResolver(conn, auto_register_bt_csv=True)
+    types, vt_id = resolver.resolve(
+        {"types": ["FHWA3"], "manual_count_folder": "Cars"},
+    )
+    assert types == ["BT-CARS"]
+    assert vt_id == "vt-cars"
+
+
+@patch("app.services.vehicle_type_lookup.ensure_vehicle_types_ready", return_value=0)
+def test_attach_vehicle_type_with_and_without_resolver(_mock_ready):
+    conn = MagicMock()
+    load_result = MagicMock()
+    load_result.fetchall.return_value = [
+        ("vt-cars", "BT-CARS", "Cars", ["CARS"]),
+    ]
+    conn.execute.return_value = load_result
+
+    resolver = VehicleTypeResolver(conn)
+    types, vt_id = attach_vehicle_type(
+        conn,
+        {"types": ["BT-CARS"]},
+        resolver=resolver,
+    )
+    assert types == ["BT-CARS"]
+    assert vt_id == "vt-cars"
+
+    # One-off path constructs its own resolver
+    conn2 = MagicMock()
+    load2 = MagicMock()
+    load2.fetchall.return_value = [
+        ("vt-cars", "BT-CARS", "Cars", ["CARS"]),
+    ]
+    conn2.execute.return_value = load2
+    types2, vt_id2 = attach_vehicle_type(
+        conn2,
+        {"types": ["BT-CARS"]},
+        object_name="Manual-counts/Cars/26-430064 Cars-001.csv",
+    )
+    assert types2 == ["BT-CARS"]
+    assert vt_id2 == "vt-cars"
