@@ -7,10 +7,15 @@ import binascii
 import csv
 from pathlib import Path
 
-from app.bt.bt_parse import find_unparseable_time_rows, parse_csv_for_plot
+from app.bt.bt_parse import (
+    find_non_numeric_count_cells,
+    find_unparseable_time_rows,
+    parse_csv_for_plot,
+)
 
 _BINARY_SCAN_BYTES = 65536
 _MAX_REPORTED_TIME_ROWS = 5
+_MAX_REPORTED_COUNT_CELLS = 5
 
 
 def _binary_corruption_message(file_bytes: bytes) -> str | None:
@@ -45,6 +50,45 @@ def invalid_time_format_warnings(file_bytes: bytes) -> list[str]:
     ]
 
 
+def non_numeric_count_warnings(file_bytes: bytes) -> list[str]:
+    """Warn about count cells that hold special characters or plain text.
+
+    Plotting writes these cells as NULL, so nothing in tbl_job_trans shows that a count
+    was dropped. The upload screen has to report them from the file itself.
+    """
+    try:
+        cells = find_non_numeric_count_cells(file_bytes)
+    except (UnicodeDecodeError, csv.Error):
+        return []
+    if not cells:
+        return []
+
+    warnings: list[str] = []
+    for kind, label in (
+        ("special_characters", "special characters"),
+        ("non_numeric", "non-numeric text"),
+    ):
+        matched = [cell for cell in cells if cell["kind"] == kind]
+        if not matched:
+            continue
+        samples = [
+            f"line {cell['line']} {cell['column']}: {cell['value']}"
+            for cell in matched[:_MAX_REPORTED_COUNT_CELLS]
+        ]
+        more = len(matched) - len(samples)
+        suffix = f" (+{more} more)" if more > 0 else ""
+        warnings.append(
+            f"{len(matched)} count cell(s) contain {label} and will not be stored "
+            f"in the database — {', '.join(samples)}{suffix}."
+        )
+    return warnings
+
+
+def upload_content_warnings(file_bytes: bytes) -> list[str]:
+    """Non-blocking findings for data the plot silently drops."""
+    return [*invalid_time_format_warnings(file_bytes), *non_numeric_count_warnings(file_bytes)]
+
+
 def validate_manual_count_csv_bytes(
     file_bytes: bytes,
     *,
@@ -54,8 +98,8 @@ def validate_manual_count_csv_bytes(
     Returns (ok, errors, row_count).
 
     Pre-upload check: corruption only (binary, UTF-8, malformed CSV syntax).
-    Unplottable data (invalid TIME, no count rows) does not block the upload; it is
-    reported separately by invalid_time_format_warnings().
+    Unplottable data (invalid TIME, special characters, non-numeric counts) does not
+    block the upload; it is reported separately by upload_content_warnings().
     """
     name = Path(object_name).name
     if not name.lower().endswith(".csv"):

@@ -25,7 +25,7 @@ from app.bt.bt_paths import (
 )
 from app.bt.bt_upload_validate import (
     decode_validation_b64,
-    invalid_time_format_warnings,
+    upload_content_warnings,
     validate_manual_count_csv_bytes,
 )
 from app.bt.bt_validate import validate_job_trans_batch
@@ -202,7 +202,10 @@ class ValidateCsvResult(BaseModel):
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(
         default_factory=list,
-        description="Non-blocking findings, e.g. rows skipped for an invalid TIME format",
+        description=(
+            "Non-blocking findings for data the plot drops: invalid TIME rows, "
+            "special-character cells, non-numeric count cells"
+        ),
     )
     row_count: int = 0
     truncated: bool = False
@@ -455,7 +458,7 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                 object_name=name,
                 ok=ok,
                 errors=errors,
-                warnings=invalid_time_format_warnings(raw) if ok else [],
+                warnings=upload_content_warnings(raw) if ok else [],
                 row_count=row_count,
                 truncated=item.truncated,
             )

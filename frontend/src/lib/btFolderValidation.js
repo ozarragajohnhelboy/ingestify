@@ -408,7 +408,7 @@ export function formatCsvWarningsAlert(data) {
   const more = flagged.length > 5 ? `\n(+${flagged.length - 5} more)` : "";
   return {
     severity: "warning",
-    summary: `${flagged.length} manual-count CSV file(s) contain rows with an invalid TIME format. Those rows are skipped and will not be stored in the database.`,
+    summary: `${flagged.length} manual-count CSV file(s) contain values that cannot be plotted (invalid TIME format, special characters, or non-numeric counts). Those rows and cells are skipped and will not be stored in the database.`,
     technical: `${lines.join("\n")}${more}`,
   };
 }

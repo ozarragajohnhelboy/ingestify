@@ -1,5 +1,7 @@
 ﻿from app.bt.bt_upload_validate import (
     invalid_time_format_warnings,
+    non_numeric_count_warnings,
+    upload_content_warnings,
     validate_manual_count_csv_bytes,
 )
 
@@ -75,6 +77,53 @@ TIME,NL,NT
 
 def test_invalid_time_format_warnings_silent_for_valid_file() -> None:
     assert invalid_time_format_warnings(VALID_CSV) == []
+
+
+SPECIAL_AND_TEXT_CSV = b"""Location,start
+Test,01/01/2024
+TIME,NL,NT
+01/01/2024 08:00,1,@
+01/01/2024 08:15,abc,3
+"""
+
+
+def test_non_numeric_count_warnings_separates_special_characters_from_text() -> None:
+    """DEV-150 / non-numeric strings: both are stored as NULL, so upload must report them."""
+    warnings = non_numeric_count_warnings(SPECIAL_AND_TEXT_CSV)
+
+    assert len(warnings) == 2
+    special, non_numeric = warnings
+    assert "special characters" in special
+    assert "line 4 NT: @" in special
+    assert "non-numeric text" in non_numeric
+    assert "line 5 NL: abc" in non_numeric
+
+
+def test_non_numeric_count_warnings_do_not_block_the_upload() -> None:
+    ok, errors, row_count = validate_manual_count_csv_bytes(
+        SPECIAL_AND_TEXT_CSV, object_name=OBJECT_NAME
+    )
+
+    assert ok is True
+    assert errors == []
+    assert row_count > 0
+
+
+def test_non_numeric_count_warnings_silent_for_valid_file() -> None:
+    assert non_numeric_count_warnings(VALID_CSV) == []
+
+
+def test_upload_content_warnings_combines_time_and_count_findings() -> None:
+    mixed = b"""Location,start
+Test,01/01/2024
+TIME,NL,NT
+01/01/2024 08:00,1,#
+not-a-date,3,4
+"""
+    warnings = upload_content_warnings(mixed)
+
+    assert any("invalid TIME format" in warning for warning in warnings)
+    assert any("special characters" in warning for warning in warnings)
 
 
 def test_validate_manual_count_csv_binary_corrupt() -> None:

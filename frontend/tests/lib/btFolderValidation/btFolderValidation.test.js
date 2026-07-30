@@ -295,6 +295,26 @@ describe("formatCsvWarningsAlert", () => {
     expect(alert.technical).toContain("25-140415 Bikes-001.csv");
   });
 
+  it("reports special-character and non-numeric count cells", () => {
+    const alert = formatCsvWarningsAlert({
+      results: [
+        {
+          object_name: "Cars/26-430064 Cars-001.csv",
+          ok: true,
+          warnings: [
+            "1 count cell(s) contain special characters and will not be stored in the database — line 4 NT: @.",
+            "1 count cell(s) contain non-numeric text and will not be stored in the database — line 5 NL: abc.",
+          ],
+        },
+      ],
+    });
+    expect(alert.severity).toBe("warning");
+    expect(alert.summary).toMatch(/special characters/);
+    expect(alert.summary).toMatch(/non-numeric/);
+    expect(alert.technical).toContain("line 4 NT: @");
+    expect(alert.technical).toContain("line 5 NL: abc");
+  });
+
   it("returns null when nothing is flagged", () => {
     expect(formatCsvWarningsAlert(null)).toBeNull();
     expect(

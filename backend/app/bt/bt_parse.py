@@ -804,6 +804,45 @@ def iter_manual_count_csv_cells(
     return cells
 
 
+_SPECIAL_CHAR_RE = re.compile(r"[^0-9A-Za-z\s]")
+
+
+def find_non_numeric_count_cells(file_bytes: bytes) -> list[dict[str, Any]]:
+    """Count cells that are not numbers, split into special-character and text values.
+
+    Plotting stores these as NULL, so the count they carry is lost without any trace
+    in tbl_job_trans. "kind" separates ``@``/``#``/``%`` style cells from plain words.
+    """
+    issues: list[dict[str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+    for (
+        line_no,
+        time_str,
+        _interval_start,
+        movement_key,
+        source_cell,
+        _merged_row,
+        _headers,
+    ) in iter_manual_count_csv_cells(file_bytes):
+        text = count_cell_text(source_cell)
+        if not text or classify_count_cell(source_cell) != "invalid":
+            continue
+        key = (line_no, movement_key)
+        if key in seen:
+            continue
+        seen.add(key)
+        issues.append(
+            {
+                "line": line_no,
+                "time": time_str,
+                "column": movement_key,
+                "value": text,
+                "kind": "special_characters" if _SPECIAL_CHAR_RE.search(text) else "non_numeric",
+            }
+        )
+    return issues
+
+
 def find_unknown_count_column_headers(file_bytes: bytes) -> list[str]:
     """Column headers after TIME that are not plottable TMC/peds movements (e.g. A+B)."""
     return [str(item.get("column") or "").strip() for item in find_unknown_count_column_issues(file_bytes) if item.get("column")]
