@@ -125,3 +125,17 @@ def test_embedded_image_hash_is_unique_per_sheet() -> None:
     images = extract_workbook_embedded_images("report.xlsx", payload)
     hashes = [embedded_image_hash(image) for image in images]
     assert len(hashes) == len(set(hashes))
+
+
+def test_extract_workbook_embedded_images_real_drone_fixture() -> None:
+    from pathlib import Path
+
+    path = Path(r"C:\Users\nds-25217\Documents\MS3\J.L. Long Middle School_6116 Reiger Ave - 053.xlsx")
+    if not path.is_file():
+        return
+    images = extract_workbook_embedded_images(path.name, path.read_bytes())
+    assert len(images) == 1
+    assert images[0].sheet_name == "26-470021"
+    assert images[0].extension == ".jpg"
+    assert images[0].payload
+    assert len(images[0].payload) > 1000

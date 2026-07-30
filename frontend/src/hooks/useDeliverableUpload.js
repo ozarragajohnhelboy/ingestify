@@ -84,7 +84,6 @@ function applyDetectResult(item, row) {
   }
   const summaryParts = [
     row.file_role === "asset" ? "Project asset" : row.deliv_type_name,
-    row.file_role === "primary" ? row.extractor_id : null,
     row.file_role === "primary" ? row.parsed_format : null,
     row.detect_note,
   ].filter(Boolean);

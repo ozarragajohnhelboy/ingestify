@@ -325,15 +325,10 @@ def register_supplemental_file(
                 "error": "Invalid parent_trans_id for supplemental file.",
             }
         parent = db.get(DimJobTrans, parent_id)
-        if not parent or parent.source != DELIVERABLE_SOURCE:
-            return {
-                "ok": False,
-                "uploaded_filename": name,
-                "size_bytes": len(payload),
-                "file_role": "asset",
-                "error": f"No deliverable upload found for parent_trans_id={parent_id}.",
-            }
-        proj_id = parent.proj_id
+        if parent and parent.source == DELIVERABLE_SOURCE:
+            proj_id = parent.proj_id
+        else:
+            parent_id = None
 
     if proj_id is None:
         resolved_project = project_code or parse_project_code(name)
@@ -396,6 +391,21 @@ def register_supplemental_file(
         "etl_status": "loaded",
         "file_hash_sha256": file_hash,
     }
+
+
+def _append_embedded_asset_summary(row: dict[str, Any], embedded_assets: list[dict[str, Any]]) -> None:
+    if not embedded_assets:
+        return
+    row["embedded_assets"] = embedded_assets
+    saved = [asset for asset in embedded_assets if asset.get("ok")]
+    row["embedded_asset_count"] = len(saved)
+    failed = [asset for asset in embedded_assets if not asset.get("ok")]
+    if failed:
+        row["embedded_asset_errors"] = [str(asset.get("error") or "Unknown error") for asset in failed]
+        if row.get("ok"):
+            message = row.get("etl_message") or ""
+            suffix = f"Embedded image save failed for {len(failed)} file(s)."
+            row["etl_message"] = f"{message} {suffix}".strip() if message else suffix
 
 
 def register_workbook_embedded_images(
@@ -539,9 +549,7 @@ def plot_deliverable_files(
                 workbook_payload=payload,
                 created_by=created_by,
             )
-            if embedded_assets:
-                row["embedded_assets"] = embedded_assets
-                row["embedded_asset_count"] = sum(1 for asset in embedded_assets if asset.get("ok"))
+            _append_embedded_asset_summary(row, embedded_assets)
             results_by_index[index] = row
             primary_results.append(row)
             continue
@@ -584,9 +592,7 @@ def plot_deliverable_files(
                 workbook_payload=payload,
                 created_by=created_by,
             )
-            if embedded_assets:
-                asset_row["embedded_assets"] = embedded_assets
-                asset_row["embedded_asset_count"] = sum(1 for asset in embedded_assets if asset.get("ok"))
+            _append_embedded_asset_summary(asset_row, embedded_assets)
         results_by_index[index] = asset_row
 
     for index, filename, payload, file_project, file_location in asset_jobs:

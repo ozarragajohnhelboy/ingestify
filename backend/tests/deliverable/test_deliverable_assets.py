@@ -96,6 +96,27 @@ def test_register_supplemental_file_invalid_parent_trans_id() -> None:
     assert "parent_trans_id" in result["error"]
 
 
+def test_register_supplemental_file_falls_back_to_project_when_parent_missing(monkeypatch) -> None:
+    proj_id = uuid.uuid4()
+    monkeypatch.setattr(deliverable_store, "ensure_deliv_proj_id", lambda *_a, **_k: proj_id)
+
+    db = _db_with_no_duplicate()
+    db.get.return_value = None
+    result = deliverable_store.register_supplemental_file(
+        db,
+        parent_trans_id=str(uuid.uuid4()),
+        project_code="26-470021",
+        filename="report__Day_1__embedded_1.jpg",
+        payload=b"png-bytes",
+        created_by="tester",
+    )
+
+    assert result["ok"] is True
+    assert result["project_id"] == str(proj_id)
+    assert result["ingest_id"] is None
+    db.add.assert_called_once()
+
+
 def test_get_deliverable_asset_rejects_bad_uuid() -> None:
     db = MagicMock()
     with pytest.raises(Exception):
