@@ -77,6 +77,32 @@ describe("parseDeliverableIdsFromFileName", () => {
     });
   });
 
+  it("parses standalone location id from dash suffix without project code", () => {
+    expect(
+      parseDeliverableIdsFromFileName(
+        "J.L. Long Middle School_6116 Reiger Ave - 053.xlsx",
+      ),
+    ).toEqual({ projectId: "", locationId: "053" });
+    expect(parseDeliverableIdsFromFileName("#2025-90 Anita Street & Matilda Street-012.xlsx")).toEqual({
+      projectId: "",
+      locationId: "012",
+    });
+    expect(parseDeliverableIdsFromFileName("Coles Manor Pl_NO N Carroll Ave-005.xls")).toEqual({
+      projectId: "",
+      locationId: "005",
+    });
+  });
+
+  it("does not confuse street numbers with location id when dash suffix exists", () => {
+    expect(
+      parseDeliverableIdsFromFileName("J.L. Long Middle School_6116 Reiger Ave - 053.xlsx").locationId,
+    ).toBe("053");
+    expect(parseDeliverableIdsFromFileName("6116 Reiger Ave.xlsx")).toEqual({
+      projectId: "",
+      locationId: "",
+    });
+  });
+
   it("parses alphanumeric project ids with optional location", () => {
     expect(parseDeliverableIdsFromFileName("26-NYS720-12 Peak.xlsx")).toEqual({
       projectId: "26-NYS720",
