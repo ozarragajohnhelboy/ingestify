@@ -500,18 +500,9 @@ export function useMcAnalyticsData(analyticsRows, options = {}) {
       return !rowTransId || rowTransId === activeTransId;
     });
   }, [activeTransId, normalizedRows]);
-  const qualityRows = useMemo(() => {
-    const source = activeFile?.rows ?? [];
-    const prepared = source.map((row) => ({
-      ...row,
-      interval_start: row.interval_start ? stripIntervalTimezone(row.interval_start) : row.interval_start,
-    }));
-    if (!activeTransId) return prepared;
-    return prepared.filter((row) => {
-      const rowTransId = String(row?.__sourceTransId || row?.source_trans_id || row?.run_trans_id || "").trim();
-      return !rowTransId || rowTransId === activeTransId;
-    });
-  }, [activeFile, activeTransId]);
+  // Data quality / interval coverage must use the same GMT+8→UTC normalization as charts
+  // so Explorer matches post-upload analytics (strip-only kept +08:00 wall digits and invented a day).
+  const qualityRows = rawRows;
   const fileHasDirectionToken = useMemo(
     () => hasDirectionTokenInFileName(activeFile?.fileName),
     [activeFile?.fileName],
