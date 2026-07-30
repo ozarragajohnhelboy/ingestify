@@ -9,7 +9,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
-from xml.etree import ElementTree as ET
+from defusedxml.ElementTree import ParseError, fromstring as _xml_fromstring
 
 _OOXML_EXTENSIONS = {".xlsx", ".xlsm", ".xltx", ".xltm"}
 _LEGACY_XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -100,8 +100,8 @@ def _local_xml_tag(tag: str) -> str:
 
 def _relationship_targets(rels_xml: bytes, rel_type_suffix: str) -> list[str]:
     try:
-        root = ET.fromstring(rels_xml)
-    except ET.ParseError:
+        root = _xml_fromstring(rels_xml)
+    except ParseError:
         return []
     targets: list[str] = []
     for rel in root:
@@ -133,7 +133,7 @@ def _ooxml_sheet_media_map(payload: bytes) -> dict[str, list[str]]:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             names = set(archive.namelist())
             workbook_xml = archive.read("xl/workbook.xml")
-            workbook_root = ET.fromstring(workbook_xml)
+            workbook_root = _xml_fromstring(workbook_xml)
             sheet_rid_to_name: dict[str, str] = {}
             for node in workbook_root.iter():
                 if _local_xml_tag(node.tag) != "sheet":
@@ -145,7 +145,7 @@ def _ooxml_sheet_media_map(payload: bytes) -> dict[str, list[str]]:
 
             workbook_rels = archive.read("xl/_rels/workbook.xml.rels")
             sheet_member_to_name: dict[str, str] = {}
-            for rel in ET.fromstring(workbook_rels):
+            for rel in _xml_fromstring(workbook_rels):
                 if _local_xml_tag(rel.tag) != "Relationship":
                     continue
                 rel_id = str(rel.attrib.get("Id") or "").strip()
