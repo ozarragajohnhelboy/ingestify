@@ -24,6 +24,7 @@ from app.services.vehicle_type_constants import vehicle_type_code_from_worksheet
 _SKIP_SHEET_NAMES = {"totals", "summary", "cover", "instructions", "readme", "lookups"}
 _DATE_ALIASES = {"date", "study_date", "study date"}
 _TIME_ALIASES = {"time", "clock", "start_time", "start time"}
+_DIRECTION_ROW_RE = re.compile(r"direction\s*\d*\s*[-–—:]?\s*", re.I)
 
 
 def _norm(h: str) -> str:
@@ -120,6 +121,38 @@ def _preamble_label_value(sheet: TableSheet, *labels: str) -> str | None:
             if text:
                 return text
     return None
+
+
+def _direction_by_header_from_preamble(sheet: TableSheet) -> dict[str, str]:
+    """Map wide count headers to EB/WB/NB/SB using the direction row above headers."""
+    headers = list(sheet.headers or [])
+    if not headers or not sheet.preamble_rows:
+        return {}
+
+    mapping: dict[str, str] = {}
+    best_hits = 0
+    for row in reversed(sheet.preamble_rows[-6:]):
+        cells = list(row or [])
+        if not cells:
+            continue
+        row_map: dict[str, str] = {}
+        hits = 0
+        for idx, header in enumerate(headers):
+            if idx >= len(cells):
+                continue
+            text = str(cells[idx] or "").strip()
+            if not text:
+                continue
+            token = movement_token_from_text(text)
+            if not token:
+                continue
+            if _DIRECTION_ROW_RE.search(text) or token in {"NB", "SB", "EB", "WB"}:
+                row_map[header] = token
+                hits += 1
+        if hits > best_hits:
+            mapping = row_map
+            best_hits = hits
+    return mapping
 
 
 def _resolve_row_timestamp(
@@ -400,6 +433,7 @@ class ConfigDrivenExtractor:
         speed_col = _find_col(sheet.headers, ["speed", "speed_mph", "speed (mph)"])
         notes_col = _find_col(sheet.headers, ["notes", "note", "comment"])
         wide_cols = self._resolve_wide_columns(sheet.headers, cols)
+        direction_by_header = _direction_by_header_from_preamble(sheet)
 
         # Fill metadata from the first sheet that yields usable sample values
         if meta.project_id is None and sheet.rows:
@@ -458,6 +492,11 @@ class ConfigDrivenExtractor:
                         obs.direction = row.get(direction_col) or None
                     if lane_col and not obs.lane:
                         obs.lane = row.get(lane_col) or None
+                    header_direction = direction_by_header.get(header)
+                    if header_direction and not obs.movement:
+                        obs.movement = header_direction
+                    if header_direction and not obs.direction:
+                        obs.direction = header_direction
                     if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
                         continue
                     sync_obs_movement(obs)
@@ -604,13 +643,31 @@ class ConfigDrivenExtractor:
             or pick(cols.project_id)
             or project_hint
         )
-        meta.station_id = _preamble_label_value(sheet, "location id", "location_id") or pick(cols.station_id)
+        meta.station_id = (
+            _preamble_label_value(sheet, "location id", "location_id", "segment id", "segment_id")
+            or pick(cols.station_id)
+        )
+        meta.segment_id = _preamble_label_value(sheet, "segment id", "segment_id") or meta.segment_id
         meta.intersection_int_id = pick(cols.intersection_int_id)
-        meta.location_on = _preamble_label_value(sheet, "location") or pick(cols.location_on)
+        meta.location_on = (
+            _preamble_label_value(
+                sheet,
+                "location1 (on)",
+                "location (on)",
+                "location_on",
+                "location",
+            )
+            or pick(cols.location_on)
+        )
+        meta.location_from = _preamble_label_value(sheet, "location2 (from)", "location from") or meta.location_from
+        meta.location_to = _preamble_label_value(sheet, "location3 (to)", "location to") or meta.location_to
+        interval_raw = (
+            _preamble_label_value(sheet, "interval (min)", "interval_min", "interval_minutes")
+            or pick(cols.interval_min)
+        )
         dtype = pick(cols.deliverable_type)
         if dtype:
             meta.deliverable_type = dtype
-        interval_raw = pick(cols.interval_min)
         if interval_raw:
             try:
                 meta.interval_min = int(float(interval_raw))

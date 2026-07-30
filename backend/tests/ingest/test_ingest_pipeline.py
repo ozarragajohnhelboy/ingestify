@@ -866,7 +866,7 @@ def test_nds_class_volume_keeps_15min_class_bins() -> None:
     assert dataset2.metadata.extras.get("granularity") == "15-minute"
 
 
-def test_nds_origin_destination_fills_entry_exit_movement() -> None:
+def test_la_od_peds_bikes_fills_entry_exit_movement() -> None:
     """DEV-146: OD bikes/peds trips must plot entry_name / exit_name / movement."""
     from datetime import datetime, time
 
@@ -993,9 +993,9 @@ def test_nds_origin_destination_fills_entry_exit_movement() -> None:
     dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-540008")
 
     assert detected["ok"] is True
-    assert detected["extractor_id"] == "nds_origin_destination"
-    assert extractor_id == "nds_origin_destination"
-    assert confidence >= 0.9
+    assert detected["extractor_id"] == "la_od_peds_bikes"
+    assert extractor_id == "la_od_peds_bikes"
+    assert confidence >= 0.55
     assert len(dataset.observations) == 3
     assert {o.vehicle_class for o in dataset.observations} == {"BT-BIKES", "BT-PEDS"}
 
@@ -1006,3 +1006,200 @@ def test_nds_origin_destination_fills_entry_exit_movement() -> None:
     assert facts[1][2] == "EB"
     assert facts[2] == ("W", "W", "W-W")
     assert all(entry and exit_ and movement for entry, exit_, movement in facts)
+
+
+def test_ms3_ped_crosswalk_extracts_nsew_interval_counts() -> None:
+    """MS3 school-zone crosswalk workbooks: Students by 5 min + N/S/E/W crosswalk columns."""
+    from datetime import datetime
+
+    from openpyxl import Workbook
+
+    from app.count_data.lookups import resolve_fact_movement_fields
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Students by 5 min"
+    ws.append(["PEDESTRIAN* CROSSWALK COUNTS"])
+    ws.append([None])
+    ws.append(["*Children walking alone (do not include adults or kids with adults)"])
+    ws.append(["LOCATION#:", "Matilda St & Anita St", None, None, None, None, "Counted By"])
+    ws.append(["NORTH / SOUTH:", "Matilda St", None, None, None, None, "DATE:", None, None, datetime(2026, 2, 17)])
+    ws.append(["EAST / WEST:", "Anita St", None, None, None, None, "VICINITY:"])
+    ws.append(["Notes"])
+    ws.append([None])
+    ws.append([None])
+    ws.append([None, None, "NORTHBOUND", None, None, "SOUTHBOUND", None, None, "EASTBOUND", None, None, "WESTBOUND"])
+    ws.append(["DIRECTION:", None, "NORTHERN CROSSWALK", None, None, "SOUTHERN CROSSWALK", None, None, "EASTERN CROSSWALK", None, None, "WESTERN CROSSWALK", None, None, "TOTALS"])
+    ws.append(["00:00 - 00:05", None, 0, None, None, 1, None, None, 2, None, None, 3, None, None, 6])
+    ws.append(["00:05 - 00:10", None, 4, None, None, 0, None, None, 0, None, None, 1, None, None, 5])
+    ws.append(["07:30 - 07:35", None, 10, None, None, 0, None, None, 5, None, None, 0, None, None, 15])
+    ws.append(["VOLUME STATS:", None, "NORTHERN CROSSWALK", None, None, "SOUTHERN CROSSWALK"])
+    ws.append(["TOTAL:", None, 14, None, None, 1])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("ms3-crosswalk.xlsx", buf.getvalue())
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "ms3_ped_crosswalk"
+
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="2025-90")
+    assert extractor_id == "ms3_ped_crosswalk"
+    assert confidence >= 0.55
+    assert dataset.metadata.deliverable_type == "Bikes and Peds"
+    assert dataset.metadata.interval_min == 5
+
+    by_movement = {}
+    for obs in dataset.observations:
+        by_movement.setdefault(obs.movement, []).append(float(obs.value))
+
+    assert set(by_movement) == {"NB", "SB", "EB", "WB"}
+    assert all(o.vehicle_class == "BT-PEDS" for o in dataset.observations)
+    assert sum(by_movement["NB"]) == 14.0
+    assert sum(by_movement["SB"]) == 1.0
+    assert sum(by_movement["EB"]) == 7.0
+    assert sum(by_movement["WB"]) == 4.0
+
+    morning = [o for o in dataset.observations if o.obs_timestamp.hour == 7 and o.obs_timestamp.minute == 30]
+    assert {o.movement: float(o.value) for o in morning} == {
+        "NB": 10.0,
+        "SB": 0.0,
+        "EB": 5.0,
+        "WB": 0.0,
+    }
+
+    for obs in dataset.observations:
+        entry_name, exit_name, movement = resolve_fact_movement_fields(obs)
+        assert movement
+        assert entry_name
+        assert exit_name
+
+
+def test_ms3_ped_crosswalk_real_fixture() -> None:
+    """Regression: Anita St & Matilda St MS3 workbook is detected and parsed."""
+    from pathlib import Path
+
+    path = Path(r"C:\Users\nds-25217\Documents\MS3\#2025-90 Anita Street & Matilda Street-012.xlsx")
+    if not path.is_file():
+        return
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(path.name, path.read_bytes())
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "ms3_ped_crosswalk"
+
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="2025-90")
+    assert extractor_id == "ms3_ped_crosswalk"
+    assert dataset.metadata.deliverable_type == "Bikes and Peds"
+    assert dataset.metadata.study_date is not None
+    assert dataset.metadata.study_date.date().isoformat() == "2026-02-17"
+    assert {o.movement for o in dataset.observations} <= {"NB", "SB", "EB", "WB"}
+    assert all(o.worksheet == "Students by 5 min" for o in dataset.observations)
+
+
+def test_nds_volume_am_pm_period_skips_aggregates() -> None:
+    """NDS VOLUME Day 1 layout: AM/PM Period 15-min blocks; skip hourly Data tabs."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    vol = wb.active
+    vol.title = "Day 1"
+    vol.append(["Prepared by National Data & Surveying Services"])
+    vol.append(["VOLUME"])
+    vol.append(["Coles Manor Pl N/O N Carroll Ave"])
+    vol.append(["Day:", "Tuesday", None, None, None, None, None, None, None, None, None, None, None, None, None, None, "City:", "Dallas"])
+    vol.append(["Date:", datetime(2026, 1, 20), None, None, None, None, None, None, None, None, None, None, None, None, None, None, "Project #:", "TX26_470016_001"])
+    vol.append([])
+    vol.append(["DAILY TOTALS", None, None, None, None, None, None, "NB", "SB", "EB", "WB", "Total"])
+    vol.append([None, None, None, None, None, None, None, 508, 539, 0, 0, 1047])
+    vol.append([])
+    header = [None] * 23
+    header[0] = "AM Period"
+    header[1] = "NB"
+    header[3] = "SB"
+    header[5] = "EB"
+    header[7] = "WB"
+    header[9] = "TOTAL"
+    header[12] = "PM Period"
+    header[14] = "NB"
+    header[16] = "SB"
+    header[18] = "EB"
+    header[20] = "WB"
+    header[22] = "TOTAL"
+    vol.append(header)
+    row1 = [None] * 23
+    row1[0] = time(0, 0)
+    row1[1] = 5
+    row1[3] = 0
+    row1[12] = time(12, 0)
+    row1[14] = 9
+    row1[16] = 5
+    vol.append(row1)
+    row2 = [None] * 23
+    row2[0] = time(0, 15)
+    row2[1] = 3
+    row2[3] = 1
+    row2[12] = time(12, 15)
+    row2[14] = 7
+    row2[16] = 5
+    vol.append(row2)
+    vol.append(["TOTALS"])
+
+    data = wb.create_sheet("Data")
+    data.append([None, "NB", "SB", "EB", "WB"])
+    data.append([time(0, 0), 14, 4, None, None])  # hourly rollup — must not be ingested
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("coles-manor-volume.xlsx", buf.getvalue())
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "nds_adt_speed"
+
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-470016")
+    assert extractor_id == "nds_adt_speed"
+    assert confidence >= 0.9
+    assert dataset.metadata.deliverable_type == "ATR Volume"
+    assert dataset.metadata.interval_min == 15
+    assert dataset.metadata.study_date is not None
+    assert dataset.metadata.study_date.date().isoformat() == "2026-01-20"
+    assert dataset.metadata.extras.get("worksheets") == ["Day 1"]
+
+    by_key = {(o.obs_timestamp.hour, o.obs_timestamp.minute, o.movement): float(o.value) for o in dataset.observations}
+    assert by_key[(0, 0, "NB")] == 5.0
+    assert by_key[(0, 0, "SB")] == 0.0
+    assert by_key[(12, 0, "NB")] == 9.0
+    assert by_key[(12, 15, "SB")] == 5.0
+    assert 14 not in {float(o.value) for o in dataset.observations}
+    assert 1047 not in {float(o.value) for o in dataset.observations}
+    assert all(o.worksheet == "Day 1" for o in dataset.observations)
+    assert all(o.metric == "Volume Count" for o in dataset.observations)
+
+
+def test_nds_volume_am_pm_period_real_fixture() -> None:
+    """Regression: Coles Manor Pl legacy .xls volume workbook."""
+    from pathlib import Path
+
+    path = Path(r"C:\Users\nds-25217\Documents\MS3\Coles Manor Pl_NO N Carroll Ave-005.xls")
+    if not path.is_file():
+        return
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read(path.name, path.read_bytes())
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "nds_adt_speed"
+
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="26-470016")
+    assert extractor_id == "nds_adt_speed"
+    assert dataset.metadata.deliverable_type == "ATR Volume"
+    assert dataset.metadata.interval_min == 15
+    assert dataset.metadata.extras.get("worksheets") == ["Day 1"]
+    assert len({o.obs_timestamp for o in dataset.observations}) == 96
+    assert {o.movement for o in dataset.observations} <= {"NB", "SB", "EB", "WB"}
+    assert 1047 not in {float(o.value) for o in dataset.observations}

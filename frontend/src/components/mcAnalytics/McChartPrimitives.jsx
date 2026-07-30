@@ -135,6 +135,27 @@ export function GapGradientDef({ id, d: dark }) {
   );
 }
 
+/** Diagonal stripe pattern for missing-interval bands (matches GapBadge / legend). */
+export function GapStripePatternDef({ id, d: dark }) {
+  const stripe = dark ? "rgba(148,163,184,0.45)" : "rgba(100,116,139,0.4)";
+  const bg = dark ? "rgba(148,163,184,0.14)" : "rgba(148,163,184,0.12)";
+  return (
+    <pattern id={id} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="8" height="8" fill={bg} />
+      <rect width="3" height="8" fill={stripe} />
+    </pattern>
+  );
+}
+
+/** Soft fill + no dashed outline — avoids the “disconnected vertical lines” box look. */
+export function gapBandProps(d, patternId) {
+  return {
+    fill: patternId ? `url(#${patternId})` : (d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"),
+    stroke: "none",
+    ifOverflow: "extendDomain",
+  };
+}
+
 export function formatChartValue(value) {
   if (value == null || !Number.isFinite(Number(value))) return "";
   const n = Number(value);

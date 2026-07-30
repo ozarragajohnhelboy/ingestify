@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 
 from app.bt.bt_parse import parse_location_index
@@ -81,10 +82,37 @@ def study_date_from_matrix(matrix: list[list[Any]]) -> date | None:
 
 
 def location_index_from_filename(filename: str) -> str | None:
-    trailing = re.search(r"-\s*(\d{3})\b", str(filename or ""))
-    if trailing:
-        return trailing.group(1)
-    return parse_location_index(filename)
+    """Infer a 3-digit location index from common deliverable filename patterns."""
+    stem = Path(str(filename or "")).stem
+    if not stem:
+        return None
+
+    bracket = _LOCATION_BRACKET_RE.search(stem)
+    if bracket:
+        return f"{int(bracket.group(1)):03d}"
+
+    dash_matches = list(re.finditer(r"-\s*(\d{1,3})(?!\d)", stem))
+    if dash_matches:
+        return f"{int(dash_matches[-1].group(1)):03d}"
+
+    tail = re.search(r"[_\s-]+(\d{1,3})$", stem)
+    if tail:
+        return f"{int(tail.group(1)):03d}"
+
+    project_span = _project_code_span(stem)
+    for match in re.finditer(r"(?<!\d)(\d{3})(?!\d)", stem):
+        if project_span and project_span[0] <= match.start() < project_span[1]:
+            continue
+        return match.group(1)
+
+    return None
+
+
+def _project_code_span(stem: str) -> tuple[int, int] | None:
+    match = re.search(r"\d{2}-\d{6}(?:-\d{1,4})?", stem)
+    if not match:
+        return None
+    return match.span()
 
 
 def parse_bracket_location_id(value: Any) -> str | None:

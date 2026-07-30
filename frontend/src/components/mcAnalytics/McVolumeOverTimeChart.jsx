@@ -9,11 +9,22 @@ import {
   buildGapLeadBridgeValues,
   buildGapSpans,
   buildTrailingGapMarkers,
+  getLastTrailingGapLabel,
   chartYAxisDomain,
 } from "./utils.js";
 import { SUDDEN_SHIFT_COLORS } from "./constants.js";
 import { formatSignedPctChange } from "../../lib/formatSignedPct.js";
-import { GapBadge, GapLegendBar, ChartTypeDropdown, McScrollableChart, xAxisInterval, chartMarginWithLabels, instantTooltipProps } from "./McChartPrimitives.jsx";
+import {
+  GapBadge,
+  GapLegendBar,
+  GapStripePatternDef,
+  gapBandProps,
+  ChartTypeDropdown,
+  McScrollableChart,
+  xAxisInterval,
+  chartMarginWithLabels,
+  instantTooltipProps,
+} from "./McChartPrimitives.jsx";
 
 const MAX_INTERVALS_PER_VIEW = 12;
 const MAIN_LINE_ANIMATION_MS = 700;
@@ -136,24 +147,22 @@ export default function McVolumeOverTimeChart({
 
   const gapSpans = buildGapSpans(volumeAnomalies.data, "label", "count");
   const trailingGapMarkers = buildTrailingGapMarkers(volumeAnomalies.data, "label", "count");
-  const trailingGapLabelSet = new Set(trailingGapMarkers);
+  const lastTrailingGapLabel = getLastTrailingGapLabel(volumeAnomalies.data, "label", "count");
   const gapLeadBridges = buildGapLeadBridgeValues(volumeAnomalies.data, "count");
   const hasGapLeadBridge = gapLeadBridges.some((value) => value != null);
+  const gapPatternId = "mcVolGapStripe";
 
-  // Keep the line continuous through trailing end-gaps (e.g. 10pm 0 → 11pm marker)
-  // while count stays null so value pills / missing tooltips stay correct.
-  // gapLeadBridge draws a short segment into the first missing slot so the break
-  // aligns with the gray band instead of looking one interval wider.
+  // Single trailing end gap only: extend lineCount to that final interval.
+  // Consecutive trailing gaps: shaded stripe band — main line stops at last present.
   let lastPresentCount = null;
   const chartData = volumeAnomalies.data.map((row, index) => {
-    const isTrailingGap = row.count == null && trailingGapLabelSet.has(row.label);
+    const isSingleEndGap = row.count == null && row.label === lastTrailingGapLabel;
     if (row.count != null) lastPresentCount = Number(row.count);
     return {
       ...row,
       __index: index,
-      isTrailingGap,
       gapLeadBridge: gapLeadBridges[index],
-      lineCount: isTrailingGap && lastPresentCount != null ? lastPresentCount : row.count,
+      lineCount: isSingleEndGap && lastPresentCount != null ? lastPresentCount : row.count,
     };
   });
   const nullPts = chartData.filter((item) => item.count == null);
@@ -223,7 +232,7 @@ export default function McVolumeOverTimeChart({
 
   const chartHeight = 400;
   const gapStroke = d ? "rgba(148,163,184,0.85)" : "rgba(100,116,139,0.75)";
-  const gapFill = d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)";
+  const gapAreaStyle = gapBandProps(d, gapPatternId);
 
   const gapReferenceAreas = gapSpans.map((span, i) => {
     const label = `${span.x1} – ${span.x2}`;
@@ -232,10 +241,7 @@ export default function McVolumeOverTimeChart({
         key={`gap-${i}`}
         x1={span.x1}
         x2={span.x2}
-        fill={gapFill}
-        stroke={gapStroke}
-        strokeWidth={2}
-        strokeDasharray="4 3"
+        {...gapAreaStyle}
         cursor="help"
         onMouseEnter={(event) => updateGapHover(label, event)}
         onMouseMove={(event) => updateGapHover(label, event)}
@@ -260,6 +266,7 @@ export default function McVolumeOverTimeChart({
     />
   ) : null;
 
+  // Single trailing null only — never stack markers on top of a shaded multi-gap band.
   const trailingGapLines = trailingGapMarkers.flatMap((label, i) => [
     <ReferenceLine
       key={`trailing-gap-hit-${i}`}
@@ -363,6 +370,7 @@ export default function McVolumeOverTimeChart({
                   <stop offset="5%" stopColor={accentColor} stopOpacity={0.3} />
                   <stop offset="95%" stopColor={accentColor} stopOpacity={0} />
                 </linearGradient>
+                <GapStripePatternDef id={gapPatternId} d={d} />
                 <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
                   <stop offset="0%" stopColor={RISE.gradStart} />
                   <stop offset="100%" stopColor={RISE.gradEnd} />
@@ -411,6 +419,7 @@ export default function McVolumeOverTimeChart({
           {scrollChart(() => (
             <LineChart data={chartData} margin={chartMargin}>
               <defs>
+                <GapStripePatternDef id={gapPatternId} d={d} />
                 <linearGradient id="mcSuddenRiseGrad" x1="0" y1="0" x2="1" y2="0">
                   <stop offset="0%" stopColor={RISE.gradStart} />
                   <stop offset="100%" stopColor={RISE.gradEnd} />
