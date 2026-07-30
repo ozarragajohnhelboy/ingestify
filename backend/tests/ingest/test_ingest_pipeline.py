@@ -436,6 +436,46 @@ def test_nds_dallas_peds_bikes_bare_sheet_names_set_vehicle_class() -> None:
         assert exit_name
         assert obs.value is not None
 
+
+def test_nds_peds_bikes_special_crosswalk_only_workbook_is_detected() -> None:
+    """Special contracts may contain only leg/direction matrices (no NL/NT headers)."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    peds = wb.active
+    peds.title = "Pedestrian"
+    peds.append(["Location:", "Alexandria, LA", None, None, None, None, "Date:", datetime(2026, 6, 1)])
+    peds.append(["TIME", "PEDESTRIAN CROSSWALK COUNTS"])
+    peds.append([None, "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    peds.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    peds.append([time(7, 0), 2, 1, 0, 1, 3, 0, 1, 0, 8])
+
+    bikes = wb.create_sheet("Bikes (XWALK)")
+    bikes.append(["Location:", "Alexandria, LA", None, None, None, None, "Date:", datetime(2026, 6, 1)])
+    bikes.append(["TIME", "BIKE CROSSWALK COUNTS"])
+    bikes.append([None, "NORTH LEG", None, "SOUTH LEG", None, "EAST LEG", None, "WEST LEG"])
+    bikes.append([None, "EB", "WB", "EB", "WB", "NB", "SB", "NB", "SB", "TOTAL"])
+    bikes.append([time(7, 0), 0, 1, 1, 0, 0, 1, 1, 0, 4])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("26-540008_Alexandria, LA.xlsx", buf.getvalue())
+    detected = pipeline.detect(workbook)
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-540008")
+
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "nds_tmc"
+    assert extractor_id == "nds_tmc"
+    assert confidence >= 0.75
+    assert dataset.observations
+    assert {obs.worksheet for obs in dataset.observations} == {"Pedestrian", "Bikes (XWALK)"}
+    assert {obs.vehicle_class for obs in dataset.observations} == {"BT-PEDS", "BT-BIKES"}
+
+
 def test_nds_adt_speed_prefers_mph_input_over_spd_vol() -> None:
     """When MPH Input Data exists, plot per-vehicle speed only; skip SPD/VOL rollups."""
     from datetime import datetime, time
