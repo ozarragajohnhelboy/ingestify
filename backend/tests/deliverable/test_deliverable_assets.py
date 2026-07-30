@@ -110,3 +110,52 @@ def test_get_deliverable_asset_missing_raises_404() -> None:
     with pytest.raises(HTTPException) as exc_info:
         deliverable_store.get_deliverable_asset(db, str(uuid.uuid4()))
     assert exc_info.value.status_code == 404
+
+
+def test_register_workbook_embedded_images_links_assets_to_parent(monkeypatch) -> None:
+    from app.ingest.workbook_images import EmbeddedWorkbookImage
+
+    parent_id = uuid.uuid4()
+    proj_id = uuid.uuid4()
+    parent = MagicMock()
+    parent.source = deliverable_store.DELIVERABLE_SOURCE
+    parent.proj_id = proj_id
+
+    db = MagicMock()
+    db.get.return_value = parent
+    db.scalars.return_value.first.return_value = None
+
+    image = EmbeddedWorkbookImage(
+        sheet_name="Day 1",
+        index=1,
+        filename="report__Day_1__embedded_1.png",
+        payload=b"png-bytes",
+        content_type="image/png",
+        extension=".png",
+    )
+    monkeypatch.setattr(
+        deliverable_store,
+        "extract_workbook_embedded_images",
+        lambda *_a, **_k: [image],
+    )
+    monkeypatch.setattr(deliverable_store, "is_workbook_image_candidate", lambda *_a, **_k: True)
+
+    results = deliverable_store.register_workbook_embedded_images(
+        db,
+        parent_trans_id=parent_id,
+        project_code="26-470016",
+        source_filename="report.xlsx",
+        workbook_payload=b"workbook",
+        created_by="tester",
+    )
+
+    assert len(results) == 1
+    assert results[0]["ok"] is True
+    assert results[0]["embedded"] is True
+    assert results[0]["source_sheet"] == "Day 1"
+    db.add.assert_called_once()
+    added_row = db.add.call_args[0][0]
+    assert added_row.trans_id == parent_id
+    assert added_row.proj_id == proj_id
+    assert added_row.payload["role"] == "embedded"
+    assert added_row.payload["source_sheet"] == "Day 1"
