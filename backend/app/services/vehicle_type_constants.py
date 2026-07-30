@@ -234,9 +234,12 @@ def _bt_alias_to_type_code() -> dict[str, str]:
     # Common worksheet wording not always in legacy_codes.
     mapping.setdefault(_norm_type_key("Pedestrians"), "BT-PEDS")
     mapping.setdefault(_norm_type_key("Pedestrian"), "BT-PEDS")
+    mapping.setdefault(_norm_type_key("E Bike"), "BT-BIKES")
+    mapping.setdefault(_norm_type_key("Ebike"), "BT-BIKES")
     mapping.setdefault(_norm_type_key("Motorized Scooter"), "BT-SCOOTER")
     mapping.setdefault(_norm_type_key("Non-Motorized Scooter"), "BT-SCOOTER")
     mapping.setdefault(_norm_type_key("Non Motorized Scooter"), "BT-SCOOTER")
+    mapping.setdefault(_norm_type_key("E Scooter"), "BT-E-SCOOTER")
     return mapping
 
 

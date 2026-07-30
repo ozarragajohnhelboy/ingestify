@@ -6,6 +6,8 @@ from datetime import datetime
 from unittest.mock import MagicMock
 import uuid
 
+import pytest
+
 from app.count_data.transformers import transform_parsed_deliverable
 from app.deliverable.manual_template_parse import (
     looks_like_manual_template,
@@ -128,3 +130,52 @@ def test_plot_stores_unparsed_txt_as_asset(monkeypatch) -> None:
     assert rows[0]["loc_id"] == str(loc_id)
     assert ("loc", "053") in ensure_calls
     db.commit.assert_called_once()
+
+
+def test_plot_does_not_store_failed_xlsx_as_asset(monkeypatch) -> None:
+    """Failed structured primaries must surface the parse error, not invent an asset."""
+    proj_id = uuid.uuid4()
+    loc_id = uuid.uuid4()
+
+    monkeypatch.setattr(
+        deliverable_store,
+        "ensure_deliv_proj_id",
+        lambda *_a, **_k: proj_id,
+    )
+    monkeypatch.setattr(
+        deliverable_store,
+        "ensure_deliv_loc_id",
+        lambda *_a, **_k: loc_id,
+    )
+
+    from app.ingest.pipeline import IngestResult
+    from fastapi import HTTPException
+
+    class FakePipeline:
+        def run(self, *_args, **_kwargs):
+            return IngestResult(
+                ok=False,
+                filename="26-540008_Alexandria, LA.xlsx",
+                size_bytes=12,
+                file_hash="def",
+                error="No matching deliverable extractor for table structure.",
+            )
+
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = None
+    monkeypatch.setattr(deliverable_store, "get_pipeline", lambda **_: FakePipeline())
+
+    with pytest.raises(HTTPException) as exc_info:
+        deliverable_store.plot_deliverable_files(
+            db,
+            project_code="26-540008",
+            location_index="001",
+            files=[("26-540008_Alexandria, LA.xlsx", b"not-a-real-xlsx")],
+            created_by="tester",
+            request_id="req-xlsx",
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "No matching deliverable extractor" in str(exc_info.value.detail)
+    db.add.assert_not_called()
+    db.commit.assert_not_called()

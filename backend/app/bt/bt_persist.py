@@ -1217,6 +1217,53 @@ def persist_csv_plot(
     )
 
 
+_MAX_REPORTED_DUPLICATE_TIMES = 5
+
+
+def _duplicate_time_lines_to_skip(duplicate_time_rows: list[dict[str, Any]]) -> set[int]:
+    """Repeat rows only — the first row of each duplicated timestamp is still plotted."""
+    skip: set[int] = set()
+    for item in duplicate_time_rows:
+        lines = [int(line) for line in (item.get("lines") or []) if line is not None]
+        skip.update(lines[1:])
+    return skip
+
+
+def _drop_duplicate_time_rows(
+    data_rows: list[UploadJobTrans],
+    duplicate_lines: set[int],
+) -> list[UploadJobTrans]:
+    """Drop the repeat rows so the rest of the file still reaches the database."""
+    kept: list[UploadJobTrans] = []
+    for row in data_rows:
+        payload = row.payload if isinstance(row.payload, dict) else {}
+        try:
+            source_line = int(payload.get("source_line"))
+        except (TypeError, ValueError):
+            kept.append(row)
+            continue
+        if source_line not in duplicate_lines:
+            kept.append(row)
+    return kept
+
+
+def _duplicate_time_skip_detail(duplicate_time_rows: list[dict[str, Any]]) -> str:
+    """Name every duplicated timestamp and the repeat lines that were left out."""
+    parts: list[str] = []
+    for item in duplicate_time_rows[:_MAX_REPORTED_DUPLICATE_TIMES]:
+        time_label = str(item.get("time") or "").strip() or "TIME"
+        repeats = [str(line) for line in (item.get("lines") or [])[1:]]
+        parts.append(
+            f'"{time_label}" repeated on line {", ".join(repeats)}'
+            if repeats
+            else f'"{time_label}"'
+        )
+    remaining = len(duplicate_time_rows) - len(parts)
+    if remaining > 0:
+        parts.append(f"+{remaining} more duplicate timestamp(s)")
+    return "; ".join(parts)
+
+
 def plot_csv_file_mappings(
     conn: Any,
     file_bytes: bytes,
@@ -1250,20 +1297,7 @@ def plot_csv_file_mappings(
         )
 
     duplicate_time_rows = find_duplicate_time_rows(file_bytes)
-    if duplicate_time_rows:
-        first = duplicate_time_rows[0]
-        detail = str(first.get("detail") or "Duplicate TIME rows").strip()
-        if len(duplicate_time_rows) > 1:
-            detail = f"{detail}; {len(duplicate_time_rows)} duplicate timestamps total"
-        return (
-            {
-                "plotted": False,
-                "table": "tbl_job_trans",
-                "rows_inserted": 0,
-                "skipped_reason": f"Duplicate TIME rows (not plotted to database): {detail}",
-            },
-            [],
-        )
+    duplicate_lines = _duplicate_time_lines_to_skip(duplicate_time_rows)
 
     try:
         header_meta, data_rows = parse_csv_transactions(
@@ -1281,6 +1315,9 @@ def plot_csv_file_mappings(
             [],
         )
 
+    if duplicate_lines:
+        data_rows = _drop_duplicate_time_rows(data_rows, duplicate_lines)
+
     if not data_rows:
         return (
             {
@@ -1292,7 +1329,7 @@ def plot_csv_file_mappings(
             [],
         )
 
-    return persist_csv_plot(
+    outcome, batch = persist_csv_plot(
         conn,
         header_meta=header_meta,
         data_rows=data_rows,
@@ -1301,3 +1338,7 @@ def plot_csv_file_mappings(
         object_name=object_name,
         created_by=created_by,
     )
+    if duplicate_time_rows:
+        outcome["duplicate_rows_skipped"] = sorted(duplicate_lines)
+        outcome["duplicate_time_detail"] = _duplicate_time_skip_detail(duplicate_time_rows)
+    return outcome, batch
