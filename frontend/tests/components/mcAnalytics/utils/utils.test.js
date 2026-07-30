@@ -79,6 +79,74 @@ describe("computeIntervalCoverageTimeline", () => {
     expect(statuses).toContain("missing_timestamp");
   });
 
+  it("matches upload coverage after GMT+8 DB timestamps are normalized to UTC", () => {
+    // Upload / validation wall clocks (UTC-tagged file hours).
+    const uploadRows = [
+      { interval_start: "2025-11-18T00:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T01:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T03:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T06:00:00+00:00", count_value: 5 },
+      { interval_start: "2025-11-18T08:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T10:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T12:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T14:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T16:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T18:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T20:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T22:00:00+00:00", count_value: 1 },
+      { interval_start: "2025-11-18T23:00:00+00:00", count_value: 1 },
+    ];
+    // Same instants as returned from a GMT+8 DB session (+8h wall / next calendar day).
+    const dbRows = [
+      { interval_start: "2025-11-18T08:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-18T09:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-18T11:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-18T14:00:00+08:00", count_value: 5 },
+      { interval_start: "2025-11-18T16:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-18T18:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-18T20:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-18T22:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-19T00:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-19T02:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-19T04:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-19T06:00:00+08:00", count_value: 1 },
+      { interval_start: "2025-11-19T07:00:00+08:00", count_value: 1 },
+    ];
+
+    const opts = {
+      days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+      slotMinutes: 60,
+    };
+    const uploadTimeline = computeIntervalCoverageTimeline(
+      normalizeMcAnalyticsRows(uploadRows),
+      new Set(),
+      opts,
+    );
+    const explorerTimeline = computeIntervalCoverageTimeline(
+      normalizeMcAnalyticsRows(dbRows),
+      new Set(),
+      opts,
+    );
+    const stripOnlyTimeline = computeIntervalCoverageTimeline(
+      dbRows.map((row) => ({
+        ...row,
+        interval_start: stripIntervalTimezone(row.interval_start),
+      })),
+      new Set(),
+      opts,
+    );
+
+    expect(uploadTimeline.rows).toHaveLength(1);
+    expect(explorerTimeline.rows).toHaveLength(1);
+    expect(uploadTimeline.present).toBe(explorerTimeline.present);
+    expect(uploadTimeline.missingData + uploadTimeline.missingTimestamp)
+      .toBe(explorerTimeline.missingData + explorerTimeline.missingTimestamp);
+    // Strip-only (old Explorer quality path) invents a second day and phantom gaps.
+    expect(stripOnlyTimeline.rows.length).toBeGreaterThan(1);
+    expect(stripOnlyTimeline.missingData + stripOnlyTimeline.missingTimestamp)
+      .toBeGreaterThan(uploadTimeline.missingData + uploadTimeline.missingTimestamp);
+  });
+
   it("uses 24 hourly windows for hourly files", () => {
     const hourly = [
       { interval_start: "2026-05-04T00:00:00", count_value: 10 },
