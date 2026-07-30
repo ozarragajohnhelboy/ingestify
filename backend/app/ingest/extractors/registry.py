@@ -39,9 +39,11 @@ class ExtractorRegistry:
         from app.ingest.extractors.adapters.cod_gap_study import CodGapStudyAdapter
         from app.ingest.extractors.adapters.legacy_parse import LegacyParseAdapter
         from app.ingest.extractors.adapters.nds_adt_speed import NdsAdtSpeedAdapter
+        from app.ingest.extractors.adapters.nds_origin_destination import NdsOriginDestinationAdapter
         from app.ingest.extractors.adapters.nycdot_grid import NycdotPedsGridAdapter, NycdotTmcGridAdapter
 
         self._extractors.append(NdsAdtSpeedAdapter())
+        self._extractors.append(NdsOriginDestinationAdapter())
         self._extractors.append(CodDroneTripGenAdapter())
         self._extractors.append(CodGapStudyAdapter())
         self._extractors.append(NycdotTmcGridAdapter())

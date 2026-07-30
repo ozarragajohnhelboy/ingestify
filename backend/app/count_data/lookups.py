@@ -319,6 +319,28 @@ def obs_approach_token(obs: "Observation") -> str | None:
     return None
 
 
+_LEG_LABEL_TO_CARDINAL = {
+    "N": "N",
+    "S": "S",
+    "E": "E",
+    "W": "W",
+    "NORTH": "N",
+    "SOUTH": "S",
+    "EAST": "E",
+    "WEST": "W",
+    "NORTHBOUND": "N",
+    "SOUTHBOUND": "S",
+    "EASTBOUND": "E",
+    "WESTBOUND": "W",
+}
+
+
+def leg_cardinal_token(value: str | None) -> str | None:
+    """Normalize a leg/side label (West, w, WEST) to the compass letter stored in facts."""
+    text = str(value or "").strip().upper()
+    return _LEG_LABEL_TO_CARDINAL.get(text)
+
+
 def resolve_fact_movement_fields(
     obs: "Observation",
 ) -> tuple[str | None, str | None, str | None]:
@@ -326,7 +348,24 @@ def resolve_fact_movement_fields(
 
     Persists approach and IN/OUT together when both are present (e.g. "EB IN"),
     and still stores non-TMC labels (IN/OUT alone, CH_*, …) so analytics can plot them.
+    Observations that state the entered/exited leg directly (Origin-Destination
+    studies) keep those legs instead of the ones inferred from the movement code.
     """
+    entry_name, exit_name, movement = _movement_fields_from_codes(obs)
+    explicit_entry = leg_cardinal_token(obs.entry_name)
+    explicit_exit = leg_cardinal_token(obs.exit_name)
+    if not (explicit_entry or explicit_exit):
+        return entry_name, exit_name, movement
+    resolved_entry = explicit_entry or entry_name
+    resolved_exit = explicit_exit or exit_name
+    if not movement and resolved_entry and resolved_exit:
+        movement = f"{resolved_entry}-{resolved_exit}"
+    return resolved_entry, resolved_exit, movement
+
+
+def _movement_fields_from_codes(
+    obs: "Observation",
+) -> tuple[str | None, str | None, str | None]:
     approach = obs_approach_token(obs)
     flow = obs_flow_token(obs)
     if approach and flow:

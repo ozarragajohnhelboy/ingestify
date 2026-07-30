@@ -864,3 +864,145 @@ def test_nds_class_volume_keeps_15min_class_bins() -> None:
     assert dataset2.metadata.deliverable_type == "ATR Volume"
     assert dataset2.metadata.extras.get("source_mode") == "summary_15min"
     assert dataset2.metadata.extras.get("granularity") == "15-minute"
+
+
+def test_nds_origin_destination_fills_entry_exit_movement() -> None:
+    """DEV-146: OD bikes/peds trips must plot entry_name / exit_name / movement."""
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.count_data.lookups import resolve_fact_movement_fields
+
+    wb = Workbook()
+    od = wb.active
+    od.title = "OD"
+    od.append(["Prepared by National Data & Surveying Services"])
+    od.append(["Origin-Destination Study and Bus Association"])
+    od.append([])
+    od.append(["City:", "Alexandria, LA", None, None, None, None, None, None, None, None, None, None, None, None, None, "Date:", datetime(2026, 4, 10)])
+    od.append([])
+    od.append(["Origin-Destination (Timestamp & # of Pedestrian/Bikes)"])
+    od.append(["Origin Related", None, None, None, None, None, None, "Tracking Between Origin & Destination", None, None, None, None, "Destination Related"])
+    od.append(
+        [
+            "Origin Zone# /\nLocation#",
+            "Origin Zone /\nLocation Street Details",
+            "Pedestrian / Bikes",
+            "# of Pedestrian / Bikes",
+            "Side of Zone from where Entered in Origin Zone",
+            "Origin Place from where Pedestrian / Bikes Entered Zone",
+            "Timestamp when Entered in Zone",
+            "Crossing to Other Zones (Zone#)",
+            "Crossing the street\nYes/No",
+            "Movement / Crossing Direction ",
+            "Crossing Time",
+            "Crossing Intersection / Midblock / Driveway",
+            "Zone Exit Time",
+            "Side of Exit",
+            "Destination Place from where Pedestrian / Bikes Exited Zone",
+        ]
+    )
+    # Trip 1: entry + exit on the same row, no crossing direction.
+    od.append(
+        [
+            "#001",
+            "N MacArthur Dr",
+            "Bikes",
+            1,
+            "West",
+            "Quality Inn",
+            time(17, 49, 53),
+            1,
+            "No",
+            None,
+            None,
+            None,
+            time(17, 50, 1),
+            "North",
+            "N MacArthur Dr",
+        ]
+    )
+    # Trip 2: exit only on a continuation row; crossing direction on a middle row.
+    od.append(
+        [
+            None,
+            None,
+            "Bikes",
+            1,
+            "North",
+            "N MacArthur",
+            time(19, 43, 38),
+            1,
+            "No",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ]
+    )
+    od.append([None, None, None, None, None, None, time(19, 44, 10), 2, "No", "EB"])
+    od.append(
+        [
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            time(19, 47, 14),
+            7,
+            "No",
+            None,
+            None,
+            None,
+            time(19, 47, 39),
+            "South",
+            "Hynson St",
+        ]
+    )
+    # Trip 3: ped with same-side entry/exit and no crossing code.
+    od.append(
+        [
+            "#002",
+            "N MacArthur Dr W",
+            "Peds",
+            2,
+            "West",
+            "Sidewalk",
+            time(12, 0, 0),
+            1,
+            "No",
+            None,
+            None,
+            None,
+            time(12, 1, 0),
+            "West",
+            "Sidewalk",
+        ]
+    )
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("26-540008_Alexandria, LA.xlsx", buf.getvalue())
+    detected = pipeline.detect(workbook)
+    dataset, confidence, extractor_id = pipeline.extract(workbook, project_hint="26-540008")
+
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "nds_origin_destination"
+    assert extractor_id == "nds_origin_destination"
+    assert confidence >= 0.9
+    assert len(dataset.observations) == 3
+    assert {o.vehicle_class for o in dataset.observations} == {"BT-BIKES", "BT-PEDS"}
+
+    facts = [resolve_fact_movement_fields(o) for o in dataset.observations]
+    assert facts[0] == ("W", "N", "WNB")
+    assert facts[1][0] == "N"
+    assert facts[1][1] == "S"
+    assert facts[1][2] == "EB"
+    assert facts[2] == ("W", "W", "W-W")
+    assert all(entry and exit_ and movement for entry, exit_, movement in facts)
