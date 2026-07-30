@@ -576,6 +576,116 @@ def _extract_class_sheet(
     return observations
 
 
+_AM_PM_STOP_ROW = re.compile(
+    r"^(TOTALS?|SPLIT|DAILY|HOURLY|PEAK|MAX|ROW|PHF|COMBINED|VOLUME STATS)\b",
+    re.I,
+)
+
+
+def _is_am_pm_volume_header(row: list[Any]) -> bool:
+    cells = [_header_token(c) for c in row]
+    if "AM PERIOD" not in cells and "PM PERIOD" not in cells:
+        return False
+    return sum(1 for c in cells if c in _VOLUME_DIRS) >= 2
+
+
+def _find_am_pm_volume_layout(
+    matrix: list[list[Any]],
+) -> tuple[int, list[tuple[int, list[tuple[int, str]]]]] | None:
+    """Return (header_idx, [(time_col, [(data_col, direction), ...]), ...])."""
+    for idx, row in enumerate(matrix):
+        if not _is_am_pm_volume_header(row):
+            continue
+        cells = [_header_token(c) for c in row]
+        period_cols = [(col_idx, token) for col_idx, token in enumerate(cells) if token in {"AM PERIOD", "PM PERIOD"}]
+        blocks: list[tuple[int, list[tuple[int, str]]]] = []
+        for period_idx, (period_col, _period_name) in enumerate(period_cols):
+            next_period_col = period_cols[period_idx + 1][0] if period_idx + 1 < len(period_cols) else len(cells)
+            dirs: list[tuple[int, str]] = []
+            for col_idx in range(period_col + 1, next_period_col):
+                token = cells[col_idx]
+                if token in _VOLUME_DIRS:
+                    dirs.append((col_idx, token))
+                elif token in {"TOTAL", "TOTALS"}:
+                    break
+            if dirs:
+                blocks.append((period_col, dirs))
+        if blocks:
+            return idx, blocks
+    return None
+
+
+def _am_pm_volume_stop_row(row: list[Any], time_col: int) -> bool:
+    cell = row[time_col] if time_col < len(row) else None
+    text = _norm_upper(cell)
+    if not text:
+        return False
+    return bool(_AM_PM_STOP_ROW.match(text))
+
+
+def _extract_volume_am_pm_sheet(
+    sheet: TableSheet,
+    *,
+    meta: StudyMetadata,
+    source_file: str,
+    project_hint: str | None,
+) -> list[Observation]:
+    matrix = _sheet_matrix(sheet)
+    found = _find_am_pm_volume_layout(matrix)
+    if not found:
+        return []
+
+    header_idx, blocks = found
+    study_date = _study_date(matrix)
+    if study_date is None and meta.study_date is not None:
+        study_date = meta.study_date.date()
+    if study_date is None:
+        return []
+    if meta.study_date is None:
+        meta.study_date = datetime.combine(study_date, time.min)
+    if meta.project_id is None:
+        meta.project_id = _project_from_matrix(matrix, filename=source_file, project_hint=project_hint)
+    if meta.location_on is None:
+        meta.location_on = _location_from_matrix(matrix)
+    meta.interval_min = 15
+
+    observations: list[Observation] = []
+    primary_time_col = blocks[0][0]
+    for row in matrix[header_idx + 1 :]:
+        if _am_pm_volume_stop_row(row, primary_time_col):
+            break
+
+        for time_col, dir_cols in blocks:
+            if _am_pm_volume_stop_row(row, time_col):
+                continue
+            t = _parse_time_only(row[time_col] if time_col < len(row) else None)
+            if t is None:
+                continue
+            ts = datetime.combine(study_date, t)
+            for col_idx, direction in dir_cols:
+                value = _dec(row[col_idx] if col_idx < len(row) else None)
+                if not is_present_obs_value(value):
+                    continue
+                obs = Observation(
+                    obs_timestamp=ts,
+                    metric="Volume Count",
+                    value=value,
+                    direction=direction,
+                    movement=direction,
+                    worksheet=sheet.name,
+                    source_file=source_file,
+                )
+                sync_obs_movement(obs)
+                observations.append(obs)
+    return observations
+
+
+def _volume_sheet_is_am_pm_period(sheet: TableSheet) -> bool:
+    if _sheet_kind(sheet) != "volume":
+        return False
+    return _find_am_pm_volume_layout(_sheet_matrix(sheet)) is not None
+
+
 def _find_volume_header(matrix: list[list[Any]]) -> tuple[int, list[tuple[int, str]]] | None:
     for idx, row in enumerate(matrix):
         cells = [_header_token(c) for c in row]
@@ -624,6 +734,15 @@ def _extract_volume_sheet(
     source_file: str,
     project_hint: str | None,
 ) -> list[Observation]:
+    am_pm_obs = _extract_volume_am_pm_sheet(
+        sheet,
+        meta=meta,
+        source_file=source_file,
+        project_hint=project_hint,
+    )
+    if am_pm_obs:
+        return am_pm_obs
+
     matrix = _sheet_matrix(sheet)
     found = _find_volume_header(matrix)
     if not found:
@@ -708,7 +827,9 @@ def _extract_volume_sheet(
 
 
 def _volume_sheet_is_nds_fifteen(sheet: TableSheet) -> bool:
-    """True when a VOLUME sheet has the NDS 15-minute TIME / NB-SB-EB-WB layout."""
+    """True when a VOLUME sheet has raw 15-minute NB/SB/EB/WB counts."""
+    if _volume_sheet_is_am_pm_period(sheet):
+        return True
     matrix = _sheet_matrix(sheet)
     if not any(_FIFTEEN_LABEL.search(_norm(c)) for row in matrix for c in row if _norm(c)):
         return False

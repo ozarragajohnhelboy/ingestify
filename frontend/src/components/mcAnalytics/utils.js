@@ -734,7 +734,13 @@ export function detectSuddenShifts(series, intervalMinutes = 15) {
   };
 }
 
-/** Middle-gap shaded bands (gap start → next present). Trailing end gaps use markers instead. */
+/**
+ * Shaded gap bands for missing intervals.
+ * Middle gaps: first null → next present tick.
+ * Consecutive trailing nulls (2+): last present → final null so the band reads as a
+ * filled region after the line ends (not a thin dashed box between two end ticks).
+ * A single trailing null is not shaded — it uses the end-interval line marker instead.
+ */
 export function buildGapSpans(data, labelKey = "label", dataKey = "count") {
   const spans = [];
   let gapStart = null;
@@ -750,13 +756,41 @@ export function buildGapSpans(data, labelKey = "label", dataKey = "count") {
     }
   }
 
-  // Trailing gaps are marked with vertical lines (no exclusive end tick on the axis).
+  if (gapStart !== null) {
+    const runLen = data.length - gapStart;
+    if (runLen > 1) {
+      const from = gapStart > 0 ? gapStart - 1 : gapStart;
+      spans.push({
+        x1: data[from][labelKey],
+        x2: data[data.length - 1][labelKey],
+      });
+    }
+  }
+
   return spans;
 }
 
+/** Count consecutive null values from `startIndex` through the end of the series. */
+export function countTrailingNullRun(data, startIndex, dataKey = "count") {
+  if (!Array.isArray(data) || startIndex < 0 || startIndex >= data.length) return 0;
+  let count = 0;
+  for (let i = startIndex; i < data.length; i += 1) {
+    if (data[i]?.[dataKey] != null) break;
+    count += 1;
+  }
+  return count;
+}
+
+/** True when `startIndex` begins a null run that extends to the final interval. */
+export function isTrailingNullRun(data, startIndex, dataKey = "count") {
+  const runLen = countTrailingNullRun(data, startIndex, dataKey);
+  return runLen > 0 && startIndex + runLen >= data.length;
+}
+
 /**
- * Horizontal bridge values from the last present interval into the first missing slot.
- * Keeps the line visually connected to the gray gap band without drawing through it.
+ * Horizontal bridge from the last present interval into the first missing slot.
+ * Used for middle gaps and for a single trailing end gap only — consecutive trailing
+ * missing intervals are shaded instead (see buildGapSpans).
  */
 export function buildGapLeadBridgeValues(data, dataKey = "count") {
   if (!Array.isArray(data) || !data.length) return [];
@@ -765,6 +799,9 @@ export function buildGapLeadBridgeValues(data, dataKey = "count") {
     const prev = data[i - 1]?.[dataKey];
     const curr = data[i]?.[dataKey];
     if (prev != null && curr == null) {
+      if (isTrailingNullRun(data, i, dataKey) && countTrailingNullRun(data, i, dataKey) > 1) {
+        continue;
+      }
       const y = Number(prev);
       if (Number.isFinite(y)) {
         bridges[i - 1] = y;
@@ -775,8 +812,30 @@ export function buildGapLeadBridgeValues(data, dataKey = "count") {
   return bridges;
 }
 
-/** X labels for trailing missing intervals (e.g. 11 PM) — drawn as vertical markers. */
+/**
+ * Vertical end marker for a single trailing missing interval only.
+ * Consecutive trailing misses are shaded by buildGapSpans — stacking dashed markers
+ * on top creates the disconnected-line visual bug.
+ */
 export function buildTrailingGapMarkers(data, labelKey = "label", dataKey = "count") {
+  if (!Array.isArray(data) || !data.length) return [];
+  const markers = [];
+  for (let i = data.length - 1; i >= 0; i -= 1) {
+    if (data[i][dataKey] != null) break;
+    markers.push(data[i][labelKey]);
+  }
+  if (markers.length !== 1) return [];
+  return markers;
+}
+
+/** Last trailing missing interval label when exactly one end gap exists (line bridge target). */
+export function getLastTrailingGapLabel(data, labelKey = "label", dataKey = "count") {
+  const markers = buildTrailingGapMarkers(data, labelKey, dataKey);
+  return markers.length === 1 ? markers[0] : null;
+}
+
+/** All consecutive trailing null labels (for tests / diagnostics; not used for dashed markers). */
+export function listTrailingGapLabels(data, labelKey = "label", dataKey = "count") {
   if (!Array.isArray(data) || !data.length) return [];
   const markers = [];
   for (let i = data.length - 1; i >= 0; i -= 1) {

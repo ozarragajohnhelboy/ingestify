@@ -152,7 +152,7 @@ def test_fact_fields_compose_approach_and_flow() -> None:
     fields = fact_fields_from_observation(
         _FakeSession(), obs, filename="sample.xlsx", resolver=_FakeResolver()
     )
-    assert fields["movement"] == "EB IN"
+    assert fields["movement"] == "EB"
     assert fields["entry_name"] == "W"
     assert fields["exit_name"] == "E"
 

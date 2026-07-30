@@ -57,6 +57,31 @@ export function sanitizeProjectIdInput(value) {
   return String(value ?? "").replace(/[^A-Za-z0-9-]/g, "").toUpperCase();
 }
 
+function padLocationId(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (!digits) return "";
+  return String(Number.parseInt(digits, 10)).padStart(3, "0");
+}
+
+/** Location index from deliverable filename when not attached to a project code. */
+function parseLocationIdFromDeliverableStem(stem) {
+  const text = String(stem || "").trim();
+  if (!text) return "";
+
+  const bracket = text.match(/\[(\d{1,3})\]/);
+  if (bracket) return padLocationId(bracket[1]);
+
+  const dashMatches = [...text.matchAll(/-\s*(\d{1,3})(?!\d)/g)];
+  if (dashMatches.length) {
+    return padLocationId(dashMatches[dashMatches.length - 1][1]);
+  }
+
+  const tail = text.match(/[_\s-]+(\d{1,3})$/);
+  if (tail) return padLocationId(tail[1]);
+
+  return "";
+}
+
 /** Deliverable filename → `{ projectId: YY-XXXXXX…, locationId: NNN }` (location optional). */
 export function parseDeliverableIdsFromFileName(fileName) {
   const stem = getBaseName(String(fileName || "")).replace(/\.[^.]+$/i, "");
@@ -64,14 +89,21 @@ export function parseDeliverableIdsFromFileName(fileName) {
   if (digitMatch) {
     return {
       projectId: digitMatch[1].toUpperCase(),
-      locationId: digitMatch[2] ? digitMatch[2].padStart(3, "0") : "",
+      locationId: digitMatch[2]
+        ? padLocationId(digitMatch[2])
+        : parseLocationIdFromDeliverableStem(stem),
     };
   }
   const match = stem.match(/(\d{2}-[A-Za-z0-9]{6,})(?:-(\d{1,4}))?/i);
-  if (!match) return { projectId: "", locationId: "" };
+  if (match) {
+    return {
+      projectId: match[1].toUpperCase(),
+      locationId: match[2] ? padLocationId(match[2]) : parseLocationIdFromDeliverableStem(stem),
+    };
+  }
   return {
-    projectId: match[1].toUpperCase(),
-    locationId: match[2] ? match[2].padStart(3, "0") : "",
+    projectId: "",
+    locationId: parseLocationIdFromDeliverableStem(stem),
   };
 }
 

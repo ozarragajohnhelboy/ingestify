@@ -324,14 +324,15 @@ def resolve_fact_movement_fields(
 ) -> tuple[str | None, str | None, str | None]:
     """Resolve entry/exit plus the movement label written to tbl_deliv_object.
 
-    Persists approach and IN/OUT together when both are present (e.g. "EB IN"),
-    and still stores non-TMC labels (IN/OUT alone, CH_*, …) so analytics can plot them.
+    When both an approach (NB/SB/EB/WB) and a flow token (IN/OUT) are present,
+    persist the approach as movement only. Flow stays on the observation (and in
+    interval payload) for drone / trip-generation layouts.
     """
     approach = obs_approach_token(obs)
     flow = obs_flow_token(obs)
     if approach and flow:
         entry_name, exit_name = _entry_exit_lookup(approach)
-        return entry_name, exit_name, f"{approach} {flow}"
+        return entry_name, exit_name, approach
     if approach:
         entry_name, exit_name = _entry_exit_lookup(approach)
         return entry_name, exit_name, approach
@@ -352,8 +353,21 @@ def resolve_fact_movement_fields(
 
 def resolve_obs_movement(obs: "Observation") -> str | None:
     """Pick the movement label that should be stored / validated for an observation."""
-    _entry, _exit, movement = resolve_fact_movement_fields(obs)
-    return movement
+    approach = obs_approach_token(obs)
+    flow = obs_flow_token(obs)
+    if approach and flow:
+        return f"{approach} {flow}"
+    if approach:
+        return approach
+    if flow:
+        return flow
+
+    raw_movement = str(obs.movement or "").strip().upper() or None
+    raw_direction = str(obs.direction or "").strip().upper() or None
+    for raw in (raw_movement, raw_direction):
+        if raw:
+            return raw
+    return None
 
 
 def sync_obs_movement(obs: "Observation") -> None:

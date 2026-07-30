@@ -17,6 +17,11 @@ from app.deliverable.deliverable_types import deliverable_type_catalog
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
+from app.ingest.workbook_images import (
+    embedded_image_hash,
+    extract_workbook_embedded_images,
+    is_workbook_image_candidate,
+)
 from app.models.db import DelivAsset, DimJobTrans
 from app.services.project_identity import parse_project_code
 
@@ -294,6 +299,8 @@ def register_supplemental_file(
     filename: str,
     payload: bytes,
     created_by: str | None,
+    asset_payload: dict[str, Any] | None = None,
+    file_hash: str | None = None,
 ) -> dict[str, Any]:
     """Attach a pdf/jpg/png/kmz/… asset to a project (and, when known, a dim_job_trans row).
 
@@ -302,7 +309,7 @@ def register_supplemental_file(
     in the same batch. When a primary upload's trans_id is known, it is linked too.
     """
     name = str(filename or "").strip()
-    file_hash = _file_sha256_hex(payload)
+    file_hash = str(file_hash or _file_sha256_hex(payload)).strip().lower()
 
     parent_id: uuid.UUID | None = None
     proj_id: uuid.UUID | None = None
@@ -318,15 +325,10 @@ def register_supplemental_file(
                 "error": "Invalid parent_trans_id for supplemental file.",
             }
         parent = db.get(DimJobTrans, parent_id)
-        if not parent or parent.source != DELIVERABLE_SOURCE:
-            return {
-                "ok": False,
-                "uploaded_filename": name,
-                "size_bytes": len(payload),
-                "file_role": "asset",
-                "error": f"No deliverable upload found for parent_trans_id={parent_id}.",
-            }
-        proj_id = parent.proj_id
+        if parent and parent.source == DELIVERABLE_SOURCE:
+            proj_id = parent.proj_id
+        else:
+            parent_id = None
 
     if proj_id is None:
         resolved_project = project_code or parse_project_code(name)
@@ -372,7 +374,7 @@ def register_supplemental_file(
         content_type=content_type_for(name),
         file_hash=file_hash,
         file_data=payload,
-        payload={"role": "supplemental"},
+        payload=asset_payload or {"role": "supplemental"},
         created_by=created_by,
     )
     db.add(row)
@@ -389,6 +391,68 @@ def register_supplemental_file(
         "etl_status": "loaded",
         "file_hash_sha256": file_hash,
     }
+
+
+def _append_embedded_asset_summary(row: dict[str, Any], embedded_assets: list[dict[str, Any]]) -> None:
+    if not embedded_assets:
+        return
+    row["embedded_assets"] = embedded_assets
+    saved = [asset for asset in embedded_assets if asset.get("ok")]
+    row["embedded_asset_count"] = len(saved)
+    failed = [asset for asset in embedded_assets if not asset.get("ok")]
+    if failed:
+        row["embedded_asset_errors"] = [str(asset.get("error") or "Unknown error") for asset in failed]
+        if row.get("ok"):
+            message = row.get("etl_message") or ""
+            suffix = f"Embedded image save failed for {len(failed)} file(s)."
+            row["etl_message"] = f"{message} {suffix}".strip() if message else suffix
+
+
+def register_workbook_embedded_images(
+    db: Session,
+    *,
+    parent_trans_id: str | uuid.UUID | None,
+    project_code: str | None,
+    source_filename: str,
+    workbook_payload: bytes,
+    created_by: str | None,
+    worksheet_names: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Persist worksheet-embedded images from a deliverable workbook as tbl_deliv_assets rows."""
+    if not is_workbook_image_candidate(source_filename, workbook_payload):
+        return []
+
+    images = extract_workbook_embedded_images(
+        source_filename,
+        workbook_payload,
+        worksheet_names=worksheet_names,
+    )
+    if not images:
+        return []
+
+    results: list[dict[str, Any]] = []
+    for image in images:
+        row = register_supplemental_file(
+            db,
+            parent_trans_id=parent_trans_id,
+            project_code=project_code,
+            filename=image.filename,
+            payload=image.payload,
+            created_by=created_by,
+            file_hash=embedded_image_hash(image),
+            asset_payload={
+                "role": "embedded",
+                "source_file": Path(source_filename).name,
+                "source_sheet": image.sheet_name,
+                "image_index": image.index,
+            },
+        )
+        if row.get("ok"):
+            row["deliv_type_name"] = "Project Asset"
+            row["embedded"] = True
+            row["source_sheet"] = image.sheet_name
+        results.append(row)
+    return results
 
 
 def get_deliverable_asset(db: Session, asset_id: str) -> DelivAsset:
@@ -477,6 +541,15 @@ def plot_deliverable_files(
                 scope_loc_id=scope_loc_id,
                 resolved_location=resolved_location,
             )
+            embedded_assets = register_workbook_embedded_images(
+                db,
+                parent_trans_id=row.get("ingest_id"),
+                project_code=file_project,
+                source_filename=filename,
+                workbook_payload=payload,
+                created_by=created_by,
+            )
+            _append_embedded_asset_summary(row, embedded_assets)
             results_by_index[index] = row
             primary_results.append(row)
             continue
@@ -510,6 +583,16 @@ def plot_deliverable_files(
             scope_loc_id=scope_loc_id,
             resolved_location=resolved_location,
         )
+        if is_workbook_image_candidate(filename, payload):
+            embedded_assets = register_workbook_embedded_images(
+                db,
+                parent_trans_id=asset_row.get("ingest_id") or parent_id,
+                project_code=file_project,
+                source_filename=filename,
+                workbook_payload=payload,
+                created_by=created_by,
+            )
+            _append_embedded_asset_summary(asset_row, embedded_assets)
         results_by_index[index] = asset_row
 
     for index, filename, payload, file_project, file_location in asset_jobs:

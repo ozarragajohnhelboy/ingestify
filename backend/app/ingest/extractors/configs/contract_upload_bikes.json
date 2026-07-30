@@ -1,0 +1,54 @@
+{
+  "id": "contract_upload_bikes",
+  "deliverable_type": "Bikes and Peds",
+  "priority": 84,
+  "min_confidence": 0.55,
+  "required_headers": [
+    "date",
+    "start time"
+  ],
+  "any_of_headers": [
+    "bike",
+    "bikes",
+    "ped",
+    "pedestrian",
+    "ebike",
+    "scooter",
+    "moped"
+  ],
+  "forbidden_headers": [
+    "nbl",
+    "intid",
+    "osp-1"
+  ],
+  "default_metric": "Bike Count",
+  "columns": {
+    "obs_timestamp": [
+      "date",
+      "start time",
+      "time",
+      "interval"
+    ],
+    "project_id": [
+      "project_id",
+      "project #"
+    ],
+    "location_on": [
+      "location"
+    ],
+    "interval_min": [
+      "interval_min",
+      "interval (min)"
+    ],
+    "wide_value_prefixes": [
+      "bike",
+      "bikes",
+      "ebike",
+      "moped",
+      "scooter",
+      "pedestrian",
+      "ped"
+    ],
+    "wide_column_as": "vehicle_class"
+  }
+}
