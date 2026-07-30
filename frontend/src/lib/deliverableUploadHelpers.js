@@ -180,6 +180,28 @@ export function deliverableQueueFileName(item) {
 }
 
 /**
+ * User-facing detect summary for deliverable queue rows (no internal extractor ids).
+ * @param {{
+ *   ok?: boolean,
+ *   file_role?: string,
+ *   deliv_type_name?: string,
+ *   parsed_format?: string,
+ *   detect_note?: string,
+ * }} row
+ */
+export function formatDeliverableDetectSummary(row) {
+  if (!row?.ok) {
+    return null;
+  }
+  const summaryParts = [
+    row.file_role === "asset" ? "Project asset" : row.deliv_type_name,
+    row.file_role === "primary" ? row.parsed_format : null,
+    row.detect_note,
+  ].filter(Boolean);
+  return summaryParts.length ? summaryParts.join(" · ") : "Parsed";
+}
+
+/**
  * Whether a deliverable queue row can upload (valid project or N/A + location + PRN movement).
  * @param {{
  *   projectId?: string,

@@ -3,6 +3,7 @@ import {
   deliverableMovementForItem,
   deliverableMovementFromFilename,
   deliverableProjectCodeForItem,
+  formatDeliverableDetectSummary,
   isDeliverableQueueItemReady,
   normalizeDeliverablePrnMovement,
 } from "@/lib/deliverableUploadHelpers.js";
@@ -187,5 +188,30 @@ describe("deliverableProjectCodeForItem", () => {
 
   it("falls back to NO_PROJ_ID when blank", () => {
     expect(deliverableProjectCodeForItem({ projectId: "  " })).toBe(NO_PROJECT_ID);
+  });
+});
+
+describe("formatDeliverableDetectSummary", () => {
+  it("omits internal extractor ids from queue summaries", () => {
+    expect(
+      formatDeliverableDetectSummary({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "Drone",
+        parsed_format: "excel",
+        extractor_id: "cod_drone_trip_gen",
+      })
+    ).toBe("Drone · excel");
+  });
+
+  it("labels standalone assets without parser metadata", () => {
+    expect(
+      formatDeliverableDetectSummary({
+        ok: true,
+        file_role: "asset",
+        deliv_type_name: "Project Asset",
+        parsed_format: "pdf",
+      })
+    ).toBe("Project asset");
   });
 });

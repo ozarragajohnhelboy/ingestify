@@ -251,10 +251,6 @@ export default function HomeUploadPage({ d, theme, onCloudSelect, onLocalRouted 
     <section className={`rounded-2xl border p-6 space-y-5 ${theme.card}`}>
       <div>
         <h1 className={`text-xl font-bold ${theme.text}`}>Raw Files Upload</h1>
-        <p className={`mt-1 text-sm ${theme.textSub}`}>
-          Click the upload area to choose a source, or drop files and folders to classify
-          automatically.
-        </p>
       </div>
 
       <input ref={fileInputRef} type="file" multiple className="hidden" onChange={onPickFiles} />

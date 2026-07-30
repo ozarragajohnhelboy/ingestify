@@ -353,8 +353,21 @@ def resolve_fact_movement_fields(
 
 def resolve_obs_movement(obs: "Observation") -> str | None:
     """Pick the movement label that should be stored / validated for an observation."""
-    _entry, _exit, movement = resolve_fact_movement_fields(obs)
-    return movement
+    approach = obs_approach_token(obs)
+    flow = obs_flow_token(obs)
+    if approach and flow:
+        return f"{approach} {flow}"
+    if approach:
+        return approach
+    if flow:
+        return flow
+
+    raw_movement = str(obs.movement or "").strip().upper() or None
+    raw_direction = str(obs.direction or "").strip().upper() or None
+    for raw in (raw_movement, raw_direction):
+        if raw:
+            return raw
+    return None
 
 
 def sync_obs_movement(obs: "Observation") -> None:

@@ -21,6 +21,7 @@ import {
   deliverableMovementFromFilename,
   deliverableMovementForItem,
   deliverableProjectCodeForItem,
+  formatDeliverableDetectSummary,
   isDeliverablePrnFile,
   isDeliverableQueueItemReady,
 } from "../lib/deliverableUploadHelpers.js";
@@ -82,17 +83,12 @@ function applyDetectResult(item, row) {
       detectedSummary: null,
     };
   }
-  const summaryParts = [
-    row.file_role === "asset" ? "Project asset" : row.deliv_type_name,
-    row.file_role === "primary" ? row.parsed_format : null,
-    row.detect_note,
-  ].filter(Boolean);
   return {
     ...item,
     detectStatus: "done",
     detectError: null,
     delivTypeName: row.deliv_type_name || "",
-    detectedSummary: summaryParts.length ? summaryParts.join(" · ") : "Parsed",
+    detectedSummary: formatDeliverableDetectSummary(row),
     isPreviouslyUploaded: !!row.is_previously_uploaded,
     existingCount: Number(row.existing_count || 0),
     fileHashSha256: row.file_hash_sha256 || "",
