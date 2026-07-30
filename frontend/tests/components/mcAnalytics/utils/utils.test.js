@@ -5,6 +5,7 @@ import {
   buildCoverageIssueRows,
   buildMissingIntervalKeys,
   buildTrailingGapMarkers,
+  getLastTrailingGapLabel,
   computeIntervalCoverageTimeline,
   computeMcDailyStatistics,
   computePeakHourEntries,
@@ -553,15 +554,41 @@ describe("buildGapLeadBridgeValues", () => {
     ];
     expect(buildGapLeadBridgeValues(data)).toEqual([null, null]);
   });
+
+  it("does not bridge into consecutive trailing end gaps (shaded instead)", () => {
+    const data = [
+      { label: "9pm", count: 1 },
+      { label: "10pm", count: null },
+      { label: "11pm", count: null },
+    ];
+    expect(buildGapLeadBridgeValues(data)).toEqual([null, null, null]);
+  });
+
+  it("still bridges a single trailing end gap from the last present interval", () => {
+    const data = [
+      { label: "10pm", count: 8 },
+      { label: "11pm", count: null },
+    ];
+    expect(buildGapLeadBridgeValues(data)).toEqual([8, 8]);
+  });
 });
 
 describe("buildGapSpans", () => {
-  it("does not shade trailing end gaps without an exclusive end tick", () => {
+  it("does not shade a single trailing end gap (uses end-interval line instead)", () => {
     const data = [
       { label: "10 PM", count: 8 },
       { label: "11 PM", count: null },
     ];
     expect(buildGapSpans(data)).toEqual([]);
+  });
+
+  it("shades consecutive trailing end gaps from last present through final null", () => {
+    const data = [
+      { label: "9 PM", count: 1 },
+      { label: "10 PM", count: null },
+      { label: "11 PM", count: null },
+    ];
+    expect(buildGapSpans(data)).toEqual([{ x1: "9 PM", x2: "11 PM" }]);
   });
 
   it("shades leading missing interval between 12 AM and 1 AM", () => {
@@ -577,11 +604,22 @@ describe("buildGapSpans", () => {
 });
 
 describe("buildTrailingGapMarkers", () => {
-  it("marks trailing missing 11 PM for a vertical end-of-day line", () => {
+  it("marks a single trailing missing 11 PM for a vertical end-of-day line", () => {
     const data = [
       { label: "10 PM", count: 8 },
       { label: "11 PM", count: null },
     ];
     expect(buildTrailingGapMarkers(data)).toEqual(["11 PM"]);
+    expect(getLastTrailingGapLabel(data)).toBe("11 PM");
+  });
+
+  it("does not emit dashed markers for consecutive trailing gaps (shaded instead)", () => {
+    const data = [
+      { label: "9 PM", count: 1 },
+      { label: "10 PM", count: null },
+      { label: "11 PM", count: null },
+    ];
+    expect(buildTrailingGapMarkers(data)).toEqual([]);
+    expect(getLastTrailingGapLabel(data)).toBe(null);
   });
 });

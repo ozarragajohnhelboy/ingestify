@@ -24,7 +24,7 @@ import {
   isNullChartValue,
   nullBarDisplayValue,
 } from "./utils.js";
-import { ChartTip, GapGradientDef, GapLegendBar, McScrollableChart, xAxisInterval, createTopValueLabel, createRightValueLabel, chartMarginWithLabels, formatChartValue, instantTooltipProps } from "./McChartPrimitives.jsx";
+import { ChartTip, GapStripePatternDef, GapLegendBar, gapBandProps, McScrollableChart, xAxisInterval, createTopValueLabel, createRightValueLabel, chartMarginWithLabels, formatChartValue, instantTooltipProps } from "./McChartPrimitives.jsx";
 import { MatrixChart, BubbleChart, InlineHeatmap, MatrixMultiChart, MultiHeatmap, TreemapContent } from "./McAltCharts.jsx";
 
 export function createChartRenderers(theme) {
@@ -359,7 +359,7 @@ export function createChartRenderers(theme) {
       </McScrollableChart>
     );
     const gradId = `areaGrad_${dataKey}_${chartType}`;
-    const gapGradId = `gapGrad_${dataKey}`;
+    const gapStripeId = `gapStripe_${dataKey}`;
 
     if (chartType === "area" || chartType === "stackedArea") {
       return (
@@ -371,18 +371,14 @@ export function createChartRenderers(theme) {
                   <stop offset="5%" stopColor={color} stopOpacity={0.3} />
                   <stop offset="95%" stopColor={color} stopOpacity={0} />
                 </linearGradient>
-                <GapGradientDef id={gapGradId} d={d} />
+                <GapStripePatternDef id={gapStripeId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
               <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip {...instantTooltipProps} content={TipComp} />
               {gapSpans.map((span, i) => (
-                <ReferenceArea key={i} x1={span.x1} x2={span.x2}
-                  fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
-                  stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
-                  strokeWidth={2}
-                  strokeDasharray="4 3" />
+                <ReferenceArea key={i} x1={span.x1} x2={span.x2} {...gapBandProps(d, gapStripeId)} />
               ))}
               <Area type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
                 fill={`url(#${gradId})`} dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false}>
@@ -397,24 +393,19 @@ export function createChartRenderers(theme) {
 
     // €€ Line €€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
     if (chartType === "line") {
-      const lineGapGradId = `lineGapGrad_${dataKey}`;
       return (
         <>
           {scrollChart(() => (
             <LineChart data={data} margin={labeledMargin}>
               <defs>
-                <GapGradientDef id={lineGapGradId} d={d} />
+                <GapStripePatternDef id={gapStripeId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
               <YAxis domain={yDomain} tick={{ fill: axisColor, fontSize: 10 }} tickLine={false} axisLine={false} width={42} />
               <Tooltip {...instantTooltipProps} content={TipComp} />
               {gapSpans.map((span, i) => (
-                <ReferenceArea key={i} x1={span.x1} x2={span.x2}
-                  fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
-                  stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
-                  strokeWidth={2}
-                  strokeDasharray="4 3" />
+                <ReferenceArea key={i} x1={span.x1} x2={span.x2} {...gapBandProps(d, gapStripeId)} />
               ))}
               <Line type="monotone" dataKey={dataKey} name={name} stroke={color} strokeWidth={2}
                 dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false}>
@@ -592,7 +583,7 @@ export function createChartRenderers(theme) {
       // Use the first series key for gap detection (representative)
       const firstKey = seriesKeys[0];
       const gapSpans = firstKey ? buildGapSpans(data, labelKey, firstKey) : [];
-      const multiGapGradId = `multiGapGrad_ms`;
+      const gapStripeId = `multiGapStripe_ms`;
       const anyGaps = gapSpans.length > 0;
 
       return (
@@ -606,7 +597,7 @@ export function createChartRenderers(theme) {
                     <stop offset="95%" stopColor={colors[i % colors.length]} stopOpacity={0} />
                   </linearGradient>
                 ))}
-                <GapGradientDef id={multiGapGradId} d={d} />
+                <GapStripePatternDef id={gapStripeId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
@@ -614,11 +605,7 @@ export function createChartRenderers(theme) {
               <Tooltip {...instantTooltipProps} content={(props) => <ChartTip {...props} d={d} />} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {gapSpans.map((span, i) => (
-                <ReferenceArea key={i} x1={span.x1} x2={span.x2}
-                  fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
-                  stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
-                  strokeWidth={2}
-                  strokeDasharray="4 3" />
+                <ReferenceArea key={i} x1={span.x1} x2={span.x2} {...gapBandProps(d, gapStripeId)} />
               ))}
               {seriesKeys.map((key, i) => (
                 <Area key={key} type="monotone" dataKey={key} stackId={stackId}
@@ -649,14 +636,14 @@ export function createChartRenderers(theme) {
     {
       const firstKey = seriesKeys[0];
       const gapSpans = firstKey ? buildGapSpans(data, labelKey, firstKey) : [];
-      const lineMultiGapId = `lineMultiGap_ms`;
+      const gapStripeId = `lineMultiGapStripe_ms`;
       const anyGaps = gapSpans.length > 0;
       return (
         <>
           {scrollChart(() => (
             <LineChart data={data} margin={labeledMargin}>
               <defs>
-                <GapGradientDef id={lineMultiGapId} d={d} />
+                <GapStripePatternDef id={gapStripeId} d={d} />
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey={labelKey} tick={{ fill: axisColor, fontSize: 9 }} tickLine={false} axisLine={false} interval={xInterval} minTickGap={8} {...angleOpts} />
@@ -664,11 +651,7 @@ export function createChartRenderers(theme) {
               <Tooltip {...instantTooltipProps} content={(props) => <ChartTip {...props} d={d} />} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {gapSpans.map((span, i) => (
-                <ReferenceArea key={i} x1={span.x1} x2={span.x2}
-                  fill={d ? "rgba(148,163,184,0.22)" : "rgba(148,163,184,0.16)"}
-                  stroke={d ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.55)"}
-                  strokeWidth={2}
-                  strokeDasharray="4 3" />
+                <ReferenceArea key={i} x1={span.x1} x2={span.x2} {...gapBandProps(d, gapStripeId)} />
               ))}
               {seriesKeys.map((key, i) => (
                 <Line key={key} type="monotone" dataKey={key} name={seriesNames[i] ?? key}
