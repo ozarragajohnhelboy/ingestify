@@ -181,30 +181,6 @@ export default function RawUploadWorkspace({
                       ) : null}
                     </Fragment>
                   ))}
-                  <button
-                    type="button"
-                    key={`trj-select-${u.trjPendingFolderPrefixes?.length || 0}-${(u.trjSourcePrefixes?.length || 0) > 0 ? "done" : "pick"}`}
-                    onClick={u.onConfirmTrjFolderSelection}
-                    disabled={!u.canConfirmTrjFolderSelection && (u.trjSourcePrefixes?.length || 0) === 0}
-                    className={`ml-auto rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                      (u.trjSourcePrefixes?.length || 0) > 0
-                        ? u.d
-                          ? "border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
-                          : "border-emerald-400 bg-emerald-50 text-emerald-700"
-                        : u.canConfirmTrjFolderSelection
-                          ? u.d
-                            ? "trj-select-attention border-blue-400 bg-blue-600 text-white shadow-md shadow-blue-500/30 hover:bg-blue-500"
-                            : "trj-select-attention border-blue-500 bg-blue-600 text-white shadow-md shadow-blue-500/25 hover:bg-blue-500"
-                          : u.d
-                            ? "cursor-not-allowed border-[#1e3052] text-slate-500"
-                            : "cursor-not-allowed border-slate-200 text-slate-400"
-                    }`}
-                  >
-                    {(u.trjSourcePrefixes?.length || 0) > 0 ? "Selected" : "Select"}
-                    {(u.trjSourcePrefixes?.length || 0) === 0 && (u.trjPendingFolderPrefixes?.length || 0) > 0
-                      ? ` (${u.trjPendingFolderPrefixes.length})`
-                      : null}
-                  </button>
                 </div>
                 <div className="mb-3">
                   <input
@@ -312,6 +288,32 @@ export default function RawUploadWorkspace({
                       {u.trjBrowseMessage || "No folders found."}
                     </p>
                   )}
+                </div>
+                <div className="mt-3 flex justify-end">
+                  <button
+                    type="button"
+                    key={`trj-select-${u.trjPendingFolderPrefixes?.length || 0}-${(u.trjSourcePrefixes?.length || 0) > 0 ? "done" : "pick"}`}
+                    onClick={u.onConfirmTrjFolderSelection}
+                    disabled={!u.canConfirmTrjFolderSelection && (u.trjSourcePrefixes?.length || 0) === 0}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      (u.trjSourcePrefixes?.length || 0) > 0
+                        ? u.d
+                          ? "border-emerald-500/70 bg-emerald-950/50 text-emerald-200"
+                          : "border-emerald-400 bg-emerald-50 text-emerald-700"
+                        : u.canConfirmTrjFolderSelection
+                          ? u.d
+                            ? "trj-select-attention border-blue-400 bg-blue-600 text-white shadow-md shadow-blue-500/30 hover:bg-blue-500"
+                            : "trj-select-attention border-blue-500 bg-blue-600 text-white shadow-md shadow-blue-500/25 hover:bg-blue-500"
+                          : u.d
+                            ? "cursor-not-allowed border-[#1e3052] text-slate-500"
+                            : "cursor-not-allowed border-slate-200 text-slate-400"
+                    }`}
+                  >
+                    {(u.trjSourcePrefixes?.length || 0) > 0 ? "Selected" : "Select"}
+                    {(u.trjSourcePrefixes?.length || 0) === 0 && (u.trjPendingFolderPrefixes?.length || 0) > 0
+                      ? ` (${u.trjPendingFolderPrefixes.length})`
+                      : null}
+                  </button>
                 </div>
               </div>
             )}

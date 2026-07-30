@@ -13,7 +13,8 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
-from app.count_data.lookups import movement_token_from_text, sync_obs_movement
+from app.bt.bt_movement_columns import PEDS_MOVEMENT_COLUMNS
+from app.count_data.lookups import leg_cardinal_token, movement_token_from_text, sync_obs_movement
 from app.ingest.extractors.adapters.cod_form_utils import (
     label_value,
     matrix_contains_text,
@@ -46,6 +47,7 @@ _COL_NOTES = 15
 
 _ZONE_RE = re.compile(r"^#(\d+)$", re.I)
 _NO_MOVEMENTS = "no recorded movements"
+_EXIT_SIDE_TO_BOUND = {"N": "NB", "S": "SB", "E": "EB", "W": "WB"}
 
 
 def _sheet_matrix(sheet: TableSheet) -> list[list[Any]]:
@@ -120,12 +122,50 @@ def _combine_timestamp(study_date: date, raw: Any) -> datetime | None:
     return None
 
 
-def _movement_for_row(row: list[Any]) -> str | None:
-    for idx in (_COL_CROSS_DIRECTION, _COL_ENTER_SIDE, _COL_EXIT_SIDE):
-        token = movement_token_from_text(_text(_cell(row, idx)))
-        if token:
-            return token
+def _movement_for_trip(
+    *,
+    crossing: str | None,
+    entry: str | None,
+    exit_: str | None,
+) -> str | None:
+    """Prefer recorded crossing direction, else describe entry → exit for facts."""
+    token = movement_token_from_text(crossing)
+    if token:
+        return token
+    if entry and exit_:
+        peds_code = f"{entry}{exit_}B"
+        if peds_code in PEDS_MOVEMENT_COLUMNS:
+            return peds_code
+        return f"{entry}-{exit_}"
+    if exit_:
+        return _EXIT_SIDE_TO_BOUND.get(exit_)
+    if entry:
+        return _EXIT_SIDE_TO_BOUND.get(entry)
     return None
+
+
+def _apply_continuation(obs: Observation, row: list[Any]) -> None:
+    """Continuation rows carry crossing direction and the final exit side."""
+    crossing = _text(_cell(row, _COL_CROSS_DIRECTION))
+    if crossing and not obs.direction:
+        obs.direction = crossing
+    exit_side = leg_cardinal_token(_text(_cell(row, _COL_EXIT_SIDE)))
+    if exit_side and not obs.exit_name:
+        obs.exit_name = exit_side
+    dims = dict(obs.dimensions or {})
+    for key, idx in (
+        ("cross_zone", _COL_CROSS_ZONE),
+        ("cross_street", _COL_CROSS_STREET),
+        ("cross_direction", _COL_CROSS_DIRECTION),
+        ("cross_location", _COL_CROSS_LOCATION),
+        ("exit_side", _COL_EXIT_SIDE),
+        ("destination_place", _COL_DEST_PLACE),
+        ("notes", _COL_NOTES),
+    ):
+        value = _text(_cell(row, idx))
+        if value and key not in dims:
+            dims[key] = value
+    obs.dimensions = dims or None
 
 
 def _dimensions_for_row(
@@ -224,6 +264,7 @@ def extract_la_od_sheet(
 
     current_zone_id: str | None = None
     current_zone_location: str | None = None
+    current: Observation | None = None
 
     for row in sheet.raw_rows or []:
         cells = list(row or [])
@@ -241,6 +282,8 @@ def extract_la_od_sheet(
         mode = _text(_cell(cells, _COL_MODE))
         count = _dec(_cell(cells, _COL_COUNT))
         if not mode or not is_present_obs_value(count):
+            if current is not None:
+                _apply_continuation(current, cells)
             continue
 
         ts = _combine_timestamp(study_date, _cell(cells, _COL_ENTER_TIMESTAMP))
@@ -250,18 +293,21 @@ def extract_la_od_sheet(
             )
             continue
 
-        movement = _movement_for_row(cells)
+        crossing = _text(_cell(cells, _COL_CROSS_DIRECTION))
+        entry_name = leg_cardinal_token(_text(_cell(cells, _COL_ENTER_SIDE)))
+        exit_name = leg_cardinal_token(_text(_cell(cells, _COL_EXIT_SIDE)))
         normalized_mode = _normalize_mode(mode)
         vehicle_class = _vehicle_class_for_mode(mode) or normalized_mode
         segment = current_zone_location or current_zone_id
-        obs = Observation(
+        current = Observation(
             obs_timestamp=ts,
             metric=_metric_for_mode(mode),
             value=count,
-            movement=movement,
-            direction=movement,
+            direction=crossing,
             vehicle_class=vehicle_class,
             segment=segment,
+            entry_name=entry_name,
+            exit_name=exit_name,
             worksheet=sheet.name,
             source_file=source_file,
             dimensions=_dimensions_for_row(
@@ -270,8 +316,15 @@ def extract_la_od_sheet(
                 row=cells,
             ),
         )
+        observations.append(current)
+
+    for obs in observations:
+        obs.movement = _movement_for_trip(
+            crossing=obs.direction,
+            entry=obs.entry_name,
+            exit_=obs.exit_name,
+        )
         sync_obs_movement(obs)
-        observations.append(obs)
 
     return observations, warnings
 

@@ -3,6 +3,13 @@ import { BtVolumeLineChart, BtVolumeMultiLineChart } from "./BtVolumeLineChart.j
 import { BtPeakHoursPanel } from "./BtPeakHoursPanel.jsx";
 import { buildBtVolumeAnomalyChart } from "../lib/btVolumeAnomalies.js";
 import {
+  btFromTimeOptions,
+  btRangeAfterFromChange,
+  btRangeAfterToChange,
+  btToTimeOptions,
+  clampBtTimeRange,
+} from "../lib/btTimeRange.js";
+import {
   heatTrafficColor,
   heatTrafficRgb,
   heatTrafficTextColor,
@@ -1077,9 +1084,12 @@ export function BtDataVisualPanel({
     }));
   }, [showAllDirections, file, orderedMovements]);
 
-  // Apply time-range filter (heatmap + title); line chart uses full series + brush range
-  const fStart = fromIdx ?? 0;
-  const fEnd   = toIdx   ?? Math.max(allIntervals.length - 1, 0);
+  // Apply time-range filter (heatmap + title); line chart uses full series + brush range.
+  const { start: fStart, end: fEnd } = clampBtTimeRange(
+    fromIdx,
+    toIdx,
+    allIntervals.length,
+  );
   const intervals = allIntervals.slice(fStart, fEnd + 1);
   const values    = allValues.slice(fStart, fEnd + 1);
 
@@ -1112,8 +1122,6 @@ export function BtDataVisualPanel({
   );
 
   // Time options for the From/To dropdowns (nonstandard CSV TIME → red).
-  // Show the full list in both dropdowns so red rows stay visible/organized;
-  // onChange still keeps From < To.
   const timeOptions = useMemo(
     () =>
       allIntervals.map((label, i) => ({
@@ -1122,6 +1130,32 @@ export function BtDataVisualPanel({
         nonstandard: Boolean(file?.nonstandard_time?.[i]),
       })),
     [allIntervals, file?.nonstandard_time]
+  );
+
+  // From can never be the last interval; To only lists times after From, so the
+  // two dropdowns always refresh against each other and can't form an empty range.
+  const fromTimeOptions = useMemo(() => btFromTimeOptions(timeOptions), [timeOptions]);
+  const toTimeOptions = useMemo(
+    () => btToTimeOptions(timeOptions, fStart),
+    [timeOptions, fStart],
+  );
+
+  const intervalCount = allIntervals.length;
+
+  const handleFromChange = useCallback(
+    (val) => {
+      setToIdx((prevTo) => btRangeAfterFromChange(val, prevTo, intervalCount).end);
+      setFromIdx(btRangeAfterFromChange(val, null, intervalCount).start);
+    },
+    [intervalCount],
+  );
+
+  const handleToChange = useCallback(
+    (val) => {
+      setFromIdx((prevFrom) => btRangeAfterToChange(val, prevFrom, intervalCount).start);
+      setToIdx(btRangeAfterToChange(val, null, intervalCount).end);
+    },
+    [intervalCount],
   );
 
   const peakStatsTable = useMemo(() => {
@@ -1291,19 +1325,10 @@ export function BtDataVisualPanel({
             {visualType !== "peak" && timeOptions.length > 1 ? (
               <ScrollableSelect
                 label="From"
-                value={fromIdx ?? 0}
+                value={fStart}
                 maxVisible={10}
-                options={timeOptions}
-                onChange={(val) => {
-                  const idx = Number(val);
-                  const maxFrom = Math.max(0, timeOptions.length - 2);
-                  const nextFrom = Math.min(Math.max(0, idx), maxFrom);
-                  setFromIdx(nextFrom);
-                  const currentTo = toIdx ?? timeOptions.length - 1;
-                  if (nextFrom >= currentTo) {
-                    setToIdx(Math.min(nextFrom + 1, timeOptions.length - 1));
-                  }
-                }}
+                options={fromTimeOptions}
+                onChange={handleFromChange}
                 d={d}
                 theme={theme}
                 className="w-full max-w-[90px] sm:w-auto"
@@ -1314,19 +1339,10 @@ export function BtDataVisualPanel({
             {visualType !== "peak" && timeOptions.length > 1 ? (
               <ScrollableSelect
                 label="To"
-                value={toIdx ?? timeOptions.length - 1}
+                value={fEnd}
                 maxVisible={10}
-                options={timeOptions}
-                onChange={(val) => {
-                  const idx = Number(val);
-                  const minTo = 1;
-                  const nextTo = Math.max(minTo, Math.min(idx, timeOptions.length - 1));
-                  const currentFrom = fromIdx ?? 0;
-                  if (nextTo <= currentFrom) {
-                    setFromIdx(Math.max(0, nextTo - 1));
-                  }
-                  setToIdx(nextTo);
-                }}
+                options={toTimeOptions}
+                onChange={handleToChange}
                 d={d}
                 theme={theme}
                 className="w-full max-w-[90px] sm:w-auto"

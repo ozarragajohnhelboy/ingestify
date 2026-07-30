@@ -175,9 +175,9 @@ def test_la_od_adapter_extracts_unaggregated_event_counts() -> None:
 
     for obs in dataset.observations:
         entry_name, exit_name, movement = resolve_fact_movement_fields(obs)
-        if movement:
-            assert entry_name
-            assert exit_name
+        assert entry_name
+        assert exit_name
+        assert movement
 
 
 def test_la_od_adapter_skips_no_recorded_movements_zone() -> None:

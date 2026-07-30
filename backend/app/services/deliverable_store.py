@@ -27,6 +27,11 @@ from app.services.project_identity import parse_project_code
 
 DELIVERABLE_TYPE_NAMES = tuple(item["deliv_type_name"] for item in deliverable_type_catalog())
 
+# Structured count files must never be silently demoted to tbl_deliv_assets when
+# parsing fails — that produced phantom asset rows with empty job_trans/object.
+# Plain .txt may still fall back to asset storage (notes / unparsed text).
+_STRUCTURED_PRIMARY_EXTS = frozenset({".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".prn"})
+
 
 def _normalized_location_index(value: str | None) -> str | None:
     return normalize_location_index(value)
@@ -552,6 +557,23 @@ def plot_deliverable_files(
             _append_embedded_asset_summary(row, embedded_assets)
             results_by_index[index] = row
             primary_results.append(row)
+            continue
+
+        # Keep structured primary failures as errors (no phantom asset row).
+        if file_ext(filename) in _STRUCTURED_PRIMARY_EXTS:
+            row["file_role"] = "primary"
+            row["request_id"] = request_id
+            row["error"] = (
+                result.error
+                or "Could not extract deliverable rows from this file."
+            )
+            row = _apply_upload_scope_to_row(
+                row,
+                scope_proj_id=scope_proj_id,
+                scope_loc_id=scope_loc_id,
+                resolved_location=resolved_location,
+            )
+            results_by_index[index] = row
             continue
 
         parent_id = _pick_parent_ingest_id(
