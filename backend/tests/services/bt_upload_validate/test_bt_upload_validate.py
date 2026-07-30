@@ -1,4 +1,7 @@
-﻿from app.bt.bt_upload_validate import validate_manual_count_csv_bytes
+﻿from app.bt.bt_upload_validate import (
+    invalid_time_format_warnings,
+    validate_manual_count_csv_bytes,
+)
 
 VALID_CSV = b"""Location,start
 Test,01/01/2024
@@ -46,6 +49,32 @@ not-a-date,3,4
     assert ok is True
     assert errors == []
     assert row_count == 0
+
+
+def test_invalid_time_format_warnings_flags_unparseable_rows() -> None:
+    """DEV-149: skipped TIME rows never reach the DB, so upload must report them."""
+    mixed_times = b"""Unit Type:,MICROTALLY
+Location:,25-140415-001
+TIME,NL,NT
+12/4/2025 7:00,0,0
+12/4/2025 7:15,0,0
+12/4/2025 5:45:00PM,0,1
+"""
+    ok, errors, _row_count = validate_manual_count_csv_bytes(
+        mixed_times, object_name=OBJECT_NAME
+    )
+    warnings = invalid_time_format_warnings(mixed_times)
+
+    assert ok is True
+    assert errors == []
+    assert len(warnings) == 1
+    assert "invalid TIME format" in warnings[0]
+    assert "12/4/2025 5:45:00PM" in warnings[0]
+    assert "line 6" in warnings[0]
+
+
+def test_invalid_time_format_warnings_silent_for_valid_file() -> None:
+    assert invalid_time_format_warnings(VALID_CSV) == []
 
 
 def test_validate_manual_count_csv_binary_corrupt() -> None:

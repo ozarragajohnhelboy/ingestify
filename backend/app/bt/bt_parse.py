@@ -324,11 +324,16 @@ def find_duplicate_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
             continue
         lines = [line for line, _ in entries]
         time_label = entries[0][1]
+        repeats = ", ".join(str(line) for line in lines[1:])
         issues.append(
             {
                 "time": time_label,
                 "line": lines[0],
-                "detail": f"Duplicate TIME ({len(entries)} rows; lines {', '.join(map(str, lines))})",
+                "lines": lines,
+                "detail": (
+                    f"Duplicate TIME ({len(entries)} rows; lines {', '.join(map(str, lines))}); "
+                    f"line {repeats} not plotted"
+                ),
             }
         )
     return issues

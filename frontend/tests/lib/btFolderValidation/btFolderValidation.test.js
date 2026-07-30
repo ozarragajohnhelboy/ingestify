@@ -5,7 +5,9 @@ import {
   findBlockedMediaInSelection,
   findDuplicateContentGroupsAmongPlottableCsvs,
   formatCsvValidationAlert,
+  formatCsvWarningsAlert,
   formatDuplicateContentAlert,
+  mergeUploadAlerts,
   formatLocalCsvValidationAlert,
   formatMalformedProjectIdAlert,
   plottableCsvUploadRows,
@@ -274,6 +276,47 @@ describe("formatCsvValidationAlert", () => {
     const alert = formatCsvValidationAlert({ results });
     expect(alert.summary).toMatch(/\+1 more/);
     expect(alert.technical).toContain("Invalid CSV");
+  });
+});
+
+describe("formatCsvWarningsAlert", () => {
+  it("reports files with skipped invalid TIME rows", () => {
+    const alert = formatCsvWarningsAlert({
+      results: [
+        {
+          object_name: "Bikes/25-140415 Bikes-001.csv",
+          ok: true,
+          warnings: ["1 row(s) have an invalid TIME format and will not be stored in the database — line 26: 12/4/2025 5:45:00PM."],
+        },
+      ],
+    });
+    expect(alert.severity).toBe("warning");
+    expect(alert.summary).toMatch(/invalid TIME format/);
+    expect(alert.technical).toContain("25-140415 Bikes-001.csv");
+  });
+
+  it("returns null when nothing is flagged", () => {
+    expect(formatCsvWarningsAlert(null)).toBeNull();
+    expect(
+      formatCsvWarningsAlert({ results: [{ object_name: "a.csv", ok: true, warnings: [] }] }),
+    ).toBeNull();
+  });
+});
+
+describe("mergeUploadAlerts", () => {
+  it("passes a single alert through and drops nulls", () => {
+    const alert = { severity: "warning", summary: "one" };
+    expect(mergeUploadAlerts([null, alert])).toBe(alert);
+    expect(mergeUploadAlerts([null, null])).toBeNull();
+  });
+
+  it("combines summaries and technical details", () => {
+    const merged = mergeUploadAlerts([
+      { severity: "warning", summary: "A.", technical: "a-detail" },
+      { severity: "warning", summary: "B.", technical: "b-detail" },
+    ]);
+    expect(merged.summary).toBe("A. B.");
+    expect(merged.technical).toBe("a-detail\n\nb-detail");
   });
 });
 

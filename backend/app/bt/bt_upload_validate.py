@@ -7,15 +7,42 @@ import binascii
 import csv
 from pathlib import Path
 
-from app.bt.bt_parse import parse_csv_for_plot
+from app.bt.bt_parse import find_unparseable_time_rows, parse_csv_for_plot
 
 _BINARY_SCAN_BYTES = 65536
+_MAX_REPORTED_TIME_ROWS = 5
 
 
 def _binary_corruption_message(file_bytes: bytes) -> str | None:
     if b"\x00" in file_bytes[: min(len(file_bytes), _BINARY_SCAN_BYTES)]:
         return "Corrupted or invalid CSV (binary content detected)."
     return None
+
+
+def invalid_time_format_warnings(file_bytes: bytes) -> list[str]:
+    """Warn about TIME cells no accepted format can parse (rows are skipped on plot).
+
+    DB Check reads tbl_job_trans, so these rows are invisible there — they never
+    reach the database. The upload screen is the only place they can be reported.
+    """
+    try:
+        rows = find_unparseable_time_rows(file_bytes)
+    except (UnicodeDecodeError, csv.Error):
+        return []
+    if not rows:
+        return []
+
+    samples = [
+        f"line {row['line']}: {row['time']}"
+        for row in rows[:_MAX_REPORTED_TIME_ROWS]
+        if str(row.get("time") or "").strip()
+    ]
+    more = len(rows) - len(samples)
+    suffix = f" (+{more} more)" if more > 0 else ""
+    return [
+        f"{len(rows)} row(s) have an invalid TIME format and will not be stored "
+        f"in the database — {', '.join(samples)}{suffix}."
+    ]
 
 
 def validate_manual_count_csv_bytes(
@@ -27,8 +54,8 @@ def validate_manual_count_csv_bytes(
     Returns (ok, errors, row_count).
 
     Pre-upload check: corruption only (binary, UTF-8, malformed CSV syntax).
-    Unplottable data (invalid TIME, no count rows) is allowed here and surfaced
-    later in DB Check (validate-job-trans) from tbl_job_trans when rows were plotted.
+    Unplottable data (invalid TIME, no count rows) does not block the upload; it is
+    reported separately by invalid_time_format_warnings().
     """
     name = Path(object_name).name
     if not name.lower().endswith(".csv"):

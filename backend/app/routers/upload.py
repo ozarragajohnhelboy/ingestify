@@ -23,7 +23,11 @@ from app.bt.bt_paths import (
     is_plottable_csv_object_path,
     normalize_plottable_object_path,
 )
-from app.bt.bt_upload_validate import decode_validation_b64, validate_manual_count_csv_bytes
+from app.bt.bt_upload_validate import (
+    decode_validation_b64,
+    invalid_time_format_warnings,
+    validate_manual_count_csv_bytes,
+)
 from app.bt.bt_validate import validate_job_trans_batch
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_export import (
@@ -196,6 +200,10 @@ class ValidateCsvResult(BaseModel):
     object_name: str
     ok: bool
     errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Non-blocking findings, e.g. rows skipped for an invalid TIME format",
+    )
     row_count: int = 0
     truncated: bool = False
 
@@ -447,6 +455,7 @@ async def validate_manual_count_csvs(request: Request, body: ValidateCsvsRequest
                 object_name=name,
                 ok=ok,
                 errors=errors,
+                warnings=invalid_time_format_warnings(raw) if ok else [],
                 row_count=row_count,
                 truncated=item.truncated,
             )
