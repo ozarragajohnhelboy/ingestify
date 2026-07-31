@@ -8,6 +8,7 @@ import {
   checkProjectIdMajorityMismatch,
   classifyFileItem,
   createBtDbPlotTypeFn,
+  dbPlotType,
   extractMalformedProjectIdToken,
   extractProjectCodeFromPath,
   filterBtPlottableCsvUploads,
@@ -404,6 +405,7 @@ describe("locations list and plot helpers", () => {
     expect(isBtPlottableManualCountCsvPath("Day 1/SUV/25-480042 SUV-001.csv")).toBe(true);
     expect(isBtPlottableManualCountCsvPath("Day 1/notes.txt")).toBe(false);
     expect(isBtAnyCsvPath("other/file.csv")).toBe(true);
+    expect(dbPlotType("Day 1/Cars/a.csv")).toBe("csv");
     expect(btDbPlotType("Manual-counts/Locations List.xlsx")).toBe("excel");
     expect(btDbPlotType("Day 1/Cars/a.csv")).toBe("csv");
     expect(btDbPlotType("notes.txt")).toBeNull();

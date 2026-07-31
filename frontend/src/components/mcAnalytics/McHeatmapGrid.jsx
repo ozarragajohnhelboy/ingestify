@@ -9,16 +9,16 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
   return (
     <div data-mc-chart-export={exportLabel || title}>
       {title && (
-        <p className={`text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-500" : "text-slate-400"}`}>
+        <p className={`text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-400" : "text-slate-600"}`}>
           {title}
         </p>
       )}
       <div className={`w-full overflow-x-auto ${d ? "mc-chart-scroll mc-chart-scroll--dark" : "mc-chart-scroll mc-chart-scroll--light"}`}>
         <div className="inline-flex flex-col gap-1 min-w-max">
           <div className="flex gap-1">
-            <div className="w-12" />
+            <div className="w-14" />
             {Array.from({ length: 24 }, (_, h) => (
-              <div key={h} className={`w-10 text-center text-[10px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}>
+              <div key={h} className={`w-12 text-center text-[11px] leading-none ${d ? "text-slate-400" : "text-slate-600"}`}>
                 {h % 3 === 0 ? fmtHour(h) : ""}
               </div>
             ))}
@@ -27,7 +27,7 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
             if (!heatmap.activeDays[dow]) return null;
             return (
               <div key={day} className="flex gap-1 items-center">
-                <div className={`w-12 text-[11px] font-medium text-right pr-2 ${d ? "text-slate-400" : "text-slate-500"}`}>{day}</div>
+                <div className={`w-14 text-[12px] font-medium text-right pr-2 ${d ? "text-slate-300" : "text-slate-700"}`}>{day}</div>
                 {Array.from({ length: 24 }, (_, h) => {
                   const val = heatmap.grid[h][dow];
                   const isMissing = val == null;
@@ -53,7 +53,7 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
                         : isInactive
                           ? `${day} ${fmtHour(h)} → No records`
                           : `${day} ${fmtHour(h)} → ${val.toLocaleString()} vehicles${isNegative ? " (negative)" : ""}`}
-                      className={`w-10 h-8 rounded hover:ring-2 ${
+                      className={`w-12 h-9 rounded hover:ring-2 ${
                         isMissing ? "hover:ring-slate-400" : isNegative ? "hover:ring-red-400" : "hover:ring-blue-400"
                       } cursor-pointer border-2 flex items-center justify-center`}
                       style={{
@@ -67,7 +67,7 @@ export default function McHeatmapGrid({ d, heatmap, title, exportLabel }) {
                         opacity: isInactive ? 0.35 : 1,
                       }}
                     >
-                      <span className="text-[8px] font-bold leading-none pointer-events-none" style={{ color: cellTextColor }}>
+                      <span className="text-[9px] font-bold leading-none pointer-events-none" style={{ color: cellTextColor }}>
                         {isMissing ? "—" : isInactive ? "" : isZero ? "0" : formatChartValue(val)}
                       </span>
                     </div>
