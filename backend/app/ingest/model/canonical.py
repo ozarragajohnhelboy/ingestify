@@ -40,7 +40,7 @@ class Observation:
 
     obs_timestamp: datetime
     metric: str
-    value: Decimal
+    value: Decimal | None
     movement: str | None = None
     direction: str | None = None
     vehicle_class: str | None = None

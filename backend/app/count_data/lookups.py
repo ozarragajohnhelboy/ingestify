@@ -351,9 +351,21 @@ def resolve_fact_movement_fields(
     interval payload) for drone / trip-generation layouts. Non-TMC labels (IN/OUT
     alone, CH_*, …) are still stored so analytics can plot them.
 
-    Observations that state the entered/exited leg directly (Origin-Destination
-    studies) keep those legs instead of the ones inferred from the movement code.
+    Origin-Destination rows flagged with ``exact_od_legs`` keep entry/exit/movement
+    exactly as extracted from the sheet (including nulls) — never invent legs from
+    a crossing direction or synthesize movement from a single side.
     """
+    dims = obs.dimensions or {}
+    if dims.get("exact_od_legs"):
+        movement = str(obs.movement or "").strip().upper() or None
+        if not movement:
+            movement = movement_token_from_text(obs.direction)
+        return (
+            leg_cardinal_token(obs.entry_name),
+            leg_cardinal_token(obs.exit_name),
+            movement,
+        )
+
     entry_name, exit_name, movement = _movement_fields_from_codes(obs)
     explicit_entry = leg_cardinal_token(obs.entry_name)
     explicit_exit = leg_cardinal_token(obs.exit_name)
@@ -644,6 +656,15 @@ def fact_fields_from_observation(
 ) -> dict[str, Any]:
     entry_name, exit_name, movement = resolve_fact_movement_fields(obs)
     vehicle_type_id = resolve_vehicle_type(db, obs, filename=filename, resolver=resolver)
+    if obs.value is None:
+        return {
+            "entry_name": entry_name,
+            "exit_name": exit_name,
+            "movement": movement,
+            "vehicle_type_id": vehicle_type_id,
+            "count_value": None,
+            "speed": None,
+        }
     value = obs.value if isinstance(obs.value, Decimal) else Decimal(str(obs.value))
     if is_speed_metric(obs.metric):
         return {

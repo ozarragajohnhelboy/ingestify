@@ -67,6 +67,24 @@ def test_validate_dataset_accepts_movement_from_direction_column() -> None:
     assert result.ok is True
 
 
+def test_validate_dataset_warns_but_accepts_missing_value() -> None:
+    dataset = CanonicalDataset(
+        metadata=StudyMetadata(deliverable_type="Bikes and Peds", source_file="sample.xlsx"),
+        observations=[
+            Observation(
+                obs_timestamp=datetime(2026, 4, 10, 17, 50),
+                metric="Bike Count",
+                value=None,
+                movement=None,
+                vehicle_class=None,
+            )
+        ],
+    )
+    result = validate_dataset(dataset)
+    assert result.ok is True
+    assert any("missing value" in warning for warning in result.warnings)
+
+
 def test_validate_dataset_warns_but_accepts_unmapped_movement() -> None:
     dataset = CanonicalDataset(
         metadata=StudyMetadata(deliverable_type="Drone", source_file="sample.xlsx"),
