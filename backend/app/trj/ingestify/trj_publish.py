@@ -160,16 +160,16 @@ def publish_trj_upload_form(
         created_by=resolved_created_by,
     )
 
-    # dim_job_trans still goes through InsertPubSub (header only). Fact rows
-    # use Rust binary COPY — same values the old publish_many path wrote.
+    # dim_job_trans must land before Rust COPY (separate DB connection).
+    # Header ack is always required now (wait_for_ack kept for call-site compat).
+    _ = wait_for_ack
     try:
-        header_future = pubsub.publish(header, block=False, with_ack=wait_for_ack)
+        header_future = pubsub.publish(header, block=False, with_ack=True)
     except Exception as exc:
         if not _is_unique_violation(exc):
             raise
         header_future = None
-    if wait_for_ack:
-        _wait_for_ack(header_future, ignore_unique_violation=True)
+    _wait_for_ack(header_future, ignore_unique_violation=True)
 
     rust_row_copy.rust_row_copy(parents=parent_records, children=child_records)
 

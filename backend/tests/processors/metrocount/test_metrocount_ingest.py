@@ -23,6 +23,14 @@ class _FakeDim:
         self.payload[key] = value
 
 
+class _FakeDb:
+    def flush(self) -> None:
+        return None
+
+    def commit(self) -> None:
+        return None
+
+
 def test_publish_mc_volume_rows_no_null_placeholder_rows(monkeypatch) -> None:
     captured_rows: list[dict] = []
     dim = _FakeDim()
@@ -49,7 +57,7 @@ def test_publish_mc_volume_rows_no_null_placeholder_rows(monkeypatch) -> None:
     monkeypatch.setattr(mc_jobs, "publish_mc_batch", lambda _pubsub, batch: len(batch))
 
     inserted = mc_jobs._publish_mc_normalized_rows(
-        db=object(),
+        db=_FakeDb(),
         dim=dim,
         normalized_rows=normalized,
         loc_id="loc-id",
@@ -91,7 +99,7 @@ def test_publish_mc_class_rows_persists_zero_class_counts(monkeypatch) -> None:
     monkeypatch.setattr(mc_jobs, "publish_mc_batch", lambda _pubsub, batch: len(batch))
 
     inserted = mc_jobs._publish_mc_normalized_rows(
-        db=object(),
+        db=_FakeDb(),
         dim=dim,
         normalized_rows=normalized,
         loc_id="loc-id",
@@ -141,7 +149,7 @@ def test_publish_mc_class_rows_no_null_placeholder_rows(monkeypatch) -> None:
     monkeypatch.setattr(mc_jobs, "publish_mc_batch", lambda _pubsub, batch: len(batch))
 
     inserted = mc_jobs._publish_mc_normalized_rows(
-        db=object(),
+        db=_FakeDb(),
         dim=dim,
         normalized_rows=normalized,
         loc_id="loc-id",
