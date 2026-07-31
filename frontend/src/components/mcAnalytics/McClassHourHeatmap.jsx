@@ -13,23 +13,23 @@ export default function McClassHourHeatmap({ d, heatmap, title, exportLabel }) {
   return (
     <div className="w-full min-w-0 overflow-hidden" data-mc-chart-export={exportLabel || title}>
       {title && (
-        <p className={`text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-500" : "text-slate-400"}`}>
+        <p className={`text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-400" : "text-slate-600"}`}>
           {title}
         </p>
       )}
-      <div className="w-full min-w-0 overflow-hidden">
+      <div className={`w-full min-w-0 overflow-x-auto ${d ? "mc-chart-scroll mc-chart-scroll--dark" : "mc-chart-scroll mc-chart-scroll--light"}`}>
         <div
-          className="grid w-full min-w-0 gap-px"
+          className="grid w-full min-w-[720px] gap-px"
           style={{
-            gridTemplateColumns: "minmax(1.75rem, 4%) repeat(24, minmax(0, 1fr))",
-            gridTemplateRows: `auto repeat(${rowCount}, minmax(1.1rem, 1fr))`,
+            gridTemplateColumns: "minmax(2.25rem, 5%) repeat(24, minmax(1.75rem, 1fr))",
+            gridTemplateRows: `auto repeat(${rowCount}, minmax(1.5rem, 1fr))`,
           }}
         >
           <div />
           {Array.from({ length: 24 }, (_, h) => (
             <div
               key={`h-${h}`}
-              className={`text-center text-[9px] leading-none truncate ${d ? "text-slate-500" : "text-slate-400"}`}
+              className={`text-center text-[10px] leading-none truncate ${d ? "text-slate-400" : "text-slate-600"}`}
             >
               {h % 3 === 0 ? fmtHour(h) : ""}
             </div>
@@ -41,7 +41,7 @@ export default function McClassHourHeatmap({ d, heatmap, title, exportLabel }) {
             return (
               <React.Fragment key={classLabel}>
                 <div
-                  className={`text-[9px] font-medium text-right pr-1 truncate self-center ${d ? "text-slate-400" : "text-slate-500"}`}
+                  className={`text-[10px] font-medium text-right pr-1.5 truncate self-center ${d ? "text-slate-300" : "text-slate-700"}`}
                   title={`${classLabel} — ${FHWA_NAMES[classIdx]}`}
                 >
                   {classLabel}
@@ -70,7 +70,7 @@ export default function McClassHourHeatmap({ d, heatmap, title, exportLabel }) {
                           : isInactive ? "No records"
                             : `${val.toLocaleString()} vehicles`
                       }`}
-                      className={`min-h-[1.1rem] rounded-sm hover:ring-1 ${
+                      className={`min-h-[1.5rem] rounded-sm hover:ring-1 ${
                         isMissing ? "hover:ring-slate-400" : isNegative ? "hover:ring-red-400" : "hover:ring-blue-400"
                       } cursor-pointer border flex items-center justify-center`}
                       style={{
@@ -84,7 +84,7 @@ export default function McClassHourHeatmap({ d, heatmap, title, exportLabel }) {
                         opacity: isInactive ? 0.35 : 1,
                       }}
                     >
-                      <span className="text-[7px] sm:text-[8px] font-bold leading-none pointer-events-none truncate px-0.5" style={{ color: cellTextColor }}>
+                      <span className="text-[8px] sm:text-[9px] font-bold leading-none pointer-events-none truncate px-0.5" style={{ color: cellTextColor }}>
                         {isMissing ? "—" : isInactive ? "" : isZero ? "0" : formatChartValue(val)}
                       </span>
                     </div>

@@ -117,6 +117,25 @@ def column_exists(conn: Connection, table: str, column: str, schema: str | None 
     )
 
 
+def column_is_nullable(conn: Connection, table: str, column: str, schema: str | None = None) -> bool | None:
+    schema = schema or schema_name()
+    value = conn.execute(
+        text(
+            """
+            SELECT is_nullable
+            FROM information_schema.columns
+            WHERE table_schema = :schema
+              AND table_name = :table
+              AND column_name = :column
+            """
+        ),
+        {"schema": schema, "table": table, "column": column},
+    ).scalar()
+    if value is None:
+        return None
+    return str(value).upper() == "YES"
+
+
 def column_udt_name(conn: Connection, table: str, column: str, schema: str | None = None) -> str | None:
     schema = schema or schema_name()
     row = conn.execute(
@@ -369,7 +388,12 @@ def promote_dim_job_trans_key(conn: Connection, *, schema: str | None = None) ->
         changes.append(f"{table}: dropped old primary key on {', '.join(pk_cols)}")
         pk_cols = []
 
-    conn.execute(text(f'ALTER TABLE "{schema}"."{table}" ALTER COLUMN trans_id SET NOT NULL'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+    trans_id_nullable = column_is_nullable(conn, table, "trans_id", schema)
+    if trans_id_nullable is True:
+        conn.execute(text(f'ALTER TABLE "{schema}"."{table}" ALTER COLUMN trans_id SET NOT NULL'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
+        changes.append(f"{table}: set trans_id NOT NULL")
+    else:
+        changes.append(f"{table}: trans_id already NOT NULL")
     if not pk_cols:
         conn.execute(text(f'ALTER TABLE "{schema}"."{table}" ADD CONSTRAINT dim_job_trans_pkey PRIMARY KEY (trans_id)'))  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
         changes.append(f"{table}: added primary key on trans_id")

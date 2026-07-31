@@ -939,3 +939,33 @@ export function comparisonToneClass(tone, d) {
   if (tone === "off") return d ? "bg-red-800/90 text-red-100 border-red-600/60" : "bg-red-100 text-red-900 border-red-300";
   return d ? "bg-slate-800 text-slate-200 border-slate-600" : "bg-slate-100 text-slate-800 border-slate-300";
 }
+
+/** Badges that involve this pin (as either side of an adjacent pair). */
+export function comparisonBadgesForPin(badges, pinId) {
+  if (!pinId || !badges?.length) return [];
+  return badges.filter((badge) => badge.aPinId === pinId || badge.bPinId === pinId);
+}
+
+/**
+ * Group a pin's comparison badges by partner loc, for the info-box panel.
+ * Recomputes whenever pins move — partners follow current adjacency.
+ */
+export function groupPinComparisonsByPartner(badges, pinId, labelFor) {
+  const groups = new Map();
+  for (const badge of comparisonBadgesForPin(badges, pinId)) {
+    const partnerId = badge.aPinId === pinId ? badge.bPinId : badge.aPinId;
+    let group = groups.get(partnerId);
+    if (!group) {
+      const partnerLabel = labelFor?.(partnerId) || partnerId || "?";
+      group = {
+        partnerId,
+        partnerLabel,
+        direction: badge.direction,
+        badges: [],
+      };
+      groups.set(partnerId, group);
+    }
+    group.badges.push(badge);
+  }
+  return [...groups.values()];
+}

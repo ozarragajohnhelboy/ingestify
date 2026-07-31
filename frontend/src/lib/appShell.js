@@ -1,10 +1,9 @@
 import appPackage from "../../package.json";
 
-/** Centered app column — width locked to closed-nav size; mx-auto keeps even side margins beside the current nav. */
-export const APP_SHELL = "mx-auto max-w-[1500px] min-w-[min(100%,320px)] px-4 sm:px-6";
+/** Centered app column — fill the actual content lane beside the app sidebars. */
+export const APP_SHELL = "mx-auto max-w-[1800px] min-w-[min(100%,320px)] px-4 sm:px-6";
 export const APP_SHELL_STYLE = {
-  width:
-    "min(1500px, calc((100vw - var(--bt-tools-nav-rail, 0px) - var(--bt-file-sidebar-w, 0px)) * 0.75))",
+  width: "min(1800px, 100%)",
 };
 /** Drop / pick area — taller min height so the box is not overly flat at wide widths. */
 export const PICK_AREA_CLASS =

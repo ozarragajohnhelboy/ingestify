@@ -381,6 +381,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   d, card, secTitle, heatGradient, missingCellBg, accentColor,
   title, columns, rows, getCell, renderHeaderLabel,
   rowLabelWidthClass, cellWidthClass, headerWrapClass, legendPadClass,
+  cellHeightClass = "h-6", cellTextClass = "text-[8px]", rowIntrinsicHeight = 24,
   legendLow, legendHigh, hasMissing, sync, scrollClass, stickyHeader,
 }) {
   // `rows`/`columns` carry only light metadata ({ key, label, missing? }); the
@@ -526,7 +527,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
   }, [setHover]);
   const handleGridLeave = useCallback(() => setHover(null), [setHover]);
 
-  const muted = d ? "text-slate-500" : "text-slate-400";
+  const muted = d ? "text-slate-400" : "text-slate-600";
 
   const hRow = hover ? rows[hover.r] : null;
   const hCol = hover ? columns[hover.c] : null;
@@ -608,7 +609,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
                   key={columns[cIdx].key}
                   data-r={rIdx}
                   data-c={cIdx}
-                  className={`${cellWidthClass} h-6 rounded-[3px] flex items-center justify-center cursor-pointer${virtualize ? "" : " heat-cell-animate"}`}
+                  className={`${cellWidthClass} ${cellHeightClass} rounded-[3px] flex items-center justify-center cursor-pointer${virtualize ? "" : " heat-cell-animate"}`}
                   style={{
                     background: cell.missing ? missingCellBg : cell.color,
                     // Left-to-right wave on mount; capped so large grids stay
@@ -625,7 +626,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
                   }}
                 >
                   <span
-                    className="text-[8px] font-bold leading-none pointer-events-none"
+                    className={`${cellTextClass} font-bold leading-none pointer-events-none`}
                     style={{ color: cell.value ? "#0f172a" : (d ? "#94a3b8" : "#64748b") }}
                   >
                     {cell.missing ? "" : cell.display}
@@ -637,7 +638,7 @@ const InteractiveHeatmap = memo(function InteractiveHeatmap({
               <div
                 key={row.key}
                 className="flex gap-[3px] items-center"
-                style={{ contentVisibility: "auto", containIntrinsicSize: "auto 24px" }}
+                style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${rowIntrinsicHeight}px` }}
               >
                 <div
                   className={`${rowLabelWidthClass} text-[10px] font-medium text-right pr-1.5 ${rowOn ? "font-bold" : muted}`}
@@ -681,7 +682,7 @@ function renderSpeedBinHeader(col) {
   ) : (
     <>
       <span>{col.top}</span>
-      <span className="opacity-50">{col.bottom}</span>
+      <span className="opacity-70">{col.bottom}</span>
     </>
   );
 }
@@ -766,12 +767,15 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
   const shared = {
     d, card, secTitle, heatGradient, missingCellBg, accentColor,
     sync,
-    scrollClass: "max-h-[640px] overflow-y-auto",
+    scrollClass: "max-h-[min(760px,72vh)] overflow-y-auto",
     stickyHeader: true,
-    rowLabelWidthClass: "w-16",
-    cellWidthClass: "w-6",
-    legendPadClass: "pl-16",
-    headerWrapClass: "w-6 h-9 flex flex-col items-center justify-end leading-tight text-[8px]",
+    rowLabelWidthClass: "w-20",
+    cellWidthClass: "w-8",
+    cellHeightClass: "h-7",
+    cellTextClass: "text-[9px]",
+    rowIntrinsicHeight: 28,
+    legendPadClass: "pl-20",
+    headerWrapClass: "w-8 h-11 flex flex-col items-center justify-end leading-tight text-[9px]",
     renderHeaderLabel: renderSpeedBinHeader,
     columns,
     rows: rowMeta,
@@ -779,7 +783,7 @@ const SpeedDistHeatmaps = memo(function SpeedDistHeatmaps({
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <InteractiveHeatmap
         {...shared}
         title="Speed Distribution by Time"
@@ -3060,10 +3064,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
   const accentColor = d ? "#38bdf8" : "#3b82f6";
   const accentStroke = d ? "#0ea5e9" : "#2563eb";
   const barColor = d ? "#818cf8" : "#6366f1";
-  const axisColor = d ? "#64748b" : "#94a3b8";
+  const axisColor = d ? "#94a3b8" : "#475569";
   const labelColor = d ? "#cbd5e1" : "#475569";
   const gridColor = d ? "rgba(71,85,105,0.2)" : "rgba(148,163,184,0.15)";
-  const secTitle = `text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-500" : "text-slate-400"}`;
+  const secTitle = `text-[10px] font-bold uppercase tracking-wider mb-3 ${d ? "text-slate-400" : "text-slate-600"}`;
   const peakTop10 = peakHoursData.slice(0, 10);
   const peakTop10Total = peakTop10.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
   const peakRankColor = (idx) => {
@@ -3072,7 +3076,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
     if (idx === 2) return { bg: "#E1F5EE", color: "#085041" };
     return { bg: d ? "rgba(71,85,105,0.25)" : "rgba(226,232,240,0.7)", color: d ? "#94a3b8" : "#64748b" };
   };
-  const mutedLabel = d ? "text-slate-500" : "text-slate-400";
+  const mutedLabel = d ? "text-slate-400" : "text-slate-600";
   const strongText = d ? "text-slate-100" : "text-slate-900";
   const peakRowBorder = d ? "border-slate-700/40" : "border-slate-100";
   const peakThClass = `pb-2 text-[10px] font-bold uppercase tracking-wider ${mutedLabel}`;
@@ -4026,9 +4030,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                 title="Traffic Pattern — Hour × Day of Week"
                 rowLabelWidthClass={timeMode === "raw" ? "w-16" : "w-9"}
-                cellWidthClass="w-7"
+                cellWidthClass="w-8"
+                cellHeightClass="h-7"
+                cellTextClass="text-[9px]"
+                rowIntrinsicHeight={28}
                 legendPadClass={timeMode === "raw" ? "pl-16" : "pl-9"}
-                headerWrapClass={timeMode === "raw" ? "w-7 h-24 relative text-[8px]" : "w-7 text-center text-[9px]"}
+                headerWrapClass={timeMode === "raw" ? "w-8 h-24 relative text-[9px]" : "w-8 text-center text-[10px]"}
                 renderHeaderLabel={(col) => timeMode === "raw"
                   ? <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
                   : (col.slot % 3 === 0 ? col.label : "")}
@@ -4049,9 +4056,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     sync={classHeatmapSync}
                     title="Class Traffic Pattern"
                     rowLabelWidthClass="w-14"
-                    cellWidthClass="w-6"
+                    cellWidthClass="w-7"
+                    cellHeightClass="h-7"
+                    cellTextClass="text-[9px]"
+                    rowIntrinsicHeight={28}
                     legendPadClass="pl-14"
-                    headerWrapClass="w-6 h-16 relative text-[8px]"
+                    headerWrapClass="w-7 h-16 relative text-[9px]"
                     renderHeaderLabel={(col) => (
                       <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
                     )}
@@ -4068,9 +4078,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     sync={classHeatmapSync}
                     title="Class Traffic Pattern Percentage"
                     rowLabelWidthClass="w-14"
-                    cellWidthClass="w-6"
+                    cellWidthClass="w-7"
+                    cellHeightClass="h-7"
+                    cellTextClass="text-[9px]"
+                    rowIntrinsicHeight={28}
                     legendPadClass="pl-14"
-                    headerWrapClass="w-6 h-16 relative text-[8px]"
+                    headerWrapClass="w-7 h-16 relative text-[9px]"
                     renderHeaderLabel={(col) => (
                       <span className="absolute bottom-0 left-1/2 -rotate-90 origin-left whitespace-nowrap">{col.label}</span>
                     )}

@@ -498,7 +498,7 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
 
   const headerBg = d ? "#0a1525" : "#f8fafc";
   const borderClr = d ? "#1e3052" : "#e2e8f0";
-  const stickyText = d ? "text-slate-300" : "text-slate-600";
+  const stickyText = d ? "text-slate-200" : "text-slate-700";
   const stickyHeaderStyle = {
     backgroundColor: headerBg,
     borderColor: borderClr,
@@ -533,8 +533,8 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
   };
 
   return (
-    <div className="relative isolate w-full overflow-auto max-h-[min(520px,70vh)] [transform:translateZ(0)]">
-      <table className="border-separate border-spacing-0 text-xs w-max min-w-full">
+    <div className={`relative isolate w-full overflow-auto max-h-[min(680px,72vh)] [transform:translateZ(0)] themed-scroll ${d ? "themed-scroll--dark" : "themed-scroll--light"}`}>
+      <table className="border-separate border-spacing-0 text-[13px] w-max min-w-full">
         <thead>
           <tr>
             <th
@@ -546,15 +546,15 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
             {movements.map((mv) => (
               <th
                 key={mv}
-                className={`sticky top-0 z-20 px-2 py-2 text-center font-semibold font-mono border ${stickyText}`}
-                style={{ ...stickyHeaderStyle, minWidth: 44 }}
+                className={`sticky top-0 z-20 px-2.5 py-2.5 text-center font-semibold font-mono border ${stickyText}`}
+                style={{ ...stickyHeaderStyle, minWidth: 64 }}
               >
                 {mv}
               </th>
             ))}
             <th
-              className={`sticky top-0 right-0 z-30 px-2 py-2 text-center font-semibold border ${stickyText}`}
-              style={{ ...stickyTotalHeaderStyle, minWidth: 52 }}
+              className={`sticky top-0 right-0 z-30 px-2.5 py-2.5 text-center font-semibold border ${stickyText}`}
+              style={{ ...stickyTotalHeaderStyle, minWidth: 72 }}
             >
               Total
             </th>
@@ -567,7 +567,7 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
             return (
               <tr key={label}>
                 <td
-                  className={`sticky left-0 z-10 px-2 py-1 font-mono whitespace-nowrap border ${stickyText}`}
+                  className={`sticky left-0 z-10 px-2.5 py-1.5 font-mono whitespace-nowrap border ${stickyText}`}
                   style={{
                     backgroundColor: headerBg,
                     borderColor: borderClr,
@@ -582,12 +582,12 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                   return (
                     <td
                       key={`${label}-${mv}`}
-                      className="px-1.5 py-1 text-center font-mono tabular-nums border"
+                      className="px-2 py-1.5 text-center font-mono font-semibold tabular-nums border"
                       style={{
                         backgroundColor: heatCellColor(v, maxMovementVal, d),
                         color: heatCellTextColor(v, maxMovementVal, d),
                         borderColor: borderClr,
-                        minWidth: 44,
+                        minWidth: 64,
                         fontStyle: isMissing ? "italic" : "normal",
                       }}
                       title={btDataCellTitle(`${label} · ${mv}`, v)}
@@ -597,12 +597,12 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
                   );
                 })}
                 <td
-                  className="sticky right-0 z-10 px-1.5 py-1 text-center font-mono font-semibold tabular-nums border"
+                  className="sticky right-0 z-10 px-2 py-1.5 text-center font-mono font-semibold tabular-nums border"
                   style={{
                     color: stickyTotalCellTextColor(rowTotal, d),
                     borderColor: borderClr,
                     borderLeftWidth: 2,
-                    minWidth: 52,
+                    minWidth: 72,
                     fontStyle: rowTotalMissing ? "italic" : "normal",
                     ...stickyTotalColStyle,
                   }}
@@ -626,13 +626,13 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
               return (
                 <td
                   key={`total-${mv}`}
-                  className="sticky bottom-0 z-10 px-1.5 py-1.5 text-center font-mono font-semibold tabular-nums border"
+                  className="sticky bottom-0 z-10 px-2 py-1.5 text-center font-mono font-semibold tabular-nums border"
                   style={{
                     backgroundColor: heatCellColor(v, maxColTotalVal, d),
                     color: heatCellTextColor(v, maxColTotalVal, d),
                     borderColor: borderClr,
                     borderTopWidth: 2,
-                    minWidth: 44,
+                    minWidth: 64,
                     fontStyle: isMissing ? "italic" : "normal",
                     boxShadow: stickyTotalRowStyle.boxShadow,
                   }}
@@ -643,13 +643,13 @@ function HeatMapGrid({ intervals, movements, series, intervalStartIndex = 0, the
               );
             })}
             <td
-              className="sticky bottom-0 right-0 z-30 px-1.5 py-1.5 text-center font-mono font-bold tabular-nums border"
+              className="sticky bottom-0 right-0 z-30 px-2 py-1.5 text-center font-mono font-bold tabular-nums border"
               style={{
                 color: stickyTotalCellTextColor(grandTotal, d),
                 borderColor: borderClr,
                 borderTopWidth: 2,
                 borderLeftWidth: 2,
-                minWidth: 52,
+                minWidth: 72,
                 fontStyle: isBtMissingValue(grandTotal) ? "italic" : "normal",
                 ...stickyBottomRightStyle,
               }}
