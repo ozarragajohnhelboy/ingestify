@@ -21,6 +21,7 @@ import { useBtUpload } from "./hooks/useBtUpload.js";
 import { useReloadGuard } from "./hooks/useReloadGuard.js";
 import {
   DATA_ANALYTICS_EXPLORER_ENABLED,
+  DELIVERABLE_UPLOAD_ENABLED,
   SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
   getEnabledSidebarNavTabs,
   isSidebarNavTabEnabled,
@@ -88,6 +89,13 @@ export default function App() {
   useEffect(() => {
     if (isUnifiedAnalyticsTab) setAnalyticsWorkspaceMounted(true);
   }, [isUnifiedAnalyticsTab]);
+  // If a feature flag is turned off, leave any disabled workspace tab.
+  useEffect(() => {
+    if (DELIVERABLE_UPLOAD_ENABLED) return;
+    if (btUpload.activeUploadTab !== "deliverable") return;
+    setShowHomeUpload(true);
+    btUpload.onSwitchUploadTab("bt");
+  }, [btUpload.activeUploadTab, btUpload.onSwitchUploadTab]);
   // Keep the page chrome (body) in sync with theme so nav expand gaps never flash dark.
   useEffect(() => {
     const bg = u.d ? "#070d1a" : "#e8eef5";

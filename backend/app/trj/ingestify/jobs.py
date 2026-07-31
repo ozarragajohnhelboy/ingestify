@@ -17,7 +17,9 @@ from app.db import get_session_factory
 from app import ingest_config
 from app.models.db import DimJobTrans
 from app.services import job_trans_store
+from app.services.vehicle_type_lookup import VehicleTypeResolver
 from app.trj.ingestify.dimension_context import prepare_trj_dimension_context
+from app.trj.ingestify import rust_bridge
 from app.trj.ingestify.runtime import IngestifyRuntime, build_trj_form_from_bytes_worker, get_ingestify_runtime
 from app.trj.ingestify.trj_publish import publish_trj_upload_form
 from app.trj.trj_jobs import (
@@ -137,6 +139,9 @@ def _prepare_trj_base_dimension_context(
             for zone_index, location_code in enumerate(resolved_location_ids)
         }
         loc_id = loc_ids_by_zone.get(0)
+        # Built once per run (loads + schema-ensures dim_vehicle_type a single
+        # time) and reused for every file's vehicle-type-token resolution.
+        vehicle_type_resolver = VehicleTypeResolver(session)
         session.commit()
         return {
             "project_code": project_id,
@@ -145,6 +150,7 @@ def _prepare_trj_base_dimension_context(
             "loc_id": loc_id,
             "loc_ids_by_zone": loc_ids_by_zone,
             "location_ids": list(resolved_location_ids),
+            "vehicle_type_resolver": vehicle_type_resolver,
         }
     except Exception:
         session.rollback()
@@ -192,6 +198,7 @@ async def _ingest_trj_work_items_async(
     runtime: IngestifyRuntime,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    engine: str | None = None,
 ) -> dict[str, Any]:
     """Shared concurrent ingest pipeline for GCS blobs and local file bytes.
 
@@ -274,6 +281,36 @@ async def _ingest_trj_work_items_async(
                 raise InterruptedError("TRJ ingest canceled by user.")
             read_s = parse_s = db_s = 0.0
             try:
+                # Rust engine: only for real GCS blobs (not local uploads), only
+                # when enabled+available, and only for structured-CBOR TRJs.
+                # Returns None for anything else, which falls through to the
+                # exact same Python path used when the engine is off.
+                if blob is not None and engine == "rust" and rust_bridge.is_rust_ingest_enabled():
+                    t0 = time.perf_counter()
+                    rust_result = await rust_bridge.ingest_file_via_rust(
+                        bucket=bucket_name,
+                        object_name=object_name,
+                        filename=file_label,
+                        trans_id=uuid.uuid4(),
+                        parent_trans_id=run_trans_uuid,
+                        created_by=created_by,
+                        loc_id=base_dim_context.get("loc_id"),
+                        loc_ids_by_zone=base_dim_context.get("loc_ids_by_zone"),
+                        proj_id=base_dim_context.get("proj_id"),
+                        project_code=base_dim_context.get("project_code"),
+                    )
+                    rust_s = time.perf_counter() - t0
+                    if rust_result is not None:
+                        if cancel_check and cancel_check():
+                            raise InterruptedError("TRJ ingest canceled by user.")
+                        async with result_lock:
+                            total_rows += int(rust_result.get("job_rows") or 0)
+                            ingested_objects.append(object_name)
+                            stage_totals_s["rust"] = stage_totals_s.get("rust", 0.0) + rust_s
+                            timed_file_count += 1
+                        _emit_progress(current_file=file_label, phase="processing")
+                        return
+
                 t0 = time.perf_counter()
                 if file_bytes is None:
                     if blob is None:
@@ -316,6 +353,7 @@ async def _ingest_trj_work_items_async(
                         location_id=location_id,
                         location_ids=resolved_location_ids,
                         base_context=base_dim_context,
+                        vehicle_type_resolver=base_dim_context.get("vehicle_type_resolver"),
                     )
                     session.commit()
                 except Exception:
@@ -438,13 +476,15 @@ async def _ingest_trj_work_items_async(
         )
 
     wall_ms = int((time.perf_counter() - ingest_started_at) * 1000)
+    rust_work_s = stage_totals_s.get("rust", 0.0)
     total_work = sum(stage_totals_s.values())
     if total_work > 0:
         read_ms = int((stage_totals_s["read"] / total_work) * wall_ms)
         parse_ms = int((stage_totals_s["parse"] / total_work) * wall_ms)
-        write_db_ms = max(0, wall_ms - read_ms - parse_ms)
+        rust_ms = int((rust_work_s / total_work) * wall_ms)
+        write_db_ms = max(0, wall_ms - read_ms - parse_ms - rust_ms)
     else:
-        read_ms = parse_ms = write_db_ms = 0
+        read_ms = parse_ms = rust_ms = write_db_ms = 0
 
     skipped_messages = skipped_objects
     if len(ingested_objects) == 0:
@@ -489,6 +529,8 @@ async def _ingest_trj_work_items_async(
             "raw_read_work_ms": int(stage_totals_s["read"] * 1000),
             "raw_parse_work_ms": int(stage_totals_s["parse"] * 1000),
             "raw_write_db_work_ms": int(stage_totals_s["db"] * 1000),
+            "rust_ms": rust_ms,
+            "raw_rust_work_ms": int(rust_work_s * 1000),
             "processed_files": timed_file_count,
         },
         "message": message,
@@ -507,6 +549,7 @@ async def ingest_trj_files_async(
     runtime: IngestifyRuntime | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    engine: str | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     bucket_name = settings.gcs_bucket_name
@@ -552,6 +595,7 @@ async def ingest_trj_files_async(
             runtime=runtime,
             progress_callback=progress_callback,
             cancel_check=cancel_check,
+            engine=engine,
         )
 
     source_prefix_values = [
@@ -600,6 +644,7 @@ async def ingest_trj_files_async(
         runtime=runtime,
         progress_callback=progress_callback,
         cancel_check=cancel_check,
+        engine=engine,
     )
 
 

@@ -13,6 +13,8 @@ import {
   SIDEBAR_TAB_DATA_ANALYTICS_ENABLED,
   SIDEBAR_TAB_DELIVERABLE_ENABLED,
   SIDEBAR_TAB_RAW_FILES_ENABLED,
+  TRJ_INGEST_ENGINE,
+  TRJ_RUST_INGEST_ENABLED,
   getEnabledSidebarNavTabs,
   isSidebarNavTabEnabled,
 } from "@/lib/featureFlags.js";
@@ -53,15 +55,25 @@ describe("featureFlags", () => {
       expect(isSidebarNavTabEnabled("raw")).toBe(false);
       return;
     }
-    expect(tabs.every((tab) => tab.enabled)).toBe(true);
+    expect(tabs.map((tab) => tab.id)).toEqual(
+      SIDEBAR_NAV_TAB_DEFS.filter((tab) => isSidebarNavTabEnabled(tab.id)).map((tab) => tab.id),
+    );
     expect(isSidebarNavTabEnabled("raw")).toBe(SIDEBAR_TAB_RAW_FILES_ENABLED);
     expect(isSidebarNavTabEnabled("deliverable")).toBe(SIDEBAR_TAB_DELIVERABLE_ENABLED);
     expect(isSidebarNavTabEnabled("analytics")).toBe(SIDEBAR_TAB_DATA_ANALYTICS_ENABLED);
     expect(isSidebarNavTabEnabled("missing")).toBe(false);
+    if (!DELIVERABLE_UPLOAD_ENABLED) {
+      expect(tabs.some((tab) => tab.id === "deliverable")).toBe(false);
+    }
   });
 
   it("returns no tabs when sidebar master switch is forced off", () => {
     expect(getEnabledSidebarNavTabs(false)).toEqual([]);
     expect(isSidebarNavTabEnabled("raw", false)).toBe(false);
+  });
+
+  it("derives the TRJ ingest engine hint from the Rust flag", () => {
+    expect(typeof TRJ_RUST_INGEST_ENABLED).toBe("boolean");
+    expect(TRJ_INGEST_ENGINE).toBe(TRJ_RUST_INGEST_ENABLED ? "rust" : "python");
   });
 });

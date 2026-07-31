@@ -1,4 +1,10 @@
-"""Publish TrjUploadForm to InsertPubSub (ingestify_v2 parity)."""
+"""Publish TrjUploadForm — dim via InsertPubSub, fact rows via Rust COPY.
+
+Structured-CBOR GCS bulk ingest uses the full Rust decode path instead.
+This module covers the Python-parse path (JSON/marker TRJ, local upload,
+GCS events) so fact-table writes still match the old Python column values
+exactly, but go through the same Rust binary COPY as BT/MetroCount.
+"""
 from __future__ import annotations
 
 import json
@@ -7,6 +13,7 @@ from concurrent.futures import Future
 from datetime import datetime, timezone
 from typing import Any
 
+from app.services import rust_row_copy
 from app.trj.ingestify.copy_models import DimJobTransCopy
 from app.trj.ingestify.trj_parser import TrjUploadForm
 from app.trj.ingestify.upload_mappers import map_trj_parsed_rows
@@ -153,6 +160,8 @@ def publish_trj_upload_form(
         created_by=resolved_created_by,
     )
 
+    # dim_job_trans still goes through InsertPubSub (header only). Fact rows
+    # use Rust binary COPY — same values the old publish_many path wrote.
     try:
         header_future = pubsub.publish(header, block=False, with_ack=wait_for_ack)
     except Exception as exc:
@@ -162,13 +171,7 @@ def publish_trj_upload_form(
     if wait_for_ack:
         _wait_for_ack(header_future, ignore_unique_violation=True)
 
-    parent_futures = pubsub.publish_many(parent_records, block=False, with_ack=wait_for_ack)
-    if wait_for_ack:
-        _wait_for_ack(parent_futures)
-
-    child_futures = pubsub.publish_many(child_records, block=False, with_ack=wait_for_ack)
-    if wait_for_ack:
-        _wait_for_ack(child_futures)
+    rust_row_copy.rust_row_copy(parents=parent_records, children=child_records)
 
     return {
         "trans_id": str(resolved_trans_id),

@@ -7,6 +7,8 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.services import job_trans_store
+from app.services.vehicle_type_lookup import VehicleTypeResolver
+from app.trj.ingestify.upload_mappers import _type_code_tokens
 from app.trj.trj_identity import normalize_trj_identifier, validate_trj_identifier
 from app.trj.ingestify.trj_parser import TrjUploadForm
 
@@ -20,6 +22,7 @@ def prepare_trj_dimension_context(
     location_id: str | None = None,
     location_ids: list[str] | None = None,
     base_context: dict[str, Any] | None = None,
+    vehicle_type_resolver: VehicleTypeResolver | None = None,
 ) -> dict[str, Any]:
     project_code = normalize_trj_identifier(project_id)
     location_code = normalize_trj_identifier(location_id)
@@ -78,6 +81,24 @@ def prepare_trj_dimension_context(
         zone = job_trans_store.ensure_zone(db, zone_name=zone_name, zone_index=None, zone_type="trj")
         if zone is not None:
             zone_ids[zone_name] = zone.zone_id
+
+    # Resolve every distinct type token in this file to dim_vehicle_type.vehicle_type_id
+    # (e.g. FHWA1..FHWA13, BIKE) so tbl_trans_object.vehicle_type_id isn't left NULL.
+    # Unmatched tokens (no seeded dim_vehicle_type row) safely resolve to no entry —
+    # map_trj_parsed_rows falls back to NULL for those, same as before this change.
+    # Reuse the run-level resolver when given (it already did the one-time
+    # dim_vehicle_type snapshot + schema-ensure DDL) instead of re-running
+    # that per file, which would otherwise re-run DDL under per-file concurrency.
+    tokens: set[str] = set()
+    for row in form.parsed_rows:
+        for child in row.get("trans_objects") or []:
+            tokens.update(_type_code_tokens(child.get("types")))
+    if tokens:
+        resolver = vehicle_type_resolver or VehicleTypeResolver(db)
+        for token in tokens:
+            _, resolved_id = resolver.resolve({"types": [token]})
+            if resolved_id:
+                vehicle_type_ids[token.upper()] = uuid.UUID(resolved_id)
 
     db.flush()
     return {

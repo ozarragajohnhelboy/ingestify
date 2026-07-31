@@ -1,3 +1,10 @@
+# Build the Rust ingest-worker for Linux, then copy it into the Python image.
+# (A Windows .exe from your laptop cannot run in this Linux container.)
+FROM rust:1-slim-bookworm AS rust-builder
+WORKDIR /build
+COPY rust-ingest ./rust-ingest
+RUN cargo build --release --manifest-path rust-ingest/Cargo.toml
+
 FROM python:3.12-slim
 
 WORKDIR /app
@@ -11,6 +18,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY tests ./tests
 COPY scripts ./scripts
+
+# Always ship the Rust helper. Defaults are also set in app/ingest_config.py
+# so deployed servers need no Rust lines in .env.
+COPY --from=rust-builder /build/rust-ingest/target/release/ingest-worker /usr/local/bin/ingest-worker
+ENV RUST_INGEST_BIN=/usr/local/bin/ingest-worker
+ENV TRJ_RUST_INGEST_ENABLED=true
 
 RUN groupadd --system appuser \
     && useradd --system --gid appuser --home-dir /app --no-create-home appuser \

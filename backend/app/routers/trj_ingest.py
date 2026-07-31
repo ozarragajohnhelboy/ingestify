@@ -61,6 +61,11 @@ class TrjIngestRequest(BaseModel):
     location_ids: list[str] | None = None
     source_prefix: str | None = None
     source_prefixes: list[str] | None = None
+    # Opt-in only: requesting "rust" still requires the server-side Rust
+    # sidecar to be enabled and available (TRJ_RUST_INGEST_ENABLED /
+    # RUST_INGEST_BIN). Any other value, or omission, uses the existing
+    # Python pipeline — see app/trj/ingestify/rust_bridge.py.
+    engine: str | None = None
 
 """
 Description: Response model returned by the TRJ ingest endpoint.
@@ -496,6 +501,7 @@ async def ingest_trj_endpoint(
             source_prefixes=body.source_prefixes,
             created_by=getattr(request.state, "created_by", None),
             runtime=runtime,
+            engine=body.engine,
         )
 
         logger.info(
@@ -553,6 +559,7 @@ async def ingest_trj_stream_endpoint(
                 runtime=runtime,
                 progress_callback=progress_callback,
                 cancel_check=lambda: disconnected["flag"],
+                engine=body.engine,
             )
             await queue.put(("result", result))
         except BaseException as exc:

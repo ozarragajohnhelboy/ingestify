@@ -9,6 +9,7 @@ import {
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { buildDestinationPrefix, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
+import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 
 const EMPTY_TRJ_DETECTION = {
   status: "idle",
@@ -824,6 +825,7 @@ export function useTrjUpload({
         location_ids: [...locationIds],
         source_prefix: trjSourcePrefixes[0],
         source_prefixes: [...trjSourcePrefixes],
+        engine: TRJ_INGEST_ENGINE,
       },
       message:
         err?.message ||
@@ -935,6 +937,7 @@ export function useTrjUpload({
       location_ids: [...locationIds],
       source_prefix: trjSourcePrefixes[0],
       source_prefixes: trjSourcePrefixes,
+      engine: TRJ_INGEST_ENGINE,
     };
     if (!destinationReady || !trjSourceReady || !trjFilesReady || (!forceRetry && (loading || trjRetryContext))) return;
 

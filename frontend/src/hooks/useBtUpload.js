@@ -63,6 +63,7 @@ import {
   BT_DB_CHECK_ENABLED,
   BT_DATA_VISUAL_ENABLED,
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
+  isSidebarNavTabEnabled,
 } from "../lib/featureFlags.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { createNetworkWaitProgressHandler } from "../lib/networkRetry.js";
@@ -1014,6 +1015,7 @@ export function useBtUpload(shell = {}) {
 
   const onSwitchUploadTab = (tabId) => {
     if (tabId === activeUploadTab) return;
+    if ((tabId === "deliverable" || tabId === "analytics") && !isSidebarNavTabEnabled(tabId)) return;
     // Preserve each tab's upload state (folder, results, validation) when switching.
     setActiveUploadTab(tabId);
   };
