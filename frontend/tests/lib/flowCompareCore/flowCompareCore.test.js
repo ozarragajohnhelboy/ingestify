@@ -23,6 +23,8 @@ import {
   resolvePinLocDisplay,
   startSlotValues,
   takeNextPinCode,
+  comparisonBadgesForPin,
+  groupPinComparisonsByPartner,
 } from "@/lib/flowCompareCore.js";
 
 describe("flowCompareCore", () => {
@@ -229,5 +231,53 @@ describe("flowCompareCore", () => {
     expect(values.ST).toBe("null");
     expect(values.WL).toBe("null");
     expect(values.NT).toBe("10");
+  });
+
+  it("filters and groups comparison badges by pin partner (updates when adjacency changes)", () => {
+    const badges = [
+      {
+        id: "h-001-002-a",
+        aPinId: "001",
+        bPinId: "002",
+        direction: "h",
+        cmp: { text: "100% | +3 | -100%", tone: "off" },
+      },
+      {
+        id: "h-001-002-b",
+        aPinId: "001",
+        bPinId: "002",
+        direction: "h",
+        cmp: { text: "0% | 0 | 0%", tone: "match" },
+      },
+      {
+        id: "v-003-004-a",
+        aPinId: "003",
+        bPinId: "004",
+        direction: "v",
+        cmp: { text: "10% | +1 | -9%", tone: "near" },
+      },
+    ];
+    expect(comparisonBadgesForPin(badges, "001")).toHaveLength(2);
+    expect(comparisonBadgesForPin(badges, "003")).toHaveLength(1);
+    expect(comparisonBadgesForPin(badges, "999")).toEqual([]);
+
+    const groups001 = groupPinComparisonsByPartner(badges, "001", (id) => id);
+    expect(groups001).toHaveLength(1);
+    expect(groups001[0].partnerId).toBe("002");
+    expect(groups001[0].partnerLabel).toBe("002");
+    expect(groups001[0].badges).toHaveLength(2);
+
+    // After "dragging" 001 next to 003 instead of 002 — only the new pair remains.
+    const afterDrag = [
+      {
+        id: "h-001-003-a",
+        aPinId: "001",
+        bPinId: "003",
+        direction: "h",
+        cmp: { text: "50% | +2 | -33%", tone: "near" },
+      },
+    ];
+    const groupsAfter = groupPinComparisonsByPartner(afterDrag, "001", (id) => id);
+    expect(groupsAfter.map((g) => g.partnerId)).toEqual(["003"]);
   });
 });

@@ -299,17 +299,17 @@ export function buildPeakBoundSeries(table) {
   return { intervals, bounds };
 }
 
-const BT_PEAK_HOUR_BLOCKS = [
+/** Full-day blocks matching MetroCount Peak Hours (Statistics per Day). */
+const BT_DAILY_PEAK_BLOCKS = [
+  { key: "amPeriod", label: "AM Period", note: "12 AM – 12 PM", start: 0, end: 12 * 60 },
+  { key: "pmPeriod", label: "PM Period", note: "12 PM – 12 AM", start: 12 * 60, end: 24 * 60 },
   { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 7 * 60, end: 9 * 60 },
   { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 16 * 60, end: 18 * 60 },
 ];
 
-function periodPeakBlock(periodId) {
-  if (periodId === "AM") return BT_PEAK_HOUR_BLOCKS.find((b) => b.key === "amPeak");
-  if (periodId === "PM") return BT_PEAK_HOUR_BLOCKS.find((b) => b.key === "pmPeak");
-  if (periodId === "NOON") {
-    return { key: "noon", label: "Noon", note: "11 AM – 1 PM", start: 11 * 60, end: 13 * 60 };
-  }
+function focusBlockKeyForPeriod(periodId) {
+  if (periodId === "AM") return "amPeak";
+  if (periodId === "PM") return "pmPeak";
   return null;
 }
 
@@ -360,15 +360,16 @@ function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin, 
     return { covered: false, cols: {} };
   }
 
+  const subHourFactor = intervalMinutes < 60 && 60 % intervalMinutes === 0
+    ? 60 / intervalMinutes
+    : null;
+
   const cols = {};
   colIds.forEach((colId) => {
     const volume = sumNumbers(inRange.map((row) => columnValueAtRow(row, colId, groups)));
     let bestSum = -1;
     let bestStart = -1;
-    if (inRange.length < windowSlots) {
-      bestStart = -1;
-      bestSum = -1;
-    } else {
+    if (inRange.length >= windowSlots) {
       for (let i = 0; i <= inRange.length - windowSlots; i += 1) {
         const window = inRange.slice(i, i + windowSlots);
         const sum = sumNumbers(window.map((row) => columnValueAtRow(row, colId, groups)));
@@ -380,11 +381,23 @@ function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin, 
     }
     const peakFifteen = bestPeakFifteenMin(inRange, colId, groups);
     const hasPeakHour = bestStart >= 0 && bestSum > 0;
+    let peakSubHour = 0;
+    if (hasPeakHour) {
+      inRange.slice(bestStart, bestStart + windowSlots).forEach((row) => {
+        const v = columnValueAtRow(row, colId, groups);
+        if (v != null && v > peakSubHour) peakSubHour = v;
+      });
+    }
+    const phf = hasPeakHour && subHourFactor && peakSubHour > 0
+      ? Number((bestSum / (subHourFactor * peakSubHour)).toFixed(3))
+      : null;
     cols[colId] = {
       volume,
       peakHour: hasPeakHour ? formatIntervalClock12(inRange[bestStart].label) : null,
       peakVolume: hasPeakHour ? bestSum : null,
       peakStart: hasPeakHour ? inRange[bestStart].index : null,
+      peakStartMinutes: hasPeakHour ? inRange[bestStart].minutes : null,
+      phf,
       ...peakFifteen,
     };
   });
@@ -392,16 +405,65 @@ function computeBtPeakBlockCols(intervalRows, groups, colIds, startMin, endMin, 
   return { covered: true, cols };
 }
 
+function fmtHour12(hour24) {
+  const h = ((Number(hour24) % 24) + 24) % 24;
+  const ampm = h >= 12 ? "pm" : "am";
+  const h12 = h % 12 || 12;
+  return `${h12}${ampm}`;
+}
+
+/** Busiest / quietest 3h + largest hourly rise/drop from present BT intervals only. */
+export function buildBtPeakInsights(intervalRows) {
+  const hourly = Array.from({ length: 24 }, () => ({ count: 0, present: false }));
+  (intervalRows || []).forEach((row) => {
+    if (row.minutes == null || row.rowTotal == null) return;
+    const hour = Math.floor(row.minutes / 60) % 24;
+    hourly[hour].count += row.rowTotal;
+    hourly[hour].present = true;
+  });
+
+  let busiest3h = null;
+  let quietest3h = null;
+  for (let start = 0; start <= 21; start += 1) {
+    const slice = [hourly[start], hourly[start + 1], hourly[start + 2]];
+    if (!slice.every((h) => h.present)) continue;
+    const count = slice.reduce((sum, h) => sum + h.count, 0);
+    const window = { start, end: start + 2, count };
+    if (!busiest3h || count > busiest3h.count) busiest3h = window;
+    if (!quietest3h || count < quietest3h.count) quietest3h = window;
+  }
+
+  let largestRise = null;
+  let largestDrop = null;
+  for (let hour = 1; hour < 24; hour += 1) {
+    if (!hourly[hour].present || !hourly[hour - 1].present) continue;
+    const delta = hourly[hour].count - hourly[hour - 1].count;
+    const from = fmtHour12(hour - 1);
+    const to = fmtHour12(hour);
+    if (delta > 0 && (!largestRise || delta > largestRise.delta)) {
+      largestRise = { from, to, delta };
+    }
+    if (delta < 0 && (!largestDrop || delta < largestDrop.delta)) {
+      largestDrop = { from, to, delta: Math.abs(delta) };
+    }
+  }
+
+  const activeHours = hourly.filter((h) => h.present).length;
+  return { busiest3h, quietest3h, largestRise, largestDrop, activeHours };
+}
+
 /**
- * Peak-hours model for BT Data Visual — scoped to the selected AM / Noon / PM period.
+ * Peak-hours model for BT Data Visual — full-day Statistics-per-Day layout
+ * (AM/PM period + AM/PM peak), same peak-window math as before.
  * @param {object} file — data-visual file payload
- * @param {"AM"|"NOON"|"PM"} periodId
+ * @param {"AM"|"NOON"|"PM"} periodId — used to prefer which block is focused
  */
 export function buildBtPeakHoursModel(file, periodId = "AM") {
   const intervals = file?.intervals || [];
   const series = file?.series || {};
   const fileIntervalMinutes = Number(file?.interval_minutes) || 15;
   const windowSlots = peakWindowSlots(fileIntervalMinutes);
+  const windowMinutes = windowSlots * fileIntervalMinutes;
   const activeMovements = ALL_MOVEMENT_CODES.filter((code) => series[code]?.values?.length);
   const groups = PEAK_STATS_DIRECTION_GROUPS.map((group) => ({
     ...group,
@@ -433,12 +495,8 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
     })
     .filter(Boolean);
 
-  const periodRows = filterRowsByPeriod(intervalRows, periodId);
-  const blockDef = periodPeakBlock(periodId);
   const colIds = [...groups.map((g) => g.id), "TOTAL"];
-
-  const blocks = [];
-  if (blockDef) {
+  const blocks = BT_DAILY_PEAK_BLOCKS.map((blockDef) => {
     const { covered, cols } = computeBtPeakBlockCols(
       intervalRows,
       groups,
@@ -449,15 +507,63 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
     );
     const totalCol = cols.TOTAL;
     const peakStart = Number.isInteger(totalCol?.peakStart) ? totalCol.peakStart : null;
-    blocks.push({
+    return {
       ...blockDef,
       covered,
       cols,
       peakStart,
       peakEnd: peakStart != null ? peakStart + windowSlots : null,
-    });
-  }
+      peakStartMinutes: totalCol?.peakStartMinutes ?? null,
+    };
+  });
 
+  const byKey = Object.fromEntries(blocks.map((b) => [b.key, b]));
+  const winStartMinutes = {
+    amPeriod: byKey.amPeriod?.peakStartMinutes ?? null,
+    pmPeriod: byKey.pmPeriod?.peakStartMinutes ?? null,
+    amPeak: byKey.amPeak?.start ?? null,
+    pmPeak: byKey.pmPeak?.start ?? null,
+  };
+  const winEndMinutes = {
+    amPeriod: winStartMinutes.amPeriod != null ? winStartMinutes.amPeriod + windowMinutes : null,
+    pmPeriod: winStartMinutes.pmPeriod != null ? winStartMinutes.pmPeriod + windowMinutes : null,
+    amPeak: byKey.amPeak?.end ?? null,
+    pmPeak: byKey.pmPeak?.end ?? null,
+  };
+
+  const WIN_KEYS = ["amPeriod", "pmPeriod", "amPeak", "pmPeak"];
+  const chartIntervals = intervalRows.map((row) => {
+    const wins = WIN_KEYS.filter((key) => {
+      const start = winStartMinutes[key];
+      const end = winEndMinutes[key];
+      if (start == null || end == null || row.minutes == null) return false;
+      return row.minutes >= start && row.minutes < end;
+    });
+    return {
+      label: formatIntervalClock12(row.label),
+      fullLabel: row.label,
+      total: row.rowTotal ?? 0,
+      missing: row.rowTotal == null,
+      minutes: row.minutes,
+      index: row.index,
+      wins,
+    };
+  });
+
+  const peakOf = (blk) => {
+    const t = blk?.cols?.TOTAL;
+    if (t?.peakStart == null || t.peakVolume == null) return null;
+    return { hour: t.peakHour, vol: t.peakVolume };
+  };
+  const peaks = {
+    amPeriod: peakOf(byKey.amPeriod),
+    pmPeriod: peakOf(byKey.pmPeriod),
+    amPeak: peakOf(byKey.amPeak),
+    pmPeak: peakOf(byKey.pmPeak),
+  };
+
+  // Period-scoped summaries stay available for the Peak Stats table context.
+  const periodRows = filterRowsByPeriod(intervalRows, periodId);
   const peakWindow = computePeakHourWindow(
     periodRows.map((row) => ({
       label: row.label,
@@ -467,10 +573,6 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
     })),
     fileIntervalMinutes,
   );
-
-  const peakChartStart = peakWindow.startIndex >= 0 ? peakWindow.startIndex : -1;
-  const peakChartEnd = peakWindow.endIndex >= 0 ? peakWindow.endIndex : -1;
-
   let peakFifteenIdx = -1;
   let peakFifteenVal = -1;
   periodRows.forEach((row, chartIdx) => {
@@ -480,26 +582,9 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
       peakFifteenIdx = chartIdx;
     }
   });
-
-  const chartIntervals = periodRows.map((row, chartIdx) => ({
-    label: formatIntervalClock12(row.label),
-    fullLabel: row.label,
-    total: row.rowTotal ?? 0,
-    missing: row.rowTotal == null,
-    isPeakBar:
-      peakChartStart >= 0
-      && chartIdx >= peakChartStart
-      && chartIdx <= peakChartEnd,
-    isPeakFifteenBar: chartIdx === peakFifteenIdx,
-  }));
-
   const peakSummary = peakWindow.startIndex >= 0
-    ? {
-        hour: peakWindow.label,
-        vol: peakWindow.volume,
-      }
+    ? { hour: peakWindow.label, vol: peakWindow.volume }
     : null;
-
   const peakFifteenSummary = peakFifteenIdx >= 0
     ? {
         hour: formatIntervalClock12(periodRows[peakFifteenIdx]?.label),
@@ -508,47 +593,54 @@ export function buildBtPeakHoursModel(file, periodId = "AM") {
     : null;
 
   const periodLabel = PEAK_STATS_PERIOD_OPTIONS.find((o) => o.id === periodId)?.label || periodId;
+  const dailyTotal = sumNumbers(intervalRows.map((row) => row.rowTotal));
   const periodTotal = sumNumbers(periodRows.map((row) => row.rowTotal));
-  const presentIntervals = periodRows.filter((row) => row.rowTotal != null).length;
-  const missingIntervalCount = periodRows.length - presentIntervals;
+  const presentIntervals = intervalRows.filter((row) => row.rowTotal != null).length;
+  const missingIntervalCount = intervalRows.length - presentIntervals;
   const avgPerInterval = presentIntervals > 0
-    ? Math.round(periodTotal / presentIntervals)
+    ? Math.round(dailyTotal / presentIntervals)
     : null;
   const directionShares = groups
     .map((group) => {
-      const vol = sumNumbers(
-        periodRows.map((row) => boundTotalAtRow(row, group)),
-      );
+      const vol = sumNumbers(intervalRows.map((row) => boundTotalAtRow(row, group)));
       return {
         id: group.id,
         volume: vol,
-        pct: periodTotal > 0 && vol > 0 ? (vol / periodTotal) * 100 : null,
+        pct: dailyTotal > 0 && vol > 0 ? (vol / dailyTotal) * 100 : null,
       };
     })
     .filter((share) => share.volume > 0)
     .sort((a, b) => b.volume - a.volume);
 
+  const insights = buildBtPeakInsights(intervalRows);
+  const focusBlockKey = focusBlockKeyForPeriod(periodId);
+
   return {
     fileName: file?.file_name || "Survey",
     periodId,
     periodLabel,
+    focusBlockKey,
     intervalMinutes: fileIntervalMinutes,
     intervalGranularityLabel: formatIntervalGranularityLabel(fileIntervalMinutes),
+    windowSlots,
     cols: colIds,
     colLabels: Object.fromEntries(
       colIds.map((id) => [id, id === "TOTAL" ? "Total" : id]),
     ),
     groups,
     blocks,
+    peaks,
     peakSummary,
     peakFifteenSummary,
     chartIntervals,
+    dailyTotal,
     periodTotal,
     periodIntervalCount: periodRows.length,
     presentIntervals,
     missingIntervalCount,
     avgPerInterval,
     directionShares,
+    insights,
     hasIntervals: chartIntervals.length > 0,
   };
 }
