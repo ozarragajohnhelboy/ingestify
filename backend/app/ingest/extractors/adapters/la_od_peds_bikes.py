@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, time
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from app.bt.bt_movement_columns import PEDS_MOVEMENT_COLUMNS
-from app.count_data.lookups import leg_cardinal_token, movement_token_from_text, sync_obs_movement
+from app.count_data.lookups import leg_cardinal_token, movement_token_from_text
 from app.ingest.extractors.adapters.cod_form_utils import (
     label_value,
     matrix_contains_text,
@@ -47,7 +47,6 @@ _COL_NOTES = 15
 
 _ZONE_RE = re.compile(r"^#(\d+)$", re.I)
 _NO_MOVEMENTS = "no recorded movements"
-_EXIT_SIDE_TO_BOUND = {"N": "NB", "S": "SB", "E": "EB", "W": "WB"}
 
 
 def _sheet_matrix(sheet: TableSheet) -> list[list[Any]]:
@@ -122,50 +121,26 @@ def _combine_timestamp(study_date: date, raw: Any) -> datetime | None:
     return None
 
 
-def _movement_for_trip(
-    *,
-    crossing: str | None,
-    entry: str | None,
-    exit_: str | None,
-) -> str | None:
-    """Prefer recorded crossing direction, else describe entry → exit for facts."""
-    token = movement_token_from_text(crossing)
-    if token:
-        return token
-    if entry and exit_:
-        peds_code = f"{entry}{exit_}B"
-        if peds_code in PEDS_MOVEMENT_COLUMNS:
-            return peds_code
-        return f"{entry}-{exit_}"
-    if exit_:
-        return _EXIT_SIDE_TO_BOUND.get(exit_)
-    if entry:
-        return _EXIT_SIDE_TO_BOUND.get(entry)
+def _movement_for_trip(*, crossing: str | None) -> str | None:
+    """Use only the deliverable's Movement/Crossing Direction cell — never invent."""
+    return movement_token_from_text(crossing)
+
+
+def _row_has_event_data(row: list[Any]) -> bool:
+    """True when the row carries event/tracking cells beyond zone context headers."""
+    for idx in range(_COL_MODE, _COL_NOTES + 1):
+        if _cell(row, idx) not in (None, ""):
+            return True
+    return False
+
+
+def _row_timestamp(study_date: date, row: list[Any]) -> datetime | None:
+    """Prefer enter time, then crossing / exit times used on incomplete OD legs."""
+    for idx in (_COL_ENTER_TIMESTAMP, _COL_CROSS_TIME, _COL_EXIT_TIME):
+        ts = _combine_timestamp(study_date, _cell(row, idx))
+        if ts is not None:
+            return ts
     return None
-
-
-def _apply_continuation(obs: Observation, row: list[Any]) -> None:
-    """Continuation rows carry crossing direction and the final exit side."""
-    crossing = _text(_cell(row, _COL_CROSS_DIRECTION))
-    if crossing and not obs.direction:
-        obs.direction = crossing
-    exit_side = leg_cardinal_token(_text(_cell(row, _COL_EXIT_SIDE)))
-    if exit_side and not obs.exit_name:
-        obs.exit_name = exit_side
-    dims = dict(obs.dimensions or {})
-    for key, idx in (
-        ("cross_zone", _COL_CROSS_ZONE),
-        ("cross_street", _COL_CROSS_STREET),
-        ("cross_direction", _COL_CROSS_DIRECTION),
-        ("cross_location", _COL_CROSS_LOCATION),
-        ("exit_side", _COL_EXIT_SIDE),
-        ("destination_place", _COL_DEST_PLACE),
-        ("notes", _COL_NOTES),
-    ):
-        value = _text(_cell(row, idx))
-        if value and key not in dims:
-            dims[key] = value
-    obs.dimensions = dims or None
 
 
 def _dimensions_for_row(
@@ -173,12 +148,18 @@ def _dimensions_for_row(
     origin_zone: str | None,
     origin_location: str | None,
     row: list[Any],
+    incomplete: bool = False,
 ) -> dict[str, Any]:
-    dims: dict[str, Any] = {}
+    dims: dict[str, Any] = {
+        # Keep entry/exit/movement exactly as on the sheet at plot time.
+        "exact_od_legs": True,
+    }
     if origin_zone:
         dims["origin_zone"] = origin_zone
     if origin_location:
         dims["origin_location"] = origin_location
+    if incomplete:
+        dims["incomplete"] = True
     mapping = {
         "enter_side": _COL_ENTER_SIDE,
         "origin_place": _COL_ORIGIN_PLACE,
@@ -264,13 +245,9 @@ def extract_la_od_sheet(
 
     current_zone_id: str | None = None
     current_zone_location: str | None = None
-    current: Observation | None = None
 
     for row in sheet.raw_rows or []:
         cells = list(row or [])
-        notes = norm_cell(_cell(cells, _COL_NOTES))
-        if notes == _NO_MOVEMENTS:
-            continue
 
         zone_raw = _text(_cell(cells, _COL_ORIGIN_ZONE))
         if zone_raw:
@@ -279,52 +256,89 @@ def extract_la_od_sheet(
             if location:
                 current_zone_location = location
 
-        mode = _text(_cell(cells, _COL_MODE))
-        count = _dec(_cell(cells, _COL_COUNT))
-        if not mode or not is_present_obs_value(count):
-            if current is not None:
-                _apply_continuation(current, cells)
+        notes = norm_cell(_cell(cells, _COL_NOTES))
+        is_no_movements = notes == _NO_MOVEMENTS
+        if not is_no_movements and not _row_has_event_data(cells):
             continue
 
-        ts = _combine_timestamp(study_date, _cell(cells, _COL_ENTER_TIMESTAMP))
+        mode = _text(_cell(cells, _COL_MODE))
+        count = _dec(_cell(cells, _COL_COUNT))
+        is_primary = bool(mode and is_present_obs_value(count))
+
+        ts = _row_timestamp(study_date, cells)
         if ts is None:
-            warnings.append(
-                f"Sheet '{sheet.name}': skipped movement with mode '{mode}' because entry timestamp is missing"
-            )
-            continue
+            if is_no_movements or zone_raw:
+                ts = datetime.combine(study_date, time.min)
+            else:
+                warnings.append(
+                    f"Sheet '{sheet.name}': skipped incomplete OD row because no timestamp was found"
+                )
+                continue
 
         crossing = _text(_cell(cells, _COL_CROSS_DIRECTION))
         entry_name = leg_cardinal_token(_text(_cell(cells, _COL_ENTER_SIDE)))
         exit_name = leg_cardinal_token(_text(_cell(cells, _COL_EXIT_SIDE)))
-        normalized_mode = _normalize_mode(mode)
-        vehicle_class = _vehicle_class_for_mode(mode) or normalized_mode
         segment = current_zone_location or current_zone_id
-        current = Observation(
-            obs_timestamp=ts,
-            metric=_metric_for_mode(mode),
-            value=count,
-            direction=crossing,
-            vehicle_class=vehicle_class,
-            segment=segment,
-            entry_name=entry_name,
-            exit_name=exit_name,
-            worksheet=sheet.name,
-            source_file=source_file,
-            dimensions=_dimensions_for_row(
-                origin_zone=current_zone_id,
-                origin_location=current_zone_location,
-                row=cells,
-            ),
+
+        if is_primary:
+            normalized_mode = _normalize_mode(mode)
+            vehicle_class = _vehicle_class_for_mode(mode) or normalized_mode
+            observations.append(
+                Observation(
+                    obs_timestamp=ts,
+                    metric=_metric_for_mode(mode),
+                    value=count,
+                    direction=crossing,
+                    vehicle_class=vehicle_class,
+                    segment=segment,
+                    entry_name=entry_name,
+                    exit_name=exit_name,
+                    worksheet=sheet.name,
+                    source_file=source_file,
+                    dimensions=_dimensions_for_row(
+                        origin_zone=current_zone_id,
+                        origin_location=current_zone_location,
+                        row=cells,
+                    ),
+                )
+            )
+            continue
+
+        # Incomplete rows: keep whatever the sheet has (null movement/type/count OK).
+        if is_no_movements:
+            metric = "Volume Count"
+            vehicle_class = None
+        elif mode:
+            metric = _metric_for_mode(mode)
+            vehicle_class = _vehicle_class_for_mode(mode) or _normalize_mode(mode)
+        else:
+            metric = "Volume Count"
+            vehicle_class = None
+
+        observations.append(
+            Observation(
+                obs_timestamp=ts,
+                metric=metric,
+                value=count if is_present_obs_value(count) else (Decimal(0) if is_no_movements else None),
+                direction=crossing,
+                vehicle_class=vehicle_class,
+                segment=segment,
+                entry_name=entry_name,
+                exit_name=exit_name,
+                worksheet=sheet.name,
+                source_file=source_file,
+                dimensions=_dimensions_for_row(
+                    origin_zone=current_zone_id,
+                    origin_location=current_zone_location,
+                    row=cells,
+                    incomplete=True,
+                ),
+            )
         )
-        observations.append(current)
 
     for obs in observations:
-        obs.movement = _movement_for_trip(
-            crossing=obs.direction,
-            entry=obs.entry_name,
-            exit_=obs.exit_name,
-        )
-        sync_obs_movement(obs)
+        # Movement only when the sheet's crossing-direction column has a value.
+        obs.movement = _movement_for_trip(crossing=obs.direction)
 
     return observations, warnings
 
