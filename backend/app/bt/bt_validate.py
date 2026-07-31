@@ -1,4 +1,4 @@
-"""Post-upload validation of manual-count data in tbl_job_trans (database only)."""
+"""Post-upload validation of manual-count data in tbl_job_trans and the uploaded CSV."""
 
 from __future__ import annotations
 
@@ -11,12 +11,14 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_parse import (
     classify_count_cell,
     count_cell_text,
     find_duplicate_column_header_issues,
     find_duplicate_time_rows,
+    find_nonstandard_time_format_rows,
     find_out_of_order_time_rows,
     find_unknown_count_column_headers,
     find_unknown_count_column_issues,
@@ -37,6 +39,7 @@ from app.bt.bt_trans_object import (
 )
 from app.bt.bt_paths import normalize_plot_object_name
 from app.bt.bt_persist import find_csv_trans_id_by_object_for_project
+from app.services.upload_paths import blob_name_for_upload
 
 
 _MAX_ISSUES_PER_FILE = 40
@@ -754,6 +757,76 @@ def _out_of_order_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]
     return out
 
 
+def _nonstandard_time_format_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in find_nonstandard_time_format_rows(file_bytes)[:_MAX_ISSUES_PER_FILE]:
+        issue: dict[str, str] = {
+            "time": str(item.get("time") or "").strip(),
+            "column": "TIME",
+            "detail": str(
+                item.get("detail") or "Non-standard TIME format (plotted to database)"
+            ).strip(),
+        }
+        line = item.get("line")
+        if line is not None:
+            issue["line"] = int(line)
+        if issue["time"]:
+            out.append(issue)
+    return out
+
+
+def _try_gcs_csv_bytes(*, destination_prefix: str, object_name: str) -> bytes | None:
+    from app.services.gcs_client import download_blob_bytes
+
+    bucket = (get_settings().gcs_bucket_name or "").strip()
+    if not bucket:
+        return None
+    blob_name = blob_name_for_upload(destination_prefix, object_name)
+    try:
+        return download_blob_bytes(bucket, blob_name, for_bt_upload=True)
+    except Exception:
+        return None
+
+
+def _source_file_issues(
+    *,
+    destination_prefix: str,
+    object_name: str,
+) -> dict[str, list[dict[str, str]]] | None:
+    """Issues read from the uploaded CSV itself.
+
+    tbl_job_trans only holds rows that survived plotting, so duplicate/invalid TIME rows
+    and files skipped entirely are invisible to the database queries. Reading the source
+    is the only way DB Check can report them.
+    """
+    file_bytes = _try_gcs_csv_bytes(
+        destination_prefix=destination_prefix, object_name=object_name
+    )
+    if not file_bytes:
+        return None
+    try:
+        (
+            empty_cells,
+            decimal_count_cells,
+            negative_count_cells,
+            invalid_numeric_cells,
+        ) = _cell_issues_from_csv_bytes(file_bytes, object_name=object_name)
+        return {
+            "empty_cells": empty_cells,
+            "decimal_count_cells": decimal_count_cells,
+            "negative_count_cells": negative_count_cells,
+            "invalid_numeric_cells": invalid_numeric_cells,
+            "invalid_time_rows": _invalid_time_rows_from_bytes(file_bytes),
+            "unknown_columns": _unknown_columns_from_bytes(file_bytes),
+            "duplicate_time_rows": _duplicate_time_rows_from_bytes(file_bytes),
+            "duplicate_column_headers": _duplicate_column_headers_from_bytes(file_bytes),
+            "out_of_order_time_rows": _out_of_order_time_rows_from_bytes(file_bytes),
+            "nonstandard_time_format": _nonstandard_time_format_from_bytes(file_bytes),
+        }
+    except Exception:
+        return None
+
+
 def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
     movement_sql = _validate_movement_sql()
     rows = conn.execute(
@@ -960,13 +1033,48 @@ def _db_payload_cell_issues(
     return empty_cells, decimal_count_cells, negative_count_cells, invalid_numeric_cells
 
 
+# Issue keys merged from the source CSV, with the dedupe key used against DB findings.
+_SOURCE_MERGE_KEYS: dict[str, tuple[str, ...]] = {
+    "empty_cells": ("time", "column"),
+    "decimal_count_cells": ("time", "column"),
+    "negative_count_cells": ("time", "column"),
+    "invalid_numeric_cells": ("time", "column"),
+    "invalid_time_rows": ("line", "time"),
+    "unknown_columns": ("column",),
+    "duplicate_time_rows": ("line", "time"),
+    "out_of_order_time_rows": ("line", "time"),
+    "nonstandard_time_format": ("line", "time"),
+    "duplicate_column_headers": ("line", "column"),
+}
+
+
+def _merge_source_issues(
+    db_issues: dict[str, list[dict[str, str]]],
+    source_issues: dict[str, list[dict[str, str]]] | None,
+) -> dict[str, list]:
+    """Build the DB Check payload from database findings plus source-CSV findings."""
+    source = source_issues or {}
+    merged: dict[str, list] = {
+        "missing_intervals": [],
+        "null_count_values": list(db_issues.get("null_count_values") or []),
+        "db_missing_intervals": [],
+    }
+    for key, key_fields in _SOURCE_MERGE_KEYS.items():
+        merged[key] = _merge_cell_issue_lists(
+            list(db_issues.get(key) or []),
+            list(source.get(key) or []),
+            key_fields=key_fields,
+        )
+    return merged
+
+
 def validate_job_trans_file(
     *,
     project_code: str,
     destination_prefix: str,
     object_name: str,
 ) -> dict[str, Any]:
-    """Validate one plotted manual-count file using tbl_job_trans rows only (TRJ parity)."""
+    """Validate one uploaded manual-count file against tbl_job_trans and the source CSV."""
     name = Path(object_name.replace("\\", "/")).name
     if not name.lower().endswith(".csv"):
         return {
@@ -991,6 +1099,10 @@ def validate_job_trans_file(
             "issue_counts": {},
         }
 
+    source_issues = _source_file_issues(
+        destination_prefix=destination_prefix, object_name=object_name
+    )
+
     with engine.connect() as conn:
         trans_id = _find_trans_id(
             conn,
@@ -1001,14 +1113,31 @@ def validate_job_trans_file(
         )
 
         if not trans_id:
+            # A skipped file (duplicate TIME, parse error) has no rows to query, so the
+            # source CSV is the only place its issues can still be reported.
+            if not any((source_issues or {}).values()):
+                return {
+                    "object_name": object_name,
+                    "file_name": name,
+                    "ok": False,
+                    "skipped": True,
+                    "skip_reason": "No database plot found for this file yet.",
+                    "issues": {},
+                    "issue_counts": {},
+                }
+            issues = _merge_source_issues({}, source_issues)
+            issues["not_plotted_to_db"] = [
+                {"detail": "File was uploaded but not saved to the database."}
+            ]
+            issue_counts = _bt_db_check_issue_counts(issues)
             return {
                 "object_name": object_name,
                 "file_name": name,
                 "ok": False,
-                "skipped": True,
+                "skipped": False,
                 "skip_reason": "No database plot found for this file yet.",
-                "issues": {},
-                "issue_counts": {},
+                "issues": issues,
+                "issue_counts": issue_counts,
             }
 
         has_db_source = _db_plot_has_source_cells(conn, trans_id)
@@ -1037,26 +1166,24 @@ def validate_job_trans_file(
                 _nonstandard_time_format_from_plot_rows(plot_rows) if plot_rows else []
             )
 
-        # Only flag incomplete when the plot truly has no tbl_job_trans rows yet.
-        cell_validation_available = job_trans_count > 0
+        # Only flag incomplete when neither the plot nor the source CSV could be read.
+        cell_validation_available = job_trans_count > 0 or source_issues is not None
 
         # BT manual-count CSVs often have intentional time gaps; interval-gap checks are
         # not surfaced in DB Check yet (kept empty for parity with pre-DB-only behavior).
-        issues = {
-            "missing_intervals": [],
-            "empty_cells": empty_cells,
-            "decimal_count_cells": decimal_count_cells,
-            "negative_count_cells": negative_count_cells,
-            "invalid_numeric_cells": invalid_numeric_cells,
-            "invalid_time_rows": [],
-            "unknown_columns": _db_unknown_movements(conn, trans_id),
-            "duplicate_time_rows": [],
-            "out_of_order_time_rows": out_of_order_time_rows,
-            "nonstandard_time_format": nonstandard_time_format,
-            "duplicate_column_headers": [],
-            "null_count_values": _db_null_counts(conn, trans_id),
-            "db_missing_intervals": [],
-        }
+        issues = _merge_source_issues(
+            {
+                "empty_cells": empty_cells,
+                "decimal_count_cells": decimal_count_cells,
+                "negative_count_cells": negative_count_cells,
+                "invalid_numeric_cells": invalid_numeric_cells,
+                "unknown_columns": _db_unknown_movements(conn, trans_id),
+                "out_of_order_time_rows": out_of_order_time_rows,
+                "nonstandard_time_format": nonstandard_time_format,
+                "null_count_values": _db_null_counts(conn, trans_id),
+            },
+            source_issues,
+        )
         if not cell_validation_available:
             issues["validation_incomplete"] = [
                 {

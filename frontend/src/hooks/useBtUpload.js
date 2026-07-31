@@ -76,7 +76,9 @@ import {
 import { filterUploadItemsForReview, uploadDiffNeedsReview } from "../lib/uploadReview.js";
 import {
   formatCsvValidationAlert,
+  formatCsvWarningsAlert,
   formatDuplicateContentAlert,
+  mergeUploadAlerts,
   formatMalformedProjectIdAlert,
   findDuplicateContentGroupsAmongPlottableCsvs,
   formatLocalCsvValidationAlert,
@@ -1058,7 +1060,12 @@ export function useBtUpload(shell = {}) {
       });
       if (gen !== csvValidationGen.current) return;
       setCsvValidationOk(true);
-      setBannerAlert(formatDuplicateContentAlert(duplicateGroups));
+      setBannerAlert(
+        mergeUploadAlerts([
+          formatCsvWarningsAlert(data),
+          formatDuplicateContentAlert(duplicateGroups),
+        ]),
+      );
     } catch (err) {
       if (gen !== csvValidationGen.current) return;
       setCsvValidationOk(false);

@@ -394,6 +394,42 @@ export async function validateAllPlottableCsvs(fileItems, requestId, options = {
 }
 
 /**
+ * Non-blocking findings (invalid TIME rows). Those rows are skipped on plot, so the
+ * upload screen is the only place they can be reported.
+ * @param {{ results?: { object_name: string; warnings?: string[] }[] }} data
+ */
+export function formatCsvWarningsAlert(data) {
+  const flagged = (data?.results || []).filter((r) => (r.warnings || []).length);
+  if (!flagged.length) return null;
+  const lines = flagged.slice(0, 5).map((r) => {
+    const name = r.object_name.split("/").pop();
+    return `${name}: ${(r.warnings || []).join(" ")}`;
+  });
+  const more = flagged.length > 5 ? `\n(+${flagged.length - 5} more)` : "";
+  return {
+    severity: "warning",
+    summary: `${flagged.length} manual-count CSV file(s) contain values that cannot be plotted (invalid TIME format, special characters, or non-numeric counts). Those rows and cells are skipped and will not be stored in the database.`,
+    technical: `${lines.join("\n")}${more}`,
+  };
+}
+
+/**
+ * @param {({ severity?: string; summary: string; technical?: string } | null)[]} alerts
+ */
+export function mergeUploadAlerts(alerts) {
+  const present = alerts.filter(Boolean);
+  if (present.length <= 1) return present[0] || null;
+  return {
+    severity: present.some((a) => a.severity !== "warning") ? undefined : "warning",
+    summary: present.map((a) => a.summary).join(" "),
+    technical: present
+      .map((a) => a.technical)
+      .filter(Boolean)
+      .join("\n\n"),
+  };
+}
+
+/**
  * @param {{ results?: { object_name: string; ok: boolean; errors: string[] }[] }} data
  */
 export function formatCsvValidationAlert(data) {

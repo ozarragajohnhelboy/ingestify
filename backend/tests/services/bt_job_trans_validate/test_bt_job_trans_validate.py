@@ -372,12 +372,26 @@ def test_duplicate_time_rows_from_csv_bytes() -> None:
     assert "Duplicate TIME" in issues[0]["detail"]
 
 
-def test_plot_csv_file_mappings_skips_duplicate_time_rows() -> None:
+def test_plot_csv_file_mappings_skips_only_the_duplicate_rows(monkeypatch) -> None:
+    """A repeated timestamp must not cost the file its other rows in Analytics."""
     csv_bytes = (
         b"TIME,NL\r\n"
         b"12/04/2023 07:00,1\r\n"
-        b"12/04/2023 07:00,2\r\n"
+        b"12/04/2023 07:15,2\r\n"
+        b"12/04/2023 07:30,3\r\n"
+        b"12/04/2023 07:00,1\r\n"
     ).replace(b"\r\n", b"\n")
+    monkeypatch.setattr("app.bt.bt_persist._ensure_project", lambda *_a, **_k: "proj-id")
+    monkeypatch.setattr("app.bt.bt_persist._ensure_loc_id_for_csv", lambda *_a, **_k: "loc-id")
+    monkeypatch.setattr(
+        "app.bt.bt_persist._find_existing_trans_id_by_object", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr("app.bt.bt_persist._insert_dim_job_trans_source", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "app.bt.bt_persist._build_csv_tbl_batch",
+        lambda *_a, **kwargs: list(range(len(kwargs["data_rows"]))),
+    )
+
     outcome, batch = plot_csv_file_mappings(
         MagicMock(),
         csv_bytes,
@@ -385,9 +399,12 @@ def test_plot_csv_file_mappings_skips_duplicate_time_rows() -> None:
         "26-450017/Manual-counts/Cars/26-450017 Cars-001.csv",
         "26-450017/Manual-counts/Cars",
     )
-    assert outcome["plotted"] is False
-    assert "Duplicate TIME" in outcome["skipped_reason"]
-    assert batch == []
+
+    assert outcome["plotted"] is True
+    assert outcome["rows_inserted"] == 3
+    assert len(batch) == 3
+    assert outcome["duplicate_rows_skipped"] == [5]
+    assert "12/04/2023 07:00" in outcome["duplicate_time_detail"]
 
 
 def test_parse_manual_count_location_index_strips_gcs_append_suffix() -> None:
@@ -486,7 +503,7 @@ def test_validate_job_trans_file_skips_when_no_database_plot() -> None:
     assert result["issues"] == {}
 
 
-def test_validate_job_trans_file_db_only_uses_plot_rows_not_gcs() -> None:
+def test_validate_job_trans_file_uses_plot_rows_when_source_unavailable() -> None:
     conn = MagicMock()
     engine = MagicMock()
     engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
@@ -523,7 +540,7 @@ def test_validate_job_trans_file_db_only_uses_plot_rows_not_gcs() -> None:
         "app.bt.bt_validate._db_unknown_movements", return_value=[]
     ), patch("app.bt.bt_validate._db_null_counts", return_value=[]), patch(
         "app.bt.bt_validate._csv_missing_intervals_from_db_payload", return_value=[]
-    ):
+    ), patch("app.bt.bt_validate._source_file_issues", return_value=None):
         result = validate_job_trans_file(
             project_code="26-450017",
             destination_prefix="moved-from-storage/26-450017/001",
@@ -751,3 +768,127 @@ def test_validate_job_trans_file_flags_incomplete_only_when_plot_has_no_rows() -
 
     assert result["ok"] is False
     assert len(result["issues"]["validation_incomplete"]) == 1
+
+
+def test_validate_job_trans_file_reports_source_issues_for_unplotted_file() -> None:
+    """A file skipped at plot time has no DB rows, so DB Check must read the source CSV."""
+    conn = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
+    engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+
+    source_issues = {
+        "empty_cells": [{"time": "2/3/2026 7:00", "column": "WT", "line": 11}],
+        "duplicate_time_rows": [
+            {
+                "time": "2/3/2026 18:30",
+                "column": "TIME",
+                "line": 57,
+                "detail": "Duplicate TIME (2 rows; lines 57, 59)",
+            },
+            {
+                "time": "2/3/2026 18:45",
+                "column": "TIME",
+                "line": 58,
+                "detail": "Duplicate TIME (2 rows; lines 58, 60)",
+            },
+        ],
+    }
+
+    with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
+        "app.bt.bt_validate._find_trans_id", return_value=None
+    ), patch("app.bt.bt_validate._source_file_issues", return_value=source_issues):
+        result = validate_job_trans_file(
+            project_code="26-120066",
+            destination_prefix="moved-from-storage/26-120066/001",
+            object_name="Manual-counts/Cars/26-120066 Cars-001.csv",
+        )
+
+    assert result["skipped"] is False
+    assert result["ok"] is False
+    assert len(result["issues"]["duplicate_time_rows"]) == 2
+    assert len(result["issues"]["empty_cells"]) == 1
+    assert len(result["issues"]["not_plotted_to_db"]) == 1
+    assert result["issue_counts"]["duplicate_time_rows"] == 2
+
+
+def test_validate_job_trans_file_merges_source_issues_with_db_findings() -> None:
+    """Invalid TIME / duplicate rows never reach tbl_job_trans; merge them from the CSV."""
+    conn = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__ = MagicMock(return_value=conn)
+    engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+
+    plot_rows = [
+        {
+            "interval_start": datetime(2024, 1, 1, 8, 0),
+            "movement": "NL",
+            "payload": {"time": "01/01/2024 08:00", "source_cell": "1", "source_line": 5},
+        }
+    ]
+    source_issues = {
+        "invalid_time_rows": [{"time": "12/4/2025 5:45:00PM", "column": "TIME", "line": 6}],
+        "duplicate_column_headers": [
+            {"column": "SU", "line": 3, "detail": "Duplicate column header"}
+        ],
+        "unknown_columns": [{"column": "XX", "line": 3, "detail": "Unknown column"}],
+    }
+
+    with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
+        "app.bt.bt_validate._find_trans_id", return_value="trans-1"
+    ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=True), patch(
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=plot_rows
+    ), patch(
+        "app.bt.bt_validate._cell_issues_from_plot_rows",
+        return_value=([], [], [], [], []),
+    ), patch("app.bt.bt_validate._db_unknown_movements", return_value=[]), patch(
+        "app.bt.bt_validate._db_null_counts", return_value=[]
+    ), patch("app.bt.bt_validate._job_trans_row_count", return_value=16), patch(
+        "app.bt.bt_validate._source_file_issues", return_value=source_issues
+    ):
+        result = validate_job_trans_file(
+            project_code="26-450017",
+            destination_prefix="moved-from-storage/26-450017/001",
+            object_name="Manual-counts/Cars/26-450017 Cars-001.csv",
+        )
+
+    assert result["issues"]["invalid_time_rows"] == source_issues["invalid_time_rows"]
+    assert result["issues"]["duplicate_column_headers"] == source_issues["duplicate_column_headers"]
+    assert result["issues"]["unknown_columns"] == source_issues["unknown_columns"]
+    assert result["ok"] is False
+
+
+def test_duplicate_time_detail_lists_every_duplicated_timestamp(monkeypatch) -> None:
+    """The report used to show only the first pair, which misread as one duplicate."""
+    csv_bytes = (
+        b"TIME,NL\n"
+        b"2/3/2026 18:30,1\n"
+        b"2/3/2026 18:45,2\n"
+        b"2/3/2026 18:30,1\n"
+        b"2/3/2026 18:45,2\n"
+    )
+    monkeypatch.setattr("app.bt.bt_persist._ensure_project", lambda *_a, **_k: "proj-id")
+    monkeypatch.setattr("app.bt.bt_persist._ensure_loc_id_for_csv", lambda *_a, **_k: "loc-id")
+    monkeypatch.setattr(
+        "app.bt.bt_persist._find_existing_trans_id_by_object", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr("app.bt.bt_persist._insert_dim_job_trans_source", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "app.bt.bt_persist._build_csv_tbl_batch",
+        lambda *_a, **kwargs: list(range(len(kwargs["data_rows"]))),
+    )
+
+    outcome, _batch = plot_csv_file_mappings(
+        MagicMock(),
+        csv_bytes,
+        "26-120066 Cars-001.csv",
+        "26-120066/Manual-counts/Cars/26-120066 Cars-001.csv",
+        "26-120066/Manual-counts/Cars",
+    )
+
+    assert outcome["duplicate_rows_skipped"] == [4, 5]
+    detail = outcome["duplicate_time_detail"]
+    assert "2/3/2026 18:30" in detail
+    assert "2/3/2026 18:45" in detail
+    assert "repeated on line 4" in detail
+    assert "repeated on line 5" in detail

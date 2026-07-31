@@ -158,6 +158,10 @@ def sheet_has_ms3_crosswalk_layout(sheet: TableSheet) -> bool:
         if not _is_direction_row(row):
             continue
         crosswalk_row, _ = _crosswalk_row_after(matrix, idx)
+        # NDS bike/ped workbooks also pair "CROSSWALK COUNTS" with an NB/SB/EB/WB row;
+        # only the MS3 layout names the crosswalks themselves.
+        if crosswalk_row is None:
+            continue
         if _column_map(row, crosswalk_row):
             return True
     return False

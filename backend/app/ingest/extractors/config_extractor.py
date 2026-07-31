@@ -247,22 +247,34 @@ class ConfigDrivenExtractor:
 
     def matches(self, workbook: RawWorkbook) -> float:
         headers = workbook.header_set()
+        structure_score = 0.0
+        if self.id == "nds_tmc":
+            # Peds/Bikes "Special" contracts can contain only NDS crosswalk
+            # matrices (NORTH LEG + EB/WB, etc.). They have no NL/NT/NR
+            # headers, so the normal nds_tmc config cannot discover them even
+            # though this extractor already knows how to parse the layout.
+            from app.ingest.extractors.adapters.nds_crosswalk import (
+                sheet_has_nds_crosswalk_layout,
+            )
+
+            if any(sheet_has_nds_crosswalk_layout(sheet) for sheet in workbook.sheets):
+                structure_score = 0.75
         if not headers:
-            return 0.0
+            return structure_score
         # Exact header match only — substring forbids broke configs like atr_volume
         # (forbidden "channel" incorrectly zeroed out channel_a / channel_b).
         for forbidden in self.config.forbidden_headers:
             if _norm(forbidden) in headers:
-                return 0.0
+                return structure_score
         required = self.config.required_headers
         if required and not self._headers_satisfied(required, headers):
-            return 0.0
+            return structure_score
         score = 0.4 if required else 0.2
         any_of = self.config.any_of_headers
         if any_of:
             hits = sum(1 for h in any_of if self._header_present(h, headers))
             if hits == 0:
-                return 0.0
+                return structure_score
             score += 0.45 * (hits / len(any_of))
         # Prefer workbooks that resolve timestamp + value (or wide columns) on a usable sheet
         for sheet in workbook.sheets:
@@ -279,7 +291,7 @@ class ConfigDrivenExtractor:
                 score += 0.2
                 break
             del time_col
-        return min(score, 1.0)
+        return max(structure_score, min(score, 1.0))
 
     @staticmethod
     def _header_present(needle: str, headers: set[str]) -> bool:

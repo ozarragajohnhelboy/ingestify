@@ -48,6 +48,10 @@ class Observation:
     lane: str | None = None
     segment: str | None = None
     approach: str | None = None
+    # Origin-Destination layouts state the entered/exited leg directly instead of
+    # encoding it in a movement code.
+    entry_name: str | None = None
+    exit_name: str | None = None
     worksheet: str | None = None
     source_file: str | None = None
     dimensions: dict[str, Any] = field(default_factory=dict)

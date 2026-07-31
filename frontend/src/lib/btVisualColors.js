@@ -102,30 +102,36 @@ export function lineChartTheme(d) {
   };
 }
 
-/** Stable palette for multi-direction line graph (“All directions”). */
+/**
+ * Palette for multi-direction line graph (“All directions”).
+ *
+ * Ordered so neighbouring entries stay far apart in hue — a TMC file draws all 16
+ * movements at once, so every slot has to be tellable from the one beside it.
+ */
 export const BT_DIRECTION_LINE_COLORS = [
-  "#2563eb",
-  "#16a34a",
-  "#dc2626",
-  "#ca8a04",
-  "#9333ea",
-  "#0891b2",
-  "#ea580c",
-  "#db2777",
-  "#4f46e5",
-  "#65a30d",
-  "#0d9488",
-  "#c026d3",
+  "#3b82f6",
+  "#ef4444",
+  "#22c55e",
+  "#f59e0b",
+  "#a855f7",
+  "#06b6d4",
+  "#f97316",
+  "#ec4899",
+  "#84cc16",
+  "#6366f1",
+  "#14b8a6",
+  "#f43f5e",
+  "#eab308",
+  "#d946ef",
+  "#0ea5e9",
+  "#7c3aed",
 ];
 
 export function directionLineColor(movement, index = 0) {
-  const text = String(movement || "");
-  if (!text) return BT_DIRECTION_LINE_COLORS[index % BT_DIRECTION_LINE_COLORS.length];
-  let hash = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
-  }
-  return BT_DIRECTION_LINE_COLORS[hash % BT_DIRECTION_LINE_COLORS.length];
+  // Hashing the movement name collided (ENB/NWB, NEB/WNB, …) and drew several
+  // directions in the same colour; the series position cannot collide.
+  const slot = Number.isInteger(index) && index >= 0 ? index : 0;
+  return BT_DIRECTION_LINE_COLORS[slot % BT_DIRECTION_LINE_COLORS.length];
 }
 
 /** Shared Recharts layout for BT line graphs (volume + peak bound). */
