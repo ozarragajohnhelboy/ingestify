@@ -9,9 +9,10 @@ import {
 import {
   buildLocationDisplayId,
   centroidOfCoords,
-  comparisonBadgeStyle,
   comparisonBadgeTooltip,
+  comparisonToneClass,
   computeMapComparisonBadges,
+  groupPinComparisonsByPartner,
   buildGeocodeQuery,
   defaultScopeRadiusMeters,
   DEFAULT_MAP_CENTER,
@@ -95,8 +96,6 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
 }
 
 const MAP_MIN_HEIGHT_PX = 520;
-/** Comparison % badges only show at this zoom or closer (higher number = more zoomed in). */
-const COMPARISON_BADGE_MIN_ZOOM = 14;
 
 const MAP_OPTIONS = {
   disableDefaultUI: false,
@@ -212,6 +211,7 @@ function PinMarker({
   onToggleOpen,
   onInteractionStart,
   onInteractionEnd,
+  comparisonGroups = [],
   theme,
   d,
   zIndex,
@@ -219,7 +219,9 @@ function PinMarker({
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
   const [pinDragging, setPinDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(true);
   const pinDragRef = useRef(null);
+  const comparePartnerKey = comparisonGroups.map((g) => g.partnerId).join("|");
 
   useEffect(() => {
     ensurePinBounceStyles();
@@ -232,6 +234,11 @@ function PinMarker({
   useEffect(() => {
     if (isOpen) setHovered(false);
   }, [isOpen]);
+
+  // New / changed partners after a drag — expand so the updated compare is visible.
+  useEffect(() => {
+    if (comparePartnerKey) setCompareOpen(true);
+  }, [comparePartnerKey]);
 
   const matched = inScope && visibleSlots.length > 0;
   const pinColor = !inScope
@@ -260,6 +267,12 @@ function PinMarker({
 
   const shortLabel = String(displayName || pinCode || "").slice(0, 28);
   const locLabel = resolvePinLocDisplay(editName || displayName, pinCode);
+  const hasComparisons = comparisonGroups.length > 0;
+  const compareSummary = hasComparisons
+    ? comparisonGroups.length === 1
+      ? `Compare with Loc ${comparisonGroups[0].partnerLabel}`
+      : `Compare (${comparisonGroups.length} partners)`
+    : "";
 
   const handlePinToggle = (e) => {
     stopMapClick(e);
@@ -443,6 +456,61 @@ function PinMarker({
                 </div>
               </div>
 
+              {hasComparisons ? (
+                <div className={`border-b ${d ? "border-[#1e3052]" : "border-slate-100"}`}>
+                  <button
+                    type="button"
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={(e) => {
+                      stopMapClick(e);
+                      setCompareOpen((open) => !open);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11px] font-semibold transition-colors ${
+                      d
+                        ? "text-slate-300 hover:bg-[#122447]"
+                        : "text-slate-600 hover:bg-slate-50"
+                    }`}
+                    aria-expanded={compareOpen}
+                  >
+                    <span className="min-w-0 truncate">{compareSummary}</span>
+                    <span className={`shrink-0 text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`} aria-hidden>
+                      {compareOpen ? "▾" : "▸"}
+                    </span>
+                  </button>
+                  {compareOpen ? (
+                    <div className="space-y-2 px-3 pb-2.5">
+                      {comparisonGroups.map((group) => (
+                        <div key={group.partnerId} className="space-y-1">
+                          {comparisonGroups.length > 1 ? (
+                            <p className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
+                              Loc {group.partnerLabel}
+                              <span className="ml-1 font-normal opacity-70">
+                                ({group.direction === "v" ? "N↔S" : "W↔E"})
+                              </span>
+                            </p>
+                          ) : null}
+                          <div className="flex flex-wrap gap-1.5">
+                            {group.badges.map((badge) => (
+                              <span
+                                key={badge.id}
+                                title={comparisonBadgeTooltip(badge, (id) => {
+                                  if (id === pin.id) return locLabel || pinCode || id;
+                                  return group.partnerLabel;
+                                })}
+                                className={`inline-flex rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
+                              >
+                                {badge.cmp.text}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               {!inScope ? (
                 <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-400" : "text-slate-500"}`}>
                   {OUT_OF_SCOPE_PIN_MESSAGE}
@@ -550,59 +618,6 @@ function PinMarker({
             {shortLabel}
           </div>
         )}
-      </div>
-    </OverlayView>
-  );
-}
-
-function ComparisonBadge({ badge, labelFor, d }) {
-  const stackIndex = badge.stackIndex ?? 0;
-  const rowH = 26;
-  const tooltip = comparisonBadgeTooltip(badge, labelFor);
-  const [hover, setHover] = useState(false);
-
-  return (
-    <OverlayView
-      position={{ lat: badge.lat, lng: badge.lng }}
-      mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
-      getPixelPositionOffset={(width, height) => ({
-        x: -(width || 0) / 2,
-        y: -(height || 18) / 2 - stackIndex * rowH,
-      })}
-    >
-      <div
-        className="relative inline-block"
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => setHover(false)}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className="whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-bold leading-tight shadow-lg transition-transform transition-shadow duration-100"
-          style={{
-            ...comparisonBadgeStyle(badge.cmp.tone, d),
-            display: "inline-block",
-            boxShadow: hover
-              ? "0 3px 12px rgba(0,0,0,0.5), 0 0 0 2px rgba(59,130,246,0.55)"
-              : "0 2px 8px rgba(0,0,0,0.35)",
-            transform: hover ? "scale(1.08)" : "scale(1)",
-            filter: hover ? "brightness(1.12)" : undefined,
-            cursor: "default",
-          }}
-        >
-          {badge.cmp.text}
-        </div>
-        {hover && tooltip ? (
-          <div
-            className={`pointer-events-none absolute left-1/2 bottom-full z-[90] mb-1.5 w-max max-w-[16rem] -translate-x-1/2 whitespace-pre-line rounded-md border px-2.5 py-1.5 text-left text-[11px] font-medium leading-snug shadow-xl ${
-              d
-                ? "border-[#1e3052] bg-[#0a1525] text-slate-100"
-                : "border-slate-200 bg-white text-slate-800"
-            }`}
-            role="tooltip"
-          >
-            {tooltip}
-          </div>
-        ) : null}
       </div>
     </OverlayView>
   );
@@ -1384,19 +1399,27 @@ export default function BtFlowCompareMap({
     googleMapsApiKey: apiKey,
   });
 
+  const badgePinLabel = useCallback(
+    (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]),
+    [pinDisplayNames, labels],
+  );
+
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
     return computeMapComparisonBadges(pins, cells, nodeSlots);
   }, [pins, cells, nodeSlots]);
 
+  const comparisonsByPinId = useMemo(() => {
+    const byPin = {};
+    for (const pin of pins) {
+      byPin[pin.id] = groupPinComparisonsByPartner(badges, pin.id, badgePinLabel);
+    }
+    return byPin;
+  }, [pins, badges, badgePinLabel]);
+
   const badgesOverlayKey = useMemo(
     () => badges.map((b) => `${b.id}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
     [badges],
-  );
-
-  const badgePinLabel = useCallback(
-    (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]),
-    [pinDisplayNames, labels],
   );
 
   const refreshOverlays = useCallback((mapInstance) => {
@@ -2067,16 +2090,6 @@ export default function BtFlowCompareMap({
               />
             ) : null}
 
-            {zoom >= COMPARISON_BADGE_MIN_ZOOM &&
-              badges.map((badge) => (
-                <ComparisonBadge
-                  key={`${badge.id}-${badge.cmp.text}-${badge.stackIndex ?? 0}`}
-                  badge={badge}
-                  labelFor={badgePinLabel}
-                  d={d}
-                />
-              ))}
-
             {pins.map((pin, index) => (
               <PinMarker
                 key={pin.id}
@@ -2105,6 +2118,7 @@ export default function BtFlowCompareMap({
                 onRemove={() => removePin(pin.id)}
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}
+                comparisonGroups={comparisonsByPinId[pin.id] || []}
                 theme={theme}
                 d={d}
               />
