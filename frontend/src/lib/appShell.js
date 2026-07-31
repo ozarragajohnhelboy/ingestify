@@ -1,10 +1,9 @@
 import appPackage from "../../package.json";
 
-/** Centered app column — use the available viewport so data-dense analytics do not feel cramped. */
+/** Centered app column — fill the actual content lane beside the app sidebars. */
 export const APP_SHELL = "mx-auto max-w-[1800px] min-w-[min(100%,320px)] px-4 sm:px-6";
 export const APP_SHELL_STYLE = {
-  width:
-    "min(1800px, calc(100vw - var(--bt-tools-nav-rail, 0px) - var(--bt-file-sidebar-w, 0px) - 32px))",
+  width: "min(1800px, 100%)",
 };
 /** Drop / pick area — taller min height so the box is not overly flat at wide widths. */
 export const PICK_AREA_CLASS =
