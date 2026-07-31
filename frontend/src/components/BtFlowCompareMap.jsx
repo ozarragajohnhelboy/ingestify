@@ -30,6 +30,12 @@ import {
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
+import {
+  FLOW_INFO_BOX_SIDE_OFFSET_PX,
+  FLOW_PIN_H,
+  FLOW_POPUP_W,
+  openPinIdsWithoutOverlap,
+} from "../lib/btFlowCompareInfoBox.js";
 
 const FLOW_COMPARE_HELP_LINES = [
   "Select a Location to zoom and auto-place a pin once.",
@@ -104,13 +110,13 @@ const MAP_OPTIONS = {
 };
 
 const PIN_W = 40;
-const PIN_H = 52;
-const POPUP_W = 260;
+const PIN_H = FLOW_PIN_H;
+const POPUP_W = FLOW_POPUP_W;
 /**
  * Info box sits to the upper-right of the pin (not centered on it) so the pin
  * stays visible and the caret on the box’s bottom-left still points at it.
  */
-const INFO_BOX_SIDE_OFFSET_PX = 14;
+const INFO_BOX_SIDE_OFFSET_PX = FLOW_INFO_BOX_SIDE_OFFSET_PX;
 const INFO_BOX_CARET_LEFT_PX = 12;
 /** Ignore tiny pointer jitter so a click still toggles the info box. */
 const PIN_DRAG_THRESHOLD_PX = 6;
@@ -1644,18 +1650,9 @@ export default function BtFlowCompareMap({
     )) || null;
   }, [locationCodeForKey]);
 
-  /** Only one location info box at a time; manually opened pins stay open. */
+  /** Open one location pin; close any open info box that would overlap it. */
   const openLocationInfoBox = useCallback((pinId, pinList) => {
-    setOpenPinIds((prev) => {
-      const next = new Set();
-      for (const id of prev) {
-        if (id === pinId) continue;
-        const pin = pinList.find((row) => row.id === id);
-        if (!pin?.locationKey) next.add(id);
-      }
-      next.add(pinId);
-      return next;
-    });
+    setOpenPinIds((prev) => openPinIdsWithoutOverlap(prev, pinId, pinList, mapRef.current));
   }, []);
 
   const autoPinForLocation = useCallback((key) => {
@@ -1765,6 +1762,18 @@ export default function BtFlowCompareMap({
   const handlePinMoveEnd = useCallback((pinId) => {
     const session = pinDragUndoRef.current;
     pinDragUndoRef.current = null;
+    // After a drag, drop any open info box that now collides with this pin's box.
+    setOpenPinIds((prev) => {
+      if (!prev.has(pinId) || prev.size < 2) return prev;
+      const pinList = session?.to
+        ? pins.map((pin) => (
+          pin.id === pinId
+            ? { ...pin, lat: session.to.lat, lng: session.to.lng }
+            : pin
+        ))
+        : pins;
+      return openPinIdsWithoutOverlap(prev, pinId, pinList, mapRef.current);
+    });
     if (!session || session.pinId !== pinId || !session.to) return;
     if (
       Math.abs(session.to.lat - session.from.lat) < 1e-8 &&
@@ -1773,7 +1782,7 @@ export default function BtFlowCompareMap({
       return;
     }
     onPinMoveCommit?.(pinId, session.from);
-  }, [onPinMoveCommit]);
+  }, [onPinMoveCommit, pins]);
 
   const handleScopeRadiusChange = useCallback((nextRadius) => {
     if (!Number.isFinite(nextRadius)) return;
@@ -1963,12 +1972,14 @@ export default function BtFlowCompareMap({
 
   const togglePinOpen = useCallback((pinId) => {
     setOpenPinIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(pinId)) next.delete(pinId);
-      else next.add(pinId);
-      return next;
+      if (prev.has(pinId)) {
+        const next = new Set(prev);
+        next.delete(pinId);
+        return next;
+      }
+      return openPinIdsWithoutOverlap(prev, pinId, pins, mapRef.current);
     });
-  }, []);
+  }, [pins]);
 
   if (!apiKey) {
     return (
