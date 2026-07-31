@@ -108,25 +108,50 @@ describe("peakStatsTable", () => {
     expect(groups[0].options.map((o) => o.value)).toEqual(["NL", "NT"]);
   });
 
-  it("builds AM/PM peak hours model without PHF", () => {
+  it("builds full-day peak hours model with AM/PM blocks and PHF", () => {
     const amModel = buildBtPeakHoursModel(sampleFile, "AM");
     expect(amModel.hasIntervals).toBe(true);
-    expect(amModel.blocks.map((b) => b.key)).toEqual(["amPeak"]);
-    expect(amModel.chartIntervals.length).toBe(12);
-    const peakBars = amModel.chartIntervals.filter((it) => it.isPeakBar);
-    expect(peakBars).toHaveLength(4);
+    expect(amModel.blocks.map((b) => b.key)).toEqual([
+      "amPeriod",
+      "pmPeriod",
+      "amPeak",
+      "pmPeak",
+    ]);
+    // Chart uses every present interval (not only the AM filter).
+    expect(amModel.chartIntervals.length).toBe(14);
+    expect(amModel.focusBlockKey).toBe("amPeak");
+
+    const amPeak = amModel.blocks.find((b) => b.key === "amPeak");
+    expect(amPeak?.covered).toBe(true);
+    expect(amPeak?.cols?.TOTAL?.peakHour).toMatch(/7:30 am/i);
+    // Same peak-hour volume as the previous period-scoped model (unchanged math).
+    expect(amPeak?.cols?.TOTAL?.peakVolume).toBe(114);
+    expect(amPeak?.cols?.TOTAL?.phf).toBeTypeOf("number");
+    expect(amPeak?.cols?.TOTAL?.phf).toBeGreaterThan(0);
+    expect(amPeak?.cols?.TOTAL?.phf).toBeLessThanOrEqual(1);
+
+    // Period-scoped summaries stay consistent with Peak Stats table.
     expect(amModel.peakSummary?.hour).toMatch(/7:30 am/i);
     expect(amModel.peakSummary?.vol).toBe(114);
     expect(amModel.peakFifteenSummary?.vol).toBe(30);
-    expect(amModel.chartIntervals.filter((it) => it.isPeakFifteenBar)).toHaveLength(1);
-    expect(amModel.avgPerInterval).toBeGreaterThan(0);
-    const totalCol = amModel.blocks[0]?.cols?.TOTAL;
-    expect(totalCol?.peakHour).toMatch(/7:30 am/i);
-    expect(totalCol?.peakVolume).toBeGreaterThan(peakBars[0].total);
+
+    const amPeakBars = amModel.chartIntervals.filter((it) => it.wins.includes("amPeak"));
+    expect(amPeakBars.length).toBe(8); // 7:00–8:45 within 7–9 AM window window
+    expect(amModel.peaks.amPeak?.vol).toBe(114);
 
     const pmModel = buildBtPeakHoursModel(sampleFile, "PM");
-    expect(pmModel.blocks.map((b) => b.key)).toEqual(["pmPeak"]);
-    expect(pmModel.chartIntervals.length).toBe(2);
-    expect(pmModel.blocks[0]?.cols?.SB?.peakHour).toBeNull();
+    expect(pmModel.focusBlockKey).toBe("pmPeak");
+    expect(pmModel.blocks.find((b) => b.key === "pmPeak")?.cols?.SB?.peakHour).toBeNull();
+    expect(pmModel.chartIntervals.length).toBe(14);
+  });
+
+  it("computes peak insights only from hours with data", () => {
+    const model = buildBtPeakHoursModel(sampleFile, "AM");
+    expect(model.insights.activeHours).toBeGreaterThan(0);
+    expect(model.insights.busiest3h).toBeTruthy();
+    expect(model.insights.busiest3h.count).toBeGreaterThan(0);
+    // Quietest 3h must also be fully covered (no empty overnight zeros).
+    expect(model.insights.quietest3h).toBeTruthy();
+    expect(model.insights.quietest3h.count).toBeLessThanOrEqual(model.insights.busiest3h.count);
   });
 });
