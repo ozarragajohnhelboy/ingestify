@@ -38,8 +38,9 @@ def validate_dataset(dataset: CanonicalDataset) -> ValidationResult:
             errors.append(f"observation[{i}] missing timestamp")
             break
         if obs.value is None:
-            errors.append(f"observation[{i}] missing value")
-            break
+            # Soft warning — incomplete deliverable rows (e.g. OD continuation
+            # legs without a count) still load with count_value=NULL.
+            warnings.append(f"observation[{i}] missing value")
         if obs.metric and obs.metric not in _ALLOWED_METRICS:
             warnings.append(f"observation[{i}] metric '{obs.metric}' not in seed set (will auto-register)")
         movement_err = movement_validation_error(resolve_obs_movement(obs))

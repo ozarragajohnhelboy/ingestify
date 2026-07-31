@@ -866,8 +866,8 @@ def test_nds_class_volume_keeps_15min_class_bins() -> None:
     assert dataset2.metadata.extras.get("granularity") == "15-minute"
 
 
-def test_la_od_peds_bikes_fills_entry_exit_movement() -> None:
-    """DEV-146: OD bikes/peds trips must plot entry_name / exit_name / movement."""
+def test_la_od_peds_bikes_preserves_exact_sheet_legs() -> None:
+    """LA OD rows keep entry/exit/movement exactly as on the deliverable (no inference)."""
     from datetime import datetime, time
 
     from openpyxl import Workbook
@@ -923,7 +923,7 @@ def test_la_od_peds_bikes_fills_entry_exit_movement() -> None:
             "N MacArthur Dr",
         ]
     )
-    # Trip 2: exit only on a continuation row; crossing direction on a middle row.
+    # Trip 2: primary row + continuation legs (no mode/count on middle rows).
     od.append(
         [
             None,
@@ -996,16 +996,21 @@ def test_la_od_peds_bikes_fills_entry_exit_movement() -> None:
     assert detected["extractor_id"] == "la_od_peds_bikes"
     assert extractor_id == "la_od_peds_bikes"
     assert confidence >= 0.55
-    assert len(dataset.observations) == 3
-    assert {o.vehicle_class for o in dataset.observations} == {"BT-BIKES", "BT-PEDS"}
+    assert len(dataset.observations) == 5
+    assert {o.vehicle_class for o in dataset.observations if o.value is not None} == {"BT-BIKES", "BT-PEDS"}
+
+    primary = [o for o in dataset.observations if not (o.dimensions or {}).get("incomplete")]
+    incomplete = [o for o in dataset.observations if (o.dimensions or {}).get("incomplete")]
+    assert len(primary) == 3
+    assert len(incomplete) == 2
 
     facts = [resolve_fact_movement_fields(o) for o in dataset.observations]
-    assert facts[0] == ("W", "N", "WNB")
-    assert facts[1][0] == "N"
-    assert facts[1][1] == "S"
-    assert facts[1][2] == "EB"
-    assert facts[2] == ("W", "W", "W-W")
-    assert all(entry and exit_ and movement for entry, exit_, movement in facts)
+    assert facts[0] == ("W", "N", None)
+    assert facts[1] == ("N", None, None)
+    assert facts[2] == (None, None, "EB")
+    assert facts[3] == (None, "S", None)
+    assert facts[4] == ("W", "W", None)
+    assert all((o.dimensions or {}).get("exact_od_legs") for o in dataset.observations)
 
 
 def test_ms3_ped_crosswalk_extracts_nsew_interval_counts() -> None:
