@@ -9,9 +9,10 @@ import {
 import {
   buildLocationDisplayId,
   centroidOfCoords,
-  comparisonBadgeStyle,
   comparisonBadgeTooltip,
+  comparisonToneClass,
   computeMapComparisonBadges,
+  groupPinComparisonsByPartner,
   buildGeocodeQuery,
   defaultScopeRadiusMeters,
   DEFAULT_MAP_CENTER,
@@ -30,6 +31,12 @@ import {
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
 import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
+import {
+  FLOW_INFO_BOX_SIDE_OFFSET_PX,
+  FLOW_PIN_H,
+  FLOW_POPUP_W,
+  openPinIdsWithoutOverlap,
+} from "../lib/btFlowCompareInfoBox.js";
 
 const FLOW_COMPARE_HELP_LINES = [
   "Select a Location to zoom and auto-place a pin once.",
@@ -89,8 +96,6 @@ export function FlowCompareHelp({ theme, d, className = "" }) {
 }
 
 const MAP_MIN_HEIGHT_PX = 520;
-/** Comparison % badges only show at this zoom or closer (higher number = more zoomed in). */
-const COMPARISON_BADGE_MIN_ZOOM = 14;
 
 const MAP_OPTIONS = {
   disableDefaultUI: false,
@@ -104,8 +109,14 @@ const MAP_OPTIONS = {
 };
 
 const PIN_W = 40;
-const PIN_H = 52;
-const POPUP_W = 260;
+const PIN_H = FLOW_PIN_H;
+const POPUP_W = FLOW_POPUP_W;
+/**
+ * Info box sits to the upper-right of the pin (not centered on it) so the pin
+ * stays visible and the caret on the box’s bottom-left still points at it.
+ */
+const INFO_BOX_SIDE_OFFSET_PX = FLOW_INFO_BOX_SIDE_OFFSET_PX;
+const INFO_BOX_CARET_LEFT_PX = 12;
 /** Ignore tiny pointer jitter so a click still toggles the info box. */
 const PIN_DRAG_THRESHOLD_PX = 6;
 const PIN_BOUNCE_STYLE_ID = "bt-flow-pin-bounce-style";
@@ -200,18 +211,17 @@ function PinMarker({
   onToggleOpen,
   onInteractionStart,
   onInteractionEnd,
+  comparisonGroups = [],
   theme,
   d,
   zIndex,
 }) {
   const [editName, setEditName] = useState(() => displayName || pinCode || "");
-  /** Pixel offset while the info box is open; reset every time the pin is re-opened. */
-  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
   const [pinDragging, setPinDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const dragSessionRef = useRef(null);
+  const [compareOpen, setCompareOpen] = useState(true);
   const pinDragRef = useRef(null);
+  const comparePartnerKey = comparisonGroups.map((g) => g.partnerId).join("|");
 
   useEffect(() => {
     ensurePinBounceStyles();
@@ -222,13 +232,13 @@ function PinMarker({
   }, [displayName, pinCode, pin.id]);
 
   useEffect(() => {
-    if (isOpen) {
-      setDragOffset({ x: 0, y: 0 });
-      setDragging(false);
-      dragSessionRef.current = null;
-      setHovered(false);
-    }
+    if (isOpen) setHovered(false);
   }, [isOpen]);
+
+  // New / changed partners after a drag — expand so the updated compare is visible.
+  useEffect(() => {
+    if (comparePartnerKey) setCompareOpen(true);
+  }, [comparePartnerKey]);
 
   const matched = inScope && visibleSlots.length > 0;
   const pinColor = !inScope
@@ -256,54 +266,18 @@ function PinMarker({
   };
 
   const shortLabel = String(displayName || pinCode || "").slice(0, 28);
-  const isDragged = dragOffset.x !== 0 || dragOffset.y !== 0;
   const locLabel = resolvePinLocDisplay(editName || displayName, pinCode);
+  const hasComparisons = comparisonGroups.length > 0;
+  const compareSummary = hasComparisons
+    ? comparisonGroups.length === 1
+      ? `Compare with Loc ${comparisonGroups[0].partnerLabel}`
+      : `Compare (${comparisonGroups.length} partners)`
+    : "";
 
   const handlePinToggle = (e) => {
     stopMapClick(e);
     if (pinDragRef.current?.moved) return;
     onToggleOpen?.();
-  };
-
-  const onInfoDragPointerDown = (e) => {
-    if (e.button != null && e.button !== 0) return;
-    if (e.target.closest("input, button, textarea, select, a, [role='checkbox']")) return;
-    e.stopPropagation();
-    e.preventDefault();
-    onInteractionStart?.();
-    dragSessionRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: dragOffset.x,
-      origY: dragOffset.y,
-    };
-    setDragging(true);
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-  };
-
-  const onInfoDragPointerMove = (e) => {
-    const session = dragSessionRef.current;
-    if (!session || session.pointerId !== e.pointerId) return;
-    e.stopPropagation();
-    setDragOffset({
-      x: session.origX + (e.clientX - session.startX),
-      y: session.origY + (e.clientY - session.startY),
-    });
-  };
-
-  const onInfoDragPointerUp = (e) => {
-    const session = dragSessionRef.current;
-    if (!session || session.pointerId !== e.pointerId) return;
-    e.stopPropagation();
-    dragSessionRef.current = null;
-    setDragging(false);
-    try {
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
-    } catch {
-      // ignore — capture may already be released
-    }
-    onInteractionEnd?.();
   };
 
   const onPinBodyPointerDown = (e) => {
@@ -364,7 +338,7 @@ function PinMarker({
       mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
       zIndex={
         isOpen || pinDragging || showHoverFx
-          ? zIndex + (dragging || isDragged || pinDragging || showHoverFx ? 800 : 500)
+          ? zIndex + (pinDragging || showHoverFx ? 800 : 500)
           : zIndex
       }
       getPixelPositionOffset={getPinOffset}
@@ -383,159 +357,203 @@ function PinMarker({
             style={{
               position: "absolute",
               bottom: PIN_H + 2,
-              left: 0,
+              // Pin sits at horizontal center; park the box just to its right.
+              left: POPUP_W / 2 + INFO_BOX_SIDE_OFFSET_PX,
               width: POPUP_W,
               zIndex: 20,
-              transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)`,
-              cursor: dragging ? "grabbing" : undefined,
             }}
-            className={`overflow-hidden rounded-xl border shadow-2xl ring-1 ${
+            className={`overflow-visible rounded-xl border shadow-2xl ring-1 ${
               d ? "border-[#1e3052] bg-[#0a1525] ring-black/20" : "border-slate-200 bg-white ring-black/5"
             }`}
             onMouseDown={startPinInteraction}
             onMouseUp={endPinInteraction}
             onClick={stopMapClick}
           >
-            <div className="h-[3px] w-full" style={{ background: pinColor }} aria-hidden />
-            <div
-              className={`flex cursor-grab items-start gap-2 border-b px-3 py-2.5 active:cursor-grabbing ${
-                d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"
-              }`}
-              title="Drag to move — reopen pin to reset position"
-              onPointerDown={onInfoDragPointerDown}
-              onPointerMove={onInfoDragPointerMove}
-              onPointerUp={onInfoDragPointerUp}
-              onPointerCancel={onInfoDragPointerUp}
-            >
-              <span
-                className={`mt-1 select-none text-[10px] leading-none ${d ? "text-slate-500" : "text-slate-400"}`}
-                aria-hidden
+            <div className="overflow-hidden rounded-xl">
+              <div className="h-[3px] w-full" style={{ background: pinColor }} aria-hidden />
+              <div
+                className={`flex items-start gap-2 border-b px-3 py-2.5 ${
+                  d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"
+                }`}
               >
-                ⋮⋮
-              </span>
-              <div className="min-w-0 flex-1">
-                <input
-                  type="text"
-                  value={editName}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setEditName(next);
-                    onNameChange(next, false);
-                  }}
-                  onMouseDown={stopMapClick}
-                  onPointerDown={stopMapClick}
-                  onClick={stopMapClick}
-                  onFocus={startPinInteraction}
-                  onBlur={() => {
-                    onNameChange(editName, true);
-                    endPinInteraction();
-                  }}
-                  placeholder="001 or file name"
-                  className={`w-full cursor-text rounded border px-1.5 py-0.5 text-xs font-bold leading-snug outline-none focus:ring-1 ${
-                    d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-100 focus:ring-blue-500" : "border-slate-200 bg-white text-slate-900 focus:ring-blue-400"
-                  }`}
-                  aria-label="File name"
-                />
-                {locLabel ? (
-                  <p className={`mt-0.5 text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
-                    Loc {locLabel}
-                  </p>
-                ) : null}
-              </div>
-              <div className="flex shrink-0 flex-col items-end gap-1">
-                <button
-                  type="button"
-                  onMouseDown={stopMapClick}
-                  onPointerDown={stopMapClick}
-                  onClick={(e) => { stopMapClick(e); onRemove(); }}
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
-                    d
-                      ? "text-red-400 hover:bg-red-950/40 hover:text-red-300"
-                      : "text-red-500 hover:bg-red-50 hover:text-red-700"
-                  }`}
-                >
-                  Remove pin
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={stopMapClick}
-                  onPointerDown={stopMapClick}
-                  onClick={(e) => {
-                    if (!inScope) return;
-                    stopMapClick(e);
-                    onCheckedChange(!checked);
-                  }}
-                  disabled={!inScope}
-                  aria-pressed={checked}
-                  title="Include in Iterate"
-                  className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                    checked
-                      ? d ? "text-yellow-300" : "text-yellow-700"
-                      : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
-                  }`}
-                >
-                  <span
-                    role="checkbox"
-                    aria-checked={checked}
-                    aria-label="Include in Iterate"
-                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border-2 text-[9px] font-bold leading-none ${
-                      checked
-                        ? "border-yellow-500 bg-yellow-500 text-white"
-                        : d
-                          ? "border-slate-500 bg-[#0d1a2e] text-transparent"
-                          : "border-slate-400 bg-white text-transparent"
+                <div className="min-w-0 flex-1">
+                  <input
+                    type="text"
+                    value={editName}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setEditName(next);
+                      onNameChange(next, false);
+                    }}
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={stopMapClick}
+                    onFocus={startPinInteraction}
+                    onBlur={() => {
+                      onNameChange(editName, true);
+                      endPinInteraction();
+                    }}
+                    placeholder="001 or file name"
+                    className={`w-full cursor-text rounded border px-1.5 py-0.5 text-xs font-bold leading-snug outline-none focus:ring-1 ${
+                      d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-100 focus:ring-blue-500" : "border-slate-200 bg-white text-slate-900 focus:ring-blue-400"
+                    }`}
+                    aria-label="File name"
+                  />
+                  {locLabel ? (
+                    <p className={`mt-0.5 text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
+                      Loc {locLabel}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <button
+                    type="button"
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={(e) => { stopMapClick(e); onRemove(); }}
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                      d
+                        ? "text-red-400 hover:bg-red-950/40 hover:text-red-300"
+                        : "text-red-500 hover:bg-red-50 hover:text-red-700"
                     }`}
                   >
-                    {checked ? "✓" : ""}
-                  </span>
-                  Iterate
-                </button>
+                    Remove pin
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={(e) => {
+                      if (!inScope) return;
+                      stopMapClick(e);
+                      onCheckedChange(!checked);
+                    }}
+                    disabled={!inScope}
+                    aria-pressed={checked}
+                    title="Include in Iterate"
+                    className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      checked
+                        ? d ? "text-yellow-300" : "text-yellow-700"
+                        : d ? "text-slate-400 hover:text-slate-200" : "text-slate-500 hover:text-slate-700"
+                    }`}
+                  >
+                    <span
+                      role="checkbox"
+                      aria-checked={checked}
+                      aria-label="Include in Iterate"
+                      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border-2 text-[9px] font-bold leading-none ${
+                        checked
+                          ? "border-yellow-500 bg-yellow-500 text-white"
+                          : d
+                            ? "border-slate-500 bg-[#0d1a2e] text-transparent"
+                            : "border-slate-400 bg-white text-transparent"
+                      }`}
+                    >
+                      {checked ? "✓" : ""}
+                    </span>
+                    Iterate
+                  </button>
+                </div>
               </div>
+
+              {hasComparisons ? (
+                <div className={`border-b ${d ? "border-[#1e3052]" : "border-slate-100"}`}>
+                  <button
+                    type="button"
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={(e) => {
+                      stopMapClick(e);
+                      setCompareOpen((open) => !open);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11px] font-semibold transition-colors ${
+                      d
+                        ? "text-slate-300 hover:bg-[#122447]"
+                        : "text-slate-600 hover:bg-slate-50"
+                    }`}
+                    aria-expanded={compareOpen}
+                  >
+                    <span className="min-w-0 truncate">{compareSummary}</span>
+                    <span className={`shrink-0 text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`} aria-hidden>
+                      {compareOpen ? "▾" : "▸"}
+                    </span>
+                  </button>
+                  {compareOpen ? (
+                    <div className="space-y-2 px-3 pb-2.5">
+                      {comparisonGroups.map((group) => (
+                        <div key={group.partnerId} className="space-y-1">
+                          {comparisonGroups.length > 1 ? (
+                            <p className={`text-[10px] font-semibold ${d ? "text-slate-400" : "text-slate-500"}`}>
+                              Loc {group.partnerLabel}
+                              <span className="ml-1 font-normal opacity-70">
+                                ({group.direction === "v" ? "N↔S" : "W↔E"})
+                              </span>
+                            </p>
+                          ) : null}
+                          <div className="flex flex-wrap gap-1.5">
+                            {group.badges.map((badge) => (
+                              <span
+                                key={badge.id}
+                                title={comparisonBadgeTooltip(badge, (id) => {
+                                  if (id === pin.id) return locLabel || pinCode || id;
+                                  return group.partnerLabel;
+                                })}
+                                className={`inline-flex rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
+                              >
+                                {badge.cmp.text}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {!inScope ? (
+                <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-400" : "text-slate-500"}`}>
+                  {OUT_OF_SCOPE_PIN_MESSAGE}
+                </p>
+              ) : visibleSlots.length > 0 ? (
+                <div className="px-3 py-3">
+                  <FlowSlotGrid
+                    values={values}
+                    visibleSlots={visibleSlots}
+                    centerLabel={locLabel || editName || "—"}
+                    onValueChange={onValueChange}
+                    onMouseDown={stopMapClick}
+                    onClick={stopMapClick}
+                    theme={theme}
+                    d={d}
+                    width={228}
+                    height={200}
+                    ariaPrefix={displayName || locLabel || pinCode || ""}
+                  />
+                </div>
+              ) : (
+                <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
+                  {locLabel || pinCode
+                    ? `No matching file for "${editName || locLabel || pinCode}"`
+                    : "Add pin to load file"}
+                </p>
+              )}
             </div>
 
-            {!inScope ? (
-              <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-400" : "text-slate-500"}`}>
-                {OUT_OF_SCOPE_PIN_MESSAGE}
-              </p>
-            ) : visibleSlots.length > 0 ? (
-              <div className="px-3 py-3">
-                <FlowSlotGrid
-                  values={values}
-                  visibleSlots={visibleSlots}
-                  centerLabel={locLabel || editName || "—"}
-                  onValueChange={onValueChange}
-                  onMouseDown={stopMapClick}
-                  onClick={stopMapClick}
-                  theme={theme}
-                  d={d}
-                  width={228}
-                  height={200}
-                  ariaPrefix={displayName || locLabel || pinCode || ""}
-                />
-              </div>
-            ) : (
-              <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
-                {locLabel || pinCode
-                  ? `No matching file for "${editName || locLabel || pinCode}"`
-                  : "Add pin to load file"}
-              </p>
-            )}
-
-            {!isDragged ? (
-              <div
-                style={{
-                  position: "absolute",
-                  bottom: -7,
-                  left: "50%",
-                  transform: "translateX(-50%)",
-                  width: 0,
-                  height: 0,
-                  borderLeft: "7px solid transparent",
-                  borderRight: "7px solid transparent",
-                  borderTop: d ? "7px solid #1e3052" : "7px solid #e2e8f0",
-                }}
-              />
-            ) : null}
+            {/* Caret on the bottom-left — points back at the pin tip. */}
+            <div
+              style={{
+                position: "absolute",
+                bottom: -7,
+                left: INFO_BOX_CARET_LEFT_PX,
+                width: 0,
+                height: 0,
+                borderLeft: "7px solid transparent",
+                borderRight: "7px solid transparent",
+                borderTop: d ? "7px solid #1e3052" : "7px solid #e2e8f0",
+              }}
+              aria-hidden
+            />
           </div>
         )}
 
@@ -561,7 +579,7 @@ function PinMarker({
           role="button"
           tabIndex={0}
           aria-expanded={isOpen}
-          aria-label={isOpen ? "Close pin info" : "Open pin info — drag to move"}
+          aria-label={isOpen ? "Close pin info" : "Open pin info — drag pin to move"}
           title="Drag to move pin"
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -600,59 +618,6 @@ function PinMarker({
             {shortLabel}
           </div>
         )}
-      </div>
-    </OverlayView>
-  );
-}
-
-function ComparisonBadge({ badge, labelFor, d }) {
-  const stackIndex = badge.stackIndex ?? 0;
-  const rowH = 26;
-  const tooltip = comparisonBadgeTooltip(badge, labelFor);
-  const [hover, setHover] = useState(false);
-
-  return (
-    <OverlayView
-      position={{ lat: badge.lat, lng: badge.lng }}
-      mapPaneName={OverlayView.OVERLAY_MOUSE_TARGET}
-      getPixelPositionOffset={(width, height) => ({
-        x: -(width || 0) / 2,
-        y: -(height || 18) / 2 - stackIndex * rowH,
-      })}
-    >
-      <div
-        className="relative inline-block"
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => setHover(false)}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className="whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-bold leading-tight shadow-lg transition-transform transition-shadow duration-100"
-          style={{
-            ...comparisonBadgeStyle(badge.cmp.tone, d),
-            display: "inline-block",
-            boxShadow: hover
-              ? "0 3px 12px rgba(0,0,0,0.5), 0 0 0 2px rgba(59,130,246,0.55)"
-              : "0 2px 8px rgba(0,0,0,0.35)",
-            transform: hover ? "scale(1.08)" : "scale(1)",
-            filter: hover ? "brightness(1.12)" : undefined,
-            cursor: "default",
-          }}
-        >
-          {badge.cmp.text}
-        </div>
-        {hover && tooltip ? (
-          <div
-            className={`pointer-events-none absolute left-1/2 bottom-full z-[90] mb-1.5 w-max max-w-[16rem] -translate-x-1/2 whitespace-pre-line rounded-md border px-2.5 py-1.5 text-left text-[11px] font-medium leading-snug shadow-xl ${
-              d
-                ? "border-[#1e3052] bg-[#0a1525] text-slate-100"
-                : "border-slate-200 bg-white text-slate-800"
-            }`}
-            role="tooltip"
-          >
-            {tooltip}
-          </div>
-        ) : null}
       </div>
     </OverlayView>
   );
@@ -1434,19 +1399,27 @@ export default function BtFlowCompareMap({
     googleMapsApiKey: apiKey,
   });
 
+  const badgePinLabel = useCallback(
+    (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]),
+    [pinDisplayNames, labels],
+  );
+
   const badges = useMemo(() => {
     if (pins.length < 2) return [];
     return computeMapComparisonBadges(pins, cells, nodeSlots);
   }, [pins, cells, nodeSlots]);
 
+  const comparisonsByPinId = useMemo(() => {
+    const byPin = {};
+    for (const pin of pins) {
+      byPin[pin.id] = groupPinComparisonsByPartner(badges, pin.id, badgePinLabel);
+    }
+    return byPin;
+  }, [pins, badges, badgePinLabel]);
+
   const badgesOverlayKey = useMemo(
     () => badges.map((b) => `${b.id}:${b.cmp.text}:${b.stackIndex ?? 0}`).join("|"),
     [badges],
-  );
-
-  const badgePinLabel = useCallback(
-    (pinId) => resolvePinLocDisplay(pinDisplayNames?.[pinId], labels?.[pinId]),
-    [pinDisplayNames, labels],
   );
 
   const refreshOverlays = useCallback((mapInstance) => {
@@ -1700,18 +1673,9 @@ export default function BtFlowCompareMap({
     )) || null;
   }, [locationCodeForKey]);
 
-  /** Only one location info box at a time; manually opened pins stay open. */
+  /** Open one location pin; close any open info box that would overlap it. */
   const openLocationInfoBox = useCallback((pinId, pinList) => {
-    setOpenPinIds((prev) => {
-      const next = new Set();
-      for (const id of prev) {
-        if (id === pinId) continue;
-        const pin = pinList.find((row) => row.id === id);
-        if (!pin?.locationKey) next.add(id);
-      }
-      next.add(pinId);
-      return next;
-    });
+    setOpenPinIds((prev) => openPinIdsWithoutOverlap(prev, pinId, pinList, mapRef.current));
   }, []);
 
   const autoPinForLocation = useCallback((key) => {
@@ -1821,6 +1785,18 @@ export default function BtFlowCompareMap({
   const handlePinMoveEnd = useCallback((pinId) => {
     const session = pinDragUndoRef.current;
     pinDragUndoRef.current = null;
+    // After a drag, drop any open info box that now collides with this pin's box.
+    setOpenPinIds((prev) => {
+      if (!prev.has(pinId) || prev.size < 2) return prev;
+      const pinList = session?.to
+        ? pins.map((pin) => (
+          pin.id === pinId
+            ? { ...pin, lat: session.to.lat, lng: session.to.lng }
+            : pin
+        ))
+        : pins;
+      return openPinIdsWithoutOverlap(prev, pinId, pinList, mapRef.current);
+    });
     if (!session || session.pinId !== pinId || !session.to) return;
     if (
       Math.abs(session.to.lat - session.from.lat) < 1e-8 &&
@@ -1829,7 +1805,7 @@ export default function BtFlowCompareMap({
       return;
     }
     onPinMoveCommit?.(pinId, session.from);
-  }, [onPinMoveCommit]);
+  }, [onPinMoveCommit, pins]);
 
   const handleScopeRadiusChange = useCallback((nextRadius) => {
     if (!Number.isFinite(nextRadius)) return;
@@ -2019,12 +1995,14 @@ export default function BtFlowCompareMap({
 
   const togglePinOpen = useCallback((pinId) => {
     setOpenPinIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(pinId)) next.delete(pinId);
-      else next.add(pinId);
-      return next;
+      if (prev.has(pinId)) {
+        const next = new Set(prev);
+        next.delete(pinId);
+        return next;
+      }
+      return openPinIdsWithoutOverlap(prev, pinId, pins, mapRef.current);
     });
-  }, []);
+  }, [pins]);
 
   if (!apiKey) {
     return (
@@ -2112,16 +2090,6 @@ export default function BtFlowCompareMap({
               />
             ) : null}
 
-            {zoom >= COMPARISON_BADGE_MIN_ZOOM &&
-              badges.map((badge) => (
-                <ComparisonBadge
-                  key={`${badge.id}-${badge.cmp.text}-${badge.stackIndex ?? 0}`}
-                  badge={badge}
-                  labelFor={badgePinLabel}
-                  d={d}
-                />
-              ))}
-
             {pins.map((pin, index) => (
               <PinMarker
                 key={pin.id}
@@ -2150,6 +2118,7 @@ export default function BtFlowCompareMap({
                 onRemove={() => removePin(pin.id)}
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}
+                comparisonGroups={comparisonsByPinId[pin.id] || []}
                 theme={theme}
                 d={d}
               />
