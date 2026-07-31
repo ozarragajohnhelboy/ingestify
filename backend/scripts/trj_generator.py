@@ -19,7 +19,6 @@ YYYYMMDD_HHMMSSB_mp4.trj, zipped into a single archive.
 """
 import cbor2
 import random
-import math
 import os
 import zipfile
 from datetime import datetime, timedelta
@@ -28,10 +27,11 @@ from datetime import datetime, timedelta
 # JUST CHANGE THIS: how many .trj files to generate. Files are always
 # consecutive hourly captures starting at START_DATE (24 files/day).
 # =====================================================================
-NUM_FILES = 1000        # e.g. 720 = 30 days, 2160 = 90 days, 8760 = 365 days
+NUM_FILES = 10000        # e.g. 720 = 30 days, 2160 = 90 days, 8760 = 365 days
 START_DATE = "2026-08-01"  # first day, format YYYY-MM-DD
-ZIP_PATH = r"C:\Users\nds-25217\Downloads\Test1000.zip" # Place output zip folder complete path here
-SEED = 29                  # change/remove for different random data each run
+ZIP_PATH = r"C:\Users\Downloads\Test10000.zip" # Place output zip folder complete path here
+SEED = 219                  # change/remove for different random data each run
+VEHICLES_PER_FILE = 500    # fixed number of trajectories/events in every .trj file
 # =====================================================================
 
 # ---- Fixed zone geometry (reused from the reference sample) ----
@@ -78,18 +78,6 @@ def make_speed(v_type: str) -> float:
 
     speed = max(SPEED_MIN, min(SPEED_MAX, speed))
     return round(speed, 1)
-
-
-def hourly_volume(hour: int) -> int:
-    """Approximate vehicle count for a given hour-of-day (rush-hour peaks)."""
-    base = 8
-    morning_peak = 60 * math.exp(-((hour - 7.5) ** 2) / (2 * 1.6 ** 2))
-    evening_peak = 70 * math.exp(-((hour - 17.5) ** 2) / (2 * 1.8 ** 2))
-    midday = 25 * math.exp(-((hour - 13) ** 2) / (2 * 4 ** 2))
-    night_floor = 3 if 0 <= hour < 5 else 0
-    vol = base + morning_peak + evening_peak + midday + night_floor
-    vol *= random.uniform(0.85, 1.15)
-    return max(1, int(round(vol)))
 
 
 def make_trajectory(start_frame: int) -> dict:
@@ -153,7 +141,7 @@ def make_trajectory(start_frame: int) -> dict:
 
 
 def make_hour_file(hour: int) -> dict:
-    n_vehicles = hourly_volume(hour)
+    n_vehicles = VEHICLES_PER_FILE
     max_frame = int(FPS * 3600) - 40
     starts = sorted(random.randint(50, max_frame) for _ in range(n_vehicles))
     trajectories = [make_trajectory(s) for s in starts]
