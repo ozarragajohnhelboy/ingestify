@@ -10,6 +10,7 @@ from app.count_data.lookups import (
     is_parseable_deliverable_movement,
     movement_token_from_text,
     movement_validation_error,
+    resolve_fact_movement_fields,
 )
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.ingest.validation import validate_dataset
@@ -124,6 +125,39 @@ def test_fact_fields_use_direction_column_for_movement() -> None:
     assert fields["movement"] == "NB"
     assert fields["entry_name"] == "S"
     assert fields["exit_name"] == "N"
+
+
+def test_resolve_fact_movement_fields_exact_od_legs() -> None:
+    """LA OD rows must not synthesize movement from entry/exit alone."""
+    obs = Observation(
+        obs_timestamp=datetime(2026, 4, 10, 17, 49, 53),
+        metric="Bike Count",
+        value=Decimal("1"),
+        entry_name="W",
+        exit_name="S",
+        movement=None,
+        direction=None,
+        dimensions={"exact_od_legs": True},
+    )
+    entry_name, exit_name, movement = resolve_fact_movement_fields(obs)
+    assert entry_name == "W"
+    assert exit_name == "S"
+    assert movement is None
+
+    obs_crossing = Observation(
+        obs_timestamp=datetime(2026, 4, 10, 19, 44, 10),
+        metric="Volume Count",
+        value=None,
+        entry_name=None,
+        exit_name=None,
+        movement=None,
+        direction="EB",
+        dimensions={"exact_od_legs": True, "incomplete": True},
+    )
+    entry_name, exit_name, movement = resolve_fact_movement_fields(obs_crossing)
+    assert entry_name is None
+    assert exit_name is None
+    assert movement == "EB"
 
 
 def test_fact_fields_persist_flow_direction_alone() -> None:
