@@ -28,6 +28,15 @@ from app.trj.trj_jobs import (
     find_trj_blobs,
     no_trj_files_message,
 )
+
+
+def _resolve_trj_engine(engine: str | None) -> str | None:
+    """Default local/GCS ingest to Rust when the sidecar is available."""
+    if engine:
+        return engine
+    if ingest_config.TRJ_RUST_INGEST_ENABLED and rust_bridge.is_rust_ingest_enabled():
+        return "rust"
+    return None
 from app.trj.trj_identity import validate_trj_identifier
 
 logger = logging.getLogger(__name__)
@@ -206,6 +215,7 @@ async def _ingest_trj_work_items_async(
     ``file_bytes`` is missing the blob is downloaded, matching the cloud path.
     """
     created_by = created_by or "trj_gcs_api"
+    engine = _resolve_trj_engine(engine)
     ingest_concurrency = max(1, int(ingest_config.INGEST_CONCURRENCY))
     loop = asyncio.get_running_loop()
     ingest_started_at = time.perf_counter()
@@ -281,24 +291,37 @@ async def _ingest_trj_work_items_async(
                 raise InterruptedError("TRJ ingest canceled by user.")
             read_s = parse_s = db_s = 0.0
             try:
-                # Rust engine: only for real GCS blobs (not local uploads), only
-                # when enabled+available, and only for structured-CBOR TRJs.
+                # Rust engine: structured-CBOR TRJs from GCS or local bytes.
                 # Returns None for anything else, which falls through to the
                 # exact same Python path used when the engine is off.
-                if blob is not None and engine == "rust" and rust_bridge.is_rust_ingest_enabled():
+                if engine == "rust" and rust_bridge.is_rust_ingest_enabled():
                     t0 = time.perf_counter()
-                    rust_result = await rust_bridge.ingest_file_via_rust(
-                        bucket=bucket_name,
-                        object_name=object_name,
-                        filename=file_label,
-                        trans_id=uuid.uuid4(),
-                        parent_trans_id=run_trans_uuid,
-                        created_by=created_by,
-                        loc_id=base_dim_context.get("loc_id"),
-                        loc_ids_by_zone=base_dim_context.get("loc_ids_by_zone"),
-                        proj_id=base_dim_context.get("proj_id"),
-                        project_code=base_dim_context.get("project_code"),
-                    )
+                    rust_result = None
+                    if blob is not None:
+                        rust_result = await rust_bridge.ingest_file_via_rust(
+                            bucket=bucket_name,
+                            object_name=object_name,
+                            filename=file_label,
+                            trans_id=uuid.uuid4(),
+                            parent_trans_id=run_trans_uuid,
+                            created_by=created_by,
+                            loc_id=base_dim_context.get("loc_id"),
+                            loc_ids_by_zone=base_dim_context.get("loc_ids_by_zone"),
+                            proj_id=base_dim_context.get("proj_id"),
+                            project_code=base_dim_context.get("project_code"),
+                        )
+                    elif file_bytes is not None:
+                        rust_result = await rust_bridge.ingest_bytes_via_rust(
+                            file_bytes=file_bytes,
+                            filename=file_label,
+                            trans_id=uuid.uuid4(),
+                            parent_trans_id=run_trans_uuid,
+                            created_by=created_by,
+                            loc_id=base_dim_context.get("loc_id"),
+                            loc_ids_by_zone=base_dim_context.get("loc_ids_by_zone"),
+                            proj_id=base_dim_context.get("proj_id"),
+                            project_code=base_dim_context.get("project_code"),
+                        )
                     rust_s = time.perf_counter() - t0
                     if rust_result is not None:
                         if cancel_check and cancel_check():

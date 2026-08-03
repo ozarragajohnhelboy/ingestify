@@ -609,6 +609,7 @@ async def ingest_trj_local_stream_endpoint(
     location_id: str = Form(...),
     location_ids: str = Form(default=""),
     source_label: str = Form(default="local"),
+    engine: str | None = Form(default=None),
 ) -> StreamingResponse:
     """Stream local TRJ ingest progress as NDJSON using the same concurrent pipeline as GCS."""
     startup_error = getattr(request.app.state, "ingestify_startup_error", None)
@@ -663,6 +664,7 @@ async def ingest_trj_local_stream_endpoint(
                 runtime=runtime,
                 progress_callback=progress_callback,
                 cancel_check=lambda: disconnected["flag"],
+                engine=engine,
             )
             await queue.put(("result", result))
         except BaseException as exc:

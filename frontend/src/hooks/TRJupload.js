@@ -8,7 +8,7 @@ import {
 } from "../api/upload.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
-import { buildDestinationPrefix, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
+import { buildDestinationPrefix, inferTrjProjectIdFromLocalFolder, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 
 const EMPTY_TRJ_DETECTION = {
@@ -338,7 +338,8 @@ export function useTrjUpload({
   const ingestLocalFromHome = (items, rootName) => {
     resetTrjSelection();
     resetUploadSession();
-    setProjectId("");
+    const projectCode = inferTrjProjectIdFromLocalFolder(items, rootName);
+    setProjectId(projectCode ? sanitizeTrjIdInput(projectCode) : "");
     setLocationId("");
     setAdditionalLocationIds([]);
     setTrjLocalMode(true);
@@ -971,6 +972,7 @@ export function useTrjUpload({
             location_id: locationId.trim(),
             location_ids: [...locationIds],
             source_label: folderLabel || "local",
+            engine: TRJ_INGEST_ENGINE,
           },
           requestId,
           waitController.signal,

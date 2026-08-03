@@ -34,7 +34,7 @@ Rust is good at fast CPU work and fast database COPY. So we keep the
 
 | Upload type | Rust does | Python still does |
 |---|---|---|
-| **TRJ** (structured CBOR) | Download file from GCS, decode it, build rows, write to DB | Project/location setup, API, UI |
+| **TRJ** (structured CBOR) | Decode file (GCS or local path), build rows, write to DB | Project/location setup, API, UI; non-CBOR formats stay in Python |
 | **BT CSV** | Write ready-made rows to DB (`tbl_job_trans` + `tbl_trans_object`) | Parse CSV, movements, vehicle types, `dim_job_trans` |
 | **MetroCount** (tube counts) | Same — write ready-made rows to DB | Parse TXT/PRN, directions, `dim_job_trans` |
 

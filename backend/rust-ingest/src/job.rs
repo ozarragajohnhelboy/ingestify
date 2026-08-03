@@ -23,8 +23,13 @@ pub enum IngestJob {
 pub struct TrjJob {
     pub database_url: String,
     pub db_schema: String,
+    #[serde(default)]
     pub bucket: String,
+    #[serde(default)]
     pub object_name: String,
+    /// When set, read TRJ bytes from this local path instead of GCS.
+    #[serde(default)]
+    pub raw_path: Option<String>,
     pub filename: String,
     pub trans_id: String,
     pub parent_trans_id: Option<String>,

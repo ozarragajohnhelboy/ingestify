@@ -625,6 +625,9 @@ export async function ingestTrjFromLocal(files, fields, requestId, signal, onPro
   form.append("location_id", fields.location_id || "");
   form.append("location_ids", JSON.stringify(fields.location_ids || [fields.location_id].filter(Boolean)));
   form.append("source_label", fields.source_label || "local");
+  if (fields.engine) {
+    form.append("engine", fields.engine);
+  }
   for (const entry of files || []) {
     const file = entry?.file || entry;
     const name = entry?.relativePath || file?.name || "file.trj";

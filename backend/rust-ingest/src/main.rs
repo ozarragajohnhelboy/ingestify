@@ -158,13 +158,22 @@ async fn run_trj_job(state: &mut WorkerState, job: TrjJob) -> IngestResult {
         }
     }
 
-    let store = match state.store_for(&job.bucket) {
-        Ok(store) => store,
-        Err(err) => return IngestResult::error(format!("GCS client init failed: {err:#}")),
-    };
-    let raw_bytes = match gcs::fetch_object(&store, &job.object_name).await {
-        Ok(bytes) => bytes,
-        Err(err) => return IngestResult::error(format!("GCS fetch failed: {err:#}")),
+    let raw_bytes = if let Some(path) = job.raw_path.as_deref().filter(|p| !p.is_empty()) {
+        match tokio::fs::read(path).await {
+            Ok(bytes) => bytes,
+            Err(err) => return IngestResult::error(format!("local TRJ read failed ({path}): {err:#}")),
+        }
+    } else if !job.object_name.is_empty() {
+        let store = match state.store_for(&job.bucket) {
+            Ok(store) => store,
+            Err(err) => return IngestResult::error(format!("GCS client init failed: {err:#}")),
+        };
+        match gcs::fetch_object(&store, &job.object_name).await {
+            Ok(bytes) => bytes.to_vec(),
+            Err(err) => return IngestResult::error(format!("GCS fetch failed: {err:#}")),
+        }
+    } else {
+        return IngestResult::error("missing raw_path or object_name");
     };
     if raw_bytes.is_empty() {
         return IngestResult::unsupported("empty file");
