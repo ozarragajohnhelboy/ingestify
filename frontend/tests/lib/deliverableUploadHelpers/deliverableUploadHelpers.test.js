@@ -248,6 +248,18 @@ describe("deliverable study type catalog", () => {
     expect(row?.delivTypeName).toBe("Bikes and Peds");
   });
 
+  it("maps NYCDOT Bikes Peds Custom templates to contract_upload_bikes", () => {
+    expect(getDeliverableStudyType("nyc-nycdot-bikes-peds")?.parserId).toBe("contract_upload_bikes");
+    expect(getDeliverableStudyType("nyc-nycdot-bikes-ebikes")?.parserId).toBe("contract_upload_bikes");
+    expect(
+      deliverableStudyTypeMatches("nyc-nycdot-bikes-ebikes", "Bikes and Peds", {
+        ok: true,
+        file_role: "primary",
+        extractor_id: "bikes_peds_modes",
+      }),
+    ).toBe(true);
+  });
+
   it("matches via extractor_id when deliv type labels differ", () => {
     expect(
       deliverableStudyTypeMatches("private-nrt-pape-dawson", "Synchro", {

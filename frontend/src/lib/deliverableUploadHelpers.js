@@ -63,6 +63,13 @@ export function deliverableStudyTypeMatches(studyTypeId, detectedType, row = nul
   if (extractorId && study.parserId && extractorId === study.parserId) {
     return true;
   }
+  // Custom bikes templates may detect as either contract_upload_bikes or bikes_peds_modes.
+  if (
+    study.parserId === "contract_upload_bikes"
+    && (extractorId === "contract_upload_bikes" || extractorId === "bikes_peds_modes")
+  ) {
+    return true;
+  }
   return study.delivTypeName.toLowerCase() === detected.toLowerCase();
 }
 
