@@ -17,6 +17,7 @@ from app.deliverable.deliverable_types import deliverable_type_catalog
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
+from app.ingest.upload_safety import safe_upload_error
 from app.ingest.workbook_images import (
     embedded_image_hash,
     extract_workbook_embedded_images,
@@ -76,24 +77,34 @@ def _file_sha256_hex(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest().lower()
 
 
-def _existing_hash_count(db: Session, file_hash_sha256: str) -> int:
+def _existing_hash_count(db: Session | None, file_hash_sha256: str) -> int:
     """Count prior deliverable uploads by payload.file_hash on shared dim_job_trans."""
+    if db is None:
+        return 0
     normalized = str(file_hash_sha256 or "").strip().lower()
     if not normalized:
         return 0
-    return int(
-        db.scalar(
-            text(
-                """
-                SELECT COUNT(*) FROM dim_job_trans
-                WHERE source = :source
-                  AND LOWER(COALESCE(payload->>'file_hash', payload->>'content_hash', '')) = :file_hash
-                """
-            ),
-            {"source": DELIVERABLE_SOURCE, "file_hash": normalized},
+    try:
+        return int(
+            db.scalar(
+                text(
+                    """
+                    SELECT COUNT(*) FROM dim_job_trans
+                    WHERE source = :source
+                      AND LOWER(COALESCE(payload->>'file_hash', payload->>'content_hash', '')) = :file_hash
+                    """
+                ),
+                {"source": DELIVERABLE_SOURCE, "file_hash": normalized},
+            )
+            or 0
         )
-        or 0
-    )
+    except Exception:
+        # Detect must not hang/crash if the DB is slow or unavailable.
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return 0
 
 
 def check_deliverable_hashes(
@@ -162,7 +173,7 @@ def check_deliverable_duplicates(
     return results
 
 
-def get_deliverable_dimensions(db: Session) -> dict[str, list[dict[str, Any]]]:
+def get_deliverable_dimensions(db: Session | None = None) -> dict[str, list[dict[str, Any]]]:
     """Return in-memory type labels for UI only — types are not stored in the DB."""
     del db  # dimensions are no longer backed by dim tables
     return {
@@ -174,15 +185,16 @@ def get_deliverable_dimensions(db: Session) -> dict[str, list[dict[str, Any]]]:
 
 
 def detect_deliverable_files(
-    db: Session,
+    db: Session | None,
     *,
     project_code: str | None,
     files: list[tuple[str, bytes]],
 ) -> list[dict[str, Any]]:
+    """Infer parser/type metadata for the upload queue. DB is optional (hash lookup only)."""
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required.")
 
-    pipeline = get_pipeline(reload=True)
+    pipeline = get_pipeline(reload=False)
     results: list[dict[str, Any]] = []
     for filename, payload in files:
         name = str(filename or "").strip()
@@ -192,7 +204,8 @@ def detect_deliverable_files(
             )
             continue
         file_hash = _file_sha256_hex(payload)
-        existing_count = _existing_hash_count(db, file_hash)
+        # Skip DB during queue detect so a slow/unavailable DB cannot hang the UI.
+        existing_count = _existing_hash_count(db, file_hash) if db is not None else 0
         role = classify_file_role(name)
         if role == "asset":
             results.append(
@@ -226,7 +239,7 @@ def detect_deliverable_files(
                         "parsed_format": file_ext(name) or "unknown",
                         "extractor_id": None,
                         "confidence": 0.0,
-                        "detect_note": detected.get("error") or "No parser — will store as project asset.",
+                        "detect_note": detected.get("error") or "No parser matched this file.",
                         "file_hash_sha256": file_hash,
                         "existing_count": existing_count,
                         "is_previously_uploaded": existing_count > 0,
@@ -255,16 +268,17 @@ def detect_deliverable_files(
                 {
                     "uploaded_filename": name,
                     "size_bytes": len(payload),
-                    "ok": True,
-                    "file_role": "asset",
-                    "deliv_type_name": "Project Asset",
+                    "ok": False,
+                    "file_role": "primary",
+                    "deliv_type_name": None,
                     "parsed_format": file_ext(name) or "unknown",
                     "extractor_id": None,
-                    "detect_note": str(exc),
+                    "detect_note": safe_upload_error(exc),
                     "file_hash_sha256": file_hash,
                     "existing_count": existing_count,
                     "is_previously_uploaded": existing_count > 0,
                     "project_code": parse_project_code(project_code or name),
+                    "error": safe_upload_error(exc),
                 }
             )
     return results
@@ -398,6 +412,50 @@ def register_supplemental_file(
     }
 
 
+def _upload_failure_row(
+    filename: str,
+    payload: bytes,
+    error: str,
+    *,
+    file_role: str,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "ok": False,
+        "uploaded_filename": filename,
+        "size_bytes": len(payload),
+        "file_role": file_role,
+        "error": error[:500],
+    }
+    if request_id:
+        row["request_id"] = request_id
+    return row
+
+
+def _append_embedded_assets_safe(
+    db: Session,
+    row: dict[str, Any],
+    *,
+    parent_trans_id: str | None,
+    project_code: str | None,
+    filename: str,
+    payload: bytes,
+    created_by: str | None,
+) -> None:
+    try:
+        embedded_assets = register_workbook_embedded_images(
+            db,
+            parent_trans_id=parent_trans_id,
+            project_code=project_code,
+            source_filename=filename,
+            workbook_payload=payload,
+            created_by=created_by,
+        )
+        _append_embedded_asset_summary(row, embedded_assets)
+    except Exception as exc:
+        row["embedded_asset_errors"] = [safe_upload_error(exc)]
+
+
 def _append_embedded_asset_summary(row: dict[str, Any], embedded_assets: list[dict[str, Any]]) -> None:
     if not embedded_assets:
         return
@@ -427,11 +485,14 @@ def register_workbook_embedded_images(
     if not is_workbook_image_candidate(source_filename, workbook_payload):
         return []
 
-    images = extract_workbook_embedded_images(
-        source_filename,
-        workbook_payload,
-        worksheet_names=worksheet_names,
-    )
+    try:
+        images = extract_workbook_embedded_images(
+            source_filename,
+            workbook_payload,
+            worksheet_names=worksheet_names,
+        )
+    except Exception as exc:
+        return [{"ok": False, "error": safe_upload_error(exc)}]
     if not images:
         return []
 
@@ -520,136 +581,162 @@ def plot_deliverable_files(
 
     primary_results: list[dict[str, Any]] = []
     for index, filename, payload, override, file_project, file_location, file_movement in primary_jobs:
-        scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
-            db,
-            project_code=file_project,
-            location_index=file_location,
-            created_by=created_by,
-        )
-        result = pipeline.run(
-            db,
-            filename=filename,
-            payload=payload,
-            project_code=file_project,
-            created_by=created_by,
-            deliv_type_override=override,
-            location_index=resolved_location,
-            movement_override=file_movement,
-        )
-        row = result.as_dict()
-        if result.ok:
-            row["file_role"] = "primary"
-            row["request_id"] = request_id
-            row = _apply_upload_scope_to_row(
-                row,
+        try:
+            scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
+                db,
+                project_code=file_project,
+                location_index=file_location,
+                created_by=created_by,
+            )
+            result = pipeline.run(
+                db,
+                filename=filename,
+                payload=payload,
+                project_code=file_project,
+                created_by=created_by,
+                deliv_type_override=override,
+                location_index=resolved_location,
+                movement_override=file_movement,
+            )
+            row = result.as_dict()
+            if result.ok:
+                row["file_role"] = "primary"
+                row["request_id"] = request_id
+                row = _apply_upload_scope_to_row(
+                    row,
+                    scope_proj_id=scope_proj_id,
+                    scope_loc_id=scope_loc_id,
+                    resolved_location=resolved_location,
+                )
+                _append_embedded_assets_safe(
+                    db,
+                    row,
+                    parent_trans_id=row.get("ingest_id"),
+                    project_code=file_project,
+                    filename=filename,
+                    payload=payload,
+                    created_by=created_by,
+                )
+                results_by_index[index] = row
+                primary_results.append(row)
+                continue
+
+            # Keep structured primary failures as errors (no phantom asset row).
+            if file_ext(filename) in _STRUCTURED_PRIMARY_EXTS:
+                row["file_role"] = "primary"
+                row["request_id"] = request_id
+                row["error"] = (
+                    result.error
+                    or "Could not extract deliverable rows from this file."
+                )
+                row = _apply_upload_scope_to_row(
+                    row,
+                    scope_proj_id=scope_proj_id,
+                    scope_loc_id=scope_loc_id,
+                    resolved_location=resolved_location,
+                )
+                results_by_index[index] = row
+                continue
+
+            parent_id = _pick_parent_ingest_id(
+                filename=filename,
+                primary_results=primary_results,
+                parent_trans_id=parent_trans_id,
+            )
+            asset_row = register_supplemental_file(
+                db,
+                parent_trans_id=parent_id,
+                project_code=file_project,
+                filename=filename,
+                payload=payload,
+                created_by=created_by,
+            )
+            asset_row["request_id"] = request_id
+            asset_row["file_role"] = "asset"
+            if asset_row.get("ok"):
+                asset_row["deliv_type_name"] = "Project Asset"
+                asset_row["etl_status"] = asset_row.get("etl_status") or "stored"
+                asset_row["etl_message"] = (
+                    asset_row.get("etl_message")
+                    or result.error
+                    or "Stored as project asset (no parser matched this file)."
+                )
+            asset_row = _apply_upload_scope_to_row(
+                asset_row,
                 scope_proj_id=scope_proj_id,
                 scope_loc_id=scope_loc_id,
                 resolved_location=resolved_location,
             )
-            embedded_assets = register_workbook_embedded_images(
-                db,
-                parent_trans_id=row.get("ingest_id"),
-                project_code=file_project,
-                source_filename=filename,
-                workbook_payload=payload,
-                created_by=created_by,
+            if is_workbook_image_candidate(filename, payload):
+                _append_embedded_assets_safe(
+                    db,
+                    asset_row,
+                    parent_trans_id=asset_row.get("ingest_id") or parent_id,
+                    project_code=file_project,
+                    filename=filename,
+                    payload=payload,
+                    created_by=created_by,
+                )
+            results_by_index[index] = asset_row
+        except Exception as exc:
+            db.rollback()
+            results_by_index[index] = _upload_failure_row(
+                filename,
+                payload,
+                safe_upload_error(exc),
+                file_role="primary",
+                request_id=request_id,
             )
-            _append_embedded_asset_summary(row, embedded_assets)
-            results_by_index[index] = row
-            primary_results.append(row)
-            continue
-
-        # Keep structured primary failures as errors (no phantom asset row).
-        if file_ext(filename) in _STRUCTURED_PRIMARY_EXTS:
-            row["file_role"] = "primary"
-            row["request_id"] = request_id
-            row["error"] = (
-                result.error
-                or "Could not extract deliverable rows from this file."
-            )
-            row = _apply_upload_scope_to_row(
-                row,
-                scope_proj_id=scope_proj_id,
-                scope_loc_id=scope_loc_id,
-                resolved_location=resolved_location,
-            )
-            results_by_index[index] = row
-            continue
-
-        parent_id = _pick_parent_ingest_id(
-            filename=filename,
-            primary_results=primary_results,
-            parent_trans_id=parent_trans_id,
-        )
-        asset_row = register_supplemental_file(
-            db,
-            parent_trans_id=parent_id,
-            project_code=file_project,
-            filename=filename,
-            payload=payload,
-            created_by=created_by,
-        )
-        asset_row["request_id"] = request_id
-        asset_row["file_role"] = "asset"
-        if asset_row.get("ok"):
-            asset_row["deliv_type_name"] = "Project Asset"
-            asset_row["etl_status"] = asset_row.get("etl_status") or "stored"
-            asset_row["etl_message"] = (
-                asset_row.get("etl_message")
-                or result.error
-                or "Stored as project asset (no parser matched this file)."
-            )
-        asset_row = _apply_upload_scope_to_row(
-            asset_row,
-            scope_proj_id=scope_proj_id,
-            scope_loc_id=scope_loc_id,
-            resolved_location=resolved_location,
-        )
-        if is_workbook_image_candidate(filename, payload):
-            embedded_assets = register_workbook_embedded_images(
-                db,
-                parent_trans_id=asset_row.get("ingest_id") or parent_id,
-                project_code=file_project,
-                source_filename=filename,
-                workbook_payload=payload,
-                created_by=created_by,
-            )
-            _append_embedded_asset_summary(asset_row, embedded_assets)
-        results_by_index[index] = asset_row
 
     for index, filename, payload, file_project, file_location in asset_jobs:
-        scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
-            db,
-            project_code=file_project,
-            location_index=file_location,
-            created_by=created_by,
-        )
-        parent_id = _pick_parent_ingest_id(
-            filename=filename,
-            primary_results=primary_results,
-            parent_trans_id=parent_trans_id,
-        )
-        row = register_supplemental_file(
-            db,
-            parent_trans_id=parent_id,
-            project_code=file_project,
-            filename=filename,
-            payload=payload,
-            created_by=created_by,
-        )
-        row["request_id"] = request_id
-        row["file_role"] = "asset"
-        if row.get("ok"):
-            row["deliv_type_name"] = "Project Asset"
-        row = _apply_upload_scope_to_row(
-            row,
-            scope_proj_id=scope_proj_id,
-            scope_loc_id=scope_loc_id,
-            resolved_location=resolved_location,
-        )
-        results_by_index[index] = row
+        try:
+            scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
+                db,
+                project_code=file_project,
+                location_index=file_location,
+                created_by=created_by,
+            )
+            parent_id = _pick_parent_ingest_id(
+                filename=filename,
+                primary_results=primary_results,
+                parent_trans_id=parent_trans_id,
+            )
+            row = register_supplemental_file(
+                db,
+                parent_trans_id=parent_id,
+                project_code=file_project,
+                filename=filename,
+                payload=payload,
+                created_by=created_by,
+            )
+            row["request_id"] = request_id
+            row["file_role"] = "asset"
+            if row.get("ok"):
+                row["deliv_type_name"] = "Project Asset"
+            row = _apply_upload_scope_to_row(
+                row,
+                scope_proj_id=scope_proj_id,
+                scope_loc_id=scope_loc_id,
+                resolved_location=resolved_location,
+            )
+            results_by_index[index] = row
+        except Exception as exc:
+            db.rollback()
+            results_by_index[index] = _upload_failure_row(
+                filename,
+                payload,
+                safe_upload_error(exc),
+                file_role="asset",
+                request_id=request_id,
+            )
 
-    results = [results_by_index[i] for i in range(len(files))]
+    results = [
+        results_by_index.get(
+            i,
+            _upload_failure_row("", b"", "Upload slot was not processed.", file_role="primary", request_id=request_id),
+        )
+        for i in range(len(files))
+    ]
     if not any(row.get("ok") for row in results):
         failed = [row for row in results if not row.get("ok")]
         message = failed[0].get("error") if failed else "No deliverable rows were saved."

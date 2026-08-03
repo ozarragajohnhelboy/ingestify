@@ -41,10 +41,18 @@ class ExtractorRegistry:
         from app.ingest.extractors.adapters.legacy_parse import LegacyParseAdapter
         from app.ingest.extractors.adapters.ms3_ped_crosswalk import Ms3PedCrosswalkAdapter
         from app.ingest.extractors.adapters.nds_adt_speed import NdsAdtSpeedAdapter
+        from app.ingest.extractors.adapters.nds_average_daily import NdsAverageDailyAdapter
+        from app.ingest.extractors.adapters.nds_screenline_bikes_peds import (
+            NdsScreenlineBikesPedsAdapter,
+            NysDtbpiIntervalsAdapter,
+        )
         from app.ingest.extractors.adapters.nycdot_grid import NycdotPedsGridAdapter, NycdotTmcGridAdapter
 
         self._extractors.append(Ms3PedCrosswalkAdapter())
         self._extractors.append(LaOdPedsBikesAdapter())
+        self._extractors.append(NdsScreenlineBikesPedsAdapter())
+        self._extractors.append(NysDtbpiIntervalsAdapter())
+        self._extractors.append(NdsAverageDailyAdapter())
         self._extractors.append(NdsAdtSpeedAdapter())
         self._extractors.append(CodDroneTripGenAdapter())
         self._extractors.append(CodGapStudyAdapter())
@@ -59,7 +67,10 @@ class ExtractorRegistry:
         """Return extractors above min confidence, best first (confidence then priority)."""
         ranked: list[tuple[float, int, DeliverableExtractor]] = []
         for ext in self._extractors:
-            confidence = float(ext.matches(workbook) or 0.0)
+            try:
+                confidence = float(ext.matches(workbook) or 0.0)
+            except Exception:
+                continue
             if confidence < _min_confidence(ext):
                 continue
             ranked.append((confidence, int(getattr(ext, "priority", 0)), ext))

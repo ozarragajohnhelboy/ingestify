@@ -906,6 +906,16 @@ class NdsAdtSpeedAdapter:
     def matches(self, workbook: RawWorkbook) -> float:
         if workbook.source_kind not in {"excel", "xls"}:
             return 0.0
+        # Average Daily Volume/Class/Speed summaries are handled by nds_average_daily.
+        try:
+            from app.ingest.extractors.adapters.nds_average_daily import (
+                workbook_is_average_daily_report,
+            )
+
+            if workbook_is_average_daily_report(workbook):
+                return 0.0
+        except Exception:
+            pass
         kinds = {_sheet_kind(sheet) for sheet in workbook.sheets}
         has_mph_input = any(
             _sheet_kind(sheet) == "mph" and _find_mph_input_layout(_sheet_matrix(sheet))

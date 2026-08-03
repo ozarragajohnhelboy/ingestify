@@ -25,6 +25,8 @@ import {
   sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
 import { DELIVERABLE_PRN_MOVEMENT_OPTIONS } from "../lib/deliverableUploadHelpers.js";
+import { DeliverableStudyTypeSelect } from "./DeliverableStudyTypeSelect.jsx";
+import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
@@ -130,9 +132,6 @@ export default function RawUploadWorkspace({
                     )
                   ) : u.isDeliverableUpload ? (
                     <>
-                      Upload deliverables (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more).
-                      Check <strong className={u.theme.text}>Project ID not applicable</strong> when no project code
-                      applies.
                     </>
                   ) : (
                     <>
@@ -555,34 +554,21 @@ export default function RawUploadWorkspace({
 
             {u.isDeliverableUpload && (
             <div>
-              <div className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
-                <p className={`min-w-0 flex-1 text-sm ${u.theme.textSub}`}>
-                  <span className={`font-semibold ${u.theme.text}`}>Blank count sheet</span> - Fill Project ID and Location, add data rows, then upload.
-                </p>
-                <button
-                  type="button"
-                  onClick={u.onDownloadDeliverableTemplate}
-                  disabled={u.templateLoading}
-                  className={`shrink-0 rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
-                    u.templateLoading
-                      ? u.d
-                        ? "bg-slate-800 text-slate-500"
-                        : "bg-slate-200 text-slate-400"
-                      : u.d
-                        ? "bg-blue-600 text-white hover:bg-blue-500"
-                        : "bg-blue-600 text-white hover:bg-blue-700"
-                  }`}
-                >
-                  {u.templateLoading ? "Downloading…" : "Download universal template (CSV)"}
-                </button>
-              </div>
-
-              <label className={u.labelCls}>Deliverable file(s)</label>
+              <label className={u.labelCls}>Upload Final Deliverable file(s)</label>
               <input ref={u.fileInputRef} type="file" multiple className="hidden" onChange={u.onPickFilesLegacy} />
+              <input
+                ref={u.folderInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                webkitdirectory=""
+                directory=""
+                onChange={u.onPickFolderLegacy}
+              />
               <button
                 type="button"
-                onClick={u.onSelectFiles}
-                aria-label="Choose deliverable files or drag files here"
+                onClick={u.onSelectUploadBox}
+                aria-label="Choose deliverable files or folder"
                 className={`${PICK_AREA_CLASS} ${
                   u.folderDragActive
                     ? u.d
@@ -611,15 +597,40 @@ export default function RawUploadWorkspace({
                 }}
                 onDrop={u.onFilesDrop}
               >
-                <p className={`text-base font-bold ${u.theme.text}`}>Choose file(s)</p>
+                <p className={`text-base font-bold ${u.theme.text}`}>Choose files or folder</p>
                 <p className={`text-sm max-w-sm ${u.theme.textSub}`}>
-                  Click to browse, or drag files here. Count data, reports, maps, photos, and other project files are
-                  all accepted.
+                  Click to choose file(s) or a folder, or drag them here.
                 </p>
               </button>
 
-              {u.dimensionsError ? (
-                <p className={`mt-3 text-sm ${u.d ? "text-red-300" : "text-red-600"}`}>{u.dimensionsError}</p>
+              {u.sourceModalOpen ? (
+                <SourceChoiceModal
+                  d={u.d}
+                  theme={u.theme}
+                  showCloud={false}
+                  description="Upload individual deliverable files or an entire folder from this PC."
+                  onLocalFiles={u.onPickLocalFiles}
+                  onLocalFolder={u.onPickLocalFolder}
+                  onCancel={() => u.setSourceModalOpen(false)}
+                />
+              ) : null}
+
+              {u.hasMissingStudyType && u.fileItems.length > 0 ? (
+                <div className={`mt-3 rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                  <p className="font-semibold">Study type required for each file</p>
+                  <p className={`mt-1 text-xs ${u.theme.textSub}`}>
+                    Choose a study type on every queued file before uploading.
+                  </p>
+                </div>
+              ) : null}
+
+              {u.hasStudyTypeMismatch ? (
+                <div className={`mt-3 rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                  <p className="font-semibold">Study type mismatch — upload will not proceed</p>
+                  <p className={`mt-1 text-xs ${u.theme.textSub}`}>
+                    One or more files do not match their selected study type. Remove them or choose a different study type.
+                  </p>
+                </div>
               ) : null}
 
               {u.fileItems.length > 0 && (
@@ -631,7 +642,8 @@ export default function RawUploadWorkspace({
                       </p>
                       <p className={`text-sm ${u.theme.textSub}`}>
                         {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
-                        {u.queueDetecting || u.detecting ? " · detecting dimensions…" : ""}
+                        {u.queueDetecting || u.detecting ? " · validating study type…" : ""}
+                        {u.folderLabel ? ` · ${u.folderLabel}` : ""}
                       </p>
                     </div>
                     <button
@@ -658,8 +670,12 @@ export default function RawUploadWorkspace({
                           <div className="min-w-0 flex-1 space-y-3">
                             <div>
                               <p className={`text-xs font-mono break-all ${u.theme.text}`}>{item.relativePath}</p>
-                              {item.detectStatus === "loading" ? (
-                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>Detecting file metadata…</p>
+                              {item.detectStatus === "pending" ? (
+                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
+                                  Waiting for study type…
+                                </p>
+                              ) : item.detectStatus === "loading" ? (
+                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>Validating study type…</p>
                               ) : item.detectStatus === "error" ? (
                                 <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
                                   {item.detectError || "Detection failed."}
@@ -667,8 +683,13 @@ export default function RawUploadWorkspace({
                               ) : (
                                 <>
                                   <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
-                                    {item.detectedSummary || "None"}
+                                    Detected: {item.detectedTypeName || item.detectedSummary || "None"}
                                   </p>
+                                  {item.studyTypeMismatch ? (
+                                    <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
+                                      Does not match selected study type. Upload blocked for this file.
+                                    </p>
+                                  ) : null}
                                   {item.isPreviouslyUploaded ? (
                                     <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
                                       Already ingested (same file hash in dim_job_trans).
@@ -678,6 +699,17 @@ export default function RawUploadWorkspace({
                               )}
                             </div>
                             <div className="grid gap-2 sm:grid-cols-2">
+                              <div className="sm:col-span-2">
+                                <DeliverableStudyTypeSelect
+                                  studyTypeId={item.studyTypeId}
+                                  onStudyTypeChange={(value) => u.onItemStudyTypeChange(item.itemKey, value)}
+                                  inputCls={u.inputCls}
+                                  labelMutedCls={u.theme.textMuted}
+                                  disabled={u.loading}
+                                  topFolders={u.studyTypeTopFolders}
+                                  groupsForTopFolder={u.deliverableStudyTypeGroupsForTopFolder}
+                                />
+                              </div>
                               <div>
                                 <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                                   Project ID{" "}
@@ -1514,6 +1546,11 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
                   </p>
                 )}
+                {u.isDeliverableUpload && u.hasMissingStudyType && u.fileItems.length > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until every queued file has a study type selected.
+                  </p>
+                )}
                 {u.isDeliverableUpload && !u.destinationReady && u.fileItems.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until every queued file has a Location ID, a valid Project ID (or Project ID
@@ -1525,7 +1562,12 @@ export default function RawUploadWorkspace({
                 )}
                 {u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && (u.queueDetecting || u.detecting) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until dimension detection finishes for all queued files.
+                    Upload stays disabled until study type validation finishes for all queued files.
+                  </p>
+                )}
+                {u.isDeliverableUpload && u.hasStudyTypeMismatch && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled while any queued file does not match its selected study type.
                   </p>
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (

@@ -474,6 +474,8 @@ def movement_validation_error(movement: str | None) -> str | None:
         return None
     if re.match(r"^CH_\d+$", normalized):
         return None
+    if re.match(r"^SW\d+$", normalized):
+        return None
     return (
         f"movement '{normalized}' has no entry/exit mapping "
         "(will store movement as-is; expected values like NB, NT, NBL, NL, NEB, E2L2, …)"

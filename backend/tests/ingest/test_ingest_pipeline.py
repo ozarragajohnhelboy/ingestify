@@ -289,11 +289,21 @@ def test_nycdot_peds_grid_parses_all_worksheets() -> None:
     wb = Workbook()
     ws1 = wb.active
     ws1.title = "Day1"
-    ws1.append(["Date", datetime(2025, 6, 10)])
+    ws1.append(["Node ID:", "34427"])
+    ws1.append(["Location1 (N/S):", "117th St"])
+    ws1.append(["Location2 (E/W):", "Jamaica Ave"])
+    ws1.append(["Start Date:", datetime(2025, 6, 10)])
+    ws1.append(["Interval (min):", "15 MIN"])
+    ws1.append(["location", "163698"])
+    ws1.append(["Surveyors", "", "", "Date", datetime(2025, 6, 10)])
+    ws1.append(["", "Sidewalks Number"])
     ws1.append(["Start Time", "1", "2", "3"])
     ws1.append([time(7, 0), 4, 5, 6])
     ws2 = wb.create_sheet("Day2")
-    ws2.append(["Date", datetime(2025, 6, 11)])
+    ws2.append(["Start Date:", datetime(2025, 6, 11)])
+    ws2.append(["Interval (min):", "15 MIN"])
+    ws2.append(["location", "163698"])
+    ws2.append(["Surveyors", "", "", "Date", datetime(2025, 6, 11)])
     ws2.append(["Start Time", "1", "2", "3"])
     ws2.append([time(8, 0), 7, 8, 9])
     ws3 = wb.create_sheet("Cover")
@@ -306,6 +316,15 @@ def test_nycdot_peds_grid_parses_all_worksheets() -> None:
     assert dataset.row_count == 6
     assert {o.worksheet for o in dataset.observations} == {"Day1", "Day2"}
     assert dataset.metadata.extras.get("worksheets") == ["Day1", "Day2"]
+    assert dataset.metadata.deliverable_type == "Bikes and Peds"
+    assert dataset.metadata.node_id == "34427"
+    assert dataset.metadata.station_id == "163698"
+    assert dataset.metadata.intersection_int_id == "163698"
+    assert dataset.metadata.location_on == "117th St / Jamaica Ave"
+    assert dataset.metadata.interval_min == 15
+    assert dataset.metadata.study_date == datetime(2025, 6, 10)
+    assert all(o.vehicle_class == "BT-PEDS" for o in dataset.observations)
+    assert dataset.observations[0].obs_timestamp == datetime(2025, 6, 10, 7, 0)
 
 
 def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
