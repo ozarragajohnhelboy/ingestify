@@ -45,13 +45,13 @@ export const DELIVERABLE_STUDY_TYPES = [
   { id: "nys-regulars-volume", region: "NYS", client: "Regulars", study: "Volume", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
   // NYS · Specials
   { id: "nys-specials-aerials", region: "NYS", client: "Specials", study: "Aerials", delivTypeName: "Other Final Deliverable", parserId: "legacy_parse_adapter" },
-  { id: "nys-specials-adt-bundle", region: "NYS", client: "Specials", study: "ADT Vol/Class/Speed", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  { id: "nys-specials-adt-bundle", region: "NYS", client: "Specials", study: "ADT Vol/Class/Speed", delivTypeName: "ATR Volume", parserId: "nds_average_daily" },
   { id: "nys-specials-class-old", region: "NYS", client: "Specials", study: "Class & Speed Old", subStudy: "Class", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
   { id: "nys-specials-speed-old", region: "NYS", client: "Specials", study: "Class & Speed Old", subStudy: "Speed", delivTypeName: "ATR Speed", parserId: "atr_speed" },
   { id: "nys-specials-dutchess", region: "NYS", client: "Specials", study: "Dutchess template", delivTypeName: "ATR Volume", parserId: "nds_class_bin_15min" },
   { id: "nys-specials-parking", region: "NYS", client: "Specials", study: "Parking", delivTypeName: "Parking", parserId: "parking_osp" },
-  { id: "nys-specials-peds-bikes", region: "NYS", client: "Specials", study: "Peds and Bikes", delivTypeName: "Bikes and Peds", parserId: "ms3_ped_crosswalk" },
-  { id: "nys-specials-screenline", region: "NYS", client: "Specials", study: "Screenline", delivTypeName: "Bikes and Peds", parserId: "bikes_peds_screenline" },
+  { id: "nys-specials-peds-bikes", region: "NYS", client: "Specials", study: "Peds and Bikes", delivTypeName: "Bikes and Peds", parserId: "nds_screenline_bikes_peds" },
+  { id: "nys-specials-screenline", region: "NYS", client: "Specials", study: "Screenline", delivTypeName: "Bikes and Peds", parserId: "nds_screenline_bikes_peds" },
   { id: "nys-specials-speed-vol-old", region: "NYS", client: "Specials", study: "Speed Old", delivTypeName: "ATR Speed", parserId: "atr_speed" },
   { id: "nys-specials-tmc", region: "NYS", client: "Specials", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
   // Ohio · May
@@ -70,7 +70,7 @@ export const DELIVERABLE_STUDY_TYPES = [
   // Private · Specials
   { id: "private-specials-parking", region: "Private", client: "Specials", study: "Parking", subStudy: "OSP", delivTypeName: "Parking", parserId: "parking_osp" },
   { id: "private-specials-parking-hourly", region: "Private", client: "Specials", study: "Parking", subStudy: "Hourly study", delivTypeName: "Parking", parserId: "parking_osp_hourly" },
-  { id: "private-specials-screenline", region: "Private", client: "Specials", study: "Screenline", delivTypeName: "Other Final Deliverable", parserId: "legacy_parse_adapter" },
+  { id: "private-specials-screenline", region: "Private", client: "Specials", study: "Screenline", delivTypeName: "Bikes and Peds", parserId: "nds_screenline_bikes_peds" },
   // Private · Non-regular templates
   { id: "private-nrt-ewns-labella", region: "Private", client: "Non-regular templates", study: "EWNS LaBella", subStudy: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
   { id: "private-nrt-ewns-labella-synchro", region: "Private", client: "Non-regular templates", study: "EWNS LaBella", subStudy: "Synchro", delivTypeName: "Synchro", parserId: "synchro_tmc" },
@@ -96,26 +96,85 @@ export const DELIVERABLE_STUDY_TYPES = [
 
 const _byId = new Map(DELIVERABLE_STUDY_TYPES.map((row) => [row.id, row]));
 
+/** Top-level sample folders: Contracts, Private, Special Projects. */
+export const STUDY_TYPE_TOP_FOLDERS = ["Contracts", "Private", "Special Projects"];
+
+/** @param {DeliverableStudyType} row */
+export function getStudyTypeTopFolder(row) {
+  if (row.region === "Private") return "Private";
+  if (row.region === "Special Projects") return "Special Projects";
+  return "Contracts";
+}
+
+/** Second-level folder under each top folder (matches Sample Deliverable Files layout). */
+export function getStudyTypeSubfolder(row) {
+  if (getStudyTypeTopFolder(row) === "Contracts") {
+    return row.region;
+  }
+  return row.client;
+}
+
 /** @param {string | null | undefined} id */
 export function getDeliverableStudyType(id) {
   return _byId.get(String(id || "").trim()) || null;
 }
 
-/** Grouped for <optgroup>: region · client → study options. */
-export function deliverableStudyTypeGroups() {
-  const groups = new Map();
+/** Top folder for a selected study type id. */
+export function studyTypeTopFolderForId(studyTypeId) {
+  const row = getDeliverableStudyType(studyTypeId);
+  return row ? getStudyTypeTopFolder(row) : "";
+}
+
+/**
+ * Study types under one top folder, grouped by subfolder for nested <optgroup>.
+ * @param {string} topFolder
+ */
+export function deliverableStudyTypeGroupsForTopFolder(topFolder) {
+  const key = String(topFolder || "").trim();
+  if (!STUDY_TYPE_TOP_FOLDERS.includes(key)) return [];
+
+  const bySubfolder = new Map();
   for (const row of DELIVERABLE_STUDY_TYPES) {
-    const key = `${row.region} · ${row.client}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(row);
+    if (getStudyTypeTopFolder(row) !== key) continue;
+    const sub = getStudyTypeSubfolder(row);
+    if (!bySubfolder.has(sub)) bySubfolder.set(sub, []);
+    bySubfolder.get(sub).push(row);
   }
-  return [...groups.entries()].map(([label, options]) => ({ label, options }));
+
+  return [...bySubfolder.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([label, options]) => ({
+      label,
+      options: [...options].sort((a, b) =>
+        deliverableStudyTypeOptionLabel(a).localeCompare(deliverableStudyTypeOptionLabel(b))
+      ),
+    }));
+}
+
+/** Grouped for <optgroup>: top folder › subfolder (flat fallback). */
+export function deliverableStudyTypeGroups() {
+  return STUDY_TYPE_TOP_FOLDERS.flatMap((top) =>
+    deliverableStudyTypeGroupsForTopFolder(top).map((group) => ({
+      label: `${top} › ${group.label}`,
+      options: group.options,
+    }))
+  );
 }
 
 /** Dropdown label: study, or study · sub-study. */
 export function deliverableStudyTypeLabel(row) {
   if (!row) return "";
   return row.subStudy ? `${row.study} · ${row.subStudy}` : row.study;
+}
+
+/** Option label inside a subfolder group (includes client for Contracts). */
+export function deliverableStudyTypeOptionLabel(row) {
+  if (!row) return "";
+  const studyLabel = deliverableStudyTypeLabel(row);
+  if (getStudyTypeTopFolder(row) === "Contracts") {
+    return `${row.client} · ${studyLabel}`;
+  }
+  return studyLabel;
 }
 
 /** Expected deliverable type for API / detect match. */

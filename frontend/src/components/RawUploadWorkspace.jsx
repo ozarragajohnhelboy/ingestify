@@ -25,7 +25,7 @@ import {
   sanitizeTrjIdInput,
 } from "../lib/uploadClassification.js";
 import { DELIVERABLE_PRN_MOVEMENT_OPTIONS } from "../lib/deliverableUploadHelpers.js";
-import { deliverableStudyTypeLabel } from "../lib/deliverableStudyTypes.js";
+import { DeliverableStudyTypeSelect } from "./DeliverableStudyTypeSelect.jsx";
 import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
@@ -132,9 +132,6 @@ export default function RawUploadWorkspace({
                     )
                   ) : u.isDeliverableUpload ? (
                     <>
-                      Upload deliverables (CSV/XLSX) or project documents (PDF, images, KMZ, DOCX, TXT, and more).
-                      Check <strong className={u.theme.text}>Project ID not applicable</strong> when no project code
-                      applies.
                     </>
                   ) : (
                     <>
@@ -557,29 +554,7 @@ export default function RawUploadWorkspace({
 
             {u.isDeliverableUpload && (
             <div>
-              <div className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
-                <p className={`min-w-0 flex-1 text-sm ${u.theme.textSub}`}>
-                  <span className={`font-semibold ${u.theme.text}`}>Blank count sheet</span> - Fill Project ID and Location, add data rows, then upload.
-                </p>
-                <button
-                  type="button"
-                  onClick={u.onDownloadDeliverableTemplate}
-                  disabled={u.templateLoading}
-                  className={`shrink-0 rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
-                    u.templateLoading
-                      ? u.d
-                        ? "bg-slate-800 text-slate-500"
-                        : "bg-slate-200 text-slate-400"
-                      : u.d
-                        ? "bg-blue-600 text-white hover:bg-blue-500"
-                        : "bg-blue-600 text-white hover:bg-blue-700"
-                  }`}
-                >
-                  {u.templateLoading ? "Downloading…" : "Download universal template (CSV)"}
-                </button>
-              </div>
-
-              <label className={u.labelCls}>Deliverable file(s)</label>
+              <label className={u.labelCls}>Upload Final Deliverable file(s)</label>
               <input ref={u.fileInputRef} type="file" multiple className="hidden" onChange={u.onPickFilesLegacy} />
               <input
                 ref={u.folderInputRef}
@@ -725,26 +700,15 @@ export default function RawUploadWorkspace({
                             </div>
                             <div className="grid gap-2 sm:grid-cols-2">
                               <div className="sm:col-span-2">
-                                <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                                  Study type <span className="text-red-400">*</span>
-                                </label>
-                                <select
-                                  value={item.studyTypeId || ""}
-                                  onChange={(e) => u.onItemStudyTypeChange(item.itemKey, e.target.value)}
-                                  className={`${u.inputCls} max-w-md`}
+                                <DeliverableStudyTypeSelect
+                                  studyTypeId={item.studyTypeId}
+                                  onStudyTypeChange={(value) => u.onItemStudyTypeChange(item.itemKey, value)}
+                                  inputCls={u.inputCls}
+                                  labelMutedCls={u.theme.textMuted}
                                   disabled={u.loading}
-                                >
-                                  <option value="">Select study type</option>
-                                  {(u.studyTypeGroups || []).map((group) => (
-                                    <optgroup key={group.label} label={group.label}>
-                                      {group.options.map((study) => (
-                                        <option key={study.id} value={study.id}>
-                                          {deliverableStudyTypeLabel(study)}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  ))}
-                                </select>
+                                  topFolders={u.studyTypeTopFolders}
+                                  groupsForTopFolder={u.deliverableStudyTypeGroupsForTopFolder}
+                                />
                               </div>
                               <div>
                                 <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>

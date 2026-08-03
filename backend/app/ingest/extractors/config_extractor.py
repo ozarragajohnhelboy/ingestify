@@ -183,8 +183,11 @@ def _resolve_row_timestamp(
         return parsed
 
     time_only = _parse_time_only(raw)
-    if time_only is not None and study_date is not None:
-        return datetime.combine(study_date, time_only)
+    if time_only is not None:
+        # Time-only templates (e.g. Dutchess Final Class) often omit a study date
+        # in the preamble — fall back to today so zero-filled rows still ingest.
+        day = study_date or date.today()
+        return datetime.combine(day, time_only)
     return None
 
 

@@ -7,23 +7,6 @@ function correlationHeaders(requestId) {
 }
 
 /**
- * @param {{ format?: "csv" | "xlsx" }} [options]
- * @param {string | undefined} requestId
- */
-export async function fetchDeliverableTemplate({ format = "csv" } = {}, requestId) {
-  try {
-    const { data } = await api.get("/deliverable/template", {
-      params: { format },
-      headers: correlationHeaders(requestId),
-      responseType: "blob",
-    });
-    return data;
-  } catch (err) {
-    throw new Error(formatApiError(err));
-  }
-}
-
-/**
  * @param {string | undefined} requestId
  */
 export async function fetchDeliverableDimensions(requestId) {

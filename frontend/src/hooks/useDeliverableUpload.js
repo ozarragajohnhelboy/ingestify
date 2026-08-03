@@ -3,7 +3,6 @@ import { fetchUploadLimits } from "../api/upload.js";
 import {
   checkDeliverableDuplicatesByHash,
   detectDeliverableFiles,
-  fetchDeliverableTemplate,
   uploadDeliverableFiles,
 } from "../api/deliverable.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
@@ -29,8 +28,12 @@ import {
   isDeliverableQueueItemReady,
 } from "../lib/deliverableUploadHelpers.js";
 import {
-  deliverableStudyTypeGroups,
+  deliverableStudyTypeGroupsForTopFolder,
+  deliverableStudyTypeOptionLabel,
   getDeliverableStudyType,
+  getStudyTypeTopFolder,
+  STUDY_TYPE_TOP_FOLDERS,
+  studyTypeTopFolderForId,
 } from "../lib/deliverableStudyTypes.js";
 
 export function deliverableFileKey(file) {
@@ -174,7 +177,6 @@ export function useDeliverableUpload({
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
-  const [templateLoading, setTemplateLoading] = useState(false);
   const [duplicateFiles, setDuplicateFiles] = useState([]);
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
 
@@ -604,26 +606,6 @@ export function useDeliverableUpload({
     pendingUploadRef.current = null;
   }, []);
 
-  const onDownloadDeliverableTemplate = useCallback(async () => {
-    setTemplateLoading(true);
-    try {
-      const blob = await fetchDeliverableTemplate({ format: "csv" }, newRequestId());
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "universal_deliverable_template.csv";
-      anchor.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setBannerAlert({
-        summary: "Could not download the blank template.",
-        technical: err?.message || "",
-      });
-    } finally {
-      setTemplateLoading(false);
-    }
-  }, []);
-
   return {
     d,
     theme,
@@ -656,7 +638,11 @@ export function useDeliverableUpload({
     fileItems,
     folderDragActive,
     setFolderDragActive,
-    studyTypeGroups: deliverableStudyTypeGroups(),
+    studyTypeTopFolders: STUDY_TYPE_TOP_FOLDERS,
+    deliverableStudyTypeGroupsForTopFolder,
+    studyTypeTopFolderForId,
+    getStudyTypeTopFolder,
+    getDeliverableStudyType,
     onItemStudyTypeChange,
     hasMissingStudyType,
     sourceModalOpen,
@@ -690,8 +676,6 @@ export function useDeliverableUpload({
     duplicateFiles,
     onConfirmDuplicateUpload,
     onCancelDuplicateUpload,
-    onDownloadDeliverableTemplate,
-    templateLoading,
     deliverableFileKey,
     removeQueueItem,
   };

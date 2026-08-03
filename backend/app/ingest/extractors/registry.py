@@ -41,10 +41,18 @@ class ExtractorRegistry:
         from app.ingest.extractors.adapters.legacy_parse import LegacyParseAdapter
         from app.ingest.extractors.adapters.ms3_ped_crosswalk import Ms3PedCrosswalkAdapter
         from app.ingest.extractors.adapters.nds_adt_speed import NdsAdtSpeedAdapter
+        from app.ingest.extractors.adapters.nds_average_daily import NdsAverageDailyAdapter
+        from app.ingest.extractors.adapters.nds_screenline_bikes_peds import (
+            NdsScreenlineBikesPedsAdapter,
+            NysDtbpiIntervalsAdapter,
+        )
         from app.ingest.extractors.adapters.nycdot_grid import NycdotPedsGridAdapter, NycdotTmcGridAdapter
 
         self._extractors.append(Ms3PedCrosswalkAdapter())
         self._extractors.append(LaOdPedsBikesAdapter())
+        self._extractors.append(NdsScreenlineBikesPedsAdapter())
+        self._extractors.append(NysDtbpiIntervalsAdapter())
+        self._extractors.append(NdsAverageDailyAdapter())
         self._extractors.append(NdsAdtSpeedAdapter())
         self._extractors.append(CodDroneTripGenAdapter())
         self._extractors.append(CodGapStudyAdapter())

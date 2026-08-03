@@ -263,34 +263,6 @@ def check_deliverable_duplicates_by_hash(
     )
 
 
-@router.get("/template")
-@limiter.limit(_RL_READ)
-def download_deliverable_template(
-    request: Request,
-    format: Annotated[Literal["csv", "xlsx"], Query(alias="format")] = "csv",
-) -> Response:
-    """Download the universal blank count template (CSV by default)."""
-    from app.deliverable.manual_template_parse import (
-        manual_template_csv_bytes,
-        manual_template_xlsx_bytes,
-        template_download_filename,
-    )
-
-    if format == "xlsx":
-        payload = manual_template_xlsx_bytes()
-        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        filename = template_download_filename(ext="xlsx")
-    else:
-        payload = manual_template_csv_bytes()
-        media_type = "text/csv; charset=utf-8"
-        filename = template_download_filename(ext="csv")
-    return Response(
-        content=payload,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
 @router.get("/coverage")
 @limiter.limit(_RL_READ)
 def deliverable_coverage(request: Request) -> dict:
