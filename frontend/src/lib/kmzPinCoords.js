@@ -58,16 +58,59 @@ function parseCoordinatePair(text) {
   return { lat, lng: lon };
 }
 
-/** @param {string} kmlText */
-export function parseKmlPlacemarkPoints(kmlText) {
-  const text = String(kmlText || "");
-  if (!text.trim()) {
-    throw new Error("KML file is empty.");
+function stripXmlNoise(value) {
+  return String(value || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .trim();
+}
+
+function firstTaggedText(block, localName) {
+  const re = new RegExp(
+    `<(?:[\\w-]+:)?${localName}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w-]+:)?${localName}>`,
+    "i",
+  );
+  const match = String(block || "").match(re);
+  return match ? stripXmlNoise(match[1]) : "";
+}
+
+/** Regex fallback — works in Node/vitest where DOMParser is missing. */
+function parseKmlPlacemarkPointsRegex(kmlText) {
+  const placemarks = [];
+  const re = /<(?:[\w-]+:)?Placemark\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?Placemark>/gi;
+  let match = re.exec(kmlText);
+  while (match) {
+    const block = match[1] || "";
+    const pointBlock = block.match(
+      /<(?:[\w-]+:)?Point\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?Point>/i,
+    )?.[1];
+    if (pointBlock) {
+      const coord = parseCoordinatePair(firstTaggedText(pointBlock, "coordinates"));
+      if (coord) {
+        const name = firstTaggedText(block, "name") || "Pin";
+        const description = firstTaggedText(block, "description");
+        const code = extractLocCodeFromPlacemarkLabel(name)
+          || extractLocCodeFromPlacemarkLabel(description);
+        placemarks.push({
+          name,
+          lat: coord.lat,
+          lng: coord.lng,
+          code: code || "",
+        });
+      }
+    }
+    match = re.exec(kmlText);
   }
-  if (typeof DOMParser === "undefined") {
-    throw new Error("DOMParser is unavailable in this environment.");
-  }
-  const doc = new DOMParser().parseFromString(text, "application/xml");
+  return placemarks;
+}
+
+function parseKmlPlacemarkPointsDom(kmlText) {
+  const doc = new DOMParser().parseFromString(kmlText, "application/xml");
   const parseError = doc.getElementsByTagName("parsererror")[0];
   if (parseError) {
     throw new Error("Not a valid KML document.");
@@ -105,6 +148,19 @@ export function parseKmlPlacemarkPoints(kmlText) {
     });
   }
   return placemarks;
+}
+
+/** @param {string} kmlText */
+export function parseKmlPlacemarkPoints(kmlText) {
+  const text = String(kmlText || "");
+  if (!text.trim()) {
+    throw new Error("KML file is empty.");
+  }
+  // Prefer DOMParser in the browser; regex fallback for Node/vitest.
+  if (typeof DOMParser !== "undefined") {
+    return parseKmlPlacemarkPointsDom(text);
+  }
+  return parseKmlPlacemarkPointsRegex(text);
 }
 
 function readU16(view, offset) {
