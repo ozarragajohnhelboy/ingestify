@@ -335,7 +335,11 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
         </div>
 
         <div className={`${card} rounded-lg border p-2.5 sm:p-3 flex flex-col flex-1 min-w-0 min-h-[300px] ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
-          <div className="flex-1 w-full min-h-[280px]">
+          <div
+            className="flex-1 w-full min-h-[280px] select-none"
+            style={{ userSelect: "none", WebkitUserSelect: "none" }}
+            onMouseDown={(e) => e.preventDefault()}
+          >
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={chartIntervals}

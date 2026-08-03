@@ -230,7 +230,11 @@ export default function McPeakHoursTab({
                   );
                 })}
               </div>
-              <div className="flex-1 min-h-0" style={{ minHeight: 280 }}>
+              <div
+                className="flex-1 min-h-0 select-none"
+                style={{ minHeight: 280, userSelect: "none", WebkitUserSelect: "none" }}
+                onMouseDown={(e) => e.preventDefault()}
+              >
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart
                     data={classChartModel.rowsBySlot}
