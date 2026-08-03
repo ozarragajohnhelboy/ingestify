@@ -768,6 +768,56 @@ export function haversineMeters(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
+/** Default: ~street-address precision — same building / same geocode. */
+export const LOCATION_COORD_OVERLAP_M = 8;
+
+/**
+ * Group points that share (nearly) the same lat/lng.
+ * @param {{ id: string, lat: number, lng: number, label?: string }[]} points
+ * @param {{ thresholdMeters?: number }} [opts]
+ * @returns {{ id: string, lat: number, lng: number, label?: string }[][]}
+ *   Only groups with 2+ members.
+ */
+export function findDuplicateCoordGroups(points, { thresholdMeters = LOCATION_COORD_OVERLAP_M } = {}) {
+  const list = (points || []).filter(
+    (p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lng),
+  );
+  if (list.length < 2) return [];
+
+  const parent = list.map((_, i) => i);
+  const find = (i) => {
+    let root = i;
+    while (parent[root] !== root) root = parent[root];
+    let cur = i;
+    while (parent[cur] !== cur) {
+      const next = parent[cur];
+      parent[cur] = root;
+      cur = next;
+    }
+    return root;
+  };
+  const unite = (a, b) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  for (let i = 0; i < list.length; i += 1) {
+    for (let j = i + 1; j < list.length; j += 1) {
+      if (haversineMeters(list[i], list[j]) <= thresholdMeters) unite(i, j);
+    }
+  }
+
+  const buckets = new Map();
+  list.forEach((point, i) => {
+    const root = find(i);
+    if (!buckets.has(root)) buckets.set(root, []);
+    buckets.get(root).push(point);
+  });
+
+  return [...buckets.values()].filter((group) => group.length >= 2);
+}
+
 export function bearingDeg(a, b) {
   const toRad = (deg) => (deg * Math.PI) / 180;
   const toDeg = (rad) => (rad * 180) / Math.PI;
