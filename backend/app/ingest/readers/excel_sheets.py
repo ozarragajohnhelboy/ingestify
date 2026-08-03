@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 from typing import Any
 
+from app.ingest.upload_safety import validate_zip_archive
+
 
 def unhide_all_worksheets(wb: Any) -> int:
     """Set every worksheet to visible. Returns how many sheets were unhidden."""
@@ -31,6 +33,7 @@ def load_workbook_all_sheets(payload: bytes, *, data_only: bool = True):
     """
     from openpyxl import load_workbook
 
+    validate_zip_archive(payload, label="Excel workbook")
     wb = load_workbook(io.BytesIO(payload), data_only=data_only, read_only=False)
     unhide_all_worksheets(wb)
     return wb

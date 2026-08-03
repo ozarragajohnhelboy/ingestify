@@ -7,6 +7,7 @@ Upload → File Reader → Deliverable Detection → Extractor → Canonical Dat
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,8 +17,11 @@ from app.ingest.extractors.registry import ExtractorRegistry
 from app.ingest.loaders.star_schema import load_canonical_dataset
 from app.ingest.model.canonical import CanonicalDataset
 from app.ingest.readers import ReaderRegistry, RawWorkbook
+from app.ingest.upload_safety import safe_upload_error
 from app.ingest.validation import validate_dataset
 from app.services.project_identity import parse_project_code
+
+logger = logging.getLogger(__name__)
 
 
 def _apply_location_hint(dataset: CanonicalDataset, location_index: str | None) -> None:
@@ -316,12 +320,17 @@ class IngestPipeline:
                 error=None if loaded.get("ok") else loaded.get("message"),
             )
         except Exception as exc:
+            logger.warning("Ingest failed for %s: %s", name, exc, exc_info=True)
+            try:
+                db.rollback()
+            except Exception:
+                pass
             return IngestResult(
                 ok=False,
                 filename=name,
                 size_bytes=size,
                 file_hash=file_hash,
-                error=str(exc),
+                error=safe_upload_error(exc),
             )
 
 

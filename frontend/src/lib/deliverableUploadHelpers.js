@@ -1,5 +1,9 @@
 import { isTrjIdInput, parseProjectInput } from "./uploadClassification.js";
 import { resolveDeliverableProjectRef } from "./uploadConstants.js";
+import {
+  deliverableStudyTypeDelivTypeName,
+  getDeliverableStudyType,
+} from "./deliverableStudyTypes.js";
 
 /** Compact TMC movements allowed on deliverable PRN plots. */
 export const DELIVERABLE_PRN_MOVEMENTS = new Set([
@@ -36,6 +40,45 @@ export const DELIVERABLE_PRN_MOVEMENT_OPTIONS = [
     { value: "WU", label: "West U-turn (WU)" },
   ]},
 ];
+
+/** @deprecated Use deliverableStudyTypeDelivTypeName — kept for tests. */
+export const DELIVERABLE_PARSER_OPTIONS = [];
+
+/**
+ * True when detected file type matches the user-selected study type.
+ * @param {string | null | undefined} studyTypeId
+ * @param {string | null | undefined} detectedType
+ * @param {{ ok?: boolean, file_role?: string } | null | undefined} [row]
+ */
+export function deliverableStudyTypeMatches(studyTypeId, detectedType, row = null) {
+  const study = getDeliverableStudyType(studyTypeId);
+  if (!study) return false;
+  if (row && row.ok === false) return false;
+  const role = String(row?.file_role || "").trim().toLowerCase();
+  const detected = String(detectedType || "").trim();
+  if (role === "asset" || !detected || detected.toLowerCase() === "project asset") {
+    return false;
+  }
+  const extractorId = String(row?.extractor_id || "").trim();
+  if (extractorId && study.parserId && extractorId === study.parserId) {
+    return true;
+  }
+  return study.delivTypeName.toLowerCase() === detected.toLowerCase();
+}
+
+/** @deprecated alias */
+export function deliverableParserMatches(selectedParser, detectedType, row = null) {
+  const expected =
+    getDeliverableStudyType(selectedParser)?.delivTypeName || String(selectedParser || "").trim();
+  if (!expected) return false;
+  if (row && row.ok === false) return false;
+  const role = String(row?.file_role || "").trim().toLowerCase();
+  const detected = String(detectedType || "").trim();
+  if (role === "asset" || !detected || detected.toLowerCase() === "project asset") {
+    return false;
+  }
+  return expected.toLowerCase() === detected.toLowerCase();
+}
 
 const _CARDINAL_TO_THROUGH = { N: "NT", S: "ST", E: "ET", W: "WT" };
 const _APPROACH_TO_THROUGH = { NB: "NT", SB: "ST", EB: "ET", WB: "WT" };

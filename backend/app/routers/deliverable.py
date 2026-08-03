@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -16,6 +18,7 @@ from app.services import deliverable_store
 
 router = APIRouter(prefix="/api/deliverable", tags=["deliverable"])
 settings = get_settings()
+logger = logging.getLogger(__name__)
 _RL_UPLOAD = f"{settings.rate_limit_multipart_per_min}/minute"
 _RL_READ = f"{settings.rate_limit_limits_per_min}/minute"
 _MAX_FILES = 60
@@ -146,12 +149,10 @@ async def _read_upload_file(upload: UploadFile) -> tuple[str, bytes]:
 
 @router.get("/dimensions", response_model=DeliverableDimensionsResponse)
 @limiter.limit(_RL_READ)
-def get_deliverable_dimensions(
-    request: Request,
-    db: Session = Depends(get_db),
-) -> DeliverableDimensionsResponse:
-    """Return deliverable type labels for manual template / UI."""
-    payload = deliverable_store.get_deliverable_dimensions(db)
+def get_deliverable_dimensions(request: Request) -> DeliverableDimensionsResponse:
+    """Return deliverable type labels for manual template / UI (no DB required)."""
+    del request
+    payload = deliverable_store.get_deliverable_dimensions(None)
     return DeliverableDimensionsResponse(**payload)
 
 
@@ -162,7 +163,6 @@ async def detect_deliverable_files(
     files: Annotated[list[UploadFile], File(...)],
     project_code: Annotated[str, Form()] = "",
     location_id: Annotated[str, Form()] = "",
-    db: Session = Depends(get_db),
 ) -> DeliverableDetectResponse:
     """Parse deliverable files and infer metadata for the upload queue."""
     if not files:
@@ -182,11 +182,23 @@ async def detect_deliverable_files(
             )
         payloads.append((filename, payload))
 
-    detected = deliverable_store.detect_deliverable_files(
-        db,
-        project_code=project_code.strip() or None,
-        files=payloads,
-    )
+    project = project_code.strip() or None
+
+    # No DB on detect — avoids hang when DB is slow; duplicate checks run at upload.
+    def _run_detect() -> list[dict]:
+        return deliverable_store.detect_deliverable_files(
+            None,
+            project_code=project,
+            files=payloads,
+        )
+
+    # Keep the event loop free — openpyxl/matching must not freeze the API worker.
+    try:
+        detected = await asyncio.to_thread(_run_detect)
+    except Exception as exc:
+        logger.exception("deliverable detect failed")
+        raise HTTPException(status_code=500, detail="Could not detect file metadata.") from exc
+
     return DeliverableDetectResponse(
         files=[DeliverableDetectResult(**row) for row in detected],
         request_id=_cid(request),
@@ -248,34 +260,6 @@ def check_deliverable_duplicates_by_hash(
         files=[DeliverableDuplicateCheckResult(**row) for row in checked],
         request_id=_cid(request),
         total_files=len(payload.items),
-    )
-
-
-@router.get("/template")
-@limiter.limit(_RL_READ)
-def download_deliverable_template(
-    request: Request,
-    format: Annotated[Literal["csv", "xlsx"], Query(alias="format")] = "csv",
-) -> Response:
-    """Download the universal blank count template (CSV by default)."""
-    from app.deliverable.manual_template_parse import (
-        manual_template_csv_bytes,
-        manual_template_xlsx_bytes,
-        template_download_filename,
-    )
-
-    if format == "xlsx":
-        payload = manual_template_xlsx_bytes()
-        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        filename = template_download_filename(ext="xlsx")
-    else:
-        payload = manual_template_csv_bytes()
-        media_type = "text/csv; charset=utf-8"
-        filename = template_download_filename(ext="csv")
-    return Response(
-        content=payload,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -369,17 +353,25 @@ async def upload_deliverable_files(
             pass
 
     created_by = getattr(request.state, "created_by", None)
-    registered = deliverable_store.plot_deliverable_files(
-        db,
-        project_code=project_code.strip() or None,
-        location_index=location_id.strip() or None,
-        files=payloads,
-        created_by=created_by,
-        request_id=_cid(request),
-        deliv_type_name=deliv_type_name.strip() or None,
-        file_overrides=per_file_overrides or None,
-        parent_trans_id=parent_trans_id.strip() or None,
-    )
+    try:
+        registered = deliverable_store.plot_deliverable_files(
+            db,
+            project_code=project_code.strip() or None,
+            location_index=location_id.strip() or None,
+            files=payloads,
+            created_by=created_by,
+            request_id=_cid(request),
+            deliv_type_name=deliv_type_name.strip() or None,
+            file_overrides=per_file_overrides or None,
+            parent_trans_id=parent_trans_id.strip() or None,
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.exception("deliverable upload failed")
+        raise HTTPException(status_code=500, detail="Upload processing failed.") from exc
     return DeliverableUploadResponse(
         registered=[DeliverableUploadResult(**row) for row in registered],
         request_id=_cid(request),

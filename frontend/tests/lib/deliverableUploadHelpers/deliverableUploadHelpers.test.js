@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   deliverableMovementForItem,
   deliverableMovementFromFilename,
+  deliverableParserMatches,
   deliverableProjectCodeForItem,
+  deliverableStudyTypeMatches,
   formatDeliverableDetectSummary,
   isDeliverableQueueItemReady,
   normalizeDeliverablePrnMovement,
 } from "@/lib/deliverableUploadHelpers.js";
+import { getDeliverableStudyType } from "@/lib/deliverableStudyTypes.js";
 import { NO_PROJECT_ID } from "@/lib/uploadConstants.js";
 
 describe("normalizeDeliverablePrnMovement", () => {
@@ -213,5 +216,57 @@ describe("formatDeliverableDetectSummary", () => {
         parsed_format: "pdf",
       })
     ).toBe("Project asset");
+  });
+});
+
+describe("deliverableStudyTypeMatches", () => {
+  it("matches via study type catalog id", () => {
+    expect(deliverableStudyTypeMatches("nyc-nycdot-volume", "Other Final Deliverable")).toBe(true);
+    expect(deliverableStudyTypeMatches("nyc-nycdot-volume", "ATR Volume")).toBe(false);
+    expect(deliverableStudyTypeMatches("", "ATR Volume")).toBe(false);
+  });
+
+  it("rejects assets and failed detect rows", () => {
+    expect(
+      deliverableStudyTypeMatches("nyc-nycdot-volume", "Project Asset", { ok: true, file_role: "asset" })
+    ).toBe(false);
+    expect(deliverableStudyTypeMatches("nyc-nycdot-tmc", "Turning Movement Count", { ok: false })).toBe(false);
+  });
+});
+
+describe("deliverableParserMatches", () => {
+  it("still accepts raw deliv type names for legacy callers", () => {
+    expect(deliverableParserMatches("ATR Volume", "ATR Volume")).toBe(true);
+    expect(deliverableParserMatches("ATR Volume", "ATR Speed")).toBe(false);
+  });
+});
+
+describe("deliverable study type catalog", () => {
+  it("maps NYCDOT peds to nycdot_peds_grid parser", () => {
+    const row = getDeliverableStudyType("nyc-nycdot-peds");
+    expect(row?.parserId).toBe("nycdot_peds_grid");
+    expect(row?.delivTypeName).toBe("Bikes and Peds");
+  });
+
+  it("matches via extractor_id when deliv type labels differ", () => {
+    expect(
+      deliverableStudyTypeMatches("private-nrt-pape-dawson", "Synchro", {
+        ok: true,
+        file_role: "primary",
+        extractor_id: "synchro_tmc",
+      })
+    ).toBe(true);
+  });
+
+  it("includes private folder study types", () => {
+    const pape = getDeliverableStudyType("private-nrt-pape-dawson");
+    expect(pape?.region).toBe("Private");
+    expect(pape?.delivTypeName).toBe("Synchro");
+    expect(pape?.parserId).toBe("synchro_tmc");
+    expect(getDeliverableStudyType("private-tmc")?.region).toBe("Private");
+    expect(getDeliverableStudyType("private-nrt-ntwd-synchro")?.delivTypeName).toBe("Synchro");
+    expect(getDeliverableStudyType("private-nrt-ewns-labella-synchro")?.subStudy).toBe("Synchro");
+    expect(getDeliverableStudyType("private-nrt-kloa-peak-traffix")?.delivTypeName).toBe("Traffix");
+    expect(getDeliverableStudyType("special-parking-study")?.region).toBe("Special Projects");
   });
 });

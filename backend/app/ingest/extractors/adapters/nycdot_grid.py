@@ -12,9 +12,15 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
-from app.ingest.extractors.config_extractor import _dec, _parse_time_only, _parse_ts
+from app.ingest.extractors.config_extractor import (
+    _dec,
+    _parse_time_only,
+    _parse_ts,
+    _preamble_label_value,
+    _study_date_from_preamble,
+)
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
-from app.ingest.readers import RawWorkbook
+from app.ingest.readers import RawWorkbook, TableSheet
 from app.services.project_identity import parse_project_code
 
 
@@ -40,11 +46,99 @@ def _label_value(rows: list[list[Any]], label: str) -> str | None:
     return None
 
 
+def _preamble_matrix(sheet: TableSheet) -> list[list[Any]]:
+    return [list(row) for row in sheet.preamble_rows or []]
+
+
+def _interval_min_from_text(text: str | None) -> int | None:
+    digits = "".join(ch for ch in str(text or "") if ch.isdigit())
+    return int(digits) if digits else None
+
+
+def _study_date_from_nycdot_sheet(sheet: TableSheet, rows_before_grid: list[list[Any]]) -> date:
+    for label in ("start date", "date"):
+        val = _preamble_label_value(sheet, label)
+        if val:
+            parsed = _parse_ts(val)
+            if parsed and parsed.year > 1971:
+                return parsed.date()
+    from_preamble = _study_date_from_preamble(sheet)
+    if from_preamble:
+        return from_preamble
+    found = _find_date(_preamble_matrix(sheet) + rows_before_grid)
+    if found:
+        return found
+    return date.today()
+
+
+def _apply_nycdot_preamble_meta(
+    sheet: TableSheet,
+    meta: StudyMetadata,
+    rows_before_grid: list[list[Any]],
+) -> date:
+    """Fill study metadata from NYCDOT label rows above the presentation grid."""
+    preamble = _preamble_matrix(sheet)
+    context = preamble + rows_before_grid
+
+    study_date = _study_date_from_nycdot_sheet(sheet, rows_before_grid)
+    if meta.study_date is None:
+        meta.study_date = datetime.combine(study_date, time.min)
+
+    if meta.node_id is None:
+        meta.node_id = _preamble_label_value(sheet, "node id") or _label_value(context, "node id")
+
+    location_index = _preamble_label_value(
+        sheet,
+        "location",
+        "location id",
+        "location_id",
+    ) or _label_value(context, "location")
+    if meta.intersection_int_id is None and location_index:
+        meta.intersection_int_id = location_index
+    if meta.station_id is None:
+        meta.station_id = location_index or meta.node_id
+
+    loc_ns = (
+        _preamble_label_value(sheet, "location1 (n/s)", "location 1")
+        or _label_value(context, "location1 (n/s)")
+        or _label_value(context, "location 1")
+    )
+    loc_ew = (
+        _preamble_label_value(sheet, "location2 (e/w)", "location 2")
+        or _label_value(context, "location2 (e/w)")
+        or _label_value(context, "location 2")
+    )
+    if meta.location_from is None and loc_ns:
+        meta.location_from = loc_ns
+    if meta.location_to is None and loc_ew:
+        meta.location_to = loc_ew
+    if meta.location_on is None:
+        parts = [x for x in (loc_ns, loc_ew) if x]
+        if parts:
+            meta.location_on = " / ".join(parts)
+
+    borough = _preamble_label_value(sheet, "borough code") or _label_value(context, "borough code")
+    if meta.borough_code is None and borough:
+        try:
+            meta.borough_code = int(borough)
+        except ValueError:
+            pass
+
+    if meta.interval_min is None:
+        interval_txt = (
+            _preamble_label_value(sheet, "interval (min)", "interval_min", "interval_minutes")
+            or _label_value(context, "interval")
+        )
+        meta.interval_min = _interval_min_from_text(interval_txt)
+
+    return study_date
+
+
 class NycdotPedsGridAdapter:
     """`Start Time` header row followed by numbered sidewalk/crossing columns."""
 
     id = "nycdot_peds_grid"
-    deliverable_type = "Pedestrian Count"
+    deliverable_type = "Bikes and Peds"
     priority = 75
     min_confidence = 0.5
 
@@ -65,20 +159,19 @@ class NycdotPedsGridAdapter:
         source_file = Path(workbook.filename).name
         meta = StudyMetadata(
             deliverable_type=self.deliverable_type,
-            project_id=parse_project_code(project_hint),
+            project_id=parse_project_code(project_hint or source_file),
             source_file=source_file,
         )
         observations: list[Observation] = []
         sheets_used: list[str] = []
+        meta.extras["workbook_sheets"] = [s.name for s in workbook.sheets]
 
         for sheet in workbook.sheets:
             hidx = self._header_row(sheet.raw_rows)
             if hidx is None:
                 continue
             labels = [c for c in _cells(sheet.raw_rows[hidx][1:]) if c]
-            study_date = _find_date(sheet.raw_rows[:hidx]) or date.today()
-            if meta.study_date is None:
-                meta.study_date = datetime.combine(study_date, time.min)
+            study_date = _apply_nycdot_preamble_meta(sheet, meta, sheet.raw_rows[:hidx])
 
             sheet_obs: list[Observation] = []
             for row in sheet.raw_rows[hidx + 1 :]:
@@ -91,17 +184,19 @@ class NycdotPedsGridAdapter:
                     value = _dec(cell)
                     if value is None:
                         continue
+                    sidewalk = f"SW{label}"
                     sheet_obs.append(
                         Observation(
                             obs_timestamp=ts,
                             metric="Pedestrian Count",
                             value=value,
-                            movement=f"SW{label}",
-                            direction=f"SW{label}",
-                            vehicle_class="Pedestrian",
-                            segment=f"SW{label}",
+                            movement=sidewalk,
+                            direction=sidewalk,
+                            vehicle_class="BT-PEDS",
+                            segment=sidewalk,
                             worksheet=sheet.name,
                             source_file=source_file,
+                            dimensions={"sidewalk_id": label},
                         )
                     )
             if sheet_obs:
@@ -158,21 +253,7 @@ class NycdotTmcGridAdapter:
             dir_cells = _cells(rows[didx])
             movements = [c for c in dir_cells if c.isdigit()]
             move_start = len(dir_cells) - len(movements)
-            preamble = rows[:didx]
-            interval_txt = _label_value(preamble, "interval") or ""
-            interval_min = int("".join(ch for ch in interval_txt if ch.isdigit()) or 0) or None
-            study_date = _find_date(preamble) or date.today()
-
-            if meta.study_date is None:
-                meta.study_date = datetime.combine(study_date, time.min)
-            if meta.station_id is None:
-                meta.station_id = _label_value(preamble, "node id")
-            if meta.location_on is None:
-                meta.location_on = " / ".join(
-                    x for x in (_label_value(preamble, "location 1"), _label_value(preamble, "location 2")) if x
-                ) or None
-            if meta.interval_min is None:
-                meta.interval_min = interval_min
+            study_date = _apply_nycdot_preamble_meta(sheet, meta, rows[:didx])
 
             sheet_obs: list[Observation] = []
             last_from = None

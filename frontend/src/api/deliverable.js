@@ -7,23 +7,6 @@ function correlationHeaders(requestId) {
 }
 
 /**
- * @param {{ format?: "csv" | "xlsx" }} [options]
- * @param {string | undefined} requestId
- */
-export async function fetchDeliverableTemplate({ format = "csv" } = {}, requestId) {
-  try {
-    const { data } = await api.get("/deliverable/template", {
-      params: { format },
-      headers: correlationHeaders(requestId),
-      responseType: "blob",
-    });
-    return data;
-  } catch (err) {
-    throw new Error(formatApiError(err));
-  }
-}
-
-/**
  * @param {string | undefined} requestId
  */
 export async function fetchDeliverableDimensions(requestId) {
@@ -59,7 +42,8 @@ export async function detectDeliverableFiles(files, { project_code = "", locatio
         ...correlationHeaders(requestId),
         "Content-Type": "multipart/form-data",
       },
-      timeout: 120000,
+      // Fail fast so queue validation cannot hang the UI forever.
+      timeout: 30000,
     });
     return data;
   } catch (err) {
