@@ -102,6 +102,8 @@ def register_bt_csv_vehicle_type(
     type_code: str,
     manual_count_folder: str | None = None,
     legacy_tokens: list[str] | None = None,
+    source_system: str = "csv",
+    category: str = "auto_discovered",
 ) -> tuple[str, str]:
     """
     Insert a BT CSV vehicle type when missing. Returns (type_code, vehicle_type_id).
@@ -126,8 +128,8 @@ def register_bt_csv_vehicle_type(
                 vehicle_type_id, type_code, display_name, source_system,
                 category, manual_count_folder, legacy_codes, sort_order, is_active
             ) VALUES (
-                CAST(:id AS uuid), :type_code, :display_name, 'csv',
-                'auto_discovered', :manual_count_folder,
+                CAST(:id AS uuid), :type_code, :display_name, :source_system,
+                :category, :manual_count_folder,
                 CAST(:legacy_codes AS jsonb), :sort_order, true
             )
             ON CONFLICT (type_code) DO NOTHING
@@ -137,6 +139,8 @@ def register_bt_csv_vehicle_type(
             "id": new_id,
             "type_code": code,
             "display_name": bt_type_display_name(code),
+            "source_system": source_system,
+            "category": category,
             "manual_count_folder": manual_count_folder,
             "legacy_codes": json.dumps(legacy or None),
             "sort_order": _AUTO_DISCOVERED_SORT_ORDER,

@@ -5,7 +5,10 @@ from decimal import Decimal
 
 import json
 
+from unittest.mock import patch
+
 from app.count_data.lookups import (
+    VehicleTypeResolver,
     entry_exit_from_movement,
     fact_fields_from_observation,
     fhwa_class_number_from_text,
@@ -13,6 +16,7 @@ from app.count_data.lookups import (
     is_parseable_deliverable_movement,
     is_speed_metric,
     movement_validation_error,
+    resolve_vehicle_type,
 )
 from app.ingest.model.canonical import Observation
 
@@ -184,5 +188,88 @@ def test_interval_payload_gap_bin_falls_back_to_vehicle_class() -> None:
     assert "safe_gap_time_seconds" not in payload
 
 
+def test_vehicle_type_code_from_label_nyc_deliverable_classes() -> None:
+    from app.services.vehicle_type_constants import vehicle_type_code_from_label
+
+    assert vehicle_type_code_from_label("Autos") == "BT-AUTO"
+    assert vehicle_type_code_from_label("Taxi") == "BT-TAXI"
+    assert vehicle_type_code_from_label("Commercial Vehicle") == "BT-CV"
+    assert vehicle_type_code_from_label("Heavy Truck") == "BT-TRUCKS"
+    assert vehicle_type_code_from_label("School Bus") == "BT-SCHOOL-BUSES"
+    assert vehicle_type_code_from_label("Other Bus") == "BT-OTHER-BUSES"
+    assert vehicle_type_code_from_label("Medium Truck") is None
+
+
 def test_interval_payload_empty_observations_returns_none() -> None:
     assert interval_payload(worksheet=None, observations=[]) is None
+
+
+@patch("app.count_data.lookups.ensure_vehicle_types_ready", return_value=0)
+def test_deliv_vehicle_type_resolver_auto_registers_unknown_class(_mock_ready) -> None:
+    import uuid
+
+    class _ScalarResult:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class _FakeSession:
+        def connection(self):
+            return object()
+
+        def scalars(self, _stmt):
+            return _ScalarResult([])
+
+    registered: list[str] = []
+    new_id = uuid.uuid4()
+
+    def _fake_register(conn, **kwargs):
+        del conn
+        registered.append(kwargs["type_code"])
+        return kwargs["type_code"], str(new_id)
+
+    with patch(
+        "app.services.vehicle_type_lookup.register_bt_csv_vehicle_type",
+        side_effect=_fake_register,
+    ):
+        resolver = VehicleTypeResolver(_FakeSession(), auto_register=True)
+        vid = resolver.resolve(["Medium Truck"])
+
+    assert vid == new_id
+    assert registered == ["BT-MEDIUM-TRUCK"]
+
+
+@patch("app.count_data.lookups.ensure_vehicle_types_ready", return_value=0)
+def test_resolve_vehicle_type_maps_nyc_autos_via_alias(_mock_ready) -> None:
+    import uuid
+
+    auto_id = uuid.uuid4()
+
+    class _Row:
+        vehicle_type_id = auto_id
+        type_code = "BT-AUTO"
+        manual_count_folder = "AUTO"
+        legacy_codes = ["AUTO"]
+
+    class _ScalarResult:
+        def all(self):
+            return [_Row()]
+
+    class _FakeSession:
+        def connection(self):
+            return object()
+
+        def scalars(self, _stmt):
+            return _ScalarResult()
+
+    obs = Observation(
+        obs_timestamp=datetime(2026, 3, 3, 8, 0),
+        metric="Volume Count",
+        value=Decimal("2"),
+        movement="WB",
+        vehicle_class="Autos",
+    )
+    resolver = VehicleTypeResolver(_FakeSession(), auto_register=True)
+    assert resolve_vehicle_type(_FakeSession(), obs, filename="day1.xlsx", resolver=resolver) == auto_id

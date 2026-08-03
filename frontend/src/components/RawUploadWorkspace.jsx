@@ -643,7 +643,13 @@ export default function RawUploadWorkspace({
                       <p className={`text-sm ${u.theme.textSub}`}>
                         {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
                         {u.queueDetecting || u.detecting ? " · validating study type…" : ""}
-                        {u.folderLabel ? ` · ${u.folderLabel}` : ""}
+                        {u.isDeliverableUpload
+                          ? u.folderLabel && u.fileItems.length > 1
+                            ? ` · ${u.folderLabel}`
+                            : ""
+                          : u.folderLabel
+                            ? ` · ${u.folderLabel}`
+                            : ""}
                       </p>
                     </div>
                     <button
@@ -698,95 +704,95 @@ export default function RawUploadWorkspace({
                                 </>
                               )}
                             </div>
-                            <div className="grid gap-2 sm:grid-cols-2">
-                              <div className="sm:col-span-2">
+                            <div className="space-y-2">
+                              <div className="grid gap-2 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
                                 <DeliverableStudyTypeSelect
+                                  layout="inline"
                                   studyTypeId={item.studyTypeId}
                                   onStudyTypeChange={(value) => u.onItemStudyTypeChange(item.itemKey, value)}
                                   inputCls={u.inputCls}
                                   labelMutedCls={u.theme.textMuted}
                                   disabled={u.loading}
                                   topFolders={u.studyTypeTopFolders}
-                                  groupsForTopFolder={u.deliverableStudyTypeGroupsForTopFolder}
                                 />
-                              </div>
-                              <div>
-                                <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                                  Project ID{" "}
-                                  {item.projectIdNotApplicable ? (
-                                    <span className={`font-normal normal-case ${u.theme.textMuted}`}>(not applicable)</span>
-                                  ) : (
-                                    <span className="text-red-400">*</span>
-                                  )}
-                                </label>
-                                <input
-                                  type="text"
-                                  value={item.projectIdNotApplicable ? "" : item.projectId || ""}
-                                  onChange={(e) =>
-                                    u.updateQueueItem(item.itemKey, {
-                                      projectId: sanitizeProjectIdInput(e.target.value),
-                                      projectIdNotApplicable: false,
-                                    })
-                                  }
-                                  placeholder={
-                                    item.projectIdNotApplicable ? "Not required" : "e.g. 26-360050"
-                                  }
-                                  className={u.inputCls}
-                                  autoComplete="off"
-                                  disabled={u.loading || Boolean(item.projectIdNotApplicable)}
-                                />
-                                {item.projectIdNotApplicable ? (
-                                  <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
-                                    Maps to <span className="font-mono">NO_PROJ_ID</span> in the database.
-                                  </p>
-                                ) : item.projectId?.trim() && !parseProjectInput(item.projectId) ? (
-                                  <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
-                                    Use <span className="font-mono">YY-</span> plus at least 6 letters/digits
-                                  </p>
-                                ) : null}
-                                <label
-                                  className={`mt-2 flex items-center gap-2 text-[11px] cursor-pointer ${u.theme.textSub}`}
-                                >
+                                <div className="min-w-0">
+                                  <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                                    Project ID{" "}
+                                    {item.projectIdNotApplicable ? (
+                                      <span className={`font-normal normal-case ${u.theme.textMuted}`}>(not applicable)</span>
+                                    ) : (
+                                      <span className="text-red-400">*</span>
+                                    )}
+                                  </label>
                                   <input
-                                    type="checkbox"
-                                    checked={Boolean(item.projectIdNotApplicable)}
+                                    type="text"
+                                    value={item.projectIdNotApplicable ? "" : item.projectId || ""}
                                     onChange={(e) =>
                                       u.updateQueueItem(item.itemKey, {
-                                        projectIdNotApplicable: e.target.checked,
-                                        ...(e.target.checked ? { projectId: "" } : {}),
+                                        projectId: sanitizeProjectIdInput(e.target.value),
+                                        projectIdNotApplicable: false,
                                       })
                                     }
-                                    className="accent-blue-500"
+                                    placeholder={
+                                      item.projectIdNotApplicable ? "Not required" : "e.g. 26-360050"
+                                    }
+                                    className={u.inputCls}
+                                    autoComplete="off"
+                                    disabled={u.loading || Boolean(item.projectIdNotApplicable)}
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                                    Location ID <span className="text-red-400">*</span>
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={item.locationId || ""}
+                                    onChange={(e) =>
+                                      u.updateQueueItem(item.itemKey, {
+                                        locationId: sanitizeTrjIdInput(e.target.value),
+                                      })
+                                    }
+                                    placeholder="e.g. 001"
+                                    className={u.inputCls}
+                                    autoComplete="off"
                                     disabled={u.loading}
                                   />
-                                  Project ID not applicable
-                                </label>
+                                </div>
                               </div>
-                              <div>
-                                <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
-                                  Location ID <span className="text-red-400">*</span>
-                                </label>
+                              {item.projectIdNotApplicable ? (
+                                <p className={`text-[10px] ${u.theme.textMuted}`}>
+                                  Maps to <span className="font-mono">NO_PROJ_ID</span> in the database.
+                                </p>
+                              ) : item.projectId?.trim() && !parseProjectInput(item.projectId) ? (
+                                <p className={`text-[10px] ${u.theme.textMuted}`}>
+                                  Use <span className="font-mono">YY-</span> plus at least 6 letters/digits
+                                </p>
+                              ) : null}
+                              {item.locationId?.trim() && !isTrjIdInput(item.locationId) ? (
+                                <p className={`text-[10px] ${u.theme.textMuted}`}>
+                                  Location ID: letters, numbers, and hyphens only
+                                </p>
+                              ) : null}
+                              <label
+                                className={`flex items-center gap-2 text-[11px] cursor-pointer ${u.theme.textSub}`}
+                              >
                                 <input
-                                  type="text"
-                                  value={item.locationId || ""}
+                                  type="checkbox"
+                                  checked={Boolean(item.projectIdNotApplicable)}
                                   onChange={(e) =>
                                     u.updateQueueItem(item.itemKey, {
-                                      locationId: sanitizeTrjIdInput(e.target.value),
+                                      projectIdNotApplicable: e.target.checked,
+                                      ...(e.target.checked ? { projectId: "" } : {}),
                                     })
                                   }
-                                  placeholder="e.g. 001"
-                                  className={u.inputCls}
-                                  autoComplete="off"
+                                  className="accent-blue-500"
                                   disabled={u.loading}
                                 />
-                                {item.locationId?.trim() && !isTrjIdInput(item.locationId) ? (
-                                  <p className={`mt-1 text-[10px] ${u.theme.textMuted}`}>
-                                    Letters, numbers, and hyphens only
-                                  </p>
-                                ) : null}
-                              </div>
+                                Project ID not applicable
+                              </label>
                               {item.requiresMovementChoice || item.movementFromFilename ? (
-                                <div className="sm:col-span-2">
+                                <div>
                                   <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                                     Direction bound{" "}
                                     {item.requiresMovementChoice ? <span className="text-red-400">*</span> : null}

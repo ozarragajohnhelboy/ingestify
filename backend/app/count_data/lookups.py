@@ -523,23 +523,81 @@ def _type_tokens(obs: Observation) -> list[str]:
 class VehicleTypeResolver:
     """Resolve vehicle types from shared dim_vehicle_type."""
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, *, auto_register: bool = False) -> None:
+        self._db = db
+        self._auto_register = auto_register
         ensure_vehicle_types_ready(db.connection())
         self._by_token: dict[str, uuid.UUID] = {}
         rows = db.scalars(select(DimVehicleType).where(DimVehicleType.is_active.is_(True))).all()
         for row in rows:
-            self._by_token[str(row.type_code).upper()] = row.vehicle_type_id
-            if row.manual_count_folder:
-                self._by_token[str(row.manual_count_folder).upper()] = row.vehicle_type_id
-            for legacy in row.legacy_codes or []:
-                self._by_token[str(legacy).upper()] = row.vehicle_type_id
+            self._cache_row(row)
+
+    def _cache_row(self, row: DimVehicleType) -> None:
+        self._by_token[str(row.type_code).upper()] = row.vehicle_type_id
+        if row.manual_count_folder:
+            self._by_token[str(row.manual_count_folder).upper()] = row.vehicle_type_id
+        for legacy in row.legacy_codes or []:
+            self._by_token[str(legacy).upper()] = row.vehicle_type_id
+
+    def _cache_vehicle_type_id(self, token: str, vehicle_type_id: uuid.UUID) -> None:
+        key = str(token or "").strip().upper()
+        if key:
+            self._by_token[key] = vehicle_type_id
 
     def resolve(self, tokens: list[str]) -> uuid.UUID | None:
         for token in tokens:
             key = str(token or "").strip().upper()
             if key and key in self._by_token:
                 return self._by_token[key]
+
+        if not self._auto_register:
+            return None
+
+        for token in tokens:
+            label = str(token or "").strip()
+            if not label:
+                continue
+            if fhwa_class_number_from_text(label) is not None:
+                continue
+            registered = self._register_class_label(label)
+            if registered is not None:
+                return registered
         return None
+
+    def _register_class_label(self, label: str) -> uuid.UUID | None:
+        from app.services.vehicle_type_constants import vehicle_type_code_from_label
+        from app.services.vehicle_type_lookup import (
+            normalize_bt_type_code,
+            register_bt_csv_vehicle_type,
+        )
+
+        alias = vehicle_type_code_from_label(label)
+        if alias:
+            alias_key = alias.upper()
+            if alias_key in self._by_token:
+                return self._by_token[alias_key]
+
+        type_code = normalize_bt_type_code(label)
+        if not type_code:
+            return None
+        if re.fullmatch(r"FHWA(?:[1-9]|1[0-3])", type_code):
+            return None
+
+        folder = str(label).strip()[:32] or None
+        stored_code, vehicle_type_id = register_bt_csv_vehicle_type(
+            self._db.connection(),
+            type_code=type_code,
+            manual_count_folder=folder,
+            legacy_tokens=[label],
+            source_system="deliverable",
+            category="motor_vehicle",
+        )
+        vid = uuid.UUID(vehicle_type_id)
+        self._cache_vehicle_type_id(stored_code, vid)
+        if folder:
+            self._cache_vehicle_type_id(folder, vid)
+        self._cache_vehicle_type_id(label, vid)
+        return vid
 
 
 # Back-compat alias for callers/tests still using the old name.
@@ -554,7 +612,7 @@ def resolve_vehicle_type(
     resolver: VehicleTypeResolver | None = None,
 ) -> uuid.UUID | None:
     del filename
-    active = resolver or VehicleTypeResolver(db)
+    active = resolver or VehicleTypeResolver(db, auto_register=True)
     tokens = _type_tokens(obs)
     resolved = active.resolve(tokens)
     if resolved is not None:

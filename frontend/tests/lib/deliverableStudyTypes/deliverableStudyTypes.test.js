@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  deliverableStudyTypeCascaderLabel,
   deliverableStudyTypeGroups,
   deliverableStudyTypeGroupsForTopFolder,
+  deliverableStudyTypeLeafLabel,
   deliverableStudyTypeOptionLabel,
+  getDeliverableStudyType,
   getStudyTypeSubfolder,
   getStudyTypeTopFolder,
+  regionsForProjectStudy,
   STUDY_TYPE_TOP_FOLDERS,
+  studyTypesForProjectType,
   studyTypeTopFolderForId,
 } from "@/lib/deliverableStudyTypes.js";
 
@@ -47,5 +52,25 @@ describe("deliverableStudyType nested folders", () => {
     const flat = deliverableStudyTypeGroups();
     expect(flat.some((g) => g.label === "Contracts › NYC")).toBe(true);
     expect(flat.some((g) => g.label === "Private › TMC")).toBe(true);
+  });
+
+  it("builds project type › study › region hierarchy", () => {
+    const studies = studyTypesForProjectType("Contracts");
+    expect(studies.some((row) => row.study === "Class")).toBe(true);
+
+    const regions = regionsForProjectStudy("Contracts", "Class");
+    expect(regions).toEqual(expect.arrayContaining(["NYC", "NYS"]));
+
+    const nycClass = getDeliverableStudyType("nyc-nycdot-class");
+    expect(deliverableStudyTypeLeafLabel(nycClass, [nycClass])).toBe("NYC");
+
+    const penndot = getDeliverableStudyType("nys-penndot-class-bidir");
+    const peers = studyTypesForProjectType("Contracts").find((row) => row.study === "Class")?.options || [];
+    expect(deliverableStudyTypeLeafLabel(penndot, peers)).toContain("NYS");
+    expect(deliverableStudyTypeLeafLabel(penndot, peers)).toContain("PennDOT");
+
+    expect(deliverableStudyTypeCascaderLabel("nyc-nycdot-class")).toBe(
+      "Contracts › Class › NYC"
+    );
   });
 });
