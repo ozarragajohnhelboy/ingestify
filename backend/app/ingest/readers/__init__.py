@@ -9,6 +9,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.ingest.upload_safety import (
+    _MAX_TABULAR_ROWS,
+    cap_matrix_rows,
+    cap_text_lines,
+    safe_upload_error,
+    validate_zip_archive,
+)
+
 
 @dataclass(slots=True)
 class TableSheet:
@@ -247,7 +255,7 @@ class CsvReader:
         except csv.Error:
             pass
         reader = csv.reader(io.StringIO(text), dialect)
-        matrix = [list(row) for row in reader]
+        matrix = cap_matrix_rows([list(row) for row in reader])
         sheet = _rows_from_matrix(matrix, sheet_name=Path(filename).stem or "Sheet1")
         return RawWorkbook(sheets=[sheet], source_kind="csv", filename=filename, payload=payload)
 
@@ -258,16 +266,16 @@ class ExcelReader:
 
     def read(self, filename: str, payload: bytes) -> RawWorkbook:
         suffix = Path(filename).suffix.lower()
-        # Legacy BIFF .xls files are not zip-based; openpyxl cannot read them.
-        # Detect by extension OR by the OLE2 compound-file magic header.
-        is_legacy_xls = suffix == ".xls" or payload[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-        if is_legacy_xls:
-            return self._read_legacy_xls(filename, payload)
+        # Legacy BIFF .xls: extension or OLE2 magic. Never fall back xlsx→xlrd (hangs/crashes).
+        is_legacy_xls = payload[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" or (
+            suffix == ".xls" and payload[:2] != b"PK"
+        )
         try:
+            if is_legacy_xls:
+                return self._read_legacy_xls(filename, payload)
             return self._read_openpyxl(filename, payload)
-        except Exception:
-            # Some ".xlsx"/".xlsm" are actually legacy .xls with a wrong extension.
-            return self._read_legacy_xls(filename, payload)
+        except Exception as exc:
+            raise ValueError(safe_upload_error(exc)) from exc
 
     @staticmethod
     def _read_openpyxl(filename: str, payload: bytes) -> RawWorkbook:
@@ -280,7 +288,7 @@ class ExcelReader:
                 matrix: list[list[Any]] = []
                 for row in ws.iter_rows(values_only=True):
                     matrix.append(list(row))
-                    if len(matrix) > 50000:
+                    if len(matrix) >= _MAX_TABULAR_ROWS:
                         break
                 sheets.append(_rows_from_matrix(matrix, sheet_name=ws.title))
         finally:
@@ -300,7 +308,7 @@ class ExcelReader:
         sheets: list[TableSheet] = []
         for ws in book.sheets():
             matrix: list[list[Any]] = []
-            for r in range(min(ws.nrows, 50000)):
+            for r in range(min(ws.nrows, _MAX_TABULAR_ROWS)):
                 row_vals: list[Any] = []
                 for c in range(ws.ncols):
                     cell = ws.cell(r, c)
@@ -323,9 +331,9 @@ class TextReader:
 
     def read(self, filename: str, payload: bytes) -> RawWorkbook:
         text = _decode_text(payload)
-        lines = text.splitlines()
+        lines = cap_text_lines(text.splitlines())
         # Try whitespace-delimited table first
-        matrix = [line.split() for line in lines if line.strip()]
+        matrix = cap_matrix_rows([line.split() for line in lines if line.strip()])
         sheet = _rows_from_matrix(matrix, sheet_name=Path(filename).stem or "Sheet1")
         # Keep original lines for specialized extractors via extras on sheet name convention
         sheet.raw_rows = [[line] for line in lines]
@@ -343,20 +351,24 @@ class ZipReader:
         return Path(filename).suffix.lower() == ".zip" or payload[:2] == b"PK"
 
     def read(self, filename: str, payload: bytes) -> RawWorkbook:
+        validate_zip_archive(payload, label="ZIP upload")
         registry = ReaderRegistry()
         sheets: list[TableSheet] = []
-        with zipfile.ZipFile(io.BytesIO(payload)) as zf:
-            for info in zf.infolist():
-                if info.is_dir() or info.filename.startswith("__"):
-                    continue
-                inner = zf.read(info.filename)
-                reader = registry.resolve(info.filename, inner)
-                if reader is None:
-                    continue
-                book = reader.read(info.filename, inner)
-                for sheet in book.sheets:
-                    sheet.name = f"{info.filename}::{sheet.name}"
-                    sheets.append(sheet)
+        try:
+            with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir() or info.filename.startswith("__"):
+                        continue
+                    inner = zf.read(info.filename)
+                    reader = registry.resolve(info.filename, inner)
+                    if reader is None:
+                        continue
+                    book = reader.read(info.filename, inner)
+                    for sheet in book.sheets:
+                        sheet.name = f"{info.filename}::{sheet.name}"
+                        sheets.append(sheet)
+        except Exception as exc:
+            raise ValueError(safe_upload_error(exc)) from exc
         return RawWorkbook(sheets=sheets, source_kind="zip", filename=filename, payload=payload)
 
 
@@ -374,4 +386,7 @@ class ReaderRegistry:
         reader = self.resolve(filename, payload)
         if reader is None:
             raise ValueError(f"No file reader for {filename}")
-        return reader.read(filename, payload)
+        try:
+            return reader.read(filename, payload)
+        except Exception as exc:
+            raise ValueError(safe_upload_error(exc)) from exc

@@ -1,0 +1,124 @@
+/**
+ * Study types from Sample Deliverable Files — each maps to a backend parser.
+ * @typedef {{ id: string, region: string, client: string, study: string, subStudy?: string, delivTypeName: string, parserId: string }} DeliverableStudyType
+ */
+
+/** @type {DeliverableStudyType[]} */
+export const DELIVERABLE_STUDY_TYPES = [
+  // NYC · CoD
+  { id: "nyc-cod-drone", region: "NYC", client: "CoD", study: "Drone", delivTypeName: "Drone", parserId: "cod_drone_trip_gen" },
+  { id: "nyc-cod-gap-study", region: "NYC", client: "CoD", study: "Gap Study", subStudy: "Gap Study", delivTypeName: "Gap Studies", parserId: "cod_gap_study" },
+  { id: "nyc-cod-safe-gap", region: "NYC", client: "CoD", study: "Gap Study", subStudy: "Safe Gap Computation", delivTypeName: "Gap Studies", parserId: "cod_gap_study" },
+  { id: "nyc-cod-peds", region: "NYC", client: "CoD", study: "Peds", subStudy: "Peds", delivTypeName: "Bikes and Peds", parserId: "ms3_ped_crosswalk" },
+  { id: "nyc-cod-peds-exposure", region: "NYC", client: "CoD", study: "Peds", subStudy: "Exposure Index", delivTypeName: "Other Final Deliverable", parserId: "legacy_parse_adapter" },
+  { id: "nyc-cod-peds-criteria", region: "NYC", client: "CoD", study: "Peds", subStudy: "Additional Criteria", delivTypeName: "ATR Speed", parserId: "nds_adt_speed" },
+  { id: "nyc-cod-peds-bikes", region: "NYC", client: "CoD", study: "Peds and Bikes", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "nyc-cod-speed", region: "NYC", client: "CoD", study: "Speed", delivTypeName: "ATR Speed", parserId: "nds_adt_speed" },
+  { id: "nyc-cod-tmc", region: "NYC", client: "CoD", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "nyc-cod-volume", region: "NYC", client: "CoD", study: "Volume", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  // NYC · Louisiana
+  { id: "nyc-la-peds-bikes", region: "NYC", client: "Louisiana", study: "Peds Bikes specials", delivTypeName: "Bikes and Peds", parserId: "la_od_peds_bikes" },
+  { id: "nyc-la-volume-prn", region: "NYC", client: "Louisiana", study: "Volume PRN", delivTypeName: "PRN", parserId: "prn_lane_volume" },
+  // NYC · NYCDOT
+  { id: "nyc-nycdot-bikes", region: "NYC", client: "NYCDOT", study: "Bikes", delivTypeName: "Bikes and Peds", parserId: "contract_upload_bikes" },
+  { id: "nyc-nycdot-bikes-peds", region: "NYC", client: "NYCDOT", study: "Bikes Peds Custom", subStudy: "Bikes Peds", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_grid" },
+  { id: "nyc-nycdot-bikes-ebikes", region: "NYC", client: "NYCDOT", study: "Bikes Peds Custom", subStudy: "Bikes Peds Ebikes", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_grid" },
+  { id: "nyc-nycdot-class", region: "NYC", client: "NYCDOT", study: "Class", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  { id: "nyc-nycdot-peds", region: "NYC", client: "NYCDOT", study: "Peds", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_grid" },
+  { id: "nyc-nycdot-peds-masterlist", region: "NYC", client: "NYCDOT", study: "Peds Masterlist", delivTypeName: "Turning Movement Count", parserId: "legacy_parse_adapter" },
+  { id: "nyc-nycdot-tmc", region: "NYC", client: "NYCDOT", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nycdot_tmc_grid" },
+  { id: "nyc-nycdot-volume", region: "NYC", client: "NYCDOT", study: "Volume", delivTypeName: "Other Final Deliverable", parserId: "manual_template" },
+  // NYC · Oregon
+  { id: "nyc-oregon-tmc", region: "NYC", client: "Oregon", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "nyc-oregon-vol-class", region: "NYC", client: "Oregon", study: "Vol Class", delivTypeName: "PRN", parserId: "prn_class_fhwa13" },
+  // NYS · MaineDOT
+  { id: "nys-mainedot-class", region: "NYS", client: "MaineDOT", study: "Class", delivTypeName: "PRN", parserId: "prn_class_fhwa13" },
+  { id: "nys-mainedot-volume", region: "NYS", client: "MaineDOT", study: "Volume", delivTypeName: "PRN", parserId: "prn_lane_volume" },
+  // NYS · PennDOT
+  { id: "nys-penndot-class-bidir", region: "NYS", client: "PennDOT", study: "Class", subStudy: "Bidirectional", delivTypeName: "PRN", parserId: "prn_class_fhwa13" },
+  { id: "nys-penndot-class-criss", region: "NYS", client: "PennDOT", study: "Class", subStudy: "Criss cross", delivTypeName: "PRN", parserId: "prn_class_fhwa13" },
+  { id: "nys-penndot-vol-one-tube", region: "NYS", client: "PennDOT", study: "Volume", subStudy: "One Tube", delivTypeName: "PRN", parserId: "prn_lane_volume" },
+  { id: "nys-penndot-vol-one-bound", region: "NYS", client: "PennDOT", study: "Volume", subStudy: "One Tube Per Bound", delivTypeName: "PRN", parserId: "prn_lane_volume" },
+  { id: "nys-penndot-vol-two-tube", region: "NYS", client: "PennDOT", study: "Volume", subStudy: "Two Tube", delivTypeName: "PRN", parserId: "prn_lane_volume" },
+  // NYS · Regulars
+  { id: "nys-regulars-class", region: "NYS", client: "Regulars", study: "Class", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  { id: "nys-regulars-volume", region: "NYS", client: "Regulars", study: "Volume", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  // NYS · Specials
+  { id: "nys-specials-aerials", region: "NYS", client: "Specials", study: "Aerials", delivTypeName: "Other Final Deliverable", parserId: "legacy_parse_adapter" },
+  { id: "nys-specials-adt-bundle", region: "NYS", client: "Specials", study: "ADT Vol/Class/Speed", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  { id: "nys-specials-class-old", region: "NYS", client: "Specials", study: "Class & Speed Old", subStudy: "Class", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  { id: "nys-specials-speed-old", region: "NYS", client: "Specials", study: "Class & Speed Old", subStudy: "Speed", delivTypeName: "ATR Speed", parserId: "atr_speed" },
+  { id: "nys-specials-dutchess", region: "NYS", client: "Specials", study: "Dutchess template", delivTypeName: "ATR Volume", parserId: "nds_class_bin_15min" },
+  { id: "nys-specials-parking", region: "NYS", client: "Specials", study: "Parking", delivTypeName: "Parking", parserId: "parking_osp" },
+  { id: "nys-specials-peds-bikes", region: "NYS", client: "Specials", study: "Peds and Bikes", delivTypeName: "Bikes and Peds", parserId: "ms3_ped_crosswalk" },
+  { id: "nys-specials-screenline", region: "NYS", client: "Specials", study: "Screenline", delivTypeName: "Bikes and Peds", parserId: "bikes_peds_screenline" },
+  { id: "nys-specials-speed-vol-old", region: "NYS", client: "Specials", study: "Speed Old", delivTypeName: "ATR Speed", parserId: "atr_speed" },
+  { id: "nys-specials-tmc", region: "NYS", client: "Specials", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  // Ohio · May
+  { id: "ohio-may-county", region: "Ohio", client: "May", study: "County volume", delivTypeName: "ATR Volume", parserId: "legacy_parse_adapter" },
+
+  // Private · Class / Volume / TMC
+  { id: "private-class", region: "Private", client: "Class", study: "Class", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  { id: "private-volume", region: "Private", client: "Volume", study: "Volume", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
+  { id: "private-tmc", region: "Private", client: "TMC", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "private-tmc-synchro", region: "Private", client: "TMC", study: "TMC", subStudy: "Synchro CSV", delivTypeName: "Synchro", parserId: "synchro_tmc" },
+  { id: "private-tmc-traffix", region: "Private", client: "TMC", study: "TMC", subStudy: "Traffix TXT", delivTypeName: "Traffix", parserId: "traffix_tmc" },
+  { id: "private-tmc-fdot-sketch", region: "Private", client: "TMC", study: "TMC with sketch FDOT", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  // Private · Speed (New Template)
+  { id: "private-speed-adt-speed", region: "Private", client: "Speed New Template", study: "ADT", subStudy: "Speed", delivTypeName: "ATR Speed", parserId: "nds_adt_speed" },
+  { id: "private-speed-tmc", region: "Private", client: "Speed New Template", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  // Private · Specials
+  { id: "private-specials-parking", region: "Private", client: "Specials", study: "Parking", subStudy: "OSP", delivTypeName: "Parking", parserId: "parking_osp" },
+  { id: "private-specials-parking-hourly", region: "Private", client: "Specials", study: "Parking", subStudy: "Hourly study", delivTypeName: "Parking", parserId: "parking_osp_hourly" },
+  { id: "private-specials-screenline", region: "Private", client: "Specials", study: "Screenline", delivTypeName: "Other Final Deliverable", parserId: "legacy_parse_adapter" },
+  // Private · Non-regular templates
+  { id: "private-nrt-ewns-labella", region: "Private", client: "Non-regular templates", study: "EWNS LaBella", subStudy: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "private-nrt-ewns-labella-synchro", region: "Private", client: "Non-regular templates", study: "EWNS LaBella", subStudy: "Synchro", delivTypeName: "Synchro", parserId: "synchro_tmc" },
+  { id: "private-nrt-ewns-labella-traffix", region: "Private", client: "Non-regular templates", study: "EWNS LaBella", subStudy: "Traffix", delivTypeName: "Traffix", parserId: "legacy_parse_adapter" },
+  { id: "private-nrt-kimley-horn", region: "Private", client: "Non-regular templates", study: "Kimley Horn UTurn First", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "private-nrt-kloa-peak", region: "Private", client: "Non-regular templates", study: "KLOA Global Peak Hours", subStudy: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "private-nrt-kloa-peak-synchro", region: "Private", client: "Non-regular templates", study: "KLOA Global Peak Hours", subStudy: "Synchro", delivTypeName: "Synchro", parserId: "synchro_tmc" },
+  { id: "private-nrt-kloa-peak-traffix", region: "Private", client: "Non-regular templates", study: "KLOA Global Peak Hours", subStudy: "Traffix", delivTypeName: "Traffix", parserId: "legacy_parse_adapter" },
+  { id: "private-nrt-matric-dallas", region: "Private", client: "Non-regular templates", study: "Matric Tab Dallas", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "private-nrt-north-cal", region: "Private", client: "Non-regular templates", study: "North Cal Blue Tabs", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "private-nrt-ntwd-tmc", region: "Private", client: "Non-regular templates", study: "NTWD Pink Template", subStudy: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "private-nrt-ntwd-synchro", region: "Private", client: "Non-regular templates", study: "NTWD Pink Template", subStudy: "Synchro", delivTypeName: "Synchro", parserId: "synchro_tmc" },
+  { id: "private-nrt-ntwd-traffix", region: "Private", client: "Non-regular templates", study: "NTWD Pink Template", subStudy: "Traffix", delivTypeName: "Traffix", parserId: "traffix_tmc" },
+  { id: "private-nrt-nv5-hourly", region: "Private", client: "Non-regular templates", study: "NV5 Hourly Tab", subStudy: "TMC", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+  { id: "private-nrt-nv5-hourly-synchro", region: "Private", client: "Non-regular templates", study: "NV5 Hourly Tab", subStudy: "Synchro", delivTypeName: "Synchro", parserId: "synchro_tmc" },
+  { id: "private-nrt-nv5-hourly-traffix", region: "Private", client: "Non-regular templates", study: "NV5 Hourly Tab", subStudy: "Traffix", delivTypeName: "Traffix", parserId: "legacy_parse_adapter" },
+  { id: "private-nrt-pape-dawson", region: "Private", client: "Non-regular templates", study: "Pape Dawson TMC", subStudy: "Synchro", delivTypeName: "Synchro", parserId: "synchro_tmc" },
+  { id: "private-nrt-hourly-total-tab", region: "Private", client: "Non-regular templates", study: "TMC Hourly in Total Tab", delivTypeName: "Turning Movement Count", parserId: "nds_tmc" },
+
+  // Special Projects · Parking
+  { id: "special-parking-study", region: "Special Projects", client: "Parking", study: "Parking study", delivTypeName: "Parking", parserId: "parking_osp_hourly" },
+];
+
+const _byId = new Map(DELIVERABLE_STUDY_TYPES.map((row) => [row.id, row]));
+
+/** @param {string | null | undefined} id */
+export function getDeliverableStudyType(id) {
+  return _byId.get(String(id || "").trim()) || null;
+}
+
+/** Grouped for <optgroup>: region · client → study options. */
+export function deliverableStudyTypeGroups() {
+  const groups = new Map();
+  for (const row of DELIVERABLE_STUDY_TYPES) {
+    const key = `${row.region} · ${row.client}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return [...groups.entries()].map(([label, options]) => ({ label, options }));
+}
+
+/** Dropdown label: study, or study · sub-study. */
+export function deliverableStudyTypeLabel(row) {
+  if (!row) return "";
+  return row.subStudy ? `${row.study} · ${row.subStudy}` : row.study;
+}
+
+/** Expected deliverable type for API / detect match. */
+export function deliverableStudyTypeDelivTypeName(studyTypeId) {
+  return getDeliverableStudyType(studyTypeId)?.delivTypeName || "";
+}

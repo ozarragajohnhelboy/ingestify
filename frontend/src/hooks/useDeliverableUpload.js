@@ -17,14 +17,21 @@ import {
 } from "../lib/uploadClassification.js";
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import { DELIVERABLE_UPLOAD_ENABLED } from "../lib/featureFlags.js";
+import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer } from "../lib/folderPicker.js";
 import {
+  DELIVERABLE_PRN_MOVEMENT_OPTIONS,
   deliverableMovementFromFilename,
   deliverableMovementForItem,
   deliverableProjectCodeForItem,
+  deliverableStudyTypeMatches,
   formatDeliverableDetectSummary,
   isDeliverablePrnFile,
   isDeliverableQueueItemReady,
 } from "../lib/deliverableUploadHelpers.js";
+import {
+  deliverableStudyTypeGroups,
+  getDeliverableStudyType,
+} from "../lib/deliverableStudyTypes.js";
 
 export function deliverableFileKey(file) {
   return `${file.name}::${file.size}::${file.lastModified}`;
@@ -57,10 +64,15 @@ function createQueueItem(file, relativePath) {
     projectId: ids.projectId,
     locationId: ids.locationId,
     projectIdNotApplicable: false,
-    detectStatus: "loading",
+    detectStatus: "pending",
     detectError: null,
+    studyTypeId: "",
     delivTypeName: "",
+    detectedTypeName: "",
+    detectedExtractorId: "",
+    fileRole: "",
     detectedSummary: null,
+    studyTypeMismatch: false,
     isPreviouslyUploaded: false,
     existingCount: 0,
     fileHashSha256: "",
@@ -70,10 +82,6 @@ function createQueueItem(file, relativePath) {
   };
 }
 
-function itemReady(item) {
-  return isDeliverableQueueItemReady(item);
-}
-
 function applyDetectResult(item, row) {
   if (!row?.ok) {
     return {
@@ -81,14 +89,23 @@ function applyDetectResult(item, row) {
       detectStatus: "error",
       detectError: row?.error || "Could not detect file metadata.",
       detectedSummary: null,
+      detectedTypeName: "",
+      fileRole: "",
+      studyTypeMismatch: true,
     };
   }
+  const detectedTypeName = row.deliv_type_name || "";
+  const fileRole = row.file_role || "";
+  const detectedExtractorId = row.extractor_id || "";
   return {
     ...item,
     detectStatus: "done",
     detectError: null,
-    delivTypeName: row.deliv_type_name || "",
+    detectedTypeName,
+    detectedExtractorId,
+    fileRole,
     detectedSummary: formatDeliverableDetectSummary(row),
+    studyTypeMismatch: !deliverableStudyTypeMatches(item.studyTypeId, detectedTypeName, row),
     isPreviouslyUploaded: !!row.is_previously_uploaded,
     existingCount: Number(row.existing_count || 0),
     fileHashSha256: row.file_hash_sha256 || "",
@@ -109,6 +126,30 @@ function duplicateRowForTask(rows, task) {
   return (rows || []).find((row) => names.has(row.uploaded_filename));
 }
 
+function recheckStudyTypeMismatch(item, studyTypeId) {
+  const study = getDeliverableStudyType(studyTypeId);
+  if (!study) {
+    return { ...item, studyTypeId: "", delivTypeName: "", detectStatus: "pending", studyTypeMismatch: false };
+  }
+  if (item.detectStatus !== "done") {
+    return { ...item, studyTypeId, delivTypeName: study.delivTypeName };
+  }
+  return {
+    ...item,
+    studyTypeId,
+    delivTypeName: study.delivTypeName,
+    studyTypeMismatch: !deliverableStudyTypeMatches(studyTypeId, item.detectedTypeName, {
+      ok: true,
+      file_role: item.fileRole,
+      extractor_id: item.detectedExtractorId,
+    }),
+  };
+}
+
+function itemHasStudyType(item) {
+  return Boolean(String(item?.studyTypeId || "").trim());
+}
+
 export function useDeliverableUpload({
   isDarkMode,
   setIsDarkMode,
@@ -125,6 +166,7 @@ export function useDeliverableUpload({
   const [fileItems, setFileItems] = useState([]);
   const [folderLabel, setFolderLabel] = useState("");
   const [folderDragActive, setFolderDragActive] = useState(false);
+  const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
@@ -137,23 +179,34 @@ export function useDeliverableUpload({
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
 
   const fileInputRef = useRef(null);
+  const folderInputRef = useRef(null);
   const detectRequestRef = useRef(0);
   const uploadBusyRef = useRef(false);
   const pendingUploadRef = useRef(null);
 
-  const destinationReady = fileItems.length > 0 && fileItems.every(itemReady);
+  const supportsDirectoryPicker = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
+
+  const destinationReady = fileItems.length > 0 && fileItems.every(isDeliverableQueueItemReady);
   const queueDetecting = fileItems.some((item) => item.detectStatus === "loading");
+  const hasStudyTypeMismatch = fileItems.some((item) => item.studyTypeMismatch);
+  const hasDetectError = fileItems.some((item) => item.detectStatus === "error");
+  const hasPendingDetect = fileItems.some((item) => item.detectStatus === "pending" && itemHasStudyType(item));
+  const hasMissingStudyType = fileItems.some((item) => !itemHasStudyType(item));
   const canUpload =
     isDeliverableUpload &&
+    fileItems.length > 0 &&
+    !hasMissingStudyType &&
     destinationReady &&
     !loading &&
     !checkingDuplicates &&
     !detecting &&
-    !queueDetecting;
+    !queueDetecting &&
+    !hasPendingDetect &&
+    !hasStudyTypeMismatch &&
+    !hasDetectError;
 
   const hasActiveSession =
-    isDeliverableUpload &&
-    (loading || fileItems.length > 0 || Boolean(result));
+    isDeliverableUpload && (loading || fileItems.length > 0 || Boolean(result));
 
   const resetUploadSession = useCallback(() => {
     setBannerAlert(null);
@@ -168,22 +221,31 @@ export function useDeliverableUpload({
   }, []);
 
   const runDetectForItems = useCallback(async (items) => {
-    if (!items.length) return;
+    const detectable = items.filter(itemHasStudyType);
+    if (!detectable.length) return;
+
     const requestId = newRequestId();
     const requestToken = detectRequestRef.current + 1;
     detectRequestRef.current = requestToken;
     setDetecting(true);
+    setFileItems((prev) =>
+      prev.map((item) =>
+        detectable.some((candidate) => candidate.itemKey === item.itemKey)
+          ? { ...item, detectStatus: "loading", detectError: null, studyTypeMismatch: false }
+          : item
+      )
+    );
     try {
       const detectResult = await detectDeliverableFiles(
-        items.map((item) => item.file),
-        { project_code: items[0]?.projectId || "", location_id: items[0]?.locationId || "" },
+        detectable.map((item) => item.file),
+        { project_code: detectable[0]?.projectId || "", location_id: detectable[0]?.locationId || "" },
         requestId
       );
       if (detectRequestRef.current !== requestToken) return;
       const rows = detectResult.files || [];
       setFileItems((prev) =>
         prev.map((item) => {
-          const index = items.findIndex((candidate) => candidate.itemKey === item.itemKey);
+          const index = detectable.findIndex((candidate) => candidate.itemKey === item.itemKey);
           if (index < 0) return item;
           return applyDetectResult(item, rows[index]);
         })
@@ -192,14 +254,19 @@ export function useDeliverableUpload({
       if (detectRequestRef.current !== requestToken) return;
       setFileItems((prev) =>
         prev.map((item) => {
-          if (!items.some((candidate) => candidate.itemKey === item.itemKey)) return item;
+          if (!detectable.some((candidate) => candidate.itemKey === item.itemKey)) return item;
           return {
             ...item,
             detectStatus: "error",
             detectError: err?.message || "Detection failed.",
+            studyTypeMismatch: true,
           };
         })
       );
+      setBannerAlert({
+        summary: "Could not validate files against their selected study types.",
+        detail: err?.message || "Detection failed. Check the file or try again.",
+      });
     } finally {
       if (detectRequestRef.current === requestToken) {
         setDetecting(false);
@@ -207,11 +274,10 @@ export function useDeliverableUpload({
     }
   }, []);
 
-  const appendFilesToQueue = useCallback(
-    (files) => {
-      if (!files.length) return;
+  const appendItemsToQueue = useCallback(
+    (rawItems, label) => {
+      if (!rawItems.length) return;
       resetUploadSession();
-      const rawItems = files.map((file) => ({ file, relativePath: file.name }));
       const deduped = deduplicateRelativePaths(rawItems);
       const additions = [];
       const seen = new Set(fileItems.map((item) => item.itemKey));
@@ -223,56 +289,140 @@ export function useDeliverableUpload({
       }
       if (!additions.length) return;
       setFileItems((prev) => [...prev, ...additions]);
-      setFolderLabel(
-        files.length === 1 ? files[0].name : `${files.length} file(s) in queue`
-      );
+      setFolderLabel(label || (additions.length === 1 ? additions[0].relativePath : `${additions.length} file(s)`));
       setBannerAlert(null);
-      void runDetectForItems(additions);
     },
-    [fileItems, resetUploadSession, runDetectForItems]
+    [fileItems, resetUploadSession]
+  );
+
+  const onItemStudyTypeChange = useCallback(
+    (itemKey, studyTypeId) => {
+      let toDetect = [];
+      setFileItems((prev) => {
+        const next = prev.map((item) => {
+          if (item.itemKey !== itemKey) return item;
+          if (!studyTypeId) {
+            return {
+              ...item,
+              studyTypeId: "",
+              delivTypeName: "",
+              detectStatus: "pending",
+              studyTypeMismatch: false,
+              detectError: null,
+            };
+          }
+          const base = recheckStudyTypeMismatch({ ...item, studyTypeId }, studyTypeId);
+          if (base.detectStatus === "pending" || base.detectStatus === "error") {
+            const updated = {
+              ...base,
+              detectStatus: "pending",
+              studyTypeMismatch: false,
+              detectError: null,
+            };
+            toDetect.push(updated);
+            return updated;
+          }
+          return base;
+        });
+        return next;
+      });
+      if (toDetect.length) {
+        void runDetectForItems(toDetect);
+      }
+    },
+    [runDetectForItems]
   );
 
   const onPickFilesLegacy = (e) => {
     const list = Array.from(e.target.files || []);
     e.target.value = "";
     if (!list.length) return;
-    appendFilesToQueue(list);
+    appendItemsToQueue(
+      list.map((file) => ({ file, relativePath: file.name })),
+      list.length === 1 ? list[0].name : `${list.length} file(s)`
+    );
   };
 
-  const onSelectFiles = () => {
-    fileInputRef.current?.click();
+  const onPickFolderLegacy = (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!list.length) return;
+    const items = list.map((file) => ({
+      file,
+      relativePath: file.webkitRelativePath || file.name,
+    }));
+    const root = items[0]?.relativePath?.split("/")[0] || "folder";
+    appendItemsToQueue(items, root);
   };
 
-  const onFilesDrop = (e) => {
+  const onSelectUploadBox = () => setSourceModalOpen(true);
+
+  const onPickLocalFiles = () => {
+    setSourceModalOpen(false);
+    window.setTimeout(() => fileInputRef.current?.click(), 0);
+  };
+
+  const onPickLocalFolder = async () => {
+    setSourceModalOpen(false);
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    if (supportsDirectoryPicker) {
+      try {
+        const dirHandle = await window.showDirectoryPicker();
+        const { items } = await collectFilesFromDirectoryHandle(dirHandle, `${dirHandle.name}/`);
+        if (!items.length) {
+          setBannerAlert({ summary: `The selected folder "${dirHandle.name}" is empty.` });
+          return;
+        }
+        appendItemsToQueue(items, dirHandle.name);
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        setBannerAlert({ summary: err?.message || "Could not open folder." });
+      }
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
+  const onFilesDrop = async (e) => {
     e.preventDefault();
     e.stopPropagation();
     setFolderDragActive(false);
-    const dtItems = [...e.dataTransfer.items];
-    const files = dtItems
-      .map((dt) => (typeof dt.getAsFile === "function" ? dt.getAsFile() : null))
-      .filter(Boolean);
-    if (!files.length) {
-      setBannerAlert({ summary: "No files detected in the drop." });
-      return;
+    try {
+      const items = await collectItemsFromDataTransfer(e.dataTransfer);
+      if (!items.length) {
+        setBannerAlert({ summary: "No files detected in the drop." });
+        return;
+      }
+      const root = items[0]?.relativePath?.includes("/")
+        ? items[0].relativePath.split("/")[0]
+        : items.length === 1
+          ? items[0].relativePath
+          : `${items.length} file(s)`;
+      appendItemsToQueue(items, root);
+    } catch (err) {
+      setBannerAlert({ summary: err?.message || "Could not read dropped files." });
     }
-    appendFilesToQueue(files);
   };
 
   const onClearSelection = () => {
     detectRequestRef.current += 1;
     setFolderLabel("");
     setFileItems([]);
+    setDetecting(false);
     resetUploadSession();
   };
 
-  const removeQueueItem = useCallback((itemKey) => {
-    setFileItems((prev) => {
-      const next = prev.filter((item) => item.itemKey !== itemKey);
-      if (!next.length) setFolderLabel("");
-      return next;
-    });
-    resetUploadSession();
-  }, [resetUploadSession]);
+  const removeQueueItem = useCallback(
+    (itemKey) => {
+      setFileItems((prev) => {
+        const next = prev.filter((item) => item.itemKey !== itemKey);
+        if (!next.length) setFolderLabel("");
+        return next;
+      });
+      resetUploadSession();
+    },
+    [resetUploadSession]
+  );
 
   const executeUpload = useCallback(
     async ({ tasks, skipped, requestId }) => {
@@ -329,6 +479,13 @@ export function useDeliverableUpload({
     async (forceDuplicateUpload = false) => {
       const force = forceDuplicateUpload === true;
       if ((!force && !canUpload) || uploadBusyRef.current) return;
+
+      if (fileItems.some((item) => item.studyTypeMismatch || item.detectStatus === "error" || !itemHasStudyType(item))) {
+        setBannerAlert({
+          summary: "Upload blocked: choose a study type for every file and fix mismatches before uploading.",
+        });
+        return;
+      }
 
       const requestId = newRequestId();
       setBannerAlert(null);
@@ -481,7 +638,6 @@ export function useDeliverableUpload({
     isBtUpload: false,
     isMetrocountUpload: false,
     isTrjUpload: false,
-    // Compatibility stubs — deliverable IDs live on each queue item.
     projectId: "",
     setProjectId: () => {},
     locationId: "",
@@ -495,18 +651,30 @@ export function useDeliverableUpload({
     destinationReady,
     updateQueueItem,
     fileInputRef,
+    folderInputRef,
     folderLabel,
     fileItems,
     folderDragActive,
     setFolderDragActive,
+    studyTypeGroups: deliverableStudyTypeGroups(),
+    onItemStudyTypeChange,
+    hasMissingStudyType,
+    sourceModalOpen,
+    setSourceModalOpen,
+    onSelectUploadBox,
+    onPickLocalFiles,
+    onPickLocalFolder,
     onPickFilesLegacy,
-    onSelectFiles,
+    onPickFolderLegacy,
+    onSelectFiles: onSelectUploadBox,
     onFilesDrop,
     onClearSelection,
     loading,
     detecting,
     checkingDuplicates,
     queueDetecting,
+    hasStudyTypeMismatch,
+    hasDetectError,
     uploadProgress,
     bannerAlert,
     result,

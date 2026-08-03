@@ -59,7 +59,8 @@ export async function detectDeliverableFiles(files, { project_code = "", locatio
         ...correlationHeaders(requestId),
         "Content-Type": "multipart/form-data",
       },
-      timeout: 120000,
+      // Fail fast so queue validation cannot hang the UI forever.
+      timeout: 30000,
     });
     return data;
   } catch (err) {

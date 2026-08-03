@@ -59,7 +59,10 @@ class ExtractorRegistry:
         """Return extractors above min confidence, best first (confidence then priority)."""
         ranked: list[tuple[float, int, DeliverableExtractor]] = []
         for ext in self._extractors:
-            confidence = float(ext.matches(workbook) or 0.0)
+            try:
+                confidence = float(ext.matches(workbook) or 0.0)
+            except Exception:
+                continue
             if confidence < _min_confidence(ext):
                 continue
             ranked.append((confidence, int(getattr(ext, "priority", 0)), ext))
