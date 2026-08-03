@@ -36,6 +36,7 @@ import {
   FLOW_PIN_H,
   FLOW_POPUP_W,
   openPinIdsWithoutOverlap,
+  overlappingPinIds,
 } from "../lib/btFlowCompareInfoBox.js";
 
 const FLOW_COMPARE_HELP_LINES = [
@@ -46,6 +47,7 @@ const FLOW_COMPARE_HELP_LINES = [
   "The blue circle is the data radius — pins outside it won't load data.",
   "Choose a Period and Flow Type(s) to load traffic data.",
   "Click a pin to view its TMC details.",
+  "Overlapping pins alternate bounce on hover so you can tell more than one marker is stacked.",
   "Select two or more adjacent pins to use Iterate.",
 ];
 
@@ -119,6 +121,8 @@ const INFO_BOX_SIDE_OFFSET_PX = FLOW_INFO_BOX_SIDE_OFFSET_PX;
 const INFO_BOX_CARET_LEFT_PX = 12;
 /** Ignore tiny pointer jitter so a click still toggles the info box. */
 const PIN_DRAG_THRESHOLD_PX = 6;
+/** Alternate bounce duration for overlapping pins (matches CSS keyframes). */
+const PIN_STACK_BOUNCE_MS = 750;
 const PIN_BOUNCE_STYLE_ID = "bt-flow-pin-bounce-style";
 
 function ensurePinBounceStyles() {
@@ -212,6 +216,12 @@ function PinMarker({
   onInteractionStart,
   onInteractionEnd,
   comparisonGroups = [],
+  onStackHoverEnter,
+  onStackHoverLeave,
+  isInStack = false,
+  isStackBounceActive = false,
+  showStackHint = false,
+  stackCount = 0,
   theme,
   d,
   zIndex,
@@ -248,8 +258,10 @@ function PinMarker({
       : matched
         ? "#2563eb"
         : "#eab308";
-  // Hover bounce/highlight only before the pin is opened; stop while dragging.
-  const showHoverFx = hovered && !isOpen && !pinDragging;
+  // Solo pins bounce on local hover; stacks alternate bounce via parent.
+  const showHoverFx = !isOpen && !pinDragging && (
+    isStackBounceActive || (hovered && !isInStack)
+  );
 
   const stopMapClick = (e) => {
     e.stopPropagation();
@@ -574,13 +586,23 @@ function PinMarker({
           onClick={handlePinToggle}
           onMouseEnter={() => {
             if (!isOpen) setHovered(true);
+            onStackHoverEnter?.(pin);
           }}
-          onMouseLeave={() => setHovered(false)}
+          onMouseLeave={() => {
+            setHovered(false);
+            onStackHoverLeave?.(pin);
+          }}
           role="button"
           tabIndex={0}
           aria-expanded={isOpen}
-          aria-label={isOpen ? "Close pin info" : "Open pin info — drag pin to move"}
-          title="Drag to move pin"
+          aria-label={
+            isInStack
+              ? `Open pin info — ${stackCount} markers overlap`
+              : isOpen
+                ? "Close pin info"
+                : "Open pin info — drag pin to move"
+          }
+          title={isInStack ? `${stackCount} markers overlap` : "Drag to move pin"}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -590,6 +612,27 @@ function PinMarker({
         >
           <PinSVG fillColor={pinColor} highlighted={showHoverFx} />
         </div>
+
+        {showStackHint && !isOpen ? (
+          <div
+            style={{
+              position: "absolute",
+              left: "50%",
+              top: -22,
+              transform: "translateX(-50%)",
+              pointerEvents: "none",
+              whiteSpace: "nowrap",
+              zIndex: 30,
+            }}
+            className={`rounded px-1.5 py-0.5 text-[9px] font-semibold shadow-sm ${
+              d
+                ? "bg-[#0a1525]/95 text-sky-200 ring-1 ring-sky-500/40"
+                : "bg-white/95 text-sky-800 ring-1 ring-sky-300"
+            }`}
+          >
+            {stackCount} markers overlap
+          </div>
+        ) : null}
 
         {!isOpen && shortLabel && (
           <div
@@ -1365,6 +1408,10 @@ export default function BtFlowCompareMap({
   const pinInteractionRef = useRef(false);
   const mapListenersRef = useRef([]);
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
+  /** Overlapping pins under the cursor (ids); empty or length 1 = no stack UX. */
+  const [hoveredStackIds, setHoveredStackIds] = useState([]);
+  const [stackBounceIndex, setStackBounceIndex] = useState(0);
+  const stackHoverLeaveTimerRef = useRef(null);
   const [streetViewOpen, setStreetViewOpen] = useState(false);
   /** False after Pin here until the Street View camera moves to a new spot. */
   const [streetViewCanPin, setStreetViewCanPin] = useState(false);
@@ -2004,6 +2051,45 @@ export default function BtFlowCompareMap({
     });
   }, [pins]);
 
+  const handleStackHoverEnter = useCallback((pin) => {
+    if (stackHoverLeaveTimerRef.current) {
+      window.clearTimeout(stackHoverLeaveTimerRef.current);
+      stackHoverLeaveTimerRef.current = null;
+    }
+    const stack = overlappingPinIds(pins, mapRef.current, pin);
+    if (stack.length < 2) {
+      setHoveredStackIds([]);
+      return;
+    }
+    setHoveredStackIds(stack);
+    setStackBounceIndex(0);
+  }, [pins]);
+
+  const handleStackHoverLeave = useCallback(() => {
+    if (stackHoverLeaveTimerRef.current) {
+      window.clearTimeout(stackHoverLeaveTimerRef.current);
+    }
+    stackHoverLeaveTimerRef.current = window.setTimeout(() => {
+      setHoveredStackIds([]);
+      stackHoverLeaveTimerRef.current = null;
+    }, 120);
+  }, []);
+
+  // Alternate which stacked pin bounces while hovering a stack.
+  useEffect(() => {
+    if (hoveredStackIds.length < 2) return undefined;
+    const timer = window.setInterval(() => {
+      setStackBounceIndex((prev) => (prev + 1) % hoveredStackIds.length);
+    }, PIN_STACK_BOUNCE_MS);
+    return () => window.clearInterval(timer);
+  }, [hoveredStackIds]);
+
+  useEffect(() => () => {
+    if (stackHoverLeaveTimerRef.current) {
+      window.clearTimeout(stackHoverLeaveTimerRef.current);
+    }
+  }, []);
+
   if (!apiKey) {
     return (
       <p className={`p-4 text-sm ${theme.textSub}`}>
@@ -2090,7 +2176,10 @@ export default function BtFlowCompareMap({
               />
             ) : null}
 
-            {pins.map((pin, index) => (
+            {pins.map((pin, index) => {
+              const inStack = hoveredStackIds.length >= 2 && hoveredStackIds.includes(pin.id);
+              const bounceId = inStack ? hoveredStackIds[stackBounceIndex % hoveredStackIds.length] : null;
+              return (
               <PinMarker
                 key={pin.id}
                 pin={pin}
@@ -2119,10 +2208,17 @@ export default function BtFlowCompareMap({
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}
                 comparisonGroups={comparisonsByPinId[pin.id] || []}
+                onStackHoverEnter={handleStackHoverEnter}
+                onStackHoverLeave={handleStackHoverLeave}
+                isInStack={inStack}
+                isStackBounceActive={Boolean(bounceId && bounceId === pin.id)}
+                showStackHint={Boolean(inStack && hoveredStackIds[0] === pin.id)}
+                stackCount={inStack ? hoveredStackIds.length : 0}
                 theme={theme}
                 d={d}
               />
-            ))}
+              );
+            })}
           </GoogleMap>
         )}
 
