@@ -123,6 +123,12 @@ def _matches(expected: dict[str, str], detected: dict) -> bool:
     ext_id = str(detected.get("extractor_id") or "")
     if ext_id and ext_id == expected["parserId"]:
         return True
+    # Custom bikes templates may detect as either sibling extractor.
+    if expected["parserId"] == "contract_upload_bikes" and ext_id in {
+        "contract_upload_bikes",
+        "bikes_peds_modes",
+    }:
+        return True
     det_type = str(detected.get("deliv_type_name") or "")
     return det_type.lower() == expected["delivTypeName"].lower()
 

@@ -21,8 +21,10 @@ export const DELIVERABLE_STUDY_TYPES = [
   { id: "nyc-la-volume-prn", region: "NYC", client: "Louisiana", study: "Volume PRN", delivTypeName: "PRN", parserId: "prn_lane_volume" },
   // NYC · NYCDOT
   { id: "nyc-nycdot-bikes", region: "NYC", client: "NYCDOT", study: "Bikes", delivTypeName: "Bikes and Peds", parserId: "contract_upload_bikes" },
-  { id: "nyc-nycdot-bikes-peds", region: "NYC", client: "NYCDOT", study: "Bikes Peds Custom", subStudy: "Bikes Peds", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_grid" },
-  { id: "nyc-nycdot-bikes-ebikes", region: "NYC", client: "NYCDOT", study: "Bikes Peds Custom", subStudy: "Bikes Peds Ebikes", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_grid" },
+  // Custom Bikes/Peds/Ebikes templates are wide Date/Start Time tables (same family as
+  // contract_upload_bikes) — not the NYCDOT peds sidewalk presentation grid.
+  { id: "nyc-nycdot-bikes-peds", region: "NYC", client: "NYCDOT", study: "Bikes Peds Custom", subStudy: "Bikes Peds", delivTypeName: "Bikes and Peds", parserId: "contract_upload_bikes" },
+  { id: "nyc-nycdot-bikes-ebikes", region: "NYC", client: "NYCDOT", study: "Bikes Peds Custom", subStudy: "Bikes Peds Ebikes", delivTypeName: "Bikes and Peds", parserId: "contract_upload_bikes" },
   { id: "nyc-nycdot-class", region: "NYC", client: "NYCDOT", study: "Class", delivTypeName: "ATR Volume", parserId: "nds_adt_speed" },
   { id: "nyc-nycdot-peds", region: "NYC", client: "NYCDOT", study: "Peds", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_grid" },
   { id: "nyc-nycdot-peds-masterlist", region: "NYC", client: "NYCDOT", study: "Peds Masterlist", delivTypeName: "Turning Movement Count", parserId: "legacy_parse_adapter" },
