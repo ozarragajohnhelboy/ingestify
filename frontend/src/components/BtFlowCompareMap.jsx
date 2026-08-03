@@ -12,7 +12,10 @@ import {
   comparisonBadgeTooltip,
   comparisonToneClass,
   computeMapComparisonBadges,
+  findDuplicateCoordGroups,
   groupPinComparisonsByPartner,
+  haversineMeters,
+  LOCATION_COORD_OVERLAP_M,
   buildGeocodeQuery,
   defaultScopeRadiusMeters,
   DEFAULT_MAP_CENTER,
@@ -502,7 +505,7 @@ function PinMarker({
                               </span>
                             </p>
                           ) : null}
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-col gap-1.5">
                             {group.badges.map((badge) => (
                               <span
                                 key={badge.id}
@@ -510,7 +513,7 @@ function PinMarker({
                                   if (id === pin.id) return locLabel || pinCode || id;
                                   return group.partnerLabel;
                                 })}
-                                className={`inline-flex rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
+                                className={`inline-flex w-fit rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight ${comparisonToneClass(badge.cmp.tone, d)}`}
                               >
                                 {badge.cmp.text}
                               </span>
@@ -663,6 +666,79 @@ function PinMarker({
         )}
       </div>
     </OverlayView>
+  );
+}
+
+function OverlapAutoPinModal({ overlapCount, locationLabels, onManual, onProceed, d, theme }) {
+  const sample = (locationLabels || []).slice(0, 4).join(", ");
+  const more = (locationLabels || []).length > 4
+    ? ` +${locationLabels.length - 4} more`
+    : "";
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center px-4"
+      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
+      onClick={onManual}
+      role="presentation"
+    >
+      <div
+        className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="flow-overlap-autopin-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start gap-3">
+          <span
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg ${
+              d ? "bg-amber-500/15 text-amber-300" : "bg-amber-100 text-amber-700"
+            }`}
+            aria-hidden
+          >
+            !
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 id="flow-overlap-autopin-title" className={`text-base font-bold ${theme.text}`}>
+              Overlapping pins detected
+            </h2>
+            <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
+              {overlapCount} location{overlapCount === 1 ? "" : "s"} share the same (or nearly the same)
+              map position
+              {sample ? <> ({sample}{more})</> : null}. Auto-pin will stack markers on top of each other.
+            </p>
+            <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
+              Choose <strong className={theme.text}>Manual pin</strong> to place pins yourself, or{" "}
+              <strong className={theme.text}>Proceed to auto pin</strong> to continue anyway.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-col-reverse sm:flex-row gap-3 pt-1">
+          <button
+            type="button"
+            onClick={onManual}
+            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors ${
+              d
+                ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/60"
+                : "border-slate-300 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            Manual pin
+          </button>
+          <button
+            type="button"
+            onClick={onProceed}
+            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
+              d
+                ? "bg-blue-600 hover:bg-blue-500 text-white"
+                : "bg-blue-600 hover:bg-blue-700 text-white"
+            }`}
+          >
+            Proceed to auto pin
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1412,6 +1488,8 @@ export default function BtFlowCompareMap({
   const [hoveredStackIds, setHoveredStackIds] = useState([]);
   const [stackBounceIndex, setStackBounceIndex] = useState(0);
   const stackHoverLeaveTimerRef = useRef(null);
+  /** Prompt before All locations auto-pin when coords would stack. */
+  const [overlapAutoPinPrompt, setOverlapAutoPinPrompt] = useState(null);
   const [streetViewOpen, setStreetViewOpen] = useState(false);
   /** False after Pin here until the Street View camera moves to a new spot. */
   const [streetViewCanPin, setStreetViewCanPin] = useState(false);
@@ -1781,21 +1859,112 @@ export default function BtFlowCompareMap({
     });
   }, [pins, labels, projectLocations, resolveCoordForKey, locationCodeForKey, addPin]);
 
+  /** Planned All-locations pin coords that would land on top of each other. */
+  const collectAllLocationOverlapGroups = useCallback(() => {
+    const points = [];
+    projectLocations.forEach((loc) => {
+      const key = locationRowKey(loc);
+      if (!key) return;
+      const coord = resolveCoordForKey(key);
+      if (!coord) return;
+      const code = locationCodeForKey(key);
+      points.push({
+        id: key,
+        lat: coord.lat,
+        lng: coord.lng,
+        label: code || key,
+      });
+    });
+    return findDuplicateCoordGroups(points);
+  }, [projectLocations, resolveCoordForKey, locationCodeForKey]);
+
+  /**
+   * Existing map pins that sit on the same spot as this location (excluding
+   * a pin already owned by this location key).
+   */
+  const findExistingPinsOverlappingLocation = useCallback((key) => {
+    const coord = resolveCoordForKey(key);
+    if (!coord) return [];
+    const ownPin = findPinForLocationKey(key, pins, labels);
+    return pins.filter((pin) => {
+      if (ownPin && pin.id === ownPin.id) return false;
+      if (!Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) return false;
+      return haversineMeters(pin, coord) <= LOCATION_COORD_OVERLAP_M;
+    });
+  }, [resolveCoordForKey, findPinForLocationKey, pins, labels]);
+
   const handleLocationSelect = useCallback((key) => {
     setSelectedLocationKey(key);
     if (!key || key === PICK_LOCATION_KEY) {
       pendingAutoPinKeyRef.current = null;
+      setOverlapAutoPinPrompt(null);
       return;
     }
     focusProjectLocation(key);
-    // Defer slightly so the map can pan/zoom before the pin appears.
     if (key === ALL_LOCATIONS_KEY) {
       pendingAutoPinKeyRef.current = null;
+      const groups = collectAllLocationOverlapGroups();
+      if (groups.length > 0) {
+        const locLabels = groups.flatMap((g) => g.map((p) => p.label || p.id));
+        setOverlapAutoPinPrompt({
+          mode: "all",
+          pendingKey: null,
+          overlapCount: locLabels.length,
+          locationLabels: [...new Set(locLabels)],
+        });
+        return;
+      }
       window.requestAnimationFrame(() => autoPinAllLocations());
       return;
     }
+
+    const overlapping = findExistingPinsOverlappingLocation(key);
+    if (overlapping.length > 0) {
+      pendingAutoPinKeyRef.current = null;
+      const selectedCode = locationCodeForKey(key);
+      const otherLabels = overlapping.map((pin) => (
+        resolvePinLocDisplay(pinDisplayNames?.[pin.id], labels[pin.id])
+        || normalizeLocIndex(labels[pin.id])
+        || pin.locationKey
+        || pin.id
+      ));
+      setOverlapAutoPinPrompt({
+        mode: "single",
+        pendingKey: key,
+        overlapCount: overlapping.length + 1,
+        locationLabels: [...new Set([selectedCode, ...otherLabels].filter(Boolean))],
+      });
+      return;
+    }
+
+    setOverlapAutoPinPrompt(null);
     window.requestAnimationFrame(() => autoPinForLocation(key));
-  }, [focusProjectLocation, autoPinForLocation, autoPinAllLocations]);
+  }, [
+    focusProjectLocation,
+    autoPinForLocation,
+    autoPinAllLocations,
+    collectAllLocationOverlapGroups,
+    findExistingPinsOverlappingLocation,
+    locationCodeForKey,
+    pinDisplayNames,
+    labels,
+  ]);
+
+  const dismissOverlapAutoPinPrompt = useCallback(() => {
+    setOverlapAutoPinPrompt(null);
+  }, []);
+
+  const proceedOverlapAutoPin = useCallback(() => {
+    const prompt = overlapAutoPinPrompt;
+    setOverlapAutoPinPrompt(null);
+    if (!prompt) return;
+    if (prompt.mode === "single" && prompt.pendingKey) {
+      const key = prompt.pendingKey;
+      window.requestAnimationFrame(() => autoPinForLocation(key));
+      return;
+    }
+    window.requestAnimationFrame(() => autoPinAllLocations());
+  }, [overlapAutoPinPrompt, autoPinForLocation, autoPinAllLocations]);
 
   useEffect(() => {
     const key = pendingAutoPinKeyRef.current;
@@ -2254,6 +2423,17 @@ export default function BtFlowCompareMap({
           </div>
         ) : null}
       </div>
+
+      {overlapAutoPinPrompt ? (
+        <OverlapAutoPinModal
+          overlapCount={overlapAutoPinPrompt.overlapCount}
+          locationLabels={overlapAutoPinPrompt.locationLabels}
+          onManual={dismissOverlapAutoPinPrompt}
+          onProceed={proceedOverlapAutoPin}
+          d={d}
+          theme={theme}
+        />
+      ) : null}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   detectFlowType,
+  findDuplicateCoordGroups,
   fileMatchesPinName,
   flowCompare,
   activePeriodsForRange,
@@ -279,5 +280,22 @@ describe("flowCompareCore", () => {
     ];
     const groupsAfter = groupPinComparisonsByPartner(afterDrag, "001", (id) => id);
     expect(groupsAfter.map((g) => g.partnerId)).toEqual(["003"]);
+  });
+
+  it("finds location groups that share nearly the same coordinates", () => {
+    const groups = findDuplicateCoordGroups([
+      { id: "001", lat: 32.75, lng: -97.05, label: "001" },
+      { id: "002", lat: 32.7500001, lng: -97.0500001, label: "002" },
+      { id: "003", lat: 32.80, lng: -97.10, label: "003" },
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].map((p) => p.id).sort()).toEqual(["001", "002"]);
+  });
+
+  it("returns no duplicate groups when every location has a distinct spot", () => {
+    expect(findDuplicateCoordGroups([
+      { id: "001", lat: 32.75, lng: -97.05 },
+      { id: "002", lat: 32.76, lng: -97.06 },
+    ])).toEqual([]);
   });
 });
