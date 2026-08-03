@@ -29,7 +29,7 @@ from datetime import datetime, timedelta
 # =====================================================================
 NUM_FILES = 1000        # e.g. 720 = 30 days, 2160 = 90 days, 8760 = 365 days
 START_DATE = "2026-08-01"  # first day, format YYYY-MM-DD
-ZIP_PATH = r"C:\Users\nds-25217\Downloads\Test10000.zip" # Place output zip folder complete path here
+ZIP_PATH = r"" # Place output zip folder complete path here C:\Users\Downloads\Test10000.zip
 SEED = 219                  # change/remove for different random data each run
 VEHICLES_PER_FILE = 500    # fixed number of trajectories/events in every .trj file
 # =====================================================================
