@@ -20,6 +20,9 @@ _INTERVAL_STEP = timedelta(minutes=15)
 _TRJ_FILE_STEP = timedelta(minutes=30)
 _MAX_ISSUES_PER_SECTION = 80
 _MAX_RUN_HISTORY = 50
+# Loading per-file analytics rows for validation scales poorly on large runs.
+_MAX_FILES_WITH_ANALYTICS_ROWS = 75
+_MAX_TRAJECTORY_ROWS_FOR_ANALYTICS = 25_000
 
 
 def _normalize_type_token(value: Any) -> str:
@@ -87,6 +90,19 @@ def _vehicle_type_tokens(conn: Any) -> set[str]:
                     tokens.add(token)
 
     return tokens or _vehicle_type_tokens_from_seed()
+
+
+def _should_include_analytics_rows(
+    files: list[dict[str, Any]],
+    *,
+    include_analytics_rows: bool | None = None,
+) -> bool:
+    if include_analytics_rows is not None:
+        return include_analytics_rows
+    if len(files) > _MAX_FILES_WITH_ANALYTICS_ROWS:
+        return False
+    total_rows = sum(int(file_row.get("row_count") or 0) for file_row in files)
+    return total_rows <= _MAX_TRAJECTORY_ROWS_FOR_ANALYTICS
 
 
 def _invalid_type_code_summary(rows: list[dict[str, Any]], valid_tokens: set[str]) -> dict[str, Any]:
@@ -630,6 +646,137 @@ def _trj_analytics_rows_for_run(
     return by_file
 
 
+def _invalid_type_code_summaries_for_run(
+    conn: Any,
+    run_trans_id: str,
+    location_id: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    rows = conn.execute(
+        text(
+            """
+            SELECT
+              d.trans_id::text,
+              COUNT(*) FILTER (
+                WHERE o.job_txn_id IS NOT NULL
+                  AND (
+                    o.types IS NULL
+                    OR BTRIM(o.types) = ''
+                    OR o.types IN ('[]', 'null', 'None')
+                  )
+              ) AS missing_type_count,
+              COUNT(*) FILTER (
+                WHERE o.job_txn_id IS NOT NULL
+                  AND o.types IS NOT NULL
+                  AND BTRIM(o.types) NOT IN ('', '[]', 'null', 'None')
+                  AND o.vehicle_type_id IS NULL
+              ) AS unknown_type_count
+            FROM dim_job_trans d
+            JOIN tbl_job_trans t ON t.trans_id = d.trans_id
+            LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id
+            WHERE d.parent_trans_id = CAST(:run_trans_id AS uuid)
+              AND d.trans_type = 'source_file'
+              AND d.source = 'trj'
+              AND (
+                :location_id IS NULL
+                OR EXISTS (
+                  SELECT 1
+                  FROM dim_loc l
+                  WHERE l.loc_id = t.loc_id
+                    AND LOWER(COALESCE(l.loc_index, '')) = LOWER(:location_id)
+                )
+              )
+            GROUP BY d.trans_id
+            """
+        ),
+        {"run_trans_id": run_trans_id, "location_id": location_id},
+    ).fetchall()
+
+    summaries: dict[str, dict[str, Any]] = {}
+    for trans_id, missing_type_count, unknown_type_count in rows:
+        missing_count = int(missing_type_count or 0)
+        unknown_count = int(unknown_type_count or 0)
+        invalid_count = missing_count + unknown_count
+        details: list[str] = []
+        if unknown_count:
+            details.append(f"{unknown_count} row(s) have an unknown vehicle type code.")
+        if missing_count:
+            details.append(f"{missing_count} row(s) are missing a vehicle type code.")
+        summaries[str(trans_id)] = {
+            "invalid_type_code_count": invalid_count,
+            "invalid_type_codes": [],
+            "missing_type_code_count": missing_count,
+            "invalid_type_code_detail": " ".join(details),
+        }
+    return summaries
+
+
+def fetch_trj_analytics_rows(
+    *,
+    project_code: str,
+    location_id: str,
+    location_ids: list[str] | None = None,
+    run_trans_id: str | None = None,
+    include_all_zones: bool = False,
+) -> dict[str, Any]:
+    """Return analytics rows for the latest completed TRJ ingest run."""
+    engine = get_engine()
+    if engine is None:
+        raise RuntimeError("Database is not configured.")
+
+    with engine.connect() as conn:
+        run = _trj_run_by_trans_id(conn, run_trans_id=run_trans_id) if run_trans_id else None
+        if not run:
+            run = _latest_trj_run(conn, project_code=project_code, location_id=location_id)
+        if not run:
+            return {
+                "ok": False,
+                "project_code": project_code,
+                "location_id": location_id,
+                "run_trans_id": None,
+                "results": [],
+            }
+
+        analytics_location_id = None if include_all_zones else location_id
+        files = _trj_files_for_run(conn, run["trans_id"], analytics_location_id)
+        analytics_rows_by_file = _trj_analytics_rows_for_run(
+            conn,
+            run["trans_id"],
+            analytics_location_id,
+        )
+
+    results = [
+        {
+            "object_name": file_row["object_name"],
+            "file_name": file_row["file_name"],
+            "trans_id": file_row["trans_id"],
+            "rows": analytics_rows_by_file.get(file_row["trans_id"], []),
+        }
+        for file_row in files
+    ]
+
+    response = {
+        "ok": True,
+        "project_code": project_code,
+        "location_id": location_id,
+        "run_trans_id": run["trans_id"],
+        "files_checked": len(files),
+        "results": results,
+    }
+
+    configured_locations = [str(value).strip() for value in (location_ids or []) if str(value).strip()]
+    if include_all_zones and len(configured_locations) > 1:
+        response["zone_results"] = {
+            str(zone_index): fetch_trj_analytics_rows(
+                project_code=project_code,
+                location_id=zone_location_id,
+                run_trans_id=run["trans_id"],
+            )["results"]
+            for zone_index, zone_location_id in enumerate(configured_locations)
+        }
+
+    return response
+
+
 def _file_issues(file_row: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
     interval = _coerce_datetime(file_row.get("capture_date"))
     interval_label = _fmt_interval(interval) if interval else ""
@@ -727,6 +874,7 @@ def validate_latest_trj_job_trans(
     location_ids: list[str] | None = None,
     run_trans_id: str | None = None,
     include_all_zones: bool = False,
+    include_analytics_rows: bool | None = None,
 ) -> dict[str, Any]:
     """Validate the latest completed TRJ ingest run for project/location using DB rows only."""
     engine = get_engine()
@@ -749,6 +897,7 @@ def validate_latest_trj_job_trans(
                 "files_checked": 0,
                 "files_with_issues": 0,
                 "total_issues": 1,
+                "analytics_rows_included": False,
                 "run_issues": {
                     "missing_latest_run": [
                         {
@@ -762,12 +911,23 @@ def validate_latest_trj_job_trans(
         analytics_location_id = None if include_all_zones else location_id
         files = _trj_files_for_run(conn, run["trans_id"], analytics_location_id)
         interval_times = _interval_times_for_run(conn, run["trans_id"], analytics_location_id)
-        analytics_rows_by_file = _trj_analytics_rows_for_run(
-            conn,
-            run["trans_id"],
-            analytics_location_id,
-        )
-        valid_type_tokens = _vehicle_type_tokens(conn)
+        include_rows = _should_include_analytics_rows(files, include_analytics_rows=include_analytics_rows)
+        analytics_rows_by_file: dict[str, list[dict[str, Any]]] = {}
+        type_code_summaries_by_file: dict[str, dict[str, Any]] = {}
+        if include_rows:
+            analytics_rows_by_file = _trj_analytics_rows_for_run(
+                conn,
+                run["trans_id"],
+                analytics_location_id,
+            )
+            valid_type_tokens = _vehicle_type_tokens(conn)
+        else:
+            type_code_summaries_by_file = _invalid_type_code_summaries_for_run(
+                conn,
+                run["trans_id"],
+                analytics_location_id,
+            )
+            valid_type_tokens = set()
 
     capture_times = [
         ts
@@ -795,13 +955,22 @@ def validate_latest_trj_job_trans(
 
     results: list[dict[str, Any]] = []
     for file_row in files:
-        file_row = {
-            **file_row,
-            **_invalid_type_code_summary(
+        if include_rows:
+            type_summary = _invalid_type_code_summary(
                 analytics_rows_by_file.get(file_row["trans_id"], []),
                 valid_type_tokens,
-            ),
-        }
+            )
+        else:
+            type_summary = type_code_summaries_by_file.get(
+                file_row["trans_id"],
+                {
+                    "invalid_type_code_count": 0,
+                    "invalid_type_codes": [],
+                    "missing_type_code_count": 0,
+                    "invalid_type_code_detail": "",
+                },
+            )
+        file_row = {**file_row, **type_summary}
         issues = _file_issues(file_row)
         issue_counts = {key: len(value) for key, value in issues.items()}
         total = sum(issue_counts.values())
@@ -813,7 +982,7 @@ def validate_latest_trj_job_trans(
                 "trans_id": file_row["trans_id"],
                 "capture_interval": _fmt_interval(capture_date) if capture_date else None,
                 "row_count": file_row["row_count"],
-                "rows": analytics_rows_by_file.get(file_row["trans_id"], []),
+                "rows": analytics_rows_by_file.get(file_row["trans_id"], []) if include_rows else [],
                 "ok": total == 0,
                 "issues": issues,
                 "issue_counts": issue_counts,
@@ -834,6 +1003,7 @@ def validate_latest_trj_job_trans(
         "files_checked": len(files),
         "files_with_issues": files_with_issues,
         "total_issues": file_issue_total + run_issue_total,
+        "analytics_rows_included": include_rows,
         "run_issues": run_issues,
         "results": results,
     }
@@ -851,6 +1021,7 @@ def validate_latest_trj_job_trans(
                 project_code=project_code,
                 location_id=zone_location_id,
                 run_trans_id=run["trans_id"],
+                include_analytics_rows=include_rows,
             )
             for zone_index, zone_location_id in enumerate(configured_locations)
         }

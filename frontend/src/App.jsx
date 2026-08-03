@@ -340,8 +340,12 @@ export default function App() {
   ) : null;
 
   const metrocountResultRows = buildMetrocountResultRows(u);
-  const trjAnalyticsRows = u.isTrjUpload ? buildTrjAnalyticsRows(u.dbValidationResult) : [];
-  const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && trjAnalyticsRows.length > 0;
+  const trjAnalyticsRows = u.isTrjUpload
+    ? buildTrjAnalyticsRows(u.dbAnalyticsResult || u.dbValidationResult)
+    : [];
+  const showTrjAnalytics = TRJ_ANALYTICS_ENABLED && (
+    trjAnalyticsRows.length > 0 || u.dbAnalyticsLoading
+  );
 
   return (
     <AuthGate onSignedIn={onAuthSignedIn} d={u.d} onToggleTheme={() => setIsDarkMode((v) => !v)}>

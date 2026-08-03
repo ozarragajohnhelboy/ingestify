@@ -18,7 +18,7 @@ from app.rate_limit import limiter
 from app.config import get_settings
 from app.services.gcs_client import get_gcs_client
 from app.trj.trj_parse import validate_trj_payload_schema
-from app.trj.trj_validate import validate_latest_trj_job_trans
+from app.trj.trj_validate import fetch_trj_analytics_rows, validate_latest_trj_job_trans
 from app.trj.trj_export import (
     build_trj_class_report,
     build_trj_speed_report,
@@ -144,6 +144,15 @@ class TrjValidateJobTransRequest(BaseModel):
     location_ids: list[str] = Field(default_factory=list)
     run_trans_id: str | None = None
     include_all_zones: bool = False
+    include_analytics_rows: bool | None = None
+
+
+class TrjAnalyticsRowsRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    location_id: str = Field(..., min_length=1)
+    location_ids: list[str] = Field(default_factory=list)
+    run_trans_id: str | None = None
+    include_all_zones: bool = False
 
 
 class TrjExportRequest(BaseModel):
@@ -194,6 +203,23 @@ class TrjAnalyticsRow(BaseModel):
     speed_value: float | None = None
 
 
+class TrjAnalyticsRowsFileResult(BaseModel):
+    object_name: str
+    file_name: str
+    trans_id: str
+    rows: list[TrjAnalyticsRow] = Field(default_factory=list)
+
+
+class TrjAnalyticsRowsResponse(BaseModel):
+    ok: bool
+    project_code: str
+    location_id: str
+    run_trans_id: str | None = None
+    files_checked: int = 0
+    results: list[TrjAnalyticsRowsFileResult] = Field(default_factory=list)
+    zone_results: dict[str, list[TrjAnalyticsRowsFileResult]] = Field(default_factory=dict)
+
+
 class TrjValidateJobTransFileResult(BaseModel):
     object_name: str
     file_name: str
@@ -216,6 +242,7 @@ class TrjValidateJobTransResponse(BaseModel):
     files_checked: int
     files_with_issues: int
     total_issues: int
+    analytics_rows_included: bool = False
     run_issues: TrjValidationRunIssues = Field(default_factory=TrjValidationRunIssues)
     results: list[TrjValidateJobTransFileResult] = Field(default_factory=list)
     # When a multi-zone upload is validated, keep a location-scoped result for
@@ -370,12 +397,47 @@ def validate_trj_job_trans_endpoint(
             location_ids=location_ids,
             run_trans_id=body.run_trans_id,
             include_all_zones=body.include_all_zones,
+            include_analytics_rows=body.include_analytics_rows,
         )
     except Exception as exc:
         logger.exception("TRJ DB validation failed")
         raise HTTPException(status_code=500, detail=f"TRJ DB validation failed: {exc}") from exc
 
     return TrjValidateJobTransResponse(**payload)
+
+
+@router.post("/analytics-rows", response_model=TrjAnalyticsRowsResponse)
+@limiter.limit(_RL_TRJ_INGEST)
+def fetch_trj_analytics_rows_endpoint(
+    request: Request,
+    body: TrjAnalyticsRowsRequest,
+) -> TrjAnalyticsRowsResponse:
+    try:
+        project_id = validate_trj_identifier(body.project_id, "Project ID")
+        location_id = validate_trj_identifier(body.location_id, "Location / Custom ID")
+        location_ids = [
+            validate_trj_identifier(value, "Location / Custom ID")
+            for value in (body.location_ids or [])
+        ]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not location_ids:
+        location_ids = [location_id]
+
+    try:
+        payload = fetch_trj_analytics_rows(
+            project_code=project_id,
+            location_id=location_id,
+            location_ids=location_ids,
+            run_trans_id=body.run_trans_id,
+            include_all_zones=body.include_all_zones,
+        )
+    except Exception as exc:
+        logger.exception("TRJ analytics rows fetch failed")
+        raise HTTPException(status_code=500, detail=f"TRJ analytics rows fetch failed: {exc}") from exc
+
+    return TrjAnalyticsRowsResponse(**payload)
 
 
 @router.get("/connectivity", response_model=TrjConnectivityResponse)

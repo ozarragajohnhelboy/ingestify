@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import {
   detectTrjFiles,
+  fetchTrjAnalyticsRows,
   ingestTrjFromGcs,
   ingestTrjFromLocal,
   validateTrjJobTransData,
@@ -167,8 +168,12 @@ export function useTrjUpload({
   const [dbValidationLoading, setDbValidationLoading] = useState(false);
   const [dbValidationResult, setDbValidationResult] = useState(null);
   const [dbValidationError, setDbValidationError] = useState(null);
+  const [dbAnalyticsLoading, setDbAnalyticsLoading] = useState(false);
+  const [dbAnalyticsResult, setDbAnalyticsResult] = useState(null);
+  const [dbAnalyticsError, setDbAnalyticsError] = useState(null);
   const [dbValidationAck, setDbValidationAck] = useState({});
   const dbValidationGen = useRef(0);
+  const dbAnalyticsGen = useRef(0);
 
   const projectPathSegments = useMemo(() => {
     const trimmed = projectId.trim();
@@ -287,10 +292,14 @@ export function useTrjUpload({
 
   const resetDbValidation = () => {
     dbValidationGen.current += 1;
+    dbAnalyticsGen.current += 1;
     setDbValidationOpen(false);
     setDbValidationLoading(false);
     setDbValidationResult(null);
     setDbValidationError(null);
+    setDbAnalyticsLoading(false);
+    setDbAnalyticsResult(null);
+    setDbAnalyticsError(null);
     setDbValidationAck({});
   };
 
@@ -712,10 +721,18 @@ export function useTrjUpload({
     if (!projectId.trim() || !locationId.trim()) return;
 
     const gen = ++dbValidationGen.current;
+    dbAnalyticsGen.current += 1;
     setDbValidationLoading(true);
     setDbValidationError(null);
+    setDbAnalyticsLoading(false);
+    setDbAnalyticsResult(null);
+    setDbAnalyticsError(null);
     setDbValidationAck({});
     const requestId = newRequestId();
+    const fileCount = result?.ingest_summary?.trj_file_count
+      || result?.total_files
+      || result?.ingest_summary?.total_detected_trj_file_count
+      || 0;
     try {
       const data = await validateTrjJobTransData(
         {
@@ -724,16 +741,60 @@ export function useTrjUpload({
           location_ids: [...locationIds],
           run_trans_id: runTransId,
           include_all_zones: locationIds.length > 1,
+          file_count: fileCount,
         },
         requestId
       );
       if (gen !== dbValidationGen.current) return;
       setDbValidationResult(data);
+      if (data.analytics_rows_included) {
+        setDbAnalyticsResult(data);
+      } else {
+        void runTrjAnalyticsFetch(data.run_trans_id || runTransId, fileCount, data);
+      }
     } catch (err) {
       if (gen !== dbValidationGen.current) return;
       setDbValidationError(friendlyTopLevelApiError(err, requestId));
     } finally {
       if (gen === dbValidationGen.current) setDbValidationLoading(false);
+    }
+  };
+
+  const runTrjAnalyticsFetch = async (
+    runTransId = result?.ingest_summary?.run_trans_id || null,
+    fileCount = 0,
+    validationSnapshot = null
+  ) => {
+    if (!projectId.trim() || !locationId.trim()) return;
+
+    const gen = ++dbAnalyticsGen.current;
+    setDbAnalyticsLoading(true);
+    setDbAnalyticsError(null);
+    const requestId = newRequestId();
+    try {
+      const data = await fetchTrjAnalyticsRows(
+        {
+          project_id: projectId.trim(),
+          location_id: locationId.trim(),
+          location_ids: [...locationIds],
+          run_trans_id: runTransId,
+          include_all_zones: locationIds.length > 1,
+          file_count: fileCount,
+        },
+        requestId
+      );
+      if (gen !== dbAnalyticsGen.current) return;
+      setDbAnalyticsResult({
+        ...(validationSnapshot || dbValidationResult || {}),
+        run_trans_id: data.run_trans_id || runTransId,
+        results: data.results || [],
+        analytics_rows_included: true,
+      });
+    } catch (err) {
+      if (gen !== dbAnalyticsGen.current) return;
+      setDbAnalyticsError(friendlyTopLevelApiError(err, requestId));
+    } finally {
+      if (gen === dbAnalyticsGen.current) setDbAnalyticsLoading(false);
     }
   };
 
@@ -1193,6 +1254,9 @@ export function useTrjUpload({
     dbValidationLoading,
     dbValidationResult,
     dbValidationError,
+    dbAnalyticsLoading,
+    dbAnalyticsResult,
+    dbAnalyticsError,
     dbValidationIssueCount,
     dbValidationHasIssues,
     dbValidationAck,
