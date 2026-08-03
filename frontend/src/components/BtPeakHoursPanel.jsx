@@ -58,16 +58,24 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
   const mutedLabel = d ? "text-slate-500" : "text-slate-400";
   const strongText = d ? "text-slate-100" : "text-slate-900";
   const winColor = {
-    amPeriod: d ? "#fbbf24" : "#d97706",
-    amPeak: d ? "#f59e0b" : "#b45309",
-    pmPeriod: d ? "#fb923c" : "#ea580c",
-    pmPeak: d ? "#f97316" : "#c2410c",
+    // Same hues in light + dark so AM/PM stay tellable across themes.
+    amPeriod: "#eab308",
+    amPeak: "#facc15",
+    pmPeriod: "#3b82f6",
+    pmPeak: "#2563eb",
   };
   const peakAccentColor = {
     amPeriod: winColor.amPeak,
     pmPeriod: winColor.pmPeak,
-    amPeak: d ? "#fde68a" : "#92400e",
-    pmPeak: d ? "#fed7aa" : "#7c2d12",
+    amPeak: "#fde047",
+    pmPeak: "#60a5fa",
+  };
+  /** Outline on the peak-hour bars — orange for AM, light blue for PM (both themes). */
+  const peakHighlightStroke = {
+    amPeriod: "#f97316",
+    amPeak: "#f97316",
+    pmPeriod: "#93c5fd",
+    pmPeak: "#93c5fd",
   };
 
   const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
@@ -368,15 +376,15 @@ export function BtPeakHoursPanel({ file, periodId, theme, d }) {
                         ? winColor[peakWin ?? periodWin]
                         : barBase;
                     const stroke = inSelectedPeakRange
-                      ? (d ? "#f8fafc" : "#0f172a")
+                      ? (peakHighlightStroke[range.key] || "#93c5fd")
                       : (peakWin && periodWin && !inRange
                         ? winColor[periodWin]
                         : undefined);
                     const fillOpacity = !range
                       ? 1
                       : it.inPrimaryRange
-                        ? (inSelectedPeakRange ? 1 : 0.82)
-                        : 0.15;
+                        ? (inSelectedPeakRange ? 1 : 0.85)
+                        : 0.42;
                     return (
                       <Cell
                         key={i}
