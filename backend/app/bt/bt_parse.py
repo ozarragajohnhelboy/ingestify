@@ -420,7 +420,11 @@ def find_nonstandard_time_format_rows(file_bytes: bytes) -> list[dict[str, Any]]
 
 
 def find_unparseable_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
-    """Spreadsheet rows after the TIME header whose TIME cell does not parse."""
+    """Spreadsheet rows after the TIME header whose TIME cell does not parse.
+
+    Also flags blank TIME when the row still has count data (required TIME missing).
+    Completely empty trailing rows are ignored.
+    """
     issues: list[dict[str, Any]] = []
     text_data = file_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text_data))
@@ -437,7 +441,16 @@ def find_unparseable_time_rows(file_bytes: bytes) -> list[dict[str, Any]]:
             continue
 
         time_val = (raw_row[0] if raw_row else "").strip()
+        has_count_data = any(str(cell or "").strip() for cell in raw_row[1:])
         if not time_val:
+            if has_count_data:
+                issues.append(
+                    {
+                        "line": line_no,
+                        "time": "",
+                        "detail": "Missing required TIME value (row not plotted)",
+                    }
+                )
             continue
         if parse_raw_datetime(time_val) is None:
             issues.append({"line": line_no, "time": time_val})
@@ -768,6 +781,79 @@ def find_duplicate_column_header_issues(file_bytes: bytes) -> list[dict[str, Any
                 )
         return issues
     return []
+
+
+def find_blank_column_header_issues(file_bytes: bytes) -> list[dict[str, Any]]:
+    """Blank TIME-row headers that drop count columns from the plot.
+
+    Flags a blank header when:
+    - it sits between named headers (e.g. ER, blank, WT — missing WL), or
+    - any data row has a value in that column.
+
+    Trailing empty Excel columns after the last named header are ignored when
+    they also have no count data.
+    """
+    text_data = file_bytes.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text_data))
+    header_line = 0
+    header_cells: list[str] = []
+    blank_indices: list[int] = []
+    data_rows: list[list[str]] = []
+    line_no = 0
+    found_header = False
+
+    for raw_row in reader:
+        line_no += 1
+        if not raw_row:
+            continue
+        if not found_header:
+            if (raw_row[0] or "").strip().upper() != "TIME":
+                continue
+            found_header = True
+            header_line = line_no
+            header_cells = list(raw_row)
+            for idx, cell in enumerate(raw_row[1:], start=1):
+                if not (cell or "").strip():
+                    blank_indices.append(idx)
+            continue
+        data_rows.append(raw_row)
+
+    if not blank_indices:
+        return []
+
+    last_named_idx = 0
+    for idx, cell in enumerate(header_cells):
+        if (cell or "").strip():
+            last_named_idx = idx
+
+    issues: list[dict[str, Any]] = []
+    for idx in blank_indices:
+        has_data = any(
+            idx < len(row) and str(row[idx] or "").strip() for row in data_rows
+        )
+        # Interior blank: a named movement header exists to the right.
+        is_interior = idx < last_named_idx
+        if not has_data and not is_interior:
+            continue
+        col_number = idx + 1
+        if is_interior and not has_data:
+            detail = (
+                f"Blank column header at col {col_number} "
+                "(between named columns; movement not plotted)"
+            )
+        else:
+            detail = (
+                f"Blank column header at col {col_number}; "
+                "count values not plotted to database"
+            )
+        issues.append(
+            {
+                "column": "(blank)",
+                "line": header_line,
+                "detail": detail,
+            }
+        )
+    return issues
 
 
 def iter_manual_count_csv_cells(

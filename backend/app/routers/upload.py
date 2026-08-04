@@ -247,6 +247,7 @@ class JobTransFileIssues(BaseModel):
     out_of_order_time_rows: list[JobTransIssueItem] = Field(default_factory=list)
     nonstandard_time_format: list[JobTransIssueItem] = Field(default_factory=list)
     duplicate_column_headers: list[JobTransIssueItem] = Field(default_factory=list)
+    blank_column_headers: list[JobTransIssueItem] = Field(default_factory=list)
     null_count_values: list[JobTransIssueItem] = Field(default_factory=list)
     db_missing_intervals: list[JobTransIssueItem] = Field(default_factory=list)
     validation_incomplete: list[JobTransIssueItem] = Field(default_factory=list)

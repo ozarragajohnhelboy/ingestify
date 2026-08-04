@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from app.bt.bt_parse import (
     build_merged_manual_count_row,
     classify_count_cell,
+    find_blank_column_header_issues,
     find_duplicate_column_header_issues,
     find_duplicate_time_rows,
     find_out_of_order_time_rows,
@@ -14,6 +15,7 @@ from app.bt.bt_parse import (
 )
 from app.bt.bt_persist import plot_csv_file_mappings
 from app.bt.bt_validate import (
+    _blank_column_headers_from_bytes,
     _cell_issues_from_csv_bytes,
     _cell_issues_from_plot_rows,
     _duplicate_column_headers_from_bytes,
@@ -187,6 +189,22 @@ def test_find_unparseable_time_rows_detects_bad_formats() -> None:
     assert issues[1]["time"] == "not-a-date"
 
 
+def test_find_unparseable_time_rows_detects_blank_time_with_counts() -> None:
+    """Required TIME missing: blank TIME cell but movement counts present (skipped on plot)."""
+    csv_bytes = (
+        b"TIME,NL,NT,NR\r\n"
+        b"01/01/2024 07:00,1,2,3\r\n"
+        b",6,30,12\r\n"
+        b"01/01/2024 07:30,4,5,6\r\n"
+        b",,,\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = find_unparseable_time_rows(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["line"] == 3
+    assert issues[0]["time"] == ""
+    assert "Missing required TIME" in str(issues[0].get("detail") or "")
+
+
 def test_invalid_time_rows_from_bytes_includes_line_numbers() -> None:
     csv_bytes = (
         b"TIME,NL,NT\r\n"
@@ -198,6 +216,21 @@ def test_invalid_time_rows_from_bytes_includes_line_numbers() -> None:
     assert issues[0]["time"] == "bad-time"
     assert issues[0]["line"] == 3
     assert issues[0]["column"] == "TIME"
+
+
+def test_invalid_time_rows_from_bytes_includes_blank_required_time() -> None:
+    csv_bytes = (
+        b"TIME,NL,NT\r\n"
+        b"01/01/2024 08:00,1,2\r\n"
+        b",3,4\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = _invalid_time_rows_from_bytes(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["time"] == "(blank)"
+    assert issues[0]["line"] == 3
+    assert issues[0]["column"] == "TIME"
+    assert "Missing required TIME" in issues[0]["detail"]
+
 
 
 def test_merge_cell_issue_lists_dedupes() -> None:
@@ -472,6 +505,63 @@ def test_duplicate_column_headers_from_bytes() -> None:
     assert len(issues) == 1
     assert issues[0]["column"] == "SU"
     assert issues[0]["line"] == 1
+
+
+def test_find_blank_column_header_issues_with_counts() -> None:
+    """Blank header between WL and WR (missing WT) with count data must be flagged."""
+    csv_bytes = (
+        b"TIME,NL,WL,,WR\r\n"
+        b"12/04/2025 07:00,1,2,242,3\r\n"
+        b"12/04/2025 07:15,0,0,250,1\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = find_blank_column_header_issues(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["column"] == "(blank)"
+    assert issues[0]["line"] == 1
+    assert "col 4" in issues[0]["detail"]
+
+
+def test_find_blank_column_header_issues_interior_even_without_counts() -> None:
+    """Missing WL between ER and WT — blank header must flag even if cells are empty."""
+    csv_bytes = (
+        b"TIME,NL,ER,,WT,WR,NU\r\n"
+        b"12/04/2025 07:00,1,0,,0,0,0\r\n"
+        b"12/04/2025 07:15,0,0,,0,0,0\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = find_blank_column_header_issues(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["line"] == 1
+    assert "col 4" in issues[0]["detail"]
+    assert "between named columns" in issues[0]["detail"]
+
+
+def test_find_blank_column_header_issues_ignores_trailing_empty() -> None:
+    csv_bytes = (
+        b"TIME,NL,NT,,,\r\n"
+        b"12/04/2025 07:00,1,2,,\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert find_blank_column_header_issues(csv_bytes) == []
+
+
+def test_blank_column_headers_from_bytes() -> None:
+    csv_bytes = (
+        b"TIME,NL,,NT\r\n"
+        b"12/04/2025 07:00,1,99,2\r\n"
+    ).replace(b"\r\n", b"\n")
+    issues = _blank_column_headers_from_bytes(csv_bytes)
+    assert len(issues) == 1
+    assert issues[0]["column"] == "(blank)"
+    assert issues[0]["line"] == 1
+    assert "not plotted" in issues[0]["detail"].lower() or "between named" in issues[0]["detail"].lower()
+
+
+def test_validate_job_trans_api_model_declares_blank_column_headers() -> None:
+    """DB Check response must declare blank_column_headers or Pydantic strips them."""
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[3] / "app" / "routers" / "upload.py"
+    text = src.read_text(encoding="utf-8")
+    assert "blank_column_headers: list[JobTransIssueItem]" in text
 
 
 def test_ensure_project_insert_is_concurrency_safe() -> None:

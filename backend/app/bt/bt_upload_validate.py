@@ -8,6 +8,7 @@ import csv
 from pathlib import Path
 
 from app.bt.bt_parse import (
+    find_blank_column_header_issues,
     find_non_numeric_count_cells,
     find_unparseable_time_rows,
     parse_csv_for_plot,
@@ -37,15 +38,15 @@ def invalid_time_format_warnings(file_bytes: bytes) -> list[str]:
     if not rows:
         return []
 
-    samples = [
-        f"line {row['line']}: {row['time']}"
-        for row in rows[:_MAX_REPORTED_TIME_ROWS]
-        if str(row.get("time") or "").strip()
-    ]
+    samples: list[str] = []
+    for row in rows[:_MAX_REPORTED_TIME_ROWS]:
+        line = row.get("line")
+        time_val = str(row.get("time") or "").strip() or "(blank)"
+        samples.append(f"line {line}: {time_val}")
     more = len(rows) - len(samples)
     suffix = f" (+{more} more)" if more > 0 else ""
     return [
-        f"{len(rows)} row(s) have an invalid TIME format and will not be stored "
+        f"{len(rows)} row(s) have an invalid or missing TIME value and will not be stored "
         f"in the database — {', '.join(samples)}{suffix}."
     ]
 
@@ -84,9 +85,34 @@ def non_numeric_count_warnings(file_bytes: bytes) -> list[str]:
     return warnings
 
 
+def blank_column_header_warnings(file_bytes: bytes) -> list[str]:
+    """Warn about blank TIME-row headers that still carry count data (skipped on plot)."""
+    try:
+        issues = find_blank_column_header_issues(file_bytes)
+    except (UnicodeDecodeError, csv.Error):
+        return []
+    if not issues:
+        return []
+
+    samples = [
+        f"line {item['line']}: {item.get('detail') or 'blank header'}"
+        for item in issues[:_MAX_REPORTED_COUNT_CELLS]
+    ]
+    more = len(issues) - len(samples)
+    suffix = f" (+{more} more)" if more > 0 else ""
+    return [
+        f"{len(issues)} blank column header(s) have count values that will not be stored "
+        f"in the database — {'; '.join(samples)}{suffix}."
+    ]
+
+
 def upload_content_warnings(file_bytes: bytes) -> list[str]:
     """Non-blocking findings for data the plot silently drops."""
-    return [*invalid_time_format_warnings(file_bytes), *non_numeric_count_warnings(file_bytes)]
+    return [
+        *invalid_time_format_warnings(file_bytes),
+        *non_numeric_count_warnings(file_bytes),
+        *blank_column_header_warnings(file_bytes),
+    ]
 
 
 def validate_manual_count_csv_bytes(
