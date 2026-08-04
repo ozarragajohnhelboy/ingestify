@@ -11,6 +11,15 @@ if ($LASTEXITCODE -ne 0) {
   exit 1
 }
 
+$cargo = Get-Command cargo -ErrorAction SilentlyContinue
+if ($cargo) {
+  Write-Host "Running Rust ingest-worker unit tests (cargo test)..." -ForegroundColor Cyan
+  & cargo test --manifest-path (Join-Path $PWD "rust-ingest\Cargo.toml")
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} else {
+  Write-Host "cargo not found — skipping direct Rust unit tests (pytest will skip tests/rust_ingest)." -ForegroundColor Yellow
+}
+
 Write-Host "Running pytest with coverage (70% minimum)..." -ForegroundColor Cyan
 python -m pytest @args
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

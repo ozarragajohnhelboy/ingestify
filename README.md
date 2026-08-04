@@ -96,7 +96,7 @@ python -m pytest
 python scripts/coverage_report.py
 ```
 
-Helper scripts:
+Helper scripts (also run Rust `ingest-worker` unit tests when `cargo` is installed):
 
 ```bash
 ./scripts/run_tests.sh
@@ -105,6 +105,9 @@ Helper scripts:
 ```powershell
 .\scripts\run_tests.ps1
 ```
+
+Rust crate tests live in `backend/rust-ingest` (`cargo test --manifest-path rust-ingest/Cargo.toml`).
+`tests/rust_ingest/test_rust_unit.py` invokes the same suite from pytest and skips if `cargo` is missing.
 
 The backend coverage helper enforces the repo's 87% gate for the unit-tested business-logic scope.
 
