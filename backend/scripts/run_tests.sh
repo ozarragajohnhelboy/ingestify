@@ -11,6 +11,13 @@ if ! python -c "import pytest_cov" 2>/dev/null; then
   exit 1
 fi
 
+if command -v cargo >/dev/null 2>&1; then
+  echo "Running Rust ingest-worker unit tests (cargo test)..."
+  cargo test --manifest-path rust-ingest/Cargo.toml
+else
+  echo "cargo not found — skipping direct Rust unit tests (pytest will skip tests/rust_ingest)."
+fi
+
 echo "Running pytest with coverage (70% minimum)..."
 python -m pytest "$@"
 

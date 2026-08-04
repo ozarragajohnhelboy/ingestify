@@ -468,3 +468,244 @@ fn sha256_hex(raw: &[u8]) -> String {
     hasher.update(raw);
     format!("{:x}", hasher.finalize())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ciborium::value::Value as Cbor;
+
+    fn map_entries(pairs: Vec<(&str, Cbor)>) -> Cbor {
+        Cbor::Map(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (Cbor::Text(k.to_string()), v))
+                .collect(),
+        )
+    }
+
+    fn encode_cbor(value: &Cbor) -> Vec<u8> {
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(value, &mut buf).expect("encode cbor");
+        buf
+    }
+
+    #[test]
+    fn looks_like_cbor_map_rejects_json_and_empty() {
+        assert!(!looks_like_cbor_map(b""));
+        assert!(!looks_like_cbor_map(b"   "));
+        assert!(!looks_like_cbor_map(b"{\"zones\":[]}"));
+        assert!(!looks_like_cbor_map(b"[1,2,3]"));
+    }
+
+    #[test]
+    fn looks_like_cbor_map_accepts_encoded_map() {
+        let raw = encode_cbor(&map_entries(vec![("zones", Cbor::Array(vec![]))]));
+        assert!(looks_like_cbor_map(&raw));
+    }
+
+    #[test]
+    fn parse_structured_trj_returns_none_for_non_cbor() {
+        let result = parse_structured_trj(
+            b"{\"zones\":[]}",
+            "file.trj",
+            Uuid::nil(),
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            "tester",
+        )
+        .expect("parse should not error");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn parse_structured_trj_returns_none_without_zones() {
+        let raw = encode_cbor(&map_entries(vec![("meta", Cbor::Text("x".into()))]));
+        let result = parse_structured_trj(
+            &raw,
+            "file.trj",
+            Uuid::nil(),
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            "tester",
+        )
+        .expect("parse should not error");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn parse_structured_trj_builds_job_and_object_rows() {
+        let vehicle_id = Uuid::new_v4();
+        let loc_id = Uuid::new_v4();
+        let mut vehicle_map = HashMap::new();
+        vehicle_map.insert("CAR".to_string(), vehicle_id);
+
+        let trajectory = map_entries(vec![
+            ("start_frame", Cbor::Integer(0.into())),
+            ("end_frame", Cbor::Integer(750.into())), // 30s @ 25fps
+            ("entry_name", Cbor::Text("N".into())),
+            ("exit_name", Cbor::Text("S".into())),
+            ("speed", Cbor::Float(42.5)),
+            ("lane_idx", Cbor::Integer(1.into())),
+            ("types", Cbor::Array(vec![Cbor::Text("car".into()), Cbor::Text("car".into())])),
+            ("confs", Cbor::Array(vec![Cbor::Float(0.9)])),
+            ("tracklets", Cbor::Array(vec![Cbor::Null, Cbor::Null])),
+            ("wheels", Cbor::Integer(4.into())),
+            ("extra_keep", Cbor::Text("payload".into())),
+        ]);
+        let zone = map_entries(vec![("trajectories", Cbor::Array(vec![trajectory]))]);
+        let root = map_entries(vec![("zones", Cbor::Array(vec![zone]))]);
+        let raw = encode_cbor(&root);
+
+        let parsed = parse_structured_trj(
+            &raw,
+            "cam_20240115_103000.trj",
+            Uuid::nil(),
+            Some(loc_id),
+            &HashMap::new(),
+            &vehicle_map,
+            "tester",
+        )
+        .expect("parse ok")
+        .expect("structured trj");
+
+        assert_eq!(parsed.trajectory_count, 1);
+        assert_eq!(parsed.job_rows.len(), 1);
+        assert_eq!(parsed.object_rows.len(), 1); // unique type tokens → one "car"
+        assert_eq!(parsed.file_size_bytes, raw.len() as i64);
+        assert_eq!(parsed.file_hash, sha256_hex(&raw));
+
+        let job = &parsed.job_rows[0];
+        assert_eq!(job.zone_index, Some(0));
+        assert_eq!(job.trajectory_index, Some(0));
+        assert_eq!(job.sequence_index, Some(0));
+        assert_eq!(job.start_frame, Some(0));
+        assert_eq!(job.end_frame, Some(750));
+        assert_eq!(job.lane, Some(1));
+        assert_eq!(job.track_points_count, Some(2));
+        assert_eq!(job.wheel_records_count, Some(4));
+        assert_eq!(job.loc_id, Some(loc_id));
+        assert_eq!(job.created_by, "tester");
+        // 10:30:00 + 30s = 10:30:30 → floor to 15min = 10:30:00
+        assert_eq!(
+            job.interval_start,
+            Some(NaiveDateTime::parse_from_str("2024-01-15 10:30:00", "%Y-%m-%d %H:%M:%S").unwrap())
+        );
+        let payload = job.payload.as_deref().expect("payload kept extra keys");
+        assert!(payload.contains("extra_keep"));
+        assert!(!payload.contains("entry_name"));
+
+        let obj = &parsed.object_rows[0];
+        assert_eq!(obj.movement.as_deref(), Some("ST"));
+        assert_eq!(obj.types.as_deref(), Some("car"));
+        assert_eq!(obj.vehicle_type_id, Some(vehicle_id));
+        assert_eq!(obj.confidence_value, Some(0.9));
+        assert_eq!(obj.count_value, Some(1));
+        assert_eq!(obj.speed, Some(42.5));
+    }
+
+    #[test]
+    fn parse_structured_trj_splits_multiple_type_tokens() {
+        let trajectory = map_entries(vec![
+            ("entry_name", Cbor::Text("E".into())),
+            ("exit_name", Cbor::Text("W".into())),
+            (
+                "types",
+                Cbor::Array(vec![Cbor::Text("car".into()), Cbor::Text("truck".into())]),
+            ),
+            (
+                "confs",
+                Cbor::Array(vec![Cbor::Float(0.8), Cbor::Float(0.7)]),
+            ),
+        ]);
+        let zone = map_entries(vec![("trajectories", Cbor::Array(vec![trajectory]))]);
+        let raw = encode_cbor(&map_entries(vec![("zones", Cbor::Array(vec![zone]))]));
+
+        let parsed = parse_structured_trj(
+            &raw,
+            "x.trj",
+            Uuid::nil(),
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            "u",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(parsed.object_rows.len(), 2);
+        assert_eq!(parsed.object_rows[0].types.as_deref(), Some("car"));
+        assert_eq!(parsed.object_rows[0].confidence_value, Some(0.8));
+        assert_eq!(parsed.object_rows[0].movement.as_deref(), Some("WT"));
+        assert_eq!(parsed.object_rows[1].types.as_deref(), Some("truck"));
+        assert_eq!(parsed.object_rows[1].confidence_value, Some(0.7));
+    }
+
+    #[test]
+    fn movement_code_covers_turns_and_unknown() {
+        assert_eq!(movement_code(Some("N"), Some("S")).as_deref(), Some("ST"));
+        assert_eq!(movement_code(Some("n"), Some("e")).as_deref(), Some("NL"));
+        assert_eq!(movement_code(Some("W"), Some("W")).as_deref(), Some("WU"));
+        assert_eq!(movement_code(Some("X"), Some("Y")), None);
+        assert_eq!(movement_code(None, Some("S")), None);
+    }
+
+    #[test]
+    fn parse_start_datetime_from_filename_reads_embedded_stamp() {
+        let dt = parse_start_datetime_from_filename(r"C:\data\site_20240301_081530_cam.trj");
+        assert_eq!(
+            dt,
+            Some(NaiveDateTime::parse_from_str("2024-03-01 08:15:30", "%Y-%m-%d %H:%M:%S").unwrap())
+        );
+        assert!(parse_start_datetime_from_filename("no-stamp.trj").is_none());
+    }
+
+    #[test]
+    fn interval_start_floors_to_fifteen_minutes() {
+        let start = NaiveDateTime::parse_from_str("2024-01-01 10:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        // 20 minutes of frames @ 25fps = 30_000 frames → 10:20 → floor 10:15
+        let got = interval_start(Some(start), Some(0), Some(30_000));
+        assert_eq!(
+            got,
+            Some(NaiveDateTime::parse_from_str("2024-01-01 10:15:00", "%Y-%m-%d %H:%M:%S").unwrap())
+        );
+        assert!(interval_start(None, Some(1), Some(2)).is_none());
+    }
+
+    #[test]
+    fn confidence_for_index_handles_broadcast_and_mismatch() {
+        assert_eq!(confidence_for_index(&[], 0, 1), None);
+        assert_eq!(confidence_for_index(&[0.5], 0, 1), Some(0.5));
+        assert_eq!(confidence_for_index(&[0.5], 1, 2), Some(0.5)); // single value broadcasts
+        assert_eq!(confidence_for_index(&[0.1, 0.2], 1, 2), Some(0.2));
+        assert_eq!(confidence_for_index(&[0.1, 0.2], 2, 3), None);
+    }
+
+    #[test]
+    fn clean_job_payload_json_strips_column_keys() {
+        let cleaned = clean_job_payload_json(serde_json::json!({
+            "entry_name": "N",
+            "types": "car",
+            "keep_me": 1
+        }))
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&cleaned).unwrap();
+        assert_eq!(value, serde_json::json!({"keep_me": 1}));
+        assert!(clean_job_payload_json(serde_json::json!({"entry_name": "N"})).is_none());
+    }
+
+    #[test]
+    fn cbor_to_json_preserves_tags_and_binary_placeholder() {
+        let tagged = Cbor::Tag(1, Box::new(Cbor::Text("inner".into())));
+        assert_eq!(
+            cbor_to_json(&tagged),
+            serde_json::json!({"__cbor_tag__": 1, "__value__": "inner"})
+        );
+        let binary = Cbor::Bytes(vec![0xff, 0xfe]);
+        assert_eq!(
+            cbor_to_json(&binary),
+            serde_json::Value::String("<binary:2bytes>".into())
+        );
+    }
+}
