@@ -22,13 +22,13 @@ class LegacyParseAdapter:
     min_confidence = 0.25
 
     def matches(self, workbook: RawWorkbook) -> float:
-        if workbook.payload is None:
-            return 0.0
+        # Detect-only workbooks intentionally omit payload to prevent full-file reparse.
+        # Excel/CSV can still be fingerprinted from normalized sheets.
         if workbook.source_kind == "text":
-            return 0.45
+            return 0.45 if workbook.payload is not None or workbook.sheets else 0.0
         # Low score so any matching config plugin wins detection
         if workbook.source_kind in {"csv", "excel"}:
-            return 0.30
+            return 0.30 if workbook.sheets else 0.0
         return 0.0
 
     def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:

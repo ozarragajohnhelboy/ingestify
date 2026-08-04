@@ -48,11 +48,14 @@ def _expand_counts_row(
     row: dict[str, Any],
     *,
     default_metric: str = "Volume Count",
-    default_class: str = "Auto",
+    default_class: str | None = None,
     default_worksheet: str | None = None,
     source_file: str | None = None,
+    default_timestamp: datetime | None = None,
 ) -> list[CountObservation]:
     ts = _parse_ts(row.get("interval") or row.get("obs_timestamp"))
+    if ts is None:
+        ts = _timestamp_from_period(row.get("period"), default_timestamp)
     if ts is None:
         return []
     worksheet = _row_worksheet(row, default=default_worksheet)
@@ -63,6 +66,7 @@ def _expand_counts_row(
             val = _dec(raw)
             if val is None:
                 continue
+            # Volume / movement maps (PRN volume, Traffix, …) are not vehicle-typed.
             out.append(
                 CountObservation(
                     obs_timestamp=ts,
@@ -134,18 +138,33 @@ def _expand_counts_row(
     movement = row.get("movement") or row.get("movement_code")
     count = _dec(row.get("count") or row.get("value"))
     if count is not None:
+        class_code = row.get("class_code") if row.get("class_code") not in (None, "") else default_class
         out.append(
             CountObservation(
                 obs_timestamp=ts,
                 value=count,
                 movement_code=str(movement).upper() if movement else None,
-                class_code=str(row.get("class_code") or default_class),
+                class_code=str(class_code) if class_code else None,
                 metric_name=str(row.get("metric_name") or default_metric),
                 worksheet=worksheet,
                 source_file=source_file,
             )
         )
     return out
+
+
+_PERIOD_HOUR = {"AM": 8, "NOON": 12, "MD": 12, "PM": 17}
+
+
+def _timestamp_from_period(period: Any, base: datetime | None = None) -> datetime | None:
+    key = str(period or "").strip().upper()
+    if not key:
+        return None
+    hour = _PERIOD_HOUR.get(key)
+    if hour is None:
+        return None
+    day = base.date() if isinstance(base, datetime) else datetime.today().date()
+    return datetime.combine(day, datetime.min.time()).replace(hour=hour)
 
 
 def _summary_defaults(parsed: ParsedDeliverable) -> tuple[str | None, str | None]:
@@ -162,12 +181,27 @@ def _summary_defaults(parsed: ParsedDeliverable) -> tuple[str | None, str | None
 def _from_parse_rows(parsed: ParsedDeliverable) -> list[CountObservation]:
     summary = parsed.parse_summary or {}
     default_ws, source_file = _summary_defaults(parsed)
+    default_ts = parsed.study_date if isinstance(parsed.study_date, datetime) else None
+    if default_ts is None and summary.get("period"):
+        default_ts = _timestamp_from_period(summary.get("period"))
+    # Class PRN / class metrocount use class_counts → FHWA. Volume PRN must not get Auto.
+    kind = str(summary.get("kind") or "").strip().lower()
+    fmt = str(summary.get("format") or "").strip().lower()
+    is_class_prn = kind == "class" or fmt.endswith("_class") or "class" in fmt
+    default_metric = "Class Count" if is_class_prn else "Volume Count"
     rows = summary.get("rows") or []
     observations: list[CountObservation] = []
     for row in rows:
         if isinstance(row, dict):
             observations.extend(
-                _expand_counts_row(row, default_worksheet=default_ws, source_file=source_file)
+                _expand_counts_row(
+                    row,
+                    default_metric=default_metric,
+                    default_class=None,
+                    default_worksheet=default_ws,
+                    source_file=source_file,
+                    default_timestamp=default_ts,
+                )
             )
     return observations
 

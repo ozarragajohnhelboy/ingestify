@@ -369,6 +369,198 @@ def test_nycdot_peds_grid_parses_all_worksheets() -> None:
     assert dataset.observations[0].obs_timestamp == datetime(2025, 6, 10, 7, 0)
 
 
+def test_nycdot_bikes_ebikes_grid_detects_and_extracts() -> None:
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.ingest.extractors.adapters.nycdot_grid import (
+        NycdotBikesEbikesGridAdapter,
+        NycdotTmcGridAdapter,
+    )
+    from app.ingest.pipeline import IngestPipeline
+    from app.ingest.extractors.registry import ExtractorRegistry
+    from app.ingest.readers import ExcelReader, ReaderRegistry
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "162041 Weekend"
+    ws.append(["Version: ", 1])
+    ws.append(["Count Type:", "PEDESTRIAN"])
+    ws.append(["Segment ID: ", 72566])
+    ws.append(["Location1 (N/S):", "Amsterdam Ave"])
+    ws.append(["Location2 (E/W):", "High Bridge Park"])
+    ws.append(["Borough Code:", 1])
+    ws.append(["Start Date:", "9/13/2025"])
+    ws.append(["Start Time:", time(7, 0)])
+    ws.append(["Interval (min):", "15 MIN"])
+    for _ in range(20):
+        ws.append([])
+    ws.append([None, None, "DIR", None, 1, 2, 3, 4])
+    ws.append(["From", "To", "Class", "Sub-Class", 10, 20, 30, 40])
+    ws.append([time(7, 0), time(7, 15), "Bicycles", "Spandex", 1, 0, 2, 0])
+    ws.append([None, None, None, "Streetwear", 0, 1, 0, 3])
+    ws.append([None, None, "E-Bikes", "E-Spandex", 0, 0, 1, 0])
+    ws.append([None, None, "PEDS", "Walker", 2, 0, 0, 1])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    payload = buf.getvalue()
+
+    detect_wb = ExcelReader().read_for_detect("25-360169 - 162041 Weekend.xlsx", payload)
+    bikes = NycdotBikesEbikesGridAdapter()
+    tmc = NycdotTmcGridAdapter()
+    assert bikes.matches(detect_wb) >= 0.85
+    assert tmc.matches(detect_wb) == 0.0
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    detected = pipeline.detect(
+        detect_wb,
+        extractor_hints=["nycdot_bikes_ebikes_grid"],
+        strict_hints=True,
+    )
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "nycdot_bikes_ebikes_grid"
+    assert detected["deliv_type_name"] == "Bikes and Peds"
+
+    full_wb = ExcelReader().read("25-360169 - 162041 Weekend.xlsx", payload)
+    dataset = bikes.extract(full_wb, project_hint="25-360169")
+    assert dataset.metadata.deliverable_type == "Bikes and Peds"
+    assert dataset.metadata.segment_id == "72566"
+    assert dataset.row_count > 0
+    classes = {o.vehicle_class for o in dataset.observations}
+    assert any("Bicycles" in c for c in classes)
+    assert any("E-Bikes" in c for c in classes)
+    assert any("PEDS" in c for c in classes)
+    assert dataset.observations[0].obs_timestamp == datetime(2025, 9, 13, 7, 0)
+
+
+def test_detect_hint_miss_suggests_nearest_usable_parser(monkeypatch) -> None:
+    """Wrong study hints should fall back to the nearest high-confidence parser, not asset."""
+    from unittest.mock import MagicMock
+
+    from app.services import deliverable_store
+
+    calls: list[dict] = []
+
+    class FakePipeline:
+        def read(self, *_a, **_k):
+            from app.ingest.readers import RawWorkbook, TableSheet
+
+            return RawWorkbook(
+                sheets=[TableSheet(name="S", headers=["NL", "NT"], rows=[])],
+                source_kind="excel",
+                filename="tmc.xlsx",
+            )
+
+        def detect(self, *_a, **kwargs):
+            calls.append(dict(kwargs))
+            if kwargs.get("strict_hints"):
+                return {"ok": False, "error": "No matching deliverable extractor for table structure."}
+            return {
+                "ok": True,
+                "extractor_id": "nds_tmc",
+                "deliv_type_name": "Turning Movement Count",
+                "confidence": 0.88,
+                "parsed_format": "excel",
+                "candidates": [
+                    {
+                        "extractor_id": "nds_tmc",
+                        "confidence": 0.88,
+                        "deliverable_type": "Turning Movement Count",
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(deliverable_store, "get_pipeline", lambda **_: FakePipeline())
+    rows = deliverable_store.detect_deliverable_files(
+        MagicMock(),
+        project_code="PRJ-1",
+        files=[("tmc.xlsx", b"PK\x03\x04fake")],
+        extractor_hints=[["class_channel_wide"]],
+    )
+    assert rows[0]["ok"] is True
+    assert rows[0]["file_role"] == "primary"
+    assert rows[0]["extractor_id"] == "nds_tmc"
+    assert rows[0]["deliv_type_name"] == "Turning Movement Count"
+    assert any(call.get("strict_hints") for call in calls)
+    assert any(not call.get("strict_hints") and not call.get("fast_rank") for call in calls)
+
+
+def test_detect_low_confidence_becomes_supporting_file(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.services import deliverable_store
+
+    class FakePipeline:
+        def read(self, *_a, **_k):
+            from app.ingest.readers import RawWorkbook, TableSheet
+
+            return RawWorkbook(
+                sheets=[TableSheet(name="S", headers=["a"], rows=[])],
+                source_kind="excel",
+                filename="x.xlsx",
+            )
+
+        def detect(self, *_a, **_k):
+            return {
+                "ok": True,
+                "extractor_id": "manual_template",
+                "deliv_type_name": "Other Final Deliverable",
+                "confidence": 0.2,
+                "parsed_format": "excel",
+                "candidates": [
+                    {
+                        "extractor_id": "manual_template",
+                        "confidence": 0.2,
+                        "deliverable_type": "Other Final Deliverable",
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(deliverable_store, "get_pipeline", lambda **_: FakePipeline())
+    rows = deliverable_store.detect_deliverable_files(
+        MagicMock(),
+        project_code="PRJ-1",
+        files=[("odd.xlsx", b"PK\x03\x04fake")],
+    )
+    assert rows[0]["ok"] is True
+    assert rows[0]["file_role"] == "asset"
+    assert rows[0]["deliv_type_name"] == "Supporting file"
+    assert "too low" in (rows[0].get("detect_note") or "").lower()
+
+
+def test_detect_unmatched_xlsx_is_supporting_file(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.services import deliverable_store
+
+    class FakePipeline:
+        def read(self, *_a, **_k):
+            from app.ingest.readers import RawWorkbook, TableSheet
+
+            return RawWorkbook(
+                sheets=[TableSheet(name="S", headers=["a"], rows=[])],
+                source_kind="excel",
+                filename="x.xlsx",
+            )
+
+        def detect(self, *_a, **_k):
+            return {"ok": False, "error": "No matching deliverable extractor for table structure."}
+
+    monkeypatch.setattr(deliverable_store, "get_pipeline", lambda **_: FakePipeline())
+    rows = deliverable_store.detect_deliverable_files(
+        MagicMock(),
+        project_code="PRJ-1",
+        files=[("counts.xlsx", b"PK\x03\x04fake")],
+    )
+    assert rows[0]["ok"] is True
+    assert rows[0]["file_role"] == "asset"
+    assert rows[0]["deliv_type_name"] == "Supporting file"
+    assert rows[0]["extractor_id"] == "project_asset"
+    assert "supporting file" in (rows[0].get("detect_note") or "").lower()
+
+
 def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:
     """NDS ALG workbooks mix NL/NT tabs with NORTH LEG ped tabs (often hidden)."""
     from datetime import datetime, time

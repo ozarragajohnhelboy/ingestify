@@ -1,14 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  allStudyTypeGroups,
   deliverableStudyTypeCascaderLabel,
-  deliverableStudyTypeLeafLabel,
-  deliverableStudyTypesForProjectStudy,
-  getDeliverableStudyType,
-  regionGroupsForProjectStudy,
-  STUDY_TYPE_TOP_FOLDERS,
-  studyTypesForProjectType,
-  studyTypeTopFolderForId,
+  resolveStudyGroupName,
 } from "../lib/deliverableStudyTypes.js";
 
 function ChevronDown({ className = "" }) {
@@ -23,24 +18,9 @@ function ChevronDown({ className = "" }) {
   );
 }
 
-function PickerColumn({ title, children, emptyLabel = "Select a parent option" }) {
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="shrink-0 border-b border-slate-200 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-700 dark:text-slate-400">
-        {title}
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-1">
-        {children || (
-          <p className="px-2 py-6 text-center text-sm text-slate-500 dark:text-slate-400">{emptyLabel}</p>
-        )}
-      </div>
-    </div>
-  );
-}
-
 /**
- * Hierarchical study picker: Project Type › Study type › Region.
- * Opens a full-screen portal dialog with three columns visible at once.
+ * Study type picker — select a study name only.
+ * On upload, detect auto-picks the matching parser within that study's group.
  */
 export function DeliverableStudyTypeSelect({
   studyTypeId,
@@ -48,25 +28,23 @@ export function DeliverableStudyTypeSelect({
   inputCls,
   labelMutedCls,
   disabled = false,
-  topFolders = STUDY_TYPE_TOP_FOLDERS,
   layout = "stacked",
 }) {
   const listboxId = useId();
   const rootRef = useRef(null);
   const dialogRef = useRef(null);
   const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
 
-  const selectedRow = useMemo(() => getDeliverableStudyType(studyTypeId), [studyTypeId]);
-  const derivedProjectType = studyTypeTopFolderForId(studyTypeId);
+  const groups = useMemo(() => allStudyTypeGroups(), []);
+  const selectedStudy = resolveStudyGroupName(studyTypeId);
+  const triggerLabel = selectedStudy ? deliverableStudyTypeCascaderLabel(selectedStudy) : "";
 
-  const [activeProjectType, setActiveProjectType] = useState(derivedProjectType || topFolders[0] || "");
-  const [activeStudy, setActiveStudy] = useState(selectedRow?.study || "");
-
-  useEffect(() => {
-    if (!open) return;
-    setActiveProjectType(derivedProjectType || topFolders[0] || "");
-    setActiveStudy(selectedRow?.study || "");
-  }, [open, derivedProjectType, selectedRow?.study, topFolders]);
+  const filtered = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return groups;
+    return groups.filter((group) => group.study.toLowerCase().includes(q));
+  }, [filter, groups]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -82,49 +60,17 @@ export function DeliverableStudyTypeSelect({
     };
   }, [open]);
 
-  const studyOptions = useMemo(
-    () => (activeProjectType ? studyTypesForProjectType(activeProjectType) : []),
-    [activeProjectType]
-  );
-
-  const peers = useMemo(() => {
-    if (!activeProjectType || !activeStudy) return [];
-    return deliverableStudyTypesForProjectStudy(activeProjectType, activeStudy);
-  }, [activeProjectType, activeStudy]);
-
-  const regionGroups = useMemo(() => {
-    if (!activeProjectType || !activeStudy) return [];
-    return regionGroupsForProjectStudy(activeProjectType, activeStudy);
-  }, [activeProjectType, activeStudy]);
+  useEffect(() => {
+    if (!open) setFilter("");
+  }, [open]);
 
   const labelCls = `mb-1 block text-[10px] font-semibold uppercase tracking-wider ${labelMutedCls}`;
   const itemCls =
-    "flex w-full items-center rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-slate-100 dark:hover:bg-slate-800";
-  const activeItemCls = "bg-blue-50 font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300";
-  const selectedItemCls = "bg-slate-100 dark:bg-slate-800";
-  const triggerLabel = selectedRow ? deliverableStudyTypeCascaderLabel(studyTypeId) : "";
-
-  const pickProjectType = (projectType) => {
-    setActiveProjectType(projectType);
-    const studies = studyTypesForProjectType(projectType);
-    const stillValid = studies.some((entry) => entry.study === activeStudy);
-    if (!stillValid) {
-      setActiveStudy(studies[0]?.study || "");
-    }
-  };
+    "flex w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-slate-100 dark:hover:bg-slate-800";
+  const selectedItemCls = "bg-blue-50 font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300";
 
   const pickStudy = (study) => {
-    const rows = deliverableStudyTypesForProjectStudy(activeProjectType, study);
-    if (rows.length === 1) {
-      onStudyTypeChange(rows[0].id);
-      setOpen(false);
-      return;
-    }
-    setActiveStudy(study);
-  };
-
-  const pickLeaf = (id) => {
-    onStudyTypeChange(id);
+    onStudyTypeChange(study);
     setOpen(false);
   };
 
@@ -134,7 +80,7 @@ export function DeliverableStudyTypeSelect({
           <button
             type="button"
             className="absolute inset-0 bg-slate-950/50 backdrop-blur-[1px]"
-            aria-label="Close study configuration picker"
+            aria-label="Close study type picker"
             onClick={() => setOpen(false)}
           />
           <div
@@ -142,16 +88,16 @@ export function DeliverableStudyTypeSelect({
             role="dialog"
             aria-modal="true"
             aria-labelledby={`${listboxId}-dialog-title`}
-            className="relative z-[1] flex w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+            className="relative z-[1] flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
             style={{ maxHeight: "min(85vh, 36rem)" }}
           >
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-700">
               <div>
                 <h3 id={`${listboxId}-dialog-title`} className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Choose study configuration
+                  Choose study type
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Project type, study type, and region — all in one view
+                  The matching parser is detected automatically from the file
                 </p>
               </div>
               <button
@@ -163,81 +109,43 @@ export function DeliverableStudyTypeSelect({
               </button>
             </div>
 
-            <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200 dark:divide-slate-700 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-              <PickerColumn title="Project type">
-                {topFolders.map((projectType) => {
-                  const active = activeProjectType === projectType;
+            <div className="shrink-0 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
+              <input
+                type="search"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="Filter study types…"
+                className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 dark:border-slate-600 dark:bg-slate-950 dark:focus:ring-blue-950"
+                autoFocus
+              />
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-1">
+              {filtered.length ? (
+                filtered.map((group) => {
+                  const selected = group.study === selectedStudy;
+                  const parserCount = group.parserIds.length;
                   return (
                     <button
-                      key={projectType}
+                      key={group.study}
                       type="button"
-                      className={`${itemCls} ${active ? activeItemCls : ""}`}
-                      onClick={() => pickProjectType(projectType)}
+                      className={`${itemCls} ${selected ? selectedItemCls : ""}`}
+                      onClick={() => pickStudy(group.study)}
                     >
-                      <span className="truncate">{projectType}</span>
+                      <span className="truncate">{group.study}</span>
+                      {parserCount > 1 ? (
+                        <span className="shrink-0 text-[10px] tabular-nums uppercase tracking-wide text-slate-400">
+                          auto · {parserCount}
+                        </span>
+                      ) : null}
                     </button>
                   );
-                })}
-              </PickerColumn>
-
-              <PickerColumn
-                title="Study type"
-                emptyLabel={activeProjectType ? "No study types" : "Choose a project type"}
-              >
-                {activeProjectType
-                  ? studyOptions.map(({ study, options }) => {
-                      const active = activeStudy === study;
-                      const singleLeaf = options.length === 1;
-                      return (
-                        <button
-                          key={study}
-                          type="button"
-                          className={`${itemCls} ${active ? activeItemCls : ""}`}
-                          onClick={() => pickStudy(study)}
-                        >
-                          <span className="truncate">{study}</span>
-                          {singleLeaf ? (
-                            <span className="ml-2 shrink-0 text-[10px] uppercase tracking-wide text-slate-400">
-                              1 option
-                            </span>
-                          ) : (
-                            <span className="ml-2 shrink-0 text-[10px] tabular-nums text-slate-400">
-                              {options.length}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })
-                  : null}
-              </PickerColumn>
-
-              <PickerColumn
-                title="Region"
-                emptyLabel={
-                  activeProjectType && activeStudy
-                    ? peers.length <= 1
-                      ? "This study type has only one configuration"
-                      : "No regions"
-                    : "Choose a study type"
-                }
-              >
-                {activeProjectType && activeStudy && peers.length > 1
-                  ? regionGroups.flatMap((group) => group.options).map((row) => {
-                      const leafLabel = deliverableStudyTypeLeafLabel(row, peers);
-                      const selected = row.id === studyTypeId;
-                      return (
-                        <button
-                          key={row.id}
-                          type="button"
-                          className={`${itemCls} ${selected ? selectedItemCls : ""}`}
-                          onClick={() => pickLeaf(row.id)}
-                        >
-                          <span className="truncate">{leafLabel}</span>
-                        </button>
-                      );
-                    })
-                  : null}
-              </PickerColumn>
+                })
+              ) : (
+                <p className="px-2 py-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                  No matching study types
+                </p>
+              )}
             </div>
           </div>
         </div>,
@@ -248,7 +156,7 @@ export function DeliverableStudyTypeSelect({
   const field = (
     <div className="min-w-0" ref={rootRef}>
       <label className={labelCls} htmlFor={`${listboxId}-trigger`}>
-        Study configuration <span className="text-red-400">*</span>
+        Study type <span className="text-red-400">*</span>
       </label>
       <button
         id={`${listboxId}-trigger`}
@@ -262,7 +170,7 @@ export function DeliverableStudyTypeSelect({
         }}
       >
         <span className={`truncate ${triggerLabel ? "" : "opacity-60"}`}>
-          {triggerLabel || "Project type › Study type › Region"}
+          {triggerLabel || "Select study type"}
         </span>
         <ChevronDown />
       </button>

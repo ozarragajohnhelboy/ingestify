@@ -72,7 +72,7 @@ def test_parse_universal_template_with_project_header() -> None:
     assert observations[0].obs_timestamp == datetime(2025, 6, 10, 7, 0, 0)
 
 
-def test_detect_marks_pdf_as_project_asset() -> None:
+def test_detect_marks_pdf_as_supporting_file() -> None:
     db = MagicMock()
     rows = deliverable_store.detect_deliverable_files(
         db,
@@ -81,7 +81,7 @@ def test_detect_marks_pdf_as_project_asset() -> None:
     )
     assert rows[0]["ok"] is True
     assert rows[0]["file_role"] == "asset"
-    assert rows[0]["deliv_type_name"] == "Project Asset"
+    assert rows[0]["deliv_type_name"] == "Supporting file"
 
 
 def test_plot_stores_unparsed_txt_as_asset(monkeypatch) -> None:

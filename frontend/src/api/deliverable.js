@@ -22,16 +22,24 @@ export async function fetchDeliverableDimensions(requestId) {
 
 /**
  * @param {File[]} files
- * @param {{ project_code?: string }} options
+ * @param {{ project_code?: string, location_id?: string, extractor_hints?: Array<string | string[] | null> }} options
  * @param {string | undefined} requestId
  */
-export async function detectDeliverableFiles(files, { project_code = "", location_id = "" } = {}, requestId) {
+export async function detectDeliverableFiles(
+  files,
+  { project_code = "", location_id = "", extractor_hints = [] } = {},
+  requestId,
+  options = {}
+) {
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
   }
   if (location_id.trim()) {
     form.append("location_id", location_id.trim());
+  }
+  if (extractor_hints.length) {
+    form.append("extractor_hints", JSON.stringify(extractor_hints));
   }
   for (const file of files) {
     form.append("files", file, file.name);
@@ -42,8 +50,9 @@ export async function detectDeliverableFiles(files, { project_code = "", locatio
         ...correlationHeaders(requestId),
         "Content-Type": "multipart/form-data",
       },
-      // Fail fast so queue validation cannot hang the UI forever.
-      timeout: 30000,
+      // Fail fast — backend detect is capped; do not wait long enough to thrash the host.
+      timeout: options.timeoutMs ?? 25000,
+      signal: options.signal,
     });
     return data;
   } catch (err) {
@@ -81,8 +90,9 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
  * }} options
  * @param {string | undefined} requestId
  */
-export async function uploadDeliverableFiles(files, options = {}, requestId) {
+export async function uploadDeliverableFiles(files, options = {}, requestId, uploadOptions = {}) {
   const { project_code = "", location_id = "", file_overrides = [] } = options;
+  const { onUploadProgress } = uploadOptions;
   const form = new FormData();
   if (project_code.trim()) {
     form.append("project_code", project_code.trim());
@@ -94,13 +104,24 @@ export async function uploadDeliverableFiles(files, options = {}, requestId) {
   for (const file of files) {
     form.append("files", file, file.name);
   }
+  // Excel deliverables (e.g. NYCDOT Bikes Peds Custom) can take minutes to parse + load.
+  const fileCount = Math.max(1, files?.length || 1);
+  const timeoutMs = Math.min(600000, 180000 + fileCount * 60000);
   try {
     const { data } = await api.post("/deliverable/upload", form, {
       headers: {
         ...correlationHeaders(requestId),
         "Content-Type": "multipart/form-data",
       },
-      timeout: 120000,
+      timeout: timeoutMs,
+      onUploadProgress: onUploadProgress
+        ? (event) => {
+            onUploadProgress({
+              loaded: event.loaded ?? 0,
+              total: event.total ?? null,
+            });
+          }
+        : undefined,
     });
     return data;
   } catch (err) {

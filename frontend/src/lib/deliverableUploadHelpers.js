@@ -1,8 +1,14 @@
 import { isTrjIdInput, parseProjectInput } from "./uploadClassification.js";
 import { resolveDeliverableProjectRef } from "./uploadConstants.js";
 import {
+  DELIVERABLE_STUDY_TYPES,
+  allStudyTypeGroups,
+  catalogRowsForStudy,
   deliverableStudyTypeDelivTypeName,
   getDeliverableStudyType,
+  resolveCatalogRowForDetect,
+  resolveStudyGroupName,
+  studyGroupStoresAsAsset,
 } from "./deliverableStudyTypes.js";
 
 /** Compact TMC movements allowed on deliverable PRN plots. */
@@ -41,51 +47,249 @@ export const DELIVERABLE_PRN_MOVEMENT_OPTIONS = [
   ]},
 ];
 
-/** @deprecated Use deliverableStudyTypeDelivTypeName — kept for tests. */
-export const DELIVERABLE_PARSER_OPTIONS = [];
+/** User-facing label for files stored without count extraction. */
+export const SUPPORTING_FILE_LABEL = "Supporting file";
+const SUPPORTING_FILE_ALIASES = new Set(["supporting file", "project asset"]);
+
+function isSupportingFileLabel(value) {
+  return SUPPORTING_FILE_ALIASES.has(String(value || "").trim().toLowerCase());
+}
 
 /**
- * True when detected file type matches the user-selected study type.
- * @param {string | null | undefined} studyTypeId
+ * Match one catalog parser row against a detect result.
+ * @param {import("./deliverableStudyTypes.js").DeliverableStudyType} study
  * @param {string | null | undefined} detectedType
- * @param {{ ok?: boolean, file_role?: string } | null | undefined} [row]
+ * @param {{ ok?: boolean, file_role?: string, extractor_id?: string } | null | undefined} [row]
  */
-export function deliverableStudyTypeMatches(studyTypeId, detectedType, row = null) {
-  const study = getDeliverableStudyType(studyTypeId);
+function catalogRowMatchesDetect(study, detectedType, row = null) {
   if (!study) return false;
   if (row && row.ok === false) return false;
   const role = String(row?.file_role || "").trim().toLowerCase();
   const detected = String(detectedType || "").trim();
-  if (role === "asset" || !detected || detected.toLowerCase() === "project asset") {
+  const extractorId = String(row?.extractor_id || "").trim();
+
+  if (study.storeAsAsset || study.parserId === "project_asset") {
+    return role === "asset" || isSupportingFileLabel(detected) || extractorId === "project_asset";
+  }
+
+  if (role === "asset" || !detected || isSupportingFileLabel(detected)) {
     return false;
   }
-  const extractorId = String(row?.extractor_id || "").trim();
   if (extractorId && study.parserId && extractorId === study.parserId) {
-    return true;
+    // Shared parsers must also agree on deliverable type / study purpose.
+    if (study.parserId === "legacy_parse_adapter") {
+      const isTraffixRow = study.delivTypeName.toLowerCase() === "traffix";
+      const detectedIsTraffix = detected.toLowerCase().includes("traffix");
+      if (isTraffixRow === detectedIsTraffix) return true;
+    } else if (study.parserId === "nds_adt_speed") {
+      if (study.delivTypeName.toLowerCase() === detected.toLowerCase()) return true;
+    } else {
+      return true;
+    }
   }
-  // Custom bikes templates may detect as either contract_upload_bikes or bikes_peds_modes.
+
+  // Narrow sibling aliases only (do not cross Class ↔ Volume ↔ Speed / Parking variants).
   if (
     study.parserId === "contract_upload_bikes"
     && (extractorId === "contract_upload_bikes" || extractorId === "bikes_peds_modes")
   ) {
     return true;
   }
+  if (
+    (study.parserId === "prn_fixed_width" || study.parserId?.startsWith("prn_"))
+    && (extractorId === "prn_fixed_width" || extractorId.startsWith("prn_"))
+  ) {
+    return true;
+  }
+  if (
+    ["class_channel_wide", "nyc_vehicle_class"].includes(study.parserId)
+    && extractorId === "nds_class_bins"
+  ) {
+    return true;
+  }
+  if (
+    ["nds_speed_bin_15min", "atr_speed", "atr_speed_bins"].includes(study.parserId)
+    && ["nds_speed_bin_15min", "atr_speed", "atr_speed_bins"].includes(extractorId)
+  ) {
+    return true;
+  }
+  if (
+    ["nds_screenline_bikes_peds", "nys_dtbpi_intervals"].includes(study.parserId)
+    && ["nds_screenline_bikes_peds", "nys_dtbpi_intervals"].includes(extractorId)
+  ) {
+    return true;
+  }
+  if (
+    (study.parserId === "traffix_tmc" || study.parserId === "legacy_parse_adapter")
+    && (extractorId === "traffix_tmc" || extractorId === "legacy_parse_adapter")
+    && study.delivTypeName.toLowerCase() === "traffix"
+    && detected.toLowerCase().includes("traffix")
+  ) {
+    return true;
+  }
+  // Without extractor id, fall back to deliverable type label.
+  if (extractorId) return false;
   return study.delivTypeName.toLowerCase() === detected.toLowerCase();
+}
+
+/**
+ * True when detected file matches the selected study group (any parser in the group).
+ * `studyTypeId` may be a study name ("TMC") or legacy catalog id.
+ */
+export function deliverableStudyTypeMatches(studyTypeId, detectedType, row = null) {
+  const groupRows = catalogRowsForStudy(studyTypeId);
+  if (groupRows.length) {
+    return groupRows.some((study) => catalogRowMatchesDetect(study, detectedType, row));
+  }
+  const study = getDeliverableStudyType(studyTypeId);
+  return catalogRowMatchesDetect(study, detectedType, row);
+}
+
+/**
+ * Map a detect extractor id (+ optional deliv type) to a study group name.
+ */
+function studyNameForExtractor(extractorId, detectedType = "") {
+  const needle = String(extractorId || "").trim();
+  if (!needle || needle === "project_asset") return "";
+  const detectedLower = String(detectedType || "").trim().toLowerCase();
+
+  const candidates = DELIVERABLE_STUDY_TYPES.filter((study) => {
+    if (study.parserId === needle) return true;
+    if (needle === "bikes_peds_modes" && study.parserId === "contract_upload_bikes") return true;
+    if (needle === "nds_class_bins" && ["class_channel_wide", "nyc_vehicle_class"].includes(study.parserId)) {
+      return true;
+    }
+    if (
+      needle.startsWith("prn_")
+      && (study.parserId === "prn_fixed_width" || study.parserId?.startsWith("prn_"))
+    ) {
+      return true;
+    }
+    return false;
+  });
+  if (!candidates.length) return "";
+  if (candidates.length === 1) return candidates[0].study;
+
+  const byDeliv = candidates.filter(
+    (study) => study.delivTypeName.toLowerCase() === detectedLower
+  );
+  if (byDeliv.length === 1) return byDeliv[0].study;
+
+  if (needle === "legacy_parse_adapter" || needle === "traffix_tmc") {
+    const traffix = candidates.find((study) => study.delivTypeName.toLowerCase() === "traffix");
+    if (detectedLower.includes("traffix") && traffix) return traffix.study;
+    const county = candidates.find((study) => study.id === "ohio-may-county");
+    if (county && !detectedLower.includes("traffix")) return county.study;
+  }
+
+  if (needle === "nds_adt_speed") {
+    if (detectedLower.includes("speed")) {
+      const speed = candidates.find((study) => study.study === "Speed");
+      if (speed) return speed.study;
+    }
+    const volume = candidates.find((study) => study.study === "Volume");
+    if (volume) return volume.study;
+  }
+
+  return candidates[0].study;
+}
+
+/**
+ * Best study group name for a detect row (used when user picked the wrong type).
+ * Prefers the highest-confidence usable parser; Supporting file only when nothing
+ * can plot count data.
+ */
+export function suggestDeliverableStudyTypeId(detectRow) {
+  if (!detectRow || detectRow.ok === false) return "";
+
+  const role = String(detectRow.file_role || "").trim().toLowerCase();
+  const extractorId = String(detectRow.extractor_id || "").trim();
+  const detected = String(detectRow.deliv_type_name || "").trim();
+  let confidence = 0;
+  try {
+    confidence = Number(detectRow.confidence) || 0;
+  } catch {
+    confidence = 0;
+  }
+
+  // Ranked candidates from detect (nearest parsers), highest confidence first.
+  const ranked = [];
+  if (Array.isArray(detectRow.candidates)) {
+    for (const candidate of detectRow.candidates) {
+      const id = String(candidate?.extractor_id || "").trim();
+      if (!id || id === "project_asset") continue;
+      let conf = 0;
+      try {
+        conf = Number(candidate?.confidence) || 0;
+      } catch {
+        conf = 0;
+      }
+      ranked.push({
+        extractor_id: id,
+        confidence: conf,
+        deliv_type_name: candidate?.deliverable_type || detected,
+      });
+    }
+  }
+  if (extractorId && extractorId !== "project_asset") {
+    ranked.unshift({
+      extractor_id: extractorId,
+      confidence,
+      deliv_type_name: detected,
+    });
+  }
+  ranked.sort((a, b) => b.confidence - a.confidence);
+
+  const USABLE = 0.5;
+  for (const candidate of ranked) {
+    if (candidate.confidence < USABLE) continue;
+    const study = studyNameForExtractor(candidate.extractor_id, candidate.deliv_type_name);
+    if (study && study !== SUPPORTING_FILE_LABEL) return study;
+  }
+
+  // True supporting files (PDF/image/explicit asset) or no usable count parser.
+  if (
+    role === "asset"
+    || extractorId === "project_asset"
+    || isSupportingFileLabel(detected)
+  ) {
+    return SUPPORTING_FILE_LABEL;
+  }
+
+  const row = {
+    ok: true,
+    file_role: detectRow.file_role,
+    extractor_id: detectRow.extractor_id,
+  };
+  for (const group of allStudyTypeGroups()) {
+    if (group.study === SUPPORTING_FILE_LABEL) continue;
+    if (deliverableStudyTypeMatches(group.study, detected, row)) {
+      return group.study;
+    }
+  }
+  return SUPPORTING_FILE_LABEL;
 }
 
 /** @deprecated alias */
 export function deliverableParserMatches(selectedParser, detectedType, row = null) {
   const expected =
-    getDeliverableStudyType(selectedParser)?.delivTypeName || String(selectedParser || "").trim();
+    deliverableStudyTypeDelivTypeName(selectedParser) || String(selectedParser || "").trim();
   if (!expected) return false;
   if (row && row.ok === false) return false;
   const role = String(row?.file_role || "").trim().toLowerCase();
   const detected = String(detectedType || "").trim();
-  if (role === "asset" || !detected || detected.toLowerCase() === "project asset") {
+  if (role === "asset" || !detected || isSupportingFileLabel(detected)) {
     return false;
   }
   return expected.toLowerCase() === detected.toLowerCase();
 }
+
+export {
+  resolveStudyGroupName,
+  resolveCatalogRowForDetect,
+  studyGroupStoresAsAsset,
+  catalogRowsForStudy,
+};
 
 const _CARDINAL_TO_THROUGH = { N: "NT", S: "ST", E: "ET", W: "WT" };
 const _APPROACH_TO_THROUGH = { NB: "NT", SB: "ST", EB: "ET", WB: "WT" };
@@ -244,7 +448,7 @@ export function formatDeliverableDetectSummary(row) {
     return null;
   }
   const summaryParts = [
-    row.file_role === "asset" ? "Project asset" : row.deliv_type_name,
+    row.file_role === "asset" ? SUPPORTING_FILE_LABEL : row.deliv_type_name,
     row.file_role === "primary" ? row.parsed_format : null,
     row.detect_note,
   ].filter(Boolean);

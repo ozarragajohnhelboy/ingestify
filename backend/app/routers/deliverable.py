@@ -163,6 +163,7 @@ async def detect_deliverable_files(
     files: Annotated[list[UploadFile], File(...)],
     project_code: Annotated[str, Form()] = "",
     location_id: Annotated[str, Form()] = "",
+    extractor_hints: Annotated[str, Form()] = "",
 ) -> DeliverableDetectResponse:
     """Parse deliverable files and infer metadata for the upload queue."""
     if not files:
@@ -184,12 +185,29 @@ async def detect_deliverable_files(
 
     project = project_code.strip() or None
 
+    parsed_hints: list[str | list[str] | None] = []
+    raw_hints = (extractor_hints or "").strip()
+    if raw_hints:
+        try:
+            parsed = json.loads(raw_hints)
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if isinstance(item, list):
+                        values = [str(part or "").strip() for part in item if str(part or "").strip()]
+                        parsed_hints.append(values or None)
+                    else:
+                        text = str(item or "").strip()
+                        parsed_hints.append(text or None)
+        except json.JSONDecodeError:
+            parsed_hints = []
+
     # No DB on detect — avoids hang when DB is slow; duplicate checks run at upload.
     def _run_detect() -> list[dict]:
         return deliverable_store.detect_deliverable_files(
             None,
             project_code=project,
             files=payloads,
+            extractor_hints=parsed_hints or None,
         )
 
     # Keep the event loop free — openpyxl/matching must not freeze the API worker.
@@ -311,7 +329,7 @@ async def upload_deliverable_files(
     """Parse deliverable files and load into count-data star schema.
 
     Tabular files (CSV/XLSX/TXT/PRN) are parsed when a matching extractor exists;
-    otherwise they are stored as project assets. PDF, images, KMZ, DOCX, and other
+    otherwise they are stored as supporting files. PDF, images, KMZ, DOCX, and other
     files are always stored in tbl_deliv_assets for the project.
     """
     if not files:
@@ -347,6 +365,10 @@ async def upload_deliverable_files(
                             "project_code": str(item.get("project_code") or "").strip() or None,
                             "location_id": str(item.get("location_id") or "").strip() or None,
                             "movement_override": str(item.get("movement_override") or "").strip() or None,
+                            "extractor_id": str(item.get("extractor_id") or item.get("parser_id") or "").strip()
+                            or None,
+                            "store_as_asset": bool(item.get("store_as_asset")),
+                            "file_role": str(item.get("file_role") or "").strip() or None,
                         }
                     )
         except json.JSONDecodeError:

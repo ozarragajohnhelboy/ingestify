@@ -17,6 +17,12 @@ from app.ingest.upload_safety import (
     validate_zip_archive,
 )
 
+# Detect only needs headers / early layout rows — avoid materializing huge sheets.
+_DETECT_MAX_ROWS = 80
+_DETECT_MAX_SHEETS = 12
+# Keep original bytes off detect workbooks so adapters cannot re-parse the full file.
+_DETECT_KEEP_PAYLOAD = False
+
 
 @dataclass(slots=True)
 class TableSheet:
@@ -210,7 +216,12 @@ def _pick_header_index(matrix: list[list[Any]]) -> int:
     return 0
 
 
-def _rows_from_matrix(matrix: list[list[Any]], *, sheet_name: str = "Sheet1") -> TableSheet:
+def _rows_from_matrix(
+    matrix: list[list[Any]],
+    *,
+    sheet_name: str = "Sheet1",
+    detect_only: bool = False,
+) -> TableSheet:
     if not matrix:
         return TableSheet(name=sheet_name, headers=[], rows=[], raw_rows=[])
     header_idx = _pick_header_index(matrix)
@@ -229,6 +240,9 @@ def _rows_from_matrix(matrix: list[list[Any]], *, sheet_name: str = "Sheet1") ->
     for raw in matrix[header_idx + 1 :]:
         cells = [str(c if c is not None else "").strip() for c in raw]
         raw_rows.append(cells)
+        if detect_only:
+            # Detect matchers need headers + raw samples; skip dict materialization.
+            continue
         if not any(cells):
             continue
         padded = cells + [""] * max(0, len(clean_headers) - len(cells))
@@ -273,53 +287,113 @@ class ExcelReader:
         try:
             if is_legacy_xls:
                 return self._read_legacy_xls(filename, payload)
-            return self._read_openpyxl(filename, payload)
+            return self._read_openpyxl(filename, payload, detect_only=False)
+        except Exception as exc:
+            raise ValueError(safe_upload_error(exc)) from exc
+
+    def read_for_detect(self, filename: str, payload: bytes) -> RawWorkbook:
+        """Faster Excel load for study-type validation (read_only + row cap)."""
+        suffix = Path(filename).suffix.lower()
+        is_legacy_xls = payload[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" or (
+            suffix == ".xls" and payload[:2] != b"PK"
+        )
+        try:
+            if is_legacy_xls:
+                return self._read_legacy_xls(filename, payload, max_rows=_DETECT_MAX_ROWS, detect_only=True)
+            return self._read_openpyxl(filename, payload, detect_only=True)
         except Exception as exc:
             raise ValueError(safe_upload_error(exc)) from exc
 
     @staticmethod
-    def _read_openpyxl(filename: str, payload: bytes) -> RawWorkbook:
-        from app.ingest.readers.excel_sheets import load_workbook_all_sheets
+    def _read_openpyxl(filename: str, payload: bytes, *, detect_only: bool = False) -> RawWorkbook:
+        from openpyxl import load_workbook
 
-        wb = load_workbook_all_sheets(payload, data_only=True)
+        from app.ingest.readers.excel_sheets import load_workbook_all_sheets
+        from app.ingest.readers.excel_sparse import (
+            inspect_sparse_xlsx_padding,
+            iter_sheet_content_rows,
+            maybe_slim_sparse_xlsx,
+        )
+
+        max_rows = _DETECT_MAX_ROWS if detect_only else _MAX_TABULAR_ROWS
+        validate_zip_archive(payload, label="Excel workbook")
+
+        # NYCDOT Bikes/Peds custom templates often pad used-range to ~1M empty rows
+        # (hundreds of MB of sheet XML). Detect: read_only + early-stop. Full: slim first.
+        sparse_info = inspect_sparse_xlsx_padding(payload)
+        work_payload = payload
+        if sparse_info is not None and not detect_only:
+            work_payload, sparse_info = maybe_slim_sparse_xlsx(payload)
+
+        use_read_only = detect_only or sparse_info is not None or work_payload is not payload
+
+        if use_read_only:
+            # read_only skips styles/merged-cell bookkeeping — required for padded sheets.
+            wb = load_workbook(io.BytesIO(work_payload), data_only=True, read_only=True)
+        else:
+            wb = load_workbook_all_sheets(work_payload, data_only=True)
+
         sheets: list[TableSheet] = []
         try:
-            for ws in wb.worksheets:
-                matrix: list[list[Any]] = []
-                for row in ws.iter_rows(values_only=True):
-                    matrix.append(list(row))
-                    if len(matrix) >= _MAX_TABULAR_ROWS:
-                        break
-                sheets.append(_rows_from_matrix(matrix, sheet_name=ws.title))
+            worksheets = list(wb.worksheets)
+            if detect_only:
+                worksheets = worksheets[:_DETECT_MAX_SHEETS]
+            for ws in worksheets:
+                if use_read_only or sparse_info is not None:
+                    matrix = iter_sheet_content_rows(ws, max_rows=max_rows)
+                else:
+                    matrix = []
+                    for row in ws.iter_rows(values_only=True):
+                        matrix.append(list(row))
+                        if len(matrix) >= max_rows:
+                            break
+                sheets.append(_rows_from_matrix(matrix, sheet_name=ws.title, detect_only=detect_only))
         finally:
             wb.close()
+
+        # Prefer slimmed bytes when available so downstream re-loads stay cheap.
+        # Detect still drops payload entirely (legacy adapters must not re-parse).
+        kept_payload = None
+        if not (detect_only and not _DETECT_KEEP_PAYLOAD):
+            kept_payload = work_payload if sparse_info is not None else payload
+
         return RawWorkbook(
             sheets=sheets or [TableSheet(name="Sheet1", headers=[], rows=[])],
             source_kind="excel",
             filename=filename,
-            payload=payload,
+            payload=kept_payload,
         )
 
     @staticmethod
-    def _read_legacy_xls(filename: str, payload: bytes) -> RawWorkbook:
+    def _read_legacy_xls(
+        filename: str,
+        payload: bytes,
+        *,
+        max_rows: int | None = None,
+        detect_only: bool = False,
+    ) -> RawWorkbook:
         import xlrd
 
+        row_cap = max_rows if max_rows is not None else _MAX_TABULAR_ROWS
         book = xlrd.open_workbook(file_contents=payload)
         sheets: list[TableSheet] = []
-        for ws in book.sheets():
+        sheet_iter = list(book.sheets())
+        if detect_only:
+            sheet_iter = sheet_iter[:_DETECT_MAX_SHEETS]
+        for ws in sheet_iter:
             matrix: list[list[Any]] = []
-            for r in range(min(ws.nrows, _MAX_TABULAR_ROWS)):
+            for r in range(min(ws.nrows, row_cap)):
                 row_vals: list[Any] = []
                 for c in range(ws.ncols):
                     cell = ws.cell(r, c)
                     row_vals.append(_xls_cell_value(book, cell))
                 matrix.append(row_vals)
-            sheets.append(_rows_from_matrix(matrix, sheet_name=ws.name))
+            sheets.append(_rows_from_matrix(matrix, sheet_name=ws.name, detect_only=detect_only))
         return RawWorkbook(
             sheets=sheets or [TableSheet(name="Sheet1", headers=[], rows=[])],
             source_kind="excel",
             filename=filename,
-            payload=payload,
+            payload=None if detect_only and not _DETECT_KEEP_PAYLOAD else payload,
         )
 
 
@@ -382,11 +456,13 @@ class ReaderRegistry:
                 return reader
         return None
 
-    def read(self, filename: str, payload: bytes) -> RawWorkbook:
+    def read(self, filename: str, payload: bytes, *, detect_only: bool = False) -> RawWorkbook:
         reader = self.resolve(filename, payload)
         if reader is None:
             raise ValueError(f"No file reader for {filename}")
         try:
+            if detect_only and isinstance(reader, ExcelReader):
+                return reader.read_for_detect(filename, payload)
             return reader.read(filename, payload)
         except Exception as exc:
             raise ValueError(safe_upload_error(exc)) from exc

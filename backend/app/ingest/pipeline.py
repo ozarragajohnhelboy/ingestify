@@ -24,6 +24,39 @@ from app.services.project_identity import parse_project_code
 logger = logging.getLogger(__name__)
 
 
+def _lightweight_deliv_type_from_workbook(workbook: RawWorkbook) -> str | None:
+    """Header/sheet/filename fingerprint for detect — never re-parse the original file bytes."""
+    headers = workbook.header_set()
+    joined = " ".join(headers)
+    sheet_names = " ".join(str(s.name or "").lower() for s in workbook.sheets)
+    filename = str(getattr(workbook, "filename", "") or "").lower()
+
+    # Filename is reliable for Synchro / Traffix exports when headers are generic.
+    if "traffix" in filename or "traffix" in sheet_names or "traffix" in joined:
+        return "Traffix"
+    if "synchro" in filename or "synchro" in sheet_names or "synchro" in joined:
+        return "Synchro"
+
+    tmc_tokens = {
+        "nbl", "nbt", "nbr", "nbu", "sbl", "sbt", "sbr", "sbu",
+        "ebl", "ebt", "ebr", "ebu", "wbl", "wbt", "wbr", "wbu",
+        "nl", "nt", "nr", "sl", "st", "sr", "el", "et", "er", "wl", "wt", "wr",
+    }
+    if headers & tmc_tokens:
+        return "Turning Movement Count"
+    if any(tok in joined for tok in ("bike", "ped", "ebike", "scooter", "moped")):
+        return "Bikes and Peds"
+    if "class" in headers or "class" in joined or "fhwa" in joined:
+        return "ATR Volume"
+    if "speed" in joined or "mph" in sheet_names:
+        return "ATR Speed"
+    if "volume" in joined or "vol" in sheet_names:
+        return "ATR Volume"
+    if "parking" in joined or "osp" in joined:
+        return "Parking"
+    return None
+
+
 def _apply_location_hint(dataset: CanonicalDataset, location_index: str | None) -> None:
     from app.count_data.lookups import normalize_location_index
 
@@ -118,13 +151,35 @@ class IngestPipeline:
         self.readers = readers or ReaderRegistry()
         self.extractors = extractors or ExtractorRegistry()
 
-    def read(self, filename: str, payload: bytes) -> RawWorkbook:
-        return self.readers.read(filename, payload)
+    def read(self, filename: str, payload: bytes, *, detect_only: bool = False) -> RawWorkbook:
+        return self.readers.read(filename, payload, detect_only=detect_only)
 
-    def _rank_extractors(self, workbook: RawWorkbook) -> list[tuple[Any, float]]:
-        ranked = self.extractors.rank(workbook)
+    def _rank_extractors(
+        self,
+        workbook: RawWorkbook,
+        *,
+        extractor_hints: list[str] | None = None,
+        strict_hints: bool = False,
+        fast_rank: bool = False,
+    ) -> list[tuple[Any, float]]:
+        if extractor_hints:
+            ranked = self.extractors.rank_hinted(
+                workbook,
+                extractor_hints,
+                strict=strict_hints,
+            )
+            if not ranked and fast_rank:
+                skip = frozenset(str(h or "").strip() for h in extractor_hints if h)
+                ranked = self.extractors.rank_fast(workbook, skip_ids=skip)
+        elif fast_rank:
+            ranked = self.extractors.rank_fast(workbook)
+        else:
+            ranked = self.extractors.rank(workbook)
         if not ranked:
             return []
+        # Skip expensive MPH workbook scans during lightweight validation/suggest.
+        if fast_rank or strict_hints:
+            return ranked
         # Deliverables: MPH Input Data is the complete raw speed+volume table.
         # Use only nds_adt_speed so config/legacy parsers cannot also ingest SPD/VOL/CLS.
         try:
@@ -160,39 +215,44 @@ class IngestPipeline:
             pass
         return workbook
 
-    def detect(self, workbook: RawWorkbook) -> dict[str, Any]:
-        ranked = self._rank_extractors(workbook)
+    def detect(
+        self,
+        workbook: RawWorkbook,
+        *,
+        extractor_hints: list[str] | None = None,
+        strict_hints: bool = False,
+        fast_rank: bool = False,
+    ) -> dict[str, Any]:
+        ranked = self._rank_extractors(
+            workbook,
+            extractor_hints=extractor_hints,
+            strict_hints=strict_hints,
+            fast_rank=fast_rank,
+        )
         if not ranked:
             return {"ok": False, "error": "No matching deliverable extractor for table structure."}
         extractor, confidence = ranked[0]
         deliv_type = _resolved_deliverable_type(extractor, workbook)
-        # Legacy adapter's static type is a placeholder — prefer format-derived type when possible
-        if extractor.id == "legacy_parse_adapter" and workbook.payload:
-            try:
-                from app.deliverable.deliverable_parse import parse_deliverable_file
-
-                parsed = parse_deliverable_file(
-                    filename=workbook.filename,
-                    payload=workbook.payload,
-                    project_code_hint=None,
-                )
-                if parsed.deliv_type_name:
-                    deliv_type = parsed.deliv_type_name
-            except Exception:
-                pass
+        # Header fingerprint only — never re-parse original file bytes during detect.
+        # Legacy's static type is a placeholder; prefer fingerprint when available.
+        if extractor.id == "legacy_parse_adapter" or not deliv_type:
+            inferred = _lightweight_deliv_type_from_workbook(workbook)
+            if inferred:
+                deliv_type = inferred
         return {
             "ok": True,
             "extractor_id": extractor.id,
             "deliv_type_name": deliv_type,
             "confidence": confidence,
             "parsed_format": workbook.source_kind,
+            # Cap candidates — avoid extra infer_deliverable_type work under load.
             "candidates": [
                 {
                     "extractor_id": ext.id,
                     "confidence": conf,
-                    "deliverable_type": _resolved_deliverable_type(ext, workbook),
+                    "deliverable_type": getattr(ext, "deliverable_type", None),
                 }
-                for ext, conf in ranked[:5]
+                for ext, conf in ranked[:3]
             ],
         }
 
@@ -202,8 +262,21 @@ class IngestPipeline:
         *,
         project_hint: str | None = None,
         deliv_type_override: str | None = None,
+        extractor_hints: list[str] | None = None,
     ) -> tuple[CanonicalDataset, float, str]:
-        ranked = self._rank_extractors(workbook)
+        ranked = self._rank_extractors(
+            workbook,
+            extractor_hints=extractor_hints,
+            strict_hints=bool(extractor_hints),
+        )
+        if extractor_hints:
+            # Always allow non-hinted fallbacks after hinted attempts so upload can plot
+            # when detect-time structure differs slightly from the full workbook.
+            hinted_ids = {getattr(ext, "id", None) for ext, _ in ranked}
+            for ext, conf in self._rank_extractors(workbook):
+                if getattr(ext, "id", None) in hinted_ids:
+                    continue
+                ranked.append((ext, conf))
         if not ranked:
             raise ValueError("No matching deliverable extractor for table structure.")
 
@@ -232,6 +305,7 @@ class IngestPipeline:
         deliv_type_override: str | None = None,
         location_index: str | None = None,
         movement_override: str | None = None,
+        extractor_hints: list[str] | None = None,
     ) -> IngestResult:
         name = str(filename or "").strip()
         file_hash = hashlib.sha256(payload).hexdigest().lower()
@@ -245,6 +319,7 @@ class IngestPipeline:
                 workbook,
                 project_hint=project_code,
                 deliv_type_override=deliv_type_override,
+                extractor_hints=extractor_hints,
             )
             from app.deliverable.prn_movement import apply_deliverable_prn_movement
 
