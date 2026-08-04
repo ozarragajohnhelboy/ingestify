@@ -1,4 +1,5 @@
 ﻿from app.bt.bt_upload_validate import (
+    blank_column_header_warnings,
     invalid_time_format_warnings,
     non_numeric_count_warnings,
     upload_content_warnings,
@@ -70,9 +71,23 @@ TIME,NL,NT
     assert ok is True
     assert errors == []
     assert len(warnings) == 1
-    assert "invalid TIME format" in warnings[0]
+    assert "invalid or missing TIME" in warnings[0]
     assert "12/4/2025 5:45:00PM" in warnings[0]
     assert "line 6" in warnings[0]
+
+
+def test_invalid_time_format_warnings_flags_blank_required_time() -> None:
+    """Blank TIME with count data must warn — row is skipped on plot."""
+    blank_time = b"""TIME,NL,NT
+01/01/2024 08:00,1,2
+,3,4
+01/01/2024 08:30,5,6
+"""
+    warnings = invalid_time_format_warnings(blank_time)
+    assert len(warnings) == 1
+    assert "invalid or missing TIME" in warnings[0]
+    assert "(blank)" in warnings[0]
+    assert "line 3" in warnings[0]
 
 
 def test_invalid_time_format_warnings_silent_for_valid_file() -> None:
@@ -122,8 +137,18 @@ not-a-date,3,4
 """
     warnings = upload_content_warnings(mixed)
 
-    assert any("invalid TIME format" in warning for warning in warnings)
+    assert any("invalid or missing TIME" in warning for warning in warnings)
     assert any("special characters" in warning for warning in warnings)
+
+
+def test_blank_column_header_warnings_flags_blank_with_counts() -> None:
+    csv_bytes = b"""TIME,NL,,WR
+01/01/2024 08:00,1,242,3
+"""
+    warnings = blank_column_header_warnings(csv_bytes)
+    assert len(warnings) == 1
+    assert "blank column header" in warnings[0].lower()
+    assert "col 3" in warnings[0]
 
 
 def test_validate_manual_count_csv_binary_corrupt() -> None:

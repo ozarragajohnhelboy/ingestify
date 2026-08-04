@@ -16,6 +16,7 @@ from app.db import get_engine
 from app.bt.bt_parse import (
     classify_count_cell,
     count_cell_text,
+    find_blank_column_header_issues,
     find_duplicate_column_header_issues,
     find_duplicate_time_rows,
     find_nonstandard_time_format_rows,
@@ -56,6 +57,7 @@ _BT_DB_CHECK_ISSUE_KEYS = (
     "out_of_order_time_rows",
     "nonstandard_time_format",
     "duplicate_column_headers",
+    "blank_column_headers",
     "null_count_values",
     "validation_incomplete",
     "not_plotted_to_db",
@@ -597,9 +599,16 @@ def _invalid_time_rows_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
     for item in find_unparseable_time_rows(file_bytes)[:_MAX_ISSUES_PER_FILE]:
         line = item.get("line")
         time_val = str(item.get("time") or "").strip()
-        if not time_val:
+        detail = str(item.get("detail") or "").strip()
+        # Blank TIME is only kept when the source flagged missing required TIME.
+        if not time_val and not detail:
             continue
-        issue: dict[str, str] = {"time": time_val, "column": "TIME"}
+        issue: dict[str, str] = {
+            "time": time_val or "(blank)",
+            "column": "TIME",
+        }
+        if detail:
+            issue["detail"] = detail
         if line is not None:
             issue["line"] = int(line)
         out.append(issue)
@@ -627,6 +636,20 @@ def _duplicate_column_headers_from_bytes(file_bytes: bytes) -> list[dict[str, st
         }
         for item in find_duplicate_column_header_issues(file_bytes)[:_MAX_ISSUES_PER_FILE]
         if str(item.get("column") or "").strip() and item.get("line") is not None
+    ]
+
+
+def _blank_column_headers_from_bytes(file_bytes: bytes) -> list[dict[str, str]]:
+    return [
+        {
+            "column": str(item.get("column") or "").strip() or "(blank)",
+            "line": int(item["line"]),
+            "detail": str(
+                item.get("detail") or "Blank column header (counts not plotted)"
+            ).strip(),
+        }
+        for item in find_blank_column_header_issues(file_bytes)[:_MAX_ISSUES_PER_FILE]
+        if item.get("line") is not None
     ]
 
 
@@ -820,6 +843,7 @@ def _source_file_issues(
             "unknown_columns": _unknown_columns_from_bytes(file_bytes),
             "duplicate_time_rows": _duplicate_time_rows_from_bytes(file_bytes),
             "duplicate_column_headers": _duplicate_column_headers_from_bytes(file_bytes),
+            "blank_column_headers": _blank_column_headers_from_bytes(file_bytes),
             "out_of_order_time_rows": _out_of_order_time_rows_from_bytes(file_bytes),
             "nonstandard_time_format": _nonstandard_time_format_from_bytes(file_bytes),
         }
@@ -1045,6 +1069,7 @@ _SOURCE_MERGE_KEYS: dict[str, tuple[str, ...]] = {
     "out_of_order_time_rows": ("line", "time"),
     "nonstandard_time_format": ("line", "time"),
     "duplicate_column_headers": ("line", "column"),
+    "blank_column_headers": ("line", "column", "detail"),
 }
 
 

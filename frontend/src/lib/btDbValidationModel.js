@@ -25,8 +25,12 @@ export const BT_ISSUE_SECTIONS = [
   {
     key: "invalid_time_rows",
     label: "Invalid TIME / date format (skipped rows)",
-    detail: (item) =>
-      `${linePrefix(item)}TIME = "${item.time}" (not plotted; fix format and re-upload)`,
+    detail: (item) => {
+      if (item.detail) {
+        return `${linePrefix(item)}${item.detail}`;
+      }
+      return `${linePrefix(item)}TIME = "${item.time}" (not plotted; fix format and re-upload)`;
+    },
   },
   {
     key: "unknown_columns",
@@ -63,6 +67,14 @@ export const BT_ISSUE_SECTIONS = [
         : item.detail || "Duplicate column header (values summed when plotting)",
   },
   {
+    key: "blank_column_headers",
+    label: "Blank column headers",
+    detail: (item) =>
+      item.detail
+        ? `${linePrefix(item)}${item.detail}`
+        : `${linePrefix(item)}Blank column header (counts not plotted)`,
+  },
+  {
     key: "null_count_values",
     label: "Null count values in database",
     detail: (item) => `${linePrefix(item)}${item.interval} · ${item.column}`,
@@ -91,6 +103,7 @@ export const BT_CATEGORY_COLORS = {
   out_of_order_time_rows: { light: "#0d9488", dark: "#2dd4bf" },
   nonstandard_time_format: { light: "#ca8a04", dark: "#facc15" },
   duplicate_column_headers: { light: "#7c3aed", dark: "#a78bfa" },
+  blank_column_headers: { light: "#9333ea", dark: "#c084fc" },
   null_count_values: { light: "#64748b", dark: "#94a3b8" },
   validation_incomplete: { light: "#d97706", dark: "#f59e0b" },
   not_plotted_to_db: { light: "#dc2626", dark: "#f87171" },
@@ -150,6 +163,11 @@ function issueToTableRow(fileName, sectionKey, item) {
       column = item.column || "—";
       detail = item.detail || "Values summed when plotting";
       badge = { label: "Dup column", tone: "default" };
+      break;
+    case "blank_column_headers":
+      column = item.column || "(blank)";
+      detail = item.detail || "Counts not plotted";
+      badge = { label: "Blank header", tone: "missing" };
       break;
     case "validation_incomplete":
       detail = item.detail || "Incomplete";
