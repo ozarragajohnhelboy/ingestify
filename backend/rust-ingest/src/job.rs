@@ -118,3 +118,80 @@ impl IngestResult {
         IngestResult::Error { reason: reason.into() }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_trj_job() {
+        let raw = r#"{
+            "format": "trj",
+            "database_url": "postgres://db",
+            "db_schema": "public",
+            "bucket": "b",
+            "object_name": "o.trj",
+            "filename": "o.trj",
+            "trans_id": "11111111-1111-1111-1111-111111111111",
+            "created_by": "tester",
+            "loc_ids_by_zone": {"0": "22222222-2222-2222-2222-222222222222"}
+        }"#;
+        let job: IngestJob = serde_json::from_str(raw).expect("trj job");
+        match job {
+            IngestJob::Trj(j) => {
+                assert_eq!(j.filename, "o.trj");
+                assert_eq!(j.db_schema, "public");
+                assert_eq!(
+                    j.loc_ids_by_zone.get("0").and_then(|v| v.as_deref()),
+                    Some("22222222-2222-2222-2222-222222222222")
+                );
+            }
+            other => panic!("expected Trj, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deserializes_row_copy_job() {
+        let raw = r#"{
+            "format": "row_copy",
+            "database_url": "postgres://db",
+            "db_schema": "public",
+            "trans_id": "11111111-1111-1111-1111-111111111111",
+            "rows": [{
+                "id": "33333333-3333-3333-3333-333333333333",
+                "sequence_index": 0,
+                "objects": [{"movement": "NT", "types": "car", "count_value": 1}]
+            }]
+        }"#;
+        let job: IngestJob = serde_json::from_str(raw).expect("row_copy job");
+        match job {
+            IngestJob::RowCopy(j) => {
+                assert_eq!(j.rows.len(), 1);
+                assert_eq!(j.rows[0].objects.len(), 1);
+                assert_eq!(j.rows[0].objects[0].movement.as_deref(), Some("NT"));
+            }
+            other => panic!("expected RowCopy, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serializes_result_variants() {
+        let ok = serde_json::to_value(IngestResult::Ok {
+            trans_id: "t".into(),
+            header_rows: 1,
+            job_rows: 2,
+            object_rows: 3,
+        })
+        .unwrap();
+        assert_eq!(ok["status"], "ok");
+        assert_eq!(ok["job_rows"], 2);
+
+        let unsupported = serde_json::to_value(IngestResult::unsupported("not cbor")).unwrap();
+        assert_eq!(unsupported["status"], "unsupported");
+        assert_eq!(unsupported["reason"], "not cbor");
+
+        let err = serde_json::to_value(IngestResult::error("boom")).unwrap();
+        assert_eq!(err["status"], "error");
+        assert_eq!(err["reason"], "boom");
+    }
+}

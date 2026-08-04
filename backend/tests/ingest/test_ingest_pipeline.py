@@ -33,6 +33,48 @@ def test_manual_template_config_extractor() -> None:
     assert float(dataset.observations[1].value) == 6.0
 
 
+def test_nycdot_volume_preamble_direction_and_fhwa() -> None:
+    """NYCDOT Volume: Direction + FHWA code live in preamble; table is Date/Time/Count only."""
+    csv = (
+        "Version,1,,,,\n"
+        "Count Type,ATR,,,,\n"
+        "Segment ID,84372,,,,\n"
+        "Station ID,,,,,\n"
+        "Location1 (On),College Point Blvd,,,,\n"
+        "Location2 (From),39th Ave,,,,\n"
+        "Location3 (To),37th Ave,,,,\n"
+        "Direction,NB,,,,\n"
+        "FHWA code,1,,,,\n"
+        "Borough Code,4,,,,\n"
+        "Start Date,05/02/26,,,,\n"
+        "Start Time,12:00 AM,,,,\n"
+        "End Date,05/10/26,,,,\n"
+        "End Time,11:45 PM,,,,\n"
+        "Machine Number,,,,,\n"
+        "Interval (min),15,,,,\n"
+        ",,,,,\n"
+        ",,,,,\n"
+        "Date,Time,Count,,,\n"
+        "5/2/2026,12:00 AM,76,,,\n"
+        "5/2/2026,12:15 AM,61,,,\n"
+    ).encode("utf-8")
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("164971 NB.csv", csv)
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+
+    dataset, _confidence, extractor_id = pipeline.extract(workbook, project_hint="26-360073")
+    assert extractor_id == "manual_template"
+    assert dataset.row_count >= 2
+    first = dataset.observations[0]
+    assert first.vehicle_class == "FHWA1"
+    assert first.fhwa_class_number == 1
+    assert first.movement == "NB"
+    assert first.direction == "NB"
+    assert float(first.value) == 76.0
+
+
 def test_tmc_wide_config_extractor() -> None:
     csv = (
         "INTID,Date,TIME,NBL,NBT,NBR\n"

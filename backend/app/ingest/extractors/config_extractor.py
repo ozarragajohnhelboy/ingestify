@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.count_data.lookups import (
+    fhwa_class_number_from_text,
     header_movement_token,
     is_aggregate_movement_label,
     movement_token_from_text,
@@ -121,6 +122,51 @@ def _preamble_label_value(sheet: TableSheet, *labels: str) -> str | None:
             if text:
                 return text
     return None
+
+
+def _vehicle_class_from_preamble(sheet: TableSheet) -> str | None:
+    """NYCDOT Volume / ATR sheets put FHWA class in the preamble, not a data column."""
+    raw = _preamble_label_value(
+        sheet,
+        "fhwa code",
+        "fhwa_code",
+        "fhwa class",
+        "vehicle class",
+        "vehicle_class",
+        "class code",
+    )
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if text.isdigit():
+        return f"FHWA{int(text)}"
+    number = fhwa_class_number_from_text(text)
+    if number is not None:
+        return f"FHWA{number}"
+    upper = text.upper().replace(" ", "")
+    if upper.startswith("FHWA") and upper[4:].isdigit():
+        return f"FHWA{int(upper[4:])}"
+    return text
+
+
+def _direction_from_preamble(sheet: TableSheet) -> str | None:
+    """Preamble Direction (NB/SB/…) for ATR volume sheets with Date/Time/Count only."""
+    raw = _preamble_label_value(sheet, "direction", "dir", "approach")
+    if not raw:
+        return None
+    return movement_token_from_text(raw) or str(raw).strip().upper() or None
+
+
+def _normalize_vehicle_class_token(raw: Any) -> str | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return f"FHWA{int(text)}"
+    number = fhwa_class_number_from_text(text)
+    if number is not None:
+        return f"FHWA{number}"
+    return text
 
 
 def _direction_by_header_from_preamble(sheet: TableSheet) -> dict[str, str]:
@@ -445,7 +491,11 @@ class ConfigDrivenExtractor:
         observations: list[Observation] = []
         warnings: list[str] = []
         worksheet = sheet.name
-        sheet_vehicle_class = vehicle_type_code_from_worksheet(worksheet)
+        sheet_vehicle_class = (
+            _vehicle_class_from_preamble(sheet)
+            or vehicle_type_code_from_worksheet(worksheet)
+        )
+        sheet_direction = _direction_from_preamble(sheet)
 
         for row in sheet.rows:
             if notes_col:
@@ -500,6 +550,13 @@ class ConfigDrivenExtractor:
                         obs.movement = header_direction
                     if header_direction and not obs.direction:
                         obs.direction = header_direction
+                    if sheet_direction and not obs.movement:
+                        obs.movement = sheet_direction
+                    if sheet_direction and not obs.direction:
+                        obs.direction = sheet_direction
+                    if obs.vehicle_class:
+                        obs.vehicle_class = _normalize_vehicle_class_token(obs.vehicle_class)
+                        obs.fhwa_class_number = fhwa_class_number_from_text(obs.vehicle_class)
                     if is_aggregate_movement_label(obs.movement) or is_aggregate_movement_label(obs.direction):
                         continue
                     sync_obs_movement(obs)
@@ -516,15 +573,18 @@ class ConfigDrivenExtractor:
                 metric = "Speed Observation"
             if not is_present_obs_value(value):
                 continue
-            vehicle_class = (row.get(class_col) or None) if class_col else None
-            if vehicle_class and str(vehicle_class).strip().isdigit():
-                vehicle_class = f"FHWA{str(vehicle_class).strip()}"
+            vehicle_class = _normalize_vehicle_class_token(row.get(class_col) if class_col else None)
             if not vehicle_class and sheet_vehicle_class:
                 vehicle_class = sheet_vehicle_class
             movement = movement_token_from_text(row.get(movement_col) if movement_col else None)
             if not movement and direction_col:
                 movement = movement_token_from_text(row.get(direction_col))
+            if not movement and sheet_direction:
+                movement = sheet_direction
             direction = (row.get(direction_col) or None) if direction_col else None
+            if not direction and sheet_direction:
+                direction = sheet_direction
+            fhwa_number = fhwa_class_number_from_text(vehicle_class) if vehicle_class else None
             obs = Observation(
                 obs_timestamp=ts,
                 metric=str(metric),
@@ -532,6 +592,7 @@ class ConfigDrivenExtractor:
                 movement=movement,
                 direction=direction,
                 vehicle_class=vehicle_class,
+                fhwa_class_number=fhwa_number,
                 lane=(row.get(lane_col) or None) if lane_col else None,
                 segment=(row.get(segment_col) or None) if segment_col else None,
                 worksheet=worksheet,
@@ -568,7 +629,11 @@ class ConfigDrivenExtractor:
             self._fill_metadata(meta, sheet, cols, project_hint)
 
         observations: list[Observation] = []
-        sheet_vehicle_class = vehicle_type_code_from_worksheet(sheet.name)
+        sheet_vehicle_class = (
+            _vehicle_class_from_preamble(sheet)
+            or vehicle_type_code_from_worksheet(sheet.name)
+        )
+        sheet_direction = _direction_from_preamble(sheet)
         for row in sheet.rows:
             segment = (row.get(segment_col) or "").strip() if segment_col else None
             for header, t in time_cols:
@@ -582,6 +647,9 @@ class ConfigDrivenExtractor:
                         value=value,
                         segment=segment or None,
                         vehicle_class=sheet_vehicle_class,
+                        fhwa_class_number=fhwa_class_number_from_text(sheet_vehicle_class),
+                        movement=sheet_direction,
+                        direction=sheet_direction,
                         worksheet=sheet.name,
                         source_file=source_file,
                     )

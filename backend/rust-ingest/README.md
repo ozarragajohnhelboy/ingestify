@@ -152,6 +152,13 @@ cd backend/rust-ingest
 cargo build --release
 ```
 
+Unit tests (same crate; also run via `backend/scripts/run_tests.*` / pytest when `cargo` is available):
+
+```powershell
+cd backend/rust-ingest
+cargo test
+```
+
 ---
 
 ## Tiny example conversation

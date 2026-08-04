@@ -36,7 +36,7 @@ export const METROCOUNT_ANALYTICS_ENABLED = true;
 export const MC_ANALYTICS_CHART_TYPE_OPTIONS_ENABLED = false;
 
 /** Final deliverable upload feature (files → dim_job_trans / tbl_deliv_*). */
-export const DELIVERABLE_UPLOAD_ENABLED = true;
+export const DELIVERABLE_UPLOAD_ENABLED = false;
 
 /** Deliverable tab inside Data Analytics Explorer. */
 export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = false;
