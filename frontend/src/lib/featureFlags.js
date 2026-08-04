@@ -22,6 +22,14 @@ export const TRJ_ANALYTICS_ENABLED = true;
 /** TRJ result timing breakdown (Elapsed / Read Work / Parse Work / DB Work). */
 export const TRJ_INGEST_TIMINGS_ENABLED = false;
 
+/**
+ * TRJ upload uses the Rust helper by default (backend ships ingest-worker;
+ * no .env setup needed). Set false only to force the Python parse path.
+ * See backend/rust-ingest/README.md for a simple walkthrough.
+ */
+export const TRJ_RUST_INGEST_ENABLED = true;
+export const TRJ_INGEST_ENGINE = TRJ_RUST_INGEST_ENABLED ? "rust" : "python";
+
 /** Metrocount Analytics */
 export const METROCOUNT_ANALYTICS_ENABLED = true;
 /** Metrocount analytics chart type selector options (false = default chart types only). */
@@ -67,31 +75,37 @@ export const SIDEBAR_NAV_TAB_DEFS = [
     id: "raw",
     label: "Raw Files",
     title: "Raw Files Upload — local or cloud source routing",
-    enabled: SIDEBAR_TAB_RAW_FILES_ENABLED,
   },
   {
     id: "deliverable",
     label: "Deliverable",
     title: "Final Deliverable — register deliverable files",
-    enabled: SIDEBAR_TAB_DELIVERABLE_ENABLED,
   },
   {
     id: "analytics",
     label: "Analytics",
     title: "Data Analytics Explorer",
-    enabled: SIDEBAR_TAB_DATA_ANALYTICS_ENABLED,
   },
 ];
+
+/** Resolve the live per-tab switch (read at call time, not module init). */
+const SIDEBAR_TAB_ENABLED_BY_ID = {
+  raw: () => SIDEBAR_TAB_RAW_FILES_ENABLED,
+  deliverable: () => SIDEBAR_TAB_DELIVERABLE_ENABLED,
+  analytics: () => SIDEBAR_TAB_DATA_ANALYTICS_ENABLED,
+};
+
+/** Whether a specific sidebar tab id is available. */
+export function isSidebarNavTabEnabled(tabId, navEnabled = SIDEBAR_NAV_ENABLED) {
+  if (!navEnabled) return false;
+  const resolve = SIDEBAR_TAB_ENABLED_BY_ID[tabId];
+  return resolve ? Boolean(resolve()) : false;
+}
 
 /** Visible sidebar tabs when the sidebar shell is on. */
 export function getEnabledSidebarNavTabs(navEnabled = SIDEBAR_NAV_ENABLED) {
   if (!navEnabled) return [];
-  return SIDEBAR_NAV_TAB_DEFS.filter((tab) => tab.enabled);
-}
-
-/** Whether a specific sidebar tab id is available. */
-export function isSidebarNavTabEnabled(tabId, navEnabled = SIDEBAR_NAV_ENABLED) {
-  return getEnabledSidebarNavTabs(navEnabled).some((tab) => tab.id === tabId);
+  return SIDEBAR_NAV_TAB_DEFS.filter((tab) => isSidebarNavTabEnabled(tab.id, true));
 }
 
 /**

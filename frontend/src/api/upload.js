@@ -65,13 +65,30 @@ export async function validateJobTransData(payload, requestId) {
 
 /**
  * DB-only TRJ validation for the latest completed ingest run.
- * @param {{ project_id: string; location_id: string; location_ids?: string[]; run_trans_id?: string | null; include_all_zones?: boolean }} payload
+ * @param {{ project_id: string; location_id: string; location_ids?: string[]; run_trans_id?: string | null; include_all_zones?: boolean; include_analytics_rows?: boolean | null; file_count?: number }} payload
  * @param {string | undefined} requestId
  */
 export async function validateTrjJobTransData(payload, requestId) {
+  const fileCount = payload?.file_count || 1;
+  const timeoutMs = Math.min(600000, 120000 + fileCount * 3000);
   const { data } = await api.post("/trj-ingest/validate-job-trans", payload, {
     headers: correlationHeaders(requestId),
-    timeout: 120000,
+    timeout: timeoutMs,
+  });
+  return data;
+}
+
+/**
+ * Fetch TRJ analytics rows for charts after validation omits them on large runs.
+ * @param {{ project_id: string; location_id: string; location_ids?: string[]; run_trans_id?: string | null; include_all_zones?: boolean; file_count?: number }} payload
+ * @param {string | undefined} requestId
+ */
+export async function fetchTrjAnalyticsRows(payload, requestId) {
+  const fileCount = payload?.file_count || 1;
+  const timeoutMs = Math.min(900000, 180000 + fileCount * 5000);
+  const { data } = await api.post("/trj-ingest/analytics-rows", payload, {
+    headers: correlationHeaders(requestId),
+    timeout: timeoutMs,
   });
   return data;
 }
@@ -625,6 +642,9 @@ export async function ingestTrjFromLocal(files, fields, requestId, signal, onPro
   form.append("location_id", fields.location_id || "");
   form.append("location_ids", JSON.stringify(fields.location_ids || [fields.location_id].filter(Boolean)));
   form.append("source_label", fields.source_label || "local");
+  if (fields.engine) {
+    form.append("engine", fields.engine);
+  }
   for (const entry of files || []) {
     const file = entry?.file || entry;
     const name = entry?.relativePath || file?.name || "file.trj";

@@ -23,6 +23,7 @@ import {
   groupUploadedByExtension,
   inferDominantManualCountProject,
   inferDominantProjectCode,
+  inferTrjProjectIdFromLocalFolder,
   isBtAnyCsvPath,
   isBtFlowedCsvPath,
   isBtLocationsListPath,
@@ -512,5 +513,27 @@ describe("dominant project helpers", () => {
       ])
     ).toBe("26-450017");
     expect(inferDominantManualCountProject([{ relativePath: "notes.txt" }])).toBeNull();
+  });
+
+  it("infers TRJ project id from local folder name or file paths", () => {
+    expect(
+      inferTrjProjectIdFromLocalFolder(
+        [{ relativePath: "26-360050/site/file.trj" }],
+        "26-360050",
+      ),
+    ).toBe("26-360050");
+    expect(
+      inferTrjProjectIdFromLocalFolder(
+        [{ relativePath: "26-NYS720/data/file.trj" }],
+        "26-NYS720 Manual Counts",
+      ),
+    ).toBe("26-NYS720");
+    expect(
+      inferTrjProjectIdFromLocalFolder(
+        [{ relativePath: "uploads/26-430064-001.trj" }],
+        "uploads",
+      ),
+    ).toBe("26-430064");
+    expect(inferTrjProjectIdFromLocalFolder([], "random-folder")).toBe("");
   });
 });

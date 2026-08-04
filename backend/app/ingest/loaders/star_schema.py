@@ -201,7 +201,7 @@ def load_canonical_dataset(
         db.add(ingest)
     db.flush()
 
-    resolver = VehicleTypeResolver(db)
+    resolver = VehicleTypeResolver(db, auto_register=True)
     study_ids: list[str] = []
     count = 0
     for (worksheet, ts), obs_list in grouped.items():

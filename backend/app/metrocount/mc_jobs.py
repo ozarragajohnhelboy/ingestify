@@ -267,6 +267,14 @@ def _publish_mc_normalized_rows(
         )
         if loc_id:
             dim._payload_set("loc_id", str(loc_id))
+
+    # Rust COPY uses its own Postgres connection. Parent dim_job_trans (and any
+    # new dim_loc) must already be committed — otherwise tbl_job_trans hits
+    # tbl_job_trans_trans_id_fkey. The old InsertPubSub queue hid this race
+    # because it flushed after the outer session.commit().
+    db.flush()
+    db.commit()
+
     row_dicts = [upload_to_mc_row(txn) for txn in normalized_rows]
     mappings = job_trans_store._mc_bulk_mappings(db, [(dim, row_dicts, loc_id)])
     return publish_mc_batch(pubsub, mappings)

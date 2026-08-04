@@ -65,8 +65,17 @@ def test_map_trj_rows_assigns_location_by_zero_based_zone_index() -> None:
     assert [row.loc_id for row in rows] == [zone_zero_loc, zone_one_loc]
 
 
-def test_publish_trj_upload_form_waits_for_parent_rows_before_child_rows() -> None:
+def test_publish_trj_upload_form_writes_dim_then_rust_fact_rows(monkeypatch) -> None:
     pubsub = _FakePubSub()
+    captured: dict[str, object] = {}
+
+    def _fake_rust_row_copy(*, parents, children):
+        captured["parents"] = parents
+        captured["children"] = children
+        return len(parents)
+
+    monkeypatch.setattr("app.trj.ingestify.trj_publish.rust_row_copy.rust_row_copy", _fake_rust_row_copy)
+
     form = TrjUploadForm(
         filename="20240101_080000.trj",
         file_hash="hash",
@@ -106,13 +115,23 @@ def test_publish_trj_upload_form_waits_for_parent_rows_before_child_rows() -> No
         wait_for_ack=True,
     )
 
-    assert pubsub.events.index("wait:dim_job_trans") < pubsub.events.index("publish_many:tbl_job_trans:1")
-    assert pubsub.events.index("wait:tbl_job_trans") < pubsub.events.index("publish_many:tbl_trans_object:1")
-    assert pubsub.events[-1] == "wait:tbl_trans_object"
+    assert pubsub.events == ["publish:dim_job_trans", "wait:dim_job_trans"]
+    assert "publish_many:tbl_job_trans:1" not in pubsub.events
+    assert len(captured["parents"]) == 1
+    assert len(captured["children"]) == 1
 
 
-def test_publish_trj_upload_form_splits_multi_type_trans_objects_by_job_txn_id_only() -> None:
+def test_publish_trj_upload_form_splits_multi_type_trans_objects_by_job_txn_id_only(monkeypatch) -> None:
     pubsub = _FakePubSub()
+    captured: dict[str, object] = {}
+
+    def _fake_rust_row_copy(*, parents, children):
+        captured["parents"] = parents
+        captured["children"] = children
+        return len(parents)
+
+    monkeypatch.setattr("app.trj.ingestify.trj_publish.rust_row_copy.rust_row_copy", _fake_rust_row_copy)
+
     raw_payload = {
         "confs": [0.91, 0.82],
         "end_frame": 10,
@@ -165,8 +184,8 @@ def test_publish_trj_upload_form_splits_multi_type_trans_objects_by_job_txn_id_o
         trans_id=uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
     )
 
-    parents = [record for record in pubsub.records if record.TABLE == "tbl_job_trans"]
-    children = [record for record in pubsub.records if record.TABLE == "tbl_trans_object"]
+    parents = captured["parents"]
+    children = captured["children"]
     assert len(parents) == 1
     assert len(children) == 2
     assert [child.types for child in children] == ["FHWA1", "FHWA2"]
@@ -179,4 +198,5 @@ def test_publish_trj_upload_form_splits_multi_type_trans_objects_by_job_txn_id_o
         "wheelbase": 0,
         "wheels": [[1, 2, 3, 4, 5]],
     }
-    assert "publish_many:tbl_trans_object:2" in pubsub.events
+    # dim still via pubsub; fact rows only via Rust
+    assert [r.TABLE for r in pubsub.records] == ["dim_job_trans"]

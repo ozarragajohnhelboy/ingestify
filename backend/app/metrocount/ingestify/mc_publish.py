@@ -1,10 +1,11 @@
-"""Publish MetroCount plot rows to InsertPubSub (ingestify_v2 parity)."""
+"""Publish MetroCount fact rows via Rust binary COPY (sole write path)."""
 from __future__ import annotations
 
 import json
 import uuid
 from typing import Any
 
+from app.services import rust_row_copy
 from app.services.job_trans_store import _ensure_bt_row_ids
 from app.trj.ingestify.copy_models import TblJobTransCopy, TblTransObject
 
@@ -65,10 +66,9 @@ def mc_mappings_to_copy_models(
     return parents, children
 
 
-def publish_mc_batch(pubsub: Any, batch: list[dict[str, Any]]) -> int:
+def publish_mc_batch(_pubsub: Any, batch: list[dict[str, Any]]) -> int:
+    """Write MetroCount fact rows via Rust. `_pubsub` kept for call-site compatibility."""
     if not batch:
         return 0
     parents, children = mc_mappings_to_copy_models(batch)
-    pubsub.publish_many(parents, block=False, with_ack=False)
-    pubsub.publish_many(children, block=False, with_ack=False)
-    return len(parents)
+    return rust_row_copy.rust_row_copy(parents=parents, children=children)

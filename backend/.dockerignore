@@ -1,4 +1,15 @@
-__pycache__
-*.pyc
+.git
+.pytest_cache
 .venv
 venv
+__pycache__
+**/__pycache__
+*.pyc
+
+# Rust ingest sidecar is built from source (rust-ingest/src, Cargo.toml,
+# Cargo.lock) inside the Dockerfile's rust-builder stage; never ship a
+# prebuilt target/ dir or local platform binary into the build context.
+rust-ingest/target
+rust-ingest/bin
+
+**/.DS_Store

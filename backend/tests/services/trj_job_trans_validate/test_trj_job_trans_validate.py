@@ -7,6 +7,7 @@ from app.trj.trj_validate import (
     _find_missing_trj_file_windows,
     _invalid_type_code_summary,
     _latest_trj_run,
+    _should_include_analytics_rows,
     _trj_analytics_rows_for_run,
     _trj_files_for_run,
 )
@@ -194,6 +195,16 @@ def test_trj_file_validation_counts_use_trans_object_join() -> None:
     assert "LEFT JOIN tbl_trans_object o ON o.job_txn_id = t.job_txn_id" in conn.sql
     assert "COUNT(DISTINCT t.job_txn_id) AS row_count" in conn.sql
     assert "o.movement" in conn.sql
+
+
+def test_should_include_analytics_rows_skips_large_runs() -> None:
+    small_files = [{"row_count": 100} for _ in range(10)]
+    large_files = [{"row_count": 1000} for _ in range(1000)]
+
+    assert _should_include_analytics_rows(small_files) is True
+    assert _should_include_analytics_rows(large_files) is False
+    assert _should_include_analytics_rows(large_files, include_analytics_rows=True) is True
+    assert _should_include_analytics_rows(small_files, include_analytics_rows=False) is False
 
 
 def test_trj_analytics_rows_use_trans_object_values() -> None:

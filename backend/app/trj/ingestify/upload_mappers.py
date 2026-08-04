@@ -16,7 +16,7 @@ def map_trj_parsed_rows(
     loc_ids_by_zone: dict[int, uuid.UUID | None] | None = None,
     vehicle_type_ids: dict[str, uuid.UUID] | None = None,
 ) -> list[UploadJobTransRecord]:
-    del vehicle_type_ids
+    vehicle_type_ids = vehicle_type_ids or {}
     records: list[UploadJobTransRecord] = []
 
     for row in parsed_rows:
@@ -43,6 +43,7 @@ def map_trj_parsed_rows(
                             split_count=len(type_values),
                         ),
                         types=type_value,
+                        vehicle_type_id=vehicle_type_ids.get(str(type_value).upper()) if type_value else None,
                         count_value=child.get("count_value"),
                         speed=child.get("speed"),
                     )

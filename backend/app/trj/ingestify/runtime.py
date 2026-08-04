@@ -1,6 +1,7 @@
 """Ingestify TRJ runtime — asyncpg worker, InsertPubSub, parse pool."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
@@ -102,6 +103,14 @@ def start_ingestify_runtime(app: Any) -> None:
         global _runtime
         with _runtime_lock:
             _runtime = runtime
+        # Bind the Rust worker pool to this event loop so sync BT/MC/TRJ
+        # publish threads can submit via run_coroutine_threadsafe.
+        from app.services import rust_ingest_bridge
+
+        try:
+            rust_ingest_bridge.bind_loop(asyncio.get_running_loop())
+        except RuntimeError:
+            pass
         logger.info("TRJ ingest runtime started")
     except Exception as exc:
         # Preserve root cause (e.g. asyncpg connection refused) for API 503 messages.
@@ -119,6 +128,14 @@ def stop_ingestify_runtime(app: Any) -> None:
         if _runtime is not None:
             _runtime.close()
             _runtime = None
+
+    from app.trj.ingestify import rust_bridge
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    loop.create_task(rust_bridge.stop_rust_pool())
 
 
 def build_trj_form_from_bytes_worker(

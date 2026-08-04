@@ -291,7 +291,7 @@ export function useDeliverableUpload({
       }
       if (!additions.length) return;
       setFileItems((prev) => [...prev, ...additions]);
-      setFolderLabel(label || (additions.length === 1 ? additions[0].relativePath : `${additions.length} file(s)`));
+      setFolderLabel(label || "");
       setBannerAlert(null);
     },
     [fileItems, resetUploadSession]

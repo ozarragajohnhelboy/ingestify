@@ -98,8 +98,11 @@ export const DELIVERABLE_STUDY_TYPES = [
 
 const _byId = new Map(DELIVERABLE_STUDY_TYPES.map((row) => [row.id, row]));
 
-/** Top-level sample folders: Contracts, Private, Special Projects. */
+/** Top-level project types (formerly “sample folders”). */
 export const STUDY_TYPE_TOP_FOLDERS = ["Contracts", "Private", "Special Projects"];
+
+/** @deprecated Use STUDY_TYPE_TOP_FOLDERS */
+export const PROJECT_TYPES = STUDY_TYPE_TOP_FOLDERS;
 
 /** @param {DeliverableStudyType} row */
 export function getStudyTypeTopFolder(row) {
@@ -182,4 +185,75 @@ export function deliverableStudyTypeOptionLabel(row) {
 /** Expected deliverable type for API / detect match. */
 export function deliverableStudyTypeDelivTypeName(studyTypeId) {
   return getDeliverableStudyType(studyTypeId)?.delivTypeName || "";
+}
+
+/** Rows under one project type. */
+export function deliverableStudyTypesForProjectType(projectType) {
+  const key = String(projectType || "").trim();
+  if (!STUDY_TYPE_TOP_FOLDERS.includes(key)) return [];
+  return DELIVERABLE_STUDY_TYPES.filter((row) => getStudyTypeTopFolder(row) === key);
+}
+
+/** Unique study types (L2) for a project type. */
+export function studyTypesForProjectType(projectType) {
+  const byStudy = new Map();
+  for (const row of deliverableStudyTypesForProjectType(projectType)) {
+    if (!byStudy.has(row.study)) byStudy.set(row.study, []);
+    byStudy.get(row.study).push(row);
+  }
+  return [...byStudy.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([study, options]) => ({ study, options }));
+}
+
+/** Rows for project type + study (L2 selection). */
+export function deliverableStudyTypesForProjectStudy(projectType, study) {
+  const studyKey = String(study || "").trim();
+  return deliverableStudyTypesForProjectType(projectType).filter((row) => row.study === studyKey);
+}
+
+/** Unique regions available for project type + study (L3 groups). */
+export function regionsForProjectStudy(projectType, study) {
+  const rows = deliverableStudyTypesForProjectStudy(projectType, study);
+  return [...new Set(rows.map((row) => row.region))].sort((a, b) => a.localeCompare(b));
+}
+
+/** Leaf label in the region panel (L3). */
+export function deliverableStudyTypeLeafLabel(row, peers) {
+  if (!row) return "";
+  const sameRegion = (peers || []).filter((peer) => peer.region === row.region);
+  if (getStudyTypeTopFolder(row) === "Contracts") {
+    if (sameRegion.length === 1) return row.region;
+    const suffix = row.subStudy ? ` · ${row.subStudy}` : "";
+    return `${row.region} · ${row.client}${suffix}`;
+  }
+  return deliverableStudyTypeOptionLabel(row);
+}
+
+/** Region groups for L3: [{ region, options: DeliverableStudyType[] }] */
+export function regionGroupsForProjectStudy(projectType, study) {
+  const rows = deliverableStudyTypesForProjectStudy(projectType, study);
+  const byRegion = new Map();
+  for (const row of rows) {
+    if (!byRegion.has(row.region)) byRegion.set(row.region, []);
+    byRegion.get(row.region).push(row);
+  }
+  return [...byRegion.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([region, options]) => ({
+      region,
+      options: [...options].sort((a, b) =>
+        deliverableStudyTypeLeafLabel(a, rows).localeCompare(deliverableStudyTypeLeafLabel(b, rows))
+      ),
+    }));
+}
+
+/** Breadcrumb label for the closed cascader trigger. */
+export function deliverableStudyTypeCascaderLabel(studyTypeId) {
+  const row = getDeliverableStudyType(studyTypeId);
+  if (!row) return "";
+  const projectType = getStudyTypeTopFolder(row);
+  const peers = deliverableStudyTypesForProjectStudy(projectType, row.study);
+  const leaf = deliverableStudyTypeLeafLabel(row, peers);
+  return `${projectType} › ${row.study} › ${leaf}`;
 }

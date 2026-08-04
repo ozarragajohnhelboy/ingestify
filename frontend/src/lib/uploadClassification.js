@@ -477,6 +477,19 @@ export function inferDominantProjectCode(items) {
 }
 
 /**
+ * Infer TRJ Project ID from a local folder pick (root folder name and/or file paths).
+ * @param {FileItem[]} items
+ * @param {string} rootName
+ */
+export function inferTrjProjectIdFromLocalFolder(items, rootName) {
+  const root = String(rootName || "").trim();
+  const fromRoot = extractProjectCodeFromPath(root) || extractProjectCodeFromFileName(root);
+  if (fromRoot) return fromRoot.toUpperCase();
+  const dominant = inferDominantProjectCode(items);
+  return dominant?.code ? dominant.code.toUpperCase() : "";
+}
+
+/**
  * Compare typed Project ID against the majority project code in selected files.
  * Minority outliers do not trigger a warning on their own.
  *
