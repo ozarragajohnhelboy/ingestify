@@ -21,6 +21,14 @@ PEDS_MOVEMENT_COLUMNS = {
 # Microtally extra-leg headers: optional approach/turn leg digits (E2L2, NL2, S2T2, …).
 _TMC_EXTRA_LEG_PATTERN = re.compile(r"^([NSEW])(\d*)([LTRU])(\d*)$")
 
+# Peds crosswalk columns, including extra / diagonal legs:
+#   NEB, WNB     — standard approach + bound
+#   W2NB, E3SB   — numbered extra approach leg
+#   DNENB, DNWSB — diagonal approach (DNE/DNW/DSE/DSW) + bound
+_PEDS_MOVEMENT_PATTERN = re.compile(
+    r"^(?P<approach>D(?:NE|NW|SE|SW)|[NSEW]\d*)(?P<bound>NB|SB|EB|WB)$"
+)
+
 # Synchro / Traffix 3-letter turn codes → compact TMC base used for compass mapping.
 _SYNCHRO_TO_BASE_TMC = {
     "NBL": "NL", "NBT": "NT", "NBR": "NR", "NBU": "NU",
@@ -42,6 +50,28 @@ class ParsedMovement(TypedDict, total=False):
     exit_name: str | None
 
 
+def _parse_peds_movement(movement: str) -> ParsedMovement | None:
+    """Parse standard, numbered, and diagonal peds crosswalk column headers."""
+    match = _PEDS_MOVEMENT_PATTERN.fullmatch(movement)
+    if not match:
+        return None
+    approach = match.group("approach")
+    bound = match.group("bound")
+    approach_leg: int | None = None
+    if approach[0] in "NSEW" and approach[1:].isdigit():
+        approach_leg = int(approach[1:])
+    return {
+        "movement": movement,
+        "kind": "peds",
+        "approach": approach[0],
+        "entry_name": approach,
+        "exit_name": bound[0],
+        "base_tmc": None,
+        "approach_leg": approach_leg,
+        "turn_leg": None,
+    }
+
+
 def parse_manual_count_movement(movement: str) -> ParsedMovement | None:
     """
     Parse a manual-count CSV movement column header.
@@ -50,21 +80,15 @@ def parse_manual_count_movement(movement: str) -> ParsedMovement | None:
     Synchro: NBL, NBT, NBR, …
     Turn leg suffix: NL2, WT2, EU2
     Extra approach legs: E2L, E2L2, S2T2, E3L3, …
+    Peds: NEB, W2NB, DNENB, …
     """
     movement = (movement or "").strip().upper()
     if not movement:
         return None
 
-    if movement in PEDS_MOVEMENT_COLUMNS:
-        return {
-            "movement": movement,
-            "kind": "peds",
-            "entry_name": movement[0],
-            "exit_name": movement[1],
-            "base_tmc": None,
-            "approach_leg": None,
-            "turn_leg": None,
-        }
+    peds = _parse_peds_movement(movement)
+    if peds is not None:
+        return peds
 
     if movement in _SYNCHRO_TO_BASE_TMC:
         base = _SYNCHRO_TO_BASE_TMC[movement]
@@ -138,5 +162,5 @@ def is_tmc_movement(movement: str) -> bool:
 
 
 def is_plottable_manual_count_column(movement: str) -> bool:
-    """True for standard TMC, peds, and extra-leg headers (NL2, E2L2, …)."""
+    """True for standard TMC, peds, and extra-leg headers (NL2, E2L2, W2NB, …)."""
     return parse_manual_count_movement(movement) is not None

@@ -90,7 +90,7 @@ function edgeComparePairs(edgeA, edgeB) {
 const H_COMPARE_PAIRS = edgeComparePairs("right", "left");
 const V_COMPARE_PAIRS = edgeComparePairs("bottom", "top");
 
-const PEDS_MOVEMENT_RE = /^[NSEW][NSEW]B$/i;
+const PEDS_MOVEMENT_RE = /^(?:D(?:NE|NW|SE|SW)|[NSEW]\d*)(?:NB|SB|EB|WB)$/i;
 
 const NODE_W = 275;
 const NODE_H = 250;

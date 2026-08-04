@@ -120,7 +120,7 @@ export function inferPeriodFromRange(fromMin, toMin, availableTimes = []) {
   return best;
 }
 
-const PEDS_MOVEMENT_RE = /^[NSEW][NSEW]B$/i;
+const PEDS_MOVEMENT_RE = /^(?:D(?:NE|NW|SE|SW)|[NSEW]\d*)(?:NB|SB|EB|WB)$/i;
 
 /** Types excluded from the Flow Comparison type picker. */
 export const FLOW_COMPARE_SKIP_TYPES = new Set(["Others", "Peds", "Totals"]);
