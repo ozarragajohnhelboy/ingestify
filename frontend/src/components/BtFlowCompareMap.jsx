@@ -2204,7 +2204,20 @@ export default function BtFlowCompareMap({
     focusProjectLocation(key);
     if (key === ALL_LOCATIONS_KEY) {
       pendingAutoPinKeyRef.current = null;
-      const groups = collectAllLocationOverlapGroups();
+      // Already pinned everything — no need to warn about stacking again.
+      const allAlreadyPinned = projectLocations.every((loc) => {
+        const locKey = locationRowKey(loc);
+        return !locKey || Boolean(findPinForLocationKey(locKey, pins, labels));
+      });
+      if (allAlreadyPinned) {
+        setOverlapAutoPinPrompt(null);
+        window.requestAnimationFrame(() => autoPinAllLocations());
+        return;
+      }
+      // Only warn for overlap groups that still have at least one unpinned location.
+      const groups = collectAllLocationOverlapGroups().filter((group) => (
+        group.some((point) => !findPinForLocationKey(point.id, pins, labels))
+      ));
       if (groups.length > 0) {
         const locLabels = groups.flatMap((g) => g.map((p) => p.label || p.id));
         setOverlapAutoPinPrompt({
@@ -2216,6 +2229,13 @@ export default function BtFlowCompareMap({
         return;
       }
       window.requestAnimationFrame(() => autoPinAllLocations());
+      return;
+    }
+
+    // Location already has a pin — just focus/open it; skip overlap warning.
+    if (findPinForLocationKey(key, pins, labels)) {
+      setOverlapAutoPinPrompt(null);
+      window.requestAnimationFrame(() => autoPinForLocation(key));
       return;
     }
 
@@ -2246,7 +2266,10 @@ export default function BtFlowCompareMap({
     autoPinAllLocations,
     collectAllLocationOverlapGroups,
     findExistingPinsOverlappingLocation,
+    findPinForLocationKey,
     locationCodeForKey,
+    projectLocations,
+    pins,
     pinDisplayNames,
     labels,
   ]);
