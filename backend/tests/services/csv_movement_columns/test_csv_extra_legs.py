@@ -89,6 +89,44 @@ def test_parse_manual_count_movement_rejects_blank_and_unknown():
 
 
 @pytest.mark.parametrize(
+    ("movement", "entry", "exit", "approach_leg"),
+    [
+        ("NEB", "N", "E", None),
+        ("WNB", "W", "N", None),
+        ("WSB", "W", "S", None),
+        ("W2NB", "W2", "N", 2),
+        ("W2SB", "W2", "S", 2),
+        ("E3EB", "E3", "E", 3),
+        ("DNENB", "DNE", "N", None),
+        ("DNESB", "DNE", "S", None),
+        ("DNWSB", "DNW", "S", None),
+    ],
+)
+def test_parse_peds_extra_and_diagonal_legs(movement, entry, exit, approach_leg):
+    from app.bt.bt_movement_columns import is_peds_movement, is_plottable_manual_count_column
+
+    parsed = parse_manual_count_movement(movement)
+    assert parsed is not None
+    assert parsed["kind"] == "peds"
+    assert parsed["entry_name"] == entry
+    assert parsed["exit_name"] == exit
+    assert parsed["approach_leg"] == approach_leg
+    assert is_peds_movement(movement) is True
+    assert is_plottable_manual_count_column(movement) is True
+    assert is_tmc_movement(movement) is False
+
+
+def test_peds_extra_leg_columns_not_flagged_unknown():
+    from app.bt.bt_parse import find_unknown_count_column_issues
+
+    csv_bytes = (
+        b"TIME,NEB,NWB,W2NB,W2SB,DNENB,DNESB\r\n"
+        b"01/01/2024 08:00,1,2,3,4,5,6\r\n"
+    ).replace(b"\r\n", b"\n")
+    assert find_unknown_count_column_issues(csv_bytes) == []
+
+
+@pytest.mark.parametrize(
     ("movement", "entry", "exit"),
     [
         ("E2L2", "E2", "L2"),
