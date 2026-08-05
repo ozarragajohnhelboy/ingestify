@@ -564,6 +564,7 @@ def test_detect_low_confidence_becomes_supporting_file(monkeypatch) -> None:
         MagicMock(),
         project_code="PRJ-1",
         files=[("odd.xlsx", b"PK\x03\x04fake")],
+        fallback_as_supporting_file=True,
     )
     assert rows[0]["ok"] is True
     assert rows[0]["file_role"] == "asset"
@@ -594,12 +595,74 @@ def test_detect_unmatched_xlsx_is_supporting_file(monkeypatch) -> None:
         MagicMock(),
         project_code="PRJ-1",
         files=[("counts.xlsx", b"PK\x03\x04fake")],
+        fallback_as_supporting_file=True,
     )
     assert rows[0]["ok"] is True
     assert rows[0]["file_role"] == "asset"
     assert rows[0]["deliv_type_name"] == "Supporting file"
     assert rows[0]["extractor_id"] == "project_asset"
     assert "supporting file" in (rows[0].get("detect_note") or "").lower()
+
+
+def test_detect_strict_rejects_unparsed_without_fallback(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.services import deliverable_store
+    from app.services.deliverable_store import UNKNOWN_DELIVERABLE_PARSE_ERROR
+
+    class FakePipeline:
+        def read(self, *_a, **_k):
+            from app.ingest.readers import RawWorkbook, TableSheet
+
+            return RawWorkbook(
+                sheets=[TableSheet(name="S", headers=["a"], rows=[])],
+                source_kind="excel",
+                filename="x.xlsx",
+            )
+
+        def detect(self, *_a, **_k):
+            return {"ok": False, "error": "No matching deliverable extractor for table structure."}
+
+    monkeypatch.setattr(deliverable_store, "get_pipeline", lambda **_: FakePipeline())
+    rows = deliverable_store.detect_deliverable_files(
+        MagicMock(),
+        project_code="PRJ-1",
+        files=[("counts.xlsx", b"PK\x03\x04fake")],
+        fallback_as_supporting_file=False,
+    )
+    assert rows[0]["ok"] is False
+    assert rows[0]["error"] == UNKNOWN_DELIVERABLE_PARSE_ERROR
+
+
+def test_detect_strict_rejects_standalone_pdf(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.services import deliverable_store
+    from app.services.deliverable_store import UNKNOWN_DELIVERABLE_PARSE_ERROR
+
+    rows = deliverable_store.detect_deliverable_files(
+        MagicMock(),
+        project_code="PRJ-1",
+        files=[("report.pdf", b"%PDF-1.4")],
+        fallback_as_supporting_file=False,
+    )
+    assert rows[0]["ok"] is False
+    assert rows[0]["error"] == UNKNOWN_DELIVERABLE_PARSE_ERROR
+
+
+def test_detect_rejects_disallowed_extension() -> None:
+    from unittest.mock import MagicMock
+
+    from app.services import deliverable_store
+
+    rows = deliverable_store.detect_deliverable_files(
+        MagicMock(),
+        project_code="PRJ-1",
+        files=[("malware.exe", b"MZ")],
+        fallback_as_supporting_file=False,
+    )
+    assert rows[0]["ok"] is False
+    assert "not allowed" in (rows[0].get("error") or "").lower()
 
 
 def test_nds_tmc_extracts_hidden_ped_crosswalk_sheets() -> None:

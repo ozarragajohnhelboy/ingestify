@@ -98,8 +98,10 @@ class Settings(BaseSettings):
     # Multi-message chunk assembly for large inline exports.
     gcs_pubsub_chunk_enabled: bool = True
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
-    upload_max_file_mb: int = 100
+    upload_max_file_mb: int = 50
     upload_max_total_mb: int = 500
+    # When false, unmatched deliverables are rejected instead of stored as supporting files.
+    deliverable_fallback_as_supporting_file: bool = False
     upload_max_concurrent_resumable: int = 8
     plot_bulk_max_items: int = 50
 
