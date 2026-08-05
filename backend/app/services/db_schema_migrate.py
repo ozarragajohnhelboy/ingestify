@@ -611,6 +611,7 @@ def _insert_deliverable_dimension_rows(conn: Connection, *, schema: str) -> None
         {"deliv_type_name": "Traffix", "description": "category: traffic_model"},
         {"deliv_type_name": "PRN", "description": "category: counter_export"},
         {"deliv_type_name": "Other Final Deliverable", "description": "category: other"},
+        {"deliv_type_name": "Supporting file", "description": "category: supporting"},
     ]
     conn.execute(
         text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.

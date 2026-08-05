@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.bt.bt_parse import parse_location_index
 from app.count_data.lookups import ensure_deliv_loc_id, ensure_deliv_proj_id, normalize_location_index
-from app.deliverable.deliverable_types import deliverable_type_catalog
+from app.deliverable.deliverable_types import ASSET_DELIV_TYPE_NAME, deliverable_type_catalog
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
@@ -28,10 +28,144 @@ from app.services.project_identity import parse_project_code
 
 DELIVERABLE_TYPE_NAMES = tuple(item["deliv_type_name"] for item in deliverable_type_catalog())
 
-# Structured count files must never be silently demoted to tbl_deliv_assets when
-# parsing fails — that produced phantom asset rows with empty job_trans/object.
-# Plain .txt may still fall back to asset storage (notes / unparsed text).
-_STRUCTURED_PRIMARY_EXTS = frozenset({".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".prn"})
+# Large NYCDOT Bikes/Peds workbooks can spend minutes rescanning OOXML images.
+_EMBEDDED_IMAGE_BUDGET_SEC = 45
+
+# Hard caps for queue validation — wrong study types must fail fast, not thrash the host.
+_DETECT_MAX_FILE_BYTES = 100 * 1024 * 1024
+_DETECT_FILE_TIMEOUT_SEC = 45
+# Below this, a ranked parser is unlikely to produce usable count rows → supporting file.
+_USABLE_COUNT_CONFIDENCE = 0.5
+
+# When the UI study type maps to one parser, try related parsers too (same file family).
+# legacy_parse_adapter is never used as an automatic fallback.
+_EXTRACTOR_HINT_ALIASES: dict[str, list[str]] = {
+    "contract_upload_bikes": ["contract_upload_bikes", "bikes_peds_modes"],
+    "bikes_peds_modes": ["bikes_peds_modes", "contract_upload_bikes"],
+    "prn_lane_volume": ["prn_fixed_width", "prn_lane_volume"],
+    "prn_class_fhwa13": ["prn_fixed_width", "prn_class_fhwa13"],
+    "prn_atr_15min": ["prn_fixed_width", "prn_atr_15min"],
+    "nds_adt_speed": [
+        "nds_adt_speed",
+        "nyc_vehicle_class",
+        "class_channel_wide",
+        "atr_volume_channel",
+    ],
+    "class_channel_wide": ["class_channel_wide", "nds_adt_speed", "nds_class_bins"],
+    "atr_volume_channel": ["atr_volume_channel", "atr_volume", "nds_adt_speed"],
+    "atr_speed": ["nds_adt_speed", "atr_speed", "nds_speed_bin_15min", "atr_speed_bins"],
+    "nds_speed_bin_15min": ["nds_adt_speed", "nds_speed_bin_15min", "atr_speed", "atr_speed_bins"],
+    "parking_osp": ["parking_occupancy_zone", "parking_osp", "parking_osp_hourly"],
+    "parking_occupancy_zone": ["parking_occupancy_zone", "parking_osp", "parking_osp_hourly"],
+    "nds_screenline_bikes_peds": ["nds_screenline_bikes_peds", "nys_dtbpi_intervals"],
+    "nys_dtbpi_intervals": ["nys_dtbpi_intervals", "nds_screenline_bikes_peds"],
+    "traffix_tmc": ["legacy_parse_adapter", "traffix_tmc"],
+    "legacy_parse_adapter": ["legacy_parse_adapter"],
+}
+
+
+def _extractor_hints_for_parser(parser_id: str | None) -> list[str] | None:
+    needle = str(parser_id or "").strip()
+    if not needle:
+        return None
+    aliases = _EXTRACTOR_HINT_ALIASES.get(needle)
+    if aliases:
+        return aliases
+    return [needle]
+
+
+def _expand_extractor_hints(hint_parser: str | list | None) -> list[str] | None:
+    """Expand one file's hint: a parser id or a list of parser ids for a study group."""
+    if hint_parser is None:
+        return None
+    if isinstance(hint_parser, list):
+        expanded: list[str] = []
+        seen: set[str] = set()
+        for item in hint_parser:
+            part = _extractor_hints_for_parser(str(item or "").strip() or None)
+            if not part:
+                continue
+            for parser_id in part:
+                if parser_id in seen:
+                    continue
+                seen.add(parser_id)
+                expanded.append(parser_id)
+        return expanded or None
+    return _extractor_hints_for_parser(str(hint_parser or "").strip() or None)
+
+
+def _supporting_file_detect_row(
+    *,
+    name: str,
+    payload: bytes,
+    file_hash: str,
+    existing_count: int,
+    project_code: str | None,
+    confidence: float = 0.0,
+    detect_note: str | None = None,
+    candidates: list | None = None,
+) -> dict[str, Any]:
+    row = {
+        "ok": True,
+        "uploaded_filename": name,
+        "size_bytes": len(payload),
+        "file_role": "asset",
+        "deliv_type_name": ASSET_DELIV_TYPE_NAME,
+        "parsed_format": file_ext(name) or "asset",
+        "extractor_id": "project_asset",
+        "confidence": confidence,
+        "file_hash_sha256": file_hash or None,
+        "existing_count": existing_count,
+        "is_previously_uploaded": existing_count > 0,
+        "project_code": parse_project_code(project_code or name),
+    }
+    if detect_note:
+        row["detect_note"] = detect_note
+    if candidates:
+        row["candidates"] = candidates
+    return row
+
+
+def _primary_detect_row(
+    *,
+    name: str,
+    payload: bytes,
+    file_hash: str,
+    existing_count: int,
+    project_code: str | None,
+    detected: dict[str, Any],
+) -> dict[str, Any]:
+    row = {
+        "ok": True,
+        "uploaded_filename": name,
+        "size_bytes": len(payload),
+        "file_role": "primary",
+        "deliv_type_name": detected.get("deliv_type_name"),
+        "parsed_format": detected.get("parsed_format") or file_ext(name) or "unknown",
+        "extractor_id": detected.get("extractor_id"),
+        "confidence": detected.get("confidence"),
+        "file_hash_sha256": file_hash or None,
+        "existing_count": existing_count,
+        "is_previously_uploaded": existing_count > 0,
+        "project_code": parse_project_code(project_code or name),
+    }
+    candidates = detected.get("candidates")
+    if candidates:
+        row["candidates"] = candidates
+    return row
+
+
+def _is_usable_count_detect(detected: dict[str, Any] | None) -> bool:
+    if not detected or not detected.get("ok"):
+        return False
+    extractor_id = str(detected.get("extractor_id") or "").strip()
+    if not extractor_id or extractor_id == "project_asset":
+        return False
+    try:
+        confidence = float(detected.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    return confidence >= _USABLE_COUNT_CONFIDENCE
 
 
 def _normalized_location_index(value: str | None) -> str | None:
@@ -189,98 +323,176 @@ def detect_deliverable_files(
     *,
     project_code: str | None,
     files: list[tuple[str, bytes]],
+    extractor_hints: list[str | list[str] | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Infer parser/type metadata for the upload queue. DB is optional (hash lookup only)."""
+    """Infer parser/type metadata for the upload queue. DB is optional (hash lookup only).
+
+    Designed to fail fast on mismatches: no parallel workbook loads, no full-file
+    legacy reparse, and a hard per-file timeout so wrong study types cannot thrash
+    CPU/memory/disk.
+    """
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required.")
 
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+
     pipeline = get_pipeline(reload=False)
-    results: list[dict[str, Any]] = []
-    for filename, payload in files:
+
+    def _detect_one(index: int, filename: str, payload: bytes) -> dict[str, Any]:
         name = str(filename or "").strip()
         if not name:
-            results.append(
-                {"uploaded_filename": "", "size_bytes": len(payload), "ok": False, "error": "Missing filename."}
+            return {"uploaded_filename": "", "size_bytes": len(payload), "ok": False, "error": "Missing filename."}
+        if len(payload) > _DETECT_MAX_FILE_BYTES:
+            return {
+                "uploaded_filename": name,
+                "size_bytes": len(payload),
+                "ok": False,
+                "file_role": "primary",
+                "error": (
+                    f"File exceeds detect size limit "
+                    f"({_DETECT_MAX_FILE_BYTES // (1024 * 1024)} MB). "
+                    "Choose the correct study type and upload directly, or split the file."
+                ),
+            }
+        # Hash only when a DB session is available for duplicate lookup.
+        file_hash = _file_sha256_hex(payload) if db is not None else ""
+        existing_count = _existing_hash_count(db, file_hash) if db is not None and file_hash else 0
+        hint_parser = extractor_hints[index] if extractor_hints and index < len(extractor_hints) else None
+        # Study types that store worksheets as supporting files (no count extraction).
+        hint_values = hint_parser if isinstance(hint_parser, list) else [hint_parser]
+        if any(str(value or "").strip() == "project_asset" for value in hint_values):
+            return _supporting_file_detect_row(
+                name=name,
+                payload=payload,
+                file_hash=file_hash,
+                existing_count=existing_count,
+                project_code=project_code,
+                confidence=1.0,
             )
-            continue
-        file_hash = _file_sha256_hex(payload)
-        # Skip DB during queue detect so a slow/unavailable DB cannot hang the UI.
-        existing_count = _existing_hash_count(db, file_hash) if db is not None else 0
         role = classify_file_role(name)
         if role == "asset":
-            results.append(
-                {
-                    "ok": True,
-                    "uploaded_filename": name,
-                    "size_bytes": len(payload),
-                    "file_role": "asset",
-                    "deliv_type_name": "Project Asset",
-                    "parsed_format": file_ext(name) or "asset",
-                    "extractor_id": None,
-                    "confidence": 1.0,
-                    "file_hash_sha256": file_hash,
-                    "existing_count": existing_count,
-                    "is_previously_uploaded": existing_count > 0,
-                    "project_code": parse_project_code(project_code or name),
-                }
+            return _supporting_file_detect_row(
+                name=name,
+                payload=payload,
+                file_hash=file_hash,
+                existing_count=existing_count,
+                project_code=project_code,
+                confidence=1.0,
             )
-            continue
         try:
-            workbook = pipeline.read(name, payload)
-            detected = pipeline.detect(workbook)
-            if not detected.get("ok"):
-                results.append(
-                    {
-                        "uploaded_filename": name,
-                        "size_bytes": len(payload),
-                        "ok": True,
-                        "file_role": "asset",
-                        "deliv_type_name": "Project Asset",
-                        "parsed_format": file_ext(name) or "unknown",
-                        "extractor_id": None,
-                        "confidence": 0.0,
-                        "detect_note": detected.get("error") or "No parser matched this file.",
-                        "file_hash_sha256": file_hash,
-                        "existing_count": existing_count,
-                        "is_previously_uploaded": existing_count > 0,
-                        "project_code": parse_project_code(project_code or name),
-                    }
+            workbook = pipeline.read(name, payload, detect_only=True)
+            hints = _expand_extractor_hints(hint_parser)
+            detected: dict[str, Any] | None = None
+            if hints:
+                # Strict study-group check first.
+                detected = pipeline.detect(workbook, extractor_hints=hints, strict_hints=True)
+                if not _is_usable_count_detect(detected):
+                    # Nearest parser across the catalog (full rank — not the capped fast path).
+                    nearest = pipeline.detect(workbook)
+                    if _is_usable_count_detect(nearest):
+                        detected = nearest
+                    elif nearest and nearest.get("candidates"):
+                        # Keep weak candidates for UI context, but demote to supporting file.
+                        detected = {
+                            "ok": False,
+                            "error": nearest.get("error")
+                            or "No parser matched with usable confidence.",
+                            "candidates": nearest.get("candidates"),
+                            "confidence": nearest.get("confidence") or 0.0,
+                        }
+                    else:
+                        detected = detected if detected else nearest
+            else:
+                # Unhinted / auto-detect: try the capped fast path first, then full
+                # rank. The workbook is already detect-capped / content-trimmed in
+                # memory, so full rank is cheap — unlike re-opening the original
+                # padded Excel (which can be hundreds of MB of empty cells).
+                detected = pipeline.detect(workbook, fast_rank=True)
+                if not _is_usable_count_detect(detected):
+                    nearest = pipeline.detect(workbook)
+                    detected = nearest if _is_usable_count_detect(nearest) else (nearest or detected)
+            # Drop references promptly so large sheet matrices can be GC'd.
+            del workbook
+            if not _is_usable_count_detect(detected):
+                conf = 0.0
+                try:
+                    conf = float((detected or {}).get("confidence") or 0.0)
+                except (TypeError, ValueError):
+                    conf = 0.0
+                note = (detected or {}).get("error") or "No parser matched this file."
+                if conf > 0:
+                    note = (
+                        f"{note} Best confidence {conf:.0%} is too low to store count data."
+                    )
+                return _supporting_file_detect_row(
+                    name=name,
+                    payload=payload,
+                    file_hash=file_hash,
+                    existing_count=existing_count,
+                    project_code=project_code,
+                    confidence=conf,
+                    detect_note=f"{note} Treating as supporting file.",
+                    candidates=(detected or {}).get("candidates"),
                 )
-                continue
-            results.append(
-                {
-                    "ok": True,
-                    "uploaded_filename": name,
-                    "size_bytes": len(payload),
-                    "file_role": "primary",
-                    "deliv_type_name": detected.get("deliv_type_name"),
-                    "parsed_format": detected.get("parsed_format"),
-                    "extractor_id": detected.get("extractor_id"),
-                    "confidence": detected.get("confidence"),
-                    "file_hash_sha256": file_hash,
-                    "existing_count": existing_count,
-                    "is_previously_uploaded": existing_count > 0,
-                    "project_code": parse_project_code(project_code or name),
-                }
+            return _primary_detect_row(
+                name=name,
+                payload=payload,
+                file_hash=file_hash,
+                existing_count=existing_count,
+                project_code=project_code,
+                detected=detected or {},
             )
         except Exception as exc:
-            results.append(
-                {
-                    "uploaded_filename": name,
-                    "size_bytes": len(payload),
-                    "ok": False,
-                    "file_role": "primary",
-                    "deliv_type_name": None,
-                    "parsed_format": file_ext(name) or "unknown",
-                    "extractor_id": None,
-                    "detect_note": safe_upload_error(exc),
-                    "file_hash_sha256": file_hash,
-                    "existing_count": existing_count,
-                    "is_previously_uploaded": existing_count > 0,
-                    "project_code": parse_project_code(project_code or name),
-                    "error": safe_upload_error(exc),
-                }
-            )
+            return {
+                "uploaded_filename": name,
+                "size_bytes": len(payload),
+                "ok": False,
+                "file_role": "primary",
+                "deliv_type_name": None,
+                "parsed_format": file_ext(name) or "unknown",
+                "extractor_id": None,
+                "detect_note": safe_upload_error(exc),
+                "file_hash_sha256": file_hash or None,
+                "existing_count": existing_count,
+                "is_previously_uploaded": existing_count > 0,
+                "project_code": parse_project_code(project_code or name),
+                "error": safe_upload_error(exc),
+            }
+
+    results: list[dict[str, Any]] = []
+    # Sequential + per-file timeout — parallel openpyxl loads were exhausting memory
+    # when users picked the wrong study type and validation fell through.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for index, (filename, payload) in enumerate(files):
+            future = pool.submit(_detect_one, index, filename, payload)
+            try:
+                results.append(future.result(timeout=_DETECT_FILE_TIMEOUT_SEC))
+            except FuturesTimeout:
+                future.cancel()
+                results.append(
+                    {
+                        "uploaded_filename": str(filename or "").strip(),
+                        "size_bytes": len(payload),
+                        "ok": False,
+                        "file_role": "primary",
+                        "deliv_type_name": None,
+                        "extractor_id": None,
+                        "error": (
+                            f"Study-type validation timed out after {_DETECT_FILE_TIMEOUT_SEC}s. "
+                            "Choose a different study configuration and try again."
+                        ),
+                    }
+                )
+            except Exception as exc:
+                results.append(
+                    {
+                        "uploaded_filename": str(filename or "").strip(),
+                        "size_bytes": len(payload),
+                        "ok": False,
+                        "file_role": "primary",
+                        "error": safe_upload_error(exc),
+                    }
+                )
     return results
 
 
@@ -432,6 +644,116 @@ def _upload_failure_row(
     return row
 
 
+def _extract_workbook_embedded_images_with_budget(
+    filename: str,
+    payload: bytes,
+    *,
+    worksheet_names: list[str] | None = None,
+) -> tuple[list[Any], list[str]]:
+    """Extract embedded worksheet images with a hard time budget."""
+    if not is_workbook_image_candidate(filename, payload):
+        return [], []
+
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                extract_workbook_embedded_images,
+                filename,
+                payload,
+                worksheet_names=worksheet_names,
+            )
+            try:
+                return future.result(timeout=_EMBEDDED_IMAGE_BUDGET_SEC), []
+            except FuturesTimeout:
+                future.cancel()
+                return [], [f"Embedded image extraction timed out after {_EMBEDDED_IMAGE_BUDGET_SEC}s."]
+    except Exception as exc:
+        return [], [safe_upload_error(exc)]
+
+
+def _should_persist_workbook_embedded_images(filename: str, payload: bytes) -> bool:
+    """True for tabular deliverable workbooks — not standalone asset/supporting uploads."""
+    return is_workbook_image_candidate(filename, payload)
+
+
+def _link_embedded_assets_to_ingest(
+    db: Session,
+    embedded_assets: list[dict[str, Any]],
+    ingest_id: str | uuid.UUID | None,
+) -> None:
+    """Attach saved embedded images to the primary ingest row once parsing succeeds."""
+    if not ingest_id:
+        return
+    try:
+        ingest_uuid = ingest_id if isinstance(ingest_id, uuid.UUID) else uuid.UUID(str(ingest_id))
+    except (TypeError, ValueError):
+        return
+
+    for asset_row in embedded_assets:
+        if not asset_row.get("ok"):
+            continue
+        supplemental_id = asset_row.get("supplemental_id")
+        if not supplemental_id:
+            continue
+        try:
+            asset_uuid = uuid.UUID(str(supplemental_id))
+        except (TypeError, ValueError):
+            continue
+        asset = db.get(DelivAsset, asset_uuid)
+        if asset is not None:
+            asset.trans_id = ingest_uuid
+    db.flush()
+
+
+def persist_workbook_embedded_images_before_parse(
+    db: Session,
+    *,
+    parent_trans_id: str | uuid.UUID | None,
+    project_code: str | None,
+    source_filename: str,
+    workbook_payload: bytes,
+    created_by: str | None,
+    worksheet_names: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Save worksheet-embedded images to tbl_deliv_assets before count parsing."""
+    if not _should_persist_workbook_embedded_images(source_filename, workbook_payload):
+        return [], []
+
+    images, errors = _extract_workbook_embedded_images_with_budget(
+        source_filename,
+        workbook_payload,
+        worksheet_names=worksheet_names,
+    )
+    if not images:
+        return [], errors
+
+    results: list[dict[str, Any]] = []
+    for image in images:
+        row = register_supplemental_file(
+            db,
+            parent_trans_id=parent_trans_id,
+            project_code=project_code,
+            filename=image.filename,
+            payload=image.payload,
+            created_by=created_by,
+            file_hash=embedded_image_hash(image),
+            asset_payload={
+                "role": "embedded",
+                "source_file": Path(source_filename).name,
+                "source_sheet": image.sheet_name,
+                "image_index": image.index,
+            },
+        )
+        if row.get("ok"):
+            row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
+            row["embedded"] = True
+            row["source_sheet"] = image.sheet_name
+        results.append(row)
+    return results, errors
+
+
 def _append_embedded_assets_safe(
     db: Session,
     row: dict[str, Any],
@@ -442,18 +764,32 @@ def _append_embedded_assets_safe(
     payload: bytes,
     created_by: str | None,
 ) -> None:
-    try:
-        embedded_assets = register_workbook_embedded_images(
-            db,
-            parent_trans_id=parent_trans_id,
-            project_code=project_code,
-            source_filename=filename,
-            workbook_payload=payload,
-            created_by=created_by,
-        )
+    """Best-effort embedded image save — never fail the parent deliverable upload."""
+    embedded_assets, errors = persist_workbook_embedded_images_before_parse(
+        db,
+        parent_trans_id=parent_trans_id,
+        project_code=project_code,
+        source_filename=filename,
+        workbook_payload=payload,
+        created_by=created_by,
+    )
+    if embedded_assets:
         _append_embedded_asset_summary(row, embedded_assets)
-    except Exception as exc:
-        row["embedded_asset_errors"] = [safe_upload_error(exc)]
+    if errors:
+        existing = row.get("embedded_asset_errors") or []
+        row["embedded_asset_errors"] = [*existing, *errors]
+
+
+def _apply_embedded_asset_results_to_row(
+    row: dict[str, Any],
+    embedded_assets: list[dict[str, Any]],
+    errors: list[str] | None = None,
+) -> None:
+    if embedded_assets:
+        _append_embedded_asset_summary(row, embedded_assets)
+    if errors:
+        existing = row.get("embedded_asset_errors") or []
+        row["embedded_asset_errors"] = [*existing, *errors]
 
 
 def _append_embedded_asset_summary(row: dict[str, Any], embedded_assets: list[dict[str, Any]]) -> None:
@@ -482,42 +818,17 @@ def register_workbook_embedded_images(
     worksheet_names: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Persist worksheet-embedded images from a deliverable workbook as tbl_deliv_assets rows."""
-    if not is_workbook_image_candidate(source_filename, workbook_payload):
-        return []
-
-    try:
-        images = extract_workbook_embedded_images(
-            source_filename,
-            workbook_payload,
-            worksheet_names=worksheet_names,
-        )
-    except Exception as exc:
-        return [{"ok": False, "error": safe_upload_error(exc)}]
-    if not images:
-        return []
-
-    results: list[dict[str, Any]] = []
-    for image in images:
-        row = register_supplemental_file(
-            db,
-            parent_trans_id=parent_trans_id,
-            project_code=project_code,
-            filename=image.filename,
-            payload=image.payload,
-            created_by=created_by,
-            file_hash=embedded_image_hash(image),
-            asset_payload={
-                "role": "embedded",
-                "source_file": Path(source_filename).name,
-                "source_sheet": image.sheet_name,
-                "image_index": image.index,
-            },
-        )
-        if row.get("ok"):
-            row["deliv_type_name"] = "Project Asset"
-            row["embedded"] = True
-            row["source_sheet"] = image.sheet_name
-        results.append(row)
+    results, errors = persist_workbook_embedded_images_before_parse(
+        db,
+        parent_trans_id=parent_trans_id,
+        project_code=project_code,
+        source_filename=source_filename,
+        workbook_payload=workbook_payload,
+        created_by=created_by,
+        worksheet_names=worksheet_names,
+    )
+    if errors and not results:
+        return [{"ok": False, "error": errors[0]}]
     return results
 
 
@@ -551,7 +862,7 @@ def plot_deliverable_files(
         raise HTTPException(status_code=400, detail="At least one file is required.")
 
     pipeline = get_pipeline(reload=True)
-    primary_jobs: list[tuple[int, str, bytes, str | None, str | None, str | None, str | None]] = []
+    primary_jobs: list[tuple[int, str, bytes, str | None, str | None, str | None, str | None, list[str] | None]] = []
     asset_jobs: list[tuple[int, str, bytes, str | None, str | None]] = []
     results_by_index: dict[int, dict[str, Any]] = {}
 
@@ -570,17 +881,24 @@ def plot_deliverable_files(
             type_override = override["deliv_type_name"]
         elif file_type_overrides and index < len(file_type_overrides) and file_type_overrides[index]:
             type_override = file_type_overrides[index]
+        extractor_hint = str(override.get("extractor_id") or override.get("parser_id") or "").strip() or None
+        store_as_asset = (
+            bool(override.get("store_as_asset"))
+            or str(override.get("file_role") or "").strip().lower() == "asset"
+            or extractor_hint == "project_asset"
+        )
 
         role = classify_file_role(filename)
-        if role == "asset":
+        if role == "asset" or store_as_asset:
             asset_jobs.append((index, filename, payload, file_project, file_location))
             continue
+        hints = _extractor_hints_for_parser(extractor_hint)
         primary_jobs.append(
-            (index, filename, payload, type_override, file_project, file_location, file_movement)
+            (index, filename, payload, type_override, file_project, file_location, file_movement, hints)
         )
 
     primary_results: list[dict[str, Any]] = []
-    for index, filename, payload, override, file_project, file_location, file_movement in primary_jobs:
+    for index, filename, payload, override, file_project, file_location, file_movement, hints in primary_jobs:
         try:
             scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
                 db,
@@ -588,6 +906,23 @@ def plot_deliverable_files(
                 location_index=file_location,
                 created_by=created_by,
             )
+            embedded_parent_id = _pick_parent_ingest_id(
+                filename=filename,
+                primary_results=primary_results,
+                parent_trans_id=parent_trans_id,
+            )
+            embedded_assets: list[dict[str, Any]] = []
+            embedded_errors: list[str] = []
+            if _should_persist_workbook_embedded_images(filename, payload):
+                embedded_assets, embedded_errors = persist_workbook_embedded_images_before_parse(
+                    db,
+                    parent_trans_id=embedded_parent_id,
+                    project_code=file_project,
+                    source_filename=filename,
+                    workbook_payload=payload,
+                    created_by=created_by,
+                )
+
             result = pipeline.run(
                 db,
                 filename=filename,
@@ -597,6 +932,7 @@ def plot_deliverable_files(
                 deliv_type_override=override,
                 location_index=resolved_location,
                 movement_override=file_movement,
+                extractor_hints=hints,
             )
             row = result.as_dict()
             if result.ok:
@@ -608,36 +944,13 @@ def plot_deliverable_files(
                     scope_loc_id=scope_loc_id,
                     resolved_location=resolved_location,
                 )
-                _append_embedded_assets_safe(
-                    db,
-                    row,
-                    parent_trans_id=row.get("ingest_id"),
-                    project_code=file_project,
-                    filename=filename,
-                    payload=payload,
-                    created_by=created_by,
-                )
+                _link_embedded_assets_to_ingest(db, embedded_assets, row.get("ingest_id"))
+                _apply_embedded_asset_results_to_row(row, embedded_assets, embedded_errors)
                 results_by_index[index] = row
                 primary_results.append(row)
                 continue
 
-            # Keep structured primary failures as errors (no phantom asset row).
-            if file_ext(filename) in _STRUCTURED_PRIMARY_EXTS:
-                row["file_role"] = "primary"
-                row["request_id"] = request_id
-                row["error"] = (
-                    result.error
-                    or "Could not extract deliverable rows from this file."
-                )
-                row = _apply_upload_scope_to_row(
-                    row,
-                    scope_proj_id=scope_proj_id,
-                    scope_loc_id=scope_loc_id,
-                    resolved_location=resolved_location,
-                )
-                results_by_index[index] = row
-                continue
-
+            # No matching extractor — store as supporting file (including xlsx/csv/prn).
             parent_id = _pick_parent_ingest_id(
                 filename=filename,
                 primary_results=primary_results,
@@ -654,12 +967,12 @@ def plot_deliverable_files(
             asset_row["request_id"] = request_id
             asset_row["file_role"] = "asset"
             if asset_row.get("ok"):
-                asset_row["deliv_type_name"] = "Project Asset"
+                asset_row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
                 asset_row["etl_status"] = asset_row.get("etl_status") or "stored"
                 asset_row["etl_message"] = (
                     asset_row.get("etl_message")
                     or result.error
-                    or "Stored as project asset (no parser matched this file)."
+                    or "Stored as supporting file (no parser matched this file)."
                 )
             asset_row = _apply_upload_scope_to_row(
                 asset_row,
@@ -667,16 +980,6 @@ def plot_deliverable_files(
                 scope_loc_id=scope_loc_id,
                 resolved_location=resolved_location,
             )
-            if is_workbook_image_candidate(filename, payload):
-                _append_embedded_assets_safe(
-                    db,
-                    asset_row,
-                    parent_trans_id=asset_row.get("ingest_id") or parent_id,
-                    project_code=file_project,
-                    filename=filename,
-                    payload=payload,
-                    created_by=created_by,
-                )
             results_by_index[index] = asset_row
         except Exception as exc:
             db.rollback()
@@ -712,7 +1015,7 @@ def plot_deliverable_files(
             row["request_id"] = request_id
             row["file_role"] = "asset"
             if row.get("ok"):
-                row["deliv_type_name"] = "Project Asset"
+                row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
             row = _apply_upload_scope_to_row(
                 row,
                 scope_proj_id=scope_proj_id,

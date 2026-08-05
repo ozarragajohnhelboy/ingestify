@@ -312,7 +312,7 @@ export default function App() {
     u.uploadProgress && u.uploadProgress.total > 0
       ? Math.max(0, Math.min(100, (100 * u.uploadProgress.done) / u.uploadProgress.total))
       : 0;
-  const useSegmentedUploadProgress = u.isMetrocountUpload || u.isBtUpload;
+  const useSegmentedUploadProgress = u.isMetrocountUpload || u.isBtUpload || u.isDeliverableUpload;
   const uploadPhaseProgress = u.uploadProgress?.phases || {
     reading: 0,
     parsing: 0,

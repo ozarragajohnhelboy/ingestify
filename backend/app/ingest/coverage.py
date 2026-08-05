@@ -20,7 +20,7 @@ _TYPE_NOTES: dict[str, str] = {
     "ATR Volume": "Configs: atr_volume*, atr_volume_direction, classification, prn_*; NDS VOLUME/CLASS (15-min only) via nds_adt_speed (TIME blocks and Day-sheet AM/PM Period layout); Average Daily Volume/Class/Speed summaries via nds_average_daily; PRN.",
     "ATR Speed": "Configs: atr_speed, atr_speed_bins, nds_speed_bin_15min; NDS ADT via nds_adt_speed (MPH Input Data only when present — SPD/VOL/CLS derived sheets are never plotted; else 15-min SPD/VOL/CLS). Class-only NDS workbooks (no MPH) stay ATR Volume via the same CLS/VOL 15-min fallback.",
     "Turning Movement Count": "Configs: nds_tmc, tmc_long; complex NDS multi-sheet also via legacy_parse_adapter.",
-    "Bikes and Peds": "Configs: bikes_peds, bikes_peds_screenline, contract_upload_bikes; MS3 ped crosswalk (Students by 5 min) via ms3_ped_crosswalk; Louisiana OD event rows via la_od_peds_bikes; NDS Screenline / Pedestrian & Bikes grids via nds_screenline_bikes_peds; NYS DTBPI interval CSV via nys_dtbpi_intervals; PDF/JPG sketches are supplemental.",
+    "Bikes and Peds": "Configs: bikes_peds, bikes_peds_screenline, contract_upload_bikes; NYCDOT Bikes Peds Ebikes DIR/Class/Sub-Class grids via nycdot_bikes_ebikes_grid; NYCDOT peds sidewalk grids via nycdot_peds_grid; MS3 ped crosswalk (Students by 5 min) via ms3_ped_crosswalk; Louisiana OD event rows via la_od_peds_bikes; NDS Screenline / Pedestrian & Bikes grids via nds_screenline_bikes_peds; NYS DTBPI interval CSV via nys_dtbpi_intervals; PDF/JPG sketches are supplemental.",
     "Parking": "Configs: parking_osp, parking_occupancy_zone; KMZ/PDF are supplemental.",
     "Drone": "Adapter: cod_drone_trip_gen (CoD trip generation IN/OUT + approach row). Config drone_trip_gen for simple tabular IN/OUT. PDF is supplemental.",
     "Synchro": "Config: synchro_tmc (Date/TIME/INTID + NBL..WBR CSV).",
@@ -95,6 +95,9 @@ def coverage_report() -> dict[str, Any]:
             "cod_gap_study",
             "nycdot_tmc_grid",
             "nycdot_peds_grid",
+            "nycdot_bikes_ebikes_grid",
+            "nyc_vehicle_class",
+            "prn_fixed_width",
             "legacy_parse_adapter",
         ],
     }

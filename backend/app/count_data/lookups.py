@@ -617,10 +617,11 @@ def resolve_vehicle_type(
     resolved = active.resolve(tokens)
     if resolved is not None:
         return resolved
-    # Speed-bin / unlabeled volume rows still need a vehicle_type_id when Auto is seeded.
+    # Unlabeled volume / PRN volume rows stay without vehicle_type_id (raw MC volume parity).
+    # Only speed-bin / ped counts without class tokens fall back to Auto when seeded.
     metric = str(obs.metric or "").lower()
     if (not tokens or not any(str(t).strip() for t in tokens)) and (
-        "bin" in metric or metric in {"volume count", "pedestrian count"}
+        "bin" in metric or metric == "pedestrian count"
     ):
         return active.resolve(["AUTO", "BT-AUTO", "Auto"])
     return None
