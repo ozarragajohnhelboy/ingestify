@@ -43,6 +43,7 @@ def canonical_from_parsed(
             metric=row.metric_name,
             value=row.value if isinstance(row.value, Decimal) else Decimal(str(row.value)),
             movement=row.movement_code,
+            direction=row.movement_code,
             vehicle_class=row.class_code,
             fhwa_class_number=row.fhwa_class_number,
             worksheet=worksheet,

@@ -136,7 +136,10 @@ def _expand_counts_row(
             )
         return out
     movement = row.get("movement") or row.get("movement_code")
-    count = _dec(row.get("count") or row.get("value"))
+    raw_count = row.get("count")
+    if raw_count is None:
+        raw_count = row.get("value")
+    count = _dec(raw_count)
     if count is not None:
         class_code = row.get("class_code") if row.get("class_code") not in (None, "") else default_class
         out.append(
@@ -188,7 +191,12 @@ def _from_parse_rows(parsed: ParsedDeliverable) -> list[CountObservation]:
     kind = str(summary.get("kind") or "").strip().lower()
     fmt = str(summary.get("format") or "").strip().lower()
     is_class_prn = kind == "class" or fmt.endswith("_class") or "class" in fmt
-    default_metric = "Class Count" if is_class_prn else "Volume Count"
+    if fmt == "xlsx_nyc_peds_masterlist":
+        default_metric = "Pedestrian Count"
+        default_class = "BT-PEDS"
+    else:
+        default_metric = "Class Count" if is_class_prn else "Volume Count"
+        default_class = None
     rows = summary.get("rows") or []
     observations: list[CountObservation] = []
     for row in rows:
@@ -197,7 +205,7 @@ def _from_parse_rows(parsed: ParsedDeliverable) -> list[CountObservation]:
                 _expand_counts_row(
                     row,
                     default_metric=default_metric,
-                    default_class=None,
+                    default_class=default_class,
                     default_worksheet=default_ws,
                     source_file=source_file,
                     default_timestamp=default_ts,
@@ -279,6 +287,7 @@ _TRANSFORMERS: dict[str, TransformFn] = {
     "xlsx_synchro": _from_parse_rows,
     "xlsx_totals": _from_parse_rows,
     "xlsx_class": _from_parse_rows,
+    "xlsx_nyc_peds_masterlist": _from_parse_rows,
     "xlsx_speed": _from_speed_rows,
     "generic_csv": _from_parse_rows,
     "generic_text_lines": _from_parse_rows,

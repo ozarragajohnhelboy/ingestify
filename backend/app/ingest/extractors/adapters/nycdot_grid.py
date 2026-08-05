@@ -271,16 +271,14 @@ class NycdotPedsGridAdapter:
                     value = _dec(cell)
                     if value is None:
                         continue
-                    sidewalk = f"SW{label}"
                     sheet_obs.append(
                         Observation(
                             obs_timestamp=ts,
                             metric="Pedestrian Count",
                             value=value,
-                            movement=sidewalk,
-                            direction=sidewalk,
+                            movement=label,
                             vehicle_class="BT-PEDS",
-                            segment=sidewalk,
+                            segment=label,
                             worksheet=sheet.name,
                             source_file=source_file,
                             dimensions={"sidewalk_id": label},

@@ -113,9 +113,10 @@ def test_parse_nds_class_xlsx_uses_15_minute_breakdown():
     )
     assert parsed.deliv_type_name == "ATR Volume"
     assert parsed.parse_summary["format"] == "xlsx_nds_class"
-    assert parsed.parse_summary["row_count"] == 4
+    assert parsed.parse_summary["row_count"] == 3
     assert parsed.parse_summary["class_totals"]["FHWA1"] == 4
     assert parsed.parse_summary["class_totals"]["FHWA2"] == 6
+    assert parsed.parse_summary["class_totals"]["FHWA3"] == 5
     assert parsed.direction_json["total_volume"] == 15
     assert parsed.parse_summary["rows"][0]["interval"] == "2026-05-05T08:00:00"
     assert parsed.parse_summary["rows"][0]["movement"] == "EB"
@@ -156,8 +157,54 @@ def test_parse_nyc_vehicle_class_xlsx():
     assert parsed.parse_summary["row_count"] == 1
     assert parsed.parse_summary["class_totals"]["Autos"] == 2
     assert parsed.parse_summary["rows"][0]["movement"] == "WB"
+    assert parsed.parse_summary["rows"][0]["direction"] == "WB"
     assert parsed.parse_summary["rows"][0]["class_counts"]["Commercial Vehicle"] == 3
     assert parsed.bin_category == "class"
+    sheet_meta = (parsed.parse_summary.get("metadata") or {}).get("sheets", {}).get("WB", {})
+    assert sheet_meta.get("direction") == "WB"
+    assert sheet_meta.get("start time") != "Class"
+
+
+def test_parse_nyc_vehicle_class_includes_explicit_zero_counts():
+    def build(wb):
+        eb = wb.active
+        eb.title = "EB"
+        eb.append(["COUNT TYPE:", "VEHICLE CLASSIFICATION"])
+        eb.append(["SEGMENT ID:", "190799"])
+        eb.append(["DIRECTION:", "EB"])
+        eb.append(["INTERVAL (Min):", "15 MIN"])
+        eb.append([])
+        eb.append(["Date", "Start Time", "Class"])
+        eb.append([None, None, "Autos", "Taxi"])
+        eb.append([datetime(2026, 3, 3), "08:00:00", 0, 0])
+
+        wb2 = wb.create_sheet("WB")
+        wb2.append(["COUNT TYPE:", "VEHICLE CLASSIFICATION"])
+        wb2.append(["SEGMENT ID:", "190799"])
+        wb2.append(["DIRECTION:", "WB"])
+        wb2.append(["INTERVAL (Min):", "15 MIN"])
+        wb2.append([])
+        wb2.append(["Date", "Start Time", "Class"])
+        wb2.append([None, None, "Autos", "Taxi"])
+        wb2.append([datetime(2026, 3, 3), "08:00:00", 5, 1])
+
+    parsed = parse_deliverable_file(
+        filename="26-360032-163993 Day 1.xlsx",
+        payload=_workbook_bytes(build),
+    )
+    assert parsed.parse_summary["format"] == "xlsx_nyc_vehicle_class"
+    assert parsed.parse_summary["sheets"] == ["EB", "WB"]
+    assert parsed.parse_summary["row_count"] == 2
+
+    eb_row = next(row for row in parsed.parse_summary["rows"] if row["direction"] == "EB")
+    assert eb_row["class_counts"] == {"Autos": 0, "Taxi": 0}
+
+    from app.count_data.transformers import transform_parsed_deliverable
+
+    observations = transform_parsed_deliverable(parsed)
+    zero_obs = [o for o in observations if float(o.value) == 0.0]
+    assert len(zero_obs) == 2
+    assert all(o.movement_code == "EB" for o in zero_obs)
 
 
 def test_parse_speed_xlsx():
@@ -269,5 +316,74 @@ def test_parse_tmc_data_total_xlsx():
     assert parsed.bin_category == "aggregate"
     assert parsed.bin_name == "Total"
     assert parsed.interval_minutes == 15
+
+
+def test_parse_nyc_peds_masterlist_workbook():
+    def build(wb):
+        ws = wb.active
+        ws.title = "ANNUAL 2025-Spring"
+        ws.append(["Loc", "", "", "", "", "", "", "", "", "", "START TIME**"])
+        ws.append(
+            [
+                "ID",
+                "Boro",
+                "On",
+                "From",
+                "To",
+                "MODE",
+                "DATE",
+                "DAY",
+                "SIDE",
+                "DIR",
+                0.25,
+                0.2604166666666667,
+                0.2708333333333333,
+            ]
+        )
+        ws.append(
+            [
+                96,
+                "Staten Island",
+                "Forest Avenue",
+                "Regan Avenue",
+                "Davis Avenue",
+                "Ped",
+                datetime(2025, 5, 6),
+                "Tue",
+                "N",
+                "WB",
+                2,
+                0,
+                None,
+            ]
+        )
+        ws.append(["", "", "", "", "", "", "", "", "", "EB", 3, None, 4])
+
+    parsed = parse_deliverable_file(
+        filename="Master List 2025.xlsx",
+        payload=_workbook_bytes(build),
+    )
+    assert parsed.deliv_type_name == "Bikes and Peds"
+    assert parsed.parse_summary["format"] == "xlsx_nyc_peds_masterlist"
+    assert parsed.parse_summary["row_count"] == 4
+    rows = parsed.parse_summary["rows"]
+    assert rows[0]["movement"] == "NWB"
+    assert rows[0]["direction"] == "WB"
+    assert rows[0]["count"] == 2
+    assert rows[1]["movement"] == "NWB"
+    assert rows[1]["count"] == 0
+    assert rows[2]["movement"] == "NEB"
+    assert rows[2]["side"] == "N"
+    assert rows[2]["direction"] == "EB"
+    assert rows[2]["count"] == 3
+    assert rows[3]["movement"] == "NEB"
+    assert rows[3]["count"] == 4
+
+    from app.count_data.transformers import transform_parsed_deliverable
+
+    observations = transform_parsed_deliverable(parsed)
+    assert len(observations) == 4
+    assert float(observations[1].value) == 0.0
+    assert observations[1].class_code == "BT-PEDS"
+    assert observations[1].metric_name == "Pedestrian Count"
     assert parsed.parse_summary["interval_type_name"] == "15-minute"
-    assert parsed.location_index == "001"

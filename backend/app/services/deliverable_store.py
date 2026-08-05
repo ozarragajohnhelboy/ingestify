@@ -28,6 +28,9 @@ from app.services.project_identity import parse_project_code
 
 DELIVERABLE_TYPE_NAMES = tuple(item["deliv_type_name"] for item in deliverable_type_catalog())
 
+# Large NYCDOT Bikes/Peds workbooks can spend minutes rescanning OOXML images.
+_EMBEDDED_IMAGE_BUDGET_SEC = 45
+
 # Hard caps for queue validation — wrong study types must fail fast, not thrash the host.
 _DETECT_MAX_FILE_BYTES = 100 * 1024 * 1024
 _DETECT_FILE_TIMEOUT_SEC = 45
@@ -641,6 +644,116 @@ def _upload_failure_row(
     return row
 
 
+def _extract_workbook_embedded_images_with_budget(
+    filename: str,
+    payload: bytes,
+    *,
+    worksheet_names: list[str] | None = None,
+) -> tuple[list[Any], list[str]]:
+    """Extract embedded worksheet images with a hard time budget."""
+    if not is_workbook_image_candidate(filename, payload):
+        return [], []
+
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                extract_workbook_embedded_images,
+                filename,
+                payload,
+                worksheet_names=worksheet_names,
+            )
+            try:
+                return future.result(timeout=_EMBEDDED_IMAGE_BUDGET_SEC), []
+            except FuturesTimeout:
+                future.cancel()
+                return [], [f"Embedded image extraction timed out after {_EMBEDDED_IMAGE_BUDGET_SEC}s."]
+    except Exception as exc:
+        return [], [safe_upload_error(exc)]
+
+
+def _should_persist_workbook_embedded_images(filename: str, payload: bytes) -> bool:
+    """True for tabular deliverable workbooks — not standalone asset/supporting uploads."""
+    return is_workbook_image_candidate(filename, payload)
+
+
+def _link_embedded_assets_to_ingest(
+    db: Session,
+    embedded_assets: list[dict[str, Any]],
+    ingest_id: str | uuid.UUID | None,
+) -> None:
+    """Attach saved embedded images to the primary ingest row once parsing succeeds."""
+    if not ingest_id:
+        return
+    try:
+        ingest_uuid = ingest_id if isinstance(ingest_id, uuid.UUID) else uuid.UUID(str(ingest_id))
+    except (TypeError, ValueError):
+        return
+
+    for asset_row in embedded_assets:
+        if not asset_row.get("ok"):
+            continue
+        supplemental_id = asset_row.get("supplemental_id")
+        if not supplemental_id:
+            continue
+        try:
+            asset_uuid = uuid.UUID(str(supplemental_id))
+        except (TypeError, ValueError):
+            continue
+        asset = db.get(DelivAsset, asset_uuid)
+        if asset is not None:
+            asset.trans_id = ingest_uuid
+    db.flush()
+
+
+def persist_workbook_embedded_images_before_parse(
+    db: Session,
+    *,
+    parent_trans_id: str | uuid.UUID | None,
+    project_code: str | None,
+    source_filename: str,
+    workbook_payload: bytes,
+    created_by: str | None,
+    worksheet_names: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Save worksheet-embedded images to tbl_deliv_assets before count parsing."""
+    if not _should_persist_workbook_embedded_images(source_filename, workbook_payload):
+        return [], []
+
+    images, errors = _extract_workbook_embedded_images_with_budget(
+        source_filename,
+        workbook_payload,
+        worksheet_names=worksheet_names,
+    )
+    if not images:
+        return [], errors
+
+    results: list[dict[str, Any]] = []
+    for image in images:
+        row = register_supplemental_file(
+            db,
+            parent_trans_id=parent_trans_id,
+            project_code=project_code,
+            filename=image.filename,
+            payload=image.payload,
+            created_by=created_by,
+            file_hash=embedded_image_hash(image),
+            asset_payload={
+                "role": "embedded",
+                "source_file": Path(source_filename).name,
+                "source_sheet": image.sheet_name,
+                "image_index": image.index,
+            },
+        )
+        if row.get("ok"):
+            row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
+            row["embedded"] = True
+            row["source_sheet"] = image.sheet_name
+        results.append(row)
+    return results, errors
+
+
 def _append_embedded_assets_safe(
     db: Session,
     row: dict[str, Any],
@@ -652,63 +765,31 @@ def _append_embedded_assets_safe(
     created_by: str | None,
 ) -> None:
     """Best-effort embedded image save — never fail the parent deliverable upload."""
-    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+    embedded_assets, errors = persist_workbook_embedded_images_before_parse(
+        db,
+        parent_trans_id=parent_trans_id,
+        project_code=project_code,
+        source_filename=filename,
+        workbook_payload=payload,
+        created_by=created_by,
+    )
+    if embedded_assets:
+        _append_embedded_asset_summary(row, embedded_assets)
+    if errors:
+        existing = row.get("embedded_asset_errors") or []
+        row["embedded_asset_errors"] = [*existing, *errors]
 
-    # Large NYCDOT Bikes/Peds workbooks can spend minutes rescanning OOXML images;
-    # cap extraction so the primary count load still succeeds.
-    _EMBEDDED_IMAGE_BUDGET_SEC = 45
 
-    if not is_workbook_image_candidate(filename, payload):
-        return
-
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(
-                extract_workbook_embedded_images,
-                filename,
-                payload,
-            )
-            try:
-                images = future.result(timeout=_EMBEDDED_IMAGE_BUDGET_SEC)
-            except FuturesTimeout:
-                future.cancel()
-                row["embedded_asset_errors"] = [
-                    f"Embedded image extraction timed out after {_EMBEDDED_IMAGE_BUDGET_SEC}s."
-                ]
-                return
-    except Exception as exc:
-        row["embedded_asset_errors"] = [safe_upload_error(exc)]
-        return
-
-    if not images:
-        return
-
-    try:
-        results: list[dict[str, Any]] = []
-        for image in images:
-            asset_row = register_supplemental_file(
-                db,
-                parent_trans_id=parent_trans_id,
-                project_code=project_code,
-                filename=image.filename,
-                payload=image.payload,
-                created_by=created_by,
-                file_hash=embedded_image_hash(image),
-                asset_payload={
-                    "role": "embedded",
-                    "source_file": Path(filename).name,
-                    "source_sheet": image.sheet_name,
-                    "image_index": image.index,
-                },
-            )
-            if asset_row.get("ok"):
-                asset_row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
-                asset_row["embedded"] = True
-                asset_row["source_sheet"] = image.sheet_name
-            results.append(asset_row)
-        _append_embedded_asset_summary(row, results)
-    except Exception as exc:
-        row["embedded_asset_errors"] = [safe_upload_error(exc)]
+def _apply_embedded_asset_results_to_row(
+    row: dict[str, Any],
+    embedded_assets: list[dict[str, Any]],
+    errors: list[str] | None = None,
+) -> None:
+    if embedded_assets:
+        _append_embedded_asset_summary(row, embedded_assets)
+    if errors:
+        existing = row.get("embedded_asset_errors") or []
+        row["embedded_asset_errors"] = [*existing, *errors]
 
 
 def _append_embedded_asset_summary(row: dict[str, Any], embedded_assets: list[dict[str, Any]]) -> None:
@@ -737,42 +818,17 @@ def register_workbook_embedded_images(
     worksheet_names: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Persist worksheet-embedded images from a deliverable workbook as tbl_deliv_assets rows."""
-    if not is_workbook_image_candidate(source_filename, workbook_payload):
-        return []
-
-    try:
-        images = extract_workbook_embedded_images(
-            source_filename,
-            workbook_payload,
-            worksheet_names=worksheet_names,
-        )
-    except Exception as exc:
-        return [{"ok": False, "error": safe_upload_error(exc)}]
-    if not images:
-        return []
-
-    results: list[dict[str, Any]] = []
-    for image in images:
-        row = register_supplemental_file(
-            db,
-            parent_trans_id=parent_trans_id,
-            project_code=project_code,
-            filename=image.filename,
-            payload=image.payload,
-            created_by=created_by,
-            file_hash=embedded_image_hash(image),
-            asset_payload={
-                "role": "embedded",
-                "source_file": Path(source_filename).name,
-                "source_sheet": image.sheet_name,
-                "image_index": image.index,
-            },
-        )
-        if row.get("ok"):
-            row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
-            row["embedded"] = True
-            row["source_sheet"] = image.sheet_name
-        results.append(row)
+    results, errors = persist_workbook_embedded_images_before_parse(
+        db,
+        parent_trans_id=parent_trans_id,
+        project_code=project_code,
+        source_filename=source_filename,
+        workbook_payload=workbook_payload,
+        created_by=created_by,
+        worksheet_names=worksheet_names,
+    )
+    if errors and not results:
+        return [{"ok": False, "error": errors[0]}]
     return results
 
 
@@ -850,6 +906,23 @@ def plot_deliverable_files(
                 location_index=file_location,
                 created_by=created_by,
             )
+            embedded_parent_id = _pick_parent_ingest_id(
+                filename=filename,
+                primary_results=primary_results,
+                parent_trans_id=parent_trans_id,
+            )
+            embedded_assets: list[dict[str, Any]] = []
+            embedded_errors: list[str] = []
+            if _should_persist_workbook_embedded_images(filename, payload):
+                embedded_assets, embedded_errors = persist_workbook_embedded_images_before_parse(
+                    db,
+                    parent_trans_id=embedded_parent_id,
+                    project_code=file_project,
+                    source_filename=filename,
+                    workbook_payload=payload,
+                    created_by=created_by,
+                )
+
             result = pipeline.run(
                 db,
                 filename=filename,
@@ -871,15 +944,8 @@ def plot_deliverable_files(
                     scope_loc_id=scope_loc_id,
                     resolved_location=resolved_location,
                 )
-                _append_embedded_assets_safe(
-                    db,
-                    row,
-                    parent_trans_id=row.get("ingest_id"),
-                    project_code=file_project,
-                    filename=filename,
-                    payload=payload,
-                    created_by=created_by,
-                )
+                _link_embedded_assets_to_ingest(db, embedded_assets, row.get("ingest_id"))
+                _apply_embedded_asset_results_to_row(row, embedded_assets, embedded_errors)
                 results_by_index[index] = row
                 primary_results.append(row)
                 continue
@@ -914,16 +980,6 @@ def plot_deliverable_files(
                 scope_loc_id=scope_loc_id,
                 resolved_location=resolved_location,
             )
-            if is_workbook_image_candidate(filename, payload):
-                _append_embedded_assets_safe(
-                    db,
-                    asset_row,
-                    parent_trans_id=asset_row.get("ingest_id") or parent_id,
-                    project_code=file_project,
-                    filename=filename,
-                    payload=payload,
-                    created_by=created_by,
-                )
             results_by_index[index] = asset_row
         except Exception as exc:
             db.rollback()

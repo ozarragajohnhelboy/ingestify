@@ -1,10 +1,49 @@
 from __future__ import annotations
 
 import io
+import uuid
+from unittest.mock import MagicMock
 
 from app.ingest.extractors.registry import ExtractorRegistry
 from app.ingest.pipeline import IngestPipeline
 from app.ingest.readers import ReaderRegistry
+
+
+def test_pipeline_run_short_circuits_loaded_duplicate(monkeypatch) -> None:
+    existing_trans_id = uuid.uuid4()
+    existing = MagicMock()
+    existing.trans_id = existing_trans_id
+
+    def fail_read(*_args, **_kwargs):
+        raise AssertionError("read() must not run for loaded duplicates")
+
+    monkeypatch.setattr(
+        "app.ingest.pipeline._find_by_file_hash",
+        lambda _db, _file_hash: existing,
+    )
+    monkeypatch.setattr("app.ingest.pipeline._payload_status", lambda _row: "LOADED")
+    monkeypatch.setattr("app.ingest.pipeline._payload_row_count", lambda _row: 42)
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    pipeline.read = fail_read
+
+    db = MagicMock()
+    study = MagicMock()
+    study.job_txn_id = uuid.uuid4()
+    db.scalars.return_value.first.return_value = study
+
+    result = pipeline.run(
+        db,
+        filename="manual.csv",
+        payload=b"date,time,direction,class,count\n6/10/2025,7:00,NBL,2,8\n",
+        project_code="PRJ-9",
+        created_by="tester",
+    )
+
+    assert result.ok is True
+    assert result.etl_status == "duplicate"
+    assert result.ingest_id == str(existing_trans_id)
+    assert result.fact_count == 42
 
 
 def test_manual_template_config_extractor() -> None:
@@ -366,6 +405,8 @@ def test_nycdot_peds_grid_parses_all_worksheets() -> None:
     assert dataset.metadata.interval_min == 15
     assert dataset.metadata.study_date == datetime(2025, 6, 10)
     assert all(o.vehicle_class == "BT-PEDS" for o in dataset.observations)
+    assert {o.movement for o in dataset.observations} == {"1", "2", "3"}
+    assert all(o.direction is None for o in dataset.observations)
     assert dataset.observations[0].obs_timestamp == datetime(2025, 6, 10, 7, 0)
 
 

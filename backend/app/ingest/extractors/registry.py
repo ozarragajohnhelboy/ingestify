@@ -51,6 +51,7 @@ class ExtractorRegistry:
             NycdotPedsGridAdapter,
             NycdotTmcGridAdapter,
         )
+        from app.ingest.extractors.adapters.nycdot_peds_masterlist import NycdotPedsMasterlistAdapter
         from app.ingest.extractors.adapters.nyc_vehicle_class import NycVehicleClassAdapter
         from app.ingest.extractors.adapters.prn_fixed_width import PrnFixedWidthAdapter
 
@@ -64,6 +65,7 @@ class ExtractorRegistry:
         self._extractors.append(CodGapStudyAdapter())
         self._extractors.append(NycdotTmcGridAdapter())
         self._extractors.append(NycdotPedsGridAdapter())
+        self._extractors.append(NycdotPedsMasterlistAdapter())
         self._extractors.append(NycdotBikesEbikesGridAdapter())
         self._extractors.append(NycVehicleClassAdapter())
         self._extractors.append(PrnFixedWidthAdapter())

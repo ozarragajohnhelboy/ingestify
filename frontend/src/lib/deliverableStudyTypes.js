@@ -16,6 +16,7 @@ export const DELIVERABLE_STUDY_TYPES = [
   { id: "nyc-nycdot-bikes-ebikes", region: "NYC", client: "NYCDOT", study: "Bikes Peds Custom", subStudy: "Bikes Peds Ebikes", delivTypeName: "Bikes and Peds", parserId: "nycdot_bikes_ebikes_grid" },
   { id: "nyc-nycdot-class", region: "NYC", client: "NYCDOT", study: "Class", delivTypeName: "ATR Volume", parserId: "nyc_vehicle_class" },
   { id: "nyc-nycdot-peds", region: "NYC", client: "NYCDOT", study: "Peds", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_grid" },
+  { id: "nyc-nycdot-peds-masterlist", region: "NYC", client: "NYCDOT", study: "Peds Masterlist", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_masterlist" },
   { id: "nyc-nycdot-tmc", region: "NYC", client: "NYCDOT", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nycdot_tmc_grid" },
   { id: "nyc-nycdot-volume", region: "NYC", client: "NYCDOT", study: "Volume", delivTypeName: "Other Final Deliverable", parserId: "manual_template" },
   { id: "nys-specials-adt-bundle", region: "NYS", client: "Specials", study: "ADT Vol/Class/Speed", delivTypeName: "ATR Volume", parserId: "nds_average_daily" },
@@ -120,7 +121,6 @@ const LEGACY_STUDY_TYPE_IDS = {
   // Supporting files (formerly Project Asset)
   "nyc-cod-safe-gap": "project-asset",
   "nyc-cod-peds-exposure": "project-asset",
-  "nyc-nycdot-peds-masterlist": "project-asset",
   "nys-specials-aerials": "project-asset",
   "private-nrt-ntwd-pdf": "project-asset",
 };

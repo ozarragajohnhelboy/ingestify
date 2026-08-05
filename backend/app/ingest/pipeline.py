@@ -11,14 +11,21 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ingest.extractors.registry import ExtractorRegistry
-from app.ingest.loaders.star_schema import load_canonical_dataset
+from app.ingest.loaders.star_schema import (
+    _find_by_file_hash,
+    _payload_row_count,
+    _payload_status,
+    load_canonical_dataset,
+)
 from app.ingest.model.canonical import CanonicalDataset
 from app.ingest.readers import ReaderRegistry, RawWorkbook
 from app.ingest.upload_safety import safe_upload_error
 from app.ingest.validation import validate_dataset
+from app.models.db import DelivJobTrans
 from app.services.project_identity import parse_project_code
 
 logger = logging.getLogger(__name__)
@@ -312,6 +319,23 @@ class IngestPipeline:
         size = len(payload)
         if not name:
             return IngestResult(ok=False, filename="", size_bytes=size, file_hash=file_hash, error="Missing filename.")
+
+        existing = _find_by_file_hash(db, file_hash)
+        if existing and _payload_status(existing) == "LOADED":
+            study = db.scalars(
+                select(DelivJobTrans).where(DelivJobTrans.trans_id == existing.trans_id)
+            ).first()
+            return IngestResult(
+                ok=True,
+                filename=name,
+                size_bytes=size,
+                file_hash=file_hash,
+                ingest_id=str(existing.trans_id),
+                study_id=str(study.job_txn_id) if study else None,
+                fact_count=_payload_row_count(existing),
+                etl_status="duplicate",
+                etl_message="File already ingested (same SHA-256 hash).",
+            )
 
         try:
             workbook = self.read(name, payload)
