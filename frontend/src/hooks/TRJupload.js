@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { browseGcs, searchTrjFolders } from "../api/gcs.js";
 import {
+  checkTrjExisting,
   detectTrjFiles,
   fetchTrjAnalyticsRows,
   ingestTrjFromGcs,
@@ -149,6 +150,10 @@ export function useTrjUpload({
   // True while sync /trj-ingest/stream is in flight — skip side connectivity probes
   // that false-fail when the backend is busy processing hundreds of TRJ files.
   const trjSyncIngestActiveRef = useRef(false);
+  const trjExistingIntentRef = useRef(null); // "folders" | "process" | null
+  const [trjExistingMatches, setTrjExistingMatches] = useState([]);
+  const [showTrjExistingModal, setShowTrjExistingModal] = useState(false);
+  const [trjExistingChecking, setTrjExistingChecking] = useState(false);
   const [bannerAlert, setBannerAlert] = useState(null);
   const [result, setResult] = useState(null);
   const [trjProgress, setTrjProgress] = useState(0);
@@ -574,6 +579,13 @@ export function useTrjUpload({
   }, [isTrjUpload, trjSourcePrefixes]);
 
   useEffect(() => {
+    if (isTrjUpload) return;
+    setShowTrjExistingModal(false);
+    setTrjExistingMatches([]);
+    trjExistingIntentRef.current = null;
+  }, [isTrjUpload]);
+
+  useEffect(() => {
     if (!isTrjUpload) return undefined;
     const syncOnline = () => setTrjOnline(browserOnline());
     syncOnline();
@@ -693,7 +705,7 @@ export function useTrjUpload({
     onSelectTrjFolders(trjPendingFolderPrefixes);
   };
 
-  const onSelectTrjFolders = (prefixes) => {
+  const onSelectTrjFolders = async (prefixes) => {
     const selected = [...new Set(
       (prefixes || [])
         .map((prefix) => String(prefix || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, ""))
@@ -705,9 +717,80 @@ export function useTrjUpload({
     setTrjSourcePrefixes(selected);
     setTrjPendingFolderPrefixes([]);
     resetUploadSession();
+
+    if (!selected.length) return;
+    try {
+      const data = await checkTrjExisting(
+        {
+          project_id: projectCode || projectId.trim(),
+          location_id: locationId.trim(),
+          source_prefixes: selected,
+        },
+        newRequestId()
+      );
+      if (data?.exists) {
+        trjExistingIntentRef.current = "folders";
+        setTrjExistingMatches(Array.isArray(data.matches) ? data.matches : []);
+        setShowTrjExistingModal(true);
+      }
+    } catch {
+      // Non-blocking: folder selection still stands if the existence check fails.
+    }
   };
 
   const onSelectTrjFolder = (prefix) => onSelectTrjFolders([prefix]);
+
+  const warnIfTrjAlreadyInDb = async ({ forProcess = false } = {}) => {
+    if (trjLocalMode) {
+      // Local files still key off project/location once filled.
+      if (!projectId.trim() || !locationId.trim()) return false;
+    } else if (!trjSourcePrefixes.length && !(projectId.trim() && locationId.trim())) {
+      return false;
+    }
+    setTrjExistingChecking(true);
+    try {
+      const data = await checkTrjExisting(
+        {
+          project_id: projectId.trim(),
+          location_id: locationId.trim(),
+          source_prefix: trjSourcePrefixes[0] || "",
+          source_prefixes: [...trjSourcePrefixes],
+        },
+        newRequestId()
+      );
+      if (data?.exists) {
+        trjExistingIntentRef.current = forProcess ? "process" : "folders";
+        setTrjExistingMatches(Array.isArray(data.matches) ? data.matches : []);
+        setShowTrjExistingModal(true);
+        return true;
+      }
+    } catch {
+      return false;
+    } finally {
+      setTrjExistingChecking(false);
+    }
+    return false;
+  };
+
+  const onConfirmTrjExisting = () => {
+    setShowTrjExistingModal(false);
+    const intent = trjExistingIntentRef.current;
+    trjExistingIntentRef.current = null;
+    return intent;
+  };
+
+  const onCancelTrjExisting = () => {
+    const intent = trjExistingIntentRef.current;
+    trjExistingIntentRef.current = null;
+    setShowTrjExistingModal(false);
+    setTrjExistingMatches([]);
+    if (intent === "folders") {
+      setTrjSourcePrefixes([]);
+      setTrjPendingFolderPrefixes([]);
+      setTrjDetection(EMPTY_TRJ_DETECTION);
+      resetUploadSession();
+    }
+  };
 
   const onClearSelection = () => {
     resetTrjSelection();
@@ -1199,6 +1282,12 @@ export function useTrjUpload({
     onSelectTrjFolder,
     onToggleTrjFolderPending,
     onConfirmTrjFolderSelection,
+    showTrjExistingModal,
+    trjExistingMatches,
+    trjExistingChecking,
+    warnIfTrjAlreadyInDb,
+    onConfirmTrjExisting,
+    onCancelTrjExisting,
     projectId,
     setProjectId,
     locationId,
