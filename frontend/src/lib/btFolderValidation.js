@@ -223,7 +223,7 @@ export function allCsvUploadRows(fileItems) {
   );
 }
 
-function looksLikeBinaryCsvBytes(bytes) {
+export function looksLikeBinaryCsvBytes(bytes) {
   if (!bytes?.length) return false;
   if (bytes.includes(0)) return true;
   // ZIP (xlsx etc.) / OLE Compound File — common “Corrupted.csv” fixtures with no NUL.
@@ -247,7 +247,7 @@ function looksLikeBinaryCsvBytes(bytes) {
   return false;
 }
 
-function csvTextHasTimeHeader(text) {
+export function csvTextHasTimeHeader(text) {
   for (const line of String(text || "").split(/\r?\n/)) {
     const first = line.split(",")[0]?.trim().toUpperCase();
     if (first === "TIME") return true;
