@@ -382,12 +382,116 @@ describe("suggestDeliverableStudyTypeId", () => {
       ],
     })).toBe("Supporting file");
   });
+
+  it("falls back to study-group match for low-confidence peds masterlist detect", () => {
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "Bikes and Peds",
+      extractor_id: "nycdot_peds_masterlist",
+      confidence: 0.2,
+      candidates: [],
+    })).toBe("Peds Masterlist");
+  });
+
+  it("tolerates invalid confidence values and unmatched detect labels", () => {
+    const throwing = {
+      valueOf() {
+        throw new Error("bad confidence");
+      },
+    };
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Volume",
+      extractor_id: "class_channel_wide",
+      confidence: throwing,
+      candidates: [
+        {
+          extractor_id: "atr_volume_channel",
+          confidence: throwing,
+          deliverable_type: "ATR Volume",
+        },
+      ],
+    })).toBe("Class");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "Unknown deliverable",
+      extractor_id: "unknown_parser",
+      confidence: 0.1,
+      candidates: [],
+    })).toBe("Supporting file");
+    expect(suggestDeliverableStudyTypeId(null)).toBe("");
+  });
+});
+
+describe("deliverable queue helpers", () => {
+  it("resolves queue file names and PRN movement precedence", () => {
+    expect(
+      deliverableMovementForItem({
+        relativePath: "folder/11394E1.prn",
+        movementOverride: "NL",
+        movementFromFilename: "ET",
+      }),
+    ).toBe("ET");
+    expect(
+      deliverableMovementForItem({
+        file: { name: "site.prn" },
+        movementOverride: "NL",
+      }),
+    ).toBe("NL");
+  });
 });
 
 describe("deliverableParserMatches", () => {
   it("still accepts raw deliv type names for legacy callers", () => {
     expect(deliverableParserMatches("ATR Volume", "ATR Volume")).toBe(true);
     expect(deliverableParserMatches("ATR Volume", "ATR Speed")).toBe(false);
+  });
+
+  it("rejects assets, empty detect labels, and supporting-file labels", () => {
+    expect(
+      deliverableParserMatches("TMC", "Turning Movement Count", {
+        ok: true,
+        file_role: "asset",
+      }),
+    ).toBe(false);
+    expect(
+      deliverableParserMatches("TMC", "", { ok: true, file_role: "primary" }),
+    ).toBe(false);
+    expect(
+      deliverableParserMatches("TMC", "Supporting file", { ok: true, file_role: "primary" }),
+    ).toBe(false);
+    expect(
+      deliverableParserMatches("TMC", "Turning Movement Count", { ok: false }),
+    ).toBe(false);
+  });
+});
+
+describe("formatDeliverableDetectSummary", () => {
+  it("returns null for failed detect rows", () => {
+    expect(formatDeliverableDetectSummary({ ok: false })).toBeNull();
+  });
+
+  it("labels assets and primary parses for the queue UI", () => {
+    expect(formatDeliverableDetectSummary({ ok: true })).toBe("Parsed");
+    expect(
+      formatDeliverableDetectSummary({
+        ok: true,
+        file_role: "asset",
+        deliv_type_name: "PDF",
+      }),
+    ).toBe("Supporting file");
+    expect(
+      formatDeliverableDetectSummary({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "Bikes and Peds",
+        parsed_format: "xlsx_nyc_peds_masterlist",
+        detect_note: "15-minute intervals",
+      }),
+    ).toBe("Bikes and Peds · xlsx_nyc_peds_masterlist · 15-minute intervals");
   });
 });
 
@@ -396,6 +500,18 @@ describe("deliverable study type catalog", () => {
     const row = getDeliverableStudyType("nyc-nycdot-peds");
     expect(row?.parserId).toBe("nycdot_peds_grid");
     expect(row?.delivTypeName).toBe("Bikes and Peds");
+  });
+
+  it("maps NYCDOT peds masterlist to nycdot_peds_masterlist parser", () => {
+    const row = getDeliverableStudyType("nyc-nycdot-peds-masterlist");
+    expect(row?.parserId).toBe("nycdot_peds_masterlist");
+    expect(
+      deliverableStudyTypeMatches("Peds Masterlist", "Bikes and Peds", {
+        ok: true,
+        file_role: "primary",
+        extractor_id: "nycdot_peds_masterlist",
+      }),
+    ).toBe(true);
   });
 
   it("maps NYCDOT Bikes Peds Custom templates correctly", () => {

@@ -4,10 +4,24 @@ import {
   allStudyTypeGroups,
   catalogRowsForStudy,
   deliverableStudyTypeCascaderLabel,
+  deliverableStudyTypeDelivTypeName,
+  deliverableStudyTypeGroups,
+  deliverableStudyTypeGroupsForTopFolder,
+  deliverableStudyTypeLabel,
+  deliverableStudyTypeLeafLabel,
+  deliverableStudyTypesForProjectStudy,
+  deliverableStudyTypesForProjectType,
   getDeliverableStudyType,
+  getStudyTypeSubfolder,
+  getStudyTypeTopFolder,
   parserIdsForStudy,
+  regionGroupsForProjectStudy,
+  regionsForProjectStudy,
+  resolveCatalogRowForDetect,
   resolveStudyGroupName,
   studyGroupStoresAsAsset,
+  studyTypeTopFolderForId,
+  studyTypesForProjectStudy,
 } from "@/lib/deliverableStudyTypes.js";
 
 describe("deliverable study type groups (study-only selection)", () => {
@@ -35,6 +49,15 @@ describe("deliverable study type groups (study-only selection)", () => {
     expect(parserIdsForStudy("Peds")).toEqual(
       expect.arrayContaining(["ms3_ped_crosswalk", "nycdot_peds_grid"])
     );
+    expect(parserIdsForStudy("Peds Masterlist")).toEqual(["nycdot_peds_masterlist"]);
+  });
+
+  it("keeps Peds Masterlist out of supporting-file storage", () => {
+    const row = getDeliverableStudyType("nyc-nycdot-peds-masterlist");
+    expect(row?.parserId).toBe("nycdot_peds_masterlist");
+    expect(row?.delivTypeName).toBe("Bikes and Peds");
+    expect(studyGroupStoresAsAsset("Peds Masterlist")).toBe(false);
+    expect(deliverableStudyTypeCascaderLabel("nyc-nycdot-peds-masterlist")).toBe("Peds Masterlist");
   });
 
   it("keeps Class PRN / Volume PRN / Speed as separate study groups", () => {
@@ -102,5 +125,41 @@ describe("deliverable study type groups (study-only selection)", () => {
       if (["prn_fixed_width", "nds_adt_speed", "legacy_parse_adapter"].includes(parser)) continue;
       expect(ids, parser).toHaveLength(1);
     }
+  });
+});
+
+describe("deliverableStudyTypes catalog helpers", () => {
+  it("labels rows and resolves detect catalog entries", () => {
+    const gap = getDeliverableStudyType("nyc-cod-gap-study");
+    expect(gap?.subStudy).toBe("Gap Study");
+    expect(deliverableStudyTypeLabel(gap)).toBe("Gap Study · Gap Study");
+    expect(deliverableStudyTypeLeafLabel(gap)).toBe("Gap Study");
+    expect(
+      resolveCatalogRowForDetect("Peds Masterlist", {
+        extractor_id: "nycdot_peds_masterlist",
+      })?.id,
+    ).toBe("nyc-nycdot-peds-masterlist");
+  });
+
+  it("groups catalog rows by project type and region", () => {
+    const contracts = deliverableStudyTypesForProjectType("Contracts");
+    expect(contracts.some((row) => row.id === "nyc-nycdot-peds-masterlist")).toBe(true);
+    expect(deliverableStudyTypesForProjectStudy("Contracts", "Peds Masterlist")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ study: "Peds Masterlist" }),
+      ]),
+    );
+    expect(regionsForProjectStudy("Contracts", "Peds Masterlist")).toEqual(["NYC"]);
+    expect(regionGroupsForProjectStudy("Contracts", "Peds Masterlist")[0].region).toBe("NYC");
+  });
+
+  it("exposes legacy folder helpers for backwards compatibility", () => {
+    const row = getDeliverableStudyType("nyc-nycdot-tmc");
+    expect(getStudyTypeTopFolder(row)).toBe("Contracts");
+    expect(getStudyTypeSubfolder(row)).toBe("NYC");
+    expect(studyTypeTopFolderForId("nyc-nycdot-tmc")).toBe("Contracts");
+    expect(deliverableStudyTypeGroupsForTopFolder("Contracts").length).toBeGreaterThan(0);
+    expect(deliverableStudyTypeGroups().length).toBeGreaterThan(0);
+    expect(deliverableStudyTypeDelivTypeName("Peds Masterlist")).toBe("Bikes and Peds");
   });
 });
