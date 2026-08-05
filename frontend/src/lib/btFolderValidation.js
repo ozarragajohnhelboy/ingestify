@@ -215,21 +215,69 @@ const MAX_VALIDATE_FILES = 24;
 const MAX_BYTES_PER_FILE = 5 * 1024 * 1024;
 const LOCAL_READ_MAX_BYTES = MAX_BYTES_PER_FILE;
 
+/** Every .csv in the selection (including files outside Flowed/csv plot scope). */
+export function allCsvUploadRows(fileItems) {
+  const plan = buildBtGeneratedUploadPlan(fileItems);
+  return plan.uploadItems.filter(
+    (row) => getExtension(getBaseName(row.generatedPath || row.relativePath || "")) === ".csv",
+  );
+}
+
+function looksLikeBinaryCsvBytes(bytes) {
+  if (!bytes?.length) return false;
+  if (bytes.includes(0)) return true;
+  // ZIP (xlsx etc.) / OLE Compound File — common “Corrupted.csv” fixtures with no NUL.
+  if (
+    (bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)) ||
+    (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0)
+  ) {
+    return true;
+  }
+  // Garbled binary often has many C0 controls even when UTF-8-decodable and NUL-free.
+  const n = Math.min(bytes.length, 4096);
+  if (n >= 64) {
+    let weird = 0;
+    for (let i = 0; i < n; i += 1) {
+      const b = bytes[i];
+      if (b === 9 || b === 10 || b === 13) continue;
+      if (b < 32 || b === 127) weird += 1;
+    }
+    if (weird / n > 0.3) return true;
+  }
+  return false;
+}
+
+function csvTextHasTimeHeader(text) {
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const first = line.split(",")[0]?.trim().toUpperCase();
+    if (first === "TIME") return true;
+  }
+  return false;
+}
+
 /**
  * Quick client-side checks before server parse (empty, binary, unreadable UTF-8).
+ * Scans every selected .csv — not only Flowed/csv plottable ones — so batch folders
+ * that mix a root corrupted CSV with Flowed counts still get blocked (DEV-175 / REG21).
  * @param {import("./uploadClassification.js").FileItem[]} fileItems
  * @returns {Promise<{ label: string; error: string }[]>}
  */
 export async function validatePlottableCsvsLocally(fileItems, options = {}) {
-  const rows = plottableCsvUploadRows(fileItems, options);
+  const allRows = allCsvUploadRows(fileItems);
+  const plottablePaths = new Set(
+    plottableCsvUploadRows(fileItems, options).map((row) =>
+      String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/"),
+    ),
+  );
   const failures = [];
 
-  for (const row of rows) {
+  for (const row of allRows) {
     const label =
       getBaseName(row.relativePath || "") ||
       getBaseName(row.generatedPath || "") ||
       row.generatedPath ||
       "CSV file";
+    const pathKey = String(row.generatedPath || row.relativePath || "").replace(/\\/g, "/");
     const file = row.file;
     if (!file || file.size === 0) {
       failures.push({ label, error: "File is empty." });
@@ -239,7 +287,7 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
     const readLen = Math.min(file.size, LOCAL_READ_MAX_BYTES);
     const bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
 
-    if (bytes.includes(0)) {
+    if (looksLikeBinaryCsvBytes(bytes)) {
       failures.push({ label, error: "Corrupted or invalid CSV (binary content detected)." });
       continue;
     }
@@ -255,6 +303,11 @@ export async function validatePlottableCsvsLocally(fileItems, options = {}) {
     if (!text.trim()) {
       failures.push({ label, error: "File is empty." });
       continue;
+    }
+
+    // Required TIME header — only for plot-scope CSVs (other CSVs may be notes/exports).
+    if (plottablePaths.has(pathKey) && !csvTextHasTimeHeader(text)) {
+      failures.push({ label, error: "Missing required TIME header row." });
     }
   }
 

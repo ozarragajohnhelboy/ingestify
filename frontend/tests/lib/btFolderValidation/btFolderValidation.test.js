@@ -405,6 +405,29 @@ describe("validatePlottableCsvsLocally", () => {
     ]);
     expect(failures[0].error).toMatch(/empty/i);
   });
+
+  it("flags root corrupted csv even when Flowed/csv plot scope exists (DEV-175)", async () => {
+    const good = new File(
+      ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
+      "26-430064 Cars-001.csv",
+      { type: "text/csv" },
+    );
+    const bad = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...new Array(80).fill(1)])], "26-430064-Corrupted.csv", {
+      type: "text/csv",
+    });
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv", file: good },
+      { relativePath: "26-430064/26-430064-Corrupted.csv", file: bad },
+    ]);
+    expect(failures.some((f) => /corrupt|binary/i.test(f.error))).toBe(true);
+    expect(failures.some((f) => /Corrupted/i.test(f.label))).toBe(true);
+  });
+
+  it("flags missing TIME header on plottable csv", async () => {
+    const file = new File(["foo,bar\n1,2\n"], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+    expect(failures[0].error).toMatch(/TIME header/i);
+  });
 });
 
 describe("plottableCsvUploadRows", () => {
