@@ -9,7 +9,9 @@ from pathlib import Path
 
 from app.bt.bt_parse import (
     find_blank_column_header_issues,
+    find_duplicate_time_rows,
     find_non_numeric_count_cells,
+    find_unknown_count_column_issues,
     find_unparseable_time_rows,
     parse_csv_for_plot,
 )
@@ -102,7 +104,54 @@ def blank_column_header_warnings(file_bytes: bytes) -> list[str]:
     suffix = f" (+{more} more)" if more > 0 else ""
     return [
         f"{len(issues)} blank column header(s) have count values that will not be stored "
-        f"in the database — {'; '.join(samples)}{suffix}."
+        f"in the database — {', '.join(samples)}{suffix}."
+    ]
+
+
+def duplicate_time_row_warnings(file_bytes: bytes) -> list[str]:
+    """Warn about duplicate TIME rows that plot skips after the first."""
+    try:
+        rows = find_duplicate_time_rows(file_bytes)
+    except (UnicodeDecodeError, csv.Error):
+        return []
+    if not rows:
+        return []
+    samples = [
+        f"line {row.get('line')}: {row.get('time')}"
+        for row in rows[:_MAX_REPORTED_TIME_ROWS]
+        if str(row.get("time") or "").strip()
+    ]
+    more = len(rows) - len(samples)
+    suffix = f" (+{more} more)" if more > 0 else ""
+    return [
+        f"{len(rows)} duplicate TIME row(s) will not be stored in the database — "
+        f"{', '.join(samples)}{suffix}."
+    ]
+
+
+def unknown_column_warnings(file_bytes: bytes) -> list[str]:
+    """Warn about count columns that are not plottable TMC/peds movements."""
+    try:
+        issues = find_unknown_count_column_issues(file_bytes)
+    except (UnicodeDecodeError, csv.Error):
+        return []
+    if not issues:
+        return []
+    columns = sorted(
+        {
+            str(item.get("column") or "").strip()
+            for item in issues
+            if str(item.get("column") or "").strip()
+        }
+    )
+    if not columns:
+        return []
+    preview = columns[:_MAX_REPORTED_COUNT_CELLS]
+    more = len(columns) - len(preview)
+    suffix = f" (+{more} more)" if more > 0 else ""
+    return [
+        f"{len(columns)} unknown column(s) will not be plotted to the database — "
+        f"{', '.join(preview)}{suffix}."
     ]
 
 
@@ -112,6 +161,8 @@ def upload_content_warnings(file_bytes: bytes) -> list[str]:
         *invalid_time_format_warnings(file_bytes),
         *non_numeric_count_warnings(file_bytes),
         *blank_column_header_warnings(file_bytes),
+        *duplicate_time_row_warnings(file_bytes),
+        *unknown_column_warnings(file_bytes),
     ]
 
 

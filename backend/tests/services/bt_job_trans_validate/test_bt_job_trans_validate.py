@@ -581,7 +581,7 @@ def test_validate_job_trans_file_skips_when_no_database_plot() -> None:
 
     with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
         "app.bt.bt_validate._find_trans_id", return_value=None
-    ):
+    ), patch("app.bt.bt_validate._source_file_issues", return_value=None):
         result = validate_job_trans_file(
             project_code="26-450017",
             destination_prefix="moved-from-storage/26-450017/001",
@@ -623,7 +623,7 @@ def test_validate_job_trans_file_uses_plot_rows_when_source_unavailable() -> Non
     ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=True), patch(
         "app.bt.bt_validate._interval_minutes_for_trans", return_value=15
     ), patch(
-        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=plot_rows
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=(plot_rows, False)
     ) as mock_rows, patch(
         "app.bt.bt_validate._cell_issues_from_plot_rows", return_value=cell_issues
     ) as mock_cell_issues, patch(
@@ -788,7 +788,7 @@ def test_validate_job_trans_file_surfaces_out_of_order_time_rows() -> None:
     with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
         "app.bt.bt_validate._find_trans_id", return_value="trans-1"
     ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=True), patch(
-        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=plot_rows
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=(plot_rows, False)
     ), patch(
         "app.bt.bt_validate._cell_issues_from_plot_rows",
         return_value=([], [], [], [], []),
@@ -815,8 +815,10 @@ def test_validate_job_trans_file_does_not_flag_incomplete_when_plotted_rows_exis
 
     with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
         "app.bt.bt_validate._find_trans_id", return_value="trans-1"
-    ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=False), patch(
-        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=[]
+    ), patch("app.bt.bt_validate._source_file_issues", return_value=None), patch(
+        "app.bt.bt_validate._db_plot_has_source_cells", return_value=False
+    ), patch(
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=([], False)
     ), patch("app.bt.bt_validate._job_trans_row_count", return_value=12), patch(
         "app.bt.bt_validate._db_payload_cell_issues",
         return_value=([], [], [], []),
@@ -843,7 +845,7 @@ def test_validate_job_trans_file_flags_incomplete_only_when_plot_has_no_rows() -
     with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
         "app.bt.bt_validate._find_trans_id", return_value="trans-1"
     ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=False), patch(
-        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=[]
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=([], False)
     ), patch("app.bt.bt_validate._job_trans_row_count", return_value=0), patch(
         "app.bt.bt_validate._db_payload_cell_issues",
         return_value=([], [], [], []),
@@ -927,7 +929,7 @@ def test_validate_job_trans_file_merges_source_issues_with_db_findings() -> None
     with patch("app.bt.bt_validate.get_engine", return_value=engine), patch(
         "app.bt.bt_validate._find_trans_id", return_value="trans-1"
     ), patch("app.bt.bt_validate._db_plot_has_source_cells", return_value=True), patch(
-        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=plot_rows
+        "app.bt.bt_validate._db_plot_rows_for_validation", return_value=(plot_rows, False)
     ), patch(
         "app.bt.bt_validate._cell_issues_from_plot_rows",
         return_value=([], [], [], [], []),

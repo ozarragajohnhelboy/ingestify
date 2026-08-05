@@ -168,6 +168,40 @@ const SLOT_FLOW = {
   ET: { dir: "west", kind: "out" },
 };
 
+/** Microtally L/T/R only — U-turn forms stay exact-list so IN/OUT NU vs N2U2 stay distinct. */
+const _FLOW_LTR_RE = /^([NSEW])(\d*)([LTR])(\d*)$/;
+const _FLOW_EXTRA_LEG_MAX = 5;
+
+/**
+ * Expand an All Flow allowlist with Microtally L/T/R extra-leg aliases (N2L, E2L, …).
+ * Does not invent U-turn aliases — those stay as explicitly listed (NU2 / N2U2).
+ */
+export function expandFlowMovementAllowlist(movements) {
+  const out = new Set();
+  for (const raw of movements || []) {
+    const m = String(raw || "").trim().toUpperCase();
+    if (!m) continue;
+    out.add(m);
+    const match = _FLOW_LTR_RE.exec(m);
+    if (!match) continue;
+    const approach = match[1];
+    const turn = match[3];
+    for (let n = 2; n <= _FLOW_EXTRA_LEG_MAX; n += 1) {
+      out.add(`${approach}${turn}${n}`);
+      out.add(`${approach}${n}${turn}`);
+      out.add(`${approach}${n}${turn}${n}`);
+    }
+  }
+  return out;
+}
+
+export function movementInFlowAllowlist(movement, allowlist) {
+  const key = String(movement || "").trim().toUpperCase();
+  if (!key) return false;
+  if (allowlist instanceof Set) return allowlist.has(key);
+  return expandFlowMovementAllowlist(allowlist).has(key);
+}
+
 export function normalizeLocIndex(raw) {
   const token = String(raw || "").trim();
   if (!token) return "";
@@ -689,10 +723,11 @@ function movementTotals(file, fromMin, toMin) {
 }
 
 function sumMovements(totals, movements) {
+  const allow = expandFlowMovementAllowlist(movements);
   let sum = 0;
-  for (const mv of movements) {
-    if (!Object.prototype.hasOwnProperty.call(totals, mv)) continue;
-    const t = totals[mv];
+  for (const key of Object.keys(totals || {})) {
+    if (!movementInFlowAllowlist(key, allow)) continue;
+    const t = totals[key];
     if (t === null) return null;
     sum += t;
   }
@@ -734,10 +769,11 @@ function movementsForSlot(slotKey) {
 }
 
 export function visibleSlotsForFile(file) {
-  const present = new Set((file?.movements || []).map((m) => String(m).trim().toUpperCase()));
-  return FLOW_SLOT_ORDER.filter((k) =>
-    movementsForSlot(k).some((mv) => present.has(mv)),
-  );
+  const present = [...(file?.movements || [])].map((m) => String(m).trim().toUpperCase());
+  return FLOW_SLOT_ORDER.filter((k) => {
+    const allow = expandFlowMovementAllowlist(movementsForSlot(k));
+    return present.some((mv) => allow.has(mv));
+  });
 }
 
 export function emptyCells(slots) {
