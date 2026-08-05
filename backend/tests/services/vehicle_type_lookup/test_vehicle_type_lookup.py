@@ -206,7 +206,7 @@ def test_register_conflict_selects_existing(_mock_ready):
     insert_result = MagicMock()
     insert_result.fetchone.return_value = None
     select_result = MagicMock()
-    select_result.fetchone.return_value = ("vt-existing", "BT-CARS")
+    select_result.fetchone.return_value = ("vt-existing", "BT-CARS", None)
     conn.execute.side_effect = [insert_result, select_result]
 
     code, vehicle_type_id = register_bt_csv_vehicle_type(conn, type_code="BT-CARS")

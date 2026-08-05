@@ -320,11 +320,13 @@ class ConfigDrivenExtractor:
             return structure_score
         score = 0.4 if required else 0.2
         any_of = self.config.any_of_headers
+        movement_hits = 0
         if any_of:
-            hits = sum(1 for h in any_of if self._header_present(h, headers))
-            if hits == 0:
+            movement_hits = sum(1 for h in any_of if self._header_present(h, headers))
+            if movement_hits == 0:
                 return structure_score
-            score += 0.45 * (hits / len(any_of))
+            score += 0.45 * (movement_hits / len(any_of))
+        has_wide_movements = False
         # Prefer workbooks that resolve timestamp + value (or wide columns) on a usable sheet
         for sheet in workbook.sheets:
             if not _sheet_usable(sheet.name):
@@ -336,10 +338,15 @@ class ConfigDrivenExtractor:
                 continue
             date_col, time_col, val_col = self._resolve_core(sheet)
             has_ts = bool(date_col)
-            if has_ts and (val_col or self._resolve_wide_columns(sheet.headers, self.config.columns)):
+            wide_cols = self._resolve_wide_columns(sheet.headers, self.config.columns)
+            if wide_cols:
+                has_wide_movements = True
+            if has_ts and (val_col or wide_cols):
                 score += 0.2
                 break
             del time_col
+        if self.id == "nds_tmc" and movement_hits >= 4 and has_wide_movements:
+            score = max(score, 0.65)
         return max(structure_score, min(score, 1.0))
 
     @staticmethod
