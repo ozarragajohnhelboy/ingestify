@@ -5,11 +5,14 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
+import io
 from pathlib import Path
 
 from app.bt.bt_parse import (
     find_blank_column_header_issues,
+    find_duplicate_time_rows,
     find_non_numeric_count_cells,
+    find_unknown_count_column_issues,
     find_unparseable_time_rows,
     parse_csv_for_plot,
 )
@@ -18,11 +21,36 @@ _BINARY_SCAN_BYTES = 65536
 _MAX_REPORTED_TIME_ROWS = 5
 _MAX_REPORTED_COUNT_CELLS = 5
 
+# Office/binary containers often renamed .csv — no NUL bytes, so null-scan alone misses them.
+_ZIP_LOCAL_HEADER = b"PK\x03\x04"
+_ZIP_EMPTY = b"PK\x05\x06"
+_ZIP_SPANNED = b"PK\x07\x08"
+_OLE_CFB_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
 
 def _binary_corruption_message(file_bytes: bytes) -> str | None:
-    if b"\x00" in file_bytes[: min(len(file_bytes), _BINARY_SCAN_BYTES)]:
+    sample = file_bytes[: min(len(file_bytes), _BINARY_SCAN_BYTES)]
+    if b"\x00" in sample:
         return "Corrupted or invalid CSV (binary content detected)."
+    if sample.startswith((_ZIP_LOCAL_HEADER, _ZIP_EMPTY, _ZIP_SPANNED, _OLE_CFB_MAGIC)):
+        return "Corrupted or invalid CSV (binary content detected)."
+    # Garbled binary often has many C0 controls even when UTF-8-decodable and NUL-free.
+    probe = sample[:4096]
+    if len(probe) >= 64:
+        weird = sum(1 for b in probe if (b < 32 and b not in (9, 10, 13)) or b == 127)
+        if weird / len(probe) > 0.3:
+            return "Corrupted or invalid CSV (binary content detected)."
     return None
+
+
+def csv_has_time_header(file_bytes: bytes) -> bool:
+    """True when a Microtally-style TIME header row is present."""
+    text_data = file_bytes.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text_data))
+    for raw_row in reader:
+        if raw_row and (raw_row[0] or "").strip().upper() == "TIME":
+            return True
+    return False
 
 
 def invalid_time_format_warnings(file_bytes: bytes) -> list[str]:
@@ -102,7 +130,54 @@ def blank_column_header_warnings(file_bytes: bytes) -> list[str]:
     suffix = f" (+{more} more)" if more > 0 else ""
     return [
         f"{len(issues)} blank column header(s) have count values that will not be stored "
-        f"in the database — {'; '.join(samples)}{suffix}."
+        f"in the database — {', '.join(samples)}{suffix}."
+    ]
+
+
+def duplicate_time_row_warnings(file_bytes: bytes) -> list[str]:
+    """Warn about duplicate TIME rows that plot skips after the first."""
+    try:
+        rows = find_duplicate_time_rows(file_bytes)
+    except (UnicodeDecodeError, csv.Error):
+        return []
+    if not rows:
+        return []
+    samples = [
+        f"line {row.get('line')}: {row.get('time')}"
+        for row in rows[:_MAX_REPORTED_TIME_ROWS]
+        if str(row.get("time") or "").strip()
+    ]
+    more = len(rows) - len(samples)
+    suffix = f" (+{more} more)" if more > 0 else ""
+    return [
+        f"{len(rows)} duplicate TIME row(s) will not be stored in the database — "
+        f"{', '.join(samples)}{suffix}."
+    ]
+
+
+def unknown_column_warnings(file_bytes: bytes) -> list[str]:
+    """Warn about count columns that are not plottable TMC/peds movements."""
+    try:
+        issues = find_unknown_count_column_issues(file_bytes)
+    except (UnicodeDecodeError, csv.Error):
+        return []
+    if not issues:
+        return []
+    columns = sorted(
+        {
+            str(item.get("column") or "").strip()
+            for item in issues
+            if str(item.get("column") or "").strip()
+        }
+    )
+    if not columns:
+        return []
+    preview = columns[:_MAX_REPORTED_COUNT_CELLS]
+    more = len(columns) - len(preview)
+    suffix = f" (+{more} more)" if more > 0 else ""
+    return [
+        f"{len(columns)} unknown column(s) will not be plotted to the database — "
+        f"{', '.join(preview)}{suffix}."
     ]
 
 
@@ -112,6 +187,8 @@ def upload_content_warnings(file_bytes: bytes) -> list[str]:
         *invalid_time_format_warnings(file_bytes),
         *non_numeric_count_warnings(file_bytes),
         *blank_column_header_warnings(file_bytes),
+        *duplicate_time_row_warnings(file_bytes),
+        *unknown_column_warnings(file_bytes),
     ]
 
 
@@ -123,8 +200,8 @@ def validate_manual_count_csv_bytes(
     """
     Returns (ok, errors, row_count).
 
-    Pre-upload check: corruption only (binary, UTF-8, malformed CSV syntax).
-    Unplottable data (invalid TIME, special characters, non-numeric counts) does not
+    Pre-upload check: corruption (binary, UTF-8, malformed CSV) and required TIME header.
+    Unplottable data (invalid TIME cells, special characters, non-numeric counts) does not
     block the upload; it is reported separately by upload_content_warnings().
     """
     name = Path(object_name).name
@@ -139,6 +216,8 @@ def validate_manual_count_csv_bytes(
 
     row_count = 0
     try:
+        if not csv_has_time_header(file_bytes):
+            return False, ["Missing required TIME header row."], 0
         _header, rows = parse_csv_for_plot(file_bytes, object_name=object_name, filename=name)
         row_count = len(rows)
     except UnicodeDecodeError:

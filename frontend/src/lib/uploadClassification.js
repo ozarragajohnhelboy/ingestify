@@ -205,7 +205,7 @@ export function isBtPlottableManualCountCsvPath(generatedPath) {
 /** CSV under …/Flowed/csv/… only (other Flowed subfolders are GCS-only). */
 export function isBtFlowedCsvPath(generatedPath) {
   const norm = String(generatedPath || "").replace(/\\/g, "/");
-  return /\/flowed\/csv\//i.test(norm) && getExtension(getBaseName(norm)) === ".csv";
+  return /(^|\/)flowed\/csv\//i.test(norm) && getExtension(getBaseName(norm)) === ".csv";
 }
 
 /** Any .csv in the upload (fallback when no Flowed/ CSV is present). */

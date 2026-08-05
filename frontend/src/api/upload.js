@@ -428,6 +428,37 @@ export async function detectTrjFiles(payload, requestId) {
   }
 }
 
+/**
+ * Check whether selected TRJ folder / project+location already has ingest rows.
+ * @param {{
+ *   project_id?: string;
+ *   location_id?: string;
+ *   source_prefix?: string;
+ *   source_prefixes?: string[];
+ * }} payload
+ * @param {string | undefined} requestId
+ */
+export async function checkTrjExisting(payload, requestId) {
+  try {
+    const { data } = await api.post(
+      "/trj-ingest/check-existing",
+      {
+        project_id: payload.project_id || "",
+        location_id: payload.location_id || "",
+        source_prefix: payload.source_prefix || null,
+        source_prefixes: Array.isArray(payload.source_prefixes) ? payload.source_prefixes : [],
+      },
+      {
+        headers: correlationHeaders(requestId),
+        timeout: 60000,
+      }
+    );
+    return data;
+  } catch (err) {
+    throw new Error(formatApiError(err));
+  }
+}
+
 function trjConnectionLostError(err) {
   const msg = String(err?.message || "").toLowerCase();
   const code = String(err?.code || "").toUpperCase();

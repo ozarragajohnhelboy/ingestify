@@ -234,6 +234,33 @@ describe("flowCompareCore", () => {
     expect(values.NT).toBe("10");
   });
 
+  it("counts Microtally L/T/R approach-leg aliases in All Flow without changing U-turn rules", () => {
+    const file = {
+      movements: ["N2L", "NT"],
+      intervals: ["01/01/2024 07:00"],
+      series: {
+        N2L: { values: [7] },
+        NT: { values: [3] },
+      },
+    };
+    const values = startSlotValues(file, 7 * 60, 7 * 60);
+    // North IN (ST) = N2L + NT
+    expect(values.ST).toBe("10");
+
+    const withU = {
+      movements: ["NU", "N2U2"],
+      intervals: ["01/01/2024 07:00"],
+      series: {
+        NU: { values: [1] },
+        N2U2: { values: [5] },
+      },
+    };
+    const uValues = startSlotValues(withU, 7 * 60, 7 * 60);
+    // North IN keeps NU only; North OUT keeps NU + N2U2 (explicit list)
+    expect(uValues.ST).toBe("1");
+    expect(uValues.SL).toBe("6");
+  });
+
   it("filters and groups comparison badges by pin partner (updates when adjacency changes)", () => {
     const badges = [
       {

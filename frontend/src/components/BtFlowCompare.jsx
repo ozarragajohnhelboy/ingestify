@@ -3,6 +3,7 @@ import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import {
   activePeriodsForRange,
   detectFlowType,
+  expandFlowMovementAllowlist,
   findCardinalNeighborPairs,
   FLOW_COMPARE_PERIOD_OPTIONS,
   FLOW_COMPARE_SKIP_TYPES,
@@ -19,6 +20,7 @@ import {
   takeNextPinCode,
   extractLocIndexesFromFiles,
   isPointInScopeRadius,
+  movementInFlowAllowlist,
 } from "../lib/flowCompareCore.js";
 
 /**
@@ -243,10 +245,11 @@ const SLOT_FLOW = {
 };
 
 function sumMovements(totals, movements) {
+  const allow = expandFlowMovementAllowlist(movements);
   let sum = 0;
-  for (const mv of movements) {
-    if (!Object.prototype.hasOwnProperty.call(totals, mv)) continue;
-    const t = totals[mv];
+  for (const key of Object.keys(totals || {})) {
+    if (!movementInFlowAllowlist(key, allow)) continue;
+    const t = totals[key];
     if (t === null) return null;
     sum += t;
   }
@@ -290,10 +293,11 @@ function movementsForSlot(slotKey) {
 
 /** Show a slot when the CSV has any movement that feeds its in/out sum. */
 function visibleSlotsForFile(file) {
-  const present = new Set((file?.movements || []).map((m) => String(m).trim().toUpperCase()));
-  return FLOW_SLOT_ORDER.filter((k) =>
-    movementsForSlot(k).some((mv) => present.has(mv))
-  );
+  const present = [...(file?.movements || [])].map((m) => String(m).trim().toUpperCase());
+  return FLOW_SLOT_ORDER.filter((k) => {
+    const allow = expandFlowMovementAllowlist(movementsForSlot(k));
+    return present.some((mv) => allow.has(mv));
+  });
 }
 
 function emptyCells(slots) {
