@@ -8,6 +8,7 @@ import {
   formatDeliverableDetectSummary,
   isDeliverableQueueItemReady,
   normalizeDeliverablePrnMovement,
+  suggestDeliverableStudyTypeId,
 } from "@/lib/deliverableUploadHelpers.js";
 import { getDeliverableStudyType } from "@/lib/deliverableStudyTypes.js";
 import { NO_PROJECT_ID } from "@/lib/uploadConstants.js";
@@ -207,30 +208,239 @@ describe("formatDeliverableDetectSummary", () => {
     ).toBe("Drone · excel");
   });
 
-  it("labels standalone assets without parser metadata", () => {
+  it("labels standalone supporting files without parser metadata", () => {
     expect(
       formatDeliverableDetectSummary({
         ok: true,
         file_role: "asset",
-        deliv_type_name: "Project Asset",
+        deliv_type_name: "Supporting file",
         parsed_format: "pdf",
       })
-    ).toBe("Project asset");
+    ).toBe("Supporting file");
   });
 });
 
 describe("deliverableStudyTypeMatches", () => {
-  it("matches via study type catalog id", () => {
-    expect(deliverableStudyTypeMatches("nyc-nycdot-volume", "Other Final Deliverable")).toBe(true);
-    expect(deliverableStudyTypeMatches("nyc-nycdot-volume", "ATR Volume")).toBe(false);
+  it("matches via study name or legacy catalog id", () => {
+    expect(deliverableStudyTypeMatches("Volume", "Other Final Deliverable", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "manual_template",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("nyc-nycdot-volume", "Other Final Deliverable", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "manual_template",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Volume", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "class_channel_wide",
+    })).toBe(false);
     expect(deliverableStudyTypeMatches("", "ATR Volume")).toBe(false);
   });
 
-  it("rejects assets and failed detect rows", () => {
+  it("auto-picks any parser within the selected study group", () => {
+    expect(deliverableStudyTypeMatches("TMC", "Turning Movement Count", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "nds_tmc",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("TMC", "Synchro", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "synchro_tmc",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("TMC", "Traffix", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "legacy_parse_adapter",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Class", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "class_channel_wide",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Class", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "nyc_vehicle_class",
+    })).toBe(true);
+  });
+
+  it("does not cross-match Class / Volume / Speed / County", () => {
+    expect(deliverableStudyTypeMatches("Class", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "nds_adt_speed",
+    })).toBe(false);
+    expect(deliverableStudyTypeMatches("Speed", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "nds_adt_speed",
+    })).toBe(false);
+    expect(deliverableStudyTypeMatches("Volume", "ATR Speed", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "nds_adt_speed",
+    })).toBe(false);
+    expect(deliverableStudyTypeMatches("TMC", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "legacy_parse_adapter",
+    })).toBe(false);
+    expect(deliverableStudyTypeMatches("County volume", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "legacy_parse_adapter",
+    })).toBe(true);
+  });
+
+  it("rejects supporting files and failed detect rows", () => {
     expect(
-      deliverableStudyTypeMatches("nyc-nycdot-volume", "Project Asset", { ok: true, file_role: "asset" })
+      deliverableStudyTypeMatches("Volume", "Supporting file", { ok: true, file_role: "asset" })
     ).toBe(false);
-    expect(deliverableStudyTypeMatches("nyc-nycdot-tmc", "Turning Movement Count", { ok: false })).toBe(false);
+    expect(deliverableStudyTypeMatches("TMC", "Turning Movement Count", { ok: false })).toBe(false);
+  });
+});
+
+describe("suggestDeliverableStudyTypeId", () => {
+  it("suggests a study name from detect metadata", () => {
+    const id = suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Volume",
+      extractor_id: "legacy_parse_adapter",
+    });
+    expect(id).toBe("County volume");
+    expect(deliverableStudyTypeMatches(id, "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "legacy_parse_adapter",
+    })).toBe(true);
+  });
+
+  it("suggests TMC for synchro / traffix detections", () => {
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "Synchro",
+      extractor_id: "synchro_tmc",
+    })).toBe("TMC");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "Traffix",
+      extractor_id: "legacy_parse_adapter",
+    })).toBe("TMC");
+  });
+
+  it("distinguishes Speed vs Volume for shared ADT parser", () => {
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Speed",
+      extractor_id: "nds_adt_speed",
+    })).toBe("Speed");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Volume",
+      extractor_id: "nds_adt_speed",
+    })).toBe("Volume");
+  });
+
+  it("suggests nearest study from confidence-ranked candidates before Supporting file", () => {
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Volume",
+      extractor_id: "class_channel_wide",
+      confidence: 0.82,
+      candidates: [
+        { extractor_id: "class_channel_wide", confidence: 0.82, deliverable_type: "ATR Volume" },
+        { extractor_id: "atr_volume_channel", confidence: 0.61, deliverable_type: "ATR Volume" },
+      ],
+    })).toBe("Class");
+  });
+
+  it("suggests Supporting file only when no usable count parser remains", () => {
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "asset",
+      deliv_type_name: "Supporting file",
+      extractor_id: "project_asset",
+      confidence: 0.0,
+    })).toBe("Supporting file");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "asset",
+      deliv_type_name: "Project Asset",
+      confidence: 0.2,
+      candidates: [
+        { extractor_id: "class_channel_wide", confidence: 0.2, deliverable_type: "ATR Volume" },
+      ],
+    })).toBe("Supporting file");
+  });
+
+  it("falls back to study-group match for low-confidence peds masterlist detect", () => {
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "Bikes and Peds",
+      extractor_id: "nycdot_peds_masterlist",
+      confidence: 0.2,
+      candidates: [],
+    })).toBe("Peds Masterlist");
+  });
+
+  it("tolerates invalid confidence values and unmatched detect labels", () => {
+    const throwing = {
+      valueOf() {
+        throw new Error("bad confidence");
+      },
+    };
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "ATR Volume",
+      extractor_id: "class_channel_wide",
+      confidence: throwing,
+      candidates: [
+        {
+          extractor_id: "atr_volume_channel",
+          confidence: throwing,
+          deliverable_type: "ATR Volume",
+        },
+      ],
+    })).toBe("Class");
+    expect(suggestDeliverableStudyTypeId({
+      ok: true,
+      file_role: "primary",
+      deliv_type_name: "Unknown deliverable",
+      extractor_id: "unknown_parser",
+      confidence: 0.1,
+      candidates: [],
+    })).toBe("Supporting file");
+    expect(suggestDeliverableStudyTypeId(null)).toBe("");
+  });
+});
+
+describe("deliverable queue helpers", () => {
+  it("resolves queue file names and PRN movement precedence", () => {
+    expect(
+      deliverableMovementForItem({
+        relativePath: "folder/11394E1.prn",
+        movementOverride: "NL",
+        movementFromFilename: "ET",
+      }),
+    ).toBe("ET");
+    expect(
+      deliverableMovementForItem({
+        file: { name: "site.prn" },
+        movementOverride: "NL",
+      }),
+    ).toBe("NL");
   });
 });
 
@@ -238,6 +448,50 @@ describe("deliverableParserMatches", () => {
   it("still accepts raw deliv type names for legacy callers", () => {
     expect(deliverableParserMatches("ATR Volume", "ATR Volume")).toBe(true);
     expect(deliverableParserMatches("ATR Volume", "ATR Speed")).toBe(false);
+  });
+
+  it("rejects assets, empty detect labels, and supporting-file labels", () => {
+    expect(
+      deliverableParserMatches("TMC", "Turning Movement Count", {
+        ok: true,
+        file_role: "asset",
+      }),
+    ).toBe(false);
+    expect(
+      deliverableParserMatches("TMC", "", { ok: true, file_role: "primary" }),
+    ).toBe(false);
+    expect(
+      deliverableParserMatches("TMC", "Supporting file", { ok: true, file_role: "primary" }),
+    ).toBe(false);
+    expect(
+      deliverableParserMatches("TMC", "Turning Movement Count", { ok: false }),
+    ).toBe(false);
+  });
+});
+
+describe("formatDeliverableDetectSummary", () => {
+  it("returns null for failed detect rows", () => {
+    expect(formatDeliverableDetectSummary({ ok: false })).toBeNull();
+  });
+
+  it("labels assets and primary parses for the queue UI", () => {
+    expect(formatDeliverableDetectSummary({ ok: true })).toBe("Parsed");
+    expect(
+      formatDeliverableDetectSummary({
+        ok: true,
+        file_role: "asset",
+        deliv_type_name: "PDF",
+      }),
+    ).toBe("Supporting file");
+    expect(
+      formatDeliverableDetectSummary({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "Bikes and Peds",
+        parsed_format: "xlsx_nyc_peds_masterlist",
+        detect_note: "15-minute intervals",
+      }),
+    ).toBe("Bikes and Peds · xlsx_nyc_peds_masterlist · 15-minute intervals");
   });
 });
 
@@ -248,11 +502,32 @@ describe("deliverable study type catalog", () => {
     expect(row?.delivTypeName).toBe("Bikes and Peds");
   });
 
-  it("maps NYCDOT Bikes Peds Custom templates to contract_upload_bikes", () => {
+  it("maps NYCDOT peds masterlist to nycdot_peds_masterlist parser", () => {
+    const row = getDeliverableStudyType("nyc-nycdot-peds-masterlist");
+    expect(row?.parserId).toBe("nycdot_peds_masterlist");
+    expect(
+      deliverableStudyTypeMatches("Peds Masterlist", "Bikes and Peds", {
+        ok: true,
+        file_role: "primary",
+        extractor_id: "nycdot_peds_masterlist",
+      }),
+    ).toBe(true);
+  });
+
+  it("maps NYCDOT Bikes Peds Custom templates correctly", () => {
+    // Bikes Peds custom aliases to nyc-nycdot-bikes (same contract_upload_bikes parser).
+    expect(getDeliverableStudyType("nyc-nycdot-bikes-peds")?.id).toBe("nyc-nycdot-bikes");
     expect(getDeliverableStudyType("nyc-nycdot-bikes-peds")?.parserId).toBe("contract_upload_bikes");
-    expect(getDeliverableStudyType("nyc-nycdot-bikes-ebikes")?.parserId).toBe("contract_upload_bikes");
+    expect(getDeliverableStudyType("nyc-nycdot-bikes-ebikes")?.parserId).toBe("nycdot_bikes_ebikes_grid");
     expect(
       deliverableStudyTypeMatches("nyc-nycdot-bikes-ebikes", "Bikes and Peds", {
+        ok: true,
+        file_role: "primary",
+        extractor_id: "nycdot_bikes_ebikes_grid",
+      }),
+    ).toBe(true);
+    expect(
+      deliverableStudyTypeMatches("nyc-nycdot-bikes-peds", "Bikes and Peds", {
         ok: true,
         file_role: "primary",
         extractor_id: "bikes_peds_modes",
@@ -270,15 +545,13 @@ describe("deliverable study type catalog", () => {
     ).toBe(true);
   });
 
-  it("includes private folder study types", () => {
-    const pape = getDeliverableStudyType("private-nrt-pape-dawson");
-    expect(pape?.region).toBe("Private");
-    expect(pape?.delivTypeName).toBe("Synchro");
-    expect(pape?.parserId).toBe("synchro_tmc");
-    expect(getDeliverableStudyType("private-tmc")?.region).toBe("Private");
-    expect(getDeliverableStudyType("private-nrt-ntwd-synchro")?.delivTypeName).toBe("Synchro");
-    expect(getDeliverableStudyType("private-nrt-ewns-labella-synchro")?.subStudy).toBe("Synchro");
-    expect(getDeliverableStudyType("private-nrt-kloa-peak-traffix")?.delivTypeName).toBe("Traffix");
+  it("resolves merged TMC / Synchro / Traffix and Private aliases", () => {
+    expect(getDeliverableStudyType("private-nrt-pape-dawson")?.id).toBe("tmc-synchro");
+    expect(getDeliverableStudyType("private-nrt-pape-dawson")?.parserId).toBe("synchro_tmc");
+    expect(getDeliverableStudyType("private-tmc")?.id).toBe("tmc");
+    expect(getDeliverableStudyType("private-nrt-ntwd-synchro")?.id).toBe("tmc-synchro");
+    expect(getDeliverableStudyType("private-nrt-kloa-peak-traffix")?.id).toBe("tmc-traffix");
     expect(getDeliverableStudyType("special-parking-study")?.region).toBe("Special Projects");
+    expect(getDeliverableStudyType("private-specials-parking")?.region).toBe("Private");
   });
 });

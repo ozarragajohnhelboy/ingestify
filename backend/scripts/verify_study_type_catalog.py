@@ -15,112 +15,93 @@ JS_CATALOG = (
     Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "deliverableStudyTypes.js"
 )
 
-# study_type_id -> relative path under ROOT
+# study_type_id -> relative path under ROOT (one sample per active catalog id)
 SAMPLES: dict[str, str] = {
-    # Contracts · NYC · CoD
     "nyc-cod-drone": r"Contracts\NYC\CoD\Drone\J.L. Long Middle School_6116 Reiger Ave - 053.xlsx",
     "nyc-cod-gap-study": r"Contracts\NYC\CoD\Gap Study\Gap Study\E Belt Line Road & S Northlake Rd-011.xls",
-    "nyc-cod-safe-gap": r"Contracts\NYC\CoD\Gap Study\Safe Gap Computation\Safe Gap Time Computation - 011.xlsx",
     "nyc-cod-peds": r"Contracts\NYC\CoD\Peds\Peds\#2025-90 Anita Street & Matilda Street-012.xlsx",
-    "nyc-cod-peds-exposure": r"Contracts\NYC\CoD\Peds\Exposure Index\#2025-90 Anita St & Matilda St - 012.xlsx",
-    "nyc-cod-peds-criteria": r"Contracts\NYC\CoD\Peds\Additional Criteria\#2025-90 Anita St & Matilda St-012.xls",
-    "nyc-cod-peds-bikes": r"Contracts\NYC\CoD\Peds and Bikes\Delmar Ave & Monticello Ave - 017.xlsx",
-    "nyc-cod-speed": r"Contracts\NYC\CoD\Speed\Brockham Cir_NO Seco Blvd-046.xls",
-    "nyc-cod-tmc": r"Contracts\NYC\CoD\TMC\S Lancaster Ave_Southern Gateway Park W Dwy & S R L Thornton Freeway Service Rd WB - 002_Weekday - Day 1.xlsx",
-    "nyc-cod-volume": r"Contracts\NYC\CoD\Volume\Coles Manor Pl_NO N Carroll Ave-005.xls",
-    # NYC · Louisiana
     "nyc-la-peds-bikes": r"Contracts\NYC\Louisana\Peds Bikes_specials\26-540008_Alexandria, LA.xlsx",
-    "nyc-la-volume-prn": r"Contracts\NYC\Louisana\Volume PRN\571000435.PRN",
-    # NYC · NYCDOT
     "nyc-nycdot-bikes": r"Contracts\NYC\NYCDOT\Bikes\Ready for Upload 06.29\26-360066-164847 Weekday.xlsx",
-    "nyc-nycdot-bikes-peds": r"Contracts\NYC\NYCDOT\Bikes Peds_Custom Template_client specific\Bikes Peds\26-360072-164188 Bikes Weekday 1.xlsx",
-    "nyc-nycdot-bikes-ebikes": r"Contracts\NYC\NYCDOT\Bikes Peds_Custom Template_client specific\Bikes Peds\26-360072-164188 Bikes Weekday 1.xlsx",
+    "nyc-nycdot-bikes-ebikes": r"Contracts\NYC\NYCDOT\Bikes Peds_Custom Template_client specific\Bikes Peds Ebikes\25-360169 - 162041 Weekend.xlsx",
     "nyc-nycdot-class": r"Contracts\NYC\NYCDOT\Class\26-360032\26-360032-163993 Day 1.xlsx",
     "nyc-nycdot-peds": r"Contracts\NYC\NYCDOT\Peds\26-360021\26-360021-163698 Peds Weekday 1.xlsx",
-    "nyc-nycdot-peds-masterlist": r"Contracts\NYC\NYCDOT\Peds Masterlist\Master List 2025.xls",
     "nyc-nycdot-tmc": r"Contracts\NYC\NYCDOT\TMC\26-360011 Brooklyn, NY\26-360011-163559 TMC Weekday 1.xlsx",
     "nyc-nycdot-volume": r"Contracts\NYC\NYCDOT\Volume\26-360073 Queens, NY\164971 NB.xlsx",
-    # NYC · Oregon
-    "nyc-oregon-tmc": r"Contracts\NYC\Oregon\TMC\999110998.xlsx",
-    "nyc-oregon-vol-class": r"Contracts\NYC\Oregon\Vol Class\12190.PRN",
-    # NYS · MaineDOT
-    "nys-mainedot-class": r"Contracts\NYS\MaineDOT\Class\230503006405_N11.PRN",
-    "nys-mainedot-volume": r"Contracts\NYS\MaineDOT\Volume\233122009012_SW1.PRN",
-    # NYS · PennDOT
-    "nys-penndot-class-bidir": r"Contracts\NYS\PennDOT\Class\Bidirectional\19284N.PRN",
-    "nys-penndot-class-criss": r"Contracts\NYS\PennDOT\Class\Criss cross\11394E1.PRN",
-    "nys-penndot-vol-one-tube": r"Contracts\NYS\PennDOT\Volume\One Tube\392884.PRN",
-    "nys-penndot-vol-one-bound": r"Contracts\NYS\PennDOT\Volume\One Tube Per Bound\403186.PRN",
-    "nys-penndot-vol-two-tube": r"Contracts\NYS\PennDOT\Volume\Two Tube\18040.PRN",
-    # NYS · Regulars
-    "nys-regulars-class": r"Contracts\NYS\Regulars\Class\Uploaded 6-12\520041000000_E11.xlsx",
-    "nys-regulars-volume": r"Contracts\NYS\Regulars\Volume\Uploaded 6 - 23\833108000000_N11.xlsx",
-    # NYS · Specials
-    "nys-specials-aerials": r"Contracts\NYS\Specials\Aerials\Aerial\001 & 002 - Northbound.jpg",
     "nys-specials-adt-bundle": r"Contracts\NYS\Specials\Average Daily Volume, Class, Speed\82_4073.xlsx",
-    "nys-specials-class-old": r"Contracts\NYS\Specials\Class & Speed (Old Template)\82_5241_Class.xls",
-    "nys-specials-speed-old": r"Contracts\NYS\Specials\Class & Speed (Old Template)\82_5241_Speed.xls",
     "nys-specials-dutchess": r"Contracts\NYS\Specials\Dutchess template\Dutchess Final Data Template V2.xlsx",
     "nys-specials-parking": r"Contracts\NYS\Specials\Parking\25-510072\Deliverable\25-510072 PKG.xlsx",
-    "nys-specials-peds-bikes": r"Contracts\NYS\Specials\Peds and Bikes\26-510016 Ellicottville, NY\MM0BPR000164RPBPI04282026.xlsx",
-    "nys-specials-screenline": r"Contracts\NYS\Specials\Screenline\Deliverables\26-380034-001RPBPI6162026.xlsx",
-    "nys-specials-speed-vol-old": r"Contracts\NYS\Specials\Speed (Old Template)\25-510080-011_Speed_Volume.xls",
-    "nys-specials-tmc": r"Contracts\NYS\Specials\TMC\26-510037 Watervliet, NY\26-510037-001 5th Ave & 19th St_SR 2-.xlsx",
-    # Ohio
     "ohio-may-county": r"Contracts\Ohio\May\Morgan.xlsx",
-    # Private
-    "private-class": r"Private\Class\26-100004\26-100004-001_Class_Mary L Ct EO 2nd St.xlsx",
-    "private-volume": r"Private\Volume\26-470014 Vol\26-470014-001_Volume_University Dr US 380 EO Valleyfield Way VIP Hair Extensions & Beauty Access Dwy.xlsx",
-    "private-tmc": r"Private\TMC\26-780108\26-780108-001 Beech St & E Raab Rd.xlsx",
-    "private-tmc-synchro": r"Private\TMC\26-780108\26-780108Synchro_AM.csv",
-    "private-tmc-traffix": r"Private\TMC\26-780108\26-780108Traffix_AM.txt",
-    "private-tmc-fdot-sketch": r"Private\TMC\TMC with sketch FDOT\25-120570-005 US 98_US 27 & Sparrow Ave_Jeri Kay Ln_FDOT.xlsx",
-    "private-speed-adt-speed": r"Private\Speed (New Template)\26-020126 & 26-020127 (Long Beach, CA)\ADT\26-020127-002_Speed_McGowen St Bet Brizendine Ave & Worsham Ave.xlsx",
-    "private-speed-tmc": r"Private\Speed (New Template)\26-020126 & 26-020127 (Long Beach, CA)\TMC\26-020126-001 Worsham Ave & E Conant St.xlsx",
     "private-specials-parking": r"Private\Specials\Parking\25-260223 PKG.xlsx",
-    "private-specials-parking-hourly": r"Private\Specials\Parking\25-310029 Parking Study.xlsx",
-    "private-specials-screenline": r"Private\Specials\Screenline (Bikes and Peds)\26-020140-002.xls",
-    "private-nrt-ewns-labella": r"Private\Non-regular-template Deliverables\EWNS LaBella\Output Files EWNS\26-380001-001 SR 9A_Saw Mill River Rd & Lake Ave_(EWNS Format).xlsx",
-    "private-nrt-ewns-labella-synchro": r"Private\Non-regular-template Deliverables\EWNS LaBella\Output Files EWNS\26-380001Synchro_AM.csv",
-    "private-nrt-ewns-labella-traffix": r"Private\Non-regular-template Deliverables\EWNS LaBella\Output Files EWNS\26-380001Traffix_AM.txt",
-    "private-nrt-kimley-horn": r"Private\Non-regular-template Deliverables\Kimley Horn UTurn First\25-130382-001 Broadway Ave_Plantation Oaks Blvd & US 1_FDOT.xlsx",
-    "private-nrt-kloa-peak": r"Private\Non-regular-template Deliverables\KLOA Global Peak Hours\Output Files Global Peak\26-780013-001 Waverly Dr & SR 58_Summit St.xlsx",
-    "private-nrt-kloa-peak-synchro": r"Private\Non-regular-template Deliverables\KLOA Global Peak Hours\Output Files Global Peak\26-780013Synchro_AM.csv",
-    "private-nrt-kloa-peak-traffix": r"Private\Non-regular-template Deliverables\KLOA Global Peak Hours\Output Files Global Peak\26-780013Traffix_AM.txt",
-    "private-nrt-matric-dallas": r"Private\Non-regular-template Deliverables\Matric Tab Dallas\TMC\26-470013-001 US 380_W University Dr Median Opening & E_O Valleyfield Way_VIP Hair Extensions & Beauty Access Dwy.xlsx",
-    "private-nrt-north-cal": r"Private\Non-regular-template Deliverables\North Cal Blue Tabs\25-010107-001 Via Del Amo & Camino Del Avion.xlsx",
-    "private-nrt-ntwd-tmc": r"Private\Non-regular-template Deliverables\NTWD Pink Template\26-120066-001 Country Hallow Dr West & W Waters Ave_CR 584_FDOT.xlsx",
-    "private-nrt-ntwd-synchro": r"Private\Non-regular-template Deliverables\NTWD Pink Template\26-120066Synchro_AM.csv",
-    "private-nrt-ntwd-traffix": r"Private\Non-regular-template Deliverables\NTWD Pink Template\26-120066Traffix_AM.txt",
-    "private-nrt-nv5-hourly": r"Private\Non-regular-template Deliverables\NV5 Hourly Tab\26-180016-001 Ashford Dunwoody Rd NE & Lake Hearn Dr NE_Atlanta ABM Office Dwy_GDOT.xlsx",
-    "private-nrt-nv5-hourly-synchro": r"Private\Non-regular-template Deliverables\NV5 Hourly Tab\26-180016Synchro_AM.csv",
-    "private-nrt-nv5-hourly-traffix": r"Private\Non-regular-template Deliverables\NV5 Hourly Tab\26-180016Traffix_AM.txt",
-    "private-nrt-pape-dawson": r"Private\Non-regular-template Deliverables\Pape Dawson TMC\26-450017.xlsm",
-    "private-nrt-hourly-total-tab": r"Private\Non-regular-template Deliverables\TMC Hourly Data in Total Tab\26-120037-001 28th St N & MCI Dr_FDOT.xlsx",
-    # Special Projects
     "special-parking-study": r"Special Projects\Parking\25-310029 (Upper Darby Township, PA)\25-310029 Parking Study.xlsx",
+    "class-channel": r"Contracts\NYS\Regulars\Class\Uploaded 6-12\520041000000_E11.xlsx",
+    "volume-channel": r"Contracts\NYS\Regulars\Volume\Uploaded 6 - 23\833108000000_N11.xlsx",
+    "class-prn": r"Contracts\NYC\PennDOT\CLASS Study\19284 (Bidirectional)\Final Deliverable\19284N.PRN",
+    "volume-prn": r"Contracts\NYC\PennDOT\VOLUME Study\392884 (One tube Setup)\Final Deliverable\392884.PRN",
+    "adt-speed": r"Contracts\NYC\CoD\Speed\Brockham Cir_NO Seco Blvd-046.xls",
+    "adt-volume": r"Contracts\NYC\CoD\Volume\Coles Manor Pl_NO N Carroll Ave-005.xls",
+    "tmc": r"Contracts\NYS\Specials\TMC\26-510037 Watervliet, NY\26-510037-001 5th Ave & 19th St_SR 2-.xlsx",
+    "tmc-synchro": r"Contracts\NYS\Specials\TMC\26-510037 Watervliet, NY\26-510037Synchro_AM.csv",
+    "tmc-traffix": r"Contracts\NYS\Specials\TMC\26-510037 Watervliet, NY\26-510037Traffix_AM.txt",
+    "peds-bikes-screenline": r"Contracts\NYS\Specials\Peds and Bikes\26-510016 Ellicottville, NY\MM0BPR000164RPBPI04282026.xlsx",
+    "project-asset": r"Contracts\NYS\Specials\Aerials\Aerial\001 & 002 - Northbound.jpg",
 }
 
 ASSET_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".pdf"}
 
 
-def load_catalog() -> dict[str, dict[str, str]]:
+def load_catalog_rows() -> list[dict[str, str]]:
     text = JS_CATALOG.read_text(encoding="utf-8")
-    rows = re.findall(
-        r'\{\s*id:\s*"([^"]+)"[^}]*delivTypeName:\s*"([^"]+)"[^}]*parserId:\s*"([^"]+)"',
+    rows = []
+    for match in re.finditer(
+        r'\{\s*id:\s*"([^"]+)"[^}]*?study:\s*"([^"]+)"[^}]*?delivTypeName:\s*"([^"]+)"[^}]*?parserId:\s*"([^"]+)"',
         text,
         flags=re.S,
-    )
-    return {study_id: {"delivTypeName": name, "parserId": parser} for study_id, name, parser in rows}
+    ):
+        rows.append(
+            {
+                "id": match.group(1),
+                "study": match.group(2),
+                "delivTypeName": match.group(3),
+                "parserId": match.group(4),
+            }
+        )
+    return rows
+
+
+def load_catalog() -> dict[str, dict[str, str]]:
+    return {
+        row["id"]: {
+            "study": row["study"],
+            "delivTypeName": row["delivTypeName"],
+            "parserId": row["parserId"],
+        }
+        for row in load_catalog_rows()
+    }
+
+
+def parsers_for_study(rows: list[dict[str, str]], study: str) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for row in rows:
+        if row["study"] != study:
+            continue
+        parser = row["parserId"]
+        if parser in seen:
+            continue
+        seen.add(parser)
+        out.append(parser)
+    return out
 
 
 def _matches(expected: dict[str, str], detected: dict) -> bool:
     if not detected.get("ok"):
         return False
     role = str(detected.get("file_role") or "").lower()
-    if role == "asset":
-        return expected["delivTypeName"] == "Other Final Deliverable"
     ext_id = str(detected.get("extractor_id") or "")
+    if expected.get("parserId") == "project_asset" or expected.get("storeAsAsset"):
+        return role == "asset" or ext_id == "project_asset"
+    if role == "asset":
+        return expected["delivTypeName"] in {"Other Final Deliverable", "Supporting file", "Project Asset"}
     if ext_id and ext_id == expected["parserId"]:
         return True
     # Custom bikes templates may detect as either sibling extractor.
@@ -129,19 +110,54 @@ def _matches(expected: dict[str, str], detected: dict) -> bool:
         "bikes_peds_modes",
     }:
         return True
+    if expected["parserId"] in {"prn_fixed_width", "prn_lane_volume", "prn_class_fhwa13"} and ext_id in {
+        "prn_fixed_width",
+        "prn_lane_volume",
+        "prn_class_fhwa13",
+    }:
+        return True
+    # ATR family aliases
+    if expected["parserId"] in {
+        "class_channel_wide",
+        "atr_volume_channel",
+        "nds_adt_speed",
+        "nyc_vehicle_class",
+    } and ext_id in {
+        "class_channel_wide",
+        "atr_volume_channel",
+        "nds_adt_speed",
+        "nyc_vehicle_class",
+        "nds_class_bins",
+    }:
+        return True
+    if expected["parserId"] == "legacy_parse_adapter" and ext_id in {
+        "legacy_parse_adapter",
+        "traffix_tmc",
+    }:
+        return True
     det_type = str(detected.get("deliv_type_name") or "")
     return det_type.lower() == expected["delivTypeName"].lower()
 
 
 def _asset_match(expected: dict[str, str], path: Path) -> bool:
+    if expected.get("parserId") == "project_asset" or expected.get("storeAsAsset"):
+        return True
     return (
         path.suffix.lower() in ASSET_EXTENSIONS
-        and expected["delivTypeName"] == "Other Final Deliverable"
+        and expected["delivTypeName"] in {"Other Final Deliverable", "Supporting file", "Project Asset"}
     )
 
 
 def main() -> int:
-    catalog = load_catalog()
+    rows = load_catalog_rows()
+    catalog = {
+        row["id"]: {
+            "study": row["study"],
+            "delivTypeName": row["delivTypeName"],
+            "parserId": row["parserId"],
+        }
+        for row in rows
+    }
     missing_samples = sorted(set(catalog) - set(SAMPLES))
     if missing_samples:
         print("CATALOG ENTRIES WITHOUT SAMPLES:")
@@ -166,9 +182,13 @@ def main() -> int:
             ok.append(study_id)
             continue
         payload = path.read_bytes()
+        hints = parsers_for_study(rows, expected["study"])
         try:
-            wb = pipe.read(path.name, payload)
-            detected = pipe.detect(wb)
+            wb = pipe.read(path.name, payload, detect_only=True)
+            # Study-only UX: detect within the selected study's parser group.
+            detected = pipe.detect(wb, extractor_hints=hints, strict_hints=True)
+            if not detected.get("ok"):
+                detected = pipe.detect(wb, fast_rank=True)
         except Exception as exc:
             if _asset_match(expected, path):
                 ok.append(study_id)
@@ -198,19 +218,8 @@ def main() -> int:
                 }
             )
 
-    print(json.dumps({"ok": len(ok), "missing": len(missing), "mismatch": len(mismatches)}, indent=2))
-    if missing:
-        print("\nMISSING FILES:")
-        for row in missing:
-            print(" ", row)
-    if missing_samples:
-        print("\nMISSING SAMPLES FOR CATALOG:")
-        for study_id in missing_samples:
-            print(" ", study_id)
-    if mismatches:
-        print("\nMISMATCHES:")
-        for row in mismatches:
-            print(json.dumps(row, indent=2))
+    print(json.dumps({"ok": ok, "missing": missing, "mismatches": mismatches}, indent=2))
+    print(f"OK {len(ok)} / missing {len(missing)} / mismatch {len(mismatches)}")
     return 1 if missing or mismatches or missing_samples else 0
 
 

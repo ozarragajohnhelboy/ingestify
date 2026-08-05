@@ -180,3 +180,99 @@ def test_register_workbook_embedded_images_links_assets_to_parent(monkeypatch) -
     assert added_row.proj_id == proj_id
     assert added_row.payload["role"] == "embedded"
     assert added_row.payload["source_sheet"] == "Day 1"
+
+
+def test_plot_deliverable_saves_embedded_images_before_parse(monkeypatch) -> None:
+    from app.ingest.pipeline import IngestResult
+
+    proj_id = uuid.uuid4()
+    loc_id = uuid.uuid4()
+    ingest_id = uuid.uuid4()
+    call_order: list[str] = []
+
+    monkeypatch.setattr(
+        deliverable_store,
+        "ensure_deliv_proj_id",
+        lambda *_a, **_k: proj_id,
+    )
+    monkeypatch.setattr(
+        deliverable_store,
+        "ensure_deliv_loc_id",
+        lambda *_a, **_k: loc_id,
+    )
+
+    def fake_persist(*_args, **_kwargs):
+        call_order.append("embedded")
+        return (
+            [
+                {
+                    "ok": True,
+                    "supplemental_id": str(uuid.uuid4()),
+                    "embedded": True,
+                    "source_sheet": "Day 1",
+                }
+            ],
+            [],
+        )
+
+    class FakePipeline:
+        def run(self, *_args, **_kwargs):
+            call_order.append("parse")
+            return IngestResult(
+                ok=True,
+                filename="report.xlsx",
+                size_bytes=12,
+                file_hash="abc",
+                ingest_id=str(ingest_id),
+                etl_status="loaded",
+            )
+
+    monkeypatch.setattr(deliverable_store, "persist_workbook_embedded_images_before_parse", fake_persist)
+    monkeypatch.setattr(deliverable_store, "get_pipeline", lambda **_: FakePipeline())
+
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = None
+    db.get.return_value = MagicMock()
+
+    rows = deliverable_store.plot_deliverable_files(
+        db,
+        project_code="26-470016",
+        location_index="001",
+        files=[("report.xlsx", b"PK\x03\x04workbook")],
+        created_by="tester",
+        request_id="req-embedded-first",
+    )
+
+    assert call_order == ["embedded", "parse"]
+    assert rows[0]["ok"] is True
+    assert rows[0]["embedded_asset_count"] == 1
+
+
+def test_plot_deliverable_skips_embedded_images_for_asset_uploads(monkeypatch) -> None:
+    call_order: list[str] = []
+
+    def fake_persist(*_args, **_kwargs):
+        call_order.append("embedded")
+        return [], []
+
+    monkeypatch.setattr(deliverable_store, "persist_workbook_embedded_images_before_parse", fake_persist)
+    monkeypatch.setattr(
+        deliverable_store,
+        "ensure_deliv_proj_id",
+        lambda *_a, **_k: uuid.uuid4(),
+    )
+
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = None
+
+    rows = deliverable_store.plot_deliverable_files(
+        db,
+        project_code="26-470016",
+        files=[("site_photo.jpg", b"fake-image-bytes")],
+        created_by="tester",
+        request_id="req-asset-only",
+    )
+
+    assert call_order == []
+    assert rows[0]["ok"] is True
+    assert rows[0]["file_role"] == "asset"

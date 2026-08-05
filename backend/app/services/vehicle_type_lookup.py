@@ -158,7 +158,7 @@ def register_bt_csv_vehicle_type(
 
     existing = conn.execute(
         text("""
-            SELECT vehicle_type_id::text, type_code
+            SELECT vehicle_type_id::text, type_code, legacy_codes
             FROM dim_vehicle_type
             WHERE type_code = :type_code
             LIMIT 1
@@ -167,7 +167,39 @@ def register_bt_csv_vehicle_type(
     ).fetchone()
     if not existing:
         raise RuntimeError(f"Could not register or load vehicle type {code}")
-    return str(existing[1]), str(existing[0])
+
+    vehicle_type_id, stored_code, current_legacy = (
+        str(existing[0]),
+        str(existing[1]),
+        existing[2],
+    )
+    merged_legacy: list[str] = []
+    for bucket in (current_legacy, legacy):
+        if not bucket:
+            continue
+        if isinstance(bucket, str):
+            try:
+                bucket = json.loads(bucket)
+            except (TypeError, ValueError):
+                bucket = [bucket]
+        for value in bucket:
+            token = str(value or "").strip().upper()
+            if token and token not in merged_legacy and token != stored_code.upper():
+                merged_legacy.append(token)
+
+    if merged_legacy != (current_legacy or []):
+        conn.execute(
+            text("""
+                UPDATE dim_vehicle_type
+                SET legacy_codes = CAST(:legacy_codes AS jsonb)
+                WHERE vehicle_type_id = CAST(:vehicle_type_id AS uuid)
+            """),
+            {
+                "vehicle_type_id": vehicle_type_id,
+                "legacy_codes": json.dumps(merged_legacy or None),
+            },
+        )
+    return stored_code, vehicle_type_id
 
 
 def canonicalize_types_for_storage(

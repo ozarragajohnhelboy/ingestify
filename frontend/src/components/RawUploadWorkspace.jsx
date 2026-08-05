@@ -615,7 +615,7 @@ export default function RawUploadWorkspace({
                 />
               ) : null}
 
-              {u.hasMissingStudyType && u.fileItems.length > 0 ? (
+              {u.hasMissingStudyType && u.fileItems.length > 0 && !u.autoDetectStudyType ? (
                 <div className={`mt-3 rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
                   <p className="font-semibold">Study type required for each file</p>
                   <p className={`mt-1 text-xs ${u.theme.textSub}`}>
@@ -624,7 +624,16 @@ export default function RawUploadWorkspace({
                 </div>
               ) : null}
 
-              {u.hasStudyTypeMismatch ? (
+              {u.autoDetectStudyType && u.hasDetectError && u.fileItems.length > 0 ? (
+                <div className={`mt-3 rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
+                  <p className="font-semibold">Auto-detect could not identify every file</p>
+                  <p className={`mt-1 text-xs ${u.theme.textSub}`}>
+                    Remove failed files or re-add them to retry. Detection errors stay on the file and do not crash the app.
+                  </p>
+                </div>
+              ) : null}
+
+              {u.hasStudyTypeMismatch && !u.autoDetectStudyType ? (
                 <div className={`mt-3 rounded-xl border px-4 py-3 text-sm ${u.theme.warning}`}>
                   <p className="font-semibold">Study type mismatch — upload will not proceed</p>
                   <p className={`mt-1 text-xs ${u.theme.textSub}`}>
@@ -642,7 +651,13 @@ export default function RawUploadWorkspace({
                       </p>
                       <p className={`text-sm ${u.theme.textSub}`}>
                         {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
-                        {u.queueDetecting || u.detecting ? " · validating study type…" : ""}
+                        {u.queueDetecting || u.detecting
+                          ? u.autoDetectStudyType
+                            ? " · auto-detecting study type…"
+                            : " · validating study type…"
+                          : ""}
+                        {u.checkingDuplicates ? " · checking duplicates…" : ""}
+                        {u.loading ? " · uploading…" : ""}
                         {u.isDeliverableUpload
                           ? u.folderLabel && u.fileItems.length > 1
                             ? ` · ${u.folderLabel}`
@@ -678,27 +693,71 @@ export default function RawUploadWorkspace({
                               <p className={`text-xs font-mono break-all ${u.theme.text}`}>{item.relativePath}</p>
                               {item.detectStatus === "pending" ? (
                                 <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
-                                  Waiting for study type…
+                                  {u.autoDetectStudyType
+                                    ? "Waiting for auto-detect…"
+                                    : item.studyTypeId
+                                      ? "Ready — study type verified on upload"
+                                      : "Waiting for study type…"}
                                 </p>
                               ) : item.detectStatus === "loading" ? (
-                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>Validating study type…</p>
-                              ) : item.detectStatus === "error" ? (
-                                <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
-                                  {item.detectError || "Detection failed."}
+                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
+                                  {u.autoDetectStudyType ? "Auto-detecting study type…" : "Validating study type…"}
                                 </p>
+                              ) : item.detectStatus === "error" ? (
+                                <>
+                                  <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
+                                    {item.detectError || "Detection failed."}
+                                  </p>
+                                  {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
+                                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                                      <p className={`text-[11px] ${u.theme.textMuted}`}>
+                                        Suggested: {u.deliverableStudyTypeCascaderLabel(item.suggestedStudyTypeId)}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        className={`text-[11px] font-semibold underline-offset-2 hover:underline ${
+                                          u.d ? "text-blue-300" : "text-blue-600"
+                                        }`}
+                                        onClick={() => u.onApplySuggestedStudyType(item.itemKey)}
+                                      >
+                                        Use suggestion
+                                      </button>
+                                    </div>
+                                  ) : null}
+                                </>
                               ) : (
                                 <>
                                   <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
-                                    Detected: {item.detectedTypeName || item.detectedSummary || "None"}
+                                    {u.autoDetectStudyType && item.studyTypeId
+                                      ? `Study type: ${u.deliverableStudyTypeCascaderLabel(item.studyTypeId)}`
+                                      : `Detected: ${item.detectedTypeName || item.detectedSummary || "None"}`}
                                   </p>
-                                  {item.studyTypeMismatch ? (
-                                    <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
-                                      Does not match selected study type. Upload blocked for this file.
-                                    </p>
+                                  {!u.autoDetectStudyType && item.studyTypeMismatch ? (
+                                    <div className="mt-1 space-y-1">
+                                      <p className={`text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
+                                        Does not match selected study type. Upload blocked for this file.
+                                      </p>
+                                      {item.suggestedStudyTypeId ? (
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <p className={`text-[11px] ${u.theme.textMuted}`}>
+                                            Suggested: {u.deliverableStudyTypeCascaderLabel(item.suggestedStudyTypeId)}
+                                          </p>
+                                          <button
+                                            type="button"
+                                            className={`text-[11px] font-semibold underline-offset-2 hover:underline ${
+                                              u.d ? "text-blue-300" : "text-blue-600"
+                                            }`}
+                                            onClick={() => u.onApplySuggestedStudyType(item.itemKey)}
+                                          >
+                                            Use suggestion
+                                          </button>
+                                        </div>
+                                      ) : null}
+                                    </div>
                                   ) : null}
                                   {item.isPreviouslyUploaded ? (
                                     <p className={`mt-1 text-[11px] font-semibold ${u.d ? "text-amber-300" : "text-amber-700"}`}>
-                                      Already ingested (same file hash in dim_job_trans).
+                                      Already uploaded to database.
                                     </p>
                                   ) : null}
                                 </>
@@ -706,15 +765,29 @@ export default function RawUploadWorkspace({
                             </div>
                             <div className="space-y-2">
                               <div className="grid gap-2 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-                                <DeliverableStudyTypeSelect
-                                  layout="inline"
-                                  studyTypeId={item.studyTypeId}
-                                  onStudyTypeChange={(value) => u.onItemStudyTypeChange(item.itemKey, value)}
-                                  inputCls={u.inputCls}
-                                  labelMutedCls={u.theme.textMuted}
-                                  disabled={u.loading}
-                                  topFolders={u.studyTypeTopFolders}
-                                />
+                                {u.autoDetectStudyType ? (
+                                  <div className="min-w-0">
+                                    <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
+                                      Study type
+                                    </label>
+                                    <div className={`${u.inputCls} flex items-center ${u.theme.textMuted}`}>
+                                      {item.detectStatus === "loading" || item.detectStatus === "pending"
+                                        ? "Detecting…"
+                                        : item.studyTypeId
+                                          ? u.deliverableStudyTypeCascaderLabel(item.studyTypeId)
+                                          : "—"}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <DeliverableStudyTypeSelect
+                                    layout="inline"
+                                    studyTypeId={item.studyTypeId}
+                                    onStudyTypeChange={(value) => u.onItemStudyTypeChange(item.itemKey, value)}
+                                    inputCls={u.inputCls}
+                                    labelMutedCls={u.theme.textMuted}
+                                    disabled={u.loading || u.detecting}
+                                  />
+                                )}
                                 <div className="min-w-0">
                                   <label className={`mb-1 block text-[10px] font-semibold uppercase tracking-wider ${u.theme.textMuted}`}>
                                     Project ID{" "}
@@ -1552,9 +1625,14 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until both Project ID and Location / Custom ID are valid folder names.
                   </p>
                 )}
-                {u.isDeliverableUpload && u.hasMissingStudyType && u.fileItems.length > 0 && (
+                {u.isDeliverableUpload && u.hasMissingStudyType && u.fileItems.length > 0 && !u.autoDetectStudyType && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Upload stays disabled until every queued file has a study type selected.
+                  </p>
+                )}
+                {u.isDeliverableUpload && u.autoDetectStudyType && (u.hasMissingStudyType || u.hasDetectError) && u.fileItems.length > 0 && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload stays disabled until auto-detect finishes successfully for every file.
                   </p>
                 )}
                 {u.isDeliverableUpload && !u.destinationReady && u.fileItems.length > 0 && (
@@ -1568,12 +1646,24 @@ export default function RawUploadWorkspace({
                 )}
                 {u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && (u.queueDetecting || u.detecting) && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until study type validation finishes for all queued files.
+                    {u.autoDetectStudyType
+                      ? "Auto-detecting study types…"
+                      : "Validating study types before upload…"}
                   </p>
                 )}
-                {u.isDeliverableUpload && u.hasStudyTypeMismatch && (
+                {u.isDeliverableUpload && u.hasStudyTypeMismatch && !u.autoDetectStudyType && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled while any queued file does not match its selected study type.
+                    Upload blocked: fix study type mismatches (or remove those files), then click Upload again.
+                  </p>
+                )}
+                {u.isDeliverableUpload && u.hasDetectError && !u.hasStudyTypeMismatch && !u.autoDetectStudyType && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload blocked: study type validation failed for one or more files.
+                  </p>
+                )}
+                {u.isDeliverableUpload && u.hasDetectError && u.autoDetectStudyType && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Upload blocked: auto-detect failed for one or more files.
                   </p>
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (

@@ -376,16 +376,29 @@ def _parse_metrocount(filename: str, payload: bytes, project_hint: str | None) -
     first_interval: datetime | None = None
     interval_rows: list[dict[str, Any]] = []
     class_totals: dict[str, int] = defaultdict(int)
+    class_column_labels = parsed.get("class_column_labels")
     for row in parsed.get("rows") or []:
         ts = row.get("interval_start")
         if isinstance(ts, datetime) and first_interval is None:
             first_interval = ts
         if kind == "class":
             direction = str(row.get("direction") or "").strip()
-            class_counts = {
-                f"FHWA{idx}": int(count or 0)
-                for idx, count in enumerate(row.get("class_counts") or [], start=1)
-            }
+            # Prefer FHWA numbers from the *CLASS header columns (raw MC parity).
+            class_counts: dict[str, int] = {}
+            for idx, count in enumerate(row.get("class_counts") or [], start=1):
+                if (
+                    isinstance(class_column_labels, list)
+                    and len(class_column_labels) >= idx
+                ):
+                    try:
+                        fhwa_num = int(class_column_labels[idx - 1])
+                    except (TypeError, ValueError):
+                        fhwa_num = idx
+                else:
+                    fhwa_num = idx
+                if fhwa_num < 1 or fhwa_num > 13:
+                    fhwa_num = idx
+                class_counts[f"FHWA{fhwa_num}"] = int(count or 0)
             for class_name, count in class_counts.items():
                 class_totals[class_name] += count
             if direction:
@@ -446,6 +459,7 @@ def _parse_metrocount(filename: str, payload: bytes, project_hint: str | None) -
             "rows": rows_out,
             "rows_truncated": truncated,
             "class_totals": dict(sorted(class_totals.items())) if class_totals else None,
+            "class_column_labels": class_column_labels,
             "row_schema": _prn_row_schema(kind),
         },
     )
@@ -638,6 +652,7 @@ def _parse_fixed_width_prn(filename: str, payload: bytes, project_hint: str | No
             "rows": rows_out,
             "rows_truncated": truncated,
             "class_totals": dict(sorted(class_totals.items())) if class_totals else None,
+            "class_column_labels": class_labels,
             "row_schema": _prn_row_schema(kind),
         },
     )

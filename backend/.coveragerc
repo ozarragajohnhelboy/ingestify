@@ -13,6 +13,8 @@ source =
     app/ingest/extractors/adapters/cod_gap_study
     app/deliverable/deliv_analytics
     app/deliverable/prn_movement
+    app/count_data/transformers
+    app/ingest/numeric
 
 [report]
 fail_under = 87
@@ -32,3 +34,5 @@ include =
     app/ingest/extractors/adapters/cod_gap_study.py
     app/deliverable/deliv_analytics.py
     app/deliverable/prn_movement.py
+    app/count_data/transformers.py
+    app/ingest/numeric.py

@@ -25,7 +25,8 @@ from app.services.project_identity import parse_project_code
 
 
 def _cells(row: list[Any]) -> list[str]:
-    return [str(c or "").strip() for c in row]
+    # Do not use `c or ""` — integer 0 is a valid count and must stay "0".
+    return ["" if c is None else str(c).strip() for c in row]
 
 
 def _find_date(rows: list[list[Any]]) -> date | None:
@@ -48,6 +49,90 @@ def _label_value(rows: list[list[Any]], label: str) -> str | None:
 
 def _preamble_matrix(sheet: TableSheet) -> list[list[Any]]:
     return [list(row) for row in sheet.preamble_rows or []]
+
+
+def _sheet_matrix(sheet: TableSheet) -> list[list[Any]]:
+    """Reconstruct sheet rows so DIR/grid anchors survive a wrong header pick.
+
+    Header scoring can latch onto a numeric data row (e.g. ``PEDS / Walker``),
+    pushing the real ``DIR`` / ``From / To / Class`` anchors into ``preamble_rows``.
+    Grid adapters must scan the full reconstructed matrix, not only ``raw_rows``.
+    """
+    rows: list[list[Any]] = [list(row) for row in sheet.preamble_rows or []]
+    if sheet.headers:
+        rows.append(list(sheet.headers))
+    rows.extend(list(row) for row in sheet.raw_rows or [])
+    return rows
+
+
+def _dir_row_index(rows: list[list[Any]]) -> int | None:
+    for i, row in enumerate(rows):
+        cells = [c.lower() for c in _cells(row)]
+        if "dir" in cells[:4] and sum(c.isdigit() for c in cells) >= 4:
+            return i
+    return None
+
+
+def _dir_movements(dir_cells: list[str]) -> tuple[list[str], int]:
+    """Contiguous numbered DIR legs and the column where they start.
+
+    Trailing empty cells from Excel width padding must not shift ``move_start``.
+    """
+    start: int | None = None
+    labels: list[str] = []
+    for i, cell in enumerate(dir_cells):
+        if cell.isdigit():
+            if start is None:
+                start = i
+            labels.append(cell)
+        elif start is not None:
+            break
+    if start is None or not labels:
+        return [], 0
+    return labels, start
+
+
+def _has_sub_class_label(rows: list[list[Any]], dir_idx: int) -> bool:
+    if dir_idx + 1 >= len(rows):
+        return False
+    labels = {c.lower() for c in _cells(rows[dir_idx + 1]) if c}
+    return "sub-class" in labels or "subclass" in labels
+
+
+# Ebikes custom template classes — not the single "Bike" vehicle class on TMC grids.
+_EBIKES_CLASS_TOKENS = frozenset(
+    {
+        "bicycles",
+        "bicycle",
+        "e-bikes",
+        "e-bike",
+        "ebikes",
+        "ebike",
+        "peds",
+        "pedestrian",
+        "pedestrians",
+    }
+)
+
+
+def _has_ebikes_classes(rows: list[list[Any]], dir_idx: int) -> bool:
+    for row in rows[dir_idx + 2 : dir_idx + 40]:
+        cells = _cells(row)
+        if len(cells) < 3:
+            continue
+        class_token = cells[2].lower().strip()
+        if class_token in _EBIKES_CLASS_TOKENS:
+            return True
+        if class_token.startswith("e-") or "bicycle" in class_token:
+            return True
+    return False
+
+
+def _is_bikes_ebikes_grid(rows: list[list[Any]], dir_idx: int) -> bool:
+    """Bikes Peds Ebikes uses Sub-Class + Bicycles/E-Bikes/PEDS — TMC only has Class."""
+    if _has_sub_class_label(rows, dir_idx):
+        return True
+    return _has_ebikes_classes(rows, dir_idx)
 
 
 def _interval_min_from_text(text: str | None) -> int | None:
@@ -139,12 +224,13 @@ class NycdotPedsGridAdapter:
 
     id = "nycdot_peds_grid"
     deliverable_type = "Bikes and Peds"
-    priority = 75
+    # Keep NYCDOT grids inside rank_fast's evaluation window (auto-detect).
+    priority = 94
     min_confidence = 0.5
 
     @staticmethod
-    def _header_row(raw_rows: list[list[Any]]) -> int | None:
-        for i, row in enumerate(raw_rows):
+    def _header_row(rows: list[list[Any]]) -> int | None:
+        for i, row in enumerate(rows):
             cells = _cells(row)
             if cells[:1] and cells[0].lower() == "start time" and sum(c.isdigit() for c in cells[1:]) >= 3:
                 return i
@@ -153,7 +239,7 @@ class NycdotPedsGridAdapter:
     def matches(self, workbook: RawWorkbook) -> float:
         if workbook.source_kind != "excel":
             return 0.0
-        return 0.7 if any(self._header_row(s.raw_rows) is not None for s in workbook.sheets) else 0.0
+        return 0.7 if any(self._header_row(_sheet_matrix(s)) is not None for s in workbook.sheets) else 0.0
 
     def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
         source_file = Path(workbook.filename).name
@@ -167,14 +253,15 @@ class NycdotPedsGridAdapter:
         meta.extras["workbook_sheets"] = [s.name for s in workbook.sheets]
 
         for sheet in workbook.sheets:
-            hidx = self._header_row(sheet.raw_rows)
+            rows = _sheet_matrix(sheet)
+            hidx = self._header_row(rows)
             if hidx is None:
                 continue
-            labels = [c for c in _cells(sheet.raw_rows[hidx][1:]) if c]
-            study_date = _apply_nycdot_preamble_meta(sheet, meta, sheet.raw_rows[:hidx])
+            labels = [c for c in _cells(rows[hidx][1:]) if c]
+            study_date = _apply_nycdot_preamble_meta(sheet, meta, rows[:hidx])
 
             sheet_obs: list[Observation] = []
-            for row in sheet.raw_rows[hidx + 1 :]:
+            for row in rows[hidx + 1 :]:
                 cells = _cells(row)
                 t = _parse_time_only(cells[0]) if cells else None
                 if t is None:
@@ -184,16 +271,14 @@ class NycdotPedsGridAdapter:
                     value = _dec(cell)
                     if value is None:
                         continue
-                    sidewalk = f"SW{label}"
                     sheet_obs.append(
                         Observation(
                             obs_timestamp=ts,
                             metric="Pedestrian Count",
                             value=value,
-                            movement=sidewalk,
-                            direction=sidewalk,
+                            movement=label,
                             vehicle_class="BT-PEDS",
-                            segment=sidewalk,
+                            segment=label,
                             worksheet=sheet.name,
                             source_file=source_file,
                             dimensions={"sidewalk_id": label},
@@ -219,21 +304,25 @@ class NycdotTmcGridAdapter:
 
     id = "nycdot_tmc_grid"
     deliverable_type = "Turning Movement Count"
-    priority = 76
+    # Keep NYCDOT grids inside rank_fast's evaluation window (auto-detect).
+    priority = 95
     min_confidence = 0.5
 
     @staticmethod
-    def _dir_row(raw_rows: list[list[Any]]) -> int | None:
-        for i, row in enumerate(raw_rows):
-            cells = [c.lower() for c in _cells(row)]
-            if "dir" in cells[:4] and sum(c.isdigit() for c in cells) >= 4:
-                return i
-        return None
+    def _dir_row(rows: list[list[Any]]) -> int | None:
+        didx = _dir_row_index(rows)
+        if didx is None:
+            return None
+        # Bikes/Peds Ebikes custom templates share the DIR layout but carry
+        # Sub-Class + Bicycles/E-Bikes/PEDS — those belong to nycdot_bikes_ebikes_grid.
+        if _is_bikes_ebikes_grid(rows, didx):
+            return None
+        return didx
 
     def matches(self, workbook: RawWorkbook) -> float:
         if workbook.source_kind != "excel":
             return 0.0
-        return 0.75 if any(self._dir_row(s.raw_rows) is not None for s in workbook.sheets) else 0.0
+        return 0.75 if any(self._dir_row(_sheet_matrix(s)) is not None for s in workbook.sheets) else 0.0
 
     def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
         source_file = Path(workbook.filename).name
@@ -246,20 +335,21 @@ class NycdotTmcGridAdapter:
         sheets_used: list[str] = []
 
         for sheet in workbook.sheets:
-            rows = sheet.raw_rows
+            rows = _sheet_matrix(sheet)
             didx = self._dir_row(rows)
             if didx is None:
                 continue
             dir_cells = _cells(rows[didx])
-            movements = [c for c in dir_cells if c.isdigit()]
-            move_start = len(dir_cells) - len(movements)
+            movements, move_start = _dir_movements(dir_cells)
+            if not movements:
+                continue
             study_date = _apply_nycdot_preamble_meta(sheet, meta, rows[:didx])
 
             sheet_obs: list[Observation] = []
             last_from = None
             for row in rows[didx + 2 :]:  # +2 skips the From/To/Class label + daily-total row
                 cells = _cells(row)
-                cells += [""] * max(0, len(dir_cells) - len(cells))
+                cells += [""] * max(0, move_start + len(movements) - len(cells))
                 frm, cls = cells[0], cells[2]
                 if frm:
                     last_from = frm
@@ -267,7 +357,7 @@ class NycdotTmcGridAdapter:
                 if t is None or not cls:
                     continue
                 ts = datetime.combine(study_date, t)
-                for label, cell in zip(movements, cells[move_start:]):
+                for label, cell in zip(movements, cells[move_start : move_start + len(movements)]):
                     value = _dec(cell)
                     if value is None:
                         continue
@@ -280,6 +370,121 @@ class NycdotTmcGridAdapter:
                             vehicle_class=cls,
                             worksheet=sheet.name,
                             source_file=source_file,
+                        )
+                    )
+            if sheet_obs:
+                observations.extend(sheet_obs)
+                sheets_used.append(sheet.name)
+
+        if not observations:
+            raise ValueError(f"{self.id}: no observations produced for {source_file}")
+
+        if len(sheets_used) == 1:
+            meta.worksheet = sheets_used[0]
+        meta.extras["worksheets"] = sheets_used
+        return CanonicalDataset(
+            metadata=meta, observations=observations, source_format="excel", extractor_id=self.id
+        )
+
+
+class NycdotBikesEbikesGridAdapter:
+    """NYCDOT Bikes Peds Ebikes custom template: DIR + Class/Sub-Class count grid."""
+
+    id = "nycdot_bikes_ebikes_grid"
+    deliverable_type = "Bikes and Peds"
+    # Above generic TMC/screenline plugins so auto-detect rank_fast evaluates it.
+    priority = 96
+    min_confidence = 0.5
+
+    @staticmethod
+    def _dir_row(rows: list[list[Any]]) -> int | None:
+        didx = _dir_row_index(rows)
+        if didx is None:
+            return None
+        if _is_bikes_ebikes_grid(rows, didx):
+            return didx
+        return None
+
+    def matches(self, workbook: RawWorkbook) -> float:
+        if workbook.source_kind != "excel":
+            return 0.0
+        return 0.85 if any(self._dir_row(_sheet_matrix(s)) is not None for s in workbook.sheets) else 0.0
+
+    def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
+        source_file = Path(workbook.filename).name
+        meta = StudyMetadata(
+            deliverable_type=self.deliverable_type,
+            project_id=parse_project_code(project_hint or source_file),
+            source_file=source_file,
+        )
+        observations: list[Observation] = []
+        sheets_used: list[str] = []
+        meta.extras["workbook_sheets"] = [s.name for s in workbook.sheets]
+
+        for sheet in workbook.sheets:
+            rows = _sheet_matrix(sheet)
+            didx = self._dir_row(rows)
+            if didx is None:
+                continue
+            dir_cells = _cells(rows[didx])
+            movements, move_start = _dir_movements(dir_cells)
+            if not movements:
+                continue
+            study_date = _apply_nycdot_preamble_meta(sheet, meta, rows[:didx])
+
+            segment_id = (
+                _preamble_label_value(sheet, "segment id", "segment_id")
+                or _label_value(_preamble_matrix(sheet) + rows[:didx], "segment id")
+            )
+            if meta.segment_id is None and segment_id:
+                meta.segment_id = segment_id
+            if meta.station_id is None and segment_id:
+                meta.station_id = segment_id
+
+            count_type = (
+                _preamble_label_value(sheet, "count type")
+                or _label_value(_preamble_matrix(sheet) + rows[:didx], "count type")
+            )
+            if count_type:
+                meta.extras["count_type"] = count_type
+
+            sheet_obs: list[Observation] = []
+            last_from = None
+            last_class = ""
+            for row in rows[didx + 2 :]:
+                cells = _cells(row)
+                cells += [""] * max(0, max(move_start + len(movements), 4) - len(cells))
+                frm, cls, sub = cells[0], cells[2], cells[3] if len(cells) > 3 else ""
+                if frm:
+                    last_from = frm
+                if cls:
+                    last_class = cls
+                t = _parse_time_only(last_from) if last_from else None
+                class_name = cls or last_class
+                if t is None or not class_name:
+                    continue
+                vehicle_class = f"{class_name} / {sub}".strip(" /") if sub else class_name
+                ts = datetime.combine(study_date, t)
+                metric = "Pedestrian Count" if "ped" in class_name.lower() else "Bike Count"
+                for label, cell in zip(movements, cells[move_start : move_start + len(movements)]):
+                    value = _dec(cell)
+                    if value is None:
+                        continue
+                    sheet_obs.append(
+                        Observation(
+                            obs_timestamp=ts,
+                            metric=metric,
+                            value=value,
+                            movement=label,
+                            vehicle_class=vehicle_class,
+                            segment=segment_id,
+                            worksheet=sheet.name,
+                            source_file=source_file,
+                            dimensions={
+                                "dir_id": label,
+                                "class": class_name,
+                                "sub_class": sub or None,
+                            },
                         )
                     )
             if sheet_obs:

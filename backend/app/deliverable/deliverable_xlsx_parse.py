@@ -138,6 +138,16 @@ def _int_count(value: Any) -> int:
         return 0
 
 
+def _optional_count(value: Any) -> int | None:
+    """Return None for blank cells; preserve explicit zero counts."""
+    if value is None or value == "":
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
 def _truncate_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
     if len(rows) <= _MAX_APPENDIX_ROWS:
         return rows, False
@@ -1022,23 +1032,24 @@ def _parse_fhwa_class_workbook(wb, *, filename: str, project_hint: str | None) -
             row_total = 0
             for class_name in class_cols:
                 col_idx = class_col_indices.get(class_name)
-                count = _int_count(row[col_idx] if col_idx is not None and col_idx < len(row) else None)
+                count = _optional_count(row[col_idx] if col_idx is not None and col_idx < len(row) else None)
                 if count is not None:
                     class_counts[class_name.upper()] = count
                     class_totals[class_name.upper()] += count
                     row_total += count
-            if row_total:
-                movement_totals[movement] += row_total
-                interval_rows.append(
-                    {
-                        "sheet": sheet_name,
-                        "source_row": source_row,
-                        "movement": movement,
-                        "interval": _serialize_cell(interval),
-                        "class_counts": class_counts,
-                        "row_total": row_total,
-                    }
-                )
+            if not class_counts:
+                continue
+            movement_totals[movement] += row_total
+            interval_rows.append(
+                {
+                    "sheet": sheet_name,
+                    "source_row": source_row,
+                    "movement": movement,
+                    "interval": _serialize_cell(interval),
+                    "class_counts": class_counts,
+                    "row_total": row_total,
+                }
+            )
 
     if not sheets_parsed:
         return None
@@ -1135,11 +1146,13 @@ def _parse_nds_class_workbook(wb, *, filename: str, project_hint: str | None) ->
                 class_counts: dict[str, int] = {}
                 row_total = 0
                 for class_name, col_idx in class_cols.items():
-                    count = _int_count(row[col_idx] if col_idx < len(row) else None)
+                    count = _optional_count(row[col_idx] if col_idx < len(row) else None)
                     if count is not None:
                         class_counts[class_name] = count
                         class_totals[class_name] += count
                         row_total += count
+                if not class_counts:
+                    continue
                 movement_totals[movement] += row_total
                 interval_rows.append(
                     {
@@ -1181,9 +1194,6 @@ def _parse_nyc_vehicle_class_workbook(wb, *, filename: str, project_hint: str | 
 
     for sheet_name in wb.sheetnames:
         rows = _sheet_matrix(wb[sheet_name])
-        metadata = _extract_adjacent_metadata(rows)
-        if _clean_upper(_metadata_value(metadata, "count type")) != "VEHICLE CLASSIFICATION":
-            continue
 
         header_idx = None
         date_col = time_col = None
@@ -1209,14 +1219,17 @@ def _parse_nyc_vehicle_class_workbook(wb, *, filename: str, project_hint: str | 
         if header_idx is None or date_col is None or time_col is None or not class_cols:
             continue
 
+        # Preamble only — never scan the Date/Start Time/Class grid (would corrupt B7-style fields).
+        metadata = _extract_adjacent_metadata(rows[:header_idx])
+        if _clean_upper(_metadata_value(metadata, "count type")) != "VEHICLE CLASSIFICATION":
+            continue
+
         direction = _normalize_direction_label(_metadata_value(metadata, "direction")) or _clean_upper(sheet_name)
         interval_minutes = _interval_minutes_from_metadata(
             _metadata_value(metadata, "interval (min)"),
             default=interval_minutes,
         )
-        if metadata:
-            metadata_by_sheet[sheet_name] = metadata
-        sheets_parsed.append(sheet_name)
+        sheet_row_count = 0
 
         for source_row, row in enumerate(rows[header_idx + 2 :], start=header_idx + 3):
             if not row or all(cell in (None, "") for cell in row):
@@ -1232,22 +1245,32 @@ def _parse_nyc_vehicle_class_workbook(wb, *, filename: str, project_hint: str | 
             class_counts: dict[str, int] = {}
             row_total = 0
             for col_idx, class_name in class_cols:
-                count = _int_count(row[col_idx] if col_idx < len(row) else None)
+                count = _optional_count(row[col_idx] if col_idx < len(row) else None)
                 if count is not None:
                     class_counts[class_name] = count
                     class_totals[class_name] += count
                     row_total += count
+            if not class_counts:
+                continue
             movement_totals[direction] += row_total
+            sheet_row_count += 1
             interval_rows.append(
                 {
                     "sheet": sheet_name,
                     "source_row": source_row,
                     "movement": direction,
+                    "direction": direction,
                     "interval": _serialize_cell(interval),
                     "class_counts": class_counts,
                     "row_total": row_total,
                 }
             )
+
+        if sheet_row_count <= 0:
+            continue
+        if metadata:
+            metadata_by_sheet[sheet_name] = metadata
+        sheets_parsed.append(sheet_name)
 
     if not sheets_parsed:
         return None
@@ -1264,6 +1287,280 @@ def _parse_nyc_vehicle_class_workbook(wb, *, filename: str, project_hint: str | 
         sheets_parsed=sheets_parsed,
         metadata={"sheets": metadata_by_sheet} if metadata_by_sheet else None,
         bin_category="class",
+    )
+
+
+def _masterlist_loc_id(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    text = str(value).strip()
+    return text or None
+
+
+def _masterlist_count(value: Any) -> int | None:
+    """Return None for blank cells; preserve explicit zero counts."""
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _masterlist_time_from_header(value: Any) -> time | None:
+    if isinstance(value, time):
+        return value.replace(tzinfo=None) if value.tzinfo else value
+    if isinstance(value, datetime):
+        return value.time().replace(tzinfo=None) if value.tzinfo else value.time()
+    if isinstance(value, (int, float)):
+        num = float(value)
+        if 0 <= num < 1:
+            total_minutes = int(round(num * 24 * 60))
+            return time(total_minutes // 60, total_minutes % 60)
+    text = str(value or "").strip()
+    if _TIME_ONLY_RE.match(text):
+        parts = [int(part) for part in text.split(":")]
+        if len(parts) == 2:
+            return time(parts[0], parts[1])
+        if len(parts) == 3:
+            return time(parts[0], parts[1], parts[2])
+    return None
+
+
+def _masterlist_study_date(value: Any) -> date | None:
+    parsed = _coerce_datetime(value)
+    if parsed is None:
+        return None
+    return parsed.date()
+
+
+def _masterlist_day_label(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    parsed = _coerce_datetime(value)
+    if parsed is None:
+        return None
+    return parsed.strftime("%a")
+
+
+def _masterlist_movement(side: Any, direction: Any) -> str | None:
+    side_text = _clean_upper(side)
+    dir_text = _clean_upper(direction)
+    if side_text and dir_text:
+        return f"{side_text}{dir_text}"
+    return dir_text or side_text or None
+
+
+def _find_peds_masterlist_header(
+    rows: list[list[Any]],
+) -> tuple[int, dict[str, int], list[tuple[int, time]]] | None:
+    for row_idx, row in enumerate(rows[:6]):
+        labels: dict[str, int] = {}
+        for col_idx, cell in enumerate(row):
+            key = _clean_upper(cell)
+            if key:
+                labels[key] = col_idx
+        if not {"ID", "SIDE", "DIR"}.issubset(labels):
+            continue
+        dir_col = labels["DIR"]
+        time_cols: list[tuple[int, time]] = []
+        for col_idx in range(dir_col + 1, len(row)):
+            slot = _masterlist_time_from_header(row[col_idx])
+            if slot is not None:
+                time_cols.append((col_idx, slot))
+        if time_cols:
+            return row_idx, labels, time_cols
+    return None
+
+
+def _is_peds_masterlist_sheet(rows: list[list[Any]]) -> bool:
+    header = _find_peds_masterlist_header(rows)
+    if header is None:
+        return False
+    _, labels, _ = header
+    mode_col = labels.get("MODE")
+    if mode_col is None:
+        return True
+    for row in rows[header[0] + 1 : header[0] + 40]:
+        if mode_col < len(row) and _clean_upper(row[mode_col]) == "PED":
+            return True
+    return True
+
+
+def _parse_nyc_peds_masterlist_workbook(
+    wb,
+    *,
+    filename: str,
+    project_hint: str | None,
+) -> ParsedDeliverable | None:
+    interval_rows: list[dict[str, Any]] = []
+    movement_totals: dict[str, int] = defaultdict(int)
+    first_interval: datetime | None = None
+    sheets_parsed: list[str] = []
+    interval_minutes = 15
+
+    for sheet_name in wb.sheetnames:
+        rows = _sheet_matrix(wb[sheet_name])
+        header = _find_peds_masterlist_header(rows)
+        if header is None:
+            continue
+        header_idx, labels, time_cols = header
+        if len(time_cols) >= 2:
+            first_slot = time_cols[0][1]
+            second_slot = time_cols[1][1]
+            delta = (second_slot.hour * 60 + second_slot.minute) - (
+                first_slot.hour * 60 + first_slot.minute
+            )
+            if delta > 0:
+                interval_minutes = delta
+
+        col = {
+            "loc_id": labels["ID"],
+            "boro": labels.get("BORO"),
+            "on": labels.get("ON"),
+            "from": labels.get("FROM"),
+            "to": labels.get("TO"),
+            "mode": labels.get("MODE"),
+            "date": labels.get("DATE"),
+            "day": labels.get("DAY"),
+            "side": labels["SIDE"],
+            "dir": labels["DIR"],
+        }
+
+        context: dict[str, Any] = {
+            "loc_id": None,
+            "boro": None,
+            "on_street": None,
+            "from_street": None,
+            "to_street": None,
+            "mode": None,
+            "study_date": None,
+            "day_label": None,
+            "side": None,
+        }
+        sheet_row_count = 0
+
+        def _cell(row: list[Any], key: str) -> Any:
+            idx = col.get(key)
+            if idx is None or idx >= len(row):
+                return None
+            return row[idx]
+
+        for source_row, row in enumerate(rows[header_idx + 1 :], start=header_idx + 2):
+            if not row:
+                continue
+
+            loc_id = _masterlist_loc_id(_cell(row, "loc_id"))
+            if loc_id:
+                context["loc_id"] = loc_id
+            for field, key in (
+                ("boro", "boro"),
+                ("on_street", "on"),
+                ("from_street", "from"),
+                ("to_street", "to"),
+                ("mode", "mode"),
+            ):
+                value = _cell(row, key)
+                if value not in (None, ""):
+                    context[field] = _clean_header(value)
+
+            study_date = _masterlist_study_date(_cell(row, "date")) or context["study_date"]
+            if study_date is not None:
+                context["study_date"] = study_date
+
+            day_value = _cell(row, "day")
+            day_label = _masterlist_day_label(day_value)
+            if day_label and not day_label.isdigit():
+                context["day_label"] = day_label
+            elif day_value in (None, ""):
+                day_label = context.get("day_label")
+
+            side_raw = _cell(row, "side")
+            side = _clean_upper(side_raw) if side_raw not in (None, "") else ""
+            if side:
+                context["side"] = side
+            else:
+                side = context.get("side") or ""
+
+            direction = _clean_upper(_cell(row, "dir"))
+            movement = _masterlist_movement(side, direction)
+            if not movement or context["study_date"] is None:
+                continue
+
+            row_emitted = False
+            for time_col, slot_time in time_cols:
+                count = _masterlist_count(row[time_col] if time_col < len(row) else None)
+                if count is None:
+                    continue
+                interval = datetime.combine(context["study_date"], slot_time)
+                if first_interval is None:
+                    first_interval = interval
+                movement_totals[movement] += count
+                sheet_row_count += 1
+                row_emitted = True
+                interval_rows.append(
+                    {
+                        "sheet": sheet_name,
+                        "source_row": source_row,
+                        "loc_id": context.get("loc_id"),
+                        "borough": context.get("boro"),
+                        "on_street": context.get("on_street"),
+                        "from_street": context.get("from_street"),
+                        "to_street": context.get("to_street"),
+                        "mode": context.get("mode"),
+                        "day_label": day_label,
+                        "side": side or None,
+                        "movement": movement,
+                        "direction": direction or None,
+                        "interval": _serialize_cell(interval),
+                        "count": count,
+                        "metric_name": "Pedestrian Count",
+                        "class_code": "BT-PEDS",
+                    }
+                )
+            if row_emitted and day_value in (None, "") and not day_label:
+                pass
+
+        if sheet_row_count > 0:
+            sheets_parsed.append(sheet_name)
+
+    if not interval_rows:
+        return None
+
+    rows_out, truncated = _truncate_rows(interval_rows)
+    return ParsedDeliverable(
+        deliv_type_name="Bikes and Peds",
+        project_code=_project_code(filename, project_hint),
+        study_date=_norm_study_date(first_interval),
+        interval=_norm_study_date(first_interval),
+        interval_minutes=interval_minutes,
+        direction_name=_layout_direction_name(movement_totals),
+        direction_json=_movement_payload(movement_totals),
+        parse_summary={
+            "format": "xlsx_nyc_peds_masterlist",
+            "sheets": sheets_parsed,
+            "interval_type_name": _interval_type_name(interval_minutes),
+            "row_count": len(interval_rows),
+            "rows": rows_out,
+            "rows_truncated": truncated,
+            "movement_totals": dict(sorted(movement_totals.items())),
+            "row_schema": _workbook_row_schema(
+                {
+                    "loc_id": "Masterlist location id",
+                    "movement": "Side + direction code (e.g. NWB)",
+                    "direction": "Travel direction from the DIR column",
+                    "interval": "ISO timestamp for the 15-minute start time",
+                    "count": "Pedestrian count (null cells are omitted; zero is kept)",
+                }
+            ),
+        },
     )
 
 
@@ -1544,6 +1841,12 @@ def _try_parse_workbook(wb, *, filename: str, project_hint: str | None) -> Parse
     if mph_sheets:
         return None
 
+    parsed_masterlist = _parse_nyc_peds_masterlist_workbook(
+        wb, filename=filename, project_hint=project_hint
+    )
+    if parsed_masterlist:
+        return parsed_masterlist
+
     # 2) Class workbook (movement tabs with FHWA columns) — already multi-sheet
     parsed_class = _parse_class_workbook(wb, filename=filename, project_hint=project_hint)
     if parsed_class:
@@ -1633,11 +1936,6 @@ def parse_deliverable_xlsx(
     ext = Path(filename).suffix.lower()
     hint = (project_code_hint or "").strip() or None
 
-    if ext in {".xls", ".xlsx", ".xlsm"}:
-        loc = _parse_locations_list(payload, filename, hint)
-        if loc:
-            return loc
-
     if ext == ".xls":
         wb = _load_xlrd_as_matrix_workbook(payload)
         if wb:
@@ -1645,16 +1943,27 @@ def parse_deliverable_xlsx(
             if parsed:
                 return parsed
 
+    elif ext in {".xlsx", ".xlsm"}:
+        try:
+            wb = _load_openpyxl(payload)
+        except Exception:
+            wb = None
+        if wb is not None:
+            try:
+                parsed = _try_parse_workbook(wb, filename=filename, project_hint=hint)
+                if parsed:
+                    return parsed
+            finally:
+                wb.close()
+
+    if ext in {".xls", ".xlsx", ".xlsm"}:
+        loc = _parse_locations_list(payload, filename, hint)
+        if loc:
+            return loc
+
+    if ext == ".xls":
         from app.deliverable.deliverable_generic_parse import try_generic_capture
 
         return try_generic_capture(filename=filename, payload=payload, project_code_hint=hint)
 
-    try:
-        wb = _load_openpyxl(payload)
-    except Exception:
-        return None
-
-    try:
-        return _try_parse_workbook(wb, filename=filename, project_hint=hint)
-    finally:
-        wb.close()
+    return None

@@ -24,7 +24,13 @@ DELIVERABLE_TYPE_NAMES: tuple[str, ...] = (
     "Travel Time",
     "Gap Studies",
     "Other Final Deliverable",
+    "Supporting file",
 )
+
+# User-facing label for files stored without count extraction (assets / attachments).
+ASSET_DELIV_TYPE_NAME = "Supporting file"
+# Legacy label kept for matching older detect/upload rows.
+ASSET_DELIV_TYPE_ALIASES = frozenset({"supporting file", "project asset"})
 
 
 def deliverable_type_uuid(name: str) -> uuid.UUID:

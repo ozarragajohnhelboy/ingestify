@@ -13,7 +13,7 @@ class CountObservation:
     value: Decimal
     metric_name: str = "Volume Count"
     movement_code: str | None = None
-    class_code: str | None = "Auto"
+    class_code: str | None = None
     fhwa_class_number: int | None = None
     worksheet: str | None = None
     source_file: str | None = None

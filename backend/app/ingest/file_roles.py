@@ -85,7 +85,7 @@ def is_primary_file(filename: str) -> bool:
 def classify_file_role(filename: str) -> str:
     """Return primary | asset.
 
-    Any unknown extension is treated as a project asset so uploads never fail
+    Any unknown extension is treated as a supporting file so uploads never fail
     solely because there is no parser.
     """
     if is_asset_file(filename):

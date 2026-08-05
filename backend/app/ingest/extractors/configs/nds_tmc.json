@@ -15,11 +15,26 @@
     "er",
     "wl",
     "wt",
-    "wr"
+    "wr",
+    "swr",
+    "swt",
+    "swl",
+    "swpd",
+    "nwr",
+    "nwt",
+    "nwl",
+    "nwpd",
+    "ner",
+    "net",
+    "nel",
+    "nepd",
+    "ser",
+    "set",
+    "sel",
+    "sepd"
   ],
   "forbidden_headers": [
     "intid",
-    "nbl",
     "paste raw data below",
     "geometry",
     "peak hour itm summary"
@@ -58,7 +73,23 @@
       "WL",
       "WT",
       "WR",
-      "WU"
+      "WU",
+      "SWR",
+      "SWT",
+      "SWL",
+      "SWPD",
+      "NWR",
+      "NWT",
+      "NWL",
+      "NWPD",
+      "NER",
+      "NET",
+      "NEL",
+      "NEPD",
+      "SER",
+      "SET",
+      "SEL",
+      "SEPD"
     ],
     "wide_column_as": "movement"
   }
