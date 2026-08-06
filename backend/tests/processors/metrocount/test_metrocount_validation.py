@@ -472,3 +472,93 @@ def test_preupload_rejects_decimal_class_header(tmp_path) -> None:
     assert kind == "class"
     assert any("01.5" in message for message in errors)
 
+
+def test_preupload_rejects_volume_missing_site_header(tmp_path) -> None:
+    """REG26: required Site row must fail pre-upload (not only post-upload validation)."""
+    from app.metrocount.mc_parse import validate_mc_preupload_file
+
+    path = tmp_path / "000328386.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Survey Duration: 00:00 Monday, May 04, 2026 to 02:00 Monday, May 04, 2026",
+                "Input A: 1 - North Bound - Lane= 1",
+                "Input B: 2 - South Bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2026-05-04,00:00,5,2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="000328386NB.txt")
+    assert kind == "volume"
+    assert any("Missing Site header" in message for message in errors)
+
+
+def test_preupload_rejects_volume_missing_input_a(tmp_path) -> None:
+    from app.metrocount.mc_parse import validate_mc_preupload_file
+
+    path = tmp_path / "000328386.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Site: [328386.VOL] NETTOR ST",
+                "Survey Duration: 00:00 Monday, May 04, 2026 to 02:00 Monday, May 04, 2026",
+                "Input B: 2 - South Bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2026-05-04,00:00,5,2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="000328386NB.txt")
+    assert kind == "volume"
+    assert any("Missing Input A line" in message for message in errors)
+
+
+def test_preupload_rejects_class_with_headers_but_no_data_rows(tmp_path) -> None:
+    """REG26: Class TXT with *BEGIN/*CLASS/*END but no count rows must block upload."""
+    from app.metrocount.mc_parse import validate_mc_preupload_file
+
+    path = tmp_path / "00004785.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN 66 01 00004785 0060 0 5.5 0 2",
+                "*CLASS         01   02   03   04   05   06   07   08   09   10   11   12   13",
+                "*END 66 01 00004785 0060 0 5.5 0 2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="00004785_EB.txt")
+    assert kind == "class"
+    assert any("no data rows" in message.lower() for message in errors)
+
+
+def test_preupload_rejects_class_missing_class_header_row(tmp_path) -> None:
+    from app.metrocount.mc_parse import validate_mc_preupload_file
+
+    path = tmp_path / "00004785.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "*BEGIN 66 01 00004785 0060 0 5.5 0 2",
+                "250504 0000 1 0001 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000",
+                "*END 66 01 00004785 0060 0 5.5 0 2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    errors, kind = validate_mc_preupload_file(path, original_filename="00004785_EB.txt")
+    assert kind == "class"
+    assert any("*CLASS" in message for message in errors)
+

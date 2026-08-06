@@ -16,10 +16,12 @@ const IGNORED_BASENAMES = new Set([
   "desktop.ini",
 ]);
 
-/** Tube-count PRN/TXT names: 00011394.txt, 00011394 E.txt, 00011394 EB.txt */
+/** Tube-count PRN/TXT names: 00011394.txt, 00011394 E.txt, 00011394 EB.txt, 00011394 W_corrupted.txt */
 export function isMetrocountTubeFilename(fileName) {
   const base = getBaseName(String(fileName || ""));
-  return /^\d{8}(?:\s+[A-Za-z]{1,2})?\.(txt|prn)$/i.test(base);
+  // 8-digit site ID, optional 1–2 letter bound, optional _/- fixture suffix (_corrupted, -copy, …).
+  // Corrupt QA fixtures must still route to MetroCount (not BT content-sniff fallback).
+  return /^\d{8}(?:(?:[\s_-]+[A-Za-z]{1,2})(?:[_\-].*)?|[_\-].+)?\.(txt|prn)$/i.test(base);
 }
 
 function isIgnorableItem(item) {

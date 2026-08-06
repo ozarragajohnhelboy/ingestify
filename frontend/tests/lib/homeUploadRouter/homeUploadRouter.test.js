@@ -31,6 +31,10 @@ describe("isMetrocountTubeFilename", () => {
     expect(isMetrocountTubeFilename("00011394 EB.txt")).toBe(true);
     expect(isMetrocountTubeFilename("00011394.prn")).toBe(true);
     expect(isMetrocountTubeFilename("folder/00011394 EB.txt")).toBe(true);
+    expect(isMetrocountTubeFilename("00011394_EB.txt")).toBe(true);
+    expect(isMetrocountTubeFilename("00011394-EB.prn")).toBe(true);
+    expect(isMetrocountTubeFilename("00011394 W_corrupted.txt")).toBe(true);
+    expect(isMetrocountTubeFilename("00011394_corrupted.txt")).toBe(true);
   });
 
   it("rejects BT-style and non-tube names", () => {
@@ -135,6 +139,22 @@ describe("routeHomeUpload", () => {
       expect(prnResult.target).toBe("metrocount");
       expect(prnResult.rootName).toBe("dir");
     }
+  });
+
+  it("routes tube-named corrupted fixtures to metrocount without content sniff", async () => {
+    const { detectMetrocountKind } = await import("../../../src/hooks/metrocountUpload.js");
+    const sniff = vi.mocked(detectMetrocountKind);
+    sniff.mockClear();
+    const corrupt = new File([new Uint8Array([0, 1, 2, 255])], "00011394 W_corrupted.txt", {
+      type: "text/plain",
+    });
+    const result = await routeHomeUpload([{ file: corrupt, relativePath: corrupt.name }]);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.target).toBe(HOME_UPLOAD_TARGET.METROCOUNT);
+      expect(result.files).toHaveLength(1);
+    }
+    expect(sniff).not.toHaveBeenCalled();
   });
 
   it("routes ambiguous metrocount txt by content sniff", async () => {
