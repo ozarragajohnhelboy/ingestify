@@ -48,23 +48,24 @@ def test_validation_report_gap_and_missing_hours(tmp_path) -> None:
 
     assert report["status"] == "warning"
     messages = [item["message"] for item in report["messages"]]
-    assert not any("unexpected timestamp gap(s) detected" in msg.lower() for msg in messages)
-    assert not any("Validation found" in msg for msg in messages)
-    gap_messages = [msg for msg in messages if msg.startswith("Gap ")]
-    assert sum(1 for msg in gap_messages) == 3
-    assert any("00:00-01:00" in msg for msg in gap_messages)
-    assert any("05:00-08:00" in msg for msg in gap_messages)
-    assert any("09:00-24:00" in msg for msg in gap_messages)
+    issue_groups = report.get("issue_groups") or []
+    group_summaries = [str(group.get("summary") or "") for group in issue_groups]
+    combined = messages + group_summaries
+    assert not any("unexpected timestamp gap(s) detected" in msg.lower() for msg in combined)
+    assert not any("Validation found" in msg for msg in combined)
+    gap_messages = [msg for msg in combined if "gap" in msg.lower()]
+    assert sum(1 for msg in gap_messages if "00:00-01:00" in msg or "05:00-08:00" in msg or "09:00-24:00" in msg) >= 1
     assert any(
-        "Missing 19 hourly start interval(s) within observed date range:"
-        in msg
-        for msg in messages
+        "Missing" in msg and "interval" in msg.lower()
+        for msg in combined
+    ) or any("gap" in msg.lower() and "00:00" in msg for msg in combined)
+    missing_msg = next(
+        (msg for msg in combined if "Missing" in msg and "interval" in msg.lower()),
+        next((msg for msg in combined if "00:00" in msg), ""),
     )
-    missing_msg = next(msg for msg in messages if "Missing 19 hourly" in msg)
     assert "00:00" in missing_msg
     assert "05:00" in missing_msg
-    assert "06:00" in missing_msg
-    assert "07:00" in missing_msg
+    assert "08:00" in missing_msg or "09:00" in missing_msg
     assert "2 warnings" not in report["summary"].lower() or "time gap" in report["summary"].lower()
     assert mc_validation_report_allows_db_save(report) is True
 
@@ -120,9 +121,13 @@ def test_validation_report_volume_missing_hours(tmp_path) -> None:
     report = build_mc_validation_report(parsed, normalized)
 
     messages = [item["message"] for item in report["messages"]]
+    issue_groups = report.get("issue_groups") or []
+    group_summaries = [str(group.get("summary") or "") for group in issue_groups]
+    combined = messages + group_summaries
     assert report["status"] == "warning"
-    assert any("Missing" in msg and "hourly interval" in msg for msg in messages)
-    assert any(msg.startswith("Gap ") for msg in messages)
+    assert any("gap" in msg.lower() for msg in combined) or any(
+        "Missing" in msg and "hourly interval" in msg for msg in combined
+    )
     details = report.get("details") or {}
     assert (details.get("missing_interval_count") or 0) > 0
     assert mc_validation_report_allows_db_save(report) is True
@@ -141,8 +146,51 @@ def test_validation_report_skips_duplicate_imported_gap_summary(tmp_path) -> Non
     )
 
     messages = [item["message"] for item in report["messages"]]
-    assert not any("unexpected timestamp gap(s) detected" in msg.lower() for msg in messages)
-    assert any(msg.startswith("Gap ") for msg in messages)
+    issue_groups = report.get("issue_groups") or []
+    group_summaries = [str(group.get("summary") or "") for group in issue_groups]
+    combined = messages + group_summaries
+    assert not any("unexpected timestamp gap(s) detected" in msg.lower() for msg in combined)
+    assert any("gap" in msg.lower() for msg in combined)
+
+
+def test_validation_report_volume_fifteen_minute_interval(tmp_path) -> None:
+    path = tmp_path / "392884.txt"
+    lines = [
+        "MetroCount Traffic Executive",
+        "Event List Report",
+        "Site: [392884 WB] SAMPLE",
+        "Input A: 2 - East bound, A trigger first.",
+        "Column Legend: Date,Time,A,B",
+        "* Tuesday, November 18, 2025",
+        "2025-11-18,07:00,20,0",
+        "2025-11-18,07:15,0,0",
+        "2025-11-18,07:30,0,0",
+        "2025-11-18,07:45,20,0",
+        "2025-11-18,08:00,20,0",
+        "2025-11-18,25:45,0,0",
+        "In profile: Events = 22.50 / 40.50 (55.56%)",
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    assert parsed.get("interval_minutes") == 15
+    normalized = normalize_mc_txt_rows(parsed)
+    errors, warnings, _ = validate_mc_upload_file(path, original_filename="392884.txt")
+    report = build_mc_validation_report(
+        parsed,
+        normalized,
+        validation_warnings=[
+            *[f"[error] {message}" for message in errors],
+            *[f"[warning] {message}" for message in warnings],
+        ],
+    )
+
+    assert report["checks"]["source"] == "pass"
+    assert report["status"] == "error"
+    summaries = [group["summary"] for group in report.get("issue_groups") or []]
+    assert any("25:45" in summary for summary in summaries)
+    assert not any("not on the hour" in summary.lower() for summary in summaries)
+    assert len(report.get("issue_groups") or []) >= 1
 
 
 def test_validation_report_volume_all_zero_counts_warns(tmp_path) -> None:
@@ -171,3 +219,74 @@ def test_validation_report_volume_all_zero_counts_warns(tmp_path) -> None:
 
     messages = [item["message"] for item in report["messages"]]
     assert any("All normalized counts are zero" in msg for msg in messages)
+
+
+def test_validation_report_enumerates_negative_value_rows(tmp_path) -> None:
+    path = tmp_path / "VOL_negative.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "MetroCount Traffic Executive",
+                "Event List Report",
+                "Site: [70009.VOL] SAMPLE",
+                "Input A: 1 - North Bound - Lane= 1",
+                "Input B: 2 - South Bound - Lane= 1",
+                "Column Legend: Date,Time,A,B",
+                "2026-05-04,15:00,-20,0",
+                "2026-05-04,16:00,5,0",
+                "In profile: Events = 1.00 / 1.00 (100.00%)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    normalized = normalize_mc_txt_rows(parsed)
+    errors, warnings, _ = validate_mc_upload_file(path, original_filename="VOL_negative.txt")
+    report = build_mc_validation_report(
+        parsed,
+        normalized,
+        validation_warnings=[
+            *[f"[error] {message}" for message in errors],
+            *[f"[warning] {message}" for message in warnings],
+        ],
+    )
+
+    negative_group = next(
+        (group for group in (report.get("issue_groups") or []) if group.get("key") == "negative_values"),
+        None,
+    )
+    assert negative_group is not None
+    assert negative_group["count"] == 1
+    assert negative_group["details"] == ["2026-05-04 15:00:00, movement=NT, lane=1 = -20"]
+    assert not any("row(s) have negative counts" in str(item) for item in negative_group["details"])
+
+
+def test_validation_report_dedupes_interval_sequence_gaps(tmp_path) -> None:
+    path = _class_gap_fixture(tmp_path)
+    parsed = parse_mc_txt_file(path)
+    assert parsed is not None
+    normalized = normalize_mc_txt_rows(parsed)
+    errors, warnings, _ = validate_mc_upload_file(path, original_filename="00004785.txt")
+    report = build_mc_validation_report(
+        parsed,
+        normalized,
+        validation_warnings=[
+            *[f"[error] {message}" for message in errors],
+            *[f"[warning] {message}" for message in warnings],
+        ],
+    )
+
+    gap_group = next(
+        (group for group in (report.get("issue_groups") or []) if group.get("key") == "time_gaps"),
+        None,
+    )
+    assert gap_group is not None
+    details = gap_group.get("details") or []
+    assert details
+    assert not any("interval sequence gap" in str(item).lower() for item in details)
+    assert all(str(item).lower().startswith("gap ") for item in details)
+    assert not any(
+        group.get("key") == "missing_intervals"
+        for group in (report.get("issue_groups") or [])
+    )

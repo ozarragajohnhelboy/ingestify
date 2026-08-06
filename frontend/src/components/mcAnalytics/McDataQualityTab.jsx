@@ -6,6 +6,9 @@ import McIntervalCoveragePanel from "./McIntervalCoveragePanel.jsx";
 
 const { rise: RISE, drop: DROP } = SUDDEN_SHIFT_COLORS;
 
+const ISSUE_DETAIL_ROW_HEIGHT_REM = 2.25;
+const ISSUE_DETAIL_MAX_VISIBLE_ROWS = 10;
+
 const CATEGORY_COLORS = {
   missing_data: { light: "#dc2626", dark: "#ef4444" },
   negative_values: { light: "#db2777", dark: "#ec4899" },
@@ -60,6 +63,7 @@ function MetricTile({ d, label, value, accent, sub }) {
 function IssueDetailTable({ d, card, count, rows, columns, categoryKey }) {
   if (count === 0) return null;
   const accent = categoryColor(categoryKey, d);
+  const needsScroll = rows.length > ISSUE_DETAIL_MAX_VISIBLE_ROWS;
 
   return (
     <div className={`${card} overflow-hidden rounded-lg border ${d ? "border-slate-700/50" : "border-slate-200"}`} style={{ borderLeft: `4px solid ${accent}` }}>
@@ -71,7 +75,18 @@ function IssueDetailTable({ d, card, count, rows, columns, categoryKey }) {
           <span key={header.key} className={header.className}>{header.label}</span>
         ))}
       </div>
-      <div className={`overflow-y-auto ${d ? "mc-chart-scroll mc-chart-scroll--dark" : "mc-chart-scroll mc-chart-scroll--light"}`} style={{ maxHeight: "min(480px, 70vh)" }}>
+      <div
+        className={
+          needsScroll
+            ? `overflow-y-auto mc-results-scroll ${d ? "mc-results-scroll--dark" : "mc-results-scroll--light"}`
+            : ""
+        }
+        style={
+          needsScroll
+            ? { maxHeight: `calc(${ISSUE_DETAIL_MAX_VISIBLE_ROWS} * ${ISSUE_DETAIL_ROW_HEIGHT_REM}rem)` }
+            : undefined
+        }
+      >
         {rows.length === 0 ? (
           <div className={`px-4 py-6 text-center text-xs ${d ? "text-slate-500" : "text-slate-400"}`}>
             Count reported by validation — no row-level detail available.

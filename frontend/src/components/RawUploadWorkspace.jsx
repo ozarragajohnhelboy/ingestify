@@ -31,6 +31,7 @@ import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
+import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 
 export default function RawUploadWorkspace({
   u,
@@ -2005,7 +2006,6 @@ export default function RawUploadWorkspace({
                         id: "analytics",
                         label: "Analytics",
                         disabled: !showAnalytics,
-                        badge: showAnalytics ? analyticsRows.length : null,
                       },
                     ]}
                     activeId={mcResultTab}
@@ -2206,179 +2206,53 @@ export default function RawUploadWorkspace({
                               </div>
                             ) : row.validation ? (
                               <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
-                                {row.validation.groupedIssues.length > 0 ? (
+                                {row.validation.displaySections?.length > 0 ? (
                                   <>
                                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                                       {row.validation.checks.filter((check) => check.status !== "pass").map((check) => (
                                         <div
                                           key={`${row.id}-${check.key}`}
-                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone("warning", u.d)}`}
+                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status, u.d)}`}
                                         >
                                           <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
                                           <span className="text-[12px] font-semibold">
-                                            ⚠ Warning
+                                            {metrocountCheckCardLabel(check, row.validation.checkIssueCounts)}
                                           </span>
                                         </div>
                                       ))}
                                     </div>
-                                  </>
-                                ) : null}
-
-                                {row.validation.groupedIssues.length > 0 ? (
-                                  <div className="space-y-3">
-                                    {(() => {
-                                      const formatIssueLine = (value) => String(value || "").split("\n")[0].trim();
-
-                                      const gapDisplayValue = (msg) => {
-                                        const text = formatIssueLine(msg);
-                                        const clockRange = text.match(/Gap\s+\d+min:\s*(\d{2}:\d{2})-(\d{2}:\d{2})/i);
-                                        if (clockRange) return `${clockRange[1]}-${clockRange[2]}`;
-                                        const isoRange = text.match(/Gap\s+\d+min:\s*(.+?)\s*->\s*(.+)$/i);
-                                        if (isoRange) {
-                                          const toHm = (s) => {
-                                            const m = String(s || "").match(/T(\d{2}):(\d{2})/);
-                                            return m ? `${m[1]}:${m[2]}` : String(s || "").trim();
-                                          };
-                                          return `${toHm(isoRange[1])}-${toHm(isoRange[2])}`;
-                                        }
-                                        const stamps = text.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/g);
-                                        if (stamps && stamps.length >= 2) {
-                                          return `${stamps[0].slice(11, 16)}-${stamps[1].slice(11, 16)}`;
-                                        }
-                                        return text;
-                                      };
-
-                                      const parseIssues = (issues) => {
-                                        const result = { duplicates: [], gaps: [], nonNumeric: [], negative: [], missing: [], invalid: [], notOnHour: [], outsideDuration: [], other: [] };
-                                        issues.forEach(g => {
-                                          g.entries.forEach(issue => {
-                                            const msg = issue.message;
-                                            const msgLower = msg.toLowerCase();
-                                            const severity = issue.severity;
-                                            
-                                            // Extract timestamps wherever they appear
-                                            const timestampMatch = msg.match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/g);
-                                            const classDateMatch = msg.match(/(\d{6})\s+(\d{4})/); // YYMMDD HHMM format
-                                            
-                                            if (msgLower.includes('gap') || msgLower.includes('non-chronological')) {
-                                              const gapValue = gapDisplayValue(msg);
-                                              if (msgLower.includes('non-chronological')) {
-                                                result.other.push({ severity, value: gapValue });
-                                              } else {
-                                                result.gaps.push({ severity, value: gapValue });
-                                              }
-                                            } else if (msgLower.includes('duplicate')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                timestampMatch.forEach(ts => result.duplicates.push({ severity, value: ts }));
-                                              } else if (classDateMatch) {
-                                                const dirMatch = msg.match(/direction\s+(\d+)/);
-                                                const dir = dirMatch ? ` dir ${dirMatch[1]}` : '';
-                                                result.duplicates.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}${dir}` });
-                                              }
-                                              // No-timestamp duplicate summaries are covered by gap->duplicate routing; skip.
-                                            } else if (msgLower.includes('non-numeric') || msgLower.includes('malformed count')) {
-                                              const examplesMatch = msg.match(/:\s*(.+)$/);
-                                              if (examplesMatch) {
-                                                const raw = examplesMatch[1].replace(/\)\s*$/, ''); // strip trailing )
-                                                const examples = raw.split(/\s*\|\s*/).map(e => e.trim()).filter(Boolean);
-                                                examples.forEach(ex => result.nonNumeric.push({ severity, value: ex }));
-                                              } else {
-                                                result.nonNumeric.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('negative')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                const valMatch = msg.match(/A=(-?\d+),\s*B=(-?\d+)/);
-                                                if (valMatch) {
-                                                  result.negative.push({ severity, value: `${timestampMatch[0]} -> A=${valMatch[1]}, B=${valMatch[2]}` });
-                                                } else {
-                                                  result.negative.push({ severity, value: msg });
-                                                }
-                                              } else if (classDateMatch) {
-                                                const dirMatch = msg.match(/direction\s+(\d+)/);
-                                                const dir = dirMatch ? ` dir ${dirMatch[1]}` : '';
-                                                result.negative.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}${dir}` });
-                                              } else {
-                                                result.negative.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('not on the hour')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                result.notOnHour.push({ severity, value: timestampMatch[0] });
-                                              } else {
-                                                result.notOnHour.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('outside survey duration')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                result.outsideDuration.push({ severity, value: timestampMatch[0] });
-                                              } else {
-                                                result.outsideDuration.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('high count')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                const valMatch = msg.match(/A=(\d+),\s*B=(\d+)/);
-                                                if (valMatch) {
-                                                  result.other.push({ severity, value: `High count at ${timestampMatch[0]}: A=${valMatch[1]}, B=${valMatch[2]}` });
-                                                } else {
-                                                  result.other.push({ severity, value: msg });
-                                                }
-                                              } else {
-                                                result.other.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('missing direction')) {
-                                              result.other.push({ severity, value: formatIssueLine(msg) });
-                                            } else if (msgLower.includes('missing') && msgLower.includes('hourly interval')) {
-                                              result.missing.push({ severity, value: formatIssueLine(msg) });
-                                            } else if (msgLower.includes('missing') && !msgLower.includes('gap')) {
-                                              result.missing.push({ severity, value: formatIssueLine(msg) });
-                                            } else if (msgLower.includes('invalid')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                result.invalid.push({ severity, value: timestampMatch[0] });
-                                              } else if (classDateMatch) {
-                                                result.invalid.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}` });
-                                              } else {
-                                                result.invalid.push({ severity, value: msg });
-                                              }
-                                            } else {
-                                              result.other.push({ severity, value: msg });
-                                            }
-                                          });
-                                        });
-                                        return result;
-                                      };
-                                      const parsed = parseIssues(row.validation.groupedIssues);
-
-                                      const renderSection = (title, items) => {
-                                        if (items.length === 0) return null;
-                                        return (
-                                          <div key={title} className={`rounded-lg border px-3 py-2 ${u.d ? 'bg-slate-800/30 border-slate-700/50' : 'bg-slate-50 border-slate-200'}`}>
-                                            <div className="flex items-center gap-2 mb-1.5">
-                                              <span className="text-amber-500">⚠</span>
-                                              <span className={`text-xs font-semibold ${u.theme.text}`}>{title}:</span>
-                                            </div>
+                                    <div className="space-y-3">
+                                      {row.validation.displaySections.map((section) => (
+                                        <div
+                                          key={`${row.id}-${section.key}`}
+                                          className={`rounded-lg border px-3 py-2 ${u.d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}
+                                        >
+                                          <div className="flex items-center gap-2 mb-1.5">
+                                            <span className={section.severity === "error" ? "text-red-500" : "text-amber-500"}>
+                                              {section.severity === "error" ? "✕" : "⚠"}
+                                            </span>
+                                            <span className={`text-xs font-semibold ${u.theme.text}`}>
+                                              {section.title}
+                                              {section.count > 1 ? ` (${section.count})` : ""}
+                                            </span>
+                                          </div>
+                                          {section.items.length > 0 ? (
                                             <ul className="space-y-0.5 pl-5">
-                                              {items.map((item, idx) => (
-                                                <li key={idx} className={`text-xs font-mono break-all ${u.d ? 'text-slate-300' : 'text-slate-700'}`}>
-                                                  {formatIssueLine(item.value)}
+                                              {section.items.map((item, idx) => (
+                                                <li key={idx} className={`text-xs font-mono break-all ${u.d ? "text-slate-300" : "text-slate-700"}`}>
+                                                  {item}
                                                 </li>
                                               ))}
                                             </ul>
-                                          </div>
-                                        );
-                                      };
-                                      return (
-                                        <>
-                                          {renderSection('Duplicate Timestamps', parsed.duplicates)}
-                                          {renderSection('Time Gaps', parsed.gaps)}
-                                          {renderSection('Non-Numeric Values', parsed.nonNumeric)}
-                                          {renderSection('Negative Values', parsed.negative)}
-                                          {renderSection('Timestamps Not On Hour', parsed.notOnHour)}
-                                          {renderSection('Timestamps Outside Survey Duration', parsed.outsideDuration)}
-                                          {renderSection('Missing Data', parsed.missing)}
-                                          {renderSection('Invalid Data', parsed.invalid)}
-                                          {renderSection('Other Issues', parsed.other)}
-                                        </>
-                                      );
-                                    })()}
-                                  </div>
+                                          ) : section.summary ? (
+                                            <p className={`text-xs leading-relaxed pl-5 ${u.d ? "text-slate-300" : "text-slate-700"}`}>
+                                              {section.summary}
+                                            </p>
+                                          ) : null}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </>
                                 ) : (
                                   <div className={`flex items-center gap-2 rounded-xl border px-4 py-3 ${u.d ? "border-emerald-800/30 bg-emerald-950/20" : "border-emerald-200 bg-emerald-50"}`}>
                                     <span className="text-emerald-500 text-sm">✓</span>
