@@ -241,6 +241,7 @@ def _bt_alias_to_type_code() -> dict[str, str]:
     mapping.setdefault(_norm_type_key("Non Motorized Scooter"), "BT-SCOOTER")
     mapping.setdefault(_norm_type_key("E Scooter"), "BT-E-SCOOTER")
     # NYC / contract deliverable class column labels (non-FHWA schemes).
+    mapping.setdefault(_norm_type_key("Car"), "BT-CARS")
     mapping.setdefault(_norm_type_key("Autos"), "BT-AUTO")
     mapping.setdefault(_norm_type_key("Taxi"), "BT-TAXI")
     mapping.setdefault(_norm_type_key("Commercial Vehicle"), "BT-CV")

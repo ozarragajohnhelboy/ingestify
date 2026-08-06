@@ -26,6 +26,10 @@ _SKIP_SHEET_NAMES = {"totals", "summary", "cover", "instructions", "readme", "lo
 _DATE_ALIASES = {"date", "study_date", "study date"}
 _TIME_ALIASES = {"time", "clock", "start_time", "start time"}
 _DIRECTION_ROW_RE = re.compile(r"direction\s*\d*\s*[-–—:]?\s*", re.I)
+_EMBEDDED_LABEL_VALUE_RE = re.compile(
+    r"^\s*(?P<label>[a-z][a-z0-9 _]*?)\s*[:]\s*(?P<value>.+?)\s*$",
+    re.I,
+)
 
 
 def _norm(h: str) -> str:
@@ -101,6 +105,11 @@ def _study_date_from_preamble(sheet: TableSheet) -> date | None:
         for idx, cell in enumerate(cells):
             label = _norm(str(cell or ""))
             if label not in _DATE_ALIASES:
+                embedded = _EMBEDDED_LABEL_VALUE_RE.match(str(cell or ""))
+                if embedded and _norm(embedded.group("label")) in _DATE_ALIASES:
+                    parsed = _parse_ts(embedded.group("value"))
+                    if parsed is not None:
+                        return parsed.date()
                 continue
             for value in cells[idx + 1 :]:
                 parsed = _parse_ts(value)
@@ -116,6 +125,9 @@ def _preamble_label_value(sheet: TableSheet, *labels: str) -> str | None:
             continue
         head = _norm(str(row[0] or "")).rstrip(":")
         if head not in targets:
+            embedded = _EMBEDDED_LABEL_VALUE_RE.match(str(row[0] or ""))
+            if embedded and _norm(embedded.group("label")).rstrip(":") in targets:
+                return str(embedded.group("value")).strip() or None
             continue
         for cell in row[1:]:
             text = str(cell or "").strip()
@@ -368,23 +380,21 @@ class ConfigDrivenExtractor:
     def _resolve_timestamp_cols(self, sheet: TableSheet) -> tuple[str | None, str | None]:
         """Return (date_or_datetime_col, optional_time_col)."""
         aliases = list(self.config.columns.obs_timestamp or [])
-        combined_aliases = [a for a in aliases if _norm(a) not in _DATE_ALIASES | _TIME_ALIASES]
-        # Prefer a single datetime/interval column when present
-        combined = _find_col(sheet.headers, combined_aliases) if combined_aliases else None
-        if combined and _norm(combined) not in _DATE_ALIASES | _TIME_ALIASES:
-            return combined, None
-
         date_aliases = [a for a in aliases if _norm(a) in _DATE_ALIASES] or list(_DATE_ALIASES)
         time_aliases = [a for a in aliases if _norm(a) in _TIME_ALIASES] or list(_TIME_ALIASES)
         date_col = _find_col(sheet.headers, date_aliases)
         time_col = _find_col(sheet.headers, time_aliases)
         if date_col and time_col and date_col != time_col:
             return date_col, time_col
-        if combined:
-            return combined, None
+        if time_col and not date_col:
+            return time_col, None
         if date_col:
             return date_col, time_col if time_col and time_col != date_col else None
-        # Last resort: any obs_timestamp alias
+
+        combined_aliases = [a for a in aliases if _norm(a) not in _DATE_ALIASES | _TIME_ALIASES]
+        combined = _find_col(sheet.headers, combined_aliases) if combined_aliases else None
+        if combined:
+            return combined, None
         single = _find_col(sheet.headers, aliases)
         return single, None
 

@@ -114,7 +114,85 @@ def test_nycdot_volume_preamble_direction_and_fhwa() -> None:
     assert float(first.value) == 76.0
 
 
-def test_tmc_wide_config_extractor() -> None:
+def test_nycdot_volume_direction_column_header() -> None:
+    """NYCDOT Volume may rename Count to NB/SB/EB/WB when one direction per file."""
+    from openpyxl import Workbook
+    from datetime import datetime
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "164972 NB"
+    ws.append(["Version:", "1"])
+    ws.append(["Count Type:", "ATR"])
+    ws.append(["Segment ID:", "116830"])
+    ws.append(["Direction:", "NB"])
+    ws.append(["FHWA code:", "1"])
+    ws.append(["Start Date:", datetime(2026, 5, 2)])
+    ws.append(["Date", "Time", "NB"])
+    ws.append([datetime(2026, 5, 2), "12:00 AM", 76])
+    ws.append([datetime(2026, 5, 2), "12:15 AM", 61])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("164972 NB.xlsx", buf.getvalue())
+    detected = pipeline.detect(workbook)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "nycdot_volume"
+
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="26-360073")
+    assert extractor_id == "nycdot_volume"
+    assert dataset.row_count == 2
+    first = dataset.observations[0]
+    assert first.movement == "NB"
+    assert first.vehicle_class == "FHWA1"
+    assert float(first.value) == 76.0
+
+
+def test_nds_tmc_oregon_classification_tabs() -> None:
+    """Oregon TMC template: classification per worksheet + embedded preamble dates."""
+    from datetime import time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    car = wb.active
+    car.title = "Car"
+    car.append(["Turning Movement Count"])
+    car.append(["Date:", "06/03/2026"])
+    car.append(["IntID:", "999110998"])
+    car.append(["TIME", "SWR", "SWT", "SWL", "NWR", "NWT", "NWL"])
+    car.append(["6:00 AM", 5, 42, 0, 2, 0, 0])
+
+    bikes = wb.create_sheet("Bikes")
+    bikes.append(["Turning Movement Count"])
+    bikes.append(["Date: 06/03/2026"])
+    bikes.append(["Int ID: 999110998"])
+    bikes.append(["TIME", "SWR", "SWT", "SWL", "col", "NWR", "NWT", "NWL", "col_1"])
+    bikes.append(["6:15 AM", 0, 1, 0, 0, 0, 0, 0, 0])
+
+    fhwa = wb.create_sheet("FHWA Class 1")
+    fhwa.append(["Turning Movement Count"])
+    fhwa.append(["Date: 06/03/2026"])
+    fhwa.append(["Int ID: 999110998"])
+    fhwa.append(["TIME", "SWR", "SWT", "SWL", "col", "NWR", "NWT", "NWL"])
+    fhwa.append(["6:30 AM", 0, 1, 0, 0, 0, 0, 0])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    workbook = pipeline.read("999110998.xlsx", buf.getvalue())
+    dataset, _, extractor_id = pipeline.extract(workbook, project_hint="999110998")
+    assert extractor_id == "nds_tmc"
+    sheets = {o.worksheet for o in dataset.observations}
+    assert sheets == {"Car", "Bikes", "FHWA Class 1"}
+    by_sheet = {o.worksheet: o.vehicle_class for o in dataset.observations}
+    assert by_sheet["Car"] == "BT-CARS"
+    assert by_sheet["Bikes"] == "BT-BIKES"
+    assert by_sheet["FHWA Class 1"] == "BT-CLASS-01"
+    car_obs = [o for o in dataset.observations if o.worksheet == "Car"]
+    assert car_obs[0].obs_timestamp.time() == time(6, 0)
+    assert float(car_obs[0].value) == 5.0
     csv = (
         "INTID,Date,TIME,NBL,NBT,NBR\n"
         "42,2024-06-01,08:00,1,2,3\n"
@@ -410,6 +488,35 @@ def test_nycdot_peds_grid_parses_all_worksheets() -> None:
     assert dataset.observations[0].obs_timestamp == datetime(2025, 6, 10, 7, 0)
 
 
+def test_nycdot_peds_grid_two_sidewalk_columns() -> None:
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.ingest.extractors.adapters.nycdot_grid import NycdotPedsGridAdapter
+    from app.ingest.readers import ExcelReader
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Peds Wkdy"
+    ws.append(["Node ID:", "360072"])
+    ws.append(["Start Date:", datetime(2025, 4, 14)])
+    ws.append(["Interval (min):", "15 MIN"])
+    ws.append(["location", "164188"])
+    ws.append(["Surveyors", "", "", "Date", datetime(2025, 4, 14)])
+    ws.append(["", "Sidewalks Number"])
+    ws.append(["Start Time", "1", "2"])
+    ws.append([time(7, 0), 0, 2])
+    ws.append([time(7, 15), 1, 3])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    workbook = ExcelReader().read("26-360072-164188 Peds Weekday 1.xlsx", buf.getvalue())
+    dataset = NycdotPedsGridAdapter().extract(workbook, project_hint="26-360072")
+    assert dataset.row_count == 4
+    assert {o.movement for o in dataset.observations} == {"1", "2"}
+
+
 def test_nycdot_bikes_ebikes_grid_detects_and_extracts() -> None:
     from datetime import datetime, time
 
@@ -474,6 +581,51 @@ def test_nycdot_bikes_ebikes_grid_detects_and_extracts() -> None:
     assert any("E-Bikes" in c for c in classes)
     assert any("PEDS" in c for c in classes)
     assert dataset.observations[0].obs_timestamp == datetime(2025, 9, 13, 7, 0)
+
+
+def test_nycdot_bikes_ebikes_grid_two_dir_legs_with_segment_headers() -> None:
+    from datetime import datetime, time
+
+    from openpyxl import Workbook
+
+    from app.ingest.extractors.adapters.nycdot_grid import NycdotBikesEbikesGridAdapter
+    from app.ingest.pipeline import IngestPipeline
+    from app.ingest.extractors.registry import ExtractorRegistry
+    from app.ingest.readers import ExcelReader, ReaderRegistry
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "162043 Weekend"
+    ws.append(["Version: ", 1])
+    ws.append(["Count Type:", "PEDESTRIAN"])
+    ws.append(["Segment ID: ", 72566])
+    ws.append(["Start Date:", "4/14/2025"])
+    ws.append(["Start Time:", time(7, 0)])
+    ws.append(["Interval (min):", "15 MIN"])
+    for _ in range(20):
+        ws.append([])
+    ws.append(["DIR", "1", "2"])
+    ws.append(["From", "To", "Class", "Sub-Class", "123", "133"])
+    ws.append([time(7, 0), time(7, 15), "Bicycles", "Spandex", 0, 1])
+    ws.append([None, None, "PEDS", "Walker", 2, 0])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    payload = buf.getvalue()
+
+    detect_wb = ExcelReader().read_for_detect("25-360169 - 162043 Weekend.xlsx", payload)
+    adapter = NycdotBikesEbikesGridAdapter()
+    assert adapter.matches(detect_wb) >= 0.85
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+    detected = pipeline.detect(detect_wb, fast_rank=True)
+    assert detected["ok"] is True
+    assert detected["extractor_id"] == "nycdot_bikes_ebikes_grid"
+
+    full_wb = ExcelReader().read("25-360169 - 162043 Weekend.xlsx", payload)
+    dataset = adapter.extract(full_wb, project_hint="25-360169")
+    assert dataset.row_count > 0
+    assert {o.movement for o in dataset.observations} == {"123", "133"}
 
 
 def test_detect_hint_miss_suggests_nearest_usable_parser(monkeypatch) -> None:
