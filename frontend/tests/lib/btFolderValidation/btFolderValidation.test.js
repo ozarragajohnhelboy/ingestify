@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   blockedMediaKind,
   buildCsvValidationPayload,
+  csvTextHasTimeHeader,
   findBlockedMediaInSelection,
   findDuplicateContentGroupsAmongPlottableCsvs,
   formatCsvValidationAlert,
@@ -10,6 +11,7 @@ import {
   mergeUploadAlerts,
   formatLocalCsvValidationAlert,
   formatMalformedProjectIdAlert,
+  looksLikeBinaryCsvBytes,
   plottableCsvUploadRows,
   readFileBase64Limited,
   validateAllPlottableCsvs,
@@ -337,6 +339,16 @@ describe("mergeUploadAlerts", () => {
     ]);
     expect(merged.summary).toBe("A. B.");
     expect(merged.technical).toBe("a-detail\n\nb-detail");
+    expect(merged.severity).toBe("warning");
+  });
+
+  it("clears warning severity when any alert is not a warning", () => {
+    const merged = mergeUploadAlerts([
+      { severity: "warning", summary: "A.", technical: "a" },
+      { summary: "B.", technical: "" },
+    ]);
+    expect(merged.severity).toBeUndefined();
+    expect(merged.technical).toBe("a");
   });
 });
 
@@ -360,6 +372,33 @@ describe("formatMalformedProjectIdAlert", () => {
     );
     expect(many.summary).toMatch(/10 CSV files have/);
     expect(many.technical).toMatch(/\+2 more/);
+  });
+});
+
+describe("looksLikeBinaryCsvBytes / csvTextHasTimeHeader", () => {
+  it("rejects empty or missing byte samples", () => {
+    expect(looksLikeBinaryCsvBytes(null)).toBe(false);
+    expect(looksLikeBinaryCsvBytes(undefined)).toBe(false);
+    expect(looksLikeBinaryCsvBytes(new Uint8Array(0))).toBe(false);
+  });
+
+  it("returns false for short printable samples under the control-byte window", () => {
+    expect(looksLikeBinaryCsvBytes(new Uint8Array(40).fill(65))).toBe(false);
+  });
+
+  it("flags DEL (127) dense samples as binary", () => {
+    const bytes = new Uint8Array(80);
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = i % 2 === 0 ? 127 : 65;
+    }
+    expect(looksLikeBinaryCsvBytes(bytes)).toBe(true);
+  });
+
+  it("detects TIME header and ignores blank text", () => {
+    expect(csvTextHasTimeHeader("")).toBe(false);
+    expect(csvTextHasTimeHeader(null)).toBe(false);
+    expect(csvTextHasTimeHeader("meta\nTIME,NL\n")).toBe(true);
+    expect(csvTextHasTimeHeader("meta\nnot-time,NL\n")).toBe(false);
   });
 });
 
@@ -404,6 +443,120 @@ describe("validatePlottableCsvsLocally", () => {
       },
     ]);
     expect(failures[0].error).toMatch(/empty/i);
+  });
+
+  it("flags root corrupted csv even when Flowed/csv plot scope exists (DEV-175)", async () => {
+    const good = new File(
+      ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
+      "26-430064 Cars-001.csv",
+      { type: "text/csv" },
+    );
+    const bad = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...new Array(80).fill(1)])], "26-430064-Corrupted.csv", {
+      type: "text/csv",
+    });
+    const failures = await validatePlottableCsvsLocally([
+      { relativePath: "26-430064/Flowed/csv/Cars/26-430064 Cars-001.csv", file: good },
+      { relativePath: "26-430064/26-430064-Corrupted.csv", file: bad },
+    ]);
+    expect(failures.some((f) => /corrupt|binary/i.test(f.error))).toBe(true);
+    expect(failures.some((f) => /Corrupted/i.test(f.label))).toBe(true);
+  });
+
+  it("flags missing TIME header on plottable csv", async () => {
+    const file = new File(["foo,bar\n1,2\n"], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+    expect(failures[0].error).toMatch(/TIME header/i);
+  });
+
+  it("accepts valid plottable csv with TIME header", async () => {
+    const file = new File(
+      ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
+      "26-430064 Cars-001.csv",
+      { type: "text/csv" },
+    );
+    const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+    expect(failures).toEqual([]);
+  });
+
+  it("does not require TIME on out-of-scope csv when Flowed plot scope exists", async () => {
+    const good = new File(
+      ["Location,start\nTest,01/01/2024\nTIME,NL,NT\n01/01/2024 08:00,1,2\n"],
+      "26-430064 Cars-001.csv",
+      { type: "text/csv" },
+    );
+    const notes = new File(["note,value\nhello,1\n"], "notes.csv", { type: "text/csv" });
+    // Keep a parent segment so generatedPath retains "/Flowed/csv/" after root strip.
+    const failures = await validatePlottableCsvsLocally([
+      {
+        relativePath: "26-430064/Data Archive BT/Flowed/csv/Cars/26-430064 Cars-001.csv",
+        file: good,
+      },
+      { relativePath: "26-430064/Notes BT/notes.csv", file: notes },
+    ]);
+    expect(failures).toEqual([]);
+  });
+
+  it("flags OLE compound-file magic as binary", async () => {
+    const bytes = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ...new Array(60).fill(65)]);
+    const file = new File([bytes], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+    expect(failures[0].error).toMatch(/binary/i);
+  });
+
+  it("flags empty-zip and spanned-zip magic as binary", async () => {
+    for (const sig of [
+      [0x50, 0x4b, 0x05, 0x06],
+      [0x50, 0x4b, 0x07, 0x08],
+    ]) {
+      const bytes = new Uint8Array([...sig, ...new Array(60).fill(1)]);
+      const file = new File([bytes], "26-430064 Cars-001.csv", { type: "text/csv" });
+      const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+      expect(failures[0].error).toMatch(/binary/i);
+    }
+  });
+
+  it("flags high control-byte ratio as binary even without NUL", async () => {
+    const bytes = new Uint8Array(80);
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = i % 3 === 0 ? 1 : 65; // many C0 controls, rest ASCII
+    }
+    const file = new File([bytes], "26-430064 Cars-001.csv", { type: "text/csv" });
+    const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+    expect(failures[0].error).toMatch(/binary/i);
+  });
+
+  it("ignores tab/lf/cr when scoring control-byte corruption", async () => {
+    // Mostly printable + whitespace controls — must stay under the 30% weird threshold.
+    const parts = [];
+    for (let i = 0; i < 70; i += 1) {
+      parts.push(i % 10 === 0 ? 9 : i % 10 === 1 ? 10 : 65);
+    }
+    const file = new File([new Uint8Array(parts)], "26-430064 Cars-001.csv", { type: "text/csv" });
+    // No TIME header → still flagged for TIME, proving it was not treated as binary.
+    const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+    expect(failures[0].error).toMatch(/TIME header/i);
+  });
+
+  it("falls back to basename label for empty-sized plottable csv", async () => {
+    const emptyHandle = await validatePlottableCsvsLocally([
+      {
+        relativePath: "Flowed/csv/Cars/only-generated.csv",
+        file: { size: 0, slice: async () => ({ arrayBuffer: async () => new ArrayBuffer(0) }) },
+      },
+    ]);
+    expect(emptyHandle).toHaveLength(1);
+    expect(emptyHandle[0].label).toBe("only-generated.csv");
+    expect(emptyHandle[0].error).toMatch(/empty/i);
+  });
+
+  it("detects TIME header with CR LF line endings", async () => {
+    const file = new File(
+      ["Location,start\r\nTest,01/01/2024\r\nTIME,NL,NT\r\n01/01/2024 08:00,1,2\r\n"],
+      "26-430064 Cars-001.csv",
+      { type: "text/csv" },
+    );
+    const failures = await validatePlottableCsvsLocally([csvItem(file)]);
+    expect(failures).toEqual([]);
   });
 });
 

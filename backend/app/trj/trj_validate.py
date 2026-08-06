@@ -321,6 +321,170 @@ def _latest_trj_run(conn: Any, *, project_code: str, location_id: str) -> dict[s
     return {"trans_id": row[0], "created_at": row[1], "payload": row[2] or {}}
 
 
+def _normalize_trj_prefix(value: str | None) -> str:
+    return str(value or "").replace("\\", "/").strip().strip("/").lower()
+
+
+def _trj_run_match_row(
+    *,
+    trans_id: str,
+    created_at: Any,
+    payload: dict[str, Any] | None,
+    matched_by: str,
+) -> dict[str, Any]:
+    payload = payload if isinstance(payload, dict) else {}
+    extra = payload.get("extra_params") if isinstance(payload.get("extra_params"), dict) else {}
+    created = created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or "")
+    return {
+        "run_trans_id": trans_id,
+        "created_at": created,
+        "project_id": str(extra.get("project_id") or payload.get("project_code") or "").strip() or None,
+        "location_id": str(extra.get("location_id") or "").strip() or None,
+        "source_prefix": str(payload.get("source_prefix") or "").strip() or None,
+        "matched_by": matched_by,
+    }
+
+
+def check_existing_trj_uploads(
+    *,
+    project_id: str | None = None,
+    location_id: str | None = None,
+    source_prefixes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Return prior completed TRJ ingest runs for reprocess notification.
+
+    Matches by project+location when both are provided, and/or by GCS source
+    prefix so cloud folder selection can warn before Process is clicked.
+    """
+    project_id = str(project_id or "").strip()
+    location_id = str(location_id or "").strip()
+    prefixes = [
+        _normalize_trj_prefix(p)
+        for p in (source_prefixes or [])
+        if _normalize_trj_prefix(p)
+    ]
+    matches: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add(row: dict[str, Any] | None) -> None:
+        if not row:
+            return
+        key = str(row.get("run_trans_id") or "")
+        if not key or key in seen:
+            return
+        seen.add(key)
+        matches.append(row)
+
+    engine = get_engine()
+    if engine is None:
+        return {"exists": False, "matches": []}
+
+    with engine.connect() as conn:
+        if project_id and location_id:
+            run = _latest_trj_run(conn, project_code=project_id, location_id=location_id)
+            if run:
+                _add(
+                    _trj_run_match_row(
+                        trans_id=str(run["trans_id"]),
+                        created_at=run.get("created_at"),
+                        payload=run.get("payload") if isinstance(run.get("payload"), dict) else {},
+                        matched_by="project_location",
+                    )
+                )
+
+        for prefix in prefixes[:20]:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT d.trans_id::text, d.created_at, d.payload
+                    FROM dim_job_trans d
+                    WHERE d.trans_type = 'trj_ingest_run'
+                      AND d.source = 'trj_upload_app'
+                      AND (
+                        d.payload->>'status' = 'completed'
+                        OR EXISTS (
+                          SELECT 1
+                          FROM dim_job_trans f
+                          JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                          WHERE f.parent_trans_id = d.trans_id
+                            AND f.trans_type = 'source_file'
+                            AND f.source = 'trj'
+                          LIMIT 1
+                        )
+                      )
+                      AND (
+                        POSITION(
+                          :prefix IN LOWER(REPLACE(COALESCE(d.payload->>'source_prefix', ''), '\\', '/'))
+                        ) > 0
+                        OR EXISTS (
+                          SELECT 1
+                          FROM dim_job_trans f
+                          WHERE f.parent_trans_id = d.trans_id
+                            AND f.trans_type = 'source_file'
+                            AND f.source = 'trj'
+                            AND POSITION(
+                              :prefix IN LOWER(REPLACE(COALESCE(f.file_name, ''), '\\', '/'))
+                            ) > 0
+                          LIMIT 1
+                        )
+                      )
+                    ORDER BY d.created_at DESC
+                    LIMIT 5
+                    """
+                ),
+                {"prefix": prefix},
+            ).fetchall()
+            for trans_id, created_at, payload in rows:
+                _add(
+                    _trj_run_match_row(
+                        trans_id=str(trans_id),
+                        created_at=created_at,
+                        payload=payload if isinstance(payload, dict) else {},
+                        matched_by="source_prefix",
+                    )
+                )
+
+        if project_id and not location_id and not matches:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT d.trans_id::text, d.created_at, d.payload
+                    FROM dim_job_trans d
+                    JOIN dim_proj p ON p.proj_id = d.proj_id
+                    WHERE p.project_code = :project_code
+                      AND d.trans_type = 'trj_ingest_run'
+                      AND d.source = 'trj_upload_app'
+                      AND (
+                        d.payload->>'status' = 'completed'
+                        OR EXISTS (
+                          SELECT 1
+                          FROM dim_job_trans f
+                          JOIN tbl_job_trans t ON t.trans_id = f.trans_id
+                          WHERE f.parent_trans_id = d.trans_id
+                            AND f.trans_type = 'source_file'
+                            AND f.source = 'trj'
+                          LIMIT 1
+                        )
+                      )
+                    ORDER BY d.created_at DESC
+                    LIMIT 1
+                    """
+                ),
+                {"project_code": project_id},
+            ).fetchone()
+            if row:
+                _add(
+                    _trj_run_match_row(
+                        trans_id=str(row[0]),
+                        created_at=row[1],
+                        payload=row[2] if isinstance(row[2], dict) else {},
+                        matched_by="project",
+                    )
+                )
+
+    return {"exists": len(matches) > 0, "matches": matches}
+
+
 def _trj_run_history(conn: Any, *, project_code: str, location_id: str) -> list[dict[str, Any]]:
     """All completed TRJ ingest runs for this project/location, newest first."""
     project_code = str(project_code or "").strip()
