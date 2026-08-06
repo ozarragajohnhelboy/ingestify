@@ -18,7 +18,7 @@ from app.rate_limit import limiter
 from app.config import get_settings
 from app.services.gcs_client import get_gcs_client
 from app.trj.trj_parse import validate_trj_payload_schema
-from app.trj.trj_validate import fetch_trj_analytics_rows, validate_latest_trj_job_trans
+from app.trj.trj_validate import check_existing_trj_uploads, fetch_trj_analytics_rows, validate_latest_trj_job_trans
 from app.trj.trj_export import (
     build_trj_class_report,
     build_trj_speed_report,
@@ -66,6 +66,28 @@ class TrjIngestRequest(BaseModel):
     # RUST_INGEST_BIN). Any other value, or omission, uses the existing
     # Python pipeline — see app/trj/ingestify/rust_bridge.py.
     engine: str | None = None
+
+
+class TrjExistingMatch(BaseModel):
+    run_trans_id: str
+    created_at: str | None = None
+    project_id: str | None = None
+    location_id: str | None = None
+    source_prefix: str | None = None
+    matched_by: str | None = None
+
+
+class TrjExistingCheckRequest(BaseModel):
+    project_id: str | None = None
+    location_id: str | None = None
+    source_prefix: str | None = None
+    source_prefixes: list[str] | None = None
+
+
+class TrjExistingCheckResponse(BaseModel):
+    exists: bool
+    matches: list[TrjExistingMatch] = Field(default_factory=list)
+    request_id: str | None = None
 
 """
 Description: Response model returned by the TRJ ingest endpoint.
@@ -369,6 +391,28 @@ def _validate_trj_blobs_for_detection(
 def _invalid_trj_message(invalid_files: list[TrjInvalidFile]) -> str:
     count = len(invalid_files)
     return f"{count} invalid TRJ file{'s' if count != 1 else ''} found."
+
+
+@router.post("/check-existing", response_model=TrjExistingCheckResponse)
+@limiter.limit(_RL_TRJ_INGEST)
+def check_existing_trj_endpoint(
+    request: Request,
+    body: TrjExistingCheckRequest,
+) -> TrjExistingCheckResponse:
+    """Notify Raw Upload when a selected TRJ folder/project was already ingested."""
+    del request
+    prefixes = list(body.source_prefixes or [])
+    if body.source_prefix and body.source_prefix not in prefixes:
+        prefixes.append(body.source_prefix)
+    payload = check_existing_trj_uploads(
+        project_id=body.project_id,
+        location_id=body.location_id,
+        source_prefixes=prefixes,
+    )
+    return TrjExistingCheckResponse(
+        exists=bool(payload.get("exists")),
+        matches=[TrjExistingMatch(**row) for row in (payload.get("matches") or [])],
+    )
 
 
 @router.post("/validate-job-trans", response_model=TrjValidateJobTransResponse)

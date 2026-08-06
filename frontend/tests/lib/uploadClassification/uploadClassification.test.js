@@ -155,6 +155,10 @@ describe("isBtFlowedCsvPath", () => {
     expect(isBtFlowedCsvPath("26-430064/Flowed/csv/Cars/file.csv")).toBe(true);
   });
 
+  it("matches Flowed/csv at the start of a generated path", () => {
+    expect(isBtFlowedCsvPath("Flowed/csv/Cars/file.csv")).toBe(true);
+  });
+
   it("rejects non-csv under Flowed", () => {
     expect(isBtFlowedCsvPath("26-430064/Flowed/notes/readme.txt")).toBe(false);
   });

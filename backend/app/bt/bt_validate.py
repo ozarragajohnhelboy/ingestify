@@ -44,6 +44,7 @@ from app.services.upload_paths import blob_name_for_upload
 
 
 _MAX_ISSUES_PER_FILE = 40
+_MAX_PLOT_ROWS_FOR_VALIDATION = 5000
 
 # Keys surfaced in BT DB Check UI (btDbValidationModel.js BT_ISSUE_SECTIONS).
 _BT_DB_CHECK_ISSUE_KEYS = (
@@ -798,17 +799,18 @@ def _nonstandard_time_format_from_bytes(file_bytes: bytes) -> list[dict[str, str
     return out
 
 
-def _try_gcs_csv_bytes(*, destination_prefix: str, object_name: str) -> bytes | None:
+def _try_gcs_csv_bytes(*, destination_prefix: str, object_name: str) -> tuple[bytes | None, str | None]:
+    """Return (csv_bytes, error_code). error_code is set when a read was attempted and failed."""
     from app.services.gcs_client import download_blob_bytes
 
     bucket = (get_settings().gcs_bucket_name or "").strip()
     if not bucket:
-        return None
+        return None, None
     blob_name = blob_name_for_upload(destination_prefix, object_name)
     try:
-        return download_blob_bytes(bucket, blob_name, for_bt_upload=True)
+        return download_blob_bytes(bucket, blob_name, for_bt_upload=True), None
     except Exception:
-        return None
+        return None, "download_failed"
 
 
 def _source_file_issues(
@@ -822,10 +824,21 @@ def _source_file_issues(
     and files skipped entirely are invisible to the database queries. Reading the source
     is the only way DB Check can report them.
     """
-    file_bytes = _try_gcs_csv_bytes(
+    file_bytes, gcs_error = _try_gcs_csv_bytes(
         destination_prefix=destination_prefix, object_name=object_name
     )
     if not file_bytes:
+        if gcs_error:
+            return {
+                "validation_incomplete": [
+                    {
+                        "detail": (
+                            "Could not read the uploaded CSV from storage for source-level "
+                            "checks (blank TIME, duplicate TIME, blank headers, etc.)."
+                        )
+                    }
+                ]
+            }
         return None
     try:
         (
@@ -848,7 +861,16 @@ def _source_file_issues(
             "nonstandard_time_format": _nonstandard_time_format_from_bytes(file_bytes),
         }
     except Exception:
-        return None
+        return {
+            "validation_incomplete": [
+                {
+                    "detail": (
+                        "Could not parse the uploaded CSV for source-level checks "
+                        "(re-upload this file)."
+                    )
+                }
+            ]
+        }
 
 
 def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
@@ -885,9 +907,26 @@ def _db_unknown_movements(conn: Any, trans_id: str) -> list[dict[str, str]]:
     return out
 
 
-def _db_plot_rows_for_validation(conn: Any, trans_id: str) -> list[dict[str, Any]]:
-    """Load plotted tbl_job_trans rows for DB-only cell / interval validation."""
+def _db_plot_rows_for_validation(conn: Any, trans_id: str) -> tuple[list[dict[str, Any]], bool]:
+    """Load plotted tbl_job_trans rows for DB-only cell / interval validation.
+
+    Returns (rows, truncated) where truncated means more than
+    ``_MAX_PLOT_ROWS_FOR_VALIDATION`` rows exist for this plot.
+    """
     movement_sql = _validate_movement_sql()
+    total_row = conn.execute(
+        text(
+            """
+            SELECT COUNT(*)::int
+            FROM tbl_job_trans
+            WHERE trans_id = CAST(:tid AS uuid)
+            """
+        ),
+        {"tid": trans_id},
+    ).fetchone()
+    total_count = int(total_row[0] or 0) if total_row else 0
+    truncated = total_count > _MAX_PLOT_ROWS_FOR_VALIDATION
+
     rows = conn.execute(
         text(  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
             f"""
@@ -896,10 +935,10 @@ def _db_plot_rows_for_validation(conn: Any, trans_id: str) -> list[dict[str, Any
             {BT_JOB_TRANS_OBJECT_JOIN}
             WHERE t.trans_id = CAST(:tid AS uuid)
             ORDER BY t.interval_start, movement
-            LIMIT 5000
+            LIMIT :limit
             """
         ),
-        {"tid": trans_id},
+        {"tid": trans_id, "limit": _MAX_PLOT_ROWS_FOR_VALIDATION},
     ).fetchall()
     out: list[dict[str, Any]] = []
     for interval_start, movement, payload_raw in rows:
@@ -914,7 +953,7 @@ def _db_plot_rows_for_validation(conn: Any, trans_id: str) -> list[dict[str, Any
                 "payload": payload,
             }
         )
-    return out
+    return out, truncated
 
 
 def _db_null_counts(conn: Any, trans_id: str) -> list[dict[str, str]]:
@@ -970,10 +1009,10 @@ def _db_payload_cell_issues(
             {BT_JOB_TRANS_OBJECT_JOIN}
             WHERE t.trans_id = CAST(:tid AS uuid)
             ORDER BY t.interval_start, movement
-            LIMIT 5000
+            LIMIT :limit
             """
         ),
-        {"tid": trans_id},
+        {"tid": trans_id, "limit": _MAX_PLOT_ROWS_FOR_VALIDATION},
     ).fetchall()
 
     empty_cells: list[dict[str, str]] = []
@@ -1070,6 +1109,7 @@ _SOURCE_MERGE_KEYS: dict[str, tuple[str, ...]] = {
     "nonstandard_time_format": ("line", "time"),
     "duplicate_column_headers": ("line", "column"),
     "blank_column_headers": ("line", "column", "detail"),
+    "validation_incomplete": ("detail",),
 }
 
 
@@ -1166,7 +1206,7 @@ def validate_job_trans_file(
             }
 
         has_db_source = _db_plot_has_source_cells(conn, trans_id)
-        plot_rows = _db_plot_rows_for_validation(conn, trans_id)
+        plot_rows, plot_truncated = _db_plot_rows_for_validation(conn, trans_id)
         job_trans_count = _job_trans_row_count(conn, trans_id)
 
         if has_db_source and plot_rows:
@@ -1209,6 +1249,15 @@ def validate_job_trans_file(
             },
             source_issues,
         )
+        if plot_truncated:
+            issues.setdefault("validation_incomplete", []).append(
+                {
+                    "detail": (
+                        f"Database plot has more than {_MAX_PLOT_ROWS_FOR_VALIDATION:,} rows; "
+                        "DB Check validated the first batch only."
+                    )
+                }
+            )
         if not cell_validation_available:
             issues["validation_incomplete"] = [
                 {

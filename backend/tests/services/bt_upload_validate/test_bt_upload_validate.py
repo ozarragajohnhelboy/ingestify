@@ -151,6 +151,26 @@ def test_blank_column_header_warnings_flags_blank_with_counts() -> None:
     assert "col 3" in warnings[0]
 
 
+def test_validate_manual_count_csv_missing_time_header() -> None:
+    """DEV-175 / REG21: required TIME row missing must block upload."""
+    ok, errors, row_count = validate_manual_count_csv_bytes(
+        b"foo,bar\n1,2\n", object_name=OBJECT_NAME
+    )
+    assert ok is False
+    assert "time" in errors[0].lower()
+    assert row_count == 0
+
+
+def test_validate_manual_count_csv_zip_magic_corrupt() -> None:
+    """Excel/zip bytes renamed to .csv must not pass as a manual-count file."""
+    ok, errors, row_count = validate_manual_count_csv_bytes(
+        b"PK\x03\x04" + b"a" * 100, object_name=OBJECT_NAME
+    )
+    assert ok is False
+    assert "binary" in errors[0].lower() or "corrupt" in errors[0].lower()
+    assert row_count == 0
+
+
 def test_validate_manual_count_csv_binary_corrupt() -> None:
     ok, errors, row_count = validate_manual_count_csv_bytes(b"TIME,NL\x00bad", object_name=OBJECT_NAME)
     assert ok is False

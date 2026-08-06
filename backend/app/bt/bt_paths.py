@@ -7,7 +7,7 @@ from pathlib import Path
 
 _EXCEL_EXTS = {".xlsx", ".xls", ".xlsm"}
 _LOCATIONS_LIST_RE = re.compile(r"\blocations?\s*list\b", re.IGNORECASE)
-_FLOWED_CSV_FOLDER_RE = re.compile(r"/flowed/csv/", re.IGNORECASE)
+_FLOWED_CSV_FOLDER_RE = re.compile(r"(^|/)flowed/csv/", re.IGNORECASE)
 _PROJECT_CODE_RE = re.compile(r"\d{2}-\d{6}")
 
 

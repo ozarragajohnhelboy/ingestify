@@ -13,6 +13,7 @@ import AppToolsSideNav from "./components/AppToolsSideNav.jsx";
 import { ReturnHomeConfirmModal } from "./components/ReturnHomeConfirmModal.jsx";
 import { BtAppFileSidebarProvider } from "./components/BtAppFileSidebar.jsx";
 import TrjProcessConfirmModal from "./components/TrjProcessConfirmModal.jsx";
+import TrjExistingConfirmModal from "./components/TrjExistingConfirmModal.jsx";
 import TrjCancelConfirmModal from "./components/TrjCancelConfirmModal.jsx";
 import DeliverableDuplicateConfirmModal from "./components/DeliverableDuplicateConfirmModal.jsx";
 import { useTrjUpload } from "./hooks/TRJupload.js";
@@ -380,6 +381,18 @@ export default function App() {
           theme={u.theme}
         />
       )}
+      {u.isTrjUpload && u.showTrjExistingModal && (
+        <TrjExistingConfirmModal
+          matches={u.trjExistingMatches}
+          onConfirm={() => {
+            const intent = u.onConfirmTrjExisting();
+            if (intent === "process") setShowTrjProcessConfirm(true);
+          }}
+          onCancel={u.onCancelTrjExisting}
+          d={u.d}
+          theme={u.theme}
+        />
+      )}
       {u.isTrjUpload && showTrjProcessConfirm && (
         <TrjProcessConfirmModal
           projectId={u.projectId.trim()}
@@ -485,7 +498,10 @@ export default function App() {
           setMcResultTab={setMcResultTab}
           trjResultTab={trjResultTab}
           setTrjResultTab={setTrjResultTab}
-          onRequestTrjProcess={() => setShowTrjProcessConfirm(true)}
+          onRequestTrjProcess={async () => {
+            const blocked = await u.warnIfTrjAlreadyInDb({ forProcess: true });
+            if (!blocked) setShowTrjProcessConfirm(true);
+          }}
           onRequestTrjCancel={() => setShowTrjCancelConfirm(true)}
           metrocountResultRows={metrocountResultRows}
           trjAnalyticsRows={trjAnalyticsRows}
