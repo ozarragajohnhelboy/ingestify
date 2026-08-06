@@ -41,7 +41,7 @@ describe("deliverable study type groups (study-only selection)", () => {
       expect.arrayContaining(["class_channel_wide", "nyc_vehicle_class"])
     );
     expect(parserIdsForStudy("Volume")).toEqual(
-      expect.arrayContaining(["atr_volume_channel", "manual_template", "nds_adt_speed"])
+      expect.arrayContaining(["atr_volume_channel", "nds_adt_speed", "nycdot_volume"])
     );
     expect(parserIdsForStudy("Parking")).toEqual(
       expect.arrayContaining(["parking_occupancy_zone", "parking_osp"])

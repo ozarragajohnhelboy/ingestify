@@ -18,7 +18,7 @@ export const DELIVERABLE_STUDY_TYPES = [
   { id: "nyc-nycdot-peds", region: "NYC", client: "NYCDOT", study: "Peds", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_grid" },
   { id: "nyc-nycdot-peds-masterlist", region: "NYC", client: "NYCDOT", study: "Peds Masterlist", delivTypeName: "Bikes and Peds", parserId: "nycdot_peds_masterlist" },
   { id: "nyc-nycdot-tmc", region: "NYC", client: "NYCDOT", study: "TMC", delivTypeName: "Turning Movement Count", parserId: "nycdot_tmc_grid" },
-  { id: "nyc-nycdot-volume", region: "NYC", client: "NYCDOT", study: "Volume", delivTypeName: "Other Final Deliverable", parserId: "manual_template" },
+  { id: "nyc-nycdot-volume", region: "NYC", client: "NYCDOT", study: "Volume", delivTypeName: "ATR Volume", parserId: "nycdot_volume" },
   { id: "nys-specials-adt-bundle", region: "NYS", client: "Specials", study: "ADT Vol/Class/Speed", delivTypeName: "ATR Volume", parserId: "nds_average_daily" },
   { id: "nys-specials-dutchess", region: "NYS", client: "Specials", study: "Dutchess template", delivTypeName: "ATR Volume", parserId: "nds_class_bin_15min" },
   { id: "nys-specials-parking", region: "NYS", client: "Specials", study: "Parking", delivTypeName: "Parking", parserId: "parking_occupancy_zone" },

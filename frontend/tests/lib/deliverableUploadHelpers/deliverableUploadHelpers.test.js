@@ -222,15 +222,15 @@ describe("formatDeliverableDetectSummary", () => {
 
 describe("deliverableStudyTypeMatches", () => {
   it("matches via study name or legacy catalog id", () => {
-    expect(deliverableStudyTypeMatches("Volume", "Other Final Deliverable", {
+    expect(deliverableStudyTypeMatches("Volume", "ATR Volume", {
       ok: true,
       file_role: "primary",
-      extractor_id: "manual_template",
+      extractor_id: "nycdot_volume",
     })).toBe(true);
-    expect(deliverableStudyTypeMatches("nyc-nycdot-volume", "Other Final Deliverable", {
+    expect(deliverableStudyTypeMatches("nyc-nycdot-volume", "ATR Volume", {
       ok: true,
       file_role: "primary",
-      extractor_id: "manual_template",
+      extractor_id: "nycdot_volume",
     })).toBe(true);
     expect(deliverableStudyTypeMatches("Volume", "ATR Volume", {
       ok: true,
@@ -348,6 +348,70 @@ describe("suggestDeliverableStudyTypeId", () => {
       deliv_type_name: "ATR Volume",
       extractor_id: "nds_adt_speed",
     })).toBe("Volume");
+  });
+
+  it("suggests County volume for legacy adapter when Traffix is not detected", () => {
+    expect(
+      suggestDeliverableStudyTypeId({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "ATR Volume",
+        extractor_id: "legacy_parse_adapter",
+        confidence: 0.7,
+        candidates: [],
+      }),
+    ).toBe("County volume");
+  });
+
+  it("suggests TMC Traffix study when legacy detect label mentions Traffix", () => {
+    expect(
+      suggestDeliverableStudyTypeId({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "Traffix",
+        extractor_id: "legacy_parse_adapter",
+        confidence: 0.7,
+        candidates: [],
+      }),
+    ).toBe("TMC");
+  });
+
+  it("suggests Speed vs Volume for shared nds_adt_speed parser", () => {
+    expect(
+      suggestDeliverableStudyTypeId({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "ATR Speed",
+        extractor_id: "nds_adt_speed",
+        confidence: 0.8,
+        candidates: [
+          { extractor_id: "nds_adt_speed", confidence: 0.8, deliverable_type: "ATR Speed" },
+          { extractor_id: "nds_adt_speed", confidence: 0.6, deliverable_type: "ATR Volume" },
+        ],
+      }),
+    ).toBe("Speed");
+    expect(
+      suggestDeliverableStudyTypeId({
+        ok: true,
+        file_role: "primary",
+        deliv_type_name: "ATR Volume",
+        extractor_id: "nds_adt_speed",
+        confidence: 0.8,
+        candidates: [
+          { extractor_id: "nds_adt_speed", confidence: 0.8, deliverable_type: "ATR Volume" },
+        ],
+      }),
+    ).toBe("Volume");
+  });
+
+  it("matches NYCDOT volume grid parser in Volume study group", () => {
+    expect(
+      deliverableStudyTypeMatches("nyc-nycdot-volume", "ATR Volume", {
+        ok: true,
+        file_role: "primary",
+        extractor_id: "nycdot_volume",
+      }),
+    ).toBe(true);
   });
 
   it("suggests nearest study from confidence-ranked candidates before Supporting file", () => {

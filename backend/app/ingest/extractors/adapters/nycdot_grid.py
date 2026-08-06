@@ -12,12 +12,18 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
+from app.count_data.lookups import movement_token_from_text, sync_obs_movement
 from app.ingest.extractors.config_extractor import (
     _dec,
+    _direction_from_preamble,
+    _find_col,
+    _norm,
     _parse_time_only,
     _parse_ts,
     _preamble_label_value,
+    _resolve_row_timestamp,
     _study_date_from_preamble,
+    _vehicle_class_from_preamble,
 )
 from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
 from app.ingest.readers import RawWorkbook, TableSheet
@@ -65,12 +71,60 @@ def _sheet_matrix(sheet: TableSheet) -> list[list[Any]]:
     return rows
 
 
-def _dir_row_index(rows: list[list[Any]]) -> int | None:
+def _dir_row_index(rows: list[list[Any]], *, min_digits: int = 2) -> int | None:
     for i, row in enumerate(rows):
-        cells = [c.lower() for c in _cells(row)]
-        if "dir" in cells[:4] and sum(c.isdigit() for c in cells) >= 4:
+        cells = _cells(row)
+        lowered = [c.lower() for c in cells]
+        if "dir" in lowered[:4] and sum(c.isdigit() for c in cells) >= min_digits:
             return i
     return None
+
+
+def _is_count_column_header(token: str) -> bool:
+    text = str(token or "").strip()
+    if not text:
+        return False
+    return text.isdigit() or (text.count(".") <= 1 and text.replace(".", "", 1).isdigit())
+
+
+def _numeric_column_labels(header_cells: list[str], *, start_col: int = 4) -> tuple[list[str], int]:
+    labels: list[str] = []
+    start: int | None = None
+    for i in range(start_col, len(header_cells)):
+        token = header_cells[i]
+        if _is_count_column_header(token):
+            if start is None:
+                start = i
+            labels.append(token)
+        elif start is not None and labels:
+            break
+    if start is None or len(labels) < 2:
+        return [], 0
+    return labels, start
+
+
+def _movement_columns_from_grid(rows: list[list[Any]], dir_idx: int) -> tuple[list[str], int]:
+    """Movement labels and the column index where interval counts begin.
+
+    NYCDOT custom templates sometimes put only 1–2 sequence numbers on the DIR row
+    while the From/To/Class header row carries the real sidewalk/segment ids (e.g.
+    123, 133). Prefer those header labels when present.
+    """
+    dir_cells = _cells(rows[dir_idx])
+    dir_movements, dir_start = _dir_movements(dir_cells)
+
+    header_idx = dir_idx + 1
+    if header_idx < len(rows):
+        header_cells = _cells(rows[header_idx])
+        header_lower = [c.lower() for c in header_cells]
+        if any(token in header_lower[:4] for token in ("from", "class")):
+            labels, start = _numeric_column_labels(header_cells, start_col=4)
+            if len(labels) >= 2:
+                return labels, start
+
+    if len(dir_movements) >= 2:
+        return dir_movements, dir_start
+    return [], 0
 
 
 def _dir_movements(dir_cells: list[str]) -> tuple[list[str], int]:
@@ -232,7 +286,7 @@ class NycdotPedsGridAdapter:
     def _header_row(rows: list[list[Any]]) -> int | None:
         for i, row in enumerate(rows):
             cells = _cells(row)
-            if cells[:1] and cells[0].lower() == "start time" and sum(c.isdigit() for c in cells[1:]) >= 3:
+            if cells[:1] and cells[0].lower() == "start time" and sum(c.isdigit() for c in cells[1:]) >= 2:
                 return i
         return None
 
@@ -340,7 +394,9 @@ class NycdotTmcGridAdapter:
             if didx is None:
                 continue
             dir_cells = _cells(rows[didx])
-            movements, move_start = _dir_movements(dir_cells)
+            movements, move_start = _movement_columns_from_grid(rows, didx)
+            if not movements:
+                movements, move_start = _dir_movements(dir_cells)
             if not movements:
                 continue
             study_date = _apply_nycdot_preamble_meta(sheet, meta, rows[:didx])
@@ -427,7 +483,9 @@ class NycdotBikesEbikesGridAdapter:
             if didx is None:
                 continue
             dir_cells = _cells(rows[didx])
-            movements, move_start = _dir_movements(dir_cells)
+            movements, move_start = _movement_columns_from_grid(rows, didx)
+            if not movements:
+                movements, move_start = _dir_movements(dir_cells)
             if not movements:
                 continue
             study_date = _apply_nycdot_preamble_meta(sheet, meta, rows[:didx])
@@ -500,3 +558,156 @@ class NycdotBikesEbikesGridAdapter:
         return CanonicalDataset(
             metadata=meta, observations=observations, source_format="excel", extractor_id=self.id
         )
+
+
+_VOLUME_DIRECTION_HEADERS = frozenset({"nb", "sb", "eb", "wb"})
+
+
+def _is_nycdot_atr_volume_sheet(sheet: TableSheet) -> bool:
+    """NYCDOT ATR volume: preamble Count Type + Date/Time grid with Count or direction column."""
+    count_type = _preamble_label_value(sheet, "count type") or _label_value(
+        _preamble_matrix(sheet), "count type"
+    )
+    if _norm(str(count_type or "")) != "atr":
+        return False
+    headers = {_norm(h) for h in sheet.headers or []}
+    if "date" not in headers or "time" not in headers:
+        return False
+    if "count" in headers or "volume" in headers:
+        return True
+    return bool(headers & _VOLUME_DIRECTION_HEADERS)
+
+
+class NycdotVolumeAdapter:
+    """NYCDOT ATR volume sheets: Date/Time/Count or Date/Time/{NB,SB,EB,WB} with preamble metadata."""
+
+    id = "nycdot_volume"
+    deliverable_type = "ATR Volume"
+    priority = 94
+    min_confidence = 0.5
+
+    def matches(self, workbook: RawWorkbook) -> float:
+        if workbook.source_kind != "excel":
+            return 0.0
+        if any(_is_nycdot_atr_volume_sheet(sheet) for sheet in workbook.sheets):
+            return 0.8
+        return 0.0
+
+    def extract(self, workbook: RawWorkbook, *, project_hint: str | None = None) -> CanonicalDataset:
+        source_file = Path(workbook.filename).name
+        meta = StudyMetadata(
+            deliverable_type=self.deliverable_type,
+            project_id=parse_project_code(project_hint or source_file),
+            source_file=source_file,
+        )
+        observations: list[Observation] = []
+        sheets_used: list[str] = []
+
+        for sheet in workbook.sheets:
+            if not _is_nycdot_atr_volume_sheet(sheet):
+                continue
+            sheet_obs = self._extract_volume_sheet(sheet, meta=meta, source_file=source_file)
+            if sheet_obs:
+                observations.extend(sheet_obs)
+                sheets_used.append(sheet.name)
+
+        if not observations:
+            raise ValueError(f"{self.id}: no observations produced for {source_file}")
+
+        if len(sheets_used) == 1:
+            meta.worksheet = sheets_used[0]
+        meta.extras["worksheets"] = sheets_used
+        meta.extras["workbook_sheets"] = [s.name for s in workbook.sheets]
+        return CanonicalDataset(
+            metadata=meta, observations=observations, source_format="excel", extractor_id=self.id
+        )
+
+    def _extract_volume_sheet(
+        self,
+        sheet: TableSheet,
+        *,
+        meta: StudyMetadata,
+        source_file: str,
+    ) -> list[Observation]:
+        headers = list(sheet.headers or [])
+        date_col = _find_col(headers, ["date"])
+        time_col = _find_col(headers, ["time"])
+        if not date_col:
+            return []
+
+        study_date = _study_date_from_nycdot_sheet(sheet, [])
+        if meta.study_date is None:
+            meta.study_date = datetime.combine(study_date, time.min)
+
+        segment_id = (
+            _preamble_label_value(sheet, "segment id", "segment_id")
+            or _label_value(_preamble_matrix(sheet), "segment id")
+        )
+        if meta.segment_id is None and segment_id:
+            meta.segment_id = segment_id
+
+        sheet_direction = _direction_from_preamble(sheet)
+        sheet_vehicle_class = _vehicle_class_from_preamble(sheet)
+        val_col = _find_col(headers, ["count", "volume", "value"])
+        wide_cols: list[tuple[str, str]] = []
+        if not val_col:
+            for header in headers:
+                key = _norm(header)
+                if key in _VOLUME_DIRECTION_HEADERS:
+                    wide_cols.append((header, header.strip().upper()))
+
+        observations: list[Observation] = []
+        for row in sheet.rows:
+            ts = _resolve_row_timestamp(
+                row,
+                date_col=date_col,
+                time_col=time_col,
+                study_date=study_date,
+            )
+            if ts is None:
+                continue
+            if meta.study_date is None:
+                meta.study_date = ts
+
+            if wide_cols:
+                for header, direction in wide_cols:
+                    value = _dec(row.get(header))
+                    if value is None:
+                        continue
+                    movement = movement_token_from_text(direction) or direction
+                    obs = Observation(
+                        obs_timestamp=ts,
+                        metric="Volume Count",
+                        value=value,
+                        movement=movement,
+                        direction=direction,
+                        vehicle_class=sheet_vehicle_class,
+                        segment=segment_id,
+                        worksheet=sheet.name,
+                        source_file=source_file,
+                    )
+                    sync_obs_movement(obs)
+                    observations.append(obs)
+                continue
+
+            if not val_col:
+                continue
+            value = _dec(row.get(val_col))
+            if value is None:
+                continue
+            movement = sheet_direction
+            obs = Observation(
+                obs_timestamp=ts,
+                metric="Volume Count",
+                value=value,
+                movement=movement,
+                direction=sheet_direction,
+                vehicle_class=sheet_vehicle_class,
+                segment=segment_id,
+                worksheet=sheet.name,
+                source_file=source_file,
+            )
+            sync_obs_movement(obs)
+            observations.append(obs)
+
+        return observations

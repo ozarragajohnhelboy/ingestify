@@ -11,6 +11,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.ingest.file_roles import deliverable_extension_error
+
 from app.config import get_settings
 from app.db import get_db
 from app.rate_limit import limiter
@@ -132,10 +134,22 @@ class DeliverableDuplicateHashCheckRequest(BaseModel):
     items: list[DeliverableDuplicateHashItem] = Field(default_factory=list)
 
 
+def _parse_fallback_flag(value: str) -> bool:
+    text = (value or "").strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return settings.deliverable_fallback_as_supporting_file
+
+
 async def _read_upload_file(upload: UploadFile) -> tuple[str, bytes]:
     filename = (upload.filename or "").strip()
     if not filename:
         raise HTTPException(status_code=400, detail="Each upload must include a filename.")
+    ext_error = deliverable_extension_error(filename)
+    if ext_error:
+        raise HTTPException(status_code=400, detail=ext_error)
     payload = await upload.read()
     if not payload:
         raise HTTPException(status_code=400, detail=f"{filename} is empty.")
@@ -164,6 +178,7 @@ async def detect_deliverable_files(
     project_code: Annotated[str, Form()] = "",
     location_id: Annotated[str, Form()] = "",
     extractor_hints: Annotated[str, Form()] = "",
+    fallback_as_supporting_file: Annotated[str, Form()] = "",
 ) -> DeliverableDetectResponse:
     """Parse deliverable files and infer metadata for the upload queue."""
     if not files:
@@ -208,6 +223,7 @@ async def detect_deliverable_files(
             project_code=project,
             files=payloads,
             extractor_hints=parsed_hints or None,
+            fallback_as_supporting_file=_parse_fallback_flag(fallback_as_supporting_file),
         )
 
     # Keep the event loop free — openpyxl/matching must not freeze the API worker.
@@ -324,6 +340,7 @@ async def upload_deliverable_files(
     deliv_type_name: Annotated[str, Form()] = "",
     file_overrides: Annotated[str, Form()] = "",
     parent_trans_id: Annotated[str, Form()] = "",
+    fallback_as_supporting_file: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> DeliverableUploadResponse:
     """Parse deliverable files and load into count-data star schema.
@@ -386,6 +403,7 @@ async def upload_deliverable_files(
             deliv_type_name=deliv_type_name.strip() or None,
             file_overrides=per_file_overrides or None,
             parent_trans_id=parent_trans_id.strip() or None,
+            fallback_as_supporting_file=_parse_fallback_flag(fallback_as_supporting_file),
         )
     except HTTPException:
         db.rollback()

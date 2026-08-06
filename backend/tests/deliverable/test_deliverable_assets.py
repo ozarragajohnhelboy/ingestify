@@ -271,8 +271,34 @@ def test_plot_deliverable_skips_embedded_images_for_asset_uploads(monkeypatch) -
         files=[("site_photo.jpg", b"fake-image-bytes")],
         created_by="tester",
         request_id="req-asset-only",
+        fallback_as_supporting_file=False,
     )
 
     assert call_order == []
     assert rows[0]["ok"] is True
     assert rows[0]["file_role"] == "asset"
+
+
+def test_plot_deliverable_rejects_store_as_asset_primary_when_fallback_disabled(monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(
+        deliverable_store,
+        "ensure_deliv_proj_id",
+        lambda *_a, **_k: uuid.uuid4(),
+    )
+    db = MagicMock()
+    db.scalars.return_value.first.return_value = None
+
+    with pytest.raises(HTTPException) as exc_info:
+        deliverable_store.plot_deliverable_files(
+            db,
+            project_code="26-470016",
+            files=[("unknown.xlsx", b"PK\x03\x04")],
+            created_by="tester",
+            request_id="req-fallback-off",
+            fallback_as_supporting_file=False,
+            file_overrides=[{"store_as_asset": True, "file_role": "asset"}],
+        )
+
+    assert "unknown" in str(exc_info.value.detail).lower()
