@@ -298,13 +298,20 @@ def _collect_mc_preupload_volume_format_errors(
     *,
     is_two_tube: bool,
 ) -> list[str]:
-    """Structural MetroCount volume format markers (Event List Report for standard TXT)."""
+    """Structural MetroCount volume format markers (Event List / Site / Input A for standard TXT)."""
     if is_two_tube:
         return []
+    errors: list[str] = []
     lower_text = "\n".join(non_empty_lines).lower()
     if "event list report" not in lower_text:
-        return ["Missing Event List Report header"]
-    return []
+        errors.append("Missing Event List Report header")
+    # Required metadata rows — previously only checked in validate_mc_upload_file (post),
+    # so batch pre-upload accepted files that later fail or ingest without Site (REG26).
+    if not any(line.lower().startswith("site:") for line in non_empty_lines):
+        errors.append("Missing Site header")
+    if not any(line.lower().startswith("input a:") for line in non_empty_lines):
+        errors.append("Missing Input A line")
+    return errors
 
 
 def _collect_mc_preupload_class_datetime_token_errors(non_empty_lines: list[str]) -> list[str]:
@@ -1346,7 +1353,20 @@ def validate_mc_preupload_file(
         return deduped_errors, kind
 
     if not parsed:
-        add_error("File could not be parsed for pre-upload validation")
+        # Class/volume with recognizable structure but no countable rows — surface as missing data,
+        # not a generic parse failure (REG26: required row / empty body).
+        if kind == _KIND_CLASS and not deduped_errors:
+            has_begin = any(line.startswith("*BEGIN") for line in non_empty)
+            has_class = any(line.startswith("*CLASS") for line in non_empty)
+            has_end = any(line.startswith("*END") for line in non_empty)
+            if has_begin and has_class and has_end:
+                add_error("File has no data rows for upload")
+            else:
+                add_error("File could not be parsed for pre-upload validation")
+        elif kind == _KIND_VOLUME and not deduped_errors:
+            add_error("File has no data rows for upload")
+        else:
+            add_error("File could not be parsed for pre-upload validation")
         return deduped_errors, kind
 
     parsed_rows = list(parsed.get("rows") or [])
