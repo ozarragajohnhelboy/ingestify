@@ -65,10 +65,12 @@ export function friendlyUploadFailure(rawMessage, err) {
 
   if (
     code === "NETWORK_RETRY_TIMEOUT" ||
-    msg.includes("unavailable for 5 minutes")
+    msg.includes("unavailable for 5 minutes") ||
+    msg.includes("unavailable for 60 seconds") ||
+    msg.includes("network connection unavailable for")
   ) {
     return {
-      summary: "No network connection for 5 minutes. Use Retry when your connection is back.",
+      summary: "No network connection during the reconnect wait. Use Retry when your connection is back.",
       technical: raw,
     };
   }

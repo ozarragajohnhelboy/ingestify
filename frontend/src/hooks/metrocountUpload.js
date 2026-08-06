@@ -13,7 +13,9 @@ import {
 } from "../lib/uploadConstants.js";
 import { newRequestId } from "../lib/executeResumableUpload.js";
 import { processMetrocountBulk } from "../api/metrocount.js";
-import { friendlyTopLevelApiError, isRetryableUploadTimeoutError } from "../lib/uploadErrors.js";
+import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
+import { isRetryableNetworkError, isNetworkInterruptionError } from "../lib/networkRetry.js";
+import { probeInternetConnectivity, startUploadConnectivityWatch } from "../lib/connectivityProbe.js";
 
 const CLASS_MOVEMENT_PAIR_OPTIONS = new Set(["NT/ST", "ST/NT", "ET/WT", "WT/ET"]);
 const VOLUME_MOVEMENT_OPTIONS = new Set(["NT", "ST", "ET", "WT"]);
@@ -202,34 +204,151 @@ function buildMetrocountRetryQueue(txtItems, errorItems, projectId, projectIdNot
     }));
 }
 
-function shouldFlagMetrocountNetworkIssue(err, errorItem = null) {
-  if (isLikelyNetworkError(err)) return true;
-  if (errorItem && isRetryableUploadTimeoutError(errorItem)) return true;
-  return false;
-}
-
 function delay(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+function isMetrocountNetworkRetryable(err) {
+  if (isRetryAbortError(err)) return false;
+  if (isLikelyNetworkError(err) || isRetryableNetworkError(err)) return true;
+  const code = String(err?.code || "").toUpperCase();
+  const name = String(err?.name || "");
+  return (
+    code === "ERR_CANCELED"
+    || code === "ABORT_ERR"
+    || name === "CanceledError"
+    || name === "AbortError"
+    || err?.retryable === true
+  );
+}
+
+function networkLostError(message = "Network connection lost during MetroCount upload.") {
+  const err = new Error(message);
+  err.code = "ERR_NETWORK";
+  err.retryable = true;
+  return err;
+}
+
+function isBackendConnectivityFailureMessage(message) {
+  const text = String(message || "").toLowerCase();
+  if (!text) return false;
+  return (
+    text.includes("connection refused")
+    || text.includes("could not connect to server")
+    || text.includes("connection to server at")
+    || text.includes("connection reset")
+    || text.includes("network is unreachable")
+    || text.includes("server closed the connection unexpectedly")
+    || text.includes("could not translate host name")
+    || text.includes("temporary failure in name resolution")
+    || text.includes("timeout expired")
+  );
+}
+
+function bulkHasConnectivityFailure(bulkResult) {
+  const rows = Array.isArray(bulkResult?.files) ? bulkResult.files : [];
+  return rows.some((row) => isBackendConnectivityFailureMessage(row?.error));
+}
+
+/**
+ * Run MetroCount bulk ingest, pausing up to the shared reconnect window on outages.
+ * Shows the reconnect banner immediately when connectivity drops (including LAN unplug
+ * where navigator.onLine stays true) by aborting the hung request and probing /api/health.
+ */
+async function processMetrocountBulkResilient(
+  files,
+  projectRef,
+  requestId,
+  movementOverride,
+  options,
+  { onNetworkWaiting, shouldAbort } = {},
+) {
+  if (typeof shouldAbort === "function" && shouldAbort()) {
+    const abortErr = new Error("MetroCount upload retry requested.");
+    abortErr.code = "MC_RETRY_ABORT";
+    throw abortErr;
+  }
+  if (!(await probeInternetConnectivity(900))) {
+    onNetworkWaiting?.({ waiting: true, remainingMs: 0 });
+    throw networkLostError("No network connection.");
+  }
+
+  const attemptController = new AbortController();
+
+  const markLostAndAbort = () => {
+    onNetworkWaiting?.({ waiting: true, remainingMs: 0 });
+    try {
+      attemptController.abort();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const onOffline = () => markLostAndAbort();
+  window.addEventListener("offline", onOffline);
+
+  const stopConnectivityWatch = startUploadConnectivityWatch({
+    onLost: markLostAndAbort,
+    intervalMs: 700,
+    probeTimeoutMs: 900,
+    failuresBeforeLost: 1,
+  });
+
+  try {
+    const bulk = await processMetrocountBulk(files, projectRef, requestId, movementOverride, {
+      ...options,
+      maxAttempts: 1,
+      signal: attemptController.signal,
+    });
+    if (bulkHasConnectivityFailure(bulk)) {
+      throw networkLostError("Upload backend temporarily unreachable.");
+    }
+    return bulk;
+  } catch (err) {
+    if (isRetryAbortError(err)) throw err;
+    if (
+      attemptController.signal.aborted
+      || String(err?.code || "").toUpperCase() === "ERR_CANCELED"
+      || err?.name === "CanceledError"
+      || err?.name === "AbortError"
+      || isMetrocountNetworkRetryable(err)
+      || isNetworkInterruptionError(err)
+    ) {
+      throw networkLostError();
+    }
+    throw err;
+  } finally {
+    stopConnectivityWatch();
+    window.removeEventListener("offline", onOffline);
+    onNetworkWaiting?.({ waiting: false, remainingMs: 0 });
+  }
+}
+
 function isLikelyNetworkError(err) {
   if (!err) return false;
+  if (err?.code === "NETWORK_RETRY_TIMEOUT") return true;
   const status = Number(err?.response?.status || 0);
   if (status > 0) return false;
   const code = String(err?.code || "").toUpperCase();
   const message = String(err?.message || "").toLowerCase();
-  if (code === "ERR_NETWORK" || code === "ECONNABORTED") return true;
+  if (code === "ERR_NETWORK" || code === "ECONNABORTED" || code === "ERR_CANCELED") return true;
   return (
     message.includes("network error")
     || message.includes("failed to fetch")
     || message.includes("load failed")
     || message.includes("offline")
     || message.includes("timeout")
+    || message.includes("network connection unavailable")
+    || message.includes("no network connection")
   );
 }
 
 function isRetryAbortError(err) {
   return String(err?.code || "") === "MC_RETRY_ABORT";
+}
+
+function isNetworkRetryTimeoutError(err) {
+  return String(err?.code || "") === "NETWORK_RETRY_TIMEOUT";
 }
 
 function createMetrocountPhaseState() {
@@ -745,9 +864,21 @@ export async function uploadMetrocountQueue({
       throw abortErr;
     }
   };
-  const setNetworkIssue = (active) => {
+  const setNetworkIssue = (active, remainingMs = null, { force = false } = {}) => {
     if (typeof onNetworkIssueChange === "function") {
-      onNetworkIssueChange(Boolean(active));
+      onNetworkIssueChange(Boolean(active), remainingMs, { force });
+    }
+  };
+  const waitingWorkers = new Set();
+  const makeNetworkWaitingHandler = (workerKey) => ({ waiting, remainingMs } = {}) => {
+    if (waiting) {
+      waitingWorkers.add(workerKey);
+      setNetworkIssue(true, remainingMs ?? null);
+      return;
+    }
+    waitingWorkers.delete(workerKey);
+    if (waitingWorkers.size === 0) {
+      setNetworkIssue(false, remainingMs ?? null);
     }
   };
   const finishLoading = () => {
@@ -797,6 +928,7 @@ export async function uploadMetrocountQueue({
   setUploadProgress(null);
   const txtItems = metrocountPlan.tasks;
   const skipped = [...metrocountPlan.skipped, ...(userSkippedExisting || [])];
+  let uploadInterrupted = false;
   const totalBytes = txtItems.reduce((acc, item) => acc + item.file.size, 0);
   let doneBytes = 0;
   const completedItems = new Set();
@@ -906,17 +1038,21 @@ export async function uploadMetrocountQueue({
 
         const task = groupTasks[at];
         const files = task.items.map((item) => item.file);
+        const batchWaitKey = `batch:${at}`;
         try {
           throwIfAborted();
           for (const item of task.items) markItemReading(item, 20);
-          const bulk = await processMetrocountBulk(
+          const bulk = await processMetrocountBulkResilient(
             files,
             projectRef,
             requestId,
             task.movementOverride,
             { forceNewVersion },
+            {
+              shouldAbort,
+              onNetworkWaiting: makeNetworkWaitingHandler(batchWaitKey),
+            },
           );
-          setNetworkIssue(false);
           for (const item of task.items) markItemProcessing(item, 90);
           const byFileName = bulkRowByFileName(Array.isArray(bulk?.files) ? bulk.files : []);
           for (const item of task.items) {
@@ -934,19 +1070,46 @@ export async function uploadMetrocountQueue({
           }
         } catch (batchErr) {
           if (isRetryAbortError(batchErr)) throw batchErr;
-          if (shouldFlagMetrocountNetworkIssue(batchErr)) setNetworkIssue(true);
+          if (isMetrocountNetworkRetryable(batchErr) || isNetworkInterruptionError(batchErr)) {
+            throw batchErr;
+          }
+          // The shared reconnect window already expired for this batch.
+          // Do not start a fresh per-file reconnect window, or users see a
+          // redundant second 1-minute countdown before final file results.
+          if (isNetworkRetryTimeoutError(batchErr)) {
+            const { summary, technical } = friendlyTopLevelApiError(batchErr, requestId);
+            for (const item of task.items) {
+              errorItems.push({
+                path: item.fileName || item.file.name,
+                projectId: displayProjectId,
+                summary,
+                technical,
+                kind: String(item.predictedKind || "").toLowerCase(),
+                source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
+              });
+              markItemDone(item);
+            }
+            continue;
+          }
+          // Don't flip the network banner here — it isn't tied to a waitingWorkers
+          // key, so nothing would ever clear it. Per-item retries below signal
+          // their own waiting state via makeNetworkWaitingHandler.
           for (const item of task.items) {
+            const singleWaitKey = `single:${at}:${itemProgressKey(item)}`;
             try {
               throwIfAborted();
               markItemReading(item, 20);
-              const single = await processMetrocountBulk(
+              const single = await processMetrocountBulkResilient(
                 [item.file],
                 projectRef,
                 requestId,
                 task.movementOverride,
                 { forceNewVersion },
+                {
+                  shouldAbort,
+                  onNetworkWaiting: makeNetworkWaitingHandler(singleWaitKey),
+                },
               );
-              setNetworkIssue(false);
               markItemProcessing(item, 90);
               const row = Array.isArray(single?.files) ? single.files[0] : null;
               applyMetrocountBulkRow(
@@ -970,7 +1133,8 @@ export async function uploadMetrocountQueue({
                 kind: String(item.predictedKind || "").toLowerCase(),
                 source_format: String(getExtension(item.fileName || item.file.name) || "").replace(".", ""),
               };
-              if (shouldFlagMetrocountNetworkIssue(parsedErr, failedItem)) setNetworkIssue(true);
+              // Giving up on this item (retry window already exhausted inside
+              // processMetrocountBulkResilient) — do not re-activate the banner here.
               errorItems.push(failedItem);
             } finally {
               markItemDone(item);
@@ -1013,11 +1177,24 @@ export async function uploadMetrocountQueue({
     if (isRetryAbortError(err)) {
       return { aborted: true };
     }
-    if (shouldFlagMetrocountNetworkIssue(err)) setNetworkIssue(true);
+    if (isMetrocountNetworkRetryable(err) || isNetworkInterruptionError(err)) {
+      uploadInterrupted = true;
+      setNetworkIssue(true);
+      const interruptionSummary = "Network interruption detected. Upload incomplete or failed. Please re-upload the file(s).";
+      setRetryQueue([]);
+      setResult(null);
+      setBannerAlert({ summary: interruptionSummary });
+      return { aborted: false, interrupted: true };
+    }
+    // Terminal failure for the whole queue — show it now rather than leaving
+    // a stray "waiting to reconnect" banner with nothing left to clear it.
     const { summary, technical } = friendlyTopLevelApiError(err, requestId);
     setBannerAlert({ summary, technical });
     return { aborted: false };
   } finally {
     finishLoading();
+    if (!uploadInterrupted) {
+      setNetworkIssue(false);
+    }
   }
 }

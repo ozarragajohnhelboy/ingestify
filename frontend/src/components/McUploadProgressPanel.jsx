@@ -1,4 +1,6 @@
-import { formatUploadCountdown, METROCOUNT_NETWORK_WAIT_TIMEOUT_MS } from "../lib/uploadTimeouts.js";
+function networkRetryActive(u) {
+  return Boolean(u.networkInterruptionActive ?? u.networkRetryActive ?? u.metrocountNetworkIssueActive);
+}
 
 export default function McUploadProgressPanel({
   u,
@@ -7,8 +9,9 @@ export default function McUploadProgressPanel({
   uploadProgressLabel,
   useSegmentedUploadProgress,
 }) {
-  const showNetwork = u.isMetrocountUpload && u.metrocountNetworkIssueActive;
+  const showNetwork = networkRetryActive(u);
   const showProgress = Boolean(u.uploadProgress?.total > 0);
+
   if (!showNetwork && !showProgress) return null;
 
   return (
@@ -30,33 +33,11 @@ export default function McUploadProgressPanel({
           >
             <p>Network issue encountered.</p>
             <p className={`mt-1 tabular-nums ${u.d ? "text-amber-200/90" : "text-amber-700"}`}>
-              {u.metrocountNetworkRetryReady ? (
-                "Wait complete — you can retry now."
-              ) : (
-                <>
-                  Retry available in{" "}
-                  <span className="font-bold">
-                    {formatUploadCountdown(
-                      u.metrocountNetworkWaitRemainingMs ?? METROCOUNT_NETWORK_WAIT_TIMEOUT_MS,
-                    )}
-                  </span>
-                </>
-              )}
+              {u.uploadWaitingForReconnect
+                ? "Upload is disabled until your internet connection is restored. Reconnect, then upload again."
+                : "Connection restored. You can upload again."}
             </p>
           </div>
-          {u.metrocountNetworkRetryReady ? (
-            <button
-              type="button"
-              onClick={u.onRetryMetrocountAfterNetworkTimeout}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                u.d
-                  ? "border-amber-400/70 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30"
-                  : "border-amber-400 bg-amber-100 text-amber-800 hover:bg-amber-200"
-              }`}
-            >
-              Retry MetroCount upload
-            </button>
-          ) : null}
         </div>
       ) : null}
 

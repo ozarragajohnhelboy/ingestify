@@ -1,4 +1,4 @@
-﻿import { Fragment } from "react";
+import { Fragment } from "react";
 import { BtDbValidationPanel } from "./BtDbValidation.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { TrjDbValidationPanel } from "./TrjDbValidation.jsx";
@@ -1538,7 +1538,7 @@ export default function RawUploadWorkspace({
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    disabled={!u.canUpload}
+                    disabled={!u.canUpload || u.uploadWaitingForReconnect}
                     onClick={
                       u.isTrjUpload
                         ? onRequestTrjProcess
@@ -1557,6 +1557,11 @@ export default function RawUploadWorkspace({
                       u.isTrjUpload ? "Process" : "Upload"
                     )}
                   </button>
+                  {u.uploadWaitingForReconnect ? (
+                    <p className={`text-xs ${u.theme.textMuted}`}>
+                      Upload is disabled until your internet connection is restored.
+                    </p>
+                  ) : null}
                   {u.isTrjUpload && u.loading && (
                     <button
                       type="button"
@@ -1598,7 +1603,12 @@ export default function RawUploadWorkspace({
                     Retry will be available once the network connection is restored.
                   </p>
                 )}
-                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && (
+                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && !u.networkRetryReady && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Connection restored — upload will resume automatically.
+                  </p>
+                )}
+                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && u.networkRetryReady && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Use Retry to stop the interrupted run and start a new TRJ process from zero.
                   </p>
@@ -1807,7 +1817,7 @@ export default function RawUploadWorkspace({
           ) : null}
         </section>
 
-        {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
+        {!isUnifiedAnalyticsTab && !u.loading && u.result && !u.networkInterruptionActive && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <div className="flex items-center justify-between gap-3">
               {u.isMetrocountUpload ? (
@@ -1843,7 +1853,7 @@ export default function RawUploadWorkspace({
               </p>
             )}
 
-            {u.isDeliverableUpload && u.result.registered?.length > 0 && (
+            {u.isDeliverableUpload && u.result?.registered?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
                   {u.result.registered.length === 1
@@ -1869,7 +1879,7 @@ export default function RawUploadWorkspace({
                 </ul>
               </div>
             )}
-            {u.isDeliverableUpload && u.result.parseErrors?.length > 0 && (
+            {u.isDeliverableUpload && u.result?.parseErrors?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">Parse failures</p>
                 <ul className="space-y-2 text-sm">
@@ -1884,7 +1894,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.result.uploaded?.length > 0 && !u.isMetrocountUpload && !u.isDeliverableUpload && (
+            {u.result?.uploaded?.length > 0 && !u.isMetrocountUpload && !u.isDeliverableUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
                   {u.isMetrocountUpload ? "Saved successfully" : "Uploaded file types"}
@@ -1898,7 +1908,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.isTrjUpload && u.result.ingest_summary && (
+            {u.isTrjUpload && u.result?.ingest_summary && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">TRJ DATABASE STATUS</p>
                 <p className={`text-sm ${u.theme.text}`}>{u.result.ingest_summary.message}</p>
@@ -2000,82 +2010,81 @@ export default function RawUploadWorkspace({
                   ) : null}
                   {/* Results / Analytics tab selector */}
                   <SegmentedTabs
-                    tabs={[
-                      { id: "results", label: "File Results" },
-                      {
-                        id: "analytics",
-                        label: "Analytics",
-                        disabled: !showAnalytics,
-                      },
-                    ]}
-                    activeId={mcResultTab}
-                    onChange={setMcResultTab}
-                    d={u.d}
-                  />
+                        tabs={[
+                          { id: "results", label: "File Results" },
+                          {
+                            id: "analytics",
+                            label: "Analytics",
+                            disabled: !showAnalytics,
+                          },
+                        ]}
+                        activeId={mcResultTab}
+                        onChange={setMcResultTab}
+                        d={u.d}
+                      />
+                      {/* ── Results tab ─────────────────────────────────────── */}
+                      {mcResultTab === "results" && (
+                        <div className="space-y-3">
+                          {/* Summary bar */}
+                          <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                            <div className="flex items-center gap-2">
+                              <span className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>
+                                File Results
+                              </span>
+                              <span className={`text-[11px] rounded-full border px-2 py-0.5 ${u.theme.textMuted}`}>
+                                {metrocountResultRows.length} file{metrocountResultRows.length === 1 ? "" : "s"}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {u.retryQueue.length > 0 ? (
+                                <button
+                                  type="button"
+                                  disabled={!u.canRetryFailed}
+                                  onClick={u.onRetryFailed}
+                                  className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-sm transition-all duration-200 ${
+                                    u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
+                                  }`}
+                                >
+                                  {u.loading ? (
+                                    <>
+                                      <Spinner size={14} />
+                                      Re-uploading…
+                                    </>
+                                  ) : (
+                                    `Re-upload failed (${u.retryQueue.length})`
+                                  )}
+                                </button>
+                              ) : null}
+                              {(() => {
+                                const failed = metrocountResultRows.filter((r) => r.isFailed).length;
+                                const withWarnings = metrocountResultRows.filter(
+                                  (r) => !r.isFailed && (r.validation?.status === "warning" || r.validation?.status === "error"),
+                                ).length;
+                                const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
+                                return (
+                                  <>
+                                    {passed > 0 && (
+                                      <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-emerald-600/50 text-emerald-300 bg-emerald-950/30" : "border-emerald-300 text-emerald-700 bg-emerald-50"}`}>
+                                        {passed} passed
+                                      </span>
+                                    )}
+                                    {withWarnings > 0 && (
+                                      <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-amber-600/50 text-amber-300 bg-amber-950/30" : "border-amber-300 text-amber-700 bg-amber-50"}`}>
+                                        {withWarnings} warning{withWarnings === 1 ? "" : "s"}
+                                      </span>
+                                    )}
+                                    {failed > 0 && (
+                                      <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-red-600/50 text-red-300 bg-red-950/30" : "border-red-300 text-red-700 bg-red-50"}`}>
+                                        {failed} error{failed === 1 ? "" : "s"}
+                                      </span>
+                                    )}
+                                  </>
+                                );
+                              })()}
+                            </div>
+                          </div>
 
-                  {/* ── Results tab ─────────────────────────────────────── */}
-                  {mcResultTab === "results" && (
-                    <div className="space-y-3">
-                      {/* Summary bar */}
-                      <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
-                        <div className="flex items-center gap-2">
-                          <span className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>
-                            File Results
-                          </span>
-                          <span className={`text-[11px] rounded-full border px-2 py-0.5 ${u.theme.textMuted}`}>
-                            {metrocountResultRows.length} file{metrocountResultRows.length === 1 ? "" : "s"}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {u.retryQueue.length > 0 ? (
-                            <button
-                              type="button"
-                              disabled={!u.canRetryFailed}
-                              onClick={u.onRetryFailed}
-                              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-sm transition-all duration-200 ${
-                                u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
-                              }`}
-                            >
-                              {u.loading ? (
-                                <>
-                                  <Spinner size={14} />
-                                  Re-uploading…
-                                </>
-                              ) : (
-                                `Re-upload failed (${u.retryQueue.length})`
-                              )}
-                            </button>
-                          ) : null}
-                          {(() => {
-                            const failed = metrocountResultRows.filter((r) => r.isFailed).length;
-                            const withWarnings = metrocountResultRows.filter(
-                              (r) => !r.isFailed && (r.validation?.status === "warning" || r.validation?.status === "error"),
-                            ).length;
-                            const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
-                            return (
-                              <>
-                                {passed > 0 && (
-                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-emerald-600/50 text-emerald-300 bg-emerald-950/30" : "border-emerald-300 text-emerald-700 bg-emerald-50"}`}>
-                                    {passed} passed
-                                  </span>
-                                )}
-                                {withWarnings > 0 && (
-                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-amber-600/50 text-amber-300 bg-amber-950/30" : "border-amber-300 text-amber-700 bg-amber-50"}`}>
-                                    {withWarnings} warning{withWarnings === 1 ? "" : "s"}
-                                  </span>
-                                )}
-                                {failed > 0 && (
-                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-red-600/50 text-red-300 bg-red-950/30" : "border-red-300 text-red-700 bg-red-50"}`}>
-                                    {failed} error{failed === 1 ? "" : "s"}
-                                  </span>
-                                )}
-                              </>
-                            );
-                          })()}
-                        </div>
-                      </div>
-
-                      {/* Per-file cards — scrollable panel */}
+                          {/* Per-file cards — scrollable panel */}
                       <div className={`space-y-4 mc-results-scroll ${u.d ? "mc-results-scroll--dark" : "mc-results-scroll--light"}`}>
                         {metrocountResultRows.map((row) => {
                           const hasValidationIssue = row.validation?.status === "warning" || row.validation?.status === "error";
@@ -2271,15 +2280,15 @@ export default function RawUploadWorkspace({
                     </div>
                   )}
 
-                  {/* ── Analytics tab ──────────────────────────────────── */}
-                  {showAnalytics && mcResultTab === "analytics" && (
-                    <McAnalytics analyticsRows={analyticsRows} d={u.d} />
-                  )}
+                      {/* ── Analytics tab ──────────────────────────────────── */}
+                      {showAnalytics && mcResultTab === "analytics" && (
+                        <McAnalytics analyticsRows={analyticsRows} d={u.d} />
+                      )}
                 </div>
               );
             })()}
 
-            {!u.isTrjUpload && !u.isMetrocountUpload && u.result.skipped?.length > 0 && (
+            {!u.isTrjUpload && !u.isMetrocountUpload && u.result?.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
                 <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
@@ -2290,7 +2299,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {(u.result.errorItems?.length ?? 0) > 0 && !u.isMetrocountUpload && (
+            {(u.result?.errorItems?.length ?? 0) > 0 && !u.isMetrocountUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-1">Could not upload</p>
                 <p className={`text-xs mb-3 leading-relaxed ${u.theme.textSub}`}>
