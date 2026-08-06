@@ -68,6 +68,7 @@ def test_vehicle_type_code_from_worksheet_data_tabs():
 def test_vehicle_type_code_from_worksheet_bare_mode_tabs():
     """Dallas-style peds/bikes tabs are named Pedestrian / Bikes / Scooter, not Data - …"""
     assert vehicle_type_code_from_worksheet("Pedestrian") == "BT-PEDS"
+    assert vehicle_type_code_from_worksheet("Car") == "BT-CARS"
     assert vehicle_type_code_from_worksheet("Bikes") == "BT-BIKES"
     assert vehicle_type_code_from_worksheet("Motorized Scooter (XWALK)") == "BT-SCOOTER"
     assert vehicle_type_code_from_worksheet("Motorized Scooter (TMC)") == "BT-SCOOTER"

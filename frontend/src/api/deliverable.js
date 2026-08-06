@@ -27,7 +27,12 @@ export async function fetchDeliverableDimensions(requestId) {
  */
 export async function detectDeliverableFiles(
   files,
-  { project_code = "", location_id = "", extractor_hints = [] } = {},
+  {
+    project_code = "",
+    location_id = "",
+    extractor_hints = [],
+    fallback_as_supporting_file = false,
+  } = {},
   requestId,
   options = {}
 ) {
@@ -41,6 +46,7 @@ export async function detectDeliverableFiles(
   if (extractor_hints.length) {
     form.append("extractor_hints", JSON.stringify(extractor_hints));
   }
+  form.append("fallback_as_supporting_file", fallback_as_supporting_file ? "1" : "0");
   for (const file of files) {
     form.append("files", file, file.name);
   }
@@ -91,7 +97,12 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
  * @param {string | undefined} requestId
  */
 export async function uploadDeliverableFiles(files, options = {}, requestId, uploadOptions = {}) {
-  const { project_code = "", location_id = "", file_overrides = [] } = options;
+  const {
+    project_code = "",
+    location_id = "",
+    file_overrides = [],
+    fallback_as_supporting_file = false,
+  } = options;
   const { onUploadProgress } = uploadOptions;
   const form = new FormData();
   if (project_code.trim()) {
@@ -101,6 +112,7 @@ export async function uploadDeliverableFiles(files, options = {}, requestId, upl
     form.append("location_id", location_id.trim());
   }
   form.append("file_overrides", JSON.stringify(file_overrides));
+  form.append("fallback_as_supporting_file", fallback_as_supporting_file ? "1" : "0");
   for (const file of files) {
     form.append("files", file, file.name);
   }

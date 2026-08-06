@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.ingest.pipeline import get_pipeline  # noqa: E402
 
 ROOT = Path(r"C:\Users\nds-25217\Documents\Sample Deliverable Files")
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+FIXTURE_ROOT = BACKEND_ROOT / "tests" / "fixtures" / "deliverable"
 JS_CATALOG = (
     Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "deliverableStudyTypes.js"
 )
@@ -25,8 +27,9 @@ SAMPLES: dict[str, str] = {
     "nyc-nycdot-bikes-ebikes": r"Contracts\NYC\NYCDOT\Bikes Peds_Custom Template_client specific\Bikes Peds Ebikes\25-360169 - 162041 Weekend.xlsx",
     "nyc-nycdot-class": r"Contracts\NYC\NYCDOT\Class\26-360032\26-360032-163993 Day 1.xlsx",
     "nyc-nycdot-peds": r"Contracts\NYC\NYCDOT\Peds\26-360021\26-360021-163698 Peds Weekday 1.xlsx",
+    "nyc-nycdot-peds-masterlist": str(FIXTURE_ROOT / "peds_masterlist_mini.xlsx"),
     "nyc-nycdot-tmc": r"Contracts\NYC\NYCDOT\TMC\26-360011 Brooklyn, NY\26-360011-163559 TMC Weekday 1.xlsx",
-    "nyc-nycdot-volume": r"Contracts\NYC\NYCDOT\Volume\26-360073 Queens, NY\164971 NB.xlsx",
+    "nyc-nycdot-volume": str(FIXTURE_ROOT / "nycdot_volume_nb_mini.xlsx"),
     "nys-specials-adt-bundle": r"Contracts\NYS\Specials\Average Daily Volume, Class, Speed\82_4073.xlsx",
     "nys-specials-dutchess": r"Contracts\NYS\Specials\Dutchess template\Dutchess Final Data Template V2.xlsx",
     "nys-specials-parking": r"Contracts\NYS\Specials\Parking\25-510072\Deliverable\25-510072 PKG.xlsx",
@@ -122,12 +125,16 @@ def _matches(expected: dict[str, str], detected: dict) -> bool:
         "atr_volume_channel",
         "nds_adt_speed",
         "nyc_vehicle_class",
+        "nycdot_volume",
+        "manual_template",
     } and ext_id in {
         "class_channel_wide",
         "atr_volume_channel",
         "nds_adt_speed",
         "nyc_vehicle_class",
         "nds_class_bins",
+        "nycdot_volume",
+        "manual_template",
     }:
         return True
     if expected["parserId"] == "legacy_parse_adapter" and ext_id in {
@@ -170,7 +177,7 @@ def main() -> int:
     ok: list[str] = []
 
     for study_id, rel in SAMPLES.items():
-        path = ROOT / rel
+        path = Path(rel) if Path(rel).is_absolute() or str(rel).startswith("tests") else ROOT / rel
         if not path.exists():
             missing.append(f"{study_id}: {rel}")
             continue

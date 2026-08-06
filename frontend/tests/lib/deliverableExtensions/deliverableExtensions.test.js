@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import {
+  DELIVERABLE_ALLOWED_EXTENSIONS,
+  DELIVERABLE_FILE_ACCEPT,
+  deliverableExtensionError,
+  deliverableFileExtension,
+  isAllowedDeliverableExtension,
+} from "@/lib/deliverableExtensions.js";
+
+describe("deliverableExtensions", () => {
+  it("exports allowlist and accept string for file input", () => {
+    expect(DELIVERABLE_ALLOWED_EXTENSIONS).toContain(".xlsx");
+    expect(DELIVERABLE_ALLOWED_EXTENSIONS).toContain(".prn");
+    expect(DELIVERABLE_FILE_ACCEPT).toContain(".xlsx");
+  });
+
+  it("reads extension case-insensitively", () => {
+    expect(deliverableFileExtension("report.XLSX")).toBe(".xlsx");
+    expect(deliverableFileExtension("noext")).toBe("");
+    expect(deliverableFileExtension("")).toBe("");
+  });
+
+  it("accepts allowed extensions", () => {
+    expect(isAllowedDeliverableExtension("counts.csv")).toBe(true);
+    expect(isAllowedDeliverableExtension("photo.JPG")).toBe(true);
+    expect(isAllowedDeliverableExtension("malware.exe")).toBe(false);
+    expect(isAllowedDeliverableExtension("")).toBeFalsy();
+  });
+
+  it("returns user-facing extension errors", () => {
+    expect(deliverableExtensionError("")).toBe("Each file must have a filename.");
+    expect(deliverableExtensionError("good.xlsx")).toBeNull();
+    expect(deliverableExtensionError("bad.exe")).toMatch(/not allowed/i);
+    expect(deliverableExtensionError("bad.exe")).toContain("bad.exe");
+  });
+});

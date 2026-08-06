@@ -45,6 +45,13 @@ export const DELIVERABLE_UPLOAD_ENABLED = true;
  */
 export const DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED = true;
 
+/**
+ * When true, unmatched deliverables are stored as supporting files (tbl_deliv_assets).
+ * When false, uploads without a known parser/extractor are rejected; only worksheet-
+ * embedded images from successful primary parses are stored as assets.
+ */
+export const DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED = false;
+
 /** Deliverable tab inside Data Analytics Explorer. */
 export const DELIVERABLE_ANALYTICS_EXPLORER_ENABLED = false;
 

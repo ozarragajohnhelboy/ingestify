@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.bt.bt_parse import parse_location_index
 from app.count_data.lookups import ensure_deliv_loc_id, ensure_deliv_proj_id, normalize_location_index
 from app.deliverable.deliverable_types import ASSET_DELIV_TYPE_NAME, deliverable_type_catalog
-from app.ingest.file_roles import classify_file_role, content_type_for, file_ext
+from app.ingest.file_roles import classify_file_role, content_type_for, file_ext, is_allowed_deliverable_extension
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
 from app.ingest.upload_safety import safe_upload_error
@@ -32,10 +32,12 @@ DELIVERABLE_TYPE_NAMES = tuple(item["deliv_type_name"] for item in deliverable_t
 _EMBEDDED_IMAGE_BUDGET_SEC = 45
 
 # Hard caps for queue validation — wrong study types must fail fast, not thrash the host.
-_DETECT_MAX_FILE_BYTES = 100 * 1024 * 1024
+_DETECT_MAX_FILE_BYTES = 50 * 1024 * 1024
 _DETECT_FILE_TIMEOUT_SEC = 45
 # Below this, a ranked parser is unlikely to produce usable count rows → supporting file.
 _USABLE_COUNT_CONFIDENCE = 0.5
+
+UNKNOWN_DELIVERABLE_PARSE_ERROR = "This deliverable type is unknown or cannot be parsed."
 
 # When the UI study type maps to one parser, try related parsers too (same file family).
 # legacy_parse_adapter is never used as an automatic fallback.
@@ -197,6 +199,7 @@ def _apply_upload_scope_to_row(
     scope_proj_id: uuid.UUID | None,
     scope_loc_id: uuid.UUID | None,
     resolved_location: str | None,
+    project_code_hint: str | None = None,
 ) -> dict[str, Any]:
     if resolved_location and not str(row.get("location_index") or "").strip():
         row["location_index"] = resolved_location
@@ -204,6 +207,8 @@ def _apply_upload_scope_to_row(
         row["project_id"] = str(scope_proj_id)
     if scope_loc_id and not row.get("loc_id"):
         row["loc_id"] = str(scope_loc_id)
+    if project_code_hint and not row.get("project_code"):
+        row["project_code"] = parse_project_code(project_code_hint)
     return row
 
 
@@ -324,6 +329,7 @@ def detect_deliverable_files(
     project_code: str | None,
     files: list[tuple[str, bytes]],
     extractor_hints: list[str | list[str] | None] | None = None,
+    fallback_as_supporting_file: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Infer parser/type metadata for the upload queue. DB is optional (hash lookup only).
 
@@ -336,7 +342,46 @@ def detect_deliverable_files(
 
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 
+    from app.config import get_settings
+
+    allow_supporting_fallback = (
+        fallback_as_supporting_file
+        if fallback_as_supporting_file is not None
+        else get_settings().deliverable_fallback_as_supporting_file
+    )
+
     pipeline = get_pipeline(reload=False)
+
+    def _reject_unparsed_detect_row(
+        name: str,
+        payload: bytes,
+        *,
+        file_hash: str = "",
+        existing_count: int = 0,
+        project_code_hint: str | None = None,
+        error: str | None = None,
+        detect_note: str | None = None,
+        candidates: list | None = None,
+    ) -> dict[str, Any]:
+        row: dict[str, Any] = {
+            "uploaded_filename": name,
+            "size_bytes": len(payload),
+            "ok": False,
+            "file_role": "primary",
+            "deliv_type_name": None,
+            "parsed_format": file_ext(name) or "unknown",
+            "extractor_id": None,
+            "file_hash_sha256": file_hash or None,
+            "existing_count": existing_count,
+            "is_previously_uploaded": existing_count > 0,
+            "project_code": parse_project_code(project_code_hint or name),
+            "error": error or UNKNOWN_DELIVERABLE_PARSE_ERROR,
+        }
+        if detect_note:
+            row["detect_note"] = detect_note
+        if candidates:
+            row["candidates"] = candidates
+        return row
 
     def _detect_one(index: int, filename: str, payload: bytes) -> dict[str, Any]:
         name = str(filename or "").strip()
@@ -354,6 +399,13 @@ def detect_deliverable_files(
                     "Choose the correct study type and upload directly, or split the file."
                 ),
             }
+        if not is_allowed_deliverable_extension(name):
+            return _reject_unparsed_detect_row(
+                name,
+                payload,
+                error=f"{name}: file type is not allowed for deliverable upload.",
+                project_code_hint=project_code,
+            )
         # Hash only when a DB session is available for duplicate lookup.
         file_hash = _file_sha256_hex(payload) if db is not None else ""
         existing_count = _existing_hash_count(db, file_hash) if db is not None and file_hash else 0
@@ -361,6 +413,14 @@ def detect_deliverable_files(
         # Study types that store worksheets as supporting files (no count extraction).
         hint_values = hint_parser if isinstance(hint_parser, list) else [hint_parser]
         if any(str(value or "").strip() == "project_asset" for value in hint_values):
+            if not allow_supporting_fallback:
+                return _reject_unparsed_detect_row(
+                    name,
+                    payload,
+                    file_hash=file_hash,
+                    existing_count=existing_count,
+                    project_code_hint=project_code,
+                )
             return _supporting_file_detect_row(
                 name=name,
                 payload=payload,
@@ -371,6 +431,14 @@ def detect_deliverable_files(
             )
         role = classify_file_role(name)
         if role == "asset":
+            if not allow_supporting_fallback:
+                return _reject_unparsed_detect_row(
+                    name,
+                    payload,
+                    file_hash=file_hash,
+                    existing_count=existing_count,
+                    project_code_hint=project_code,
+                )
             return _supporting_file_detect_row(
                 name=name,
                 payload=payload,
@@ -423,6 +491,16 @@ def detect_deliverable_files(
                 if conf > 0:
                     note = (
                         f"{note} Best confidence {conf:.0%} is too low to store count data."
+                    )
+                if not allow_supporting_fallback:
+                    return _reject_unparsed_detect_row(
+                        name,
+                        payload,
+                        file_hash=file_hash,
+                        existing_count=existing_count,
+                        project_code_hint=project_code,
+                        detect_note=note,
+                        candidates=(detected or {}).get("candidates"),
                     )
                 return _supporting_file_detect_row(
                     name=name,
@@ -856,10 +934,19 @@ def plot_deliverable_files(
     file_type_overrides: list[str | None] | None = None,
     file_overrides: list[dict[str, Any]] | None = None,
     parent_trans_id: str | None = None,
+    fallback_as_supporting_file: bool | None = None,
     **_ignored: Any,
 ) -> list[dict[str, Any]]:
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required.")
+
+    from app.config import get_settings
+
+    allow_supporting_fallback = (
+        fallback_as_supporting_file
+        if fallback_as_supporting_file is not None
+        else get_settings().deliverable_fallback_as_supporting_file
+    )
 
     pipeline = get_pipeline(reload=True)
     primary_jobs: list[tuple[int, str, bytes, str | None, str | None, str | None, str | None, list[str] | None]] = []
@@ -889,7 +976,19 @@ def plot_deliverable_files(
         )
 
         role = classify_file_role(filename)
-        if role == "asset" or store_as_asset:
+        if role == "asset":
+            asset_jobs.append((index, filename, payload, file_project, file_location))
+            continue
+        if store_as_asset:
+            if not allow_supporting_fallback:
+                results_by_index[index] = _upload_failure_row(
+                    filename,
+                    payload,
+                    UNKNOWN_DELIVERABLE_PARSE_ERROR,
+                    file_role="primary",
+                    request_id=request_id,
+                )
+                continue
             asset_jobs.append((index, filename, payload, file_project, file_location))
             continue
         hints = _extractor_hints_for_parser(extractor_hint)
@@ -943,11 +1042,30 @@ def plot_deliverable_files(
                     scope_proj_id=scope_proj_id,
                     scope_loc_id=scope_loc_id,
                     resolved_location=resolved_location,
+                    project_code_hint=file_project,
                 )
                 _link_embedded_assets_to_ingest(db, embedded_assets, row.get("ingest_id"))
                 _apply_embedded_asset_results_to_row(row, embedded_assets, embedded_errors)
                 results_by_index[index] = row
                 primary_results.append(row)
+                continue
+
+            if not allow_supporting_fallback:
+                fail_row = _upload_failure_row(
+                    filename,
+                    payload,
+                    result.error or UNKNOWN_DELIVERABLE_PARSE_ERROR,
+                    file_role="primary",
+                    request_id=request_id,
+                )
+                fail_row = _apply_upload_scope_to_row(
+                    fail_row,
+                    scope_proj_id=scope_proj_id,
+                    scope_loc_id=scope_loc_id,
+                    resolved_location=resolved_location,
+                    project_code_hint=file_project,
+                )
+                results_by_index[index] = fail_row
                 continue
 
             # No matching extractor — store as supporting file (including xlsx/csv/prn).
@@ -979,6 +1097,7 @@ def plot_deliverable_files(
                 scope_proj_id=scope_proj_id,
                 scope_loc_id=scope_loc_id,
                 resolved_location=resolved_location,
+                project_code_hint=file_project,
             )
             results_by_index[index] = asset_row
         except Exception as exc:
@@ -1021,6 +1140,7 @@ def plot_deliverable_files(
                 scope_proj_id=scope_proj_id,
                 scope_loc_id=scope_loc_id,
                 resolved_location=resolved_location,
+                project_code_hint=file_project,
             )
             results_by_index[index] = row
         except Exception as exc:

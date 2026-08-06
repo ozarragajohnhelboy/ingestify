@@ -17,8 +17,10 @@ import {
 import { getUploadTheme } from "../lib/uploadTheme.js";
 import {
   DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED,
+  DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
 } from "../lib/featureFlags.js";
+import { deliverableExtensionError } from "../lib/deliverableExtensions.js";
 import { collectFilesFromDirectoryHandle, collectItemsFromDataTransfer } from "../lib/folderPicker.js";
 import {
   DELIVERABLE_PRN_MOVEMENT_OPTIONS,
@@ -250,6 +252,7 @@ export function useDeliverableUpload({
 
   const supportsDirectoryPicker = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
   const autoDetectStudyType = DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED;
+  const fallbackAsSupportingFile = DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED;
 
   const destinationReady = fileItems.length > 0 && fileItems.every(isDeliverableQueueItemReady);
   const queueDetecting = fileItems.some((item) => item.detectStatus === "loading");
@@ -343,6 +346,7 @@ export function useDeliverableUpload({
               project_code: task.projectId || "",
               location_id: task.locationId || "",
               extractor_hints: hints,
+              fallback_as_supporting_file: DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED,
             },
             requestId,
             { timeoutMs: DELIVERABLE_DETECT_TIMEOUT_MS, signal: abortController?.signal }
@@ -445,12 +449,27 @@ export function useDeliverableUpload({
       resetUploadSession();
       const deduped = deduplicateRelativePaths(rawItems);
       const additions = [];
+      const rejected = [];
       const seen = new Set(fileItems.map((item) => item.itemKey));
       for (const item of deduped) {
+        const extError = deliverableExtensionError(item.relativePath || item.file?.name);
+        if (extError) {
+          rejected.push(extError);
+          continue;
+        }
         const queueItem = createQueueItem(item.file, item.relativePath);
         if (seen.has(queueItem.itemKey)) continue;
         seen.add(queueItem.itemKey);
         additions.push(queueItem);
+      }
+      if (rejected.length) {
+        setBannerAlert({
+          summary:
+            rejected.length === 1
+              ? "One file was not added to the queue."
+              : `${rejected.length} file(s) were not added to the queue.`,
+          detail: rejected.slice(0, 5).join(" · "),
+        });
       }
       if (!additions.length) return;
       setFileItems((prev) => [...prev, ...additions]);
@@ -678,6 +697,7 @@ export function useDeliverableUpload({
         const uploadResult = await uploadDeliverableFiles(
           tasks.map((item) => item.file),
           {
+            fallback_as_supporting_file: fallbackAsSupportingFile,
             file_overrides: tasks.map((item) => ({
               deliv_type_name: item.detectedTypeName || item.delivTypeName || "",
               project_code: deliverableProjectCodeForItem(item),
@@ -685,14 +705,20 @@ export function useDeliverableUpload({
               movement_override: deliverableMovementForItem(item) || "",
               extractor_id: uploadExtractorIdForItem(item),
               store_as_asset: Boolean(
-                studyGroupStoresAsAsset(item.studyTypeId)
-                || item.fileRole === "asset"
-                || item.detectedExtractorId === "project_asset"
+                fallbackAsSupportingFile
+                && (
+                  studyGroupStoresAsAsset(item.studyTypeId)
+                  || item.fileRole === "asset"
+                  || item.detectedExtractorId === "project_asset"
+                )
               ),
               file_role:
-                studyGroupStoresAsAsset(item.studyTypeId)
-                || item.fileRole === "asset"
-                || item.detectedExtractorId === "project_asset"
+                fallbackAsSupportingFile
+                && (
+                  studyGroupStoresAsAsset(item.studyTypeId)
+                  || item.fileRole === "asset"
+                  || item.detectedExtractorId === "project_asset"
+                )
                   ? "asset"
                   : "",
             })),
@@ -983,6 +1009,7 @@ export function useDeliverableUpload({
     selectedUploadType,
     isDeliverableUpload,
     autoDetectStudyType,
+    fallbackAsSupportingFile,
     isBtUpload: false,
     isMetrocountUpload: false,
     isTrjUpload: false,

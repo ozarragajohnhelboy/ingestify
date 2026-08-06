@@ -6,6 +6,8 @@ import {
   BT_GCS_APPEND_ON_REUPLOAD,
   BT_POST_UPLOAD_MINIMAL_UI_ENABLED,
   DELIVERABLE_ANALYTICS_EXPLORER_ENABLED,
+  DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED,
+  DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED,
   DELIVERABLE_UPLOAD_ENABLED,
   SIDEBAR_NAV_ENABLED,
   SIDEBAR_NAV_RETAIN_PAGE_ENABLED,
@@ -29,6 +31,10 @@ describe("featureFlags", () => {
   it("exports deliverable flags", () => {
     expect(typeof DELIVERABLE_UPLOAD_ENABLED).toBe("boolean");
     expect(typeof DELIVERABLE_ANALYTICS_EXPLORER_ENABLED).toBe("boolean");
+    expect(typeof DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED).toBe("boolean");
+    expect(typeof DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED).toBe("boolean");
+    expect(DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED).toBe(true);
+    expect(DELIVERABLE_FALLBACK_AS_SUPPORTING_FILE_ENABLED).toBe(false);
   });
 
   it("derives post-upload minimal UI from DB check / data visual flags", () => {
