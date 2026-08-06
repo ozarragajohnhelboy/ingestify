@@ -20,6 +20,7 @@ const COVERAGE_INCLUDE = [
   "src/lib/featureFlags.js",
   "src/lib/uploadClassification.js",
   "src/lib/deliverableUploadHelpers.js",
+  "src/lib/deliverableExtensions.js",
   "src/components/mcAnalytics/constants.js",
 ];
 

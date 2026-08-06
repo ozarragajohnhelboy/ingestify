@@ -976,7 +976,10 @@ def plot_deliverable_files(
         )
 
         role = classify_file_role(filename)
-        if role == "asset" or store_as_asset:
+        if role == "asset":
+            asset_jobs.append((index, filename, payload, file_project, file_location))
+            continue
+        if store_as_asset:
             if not allow_supporting_fallback:
                 results_by_index[index] = _upload_failure_row(
                     filename,
