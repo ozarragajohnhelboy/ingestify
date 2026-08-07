@@ -168,6 +168,27 @@ const SLOT_FLOW = {
   ET: { dir: "west", kind: "out" },
 };
 
+/** Human label for a grid slot's IN/OUT formula, e.g. "West-In", "East-Out". */
+export function slotFlowDirectionLabel(slotKey) {
+  const spec = SLOT_FLOW[String(slotKey || "").trim().toUpperCase()];
+  if (!spec) return "";
+  const dir = spec.dir.charAt(0).toUpperCase() + spec.dir.slice(1);
+  const kind = spec.kind.charAt(0).toUpperCase() + spec.kind.slice(1);
+  return `${dir}-${kind}`;
+}
+
+/** Grid slots whose IN/OUT allowlist includes any of the given movements (after L/T/R expand). */
+export function slotsAffectedByMovements(movementKeys) {
+  const keys = [...(movementKeys || [])]
+    .map((m) => String(m || "").trim().toUpperCase())
+    .filter(Boolean);
+  if (!keys.length) return [];
+  return FLOW_SLOT_ORDER.filter((slotKey) => {
+    const allow = expandFlowMovementAllowlist(movementsForSlot(slotKey));
+    return keys.some((mv) => allow.has(mv));
+  });
+}
+
 /** Microtally L/T/R only — U-turn forms stay exact-list so IN/OUT NU vs N2U2 stay distinct. */
 const _FLOW_LTR_RE = /^([NSEW])(\d*)([LTR])(\d*)$/;
 const _FLOW_EXTRA_LEG_MAX = 5;

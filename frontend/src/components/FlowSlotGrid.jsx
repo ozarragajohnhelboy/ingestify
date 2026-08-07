@@ -16,8 +16,12 @@ export function FlowSlotGrid({
   width = 220,
   height = 200,
   ariaPrefix = "",
+  highlightSlots = null,
 }) {
   const slotSet = new Set(visibleSlots || []);
+  const highlightSet = new Set(
+    (highlightSlots || []).map((s) => String(s || "").trim().toUpperCase()).filter(Boolean),
+  );
   const inputCls = `w-10 rounded-md border text-center text-[11px] font-mono tabular-nums py-0.5 shadow-sm transition-shadow focus:outline-none focus:ring-2 focus:shadow ${theme.input} ${theme.inputFocus}`;
   const centerCls = `absolute flex items-center justify-center overflow-hidden rounded-xl border-2 px-1 text-center text-[11px] font-bold leading-tight break-words shadow-md ${
     d
@@ -51,6 +55,7 @@ export function FlowSlotGrid({
       {FLOW_SLOT_ORDER.map((mvKey) => {
         if (!slotSet.has(mvKey)) return null;
         const { x, y } = slotPixel(mvKey, width, height);
+        const highlighted = highlightSet.has(mvKey);
         return (
           <div
             key={mvKey}
@@ -68,7 +73,13 @@ export function FlowSlotGrid({
               }}
               onMouseDown={onMouseDown}
               onClick={onClick}
-              className={inputCls}
+              className={`${inputCls}${
+                highlighted
+                  ? d
+                    ? " ring-2 ring-amber-400/90 border-amber-400"
+                    : " ring-2 ring-amber-500/80 border-amber-500"
+                  : ""
+              }`}
               aria-label={ariaPrefix ? `${ariaPrefix} slot ${mvKey}` : `Flow slot ${mvKey}`}
             />
           </div>

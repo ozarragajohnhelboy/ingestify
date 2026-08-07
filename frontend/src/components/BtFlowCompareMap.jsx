@@ -32,7 +32,7 @@ import {
   resolvePinLocDisplay,
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
-import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
+import { BtFlowPinGridModal } from "./BtFlowPinGridModal.jsx";
 import {
   FLOW_INFO_BOX_SIDE_OFFSET_PX,
   FLOW_PIN_H,
@@ -222,6 +222,7 @@ function PinMarker({
   onRemove,
   isOpen,
   onToggleOpen,
+  onViewCloseMap,
   onInteractionStart,
   onInteractionEnd,
   comparisonGroups = [],
@@ -536,28 +537,33 @@ function PinMarker({
                 <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-400" : "text-slate-500"}`}>
                   {OUT_OF_SCOPE_PIN_MESSAGE}
                 </p>
-              ) : visibleSlots.length > 0 ? (
-                <div className="px-3 py-3">
-                  <FlowSlotGrid
-                    values={values}
-                    visibleSlots={visibleSlots}
-                    centerLabel={locLabel || editName || "—"}
-                    onValueChange={onValueChange}
-                    onMouseDown={stopMapClick}
-                    onClick={stopMapClick}
-                    theme={theme}
-                    d={d}
-                    width={228}
-                    height={200}
-                    ariaPrefix={displayName || locLabel || pinCode || ""}
-                  />
-                </div>
               ) : (
-                <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
-                  {locLabel || pinCode
-                    ? `No matching file for "${editName || locLabel || pinCode}"`
-                    : "Add pin to load file"}
-                </p>
+                <div className="space-y-2 px-3 py-3">
+                  {visibleSlots.length === 0 ? (
+                    <p className={`text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
+                      {locLabel || pinCode
+                        ? `No matching file for "${editName || locLabel || pinCode}"`
+                        : "Add pin to load file"}
+                    </p>
+                  ) : null}
+                  <button
+                    type="button"
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={(e) => {
+                      stopMapClick(e);
+                      onViewCloseMap?.();
+                    }}
+                    disabled={!inScope}
+                    className={`w-full rounded-lg px-3 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      d
+                        ? "bg-blue-600 text-white hover:bg-blue-500"
+                        : "bg-blue-600 text-white hover:bg-blue-700"
+                    }`}
+                  >
+                    View Close Map
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1713,6 +1719,12 @@ export default function BtFlowCompareMap({
   const pinInteractionRef = useRef(false);
   const mapListenersRef = useRef([]);
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
+  /** Pin whose Close Map modal is open (arrows on map + Straight Line Diagram). */
+  const [gridModalPinId, setGridModalPinId] = useState(null);
+  /** Session-only drawn arrows keyed by pin id. */
+  const [pinArrowsById, setPinArrowsById] = useState({});
+  /** Close-map camera (center/zoom/heading) per pin so reopen keeps the view. */
+  const [pinCloseMapCameraById, setPinCloseMapCameraById] = useState({});
   /** Overlapping pins under the cursor (ids); empty or length 1 = no stack UX. */
   const [hoveredStackIds, setHoveredStackIds] = useState([]);
   const [stackBounceIndex, setStackBounceIndex] = useState(0);
@@ -1883,14 +1895,14 @@ export default function BtFlowCompareMap({
   const handlePinInteractionStart = useCallback(() => {
     pinInteractionRef.current = true;
     suppressMapClickRef.current = true;
-    map?.setOptions({ draggable: false });
+    map?.setOptions({ draggable: false, gestureHandling: "none" });
   }, [map]);
 
   const handlePinInteractionEnd = useCallback(() => {
     window.setTimeout(() => {
       pinInteractionRef.current = false;
       suppressMapClickRef.current = false;
-      map?.setOptions({ draggable: true });
+      map?.setOptions({ draggable: true, gestureHandling: "greedy" });
     }, 150);
   }, [map]);
 
@@ -1899,6 +1911,15 @@ export default function BtFlowCompareMap({
     setMap(mapInstance);
     mapListenersRef.current.forEach((l) => l.remove());
     mapListenersRef.current = [];
+
+    // Keep overview map on simple raster pan/zoom (no vector heading) — easier to drag.
+    mapInstance.setOptions({
+      draggable: true,
+      gestureHandling: "greedy",
+      headingInteractionEnabled: false,
+      tiltInteractionEnabled: false,
+      rotateControl: false,
+    });
 
     const dragStart = mapInstance.addListener("dragstart", () => {
       suppressMapClickRef.current = true;
@@ -2618,6 +2639,13 @@ export default function BtFlowCompareMap({
       next.delete(pinId);
       return next;
     });
+    setGridModalPinId((cur) => (cur === pinId ? null : cur));
+    setPinArrowsById((prev) => {
+      if (!(pinId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinId];
+      return next;
+    });
     onRemovePin?.(pinId);
   }, [onRemovePin]);
 
@@ -2790,6 +2818,10 @@ export default function BtFlowCompareMap({
                 onCheckedChange={(on) => toggleNodeSelection(pin.id, on)}
                 isOpen={openPinIds.has(pin.id)}
                 onToggleOpen={() => togglePinOpen(pin.id)}
+                onViewCloseMap={() => {
+                  setGridModalPinId(pin.id);
+                  setOpenPinIds(new Set());
+                }}
                 onRemove={() => removePin(pin.id)}
                 onInteractionStart={handlePinInteractionStart}
                 onInteractionEnd={handlePinInteractionEnd}
@@ -2814,7 +2846,7 @@ export default function BtFlowCompareMap({
           </div>
         ) : null}
 
-        <div className="pointer-events-none absolute bottom-3 right-3 z-20">
+        <div className="pointer-events-none absolute bottom-3 right-16 z-20">
           <MapIteratePanel
             iteratePairs={iteratePairs}
             selectedCount={selectedKeys.length}
@@ -2840,6 +2872,55 @@ export default function BtFlowCompareMap({
           </div>
         ) : null}
       </div>
+
+      {gridModalPinId ? (() => {
+        const modalPin = pins.find((p) => p.id === gridModalPinId);
+        if (!modalPin) return null;
+        const displayName = pinDisplayNames?.[modalPin.id] ?? "";
+        const pinCode = labels[modalPin.id] ?? "";
+        const corridorPins = pins
+          .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
+          .map((p) => ({
+            id: p.id,
+            lat: p.lat,
+            lng: p.lng,
+            label: labels[p.id] || resolvePinLocDisplay(pinDisplayNames?.[p.id] || "", labels[p.id] || "") || p.id,
+            name: pinDisplayNames?.[p.id] || labels[p.id] || "",
+          }));
+        return (
+          <BtFlowPinGridModal
+            open
+            onClose={() => setGridModalPinId(null)}
+            title={displayName || pinCode || "Location"}
+            pinCode={pinCode}
+            pinLat={modalPin.lat}
+            pinLng={modalPin.lng}
+            corridorPins={corridorPins}
+            values={cells[modalPin.id] || {}}
+            onSlotValuesChange={(patch) => {
+              if (!patch || typeof patch !== "object") return;
+              setCells((prev) => ({
+                ...prev,
+                [modalPin.id]: { ...(prev[modalPin.id] || {}), ...patch },
+              }));
+            }}
+            arrows={pinArrowsById[modalPin.id] || []}
+            onArrowsChange={(next) => {
+              const list = typeof next === "function"
+                ? next(pinArrowsById[modalPin.id] || [])
+                : next;
+              setPinArrowsById((prev) => ({ ...prev, [modalPin.id]: list || [] }));
+            }}
+            savedCamera={pinCloseMapCameraById[modalPin.id] || null}
+            onCameraChange={(cam) => {
+              if (!cam) return;
+              setPinCloseMapCameraById((prev) => ({ ...prev, [modalPin.id]: cam }));
+            }}
+            theme={theme}
+            d={d}
+          />
+        );
+      })() : null}
 
       {overlapAutoPinPrompt ? (
         <OverlapAutoPinModal
