@@ -1,4 +1,8 @@
 import { extractMcLocIndexFromFilename } from "../components/mcAnalytics/utils.js";
+import {
+  buildMetrocountDisplaySections,
+  metrocountCheckIssueCounts,
+} from "./metrocountValidationDisplay.js";
 
 export function normalizeMetrocountKind(kind) {
   const value = String(kind || "").toLowerCase();
@@ -70,6 +74,9 @@ export function metrocountValidationSummary(report) {
     checks: [],
     issues: [],
     groupedIssues: [],
+    issueGroups: [],
+    displaySections: [],
+    checkIssueCounts: {},
     passedCount: 0,
     warningCount: 0,
     errorCount: 0,
@@ -127,6 +134,9 @@ export function metrocountValidationSummary(report) {
     errorCount: entries.filter((entry) => entry.severity === "error").length,
     warningCount: entries.filter((entry) => entry.severity === "warning").length,
   }));
+  const issueGroups = Array.isArray(report.issue_groups) ? report.issue_groups : [];
+  const displaySections = buildMetrocountDisplaySections(report);
+  const checkIssueCounts = metrocountCheckIssueCounts(issueGroups);
   const errorCount = Number(report.error_count || 0);
   const warningCount = Number(report.warning_count || 0);
   const passedCount = checks.filter((item) => item.status === "pass").length;
@@ -143,6 +153,9 @@ export function metrocountValidationSummary(report) {
       checks,
       issues,
       groupedIssues,
+      issueGroups,
+      displaySections,
+      checkIssueCounts,
       passedCount,
       warningCount,
       errorCount,
@@ -156,6 +169,9 @@ export function metrocountValidationSummary(report) {
       checks,
       issues,
       groupedIssues,
+      issueGroups,
+      displaySections,
+      checkIssueCounts,
       passedCount,
       warningCount,
       errorCount,
@@ -168,6 +184,9 @@ export function metrocountValidationSummary(report) {
     checks,
     issues,
     groupedIssues,
+    issueGroups,
+    displaySections,
+    checkIssueCounts,
     passedCount,
     warningCount,
     errorCount,

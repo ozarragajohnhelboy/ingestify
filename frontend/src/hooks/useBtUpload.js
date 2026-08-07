@@ -66,7 +66,13 @@ import {
   isSidebarNavTabEnabled,
 } from "../lib/featureFlags.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
-import { createNetworkWaitProgressHandler } from "../lib/networkRetry.js";
+import {
+  createNetworkWaitProgressHandler,
+  isRetryableNetworkError,
+  isNetworkInterruptionError,
+} from "../lib/networkRetry.js";
+import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
+import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
 import {
   animateProgressToFull,
   createPhasedProgressReporter,
@@ -86,7 +92,6 @@ import {
   validateBtFolderStructure,
   validatePlottableCsvsLocally,
 } from "../lib/btFolderValidation.js";
-import { METROCOUNT_NETWORK_WAIT_TIMEOUT_MS } from "../lib/uploadTimeouts.js";
 import { countBtDisplayedIssues, enrichBtValidationWithPlotFailures } from "../lib/btDbValidationModel.js";
 
 async function runBtPlotSettlement({
@@ -97,11 +102,13 @@ async function runBtPlotSettlement({
   isBtUpload,
   onProgress,
   uploadLimits,
+  onNetworkWait,
 }) {
   if (isBtUpload && plotItems?.length) {
     return settleBulkPlotItems(plotItems, destinationPrefix, manualCountProject, requestId, {
       onProgress,
       plotBulkMaxItems: uploadLimits?.plot_bulk_max_items,
+      onNetworkWait,
     });
   }
   return { plotted: 0, failed: 0, failures: [] };
@@ -125,14 +132,18 @@ export function useBtUpload(shell = {}) {
   const [retryQueue, setRetryQueue] = useState([]);
   const [uploadLimits, setUploadLimits] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(null);
-  const [postUploadMinimalUiByTab, setPostUploadMinimalUiByTab] = useState({ bt: false, metrocount: false });
-  const uploadResultTabRef = useRef("bt");
-  const [metrocountNetworkIssueActive, setMetrocountNetworkIssueActive] = useState(false);
-  const [metrocountNetworkIssueSinceMs, setMetrocountNetworkIssueSinceMs] = useState(null);
-  const [metrocountNetworkRetryReady, setMetrocountNetworkRetryReady] = useState(false);
-  const [metrocountNetworkWaitRemainingMs, setMetrocountNetworkWaitRemainingMs] = useState(null);
+  const {
+    active: networkRetryActive,
+    remainingMs: networkRetryRemainingMs,
+    retryReady: networkRetryReady,
+    activate: activateNetworkRetryCountdown,
+    syncRemaining: syncNetworkRetryRemaining,
+    clear: clearNetworkRetry,
+  } = useNetworkRetryCountdown();
   const [metrocountRetryRequested, setMetrocountRetryRequested] = useState(false);
   const metrocountAbortRequestedRef = useRef(false);
+  const [postUploadMinimalUiByTab, setPostUploadMinimalUiByTab] = useState({ bt: false, metrocount: false });
+  const uploadResultTabRef = useRef("bt");
   /** False when backend CSV content validation failed for the current selection. */
   const [csvValidationOk, setCsvValidationOk] = useState(true);
   const [csvValidating, setCsvValidating] = useState(false);
@@ -318,6 +329,13 @@ export function useBtUpload(shell = {}) {
   const isMetrocountUpload = activeUploadTab === "metrocount";
   const isTrjUpload = activeUploadTab === "trj";
   const isBtUpload = activeUploadTab === "bt";
+  const {
+    networkInterruptionActive,
+    markNetworkInterruption,
+    clearNetworkInterruption,
+    uploadOnlineReady,
+    uploadWaitingForReconnect,
+  } = useRawUploadNetworkGate(isBtUpload || isMetrocountUpload);
 
   useEffect(() => {
     if (isMetrocountUpload) return;
@@ -856,9 +874,8 @@ export function useBtUpload(shell = {}) {
     setRetryQueue([]);
     setClientHint("");
     setUploadProgress(null);
-    setMetrocountNetworkIssueActive(false);
-    setMetrocountNetworkIssueSinceMs(null);
-    setMetrocountNetworkRetryReady(false);
+    clearNetworkRetry();
+    clearNetworkInterruption();
     setMetrocountRetryRequested(false);
     metrocountAbortRequestedRef.current = false;
     if (key === "bt") {
@@ -867,74 +884,24 @@ export function useBtUpload(shell = {}) {
     }
   };
 
-  const clearMetrocountNetworkIssue = useCallback(() => {
-    setMetrocountNetworkIssueActive(false);
-    setMetrocountNetworkIssueSinceMs(null);
-    setMetrocountNetworkRetryReady(false);
-    setMetrocountNetworkWaitRemainingMs(null);
-  }, []);
-
-  const activateMetrocountNetworkIssue = useCallback(() => {
-    if (!isMetrocountUpload || !loading) return;
-    const now = Date.now();
-    setMetrocountNetworkIssueActive(true);
-    setMetrocountNetworkIssueSinceMs((prev) => prev ?? now);
-    setMetrocountNetworkWaitRemainingMs(METROCOUNT_NETWORK_WAIT_TIMEOUT_MS);
-    setMetrocountNetworkRetryReady(false);
-  }, [isMetrocountUpload, loading]);
-
   const handleMetrocountNetworkIssueChange = useCallback(
     (active) => {
-      if (active) activateMetrocountNetworkIssue();
-      else clearMetrocountNetworkIssue();
+      if (!active) return;
+      markNetworkInterruption();
     },
-    [activateMetrocountNetworkIssue, clearMetrocountNetworkIssue],
+    [markNetworkInterruption],
   );
 
   useEffect(() => {
-    const onOffline = () => {
-      activateMetrocountNetworkIssue();
-    };
-    const onOnline = () => {
-      clearMetrocountNetworkIssue();
-    };
-    window.addEventListener("offline", onOffline);
-    window.addEventListener("online", onOnline);
-    return () => {
-      window.removeEventListener("offline", onOffline);
-      window.removeEventListener("online", onOnline);
-    };
-  }, [activateMetrocountNetworkIssue, clearMetrocountNetworkIssue]);
-
-  useEffect(() => {
-    if (!isMetrocountUpload || !loading || !metrocountNetworkIssueActive) {
-      return undefined;
-    }
-    const tick = () => {
-      setMetrocountNetworkIssueSinceMs((startedAt) => {
-        const base = startedAt ?? Date.now();
-        const remaining = Math.max(0, METROCOUNT_NETWORK_WAIT_TIMEOUT_MS - (Date.now() - base));
-        setMetrocountNetworkWaitRemainingMs(remaining);
-        setMetrocountNetworkRetryReady(remaining <= 0);
-        return base;
-      });
-    };
-    tick();
-    const timer = window.setInterval(tick, 250);
-    return () => window.clearInterval(timer);
-  }, [isMetrocountUpload, loading, metrocountNetworkIssueActive]);
-
-  useEffect(() => {
-    if (!isMetrocountUpload || !loading) return undefined;
-    const checkConnectivity = () => {
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        activateMetrocountNetworkIssue();
-      }
-    };
-    checkConnectivity();
-    const timer = window.setInterval(checkConnectivity, 500);
-    return () => window.clearInterval(timer);
-  }, [isMetrocountUpload, loading, activateMetrocountNetworkIssue]);
+    // Reconnect countdown flow is disabled for raw uploads.
+    return undefined;
+  }, [
+    activateNetworkRetryCountdown,
+    isBtUpload,
+    isMetrocountUpload,
+    loading,
+    networkRetryActive,
+  ]);
 
   useEffect(() => {
     if (!isMetrocountUpload) {
@@ -1397,7 +1364,7 @@ export function useBtUpload(shell = {}) {
     setShowConfirmModal(false);
     setConfirmModalKind(null);
     setUploadReviewDiff(null);
-    setMetrocountNetworkIssueActive(false);
+    clearNetworkRetry();
     resetUploadSession();
   };
 
@@ -1459,6 +1426,8 @@ export function useBtUpload(shell = {}) {
    *   skip the "Ready to upload?" modal and upload directly when no overwrite review needed.
    */
   const _runPrepareBtUpload = async ({ skipReadyConfirm = false } = {}) => {
+    if (networkInterruptionActive && !uploadOnlineReady) return;
+    clearNetworkInterruption();
     uploadResultTabRef.current = "bt";
     setLoading(true);
     setBannerAlert(null);
@@ -1503,7 +1472,7 @@ export function useBtUpload(shell = {}) {
   };
 
   const onPrepareBtUpload = () => {
-    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk) {
+    if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || loading || csvValidating || !csvValidationOk || !uploadOnlineReady) {
       return;
     }
     void _runPrepareBtUpload();
@@ -1519,13 +1488,29 @@ export function useBtUpload(shell = {}) {
     }
   };
 
-  const onRetryMetrocountAfterNetworkTimeout = () => {
-    if (!isMetrocountUpload || !metrocountNetworkRetryReady) return;
-    if (loading) {
-      setMetrocountRetryRequested(true);
-      metrocountAbortRequestedRef.current = true;
+  const onRetryAfterNetworkTimeout = () => {
+    if (!networkRetryReady) return;
+    if (isMetrocountUpload) {
+      if (loading) {
+        setMetrocountRetryRequested(true);
+        metrocountAbortRequestedRef.current = true;
+        return;
+      }
+      clearNetworkRetry();
+      if (retryQueue.length) {
+        void onRetryFailed();
+        return;
+      }
+      void onPrepareMetrocountUpload();
+      return;
+    }
+    if (isBtUpload && retryQueue.length) {
+      clearNetworkRetry();
+      void onRetryFailed();
     }
   };
+
+  const onRetryMetrocountAfterNetworkTimeout = onRetryAfterNetworkTimeout;
 
   /** Dismiss the confirmation modal without uploading. */
   const onCancelConfirm = () => {
@@ -1548,6 +1533,7 @@ export function useBtUpload(shell = {}) {
   const onPrepareMetrocountUpload = async () => {
     if (!isMetrocountUpload) return;
     if (!metrocountAllPlan.tasks.length || loading || metrocountPrepareInFlightRef.current) return;
+    if (!uploadOnlineReady) return;
     if (metrocountBucketsMissingProjectId > 0) {
       setBannerAlert({
         summary: "Enter a valid Project ID for each upload group, or check Project ID not applicable.",
@@ -1590,6 +1576,7 @@ export function useBtUpload(shell = {}) {
       return;
     }
     uploadResultTabRef.current = "metrocount";
+    clearNetworkInterruption();
     const requestId = newRequestId();
     metrocountPrepareInFlightRef.current = true;
     setLoading(true);
@@ -1726,6 +1713,7 @@ export function useBtUpload(shell = {}) {
     } catch (err) {
       setLoading(false);
       setUploadProgress(null);
+      clearNetworkRetry();
       const { summary, technical } = friendlyTopLevelApiError(err, requestId);
       setBannerAlert({
         summary: `Could not verify existing MetroCount files before upload. ${summary}`,
@@ -1897,13 +1885,16 @@ export function useBtUpload(shell = {}) {
             abortedForRetry = true;
             break;
           }
+          if (outcome?.interrupted) {
+            abortedForRetry = true;
+            break;
+          }
         }
       } finally {
         setLoading(false);
         setUploadProgress(null);
-        setMetrocountNetworkIssueActive(false);
-        setMetrocountNetworkIssueSinceMs(null);
-        setMetrocountNetworkRetryReady(false);
+        // Keep countdown state while offline so File Results stay deferred until
+        // the retry window finishes.
       }
       if (abortedForRetry) {
         return;
@@ -1927,8 +1918,10 @@ export function useBtUpload(shell = {}) {
     }
 
     if (!fileItems.length || !destinationReady || !generatedPlanReady || !destinationPrefix || csvValidating || !csvValidationOk) return;
+    if (networkInterruptionActive && !uploadOnlineReady) return;
 
     uploadResultTabRef.current = isMetrocountUpload ? "metrocount" : "bt";
+    clearNetworkInterruption();
     const requestId = newRequestId();
     const loadingAlready = Boolean(reviewChoices?.loadingAlready);
     if (!loadingAlready) {
@@ -2021,7 +2014,11 @@ export function useBtUpload(shell = {}) {
         reportProgress(createUploadPhaseState());
       }
 
-      const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const baseNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const onNetworkWait = (state) => {
+        if (state?.waiting) markNetworkInterruption();
+        baseNetworkWait(state);
+      };
       const plotTypeFn =
         isBtUpload && tasks.length > 0 ? createBtDbPlotTypeFn(tasks) : btPlotTypeFn ?? dbPlotType;
       const btUploadConfig = {
@@ -2066,6 +2063,7 @@ export function useBtUpload(shell = {}) {
           isBtUpload,
           onProgress: reportProgress || undefined,
           uploadLimits: limits,
+          onNetworkWait,
         });
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
@@ -2150,6 +2148,15 @@ export function useBtUpload(shell = {}) {
       setBannerAlert({ summary, technical });
       setLoading(false);
       setUploadProgress(null);
+      if (isNetworkInterruptionError(err) || isRetryableNetworkError(err) || err?.code === "NETWORK_RETRY_TIMEOUT") {
+        markNetworkInterruption();
+        setRetryQueue([]);
+        setResult(null);
+        setBannerAlert({
+          summary: "Network interruption detected. Upload incomplete or failed. Please re-upload the file(s).",
+        });
+      }
+      clearNetworkRetry();
     }
   };
 
@@ -2157,19 +2164,17 @@ export function useBtUpload(shell = {}) {
     if (!isMetrocountUpload || !metrocountRetryRequested || loading) return;
     setMetrocountRetryRequested(false);
     metrocountAbortRequestedRef.current = false;
-    setMetrocountNetworkIssueActive(false);
-    setMetrocountNetworkIssueSinceMs(null);
-    setMetrocountNetworkRetryReady(false);
+    clearNetworkRetry();
     void onPrepareMetrocountUpload();
-  }, [isMetrocountUpload, metrocountRetryRequested, loading]);
+  }, [clearNetworkRetry, isMetrocountUpload, metrocountRetryRequested, loading]);
 
   const onRetryFailed = async () => {
-    if (!retryQueue.length || loading) return;
+    if (!retryQueue.length || loading || !uploadOnlineReady) return;
 
     if (isMetrocountUpload) {
       setLoading(true);
       setBannerAlert(null);
-      clearMetrocountNetworkIssue();
+      clearNetworkRetry();
 
       const retryTotalBytes = retryQueue.reduce(
         (sum, item) => sum + (Number(item.file?.size) || 0),
@@ -2250,7 +2255,11 @@ export function useBtUpload(shell = {}) {
         retryRows = applyGcsAppendPaths(retried, retryDiff.existing_paths || []);
       }
 
-      const onNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const baseNetworkWait = createNetworkWaitProgressHandler(setUploadProgress);
+      const onNetworkWait = (state) => {
+        if (state?.waiting) markNetworkInterruption();
+        baseNetworkWait(state);
+      };
       const retryPlotTypeFn =
         isBtUpload && retryRows.length > 0
           ? createBtDbPlotTypeFn(retryRows)
@@ -2326,6 +2335,7 @@ export function useBtUpload(shell = {}) {
           isBtUpload,
           onProgress: reportProgress || undefined,
           uploadLimits: limits,
+          onNetworkWait,
         });
         if (reportProgress) {
           await animateProgressToFull(reportProgress);
@@ -2344,6 +2354,11 @@ export function useBtUpload(shell = {}) {
       setBannerAlert({ summary, technical });
       setLoading(false);
       setUploadProgress(null);
+      if (isNetworkInterruptionError(err) || isRetryableNetworkError(err) || err?.code === "NETWORK_RETRY_TIMEOUT") {
+        markNetworkInterruption();
+        setRetryQueue([]);
+      }
+      clearNetworkRetry();
     }
   };
 
@@ -2357,17 +2372,21 @@ export function useBtUpload(shell = {}) {
         metrocountMissingMovementCount === 0 &&
         metrocountAllBucketsPrevalidationReady &&
         !metrocountAnyPrevalidationChecking &&
-        !busy
+        !busy &&
+        uploadOnlineReady &&
+        !uploadWaitingForReconnect
       : fileItems.length > 0 &&
         destinationReady &&
         generatedPlanReady &&
         csvValidationOk &&
         !csvValidating &&
         !busy &&
+        uploadOnlineReady &&
+        !uploadWaitingForReconnect &&
         (!isBtUpload || (!projectIdMajorityMismatch?.hasMismatch && btFilePickValid));
   const canRetryFailed = isMetrocountUpload
-    ? retryQueue.length > 0 && !busy
-    : retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy;
+    ? retryQueue.length > 0 && !busy && uploadOnlineReady
+    : retryQueue.length > 0 && destinationReady && Boolean(destinationPrefix) && !busy && uploadOnlineReady;
 
   return {
     d,
@@ -2514,9 +2533,16 @@ export function useBtUpload(shell = {}) {
     onRefreshDataVisual,
     loading,
     uploadProgress,
-    metrocountNetworkIssueActive,
-    metrocountNetworkRetryReady,
-    metrocountNetworkWaitRemainingMs,
+    metrocountNetworkIssueActive: networkInterruptionActive,
+    metrocountNetworkRetryReady: networkRetryReady,
+    metrocountNetworkWaitRemainingMs: networkRetryRemainingMs,
+    networkInterruptionActive,
+    networkRetryActive: networkInterruptionActive,
+    networkRetryReady,
+    networkRetryRemainingMs,
+    uploadOnlineReady,
+    uploadWaitingForReconnect,
+    onRetryAfterNetworkTimeout,
     onRetryMetrocountAfterNetworkTimeout,
     canUpload,
     canRetryFailed,

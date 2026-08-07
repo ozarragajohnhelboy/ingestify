@@ -1,28 +1,27 @@
 /** Default chunk size for GCS JSON resumable uploads (bytes). */
-import { isTransientHttpStatus, withNetworkRetryWindow } from "./networkRetry.js";
+import { isTransientHttpStatus, isNetworkInterruptionError } from "./networkRetry.js";
 
 const DEFAULT_CHUNK_SIZE = 8 * 1024 * 1024;
 
 async function putWithNetworkRetry(uploadUrl, init, options = {}) {
-  const { signal, onNetworkWait } = options;
-  return withNetworkRetryWindow(
-    async () => {
-      let res;
-      try {
-        res = await fetch(uploadUrl, { ...init, signal });
-      } catch (e) {
-        if (e?.name === "AbortError") throw e;
-        throw e;
-      }
-      if (isTransientHttpStatus(res.status)) {
-        const err = new Error(`Transient GCS HTTP ${res.status}`);
-        err.retryable = true;
-        throw err;
-      }
-      return res;
-    },
-    { signal, onWaiting: onNetworkWait }
-  );
+  const { signal } = options;
+  try {
+    const res = await fetch(uploadUrl, { ...init, signal });
+    if (isTransientHttpStatus(res.status)) {
+      const interrupted = new Error(`Network interruption detected (GCS HTTP ${res.status}).`);
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
+    }
+    return res;
+  } catch (e) {
+    if (e?.name === "AbortError") throw e;
+    if (isNetworkInterruptionError(e)) {
+      const interrupted = new Error("Network interruption detected. Upload incomplete.");
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
+    }
+    throw e;
+  }
 }
 
 /**

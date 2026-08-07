@@ -1,4 +1,4 @@
-﻿import { Fragment } from "react";
+import { Fragment } from "react";
 import { BtDbValidationPanel } from "./BtDbValidation.jsx";
 import { BtDataVisualPanel } from "./BtDataVisual.jsx";
 import { TrjDbValidationPanel } from "./TrjDbValidation.jsx";
@@ -31,6 +31,7 @@ import SourceChoiceModal from "./SourceChoiceModal.jsx";
 import { computeMetrocountPlan } from "../hooks/metrocountUpload.js";
 import { PICK_AREA_CLASS, formatDurationMs } from "../lib/appShell.js";
 import { metrocountCheckTone, normalizeMetrocountKind } from "../lib/metrocountResultRows.js";
+import { metrocountCheckCardLabel } from "../lib/metrocountValidationDisplay.js";
 
 export default function RawUploadWorkspace({
   u,
@@ -1537,7 +1538,7 @@ export default function RawUploadWorkspace({
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    disabled={!u.canUpload}
+                    disabled={!u.canUpload || u.uploadWaitingForReconnect}
                     onClick={
                       u.isTrjUpload
                         ? onRequestTrjProcess
@@ -1556,6 +1557,11 @@ export default function RawUploadWorkspace({
                       u.isTrjUpload ? "Process" : "Upload"
                     )}
                   </button>
+                  {u.uploadWaitingForReconnect ? (
+                    <p className={`text-xs ${u.theme.textMuted}`}>
+                      Upload is disabled until your internet connection is restored.
+                    </p>
+                  ) : null}
                   {u.isTrjUpload && u.loading && (
                     <button
                       type="button"
@@ -1597,7 +1603,12 @@ export default function RawUploadWorkspace({
                     Retry will be available once the network connection is restored.
                   </p>
                 )}
-                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && (
+                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && !u.networkRetryReady && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    Connection restored — upload will resume automatically.
+                  </p>
+                )}
+                {u.isTrjUpload && u.trjRetryVisible && u.trjOnline && u.networkRetryReady && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     Use Retry to stop the interrupted run and start a new TRJ process from zero.
                   </p>
@@ -1806,7 +1817,7 @@ export default function RawUploadWorkspace({
           ) : null}
         </section>
 
-        {!isUnifiedAnalyticsTab && u.result && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (!u.isMetrocountUpload || u.postUploadMinimalUi) && (
+        {!isUnifiedAnalyticsTab && !u.loading && u.result && !u.networkInterruptionActive && !(u.isBtUpload && (u.dbValidationOpen || u.dataVisualOpen)) && (
           <section className={`rounded-2xl border p-6 space-y-4 ${u.theme.card}`}>
             <div className="flex items-center justify-between gap-3">
               {u.isMetrocountUpload ? (
@@ -1842,7 +1853,7 @@ export default function RawUploadWorkspace({
               </p>
             )}
 
-            {u.isDeliverableUpload && u.result.registered?.length > 0 && (
+            {u.isDeliverableUpload && u.result?.registered?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
                   {u.result.registered.length === 1
@@ -1868,7 +1879,7 @@ export default function RawUploadWorkspace({
                 </ul>
               </div>
             )}
-            {u.isDeliverableUpload && u.result.parseErrors?.length > 0 && (
+            {u.isDeliverableUpload && u.result?.parseErrors?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">Parse failures</p>
                 <ul className="space-y-2 text-sm">
@@ -1883,7 +1894,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.result.uploaded?.length > 0 && !u.isMetrocountUpload && !u.isDeliverableUpload && (
+            {u.result?.uploaded?.length > 0 && !u.isMetrocountUpload && !u.isDeliverableUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">
                   {u.isMetrocountUpload ? "Saved successfully" : "Uploaded file types"}
@@ -1897,7 +1908,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {u.isTrjUpload && u.result.ingest_summary && (
+            {u.isTrjUpload && u.result?.ingest_summary && (
               <div className={`rounded-xl border p-4 ${u.theme.success}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3">TRJ DATABASE STATUS</p>
                 <p className={`text-sm ${u.theme.text}`}>{u.result.ingest_summary.message}</p>
@@ -1999,83 +2010,81 @@ export default function RawUploadWorkspace({
                   ) : null}
                   {/* Results / Analytics tab selector */}
                   <SegmentedTabs
-                    tabs={[
-                      { id: "results", label: "File Results" },
-                      {
-                        id: "analytics",
-                        label: "Analytics",
-                        disabled: !showAnalytics,
-                        badge: showAnalytics ? analyticsRows.length : null,
-                      },
-                    ]}
-                    activeId={mcResultTab}
-                    onChange={setMcResultTab}
-                    d={u.d}
-                  />
+                        tabs={[
+                          { id: "results", label: "File Results" },
+                          {
+                            id: "analytics",
+                            label: "Analytics",
+                            disabled: !showAnalytics,
+                          },
+                        ]}
+                        activeId={mcResultTab}
+                        onChange={setMcResultTab}
+                        d={u.d}
+                      />
+                      {/* ── Results tab ─────────────────────────────────────── */}
+                      {mcResultTab === "results" && (
+                        <div className="space-y-3">
+                          {/* Summary bar */}
+                          <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
+                            <div className="flex items-center gap-2">
+                              <span className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>
+                                File Results
+                              </span>
+                              <span className={`text-[11px] rounded-full border px-2 py-0.5 ${u.theme.textMuted}`}>
+                                {metrocountResultRows.length} file{metrocountResultRows.length === 1 ? "" : "s"}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {u.retryQueue.length > 0 ? (
+                                <button
+                                  type="button"
+                                  disabled={!u.canRetryFailed}
+                                  onClick={u.onRetryFailed}
+                                  className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-sm transition-all duration-200 ${
+                                    u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
+                                  }`}
+                                >
+                                  {u.loading ? (
+                                    <>
+                                      <Spinner size={14} />
+                                      Re-uploading…
+                                    </>
+                                  ) : (
+                                    `Re-upload failed (${u.retryQueue.length})`
+                                  )}
+                                </button>
+                              ) : null}
+                              {(() => {
+                                const failed = metrocountResultRows.filter((r) => r.isFailed).length;
+                                const withWarnings = metrocountResultRows.filter(
+                                  (r) => !r.isFailed && (r.validation?.status === "warning" || r.validation?.status === "error"),
+                                ).length;
+                                const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
+                                return (
+                                  <>
+                                    {passed > 0 && (
+                                      <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-emerald-600/50 text-emerald-300 bg-emerald-950/30" : "border-emerald-300 text-emerald-700 bg-emerald-50"}`}>
+                                        {passed} passed
+                                      </span>
+                                    )}
+                                    {withWarnings > 0 && (
+                                      <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-amber-600/50 text-amber-300 bg-amber-950/30" : "border-amber-300 text-amber-700 bg-amber-50"}`}>
+                                        {withWarnings} warning{withWarnings === 1 ? "" : "s"}
+                                      </span>
+                                    )}
+                                    {failed > 0 && (
+                                      <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-red-600/50 text-red-300 bg-red-950/30" : "border-red-300 text-red-700 bg-red-50"}`}>
+                                        {failed} error{failed === 1 ? "" : "s"}
+                                      </span>
+                                    )}
+                                  </>
+                                );
+                              })()}
+                            </div>
+                          </div>
 
-                  {/* ── Results tab ─────────────────────────────────────── */}
-                  {mcResultTab === "results" && (
-                    <div className="space-y-3">
-                      {/* Summary bar */}
-                      <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${u.theme.cardInner}`}>
-                        <div className="flex items-center gap-2">
-                          <span className={`text-xs font-bold uppercase tracking-wider ${u.theme.text}`}>
-                            File Results
-                          </span>
-                          <span className={`text-[11px] rounded-full border px-2 py-0.5 ${u.theme.textMuted}`}>
-                            {metrocountResultRows.length} file{metrocountResultRows.length === 1 ? "" : "s"}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {u.retryQueue.length > 0 ? (
-                            <button
-                              type="button"
-                              disabled={!u.canRetryFailed}
-                              onClick={u.onRetryFailed}
-                              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-sm transition-all duration-200 ${
-                                u.canRetryFailed ? u.theme.btn : u.theme.btnDisabled
-                              }`}
-                            >
-                              {u.loading ? (
-                                <>
-                                  <Spinner size={14} />
-                                  Re-uploading…
-                                </>
-                              ) : (
-                                `Re-upload failed (${u.retryQueue.length})`
-                              )}
-                            </button>
-                          ) : null}
-                          {(() => {
-                            const failed = metrocountResultRows.filter((r) => r.isFailed).length;
-                            const withWarnings = metrocountResultRows.filter(
-                              (r) => !r.isFailed && (r.validation?.status === "warning" || r.validation?.status === "error"),
-                            ).length;
-                            const passed = metrocountResultRows.filter((r) => !r.isFailed && r.validation?.status === "pass").length;
-                            return (
-                              <>
-                                {passed > 0 && (
-                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-emerald-600/50 text-emerald-300 bg-emerald-950/30" : "border-emerald-300 text-emerald-700 bg-emerald-50"}`}>
-                                    {passed} passed
-                                  </span>
-                                )}
-                                {withWarnings > 0 && (
-                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-amber-600/50 text-amber-300 bg-amber-950/30" : "border-amber-300 text-amber-700 bg-amber-50"}`}>
-                                    {withWarnings} warning{withWarnings === 1 ? "" : "s"}
-                                  </span>
-                                )}
-                                {failed > 0 && (
-                                  <span className={`text-[11px] font-semibold rounded-full border px-2.5 py-0.5 ${u.d ? "border-red-600/50 text-red-300 bg-red-950/30" : "border-red-300 text-red-700 bg-red-50"}`}>
-                                    {failed} error{failed === 1 ? "" : "s"}
-                                  </span>
-                                )}
-                              </>
-                            );
-                          })()}
-                        </div>
-                      </div>
-
-                      {/* Per-file cards — scrollable panel */}
+                          {/* Per-file cards — scrollable panel */}
                       <div className={`space-y-4 mc-results-scroll ${u.d ? "mc-results-scroll--dark" : "mc-results-scroll--light"}`}>
                         {metrocountResultRows.map((row) => {
                           const hasValidationIssue = row.validation?.status === "warning" || row.validation?.status === "error";
@@ -2206,179 +2215,53 @@ export default function RawUploadWorkspace({
                               </div>
                             ) : row.validation ? (
                               <div className={`px-4 py-4 space-y-4 ${u.d ? "bg-[#070d1a]/40" : "bg-white/70"}`}>
-                                {row.validation.groupedIssues.length > 0 ? (
+                                {row.validation.displaySections?.length > 0 ? (
                                   <>
                                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                                       {row.validation.checks.filter((check) => check.status !== "pass").map((check) => (
                                         <div
                                           key={`${row.id}-${check.key}`}
-                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone("warning", u.d)}`}
+                                          className={`rounded-xl border px-3 py-2.5 flex flex-col gap-1 ${metrocountCheckTone(check.status, u.d)}`}
                                         >
                                           <span className="text-[10px] font-bold uppercase tracking-wider opacity-70">{check.label}</span>
                                           <span className="text-[12px] font-semibold">
-                                            ⚠ Warning
+                                            {metrocountCheckCardLabel(check, row.validation.checkIssueCounts)}
                                           </span>
                                         </div>
                                       ))}
                                     </div>
-                                  </>
-                                ) : null}
-
-                                {row.validation.groupedIssues.length > 0 ? (
-                                  <div className="space-y-3">
-                                    {(() => {
-                                      const formatIssueLine = (value) => String(value || "").split("\n")[0].trim();
-
-                                      const gapDisplayValue = (msg) => {
-                                        const text = formatIssueLine(msg);
-                                        const clockRange = text.match(/Gap\s+\d+min:\s*(\d{2}:\d{2})-(\d{2}:\d{2})/i);
-                                        if (clockRange) return `${clockRange[1]}-${clockRange[2]}`;
-                                        const isoRange = text.match(/Gap\s+\d+min:\s*(.+?)\s*->\s*(.+)$/i);
-                                        if (isoRange) {
-                                          const toHm = (s) => {
-                                            const m = String(s || "").match(/T(\d{2}):(\d{2})/);
-                                            return m ? `${m[1]}:${m[2]}` : String(s || "").trim();
-                                          };
-                                          return `${toHm(isoRange[1])}-${toHm(isoRange[2])}`;
-                                        }
-                                        const stamps = text.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/g);
-                                        if (stamps && stamps.length >= 2) {
-                                          return `${stamps[0].slice(11, 16)}-${stamps[1].slice(11, 16)}`;
-                                        }
-                                        return text;
-                                      };
-
-                                      const parseIssues = (issues) => {
-                                        const result = { duplicates: [], gaps: [], nonNumeric: [], negative: [], missing: [], invalid: [], notOnHour: [], outsideDuration: [], other: [] };
-                                        issues.forEach(g => {
-                                          g.entries.forEach(issue => {
-                                            const msg = issue.message;
-                                            const msgLower = msg.toLowerCase();
-                                            const severity = issue.severity;
-                                            
-                                            // Extract timestamps wherever they appear
-                                            const timestampMatch = msg.match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/g);
-                                            const classDateMatch = msg.match(/(\d{6})\s+(\d{4})/); // YYMMDD HHMM format
-                                            
-                                            if (msgLower.includes('gap') || msgLower.includes('non-chronological')) {
-                                              const gapValue = gapDisplayValue(msg);
-                                              if (msgLower.includes('non-chronological')) {
-                                                result.other.push({ severity, value: gapValue });
-                                              } else {
-                                                result.gaps.push({ severity, value: gapValue });
-                                              }
-                                            } else if (msgLower.includes('duplicate')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                timestampMatch.forEach(ts => result.duplicates.push({ severity, value: ts }));
-                                              } else if (classDateMatch) {
-                                                const dirMatch = msg.match(/direction\s+(\d+)/);
-                                                const dir = dirMatch ? ` dir ${dirMatch[1]}` : '';
-                                                result.duplicates.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}${dir}` });
-                                              }
-                                              // No-timestamp duplicate summaries are covered by gap->duplicate routing; skip.
-                                            } else if (msgLower.includes('non-numeric') || msgLower.includes('malformed count')) {
-                                              const examplesMatch = msg.match(/:\s*(.+)$/);
-                                              if (examplesMatch) {
-                                                const raw = examplesMatch[1].replace(/\)\s*$/, ''); // strip trailing )
-                                                const examples = raw.split(/\s*\|\s*/).map(e => e.trim()).filter(Boolean);
-                                                examples.forEach(ex => result.nonNumeric.push({ severity, value: ex }));
-                                              } else {
-                                                result.nonNumeric.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('negative')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                const valMatch = msg.match(/A=(-?\d+),\s*B=(-?\d+)/);
-                                                if (valMatch) {
-                                                  result.negative.push({ severity, value: `${timestampMatch[0]} -> A=${valMatch[1]}, B=${valMatch[2]}` });
-                                                } else {
-                                                  result.negative.push({ severity, value: msg });
-                                                }
-                                              } else if (classDateMatch) {
-                                                const dirMatch = msg.match(/direction\s+(\d+)/);
-                                                const dir = dirMatch ? ` dir ${dirMatch[1]}` : '';
-                                                result.negative.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}${dir}` });
-                                              } else {
-                                                result.negative.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('not on the hour')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                result.notOnHour.push({ severity, value: timestampMatch[0] });
-                                              } else {
-                                                result.notOnHour.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('outside survey duration')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                result.outsideDuration.push({ severity, value: timestampMatch[0] });
-                                              } else {
-                                                result.outsideDuration.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('high count')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                const valMatch = msg.match(/A=(\d+),\s*B=(\d+)/);
-                                                if (valMatch) {
-                                                  result.other.push({ severity, value: `High count at ${timestampMatch[0]}: A=${valMatch[1]}, B=${valMatch[2]}` });
-                                                } else {
-                                                  result.other.push({ severity, value: msg });
-                                                }
-                                              } else {
-                                                result.other.push({ severity, value: msg });
-                                              }
-                                            } else if (msgLower.includes('missing direction')) {
-                                              result.other.push({ severity, value: formatIssueLine(msg) });
-                                            } else if (msgLower.includes('missing') && msgLower.includes('hourly interval')) {
-                                              result.missing.push({ severity, value: formatIssueLine(msg) });
-                                            } else if (msgLower.includes('missing') && !msgLower.includes('gap')) {
-                                              result.missing.push({ severity, value: formatIssueLine(msg) });
-                                            } else if (msgLower.includes('invalid')) {
-                                              if (timestampMatch && timestampMatch.length > 0) {
-                                                result.invalid.push({ severity, value: timestampMatch[0] });
-                                              } else if (classDateMatch) {
-                                                result.invalid.push({ severity, value: `${classDateMatch[1]} ${classDateMatch[2]}` });
-                                              } else {
-                                                result.invalid.push({ severity, value: msg });
-                                              }
-                                            } else {
-                                              result.other.push({ severity, value: msg });
-                                            }
-                                          });
-                                        });
-                                        return result;
-                                      };
-                                      const parsed = parseIssues(row.validation.groupedIssues);
-
-                                      const renderSection = (title, items) => {
-                                        if (items.length === 0) return null;
-                                        return (
-                                          <div key={title} className={`rounded-lg border px-3 py-2 ${u.d ? 'bg-slate-800/30 border-slate-700/50' : 'bg-slate-50 border-slate-200'}`}>
-                                            <div className="flex items-center gap-2 mb-1.5">
-                                              <span className="text-amber-500">⚠</span>
-                                              <span className={`text-xs font-semibold ${u.theme.text}`}>{title}:</span>
-                                            </div>
+                                    <div className="space-y-3">
+                                      {row.validation.displaySections.map((section) => (
+                                        <div
+                                          key={`${row.id}-${section.key}`}
+                                          className={`rounded-lg border px-3 py-2 ${u.d ? "bg-slate-800/30 border-slate-700/50" : "bg-slate-50 border-slate-200"}`}
+                                        >
+                                          <div className="flex items-center gap-2 mb-1.5">
+                                            <span className={section.severity === "error" ? "text-red-500" : "text-amber-500"}>
+                                              {section.severity === "error" ? "✕" : "⚠"}
+                                            </span>
+                                            <span className={`text-xs font-semibold ${u.theme.text}`}>
+                                              {section.title}
+                                              {section.count > 1 ? ` (${section.count})` : ""}
+                                            </span>
+                                          </div>
+                                          {section.items.length > 0 ? (
                                             <ul className="space-y-0.5 pl-5">
-                                              {items.map((item, idx) => (
-                                                <li key={idx} className={`text-xs font-mono break-all ${u.d ? 'text-slate-300' : 'text-slate-700'}`}>
-                                                  {formatIssueLine(item.value)}
+                                              {section.items.map((item, idx) => (
+                                                <li key={idx} className={`text-xs font-mono break-all ${u.d ? "text-slate-300" : "text-slate-700"}`}>
+                                                  {item}
                                                 </li>
                                               ))}
                                             </ul>
-                                          </div>
-                                        );
-                                      };
-                                      return (
-                                        <>
-                                          {renderSection('Duplicate Timestamps', parsed.duplicates)}
-                                          {renderSection('Time Gaps', parsed.gaps)}
-                                          {renderSection('Non-Numeric Values', parsed.nonNumeric)}
-                                          {renderSection('Negative Values', parsed.negative)}
-                                          {renderSection('Timestamps Not On Hour', parsed.notOnHour)}
-                                          {renderSection('Timestamps Outside Survey Duration', parsed.outsideDuration)}
-                                          {renderSection('Missing Data', parsed.missing)}
-                                          {renderSection('Invalid Data', parsed.invalid)}
-                                          {renderSection('Other Issues', parsed.other)}
-                                        </>
-                                      );
-                                    })()}
-                                  </div>
+                                          ) : section.summary ? (
+                                            <p className={`text-xs leading-relaxed pl-5 ${u.d ? "text-slate-300" : "text-slate-700"}`}>
+                                              {section.summary}
+                                            </p>
+                                          ) : null}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </>
                                 ) : (
                                   <div className={`flex items-center gap-2 rounded-xl border px-4 py-3 ${u.d ? "border-emerald-800/30 bg-emerald-950/20" : "border-emerald-200 bg-emerald-50"}`}>
                                     <span className="text-emerald-500 text-sm">✓</span>
@@ -2397,15 +2280,15 @@ export default function RawUploadWorkspace({
                     </div>
                   )}
 
-                  {/* ── Analytics tab ──────────────────────────────────── */}
-                  {showAnalytics && mcResultTab === "analytics" && (
-                    <McAnalytics analyticsRows={analyticsRows} d={u.d} />
-                  )}
+                      {/* ── Analytics tab ──────────────────────────────────── */}
+                      {showAnalytics && mcResultTab === "analytics" && (
+                        <McAnalytics analyticsRows={analyticsRows} d={u.d} />
+                      )}
                 </div>
               );
             })()}
 
-            {!u.isTrjUpload && !u.isMetrocountUpload && u.result.skipped?.length > 0 && (
+            {!u.isTrjUpload && !u.isMetrocountUpload && u.result?.skipped?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.warning}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-2">Skipped (validation)</p>
                 <ul className="text-xs space-y-1 max-h-40 overflow-y-auto">
@@ -2416,7 +2299,7 @@ export default function RawUploadWorkspace({
               </div>
             )}
 
-            {(u.result.errorItems?.length ?? 0) > 0 && !u.isMetrocountUpload && (
+            {(u.result?.errorItems?.length ?? 0) > 0 && !u.isMetrocountUpload && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-1">Could not upload</p>
                 <p className={`text-xs mb-3 leading-relaxed ${u.theme.textSub}`}>

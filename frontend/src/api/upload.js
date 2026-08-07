@@ -1,6 +1,6 @@
 import { api } from "./client.js";
 import { chunkPlotItems, DEFAULT_PLOT_BULK_MAX_ITEMS } from "../lib/plotBulkChunks.js";
-import { withNetworkRetryWindow, isRetryableNetworkError } from "../lib/networkRetry.js";
+import { isNetworkInterruptionError } from "../lib/networkRetry.js";
 
 /** @param {string | undefined} requestId */
 function correlationHeaders(requestId) {
@@ -290,16 +290,19 @@ export async function removeUploadOrphans(payload, requestId) {
  * @param {string | undefined} requestId
  */
 export async function initResumableUpload(payload, requestId, options = {}) {
-  const { onNetworkWait } = options;
-  return withNetworkRetryWindow(
-    async () => {
-      const { data } = await api.post("/upload/resumable/init", payload, {
-        headers: correlationHeaders(requestId),
-      });
-      return data;
-    },
-    { onWaiting: onNetworkWait, isRetryable: isRetryableNetworkError }
-  );
+  try {
+    const { data } = await api.post("/upload/resumable/init", payload, {
+      headers: correlationHeaders(requestId),
+    });
+    return data;
+  } catch (err) {
+    if (isNetworkInterruptionError(err)) {
+      const interrupted = new Error("Network interruption detected. Upload incomplete.");
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -317,8 +320,10 @@ export const uploadFolderMultipart = (formData, requestId) =>
  * Plot many BT files via sync bulk ingest (ingestify-aligned, TRJ-style).
  * @param {{ destination_prefix: string; plot_project_code?: string | null; items: object[] }} payload
  * @param {string | undefined} requestId
+ * @param {{ onNetworkWait?: (state: { waiting: boolean; remainingMs: number }) => void }} [options]
  */
-export async function plotUploadedFilesBulk(payload, requestId) {
+export async function plotUploadedFilesBulk(payload, requestId, options = {}) {
+  void options; // kept for call-site compatibility
   try {
     const { data } = await api.post("/upload/plot/bulk", payload, {
       headers: correlationHeaders(requestId),
@@ -326,6 +331,11 @@ export async function plotUploadedFilesBulk(payload, requestId) {
     });
     return data;
   } catch (err) {
+    if (isNetworkInterruptionError(err)) {
+      const interrupted = new Error("Network interruption detected. Upload incomplete.");
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
+    }
     throw new Error(formatApiError(err));
   }
 }
@@ -336,7 +346,7 @@ export async function plotUploadedFilesBulk(payload, requestId) {
  * @param {string} destinationPrefix
  * @param {string | null} plotProjectCode
  * @param {string | undefined} requestId
- * @param {{ onProgress?: Function; plotBulkMaxItems?: number }} [options]
+ * @param {{ onProgress?: Function; plotBulkMaxItems?: number; onNetworkWait?: (state: { waiting: boolean; remainingMs: number }) => void }} [options]
  */
 export async function settleBulkPlotItems(
   plotItems,
@@ -346,6 +356,7 @@ export async function settleBulkPlotItems(
   options = {}
 ) {
   const onProgress = options.onProgress;
+  const onNetworkWait = options.onNetworkWait;
   if (!plotItems?.length) {
     return { plotted: 0, failed: 0, failures: [] };
   }
@@ -369,7 +380,8 @@ export async function settleBulkPlotItems(
         plot_project_code: plotProjectCode || null,
         items: batch,
       },
-      requestId
+      requestId,
+      { onNetworkWait }
     );
 
     onProgress?.({
@@ -469,6 +481,10 @@ function trjConnectionLostError(err) {
     msg.includes("failed to fetch") ||
     msg.includes("networkerror") ||
     msg.includes("load failed") ||
+    // Fetch-layer failures (DNS/connection refused, LAN drop mid-stream) surface as
+    // bare TypeErrors with no HTTP response — treat as a connectivity drop, not a
+    // terminal failure, so the reconnect countdown gets a chance to run.
+    (err instanceof TypeError && !err?.response) ||
     (typeof navigator !== "undefined" && navigator.onLine === false)
   );
 }

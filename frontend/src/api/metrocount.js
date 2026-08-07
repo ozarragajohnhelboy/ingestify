@@ -25,12 +25,22 @@ function isTransientAxiosError(err) {
   return Boolean(err?.code) && !status;
 }
 
+function isAbortError(err) {
+  if (!err) return false;
+  if (err.name === "AbortError" || err.name === "CanceledError") return true;
+  const code = String(err.code || "").toUpperCase();
+  return code === "ERR_CANCELED" || code === "ABORT_ERR";
+}
+
 /** Sync bulk MetroCount ingest (ingestify InsertPubSub). */
 export async function processMetrocountBulk(files, projectRef, requestId, movementOverride, options = {}) {
   const {
     maxAttempts = 4,
     initialBackoffMs = 500,
     forceNewVersion = false,
+    signal = null,
+    /** Fail-fast timeout for a single attempt (ms). Null keeps the shared API default. */
+    timeout = null,
   } = options;
 
   const form = new FormData();
@@ -44,12 +54,22 @@ export async function processMetrocountBulk(files, projectRef, requestId, moveme
 
   let attempt = 0;
   while (attempt < maxAttempts) {
+    if (signal?.aborted) {
+      const aborted = new Error("MetroCount upload aborted.");
+      aborted.code = "ERR_CANCELED";
+      aborted.name = "CanceledError";
+      throw aborted;
+    }
     try {
-      const { data } = await api.post("/metrocount/process/bulk", form, {
+      const requestConfig = {
         headers: { ...correlationHeaders(requestId) },
-      });
+        signal: signal || undefined,
+      };
+      if (timeout != null) requestConfig.timeout = timeout;
+      const { data } = await api.post("/metrocount/process/bulk", form, requestConfig);
       return data;
     } catch (err) {
+      if (isAbortError(err) || signal?.aborted) throw err;
       attempt += 1;
       if (attempt >= maxAttempts || !isTransientAxiosError(err)) {
         throw err;
