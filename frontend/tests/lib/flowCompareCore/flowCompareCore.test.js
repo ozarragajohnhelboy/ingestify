@@ -10,6 +10,7 @@ import {
   firstStreetSegment,
   extractLocIndexesFromFiles,
   hasLocationsListStreetData,
+  hasKmzPinCoords,
   mergeProjectLocations,
   locationLabel,
   locationRowKey,
@@ -18,6 +19,8 @@ import {
   isPointInBounds,
   inferPeriodFromRange,
   intervalMinutes,
+  iterateAdjDif,
+  iterateLocHeader,
   nextPinCode,
   recyclePinCode,
   resolveFileForPin,
@@ -63,10 +66,29 @@ describe("flowCompareCore", () => {
     ).toBe(true);
   });
 
+  it("detects saved KMZ pin coordinates among project locations", () => {
+    expect(hasKmzPinCoords([])).toBe(false);
+    expect(hasKmzPinCoords(null)).toBe(false);
+    expect(
+      hasKmzPinCoords([
+        { loc_index: "001", lat: null, lng: null },
+        { loc_index: "002", lat: "x", lng: 1 },
+      ]),
+    ).toBe(false);
+    expect(
+      hasKmzPinCoords([
+        { loc_index: "001", lat: null, lng: null },
+        { loc_index: "002", lat: 29.9655, lng: -95.284 },
+      ]),
+    ).toBe(true);
+  });
+
   it("detects flow types from filenames", () => {
     expect(detectFlowType("26-450017 Cars-001(3).csv")).toBe("Cars");
     expect(detectFlowType("26-450017 Bikes-002(3).csv")).toBe("Bikes");
     expect(detectFlowType("26-450017 Class 3-001.csv")).toBe("Class 3");
+    expect(detectFlowType("26-450017 Bobtail-001.csv")).toBe("Bobtail");
+    expect(detectFlowType("25-480042 Fork lift Tow-003.csv")).toBe("Fork lift Tow");
     expect(detectFlowType("26-450017 unknown.csv")).toBeNull();
   });
 
@@ -324,5 +346,16 @@ describe("flowCompareCore", () => {
       { id: "001", lat: 32.75, lng: -97.05 },
       { id: "002", lat: 32.76, lng: -97.06 },
     ])).toEqual([]);
+  });
+
+  it("matches Excel Iterate Adj Dif formulas and Loc headers", () => {
+    expect(iterateAdjDif("WB", 2, 0, 0)).toBe(2);
+    expect(iterateAdjDif("WB", 2, 1, 0)).toBe(3);
+    expect(iterateAdjDif("EB", 2, 1, 0)).toBe(1);
+    expect(iterateAdjDif("NB", -3, 0, 2)).toBe(-5);
+    expect(iterateAdjDif("SB", -3, 0, 2)).toBe(-1);
+    expect(iterateLocHeader("001")).toBe("Loc 001");
+    expect(iterateLocHeader("1", "Cars-002")).toBe("Loc 001");
+    expect(iterateLocHeader("", "25-130382 Cars-002")).toBe("Loc 002");
   });
 });

@@ -1,4 +1,6 @@
-﻿from app.routers.ops import _first_street_segment, _format_dim_loc_address
+﻿import pytest
+
+from app.routers.ops import _first_street_segment, _format_dim_loc_address, _payload_float
 
 
 def test_first_street_segment_uses_primary_alias() -> None:
@@ -18,3 +20,9 @@ def test_format_dim_loc_address_builds_intersection_geocode_query() -> None:
     )
     assert label == "Eastex Freeway Feeder Rd & Rankin Rd/North Main, Houston, Harris County"
     assert geocode == "Eastex Freeway Feeder Rd and Rankin Rd/North Main, Houston, Harris County"
+
+
+def test_payload_float_parses_coords() -> None:
+    assert _payload_float("29.9655") == pytest.approx(29.9655)
+    assert _payload_float(None) is None
+    assert _payload_float("nope") is None

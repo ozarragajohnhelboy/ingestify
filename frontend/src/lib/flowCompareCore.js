@@ -143,6 +143,41 @@ const FLOW_TYPE_RULES = [
   { type: "Others", pattern: /\bothers?\b/ },
 ];
 
+/** Strip GCS append from a basename stem: `Bobtail-001(2)` → `Bobtail-001`. */
+function stripGcsAppendStem(stem) {
+  return String(stem || "").replace(/\(\d+\)$/i, "").trim();
+}
+
+/**
+ * Flexible type token from basename (backend ``parse_vehicle_type_token_from_filename``).
+ * ``25-480042 Bobtail-001.csv`` → ``Bobtail``; ``25-480042 Fork lift Tow-003.csv`` → ``Fork lift Tow``.
+ */
+export function parseVehicleTypeTokenFromFileName(fileName) {
+  const base = String(fileName || "")
+    .replace(/\\/g, "/")
+    .split("/")
+    .pop();
+  if (!base) return null;
+  const stem = stripGcsAppendStem(base.replace(/\.[^.]+$/i, ""));
+  if (/^\d{2}-\d{6}-\d{3}$/i.test(stem)) return null;
+  const match = stem.match(/^(\d{2}-\d{6})\s+(.+)-(\d{1,3})(?:-\d+)*$/i);
+  if (!match) return null;
+  const token = String(match[2] || "").trim();
+  return token || null;
+}
+
+/** True when a detected Flow Type should stay out of the All Flow type picker. */
+export function isFlowCompareSkipType(typeName) {
+  const raw = String(typeName || "").trim();
+  if (!raw) return true;
+  if (FLOW_COMPARE_SKIP_TYPES.has(raw)) return true;
+  const searchable = raw.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  if (/\b(?:peds?|pedestrian)\b/.test(searchable)) return true;
+  if (/\bothers?\b/.test(searchable)) return true;
+  if (/\btotals?\b/.test(searchable)) return true;
+  return false;
+}
+
 const IN_FLOW_MOVEMENTS = {
   north: ["NL", "NT", "NR", "NU", "NL2", "NT2", "NR2", "NU2"],
   south: ["SL", "ST", "SR", "SU", "SL2", "ST2", "SR2", "SU2"],
@@ -167,6 +202,27 @@ const SLOT_FLOW = {
   EL: { dir: "west", kind: "in" },
   ET: { dir: "west", kind: "out" },
 };
+
+/** Human label for a grid slot's IN/OUT formula, e.g. "West-In", "East-Out". */
+export function slotFlowDirectionLabel(slotKey) {
+  const spec = SLOT_FLOW[String(slotKey || "").trim().toUpperCase()];
+  if (!spec) return "";
+  const dir = spec.dir.charAt(0).toUpperCase() + spec.dir.slice(1);
+  const kind = spec.kind.charAt(0).toUpperCase() + spec.kind.slice(1);
+  return `${dir}-${kind}`;
+}
+
+/** Grid slots whose IN/OUT allowlist includes any of the given movements (after L/T/R expand). */
+export function slotsAffectedByMovements(movementKeys) {
+  const keys = [...(movementKeys || [])]
+    .map((m) => String(m || "").trim().toUpperCase())
+    .filter(Boolean);
+  if (!keys.length) return [];
+  return FLOW_SLOT_ORDER.filter((slotKey) => {
+    const allow = expandFlowMovementAllowlist(movementsForSlot(slotKey));
+    return keys.some((mv) => allow.has(mv));
+  });
+}
 
 /** Microtally L/T/R only — U-turn forms stay exact-list so IN/OUT NU vs N2U2 stay distinct. */
 const _FLOW_LTR_RE = /^([NSEW])(\d*)([LTR])(\d*)$/;
@@ -236,6 +292,22 @@ export function hasLocationsListStreetData(locations) {
   return rows.some(
     (loc) => String(loc?.loc_street_ns || "").trim() || String(loc?.loc_street_ew || "").trim(),
   );
+}
+
+/**
+ * True when at least one project location has saved KMZ pin coordinates.
+ * Used as the All Flow gate (pins persist in dim_loc.payload).
+ */
+export function hasKmzPinCoords(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  return rows.some((loc) => {
+    if (loc?.lat == null || loc?.lng == null || loc?.lat === "" || loc?.lng === "") {
+      return false;
+    }
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    return Number.isFinite(lat) && Number.isFinite(lng);
+  });
 }
 
 /** Stable key per dim_loc row (prefer loc_id over loc_index). */
@@ -450,6 +522,11 @@ export const DEFAULT_MAP_CENTER = { lat: -41.2865, lng: 174.7762 };
 export const MAX_NEIGHBOR_DISTANCE_M = 1200;
 
 export function detectFlowType(fileName) {
+  // Prefer the exact vehicle-type token from the BT CSV basename so Flow Type
+  // checkboxes adopt whatever the user uploaded (Bobtail, SUV, Fork lift Tow, …).
+  const token = parseVehicleTypeTokenFromFileName(fileName);
+  if (token) return token;
+
   const searchable = String(fileName || "").toLowerCase().replace(/[^a-z0-9]+/g, " ");
   const classMatch = searchable.match(/\bclass\s+(\d{1,2})\b/);
   if (classMatch) {
@@ -1024,6 +1101,30 @@ export function comparisonToneClass(tone, d) {
   if (tone === "near") return d ? "bg-amber-800/90 text-amber-100 border-amber-600/60" : "bg-amber-100 text-amber-900 border-amber-300";
   if (tone === "off") return d ? "bg-red-800/90 text-red-100 border-red-600/60" : "bg-red-100 text-red-900 border-red-300";
   return d ? "bg-slate-800 text-slate-200 border-slate-600" : "bg-slate-100 text-slate-800 border-slate-300";
+}
+
+/**
+ * Excel All Flow Iterate Adj Dif formulas:
+ *   WB / NB → Dif + LocA − LocB
+ *   EB / SB → Dif − LocA + LocB
+ */
+export function iterateAdjDif(title, dif, locA = 0, locB = 0) {
+  const a = Number(locA) || 0;
+  const b = Number(locB) || 0;
+  const d = Number(dif) || 0;
+  if (title === "WB" || title === "NB") return d + a - b;
+  return d - a + b;
+}
+
+/** Header like macro: "Loc 001". */
+export function iterateLocHeader(code, fallbackLabel = "") {
+  const c = normalizeLocIndex(code);
+  if (c) return `Loc ${c}`;
+  const raw = String(fallbackLabel || "").trim();
+  const m = raw.match(/-(\d{1,3})(?=\(|$|-)/);
+  if (m) return `Loc ${normalizeLocIndex(m[1])}`;
+  if (/^\d{1,3}$/.test(raw)) return `Loc ${normalizeLocIndex(raw)}`;
+  return raw || "Loc";
 }
 
 /** Badges that involve this pin (as either side of an adjacent pair). */

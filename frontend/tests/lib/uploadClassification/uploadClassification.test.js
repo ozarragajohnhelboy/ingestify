@@ -30,6 +30,8 @@ import {
   isBtManualCountCsvFileName,
   isBtManualCountCsvInScope,
   isBtPlottableManualCountCsvPath,
+  isBtKmzPath,
+  isKmzFile,
   isLocationsListExcel,
   isLocationsListPlotPath,
   isNumericProjectIdInput,
@@ -401,6 +403,15 @@ describe("locations list and plot helpers", () => {
     expect(isLocationsListPlotPath("Manual-counts/Locations List.xlsx")).toBe(true);
     expect(isLocationsListPlotPath("Manual-counts/Cars/file.csv")).toBe(false);
     expect(isBtLocationsListPath("Day 1/Locations List.xlsx")).toBe(true);
+  });
+
+  it("detects KMZ/KML map files and plot type", () => {
+    expect(isKmzFile("26-450017 TMC Google Map.kmz", ".kmz")).toBe(true);
+    expect(isKmzFile("map.kml", ".kml")).toBe(true);
+    expect(isKmzFile("Locations List.xlsx", ".xlsx")).toBe(false);
+    expect(isBtKmzPath("maps/26-450017 TMC Google Map.kmz")).toBe(true);
+    expect(btDbPlotType("26-450017 TMC Google Map.kmz")).toBe("kmz");
+    expect(dbPlotType("folder/doc.kml")).toBe("kmz");
   });
 
   it("resolves plot types and filters plottable CSVs", () => {

@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
+import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
+import { buildAllFlowStatePayload, hydrateAllFlowState, iteratePairAdjKey } from "../lib/allFlowState.js";
 import {
   activePeriodsForRange,
+  bearingDeg,
   detectFlowType,
   expandFlowMovementAllowlist,
-  findCardinalNeighborPairs,
   FLOW_COMPARE_PERIOD_OPTIONS,
-  FLOW_COMPARE_SKIP_TYPES,
+  isFlowCompareSkipType,
   intervalMinutes,
+  iterateAdjDif,
+  iterateLocHeader,
   locationLabel,
   mergeFlowFiles,
   minutesToHHMM,
@@ -418,14 +422,18 @@ function slotVisible(slots, key) {
 }
 
 /* ─── Iterate table components ──────────────────────────────────────── */
-function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d }) {
+function IterateSection({ title, slotA, slotB, rows, labelA, labelB, locCodeA, locCodeB, theme, d }) {
+  const [adj, setAdj] = useState({});
   if (!rows.length) return null;
+
+  const headA = iterateLocHeader(locCodeA, labelA);
+  const headB = iterateLocHeader(locCodeB, labelB);
 
   const thCls = `border px-4 py-2.5 text-right text-xs font-semibold uppercase tracking-wide ${
     d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-300" : "border-slate-200 bg-slate-50 text-slate-600"
   }`;
   const thLeft = `${thCls} text-left whitespace-nowrap`;
-  const thLoc = `${thCls} min-w-[7rem] max-w-[10rem] break-words normal-case leading-snug`;
+  const thLoc = `${thCls} min-w-[5.5rem] whitespace-nowrap`;
   const tdCls = `border px-4 py-2 text-right font-mono text-sm tabular-nums ${
     d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-800"
   }`;
@@ -435,10 +443,23 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
   const tdTotal = `border px-4 py-2.5 text-right font-mono text-sm font-bold tabular-nums ${
     d ? "border-[#1e3052] bg-[#0d1a2e] text-blue-300" : "border-slate-200 bg-blue-50 text-blue-800"
   }`;
+  const inputCls = `w-14 rounded border bg-transparent px-1 py-0.5 text-right font-mono text-sm tabular-nums outline-none ${
+    d ? "border-[#1e3052] text-slate-100 focus:border-blue-500" : "border-slate-300 text-slate-800 focus:border-blue-500"
+  }`;
+
+  const setLoc = (rowKey, side, raw) => {
+    const digits = String(raw ?? "").replace(/[^\d-]/g, "");
+    setAdj((prev) => ({ ...prev, [`${rowKey}:${side}`]: digits }));
+  };
+  const locVal = (rowKey, side) => {
+    const raw = adj[`${rowKey}:${side}`];
+    if (raw === "" || raw == null) return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 0;
+  };
 
   let totalDif = 0;
-  let totalA = 0;
-  let totalB = 0;
+  let totalAdj = 0;
 
   return (
     <div className="overflow-x-auto rounded-lg shadow-sm">
@@ -448,8 +469,8 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
             <th className={thLeft}>Time</th>
             <th className={`${thCls} whitespace-nowrap`}>{title} Dif</th>
             <th className={`${thCls} whitespace-nowrap`}>Adj Dif</th>
-            <th className={thLoc}>{labelA}</th>
-            <th className={thLoc}>{labelB}</th>
+            <th className={thLoc}>{headA}</th>
+            <th className={thLoc}>{headB}</th>
           </tr>
         </thead>
         <tbody>
@@ -457,16 +478,16 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
             const a = r.aVals[slotA];
             const b = r.bVals[slotB];
             const dif = a == null || b == null ? null : b - a;
-            if (dif != null) {
-              totalDif += dif;
-              totalA += a;
-              totalB += b;
-            }
-            const difCls = dif == null
+            const adjA = locVal(r.label, "a");
+            const adjB = locVal(r.label, "b");
+            const adjDif = dif == null ? null : iterateAdjDif(title, dif, adjA, adjB);
+            if (dif != null) totalDif += dif;
+            if (adjDif != null) totalAdj += adjDif;
+            const toneCls = (v) => (v == null
               ? (d ? "text-slate-500" : "text-slate-400")
-              : dif === 0
+              : v === 0
                 ? (d ? "text-slate-500" : "text-slate-400")
-                : dif > 0 ? "text-emerald-500" : "text-red-400";
+                : v > 0 ? "text-emerald-500" : "text-red-400");
             const fmt = (v) => (v == null ? "null" : v);
             return (
               <tr
@@ -476,10 +497,30 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
                 }`}
               >
                 <td className={tdTime}>{minutesToHHMM(intervalMinutes(r.label))}</td>
-                <td className={`${tdCls} ${difCls}`}>{fmt(dif)}</td>
-                <td className={`${tdCls} ${difCls}`}>{fmt(dif)}</td>
-                <td className={tdCls}>{fmt(a)}</td>
-                <td className={tdCls}>{fmt(b)}</td>
+                <td className={`${tdCls} ${toneCls(dif)}`}>{fmt(dif)}</td>
+                <td className={`${tdCls} ${toneCls(adjDif)}`}>{fmt(adjDif)}</td>
+                <td className={tdCls}>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    className={inputCls}
+                    value={adj[`${r.label}:a`] ?? "0"}
+                    onChange={(e) => setLoc(r.label, "a", e.target.value)}
+                    aria-label={`${headA} adjust ${r.label}`}
+                    title="Manual adjust (macro Loc column) — starts at 0"
+                  />
+                </td>
+                <td className={tdCls}>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    className={inputCls}
+                    value={adj[`${r.label}:b`] ?? "0"}
+                    onChange={(e) => setLoc(r.label, "b", e.target.value)}
+                    aria-label={`${headB} adjust ${r.label}`}
+                    title="Manual adjust (macro Loc column) — starts at 0"
+                  />
+                </td>
               </tr>
             );
           })}
@@ -488,9 +529,9 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
           <tr>
             <td className={`${tdTotal} text-left`}></td>
             <td className={`${tdTotal} ${totalDif === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalDif > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalDif}</td>
-            <td className={`${tdTotal} ${totalDif === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalDif > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalDif}</td>
-            <td className={tdTotal}>{totalA}</td>
-            <td className={tdTotal}>{totalB}</td>
+            <td className={`${tdTotal} ${totalAdj === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalAdj > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalAdj}</td>
+            <td className={tdTotal} />
+            <td className={tdTotal} />
           </tr>
         </tfoot>
       </table>
@@ -502,14 +543,14 @@ function IterateView({ iteratePairs, hasSelection, theme, d }) {
   if (!hasSelection) {
     return (
       <p className={`text-sm ${theme.textSub}`}>
-        Check one or more locations on the grid, then click Iterate.
+        Check two or more locations, then open Iterate.
       </p>
     );
   }
   if (!iteratePairs.length) {
     return (
       <p className={`text-sm ${theme.textSub}`}>
-        No adjacent pairs among selected locations. Drag selected nodes next to each other on the Start view.
+        No iterate pairs yet. Check pins that have matching flow data for the selected types.
       </p>
     );
   }
@@ -543,6 +584,8 @@ function IterateView({ iteratePairs, hasSelection, theme, d }) {
                   rows={sec.rows}
                   labelA={pair.labelA}
                   labelB={pair.labelB}
+                  locCodeA={pair.locCodeA}
+                  locCodeB={pair.locCodeB}
                   theme={theme}
                   d={d}
                 />
@@ -636,7 +679,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     for (const f of files) {
       if (!isFlowCompareFile(f)) continue;
       const t = detectFlowType(f.file_name);
-      if (t && !FLOW_COMPARE_SKIP_TYPES.has(t)) set.add(t);
+      if (t && !isFlowCompareSkipType(t)) set.add(t);
     }
     return [...set].sort();
   }, [files]);
@@ -652,6 +695,17 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [nodeSlots, setNodeSlots] = useState({}); // { [key]: string[] }
   const [nodeKeys, setNodeKeys] = useState([]);
   const [pinNameEdits, setPinNameEdits] = useState({});
+  /** Persisted close-map arrows + cameras (keyed by pin id). */
+  const [pinArrowsById, setPinArrowsById] = useState({});
+  const [pinCloseMapCameraById, setPinCloseMapCameraById] = useState({});
+  /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
+  const [iterateAdjByPairKey, setIterateAdjByPairKey] = useState({});
+  const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
+  const [hydratedFromDb, setHydratedFromDb] = useState(false);
+  const [layoutReady, setLayoutReady] = useState(false);
+  const skipNextSaveRef = useRef(true);
+  const skipApplyPinDataRef = useRef(false);
+  const saveTimerRef = useRef(null);
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
   const locationScopeRef = useRef(null);
@@ -822,6 +876,18 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeKeys((prev) => prev.filter((key) => key !== pinId));
     setLabels((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
     setPinNameEdits((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setPinArrowsById((prev) => {
+      if (!(pinId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinId];
+      return next;
+    });
+    setPinCloseMapCameraById((prev) => {
+      if (!(pinId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinId];
+      return next;
+    });
     toggleNodeSelection(pinId, false);
   }, [labels, syncReleasedPinCodes, toggleNodeSelection]);
 
@@ -830,18 +896,29 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     if (commit) applyPinData(pinId, name.trim());
   }, [applyPinData]);
 
+  // Reset only when the All Flow window actually opens — not when `types`
+  // arrives later (that was wiping a just-hydrated layout and re-iterating pins).
+  const sessionOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      sessionOpenRef.current = false;
+      return;
+    }
+    if (sessionOpenRef.current) return;
+    sessionOpenRef.current = true;
     setMapSessionKey((k) => k + 1);
-    setSelectedTypes((prev) => {
-      const kept = prev.filter((t) => types.includes(t));
-      if (kept.length) return kept;
-      return types[0] ? [types[0]] : [];
-    });
     setCells({}); setLabels({}); setMapPins([]);
     setNodeSlots({});
     setNodeKeys([]); setSelectedKeys([]);
     setPinNameEdits({});
+    setPinArrowsById({});
+    setPinCloseMapCameraById({});
+    setIterateAdjByPairKey({});
+    setHydratedFromDb(false);
+    setLayoutReady(!projectId);
+    setSaveStatus("");
+    skipNextSaveRef.current = true;
+    skipApplyPinDataRef.current = false;
     syncReleasedPinCodes([]);
     locationScopeRef.current = null;
     clearUndoStack();
@@ -849,9 +926,99 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setActivePeriods(["AM"]);
     setFromMin(null);
     setToMin(null);
-  }, [open, types, syncReleasedPinCodes, clearUndoStack]);
+    setSelectedTypes(types[0] ? [types[0]] : []);
+  }, [open, projectId, types, syncReleasedPinCodes, clearUndoStack]);
+
+  // Keep Flow Type checkboxes aligned with uploaded CSV types without resetting layout.
+  useEffect(() => {
+    if (!open || !types.length) return;
+    setSelectedTypes((prev) => {
+      const kept = prev.filter((t) => types.includes(t));
+      if (kept.length) return kept;
+      return types[0] ? [types[0]] : [];
+    });
+  }, [open, types]);
+
+  // Load saved All Flow layout once the session opens (project-scoped).
+  useEffect(() => {
+    if (!open || !projectId) return undefined;
+    const ac = new AbortController();
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchAllFlowState(projectId, ac.signal);
+        if (cancelled) return;
+        const hydrated = hydrateAllFlowState(res?.state);
+        if (!hydrated) {
+          setHydratedFromDb(false);
+          setLayoutReady(true);
+          skipNextSaveRef.current = false;
+          return;
+        }
+        skipNextSaveRef.current = true;
+        // Keep CSV reload from overwriting saved slot / arrow badge edits.
+        skipApplyPinDataRef.current = true;
+        setMapPins(hydrated.mapPins);
+        setLabels(hydrated.labels);
+        setPinNameEdits(hydrated.pinNameEdits);
+        setCells(hydrated.cells);
+        setNodeSlots(hydrated.nodeSlots);
+        setNodeKeys(hydrated.nodeKeys);
+        setPinArrowsById(hydrated.pinArrowsById);
+        setPinCloseMapCameraById(hydrated.pinCloseMapCameraById);
+        setIterateAdjByPairKey(hydrated.iterateAdjByPairKey || {});
+        // Do NOT select every pin — that auto-filled Iterate for the whole corridor.
+        const savedSel = Array.isArray(hydrated.ui?.selected_pin_keys)
+          ? hydrated.ui.selected_pin_keys.map((k) => String(k || "").trim()).filter(Boolean)
+          : [];
+        if (savedSel.length) {
+          const keyToId = new Map();
+          hydrated.mapPins.forEach((p) => {
+            const code = normalizeLocIndex(hydrated.labels[p.id] || p.locationKey || "");
+            if (code) keyToId.set(code, p.id);
+          });
+          setSelectedKeys(
+            savedSel
+              .map((k) => keyToId.get(normalizeLocIndex(k) || String(k || "").trim()))
+              .filter(Boolean),
+          );
+        } else {
+          setSelectedKeys([]);
+        }
+        syncReleasedPinCodes([]);
+        if (hydrated.ui?.selected_types && Array.isArray(hydrated.ui.selected_types)) {
+          const kept = hydrated.ui.selected_types.filter((t) => !types.length || types.includes(t));
+          if (kept.length) setSelectedTypes(kept);
+          else if (hydrated.ui.selected_types.length) setSelectedTypes(hydrated.ui.selected_types);
+        }
+        if (Number.isFinite(hydrated.ui?.from_min) && Number.isFinite(hydrated.ui?.to_min)) {
+          setFromMin(hydrated.ui.from_min);
+          setToMin(hydrated.ui.to_min);
+        }
+        if (Array.isArray(hydrated.ui?.active_periods) && hydrated.ui.active_periods.length) {
+          setActivePeriods(hydrated.ui.active_periods);
+        }
+        setHydratedFromDb(true);
+        setLayoutReady(true);
+        setSaveStatus("saved");
+        window.setTimeout(() => {
+          skipNextSaveRef.current = false;
+        }, 0);
+      } catch (err) {
+        if (cancelled || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") return;
+        setHydratedFromDb(false);
+        setLayoutReady(true);
+        skipNextSaveRef.current = false;
+      }
+    })();
+    return () => {
+      cancelled = true;
+      ac.abort();
+    };
+  }, [open, projectId, syncReleasedPinCodes]);
 
   const applyPeriodPreset = useCallback((nextPeriod) => {
+    skipApplyPinDataRef.current = false;
     setActivePeriods([nextPeriod]);
     if (!availableTimes.length) return;
     if (nextPeriod === "WHOLE_DAY") {
@@ -864,16 +1031,21 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setToMin(nearestAvailableTime(want.to, availableTimes));
   }, [availableTimes]);
 
+  // Initial time window only — do not clear skipApplyPinDataRef (hydrate may be in flight).
   useEffect(() => {
     if (!availableTimes.length || fromMin != null) return;
-    applyPeriodPreset("AM");
-  }, [availableTimes, fromMin, applyPeriodPreset]);
+    setActivePeriods((prev) => (prev?.length ? prev : ["AM"]));
+    const want = PERIOD_DEFAULTS.AM;
+    setFromMin(nearestAvailableTime(want.from, availableTimes));
+    setToMin(nearestAvailableTime(want.to, availableTimes));
+  }, [availableTimes, fromMin]);
 
   const syncActivePeriodsFromRange = useCallback((from, to) => {
     setActivePeriods(activePeriodsForRange(from, to, availableTimes));
   }, [availableTimes]);
 
   const handleFromMinChange = useCallback((value) => {
+    skipApplyPinDataRef.current = false;
     const nextFrom = Number(value);
     let nextTo = toMin;
     if (nextTo == null || nextFrom >= nextTo) {
@@ -885,6 +1057,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [availableTimes, syncActivePeriodsFromRange, toMin]);
 
   const handleToMinChange = useCallback((value) => {
+    skipApplyPinDataRef.current = false;
     const nextTo = Number(value);
     if (fromMin != null && nextTo <= fromMin) return;
     setToMin(nextTo);
@@ -895,7 +1068,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     return files.some((f) => {
       if (!isFlowCompareFile(f)) return false;
       const t = detectFlowType(f.file_name);
-      return Boolean(t) && !FLOW_COMPARE_SKIP_TYPES.has(t);
+      return Boolean(t) && !isFlowCompareSkipType(t);
     });
   }, [files]);
 
@@ -929,6 +1102,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [nodeKeys, nodeSlots, pinMatchName, fileForPinName]);
 
   const handleTypeToggle = useCallback((type, on) => {
+    skipApplyPinDataRef.current = false;
     setSelectedTypes((prev) => {
       if (on) return prev.includes(type) ? prev : [...prev, type];
       return prev.filter((t) => t !== type);
@@ -942,6 +1116,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   // Load pin values once time window is ready or when pins / codes change
   useEffect(() => {
     if (fromMin == null || toMin == null || !mapPins.length) return;
+    if (skipApplyPinDataRef.current) return;
     mapPins.forEach((pin) => {
       if (pin.inScope === false) return;
       const name = (labels[pin.id] || "").trim();
@@ -951,6 +1126,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   useEffect(() => {
     if (!mapPins.length) return;
+    if (skipApplyPinDataRef.current) return;
     if (!selectedTypes.length) {
       // No Types checked → pins stay on the map, but with empty TMC values.
       setCells({});
@@ -969,6 +1145,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   useEffect(() => {
     if (!populated || fromMin == null || toMin == null || !nodeKeys.length) return;
+    if (skipApplyPinDataRef.current) return;
     reloadCellValues(fromMin, toMin);
   }, [fromMin, toMin, populated, nodeKeys.length, reloadCellValues]);
 
@@ -1008,6 +1185,9 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeKeys([]);
     setLabels({});
     setPinNameEdits({});
+    setPinArrowsById({});
+    setPinCloseMapCameraById({});
+    setIterateAdjByPairKey({});
     setSelectedKeys([]);
     syncReleasedPinCodes([]);
   };
@@ -1079,46 +1259,137 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     return map;
   }, [mapPins, pinFileMap, labels, pinNameEdits]);
 
+  // Debounced autosave whenever layout edits change.
+  useEffect(() => {
+    if (!open || !projectId) return undefined;
+    if (skipNextSaveRef.current) return undefined;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(async () => {
+      const payload = buildAllFlowStatePayload({
+        pins: mapPins,
+        labels,
+        pinDisplayNames,
+        cells,
+        nodeSlots,
+        pinArrowsById,
+        pinCloseMapCameraById,
+        iterateAdjByPairKey,
+        ui: {
+          selected_types: selectedTypes,
+          from_min: fromMin,
+          to_min: toMin,
+          active_periods: activePeriods,
+          selected_pin_keys: selectedKeys
+            .map((id) => normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim())
+            .filter(Boolean),
+        },
+      });
+      setSaveStatus("saving");
+      try {
+        await saveAllFlowState(projectId, payload);
+        setSaveStatus("saved");
+      } catch {
+        setSaveStatus("error");
+      }
+    }, 900);
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, [
+    open,
+    projectId,
+    mapPins,
+    labels,
+    pinDisplayNames,
+    cells,
+    nodeSlots,
+    pinArrowsById,
+    pinCloseMapCameraById,
+    iterateAdjByPairKey,
+    selectedTypes,
+    selectedKeys,
+    fromMin,
+    toMin,
+    activePeriods,
+  ]);
+
+  const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
+    const digits = String(raw ?? "").replace(/[^\d-]/g, "");
+    setIterateAdjByPairKey((prev) => {
+      const prevPair = prev[pairKey] || {};
+      const prevSec = prevPair[section] || {};
+      const prevRow = prevSec[minutesKey] || {};
+      return {
+        ...prev,
+        [pairKey]: {
+          ...prevPair,
+          [section]: {
+            ...prevSec,
+            [minutesKey]: {
+              ...prevRow,
+              [side]: digits,
+            },
+          },
+        },
+      };
+    });
+  }, []);
+
   const iteratePairs = useMemo(() => {
-    if (!populated || fromMin == null || toMin == null || selectedSet.size < 2) return [];
-    const { horizontal, vertical } = findCardinalNeighborPairs(mapPins);
+    if (fromMin == null || toMin == null || selectedSet.size < 2) return [];
+
+    const selectedPins = mapPins.filter(
+      (pin) => selectedSet.has(pin.id) && pinFileMap[pin.id],
+    );
+    if (selectedPins.length < 2) return [];
+
     const pairs = [];
     const seen = new Set();
 
-    horizontal.forEach(({ west, east }) => {
-      if (!selectedSet.has(west.id) || !selectedSet.has(east.id)) return;
-      const pairKey = `h_${west.id}_${east.id}`;
-      if (seen.has(pairKey)) return;
-      seen.add(pairKey);
-      const fileA = pinFileMap[west.id];
-      const fileB = pinFileMap[east.id];
-      if (fileA && fileB) {
-        pairs.push({
-          labelA: pinDisplayNames[west.id] || pinMatchName(west.id) || west.id,
-          labelB: pinDisplayNames[east.id] || pinMatchName(east.id) || east.id,
-          sections: buildSectionRows(fileA, fileB, west.id, east.id, H_ITER_SECTIONS),
-        });
-      }
-    });
+    // Every checked pair is compared — adjacency is preferred for axis, but not required.
+    for (let i = 0; i < selectedPins.length; i++) {
+      for (let j = i + 1; j < selectedPins.length; j++) {
+        const a = selectedPins[i];
+        const b = selectedPins[j];
+        const pairKey = [a.id, b.id].sort().join("|");
+        if (seen.has(pairKey)) continue;
+        seen.add(pairKey);
 
-    vertical.forEach(({ north, south }) => {
-      if (!selectedSet.has(north.id) || !selectedSet.has(south.id)) return;
-      const pairKey = `v_${north.id}_${south.id}`;
-      if (seen.has(pairKey)) return;
-      seen.add(pairKey);
-      const fileA = pinFileMap[north.id];
-      const fileB = pinFileMap[south.id];
-      if (fileA && fileB) {
+        const br = bearingDeg(a, b);
+        const eastish = br >= 45 && br < 135;
+        const westish = br >= 225 && br < 315;
+        const southish = br >= 135 && br < 225;
+        const horizontal = eastish || westish
+          || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
+
+        let pinA;
+        let pinB;
+        let sections;
+        if (horizontal) {
+          pinA = a.lng <= b.lng ? a : b;
+          pinB = a.lng <= b.lng ? b : a;
+          sections = buildSectionRows(pinFileMap[pinA.id], pinFileMap[pinB.id], pinA.id, pinB.id, H_ITER_SECTIONS);
+        } else {
+          pinA = a.lat >= b.lat ? a : b;
+          pinB = a.lat >= b.lat ? b : a;
+          sections = buildSectionRows(pinFileMap[pinA.id], pinFileMap[pinB.id], pinA.id, pinB.id, V_ITER_SECTIONS);
+        }
+
+        const locCodeA = normalizeLocIndex(labels[pinA.id]) || pinMatchName(pinA.id);
+        const locCodeB = normalizeLocIndex(labels[pinB.id]) || pinMatchName(pinB.id);
         pairs.push({
-          labelA: pinDisplayNames[north.id] || pinMatchName(north.id) || north.id,
-          labelB: pinDisplayNames[south.id] || pinMatchName(south.id) || south.id,
-          sections: buildSectionRows(fileA, fileB, north.id, south.id, V_ITER_SECTIONS),
+          labelA: pinDisplayNames[pinA.id] || pinMatchName(pinA.id) || pinA.id,
+          labelB: pinDisplayNames[pinB.id] || pinMatchName(pinB.id) || pinB.id,
+          locCodeA,
+          locCodeB,
+          adjPairKey: iteratePairAdjKey(locCodeA, locCodeB),
+          sections,
         });
       }
-    });
+    }
 
     return pairs;
-  }, [populated, mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildSectionRows, selectedSet]);
+  }, [mapPins, pinFileMap, pinDisplayNames, pinMatchName, labels, fromMin, toMin, buildSectionRows, selectedSet]);
 
   if (!open) return null;
 
@@ -1240,6 +1511,28 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {projectId ? (
+            <span
+              className={`text-[11px] font-medium ${
+                saveStatus === "error"
+                  ? "text-red-500"
+                  : saveStatus === "saving"
+                    ? (d ? "text-slate-400" : "text-slate-500")
+                    : saveStatus === "saved"
+                      ? (d ? "text-emerald-400" : "text-emerald-600")
+                      : (d ? "text-slate-500" : "text-slate-400")
+              }`}
+              title={hydratedFromDb ? "Loaded saved All Flow layout" : "Autosaves pin moves, names, slot values, and arrows"}
+            >
+              {saveStatus === "saving"
+                ? "Saving…"
+                : saveStatus === "saved"
+                  ? "Saved"
+                  : saveStatus === "error"
+                    ? "Save failed"
+                    : ""}
+            </span>
+          ) : null}
           <FlowCompareHelp theme={theme} d={d} />
           <button type="button" onClick={onClose}
             className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
@@ -1255,6 +1548,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
               <p className={`text-sm font-semibold ${theme.text}`}>No locations found for Flow Compare</p>
               <p className={`mt-1 text-xs ${theme.textSub}`}>Upload manual-count CSVs and run DB Check first.</p>
             </div>
+          </div>
+        ) : !layoutReady ? (
+          <div className="flex flex-1 items-center justify-center px-5 py-10">
+            <p className={`text-sm ${theme.textSub}`}>Loading saved All Flow layout…</p>
           </div>
         ) : (
           <BtFlowCompareMap
@@ -1276,6 +1573,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             onRemovePin={handleRemovePin}
             onPinNameChange={handlePinNameChange}
             iteratePairs={iteratePairs}
+            iterateAdjByPairKey={iterateAdjByPairKey}
+            onIterateLocChange={handleIterateLocChange}
             onRequestClear={() => setShowClearConfirm(true)}
             canClear={mapPins.length > 0}
             onRequestUndo={undoLast}
@@ -1285,6 +1584,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             fileLocIndexes={fileLocIndexes}
             fillViewport={isPage}
             sidebarFilters={sidebarFilters}
+            pinArrowsById={pinArrowsById}
+            setPinArrowsById={setPinArrowsById}
+            pinCloseMapCameraById={pinCloseMapCameraById}
+            setPinCloseMapCameraById={setPinCloseMapCameraById}
+            skipAutoPinAll={hydratedFromDb}
             theme={theme}
             d={d}
           />

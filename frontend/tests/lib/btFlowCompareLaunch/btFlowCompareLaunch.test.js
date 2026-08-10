@@ -6,6 +6,7 @@ import {
   applyBtFlowCompareAuth,
   latestBtAllFlowFiles,
   validateLocationsListPick,
+  validateKmzPick,
 } from "@/lib/btFlowCompareLaunch.js";
 
 function fakeFile(name) {
@@ -43,6 +44,33 @@ describe("validateLocationsListPick", () => {
     expect(result.file).toBe(file);
     expect(result.error).toBeUndefined();
     expect(result.errorKind).toBeUndefined();
+  });
+});
+
+describe("validateKmzPick", () => {
+  it("rejects non-KMZ files", () => {
+    const result = validateKmzPick(fakeFile("26-450017 Locations List.xlsx"), "26-450017");
+    expect(result.file).toBeNull();
+    expect(result.errorKind).toBe("not_kmz");
+  });
+
+  it("rejects project mismatch", () => {
+    const result = validateKmzPick(fakeFile("26-999999 TMC Google Map.kmz"), "26-450017");
+    expect(result.file).toBeNull();
+    expect(result.errorKind).toBe("project_mismatch");
+  });
+
+  it("rejects missing project id in filename", () => {
+    const result = validateKmzPick(fakeFile("TMC Google Map.kmz"), "26-450017");
+    expect(result.file).toBeNull();
+    expect(result.errorKind).toBe("missing_project");
+  });
+
+  it("accepts matching KMZ/KML", () => {
+    const kmz = fakeFile("26-450017 TMC Google Map.kmz");
+    expect(validateKmzPick(kmz, "26-450017").file).toBe(kmz);
+    const kml = fakeFile("26-450017 map.kml");
+    expect(validateKmzPick(kml, "26-450017").file).toBe(kml);
   });
 });
 

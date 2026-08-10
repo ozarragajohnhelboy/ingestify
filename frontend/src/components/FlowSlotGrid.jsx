@@ -16,9 +16,15 @@ export function FlowSlotGrid({
   width = 220,
   height = 200,
   ariaPrefix = "",
+  highlightSlots = null,
+  readOnly = false,
 }) {
   const slotSet = new Set(visibleSlots || []);
+  const highlightSet = new Set(
+    (highlightSlots || []).map((s) => String(s || "").trim().toUpperCase()).filter(Boolean),
+  );
   const inputCls = `w-10 rounded-md border text-center text-[11px] font-mono tabular-nums py-0.5 shadow-sm transition-shadow focus:outline-none focus:ring-2 focus:shadow ${theme.input} ${theme.inputFocus}`;
+  const staticCls = `w-10 rounded-md border text-center text-[11px] font-mono tabular-nums py-0.5 shadow-sm ${theme.input}`;
   const centerCls = `absolute flex items-center justify-center overflow-hidden rounded-xl border-2 px-1 text-center text-[11px] font-bold leading-tight break-words shadow-md ${
     d
       ? "bg-gradient-to-br from-[#241d40] to-[#1d1733] border-violet-700/60 text-violet-200"
@@ -51,12 +57,26 @@ export function FlowSlotGrid({
       {FLOW_SLOT_ORDER.map((mvKey) => {
         if (!slotSet.has(mvKey)) return null;
         const { x, y } = slotPixel(mvKey, width, height);
+        const highlighted = highlightSet.has(mvKey);
+        const highlightCls = highlighted
+          ? d
+            ? " ring-2 ring-amber-400/90 border-amber-400"
+            : " ring-2 ring-amber-500/80 border-amber-500"
+          : "";
         return (
           <div
             key={mvKey}
             className="absolute"
             style={{ left: x, top: y, transform: "translate(-50%, -50%)" }}
           >
+            {readOnly ? (
+              <div
+                className={`${staticCls}${highlightCls}`}
+                aria-label={ariaPrefix ? `${ariaPrefix} slot ${mvKey}` : `Flow slot ${mvKey}`}
+              >
+                {values?.[mvKey] ? values[mvKey] : "\u00A0"}
+              </div>
+            ) : (
             <input
               type="text"
               inputMode={values?.[mvKey] === "null" ? "text" : "numeric"}
@@ -68,9 +88,10 @@ export function FlowSlotGrid({
               }}
               onMouseDown={onMouseDown}
               onClick={onClick}
-              className={inputCls}
+              className={`${inputCls}${highlightCls}`}
               aria-label={ariaPrefix ? `${ariaPrefix} slot ${mvKey}` : `Flow slot ${mvKey}`}
             />
+            )}
           </div>
         );
       })}
