@@ -52,6 +52,6 @@ export function deliverableExtensionError(filename) {
   const name = String(filename || "").trim();
   if (!name) return "Each file must have a filename.";
   if (isAllowedDeliverableExtension(name)) return null;
-  const ext = deliverableFileExtension(name) || "(no extension)";
-  return `${name}: file type ${ext} is not allowed for deliverable upload.`;
+  const ext = deliverableFileExtension(name) || "no extension";
+  return `${name} (${ext}) is not a supported file type`;
 }

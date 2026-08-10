@@ -6,6 +6,7 @@ import {
   deliverableProjectCodeForItem,
   deliverableStudyTypeMatches,
   formatDeliverableDetectSummary,
+  friendlyDeliverableFailure,
   isDeliverableQueueItemReady,
   normalizeDeliverablePrnMovement,
   suggestDeliverableStudyTypeId,
@@ -217,6 +218,33 @@ describe("formatDeliverableDetectSummary", () => {
         parsed_format: "pdf",
       })
     ).toBe("Supporting file");
+  });
+});
+
+describe("friendlyDeliverableFailure", () => {
+  it("maps unknown / parser failures to a clear message", () => {
+    expect(friendlyDeliverableFailure("This deliverable type is unknown or cannot be parsed.")).toBe(
+      "This file type is not recognized."
+    );
+    expect(friendlyDeliverableFailure("No parser matched this file.")).toBe(
+      "This file type is not recognized."
+    );
+    expect(friendlyDeliverableFailure("")).toBe("This file type is not recognized.");
+  });
+
+  it("maps timeout and unsupported messages", () => {
+    expect(friendlyDeliverableFailure("Study-type validation timed out after 120s.")).toBe(
+      "Checking this file took too long. Try again."
+    );
+    expect(friendlyDeliverableFailure("file type .exe is not allowed")).toBe(
+      "This file type is not supported."
+    );
+  });
+
+  it("maps infrastructure wording", () => {
+    expect(
+      friendlyDeliverableFailure("Database or storage is unavailable. Check the connection and try again.")
+    ).toBe("Database or storage is unavailable. Try again shortly.");
   });
 });
 

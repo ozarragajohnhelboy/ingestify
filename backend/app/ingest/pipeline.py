@@ -420,10 +420,7 @@ class IngestPipeline:
             )
         except Exception as exc:
             logger.warning("Ingest failed for %s: %s", name, exc, exc_info=True)
-            try:
-                db.rollback()
-            except Exception:
-                pass
+            # Caller owns transaction boundaries (batch uploads use per-file savepoints).
             return IngestResult(
                 ok=False,
                 filename=name,

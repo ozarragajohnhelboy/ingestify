@@ -8,14 +8,14 @@
  * @param {File|Blob} file
  * @returns {Promise<string|null>} lowercase hex digest, or null if hashing is unavailable.
  */
-export async function sha256HexOfFile(file) {
-  if (!file) return null;
+export async function sha256HexOfFile(file, buffer = null) {
+  if (!file && !buffer) return null;
   try {
-    const buffer = await file.arrayBuffer();
+    const payload = buffer || (await file.arrayBuffer());
     if (typeof crypto === "undefined" || !crypto.subtle) {
-      return sha256HexOfBuffer(buffer);
+      return sha256HexOfBuffer(payload);
     }
-    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    const digest = await crypto.subtle.digest("SHA-256", payload);
     const bytes = new Uint8Array(digest);
     let hex = "";
     for (let i = 0; i < bytes.length; i += 1) {
@@ -43,7 +43,12 @@ function rightRotate(value, amount) {
   return (value >>> amount) | (value << (32 - amount));
 }
 
-function sha256HexOfBuffer(buffer) {
+/**
+ * Compute the SHA-256 hex digest of raw bytes.
+ * @param {ArrayBuffer} buffer
+ * @returns {string}
+ */
+export function sha256HexOfBuffer(buffer) {
   const bytes = new Uint8Array(buffer);
   const bitLength = bytes.length * 8;
   const paddedLength = (((bytes.length + 9 + 63) >> 6) << 6);

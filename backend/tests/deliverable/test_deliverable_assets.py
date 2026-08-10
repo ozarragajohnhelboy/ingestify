@@ -301,4 +301,4 @@ def test_plot_deliverable_rejects_store_as_asset_primary_when_fallback_disabled(
             file_overrides=[{"store_as_asset": True, "file_role": "asset"}],
         )
 
-    assert "unknown" in str(exc_info.value.detail).lower()
+    assert "not recognized" in str(exc_info.value.detail).lower()
