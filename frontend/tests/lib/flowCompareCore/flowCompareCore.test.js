@@ -87,6 +87,8 @@ describe("flowCompareCore", () => {
     expect(detectFlowType("26-450017 Cars-001(3).csv")).toBe("Cars");
     expect(detectFlowType("26-450017 Bikes-002(3).csv")).toBe("Bikes");
     expect(detectFlowType("26-450017 Class 3-001.csv")).toBe("Class 3");
+    expect(detectFlowType("26-450017 Bobtail-001.csv")).toBe("Bobtail");
+    expect(detectFlowType("25-480042 Fork lift Tow-003.csv")).toBe("Fork lift Tow");
     expect(detectFlowType("26-450017 unknown.csv")).toBeNull();
   });
 

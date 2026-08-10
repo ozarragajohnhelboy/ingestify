@@ -11,6 +11,7 @@ from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.db import get_engine
+from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state, writeback_pin_coords_to_dim_loc
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_paths import is_bt_flowed_csv_path, normalize_plot_object_name
 from app.count_data.lookups import normalize_location_index, location_index_lookup_values
@@ -1025,6 +1026,93 @@ def get_bt_all_flow(project_id: str) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found in dim_proj.")
 
     return _bt_all_locations_payload(project_code=str(project_row[1]), proj_id=project_row[0])
+
+
+class AllFlowStateResponse(BaseModel):
+    project_id: str
+    state: dict[str, Any] | None = None
+
+
+class AllFlowStatePutRequest(BaseModel):
+    project_id: str
+    state: dict[str, Any] = Field(default_factory=dict)
+    modified_by: str | None = None
+
+
+class AllFlowStatePutResponse(BaseModel):
+    project_id: str
+    state: dict[str, Any]
+    dim_loc_updated: int = 0
+
+
+def _resolve_proj_row(conn: Any, project_code: str) -> Any:
+    project_row = conn.execute(
+        _sql_text(
+            """
+            SELECT p.proj_id, p.project_code
+            FROM dim_proj p
+            WHERE LOWER(COALESCE(p.project_code, '')) = LOWER(:project_id)
+            LIMIT 1
+            """
+        ),
+        {"project_id": project_code},
+    ).fetchone()
+    if not project_row:
+        raise HTTPException(status_code=404, detail=f"Project ID '{project_code}' was not found.")
+    return project_row
+
+
+@router.get("/all-flow-state", response_model=AllFlowStateResponse)
+def get_all_flow_state(project_id: str) -> AllFlowStateResponse:
+    """Load saved All Flow layout (pins, arrows, renames, slot overrides) for a project."""
+    project_code = str(project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    with engine.connect() as conn:
+        project_row = _resolve_proj_row(conn, project_code)
+        state = load_all_flow_state(conn, proj_id=str(project_row[0]))
+
+    return AllFlowStateResponse(project_id=str(project_row[1]), state=state)
+
+
+@router.put("/all-flow-state", response_model=AllFlowStatePutResponse)
+def put_all_flow_state(body: AllFlowStatePutRequest) -> AllFlowStatePutResponse:
+    """Upsert All Flow layout into tbl_proj_details and write pin coords back to dim_loc.payload."""
+    project_code = str(body.project_id or "").strip()
+    if not project_code:
+        raise HTTPException(status_code=400, detail="project_id is required.")
+    if not isinstance(body.state, dict):
+        raise HTTPException(status_code=400, detail="state must be an object.")
+
+    engine = get_engine()
+    if engine is None:
+        raise HTTPException(status_code=500, detail="Database is not configured.")
+
+    with engine.begin() as conn:
+        project_row = _resolve_proj_row(conn, project_code)
+        proj_id = str(project_row[0])
+        stored = upsert_all_flow_state(
+            conn,
+            proj_id=proj_id,
+            state=body.state,
+            modified_by=(body.modified_by or None),
+        )
+        dim_updated = writeback_pin_coords_to_dim_loc(
+            conn,
+            proj_id=proj_id,
+            pins=stored.get("pins") if isinstance(stored.get("pins"), list) else [],
+        )
+
+    return AllFlowStatePutResponse(
+        project_id=str(project_row[1]),
+        state=stored,
+        dim_loc_updated=dim_updated,
+    )
 
 
 class McRawFileResponse(BaseModel):

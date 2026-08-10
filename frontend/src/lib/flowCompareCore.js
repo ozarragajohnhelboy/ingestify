@@ -143,6 +143,41 @@ const FLOW_TYPE_RULES = [
   { type: "Others", pattern: /\bothers?\b/ },
 ];
 
+/** Strip GCS append from a basename stem: `Bobtail-001(2)` → `Bobtail-001`. */
+function stripGcsAppendStem(stem) {
+  return String(stem || "").replace(/\(\d+\)$/i, "").trim();
+}
+
+/**
+ * Flexible type token from basename (backend ``parse_vehicle_type_token_from_filename``).
+ * ``25-480042 Bobtail-001.csv`` → ``Bobtail``; ``25-480042 Fork lift Tow-003.csv`` → ``Fork lift Tow``.
+ */
+export function parseVehicleTypeTokenFromFileName(fileName) {
+  const base = String(fileName || "")
+    .replace(/\\/g, "/")
+    .split("/")
+    .pop();
+  if (!base) return null;
+  const stem = stripGcsAppendStem(base.replace(/\.[^.]+$/i, ""));
+  if (/^\d{2}-\d{6}-\d{3}$/i.test(stem)) return null;
+  const match = stem.match(/^(\d{2}-\d{6})\s+(.+)-(\d{1,3})(?:-\d+)*$/i);
+  if (!match) return null;
+  const token = String(match[2] || "").trim();
+  return token || null;
+}
+
+/** True when a detected Flow Type should stay out of the All Flow type picker. */
+export function isFlowCompareSkipType(typeName) {
+  const raw = String(typeName || "").trim();
+  if (!raw) return true;
+  if (FLOW_COMPARE_SKIP_TYPES.has(raw)) return true;
+  const searchable = raw.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  if (/\b(?:peds?|pedestrian)\b/.test(searchable)) return true;
+  if (/\bothers?\b/.test(searchable)) return true;
+  if (/\btotals?\b/.test(searchable)) return true;
+  return false;
+}
+
 const IN_FLOW_MOVEMENTS = {
   north: ["NL", "NT", "NR", "NU", "NL2", "NT2", "NR2", "NU2"],
   south: ["SL", "ST", "SR", "SU", "SL2", "ST2", "SR2", "SU2"],
@@ -487,6 +522,11 @@ export const DEFAULT_MAP_CENTER = { lat: -41.2865, lng: 174.7762 };
 export const MAX_NEIGHBOR_DISTANCE_M = 1200;
 
 export function detectFlowType(fileName) {
+  // Prefer the exact vehicle-type token from the BT CSV basename so Flow Type
+  // checkboxes adopt whatever the user uploaded (Bobtail, SUV, Fork lift Tow, …).
+  const token = parseVehicleTypeTokenFromFileName(fileName);
+  if (token) return token;
+
   const searchable = String(fileName || "").toLowerCase().replace(/[^a-z0-9]+/g, " ");
   const classMatch = searchable.match(/\bclass\s+(\d{1,2})\b/);
   if (classMatch) {

@@ -15,7 +15,7 @@
  * (e.g. "Counted Data 26-510022 Day 3" above CSV/).
  */
 
-import { detectFlowType, normalizeLocIndex } from "./flowCompareCore.js";
+import { detectFlowType, normalizeLocIndex, parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
 import { displayUploadFileName } from "./uploadHistory.js";
 
 const SKIP_FOLDER_NAMES = new Set([
@@ -54,28 +54,7 @@ export function extractLocIndexForTree(file, fallbackIndex = 0) {
   return "unknown";
 }
 
-/** Strip GCS append from a basename stem: `Bobtail-001(2)` → `Bobtail-001`. */
-function stripGcsAppendStem(stem) {
-  return String(stem || "").replace(/\(\d+\)$/i, "").trim();
-}
-
-/**
- * Flexible type token from basename (backend ``parse_vehicle_type_token_from_filename``).
- * ``25-480042 Bobtail-001.csv`` → ``Bobtail``; ``25-480042 Fork lift Tow-003.csv`` → ``Fork lift Tow``.
- */
-export function parseVehicleTypeTokenFromFileName(fileName) {
-  const base = String(fileName || "")
-    .replace(/\\/g, "/")
-    .split("/")
-    .pop();
-  if (!base) return null;
-  const stem = stripGcsAppendStem(base.replace(/\.[^.]+$/i, ""));
-  if (/^\d{2}-\d{6}-\d{3}$/i.test(stem)) return null;
-  const match = stem.match(/^(\d{2}-\d{6})\s+(.+)-(\d{1,3})(?:-\d+)*$/i);
-  if (!match) return null;
-  const token = String(match[2] || "").trim();
-  return token || null;
-}
+export { parseVehicleTypeTokenFromFileName };
 
 function normalizeFolderKey(value) {
   return String(value || "")

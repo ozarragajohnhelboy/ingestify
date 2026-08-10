@@ -32,6 +32,7 @@ import {
 } from "../lib/flowCompareCore.js";
 import { fetchProjectLocations } from "../api/ops.js";
 import { BtFlowPinGridModal } from "./BtFlowPinGridModal.jsx";
+import { CorridorSldView } from "./CorridorSldView.jsx";
 import {
   FLOW_INFO_BOX_SIDE_OFFSET_PX,
   FLOW_PIN_H,
@@ -1290,6 +1291,8 @@ function FlowCompareMapSidebar({
   onScopeRadiusChange,
   scopeAvailable,
   sidebarFilters = null,
+  mainSldOn = false,
+  onMainSldChange,
   pins = [],
   labels = {},
   pinDisplayNames = {},
@@ -1307,7 +1310,7 @@ function FlowCompareMapSidebar({
     : "border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40";
 
   const SectionHeader = ({ icon, title, trailing = null }) => (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex flex-nowrap items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
         <span
           className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] ${
@@ -1317,10 +1320,41 @@ function FlowCompareMapSidebar({
         >
           {icon}
         </span>
-        <span className={`text-[11px] font-bold uppercase tracking-wider ${theme.text}`}>{title}</span>
+        <span className={`truncate text-[11px] font-bold uppercase tracking-wider ${theme.text}`}>{title}</span>
       </div>
-      {trailing}
+      {trailing ? <div className="shrink-0">{trailing}</div> : null}
     </div>
+  );
+
+  const sldToggle = (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={mainSldOn}
+      aria-label="Toggle Straight Line Diagram on main map"
+      title="Corridor Straight Line Diagram — all plotted arrows"
+      onClick={() => onMainSldChange?.(!mainSldOn)}
+      className={`inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 ${
+        d ? "border-[#1e3052]/80 hover:bg-[#1e3052]/40" : "border-slate-200 hover:bg-slate-100"
+      }`}
+    >
+      <span className={`text-[10px] font-bold uppercase tracking-wide ${theme.textSub}`}>SLD</span>
+      <span
+        className={`relative inline-block h-5 w-9 shrink-0 rounded-full transition-colors ${
+          mainSldOn
+            ? "bg-blue-500"
+            : d
+              ? "bg-[#243554]"
+              : "bg-slate-300"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-[left] duration-150 ${
+            mainSldOn ? "left-4" : "left-0.5"
+          }`}
+        />
+      </span>
+    </button>
   );
 
   return (
@@ -1332,7 +1366,7 @@ function FlowCompareMapSidebar({
       <div className="flex shrink-0 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
         {sidebarFilters ? (
           <section className={`flex flex-col gap-2.5 border-b pb-3.5 ${theme.divider}`}>
-            <SectionHeader icon="⏱" title="Filters" />
+            <SectionHeader icon="⏱" title="Filters" trailing={sldToggle} />
             <div className="space-y-3">{sidebarFilters}</div>
           </section>
         ) : null}
@@ -1420,6 +1454,11 @@ export default function BtFlowCompareMap({
   fileLocIndexes = [],
   fillViewport = false,
   sidebarFilters = null,
+  pinArrowsById = {},
+  setPinArrowsById,
+  pinCloseMapCameraById = {},
+  setPinCloseMapCameraById,
+  skipAutoPinAll = false,
   theme,
   d,
 }) {
@@ -1434,10 +1473,10 @@ export default function BtFlowCompareMap({
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
   /** Pin whose Close Map modal is open (arrows on map + Straight Line Diagram). */
   const [gridModalPinId, setGridModalPinId] = useState(null);
-  /** Session-only drawn arrows keyed by pin id. */
-  const [pinArrowsById, setPinArrowsById] = useState({});
-  /** Close-map camera (center/zoom/heading) per pin so reopen keeps the view. */
-  const [pinCloseMapCameraById, setPinCloseMapCameraById] = useState({});
+  /** Keep last close-map modal mounted (hidden) so reopen does not remount arrows. */
+  const [gridModalKeepPinId, setGridModalKeepPinId] = useState(null);
+  /** Main-map corridor SLD overlay (Filters row toggle). */
+  const [mainSldOn, setMainSldOn] = useState(false);
   /** Overlapping pins under the cursor (ids); empty or length 1 = no stack UX. */
   const [hoveredStackIds, setHoveredStackIds] = useState([]);
   const [stackBounceIndex, setStackBounceIndex] = useState(0);
@@ -1458,6 +1497,8 @@ export default function BtFlowCompareMap({
   const geocodeCoordsByKeyRef = useRef({});
   const pendingAutoPinAllRef = useRef(false);
   const projectLocationsRef = useRef([]);
+  const pinsRef = useRef(pins);
+  const skipAutoPinAllRef = useRef(skipAutoPinAll);
   const scopeCenterRef = useRef(null);
   const scopeRadiusRef = useRef(null);
   const [scopeCenter, setScopeCenter] = useState(null);
@@ -1476,6 +1517,14 @@ export default function BtFlowCompareMap({
   useEffect(() => {
     selectedLocationKeyRef.current = selectedLocationKey;
   }, [selectedLocationKey]);
+
+  useEffect(() => {
+    pinsRef.current = pins;
+  }, [pins]);
+
+  useEffect(() => {
+    skipAutoPinAllRef.current = skipAutoPinAll;
+  }, [skipAutoPinAll]);
 
   useEffect(() => {
     projectLocationsRef.current = projectLocations;
@@ -2188,8 +2237,18 @@ export default function BtFlowCompareMap({
           return;
         }
         setSelectedLocationKey(ALL_LOCATIONS_KEY);
-        pendingAutoPinAllRef.current = true;
-        fitMapToCoordsRef.current?.(scopeCoords);
+        const skipAuto = skipAutoPinAllRef.current;
+        pendingAutoPinAllRef.current = !skipAuto;
+        // After a saved layout hydrate, fit to the user's pin positions — not the
+        // raw KMZ/geocode coords (those can differ after pin moves).
+        const savedPinCoords = (pinsRef.current || [])
+          .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
+          .map((p) => ({ lat: p.lat, lng: p.lng }));
+        if (skipAuto && savedPinCoords.length) {
+          fitMapToCoordsRef.current?.(savedPinCoords);
+        } else {
+          fitMapToCoordsRef.current?.(scopeCoords);
+        }
       } catch (err) {
         if (!cancelled) {
           locationCoordsByKeyRef.current = {};
@@ -2324,12 +2383,7 @@ export default function BtFlowCompareMap({
       return next;
     });
     setGridModalPinId((cur) => (cur === pinId ? null : cur));
-    setPinArrowsById((prev) => {
-      if (!(pinId in prev)) return prev;
-      const next = { ...prev };
-      delete next[pinId];
-      return next;
-    });
+    setGridModalKeepPinId((cur) => (cur === pinId ? null : cur));
     onRemovePin?.(pinId);
   }, [onRemovePin]);
 
@@ -2412,6 +2466,8 @@ export default function BtFlowCompareMap({
         onScopeRadiusChange={handleScopeRadiusChange}
         scopeAvailable={Boolean(scopeCenter)}
         sidebarFilters={sidebarFilters}
+        mainSldOn={mainSldOn}
+        onMainSldChange={setMainSldOn}
         pins={pins}
         labels={labels}
         pinDisplayNames={pinDisplayNames}
@@ -2441,6 +2497,15 @@ export default function BtFlowCompareMap({
             <span className="text-sm font-medium">Loading map…</span>
           </div>
         ) : (
+          <div
+            className="absolute inset-0"
+            style={{
+              opacity: mainSldOn ? 0 : 1,
+              pointerEvents: mainSldOn ? "none" : "auto",
+              visibility: mainSldOn ? "hidden" : "visible",
+            }}
+            aria-hidden={mainSldOn}
+          >
           <GoogleMap
             mapContainerStyle={{ width: "100%", height: "100%" }}
             center={center}
@@ -2494,6 +2559,7 @@ export default function BtFlowCompareMap({
                 isOpen={openPinIds.has(pin.id)}
                 onToggleOpen={() => togglePinOpen(pin.id)}
                 onViewCloseMap={() => {
+                  setGridModalKeepPinId(pin.id);
                   setGridModalPinId(pin.id);
                   setOpenPinIds(new Set());
                 }}
@@ -2513,14 +2579,56 @@ export default function BtFlowCompareMap({
               );
             })}
           </GoogleMap>
+          </div>
         )}
 
-        {pins.length > 0 ? (
+        {mainSldOn ? (
+          <div
+            className={`absolute inset-0 z-10 flex flex-col ${
+              d ? "bg-[#07111f]" : "bg-slate-100"
+            }`}
+          >
+            <div className={`flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 ${
+              d ? "border-[#1e3052]" : "border-slate-200"
+            }`}
+            >
+              <div className="min-w-0">
+                <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+                  Straight Line Diagram
+                </p>
+                <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
+                  Corridor view of every plotted arrow (001, 002, …) · hover for values
+                </p>
+              </div>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col p-3">
+              <CorridorSldView
+                pins={pins
+                  .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
+                  .map((p) => ({
+                    id: p.id,
+                    lat: p.lat,
+                    lng: p.lng,
+                    label: labels[p.id] || resolvePinLocDisplay(pinDisplayNames?.[p.id] || "", labels[p.id] || "") || p.id,
+                    name: pinDisplayNames?.[p.id] || labels[p.id] || "",
+                  }))}
+                pinArrowsById={pinArrowsById}
+                valuesByPinId={cells}
+                theme={theme}
+                d={d}
+                emptyMessage="Plot arrows on Close Map for one or more pins to see the corridor SLD."
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {pins.length > 0 && !mainSldOn ? (
           <div className="pointer-events-none absolute bottom-3 left-3 z-20">
             <MapLegend theme={theme} d={d} />
           </div>
         ) : null}
 
+        {!mainSldOn ? (
         <div className="pointer-events-none absolute bottom-3 right-16 z-20">
           <MapIteratePanel
             iteratePairs={iteratePairs}
@@ -2529,8 +2637,9 @@ export default function BtFlowCompareMap({
             d={d}
           />
         </div>
+        ) : null}
 
-        {streetViewOpen && streetViewCanPin ? (
+        {streetViewOpen && streetViewCanPin && !mainSldOn ? (
           <div className="pointer-events-none absolute bottom-5 left-1/2 z-30 -translate-x-1/2">
             <button
               type="button"
@@ -2548,8 +2657,8 @@ export default function BtFlowCompareMap({
         ) : null}
       </div>
 
-      {gridModalPinId ? (() => {
-        const modalPin = pins.find((p) => p.id === gridModalPinId);
+      {gridModalKeepPinId ? (() => {
+        const modalPin = pins.find((p) => p.id === gridModalKeepPinId);
         if (!modalPin) return null;
         const displayName = pinDisplayNames?.[modalPin.id] ?? "";
         const pinCode = labels[modalPin.id] ?? "";
@@ -2564,7 +2673,8 @@ export default function BtFlowCompareMap({
           }));
         return (
           <BtFlowPinGridModal
-            open
+            key={modalPin.id}
+            open={gridModalPinId === modalPin.id}
             onClose={() => setGridModalPinId(null)}
             title={displayName || pinCode || "Location"}
             pinCode={pinCode}
@@ -2581,7 +2691,7 @@ export default function BtFlowCompareMap({
             }}
             arrows={pinArrowsById[modalPin.id] || []}
             onArrowsChange={(next) => {
-              setPinArrowsById((prev) => {
+              setPinArrowsById?.((prev) => {
                 const current = prev[modalPin.id] || [];
                 const list = typeof next === "function" ? next(current) : next;
                 return { ...prev, [modalPin.id]: list || [] };
@@ -2590,7 +2700,7 @@ export default function BtFlowCompareMap({
             savedCamera={pinCloseMapCameraById[modalPin.id] || null}
             onCameraChange={(cam) => {
               if (!cam) return;
-              setPinCloseMapCameraById((prev) => {
+              setPinCloseMapCameraById?.((prev) => {
                 const prevCam = prev[modalPin.id];
                 if (
                   prevCam

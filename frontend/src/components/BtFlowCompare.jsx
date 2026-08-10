@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
+import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
+import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
 import {
   activePeriodsForRange,
   detectFlowType,
   expandFlowMovementAllowlist,
   findCardinalNeighborPairs,
   FLOW_COMPARE_PERIOD_OPTIONS,
-  FLOW_COMPARE_SKIP_TYPES,
+  isFlowCompareSkipType,
   intervalMinutes,
   iterateAdjDif,
   iterateLocHeader,
@@ -677,7 +679,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     for (const f of files) {
       if (!isFlowCompareFile(f)) continue;
       const t = detectFlowType(f.file_name);
-      if (t && !FLOW_COMPARE_SKIP_TYPES.has(t)) set.add(t);
+      if (t && !isFlowCompareSkipType(t)) set.add(t);
     }
     return [...set].sort();
   }, [files]);
@@ -693,6 +695,15 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [nodeSlots, setNodeSlots] = useState({}); // { [key]: string[] }
   const [nodeKeys, setNodeKeys] = useState([]);
   const [pinNameEdits, setPinNameEdits] = useState({});
+  /** Persisted close-map arrows + cameras (keyed by pin id). */
+  const [pinArrowsById, setPinArrowsById] = useState({});
+  const [pinCloseMapCameraById, setPinCloseMapCameraById] = useState({});
+  const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
+  const [hydratedFromDb, setHydratedFromDb] = useState(false);
+  const [layoutReady, setLayoutReady] = useState(false);
+  const skipNextSaveRef = useRef(true);
+  const skipApplyPinDataRef = useRef(false);
+  const saveTimerRef = useRef(null);
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
   const locationScopeRef = useRef(null);
@@ -863,6 +874,18 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeKeys((prev) => prev.filter((key) => key !== pinId));
     setLabels((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
     setPinNameEdits((prev) => { const next = { ...prev }; delete next[pinId]; return next; });
+    setPinArrowsById((prev) => {
+      if (!(pinId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinId];
+      return next;
+    });
+    setPinCloseMapCameraById((prev) => {
+      if (!(pinId in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinId];
+      return next;
+    });
     toggleNodeSelection(pinId, false);
   }, [labels, syncReleasedPinCodes, toggleNodeSelection]);
 
@@ -871,18 +894,28 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     if (commit) applyPinData(pinId, name.trim());
   }, [applyPinData]);
 
+  // Reset only when the All Flow window actually opens — not when `types`
+  // arrives later (that was wiping a just-hydrated layout and re-iterating pins).
+  const sessionOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      sessionOpenRef.current = false;
+      return;
+    }
+    if (sessionOpenRef.current) return;
+    sessionOpenRef.current = true;
     setMapSessionKey((k) => k + 1);
-    setSelectedTypes((prev) => {
-      const kept = prev.filter((t) => types.includes(t));
-      if (kept.length) return kept;
-      return types[0] ? [types[0]] : [];
-    });
     setCells({}); setLabels({}); setMapPins([]);
     setNodeSlots({});
     setNodeKeys([]); setSelectedKeys([]);
     setPinNameEdits({});
+    setPinArrowsById({});
+    setPinCloseMapCameraById({});
+    setHydratedFromDb(false);
+    setLayoutReady(!projectId);
+    setSaveStatus("");
+    skipNextSaveRef.current = true;
+    skipApplyPinDataRef.current = false;
     syncReleasedPinCodes([]);
     locationScopeRef.current = null;
     clearUndoStack();
@@ -890,9 +923,98 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setActivePeriods(["AM"]);
     setFromMin(null);
     setToMin(null);
-  }, [open, types, syncReleasedPinCodes, clearUndoStack]);
+    setSelectedTypes(types[0] ? [types[0]] : []);
+  }, [open, projectId, types, syncReleasedPinCodes, clearUndoStack]);
+
+  // Keep Flow Type checkboxes aligned with uploaded CSV types without resetting layout.
+  useEffect(() => {
+    if (!open || !types.length) return;
+    setSelectedTypes((prev) => {
+      const kept = prev.filter((t) => types.includes(t));
+      if (kept.length) return kept;
+      return types[0] ? [types[0]] : [];
+    });
+  }, [open, types]);
+
+  // Load saved All Flow layout once the session opens (project-scoped).
+  useEffect(() => {
+    if (!open || !projectId) return undefined;
+    const ac = new AbortController();
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchAllFlowState(projectId, ac.signal);
+        if (cancelled) return;
+        const hydrated = hydrateAllFlowState(res?.state);
+        if (!hydrated) {
+          setHydratedFromDb(false);
+          setLayoutReady(true);
+          skipNextSaveRef.current = false;
+          return;
+        }
+        skipNextSaveRef.current = true;
+        // Keep CSV reload from overwriting saved slot / arrow badge edits.
+        skipApplyPinDataRef.current = true;
+        setMapPins(hydrated.mapPins);
+        setLabels(hydrated.labels);
+        setPinNameEdits(hydrated.pinNameEdits);
+        setCells(hydrated.cells);
+        setNodeSlots(hydrated.nodeSlots);
+        setNodeKeys(hydrated.nodeKeys);
+        setPinArrowsById(hydrated.pinArrowsById);
+        setPinCloseMapCameraById(hydrated.pinCloseMapCameraById);
+        // Do NOT select every pin — that auto-filled Iterate for the whole corridor.
+        const savedSel = Array.isArray(hydrated.ui?.selected_pin_keys)
+          ? hydrated.ui.selected_pin_keys.map((k) => String(k || "").trim()).filter(Boolean)
+          : [];
+        if (savedSel.length) {
+          const keyToId = new Map();
+          hydrated.mapPins.forEach((p) => {
+            const code = normalizeLocIndex(hydrated.labels[p.id] || p.locationKey || "");
+            if (code) keyToId.set(code, p.id);
+          });
+          setSelectedKeys(
+            savedSel
+              .map((k) => keyToId.get(normalizeLocIndex(k) || String(k || "").trim()))
+              .filter(Boolean),
+          );
+        } else {
+          setSelectedKeys([]);
+        }
+        syncReleasedPinCodes([]);
+        if (hydrated.ui?.selected_types && Array.isArray(hydrated.ui.selected_types)) {
+          const kept = hydrated.ui.selected_types.filter((t) => !types.length || types.includes(t));
+          if (kept.length) setSelectedTypes(kept);
+          else if (hydrated.ui.selected_types.length) setSelectedTypes(hydrated.ui.selected_types);
+        }
+        if (Number.isFinite(hydrated.ui?.from_min) && Number.isFinite(hydrated.ui?.to_min)) {
+          setFromMin(hydrated.ui.from_min);
+          setToMin(hydrated.ui.to_min);
+        }
+        if (Array.isArray(hydrated.ui?.active_periods) && hydrated.ui.active_periods.length) {
+          setActivePeriods(hydrated.ui.active_periods);
+        }
+        setHydratedFromDb(true);
+        setLayoutReady(true);
+        setSaveStatus("saved");
+        window.setTimeout(() => {
+          skipNextSaveRef.current = false;
+        }, 0);
+      } catch (err) {
+        if (cancelled || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") return;
+        setHydratedFromDb(false);
+        setLayoutReady(true);
+        skipNextSaveRef.current = false;
+      }
+    })();
+    return () => {
+      cancelled = true;
+      ac.abort();
+    };
+  }, [open, projectId, syncReleasedPinCodes]);
 
   const applyPeriodPreset = useCallback((nextPeriod) => {
+    skipApplyPinDataRef.current = false;
     setActivePeriods([nextPeriod]);
     if (!availableTimes.length) return;
     if (nextPeriod === "WHOLE_DAY") {
@@ -905,16 +1027,21 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setToMin(nearestAvailableTime(want.to, availableTimes));
   }, [availableTimes]);
 
+  // Initial time window only — do not clear skipApplyPinDataRef (hydrate may be in flight).
   useEffect(() => {
     if (!availableTimes.length || fromMin != null) return;
-    applyPeriodPreset("AM");
-  }, [availableTimes, fromMin, applyPeriodPreset]);
+    setActivePeriods((prev) => (prev?.length ? prev : ["AM"]));
+    const want = PERIOD_DEFAULTS.AM;
+    setFromMin(nearestAvailableTime(want.from, availableTimes));
+    setToMin(nearestAvailableTime(want.to, availableTimes));
+  }, [availableTimes, fromMin]);
 
   const syncActivePeriodsFromRange = useCallback((from, to) => {
     setActivePeriods(activePeriodsForRange(from, to, availableTimes));
   }, [availableTimes]);
 
   const handleFromMinChange = useCallback((value) => {
+    skipApplyPinDataRef.current = false;
     const nextFrom = Number(value);
     let nextTo = toMin;
     if (nextTo == null || nextFrom >= nextTo) {
@@ -926,6 +1053,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [availableTimes, syncActivePeriodsFromRange, toMin]);
 
   const handleToMinChange = useCallback((value) => {
+    skipApplyPinDataRef.current = false;
     const nextTo = Number(value);
     if (fromMin != null && nextTo <= fromMin) return;
     setToMin(nextTo);
@@ -936,7 +1064,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     return files.some((f) => {
       if (!isFlowCompareFile(f)) return false;
       const t = detectFlowType(f.file_name);
-      return Boolean(t) && !FLOW_COMPARE_SKIP_TYPES.has(t);
+      return Boolean(t) && !isFlowCompareSkipType(t);
     });
   }, [files]);
 
@@ -970,6 +1098,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   }, [nodeKeys, nodeSlots, pinMatchName, fileForPinName]);
 
   const handleTypeToggle = useCallback((type, on) => {
+    skipApplyPinDataRef.current = false;
     setSelectedTypes((prev) => {
       if (on) return prev.includes(type) ? prev : [...prev, type];
       return prev.filter((t) => t !== type);
@@ -983,6 +1112,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   // Load pin values once time window is ready or when pins / codes change
   useEffect(() => {
     if (fromMin == null || toMin == null || !mapPins.length) return;
+    if (skipApplyPinDataRef.current) return;
     mapPins.forEach((pin) => {
       if (pin.inScope === false) return;
       const name = (labels[pin.id] || "").trim();
@@ -992,6 +1122,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   useEffect(() => {
     if (!mapPins.length) return;
+    if (skipApplyPinDataRef.current) return;
     if (!selectedTypes.length) {
       // No Types checked → pins stay on the map, but with empty TMC values.
       setCells({});
@@ -1010,6 +1141,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
 
   useEffect(() => {
     if (!populated || fromMin == null || toMin == null || !nodeKeys.length) return;
+    if (skipApplyPinDataRef.current) return;
     reloadCellValues(fromMin, toMin);
   }, [fromMin, toMin, populated, nodeKeys.length, reloadCellValues]);
 
@@ -1049,6 +1181,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setNodeKeys([]);
     setLabels({});
     setPinNameEdits({});
+    setPinArrowsById({});
+    setPinCloseMapCameraById({});
     setSelectedKeys([]);
     syncReleasedPinCodes([]);
   };
@@ -1119,6 +1253,58 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     });
     return map;
   }, [mapPins, pinFileMap, labels, pinNameEdits]);
+
+  // Debounced autosave whenever layout edits change.
+  useEffect(() => {
+    if (!open || !projectId) return undefined;
+    if (skipNextSaveRef.current) return undefined;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(async () => {
+      const payload = buildAllFlowStatePayload({
+        pins: mapPins,
+        labels,
+        pinDisplayNames,
+        cells,
+        nodeSlots,
+        pinArrowsById,
+        pinCloseMapCameraById,
+        ui: {
+          selected_types: selectedTypes,
+          from_min: fromMin,
+          to_min: toMin,
+          active_periods: activePeriods,
+          selected_pin_keys: selectedKeys
+            .map((id) => normalizeLocIndex(labels[id] || "") || String(labels[id] || "").trim())
+            .filter(Boolean),
+        },
+      });
+      setSaveStatus("saving");
+      try {
+        await saveAllFlowState(projectId, payload);
+        setSaveStatus("saved");
+      } catch {
+        setSaveStatus("error");
+      }
+    }, 900);
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, [
+    open,
+    projectId,
+    mapPins,
+    labels,
+    pinDisplayNames,
+    cells,
+    nodeSlots,
+    pinArrowsById,
+    pinCloseMapCameraById,
+    selectedTypes,
+    selectedKeys,
+    fromMin,
+    toMin,
+    activePeriods,
+  ]);
 
   const iteratePairs = useMemo(() => {
     if (!populated || fromMin == null || toMin == null || selectedSet.size < 2) return [];
@@ -1285,6 +1471,28 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {projectId ? (
+            <span
+              className={`text-[11px] font-medium ${
+                saveStatus === "error"
+                  ? "text-red-500"
+                  : saveStatus === "saving"
+                    ? (d ? "text-slate-400" : "text-slate-500")
+                    : saveStatus === "saved"
+                      ? (d ? "text-emerald-400" : "text-emerald-600")
+                      : (d ? "text-slate-500" : "text-slate-400")
+              }`}
+              title={hydratedFromDb ? "Loaded saved All Flow layout" : "Autosaves pin moves, names, slot values, and arrows"}
+            >
+              {saveStatus === "saving"
+                ? "Saving…"
+                : saveStatus === "saved"
+                  ? "Saved"
+                  : saveStatus === "error"
+                    ? "Save failed"
+                    : ""}
+            </span>
+          ) : null}
           <FlowCompareHelp theme={theme} d={d} />
           <button type="button" onClick={onClose}
             className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow ${btnGhost}`}>
@@ -1300,6 +1508,10 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
               <p className={`text-sm font-semibold ${theme.text}`}>No locations found for Flow Compare</p>
               <p className={`mt-1 text-xs ${theme.textSub}`}>Upload manual-count CSVs and run DB Check first.</p>
             </div>
+          </div>
+        ) : !layoutReady ? (
+          <div className="flex flex-1 items-center justify-center px-5 py-10">
+            <p className={`text-sm ${theme.textSub}`}>Loading saved All Flow layout…</p>
           </div>
         ) : (
           <BtFlowCompareMap
@@ -1330,6 +1542,11 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             fileLocIndexes={fileLocIndexes}
             fillViewport={isPage}
             sidebarFilters={sidebarFilters}
+            pinArrowsById={pinArrowsById}
+            setPinArrowsById={setPinArrowsById}
+            pinCloseMapCameraById={pinCloseMapCameraById}
+            setPinCloseMapCameraById={setPinCloseMapCameraById}
+            skipAutoPinAll={hydratedFromDb}
             theme={theme}
             d={d}
           />
