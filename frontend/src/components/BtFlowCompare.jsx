@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
-import { buildAllFlowStatePayload, hydrateAllFlowState } from "../lib/allFlowState.js";
+import { buildAllFlowStatePayload, hydrateAllFlowState, iteratePairAdjKey } from "../lib/allFlowState.js";
 import {
   activePeriodsForRange,
+  bearingDeg,
   detectFlowType,
   expandFlowMovementAllowlist,
-  findCardinalNeighborPairs,
   FLOW_COMPARE_PERIOD_OPTIONS,
   isFlowCompareSkipType,
   intervalMinutes,
@@ -543,14 +543,14 @@ function IterateView({ iteratePairs, hasSelection, theme, d }) {
   if (!hasSelection) {
     return (
       <p className={`text-sm ${theme.textSub}`}>
-        Check one or more locations on the grid, then click Iterate.
+        Check two or more locations, then open Iterate.
       </p>
     );
   }
   if (!iteratePairs.length) {
     return (
       <p className={`text-sm ${theme.textSub}`}>
-        No adjacent pairs among selected locations. Drag selected nodes next to each other on the Start view.
+        No iterate pairs yet. Check pins that have matching flow data for the selected types.
       </p>
     );
   }
@@ -698,6 +698,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   /** Persisted close-map arrows + cameras (keyed by pin id). */
   const [pinArrowsById, setPinArrowsById] = useState({});
   const [pinCloseMapCameraById, setPinCloseMapCameraById] = useState({});
+  /** Iterate Loc adjusts: { "001|002": { EB: { "420": { a: "5", b: "0" } } } } */
+  const [iterateAdjByPairKey, setIterateAdjByPairKey] = useState({});
   const [saveStatus, setSaveStatus] = useState(""); // "" | "saving" | "saved" | "error"
   const [hydratedFromDb, setHydratedFromDb] = useState(false);
   const [layoutReady, setLayoutReady] = useState(false);
@@ -911,6 +913,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setPinNameEdits({});
     setPinArrowsById({});
     setPinCloseMapCameraById({});
+    setIterateAdjByPairKey({});
     setHydratedFromDb(false);
     setLayoutReady(!projectId);
     setSaveStatus("");
@@ -963,6 +966,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         setNodeKeys(hydrated.nodeKeys);
         setPinArrowsById(hydrated.pinArrowsById);
         setPinCloseMapCameraById(hydrated.pinCloseMapCameraById);
+        setIterateAdjByPairKey(hydrated.iterateAdjByPairKey || {});
         // Do NOT select every pin — that auto-filled Iterate for the whole corridor.
         const savedSel = Array.isArray(hydrated.ui?.selected_pin_keys)
           ? hydrated.ui.selected_pin_keys.map((k) => String(k || "").trim()).filter(Boolean)
@@ -1183,6 +1187,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setPinNameEdits({});
     setPinArrowsById({});
     setPinCloseMapCameraById({});
+    setIterateAdjByPairKey({});
     setSelectedKeys([]);
     syncReleasedPinCodes([]);
   };
@@ -1268,6 +1273,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         nodeSlots,
         pinArrowsById,
         pinCloseMapCameraById,
+        iterateAdjByPairKey,
         ui: {
           selected_types: selectedTypes,
           from_min: fromMin,
@@ -1299,6 +1305,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     nodeSlots,
     pinArrowsById,
     pinCloseMapCameraById,
+    iterateAdjByPairKey,
     selectedTypes,
     selectedKeys,
     fromMin,
@@ -1306,50 +1313,83 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     activePeriods,
   ]);
 
+  const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
+    const digits = String(raw ?? "").replace(/[^\d-]/g, "");
+    setIterateAdjByPairKey((prev) => {
+      const prevPair = prev[pairKey] || {};
+      const prevSec = prevPair[section] || {};
+      const prevRow = prevSec[minutesKey] || {};
+      return {
+        ...prev,
+        [pairKey]: {
+          ...prevPair,
+          [section]: {
+            ...prevSec,
+            [minutesKey]: {
+              ...prevRow,
+              [side]: digits,
+            },
+          },
+        },
+      };
+    });
+  }, []);
+
   const iteratePairs = useMemo(() => {
-    if (!populated || fromMin == null || toMin == null || selectedSet.size < 2) return [];
-    const { horizontal, vertical } = findCardinalNeighborPairs(mapPins);
+    if (fromMin == null || toMin == null || selectedSet.size < 2) return [];
+
+    const selectedPins = mapPins.filter(
+      (pin) => selectedSet.has(pin.id) && pinFileMap[pin.id],
+    );
+    if (selectedPins.length < 2) return [];
+
     const pairs = [];
     const seen = new Set();
 
-    horizontal.forEach(({ west, east }) => {
-      if (!selectedSet.has(west.id) || !selectedSet.has(east.id)) return;
-      const pairKey = `h_${west.id}_${east.id}`;
-      if (seen.has(pairKey)) return;
-      seen.add(pairKey);
-      const fileA = pinFileMap[west.id];
-      const fileB = pinFileMap[east.id];
-      if (fileA && fileB) {
-        pairs.push({
-          labelA: pinDisplayNames[west.id] || pinMatchName(west.id) || west.id,
-          labelB: pinDisplayNames[east.id] || pinMatchName(east.id) || east.id,
-          locCodeA: normalizeLocIndex(labels[west.id]) || pinMatchName(west.id),
-          locCodeB: normalizeLocIndex(labels[east.id]) || pinMatchName(east.id),
-          sections: buildSectionRows(fileA, fileB, west.id, east.id, H_ITER_SECTIONS),
-        });
-      }
-    });
+    // Every checked pair is compared — adjacency is preferred for axis, but not required.
+    for (let i = 0; i < selectedPins.length; i++) {
+      for (let j = i + 1; j < selectedPins.length; j++) {
+        const a = selectedPins[i];
+        const b = selectedPins[j];
+        const pairKey = [a.id, b.id].sort().join("|");
+        if (seen.has(pairKey)) continue;
+        seen.add(pairKey);
 
-    vertical.forEach(({ north, south }) => {
-      if (!selectedSet.has(north.id) || !selectedSet.has(south.id)) return;
-      const pairKey = `v_${north.id}_${south.id}`;
-      if (seen.has(pairKey)) return;
-      seen.add(pairKey);
-      const fileA = pinFileMap[north.id];
-      const fileB = pinFileMap[south.id];
-      if (fileA && fileB) {
+        const br = bearingDeg(a, b);
+        const eastish = br >= 45 && br < 135;
+        const westish = br >= 225 && br < 315;
+        const southish = br >= 135 && br < 225;
+        const horizontal = eastish || westish
+          || (!southish && Math.abs(a.lng - b.lng) >= Math.abs(a.lat - b.lat));
+
+        let pinA;
+        let pinB;
+        let sections;
+        if (horizontal) {
+          pinA = a.lng <= b.lng ? a : b;
+          pinB = a.lng <= b.lng ? b : a;
+          sections = buildSectionRows(pinFileMap[pinA.id], pinFileMap[pinB.id], pinA.id, pinB.id, H_ITER_SECTIONS);
+        } else {
+          pinA = a.lat >= b.lat ? a : b;
+          pinB = a.lat >= b.lat ? b : a;
+          sections = buildSectionRows(pinFileMap[pinA.id], pinFileMap[pinB.id], pinA.id, pinB.id, V_ITER_SECTIONS);
+        }
+
+        const locCodeA = normalizeLocIndex(labels[pinA.id]) || pinMatchName(pinA.id);
+        const locCodeB = normalizeLocIndex(labels[pinB.id]) || pinMatchName(pinB.id);
         pairs.push({
-          labelA: pinDisplayNames[north.id] || pinMatchName(north.id) || north.id,
-          labelB: pinDisplayNames[south.id] || pinMatchName(south.id) || south.id,
-          locCodeA: normalizeLocIndex(labels[north.id]) || pinMatchName(north.id),
-          locCodeB: normalizeLocIndex(labels[south.id]) || pinMatchName(south.id),
-          sections: buildSectionRows(fileA, fileB, north.id, south.id, V_ITER_SECTIONS),
+          labelA: pinDisplayNames[pinA.id] || pinMatchName(pinA.id) || pinA.id,
+          labelB: pinDisplayNames[pinB.id] || pinMatchName(pinB.id) || pinB.id,
+          locCodeA,
+          locCodeB,
+          adjPairKey: iteratePairAdjKey(locCodeA, locCodeB),
+          sections,
         });
       }
-    });
+    }
 
     return pairs;
-  }, [populated, mapPins, pinFileMap, pinDisplayNames, pinMatchName, labels, fromMin, toMin, buildSectionRows, selectedSet]);
+  }, [mapPins, pinFileMap, pinDisplayNames, pinMatchName, labels, fromMin, toMin, buildSectionRows, selectedSet]);
 
   if (!open) return null;
 
@@ -1533,6 +1573,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
             onRemovePin={handleRemovePin}
             onPinNameChange={handlePinNameChange}
             iteratePairs={iteratePairs}
+            iterateAdjByPairKey={iterateAdjByPairKey}
+            onIterateLocChange={handleIterateLocChange}
             onRequestClear={() => setShowClearConfirm(true)}
             canClear={mapPins.length > 0}
             onRequestUndo={undoLast}

@@ -38,6 +38,9 @@ describe("allFlowState", () => {
       pinCloseMapCameraById: {
         [pinId]: { lat: 29.9, lng: -95.1, zoom: 19, heading: 12 },
       },
+      iterateAdjByPairKey: {
+        "001|002": { EB: { "420": { a: "5", b: "0" } } },
+      },
       ui: { selected_types: ["Cars"], from_min: 360, to_min: 540, active_periods: ["AM"] },
     });
 
@@ -48,6 +51,7 @@ describe("allFlowState", () => {
     expect(payload.cells_by_pin_key["001"].WT).toBe("310");
     expect(payload.arrows_by_pin_key["001"]).toHaveLength(1);
     expect(payload.close_map_camera_by_pin_key["001"].heading).toBe(12);
+    expect(payload.iterate_adj_by_pair_key["001|002"].EB["420"].a).toBe("5");
 
     const hydrated = hydrateAllFlowState(payload);
     expect(hydrated).not.toBeNull();
@@ -58,6 +62,7 @@ describe("allFlowState", () => {
     expect(hydrated.cells[hydrated.mapPins[0].id].ET).toBe("455");
     expect(hydrated.pinArrowsById[hydrated.mapPins[0].id][0].approach).toBe("east");
     expect(hydrated.pinCloseMapCameraById[hydrated.mapPins[0].id].zoom).toBe(19);
+    expect(hydrated.iterateAdjByPairKey["001|002"].EB["420"].a).toBe("5");
     expect(hydrated.ui.selected_types).toEqual(["Cars"]);
   });
 

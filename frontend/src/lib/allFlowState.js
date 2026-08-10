@@ -19,6 +19,49 @@ export function pinPersistenceKey(pin, labels = {}, pinDisplayNames = {}) {
   return id || null;
 }
 
+/** Stable Iterate pair key from loc codes (pinA|pinB order as shown). */
+export function iteratePairAdjKey(codeA, codeB) {
+  const a = normalizeLocIndex(codeA) || String(codeA || "").trim() || "?";
+  const b = normalizeLocIndex(codeB) || String(codeB || "").trim() || "?";
+  return `${a}|${b}`;
+}
+
+/**
+ * Iterate Loc adjust map:
+ *   { "001|002": { EB: { "420": { a: "0", b: "5" } } } }
+ * Minutes are intervalMinutes keys so labels can change without losing edits.
+ */
+export function sanitizeIterateAdj(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [pairKey, sections] of Object.entries(raw)) {
+    const pk = String(pairKey || "").trim();
+    if (!pk || !sections || typeof sections !== "object") continue;
+    const secOut = {};
+    for (const [section, rows] of Object.entries(sections)) {
+      const sec = String(section || "").trim();
+      if (!sec || !rows || typeof rows !== "object") continue;
+      const rowOut = {};
+      for (const [minKey, sides] of Object.entries(rows)) {
+        const mk = String(minKey || "").trim();
+        if (!mk || !sides || typeof sides !== "object") continue;
+        const a = sides.a == null ? undefined : String(sides.a).replace(/[^\d-]/g, "");
+        const b = sides.b == null ? undefined : String(sides.b).replace(/[^\d-]/g, "");
+        if (a == null && b == null) continue;
+        // Skip pure defaults so the payload stays small.
+        if ((a == null || a === "" || a === "0") && (b == null || b === "" || b === "0")) continue;
+        rowOut[mk] = {
+          ...(a != null && a !== "" ? { a } : {}),
+          ...(b != null && b !== "" ? { b } : {}),
+        };
+      }
+      if (Object.keys(rowOut).length) secOut[sec] = rowOut;
+    }
+    if (Object.keys(secOut).length) out[pk] = secOut;
+  }
+  return out;
+}
+
 function sanitizeArrow(arrow) {
   if (!arrow || typeof arrow !== "object") return null;
   const lat = Number(arrow.lat);
@@ -64,6 +107,7 @@ export function buildAllFlowStatePayload({
   nodeSlots = {},
   pinArrowsById = {},
   pinCloseMapCameraById = {},
+  iterateAdjByPairKey = {},
   ui = null,
 } = {}) {
   const pinRows = [];
@@ -102,6 +146,8 @@ export function buildAllFlowStatePayload({
     if (cam) cameraByKey[pinKey] = cam;
   }
 
+  const iterateAdj = sanitizeIterateAdj(iterateAdjByPairKey);
+
   return {
     version: ALL_FLOW_STATE_VERSION,
     ui: ui && typeof ui === "object" ? ui : undefined,
@@ -110,6 +156,7 @@ export function buildAllFlowStatePayload({
     node_slots_by_pin_key: slotsByKey,
     arrows_by_pin_key: arrowsByKey,
     close_map_camera_by_pin_key: cameraByKey,
+    iterate_adj_by_pair_key: iterateAdj,
   };
 }
 
@@ -184,6 +231,7 @@ export function hydrateAllFlowState(state) {
     nodeKeys,
     pinArrowsById,
     pinCloseMapCameraById,
+    iterateAdjByPairKey: sanitizeIterateAdj(state.iterate_adj_by_pair_key),
     ui: state.ui && typeof state.ui === "object" ? state.ui : null,
   };
 }
