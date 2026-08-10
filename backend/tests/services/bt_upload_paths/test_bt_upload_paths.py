@@ -3,6 +3,7 @@
     filter_bt_scoped_csv_paths,
     is_bt_export_csv_path,
     is_bt_flowed_csv_path,
+    is_bt_kmz_path,
     is_bt_locations_list_path,
     is_plottable_csv_object_path,
     is_valid_bt_csv_validation_path,
@@ -32,6 +33,13 @@ def test_bt_locations_list_anywhere() -> None:
     path = "26-120066/26-120066_Locations_List.xls"
     assert is_bt_locations_list_path(path) is True
     assert classify_bt_plot_path(path) == "excel"
+
+
+def test_bt_kmz_path_plottable() -> None:
+    path = "26-450017/26-450017 TMC Google Map.kmz"
+    assert is_bt_kmz_path(path) is True
+    assert classify_bt_plot_path(path) == "kmz"
+    assert classify_bt_plot_path("maps/doc.kml") == "kmz"
 
 
 def test_non_manual_count_csv_not_plottable() -> None:

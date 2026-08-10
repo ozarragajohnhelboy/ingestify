@@ -21,7 +21,6 @@ import {
   formatScopeRadiusLabel,
   intervalMinutes,
   isPointInScopeRadius,
-  locationDropdownLabel,
   locationRowKey,
   LOCATION_SCOPE_MAX_RADIUS_M,
   LOCATION_SCOPE_MIN_RADIUS_M,
@@ -40,12 +39,6 @@ import {
   openPinIdsWithoutOverlap,
   overlappingPinIds,
 } from "../lib/btFlowCompareInfoBox.js";
-import {
-  matchKmzPlacemarksToLocations,
-  mergeKmzOverridesIntoCoords,
-  parseKmzOrKmlFile,
-  summarizeKmzMatch,
-} from "../lib/kmzPinCoords.js";
 
 const FLOW_COMPARE_HELP_LINES = [
   "Select a Location to zoom and auto-place a pin once.",
@@ -53,7 +46,6 @@ const FLOW_COMPARE_HELP_LINES = [
   "Drag a pin to reposition it on the map.",
   "Use the yellow person (Street View) for the full street view.",
   "The blue circle is the data radius — pins outside it won't load data.",
-  "Optional: toggle List/KMZ beside Filters to upload a KMZ for exact pins (session only).",
   "Choose a Period and Flow Type(s) to load traffic data.",
   "Click a pin to view its TMC details.",
   "Overlapping pins alternate bounce on hover so you can tell more than one marker is stacked.",
@@ -754,67 +746,6 @@ function OverlapAutoPinModal({ overlapCount, locationLabels, onManual, onProceed
   );
 }
 
-function ClearKmzConfirmModal({ onConfirm, onCancel, d, theme }) {
-  return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center px-4"
-      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
-      onClick={onCancel}
-      role="presentation"
-    >
-      <div
-        className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-4 ${theme.card}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="flow-clear-kmz-confirm-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start gap-3">
-          <span
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg ${
-              d ? "bg-amber-500/15 text-amber-300" : "bg-amber-100 text-amber-700"
-            }`}
-            aria-hidden
-          >
-            !
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 id="flow-clear-kmz-confirm-title" className={`text-base font-bold ${theme.text}`}>
-              Clear KMZ pins?
-            </h2>
-            <p className={`mt-2 text-sm leading-relaxed ${theme.textSub}`}>
-              This removes the session KMZ overrides and deletes the pins placed from that upload.
-              Period, type, and time settings stay as they are. You can upload the KMZ again to restore them.
-            </p>
-          </div>
-        </div>
-        <div className="flex gap-3 pt-1">
-          <button
-            type="button"
-            onClick={onCancel}
-            className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors ${
-              d
-                ? "border-[#1e3052] text-slate-200 hover:bg-[#0a1525]/60"
-                : "border-slate-300 text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors ${
-              d ? "bg-red-600 hover:bg-red-500 text-white" : "bg-red-600 hover:bg-red-700 text-white"
-            }`}
-          >
-            Clear KMZ
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 const PIN_LEGEND_ITEMS = [
   { color: "#2563eb", label: "Has data" },
   { color: "#eab308", label: "No matching data" },
@@ -1047,51 +978,6 @@ const FIT_BOUNDS_PADDING = 24;
 /** After fitBounds, don't zoom out past this (restores closer All locations view). */
 const ALL_LOCATIONS_MIN_ZOOM = 16;
 
-function ProjectLocationSelect({
-  projectId,
-  locations,
-  selectedKey,
-  onSelect,
-  theme,
-  d,
-  disabled,
-}) {
-  const selectCls = `w-full rounded-lg border px-2.5 py-1.5 text-xs shadow-sm ${theme.input} ${theme.inputFocus} focus:outline-none focus:ring-2 disabled:opacity-50`;
-  const selectedLoc = selectedKey && selectedKey !== ALL_LOCATIONS_KEY && selectedKey !== PICK_LOCATION_KEY
-    ? locations.find((loc) => locationRowKey(loc) === selectedKey)
-    : null;
-  const title = selectedLoc
-    ? locationDropdownLabel(projectId, selectedLoc)
-    : selectedKey === ALL_LOCATIONS_KEY
-      ? "All locations"
-      : "Pick a location";
-
-  return (
-    <label className="flex w-full flex-col gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>Location</span>
-      <select
-        className={selectCls}
-        value={selectedKey}
-        disabled={disabled || !locations.length}
-        onChange={(e) => onSelect(e.target.value)}
-        aria-label="Project location"
-        title={title}
-      >
-        <option value={PICK_LOCATION_KEY}>Pick a location</option>
-        <option value={ALL_LOCATIONS_KEY}>All locations</option>
-        {locations.map((loc) => {
-          const rowKey = locationRowKey(loc);
-          return (
-            <option key={rowKey} value={rowKey} title={locationDropdownLabel(projectId, loc)}>
-              {locationDropdownLabel(projectId, loc)}
-            </option>
-          );
-        })}
-      </select>
-    </label>
-  );
-}
-
 function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
   const value = Number.isFinite(radiusMeters) ? radiusMeters : LOCATION_SCOPE_MIN_RADIUS_M;
 
@@ -1113,128 +999,6 @@ function ScopeRadiusAdjuster({ radiusMeters, onChange, disabled, theme, d }) {
         title="How far a pin can be from a project location and still load data"
       />
     </label>
-  );
-}
-
-/** Optional last-resort KMZ/KML upload — session coords only, never saved. */
-function KmzExactPinsUpload({
-  disabled,
-  busy,
-  status,
-  onFile,
-  onClear,
-  canClear,
-  theme,
-  d,
-}) {
-  const inputRef = useRef(null);
-  const btnCls = d
-    ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
-    : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
-
-  return (
-    <div className="flex w-full flex-col gap-1.5">
-      <span className={`text-[10px] font-bold uppercase tracking-wider ${theme.textMuted}`}>
-        KMZ exact pins
-      </span>
-      <input
-        ref={inputRef}
-        type="file"
-        accept=".kmz,.kml,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0] || null;
-          e.target.value = "";
-          if (file) onFile?.(file);
-        }}
-      />
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          disabled={disabled || busy}
-          onClick={() => inputRef.current?.click()}
-          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
-          title="Upload KMZ/KML for exact map pins this session only (match Loc 001/002). Not saved to the database."
-        >
-          {busy ? "Reading…" : "Upload KMZ"}
-        </button>
-        <button
-          type="button"
-          disabled={!canClear || busy}
-          onClick={onClear}
-          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${btnCls}`}
-          title="Clear KMZ overrides and restore geocoded positions"
-        >
-          Clear KMZ
-        </button>
-      </div>
-      {status ? (
-        <p className={`text-[10px] leading-snug ${d ? "text-emerald-300/90" : "text-emerald-800"}`}>
-          {status}
-        </p>
-      ) : (
-        <p className={`text-[10px] leading-snug ${theme.textSub}`}>
-          Session only — match placemarks by Loc 001/002.
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** Compact KMZ upload (shown when Filters List/KMZ toggle is on). */
-function LocationsListAndKmzPanel({
-  projectLocations,
-  kmzBusy,
-  kmzStatus,
-  onKmzFile,
-  onKmzClear,
-  canClearKmz,
-  theme,
-  d,
-}) {
-  const rows = Array.isArray(projectLocations) ? projectLocations : [];
-
-  return (
-    <KmzExactPinsUpload
-      disabled={!rows.length}
-      busy={kmzBusy}
-      status={kmzStatus}
-      onFile={onKmzFile}
-      onClear={onKmzClear}
-      canClear={canClearKmz}
-      theme={theme}
-      d={d}
-    />
-  );
-}
-
-function FiltersSectionToggle({ on, onChange, d, theme }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label="Show KMZ upload instead of location picker"
-      title={on ? "Show location picker" : "Show KMZ exact pins"}
-      onClick={() => onChange(!on)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-        on
-          ? d
-            ? "border-violet-500/60 bg-violet-500/80"
-            : "border-violet-500 bg-violet-500"
-          : d
-            ? "border-[#1e3052] bg-[#0a1525]"
-            : "border-slate-300 bg-slate-200"
-      }`}
-    >
-      <span
-        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-          on ? "translate-x-[1.125rem]" : "translate-x-0.5"
-        }`}
-        aria-hidden
-      />
-      <span className="sr-only">{on ? "On" : "Off"}</span>
-    </button>
   );
 }
 
@@ -1517,10 +1281,6 @@ function SidebarContextPreview({
 function FlowCompareMapSidebar({
   theme,
   d,
-  projectId,
-  projectLocations,
-  selectedLocationKey,
-  onLocationSelect,
   onRequestClear,
   canClear,
   onRequestUndo,
@@ -1538,13 +1298,7 @@ function FlowCompareMapSidebar({
   streetViewOpen = false,
   streetViewPos = null,
   mapsReady = false,
-  kmzBusy = false,
-  kmzStatus = "",
-  onKmzFile,
-  onKmzClear,
-  canClearKmz = false,
 }) {
-  const [showLocDataPanel, setShowLocDataPanel] = useState(false);
   const clearCls = d
     ? "border-[#1e3052] text-slate-300 hover:bg-[#1e3052]/60 disabled:opacity-50"
     : "border-slate-300 text-slate-600 hover:bg-slate-100 disabled:opacity-50";
@@ -1578,73 +1332,32 @@ function FlowCompareMapSidebar({
       <div className="flex shrink-0 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
         {sidebarFilters ? (
           <section className={`flex flex-col gap-2.5 border-b pb-3.5 ${theme.divider}`}>
-            <SectionHeader
-              icon="⏱"
-              title="Filters"
-              trailing={(
-                <div className="flex items-center gap-1.5">
-                  <span className={`text-[9px] font-bold uppercase tracking-wide ${theme.textMuted}`}>
-                    KMZ
-                  </span>
-                  <FiltersSectionToggle
-                    on={showLocDataPanel}
-                    onChange={setShowLocDataPanel}
-                    d={d}
-                    theme={theme}
-                  />
-                </div>
-              )}
-            />
+            <SectionHeader icon="⏱" title="Filters" />
             <div className="space-y-3">{sidebarFilters}</div>
           </section>
         ) : null}
 
         <section className="flex flex-col gap-2.5">
           <SectionHeader icon="◎" title="Map controls" />
-          {showLocDataPanel ? (
-            <LocationsListAndKmzPanel
-              projectLocations={projectLocations}
-              kmzBusy={kmzBusy}
-              kmzStatus={kmzStatus}
-              onKmzFile={onKmzFile}
-              onKmzClear={onKmzClear}
-              canClearKmz={canClearKmz}
-              theme={theme}
-              d={d}
-            />
-          ) : (
-            <>
-              <ProjectLocationSelect
-                projectId={projectId}
-                locations={projectLocations}
-                selectedKey={selectedLocationKey}
-                onSelect={onLocationSelect}
-                theme={theme}
-                d={d}
-                disabled={!projectLocations.length}
-              />
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={onRequestClear}
-                  disabled={!canClear}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
-                >
-                  Clear
-                </button>
-                <button
-                  type="button"
-                  onClick={onRequestUndo}
-                  disabled={!canUndo}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
-                  title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
-                >
-                  Undo
-                </button>
-              </div>
-            </>
-          )}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onRequestClear}
+              disabled={!canClear}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${clearCls}`}
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={onRequestUndo}
+              disabled={!canUndo}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all hover:shadow disabled:cursor-not-allowed disabled:shadow-none ${undoCls}`}
+              title={canUndo ? "Undo last Clear or pin move" : "Nothing to undo"}
+            >
+              Undo
+            </button>
+          </div>
 
           <ScopeRadiusAdjuster
             radiusMeters={scopeRadiusMeters}
@@ -1739,16 +1452,11 @@ export default function BtFlowCompareMap({
   const [projectLocations, setProjectLocations] = useState([]);
   const [selectedLocationKey, setSelectedLocationKey] = useState(PICK_LOCATION_KEY);
   const [locationsError, setLocationsError] = useState("");
-  const [kmzBusy, setKmzBusy] = useState(false);
-  const [kmzStatus, setKmzStatus] = useState("");
-  const [showClearKmzConfirm, setShowClearKmzConfirm] = useState(false);
   const projectLocationsGen = useRef(0);
   const locationCoordsByKeyRef = useRef({});
-  /** Pure geocode baseline — KMZ overrides are merged on top (session only). */
+  /** Baseline coords from saved KMZ payload and/or geocode. */
   const geocodeCoordsByKeyRef = useRef({});
-  const kmzByCodeRef = useRef({});
-  /** Location keys auto-pinned from the current KMZ session (removed on Clear KMZ). */
-  const kmzPinnedKeysRef = useRef(new Set());
+  const pendingAutoPinAllRef = useRef(false);
   const projectLocationsRef = useRef([]);
   const scopeCenterRef = useRef(null);
   const scopeRadiusRef = useRef(null);
@@ -1813,14 +1521,9 @@ export default function BtFlowCompareMap({
     }
   }, [onScopeUpdated, setPins]);
 
-  const rebuildCoordsFromGeocodeAndKmz = useCallback((opts = {}) => {
-    const merged = mergeKmzOverridesIntoCoords(
-      geocodeCoordsByKeyRef.current,
-      projectLocationsRef.current,
-      kmzByCodeRef.current,
-    );
-    publishLocationCoords(merged, opts);
-    return merged;
+  const rebuildLocationCoords = useCallback((opts = {}) => {
+    publishLocationCoords(geocodeCoordsByKeyRef.current, opts);
+    return geocodeCoordsByKeyRef.current;
   }, [publishLocationCoords]);
 
   const { isLoaded, loadError } = useJsApiLoader({
@@ -2377,80 +2080,6 @@ export default function BtFlowCompareMap({
     );
   }, [onScopeUpdated]);
 
-  const handleKmzFile = useCallback(async (file) => {
-    if (!file || !projectLocations.length) return;
-    setKmzBusy(true);
-    try {
-      const placemarks = await parseKmzOrKmlFile(file);
-      if (!placemarks.length) {
-        setKmzStatus("No point placemarks found in that file.");
-        return;
-      }
-      const match = matchKmzPlacemarksToLocations(placemarks, projectLocations);
-      kmzByCodeRef.current = match.byCode;
-
-      const matchedKeys = new Set();
-      for (const loc of projectLocations) {
-        const code = normalizeLocIndex(loc?.loc_index);
-        if (!code || !match.byCode[code]) continue;
-        const key = locationRowKey(loc);
-        if (key) matchedKeys.add(key);
-      }
-      kmzPinnedKeysRef.current = matchedKeys;
-
-      rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: true });
-      setKmzStatus(summarizeKmzMatch(match, file.name));
-      if (!match.matched.length) return;
-
-      setLocationsError("");
-      setOverlapAutoPinPrompt(null);
-      setSelectedLocationKey(ALL_LOCATIONS_KEY);
-      // Pin only KMZ-matched locations (Clear KMZ removes exactly these).
-      window.requestAnimationFrame(() => autoPinLocationKeys(matchedKeys));
-    } catch (err) {
-      setKmzStatus(err?.message || "Could not read KMZ/KML.");
-    } finally {
-      setKmzBusy(false);
-    }
-  }, [projectLocations, rebuildCoordsFromGeocodeAndKmz, autoPinLocationKeys]);
-
-  const handleKmzClear = useCallback(() => {
-    const keysToRemove = kmzPinnedKeysRef.current;
-    kmzByCodeRef.current = {};
-    kmzPinnedKeysRef.current = new Set();
-    setKmzStatus("");
-    setShowClearKmzConfirm(false);
-    setOverlapAutoPinPrompt(null);
-    setSelectedLocationKey(PICK_LOCATION_KEY);
-    // Restore geocode baseline for future auto-pin — do not snap/re-pin markers.
-    rebuildCoordsFromGeocodeAndKmz({ fit: true, updatePins: false });
-
-    const pinIds = pins
-      .filter((pin) => pin.locationKey && keysToRemove.has(pin.locationKey))
-      .map((pin) => pin.id);
-    if (!pinIds.length) return;
-
-    setOpenPinIds((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      for (const id of pinIds) {
-        if (next.delete(id)) changed = true;
-      }
-      return changed ? next : prev;
-    });
-    for (const id of pinIds) {
-      onRemovePin?.(id);
-    }
-  }, [pins, rebuildCoordsFromGeocodeAndKmz, onRemovePin]);
-
-  const requestKmzClear = useCallback(() => {
-    setShowClearKmzConfirm(true);
-  }, []);
-
-  const dismissKmzClearConfirm = useCallback(() => {
-    setShowClearKmzConfirm(false);
-  }, []);
-
   useEffect(() => {
     const pid = String(projectId || "").trim();
     if (!pid || !isLoaded) return undefined;
@@ -2460,9 +2089,7 @@ export default function BtFlowCompareMap({
     let cancelled = false;
     locationCoordsByKeyRef.current = {};
     geocodeCoordsByKeyRef.current = {};
-    kmzByCodeRef.current = {};
-    kmzPinnedKeysRef.current = new Set();
-    setKmzStatus("");
+    pendingAutoPinAllRef.current = false;
     const fileIndexes = Array.isArray(fileLocIndexes) ? fileLocIndexes : [];
 
     (async () => {
@@ -2474,7 +2101,6 @@ export default function BtFlowCompareMap({
         const apiLocations = Array.isArray(payload?.locations) ? payload.locations : [];
         const locations = mergeProjectLocations(apiLocations, fileIndexes);
         setProjectLocations(locations);
-        setSelectedLocationKey(PICK_LOCATION_KEY);
         if (!locations.length) {
           locationCoordsByKeyRef.current = {};
           geocodeCoordsByKeyRef.current = {};
@@ -2484,50 +2110,70 @@ export default function BtFlowCompareMap({
           setScopeRadiusMeters(null);
           pendingFitCoordsRef.current = null;
           onScopeUpdated?.(null);
-          setLocationsError("No project locations found. Upload a Locations List for this project first.");
+          setSelectedLocationKey(PICK_LOCATION_KEY);
+          setLocationsError("No project locations found. Upload a KMZ map for this project first.");
           return;
         }
 
-        if (!window.google?.maps?.Geocoder) {
-          setLocationsError("Google Maps geocoder is unavailable — cannot auto-locate sites.");
-          return;
-        }
-        const geocoder = new window.google.maps.Geocoder();
         const coordsByKey = {};
-        const geocoded = [];
+        const toGeocode = [];
 
-        await Promise.all(
-          locations.map((loc) => new Promise((resolve) => {
-            const rowKey = locationRowKey(loc);
-            const query = String(buildGeocodeQuery(loc) || loc.geocode_query || loc.address_label || "").trim();
-            if (!rowKey || !query) {
-              resolve();
+        for (const loc of locations) {
+          const rowKey = locationRowKey(loc);
+          if (!rowKey) continue;
+          if (loc.lat == null || loc.lng == null || loc.lat === "" || loc.lng === "") {
+            toGeocode.push(loc);
+            continue;
+          }
+          const lat = Number(loc.lat);
+          const lng = Number(loc.lng);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            const coord = { lat, lng };
+            coordsByKey[rowKey] = coord;
+            const norm = normalizeLocIndex(loc.loc_index);
+            if (norm) coordsByKey[norm] = coord;
+          } else {
+            toGeocode.push(loc);
+          }
+        }
+
+        if (toGeocode.length) {
+          if (!window.google?.maps?.Geocoder) {
+            if (!Object.keys(coordsByKey).length) {
+              setLocationsError("Google Maps geocoder is unavailable — cannot auto-locate sites.");
+              setSelectedLocationKey(PICK_LOCATION_KEY);
               return;
             }
-            geocoder.geocode({ address: query }, (results, status) => {
-              if (status === "OK" && results?.[0]?.geometry?.location) {
-                const point = results[0].geometry.location;
-                const coord = { lat: point.lat(), lng: point.lng() };
-                coordsByKey[rowKey] = coord;
-                const norm = normalizeLocIndex(loc.loc_index);
-                if (norm) coordsByKey[norm] = coord;
-                geocoded.push(coord);
-              }
-              resolve();
-            });
-          })),
-        );
+          } else {
+            const geocoder = new window.google.maps.Geocoder();
+            await Promise.all(
+              toGeocode.map((loc) => new Promise((resolve) => {
+                const rowKey = locationRowKey(loc);
+                const query = String(buildGeocodeQuery(loc) || loc.geocode_query || loc.address_label || "").trim();
+                if (!rowKey || !query) {
+                  resolve();
+                  return;
+                }
+                geocoder.geocode({ address: query }, (results, status) => {
+                  if (status === "OK" && results?.[0]?.geometry?.location) {
+                    const point = results[0].geometry.location;
+                    const coord = { lat: point.lat(), lng: point.lng() };
+                    coordsByKey[rowKey] = coord;
+                    const norm = normalizeLocIndex(loc.loc_index);
+                    if (norm) coordsByKey[norm] = coord;
+                  }
+                  resolve();
+                });
+              })),
+            );
+          }
+        }
 
         if (cancelled || gen !== projectLocationsGen.current) return;
         geocodeCoordsByKeyRef.current = coordsByKey;
-        const merged = mergeKmzOverridesIntoCoords(
-          coordsByKey,
-          locations,
-          kmzByCodeRef.current,
-        );
-        locationCoordsByKeyRef.current = merged;
+        locationCoordsByKeyRef.current = coordsByKey;
         const scopeCoords = locations
-          .map((loc) => merged[locationRowKey(loc)])
+          .map((loc) => coordsByKey[locationRowKey(loc)])
           .filter(Boolean);
         const center = centroidOfCoords(scopeCoords);
         const radiusMeters = center ? defaultScopeRadiusMeters(scopeCoords, center) : null;
@@ -2536,27 +2182,22 @@ export default function BtFlowCompareMap({
         setScopeCenter(center);
         setScopeRadiusMeters(radiusMeters);
         onScopeUpdated?.(center && radiusMeters ? { center, radiusMeters } : null);
-        if (!geocoded.length && !Object.keys(kmzByCodeRef.current).length) {
-          setLocationsError("Could not geocode any locations — check street/city data in the Locations List.");
+        if (!scopeCoords.length) {
+          setLocationsError("No pin coordinates found. Upload a KMZ with TMC placemarks (or Locations List streets to geocode).");
+          setSelectedLocationKey(PICK_LOCATION_KEY);
           return;
         }
-        const activeKey = selectedLocationKeyRef.current;
-        if (!activeKey || activeKey === PICK_LOCATION_KEY || activeKey === ALL_LOCATIONS_KEY) {
-          // Overview only — auto-pin waits until the user picks a location / All locations.
-          fitMapToCoordsRef.current?.(scopeCoords.length ? scopeCoords : geocoded);
-        } else {
-          const coord = merged[activeKey]
-            || merged[normalizeLocIndex(activeKey)]
-            || null;
-          if (coord) navigateMapToRef.current?.(coord.lat, coord.lng, INTERSECTION_ZOOM);
-          else fitMapToCoordsRef.current?.(scopeCoords.length ? scopeCoords : geocoded);
-        }
+        setSelectedLocationKey(ALL_LOCATIONS_KEY);
+        pendingAutoPinAllRef.current = true;
+        fitMapToCoordsRef.current?.(scopeCoords);
       } catch (err) {
         if (!cancelled) {
           locationCoordsByKeyRef.current = {};
           geocodeCoordsByKeyRef.current = {};
           pendingFitCoordsRef.current = null;
+          pendingAutoPinAllRef.current = false;
           setProjectLocations([]);
+          setSelectedLocationKey(PICK_LOCATION_KEY);
           const detail = err?.response?.data?.detail || err?.message || "Failed to load project locations.";
           setLocationsError(
             err?.response?.status === 401
@@ -2573,6 +2214,49 @@ export default function BtFlowCompareMap({
     // fileLocIndexes joined — avoid re-fetch loops from new array identity each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, isLoaded, fileLocIndexes.join("|")]);
+
+  useEffect(() => {
+    if (!pendingAutoPinAllRef.current) return;
+    if (selectedLocationKey !== ALL_LOCATIONS_KEY) return;
+    if (!projectLocations.length) return;
+    const hasCoords = projectLocations.some((loc) => resolveCoordForKey(locationRowKey(loc)));
+    if (!hasCoords) return;
+
+    pendingAutoPinAllRef.current = false;
+
+    const allAlreadyPinned = projectLocations.every((loc) => {
+      const locKey = locationRowKey(loc);
+      return !locKey || Boolean(findPinForLocationKey(locKey, pins, labels));
+    });
+    if (allAlreadyPinned) {
+      setOverlapAutoPinPrompt(null);
+      window.requestAnimationFrame(() => autoPinAllLocations());
+      return;
+    }
+    const groups = collectAllLocationOverlapGroups().filter((group) => (
+      group.some((point) => !findPinForLocationKey(point.id, pins, labels))
+    ));
+    if (groups.length > 0) {
+      const locLabels = groups.flatMap((g) => g.map((p) => p.label || p.id));
+      setOverlapAutoPinPrompt({
+        mode: "all",
+        pendingKey: null,
+        overlapCount: locLabels.length,
+        locationLabels: [...new Set(locLabels)],
+      });
+      return;
+    }
+    window.requestAnimationFrame(() => autoPinAllLocations());
+  }, [
+    selectedLocationKey,
+    projectLocations,
+    pins,
+    labels,
+    resolveCoordForKey,
+    findPinForLocationKey,
+    collectAllLocationOverlapGroups,
+    autoPinAllLocations,
+  ]);
 
   useEffect(() => {
     if (!map || !mapContainerRef.current) return undefined;
@@ -2719,10 +2403,6 @@ export default function BtFlowCompareMap({
       <FlowCompareMapSidebar
         theme={theme}
         d={d}
-        projectId={projectId}
-        projectLocations={projectLocations}
-        selectedLocationKey={selectedLocationKey}
-        onLocationSelect={handleLocationSelect}
         onRequestClear={onRequestClear}
         canClear={canClear}
         onRequestUndo={onRequestUndo}
@@ -2740,11 +2420,6 @@ export default function BtFlowCompareMap({
         streetViewOpen={streetViewOpen}
         streetViewPos={streetViewPos}
         mapsReady={isLoaded}
-        kmzBusy={kmzBusy}
-        kmzStatus={kmzStatus}
-        onKmzFile={handleKmzFile}
-        onKmzClear={requestKmzClear}
-        canClearKmz={Boolean(kmzStatus)}
       />
       <div
         ref={mapContainerRef}
@@ -2928,15 +2603,6 @@ export default function BtFlowCompareMap({
           locationLabels={overlapAutoPinPrompt.locationLabels}
           onManual={dismissOverlapAutoPinPrompt}
           onProceed={proceedOverlapAutoPin}
-          d={d}
-          theme={theme}
-        />
-      ) : null}
-
-      {showClearKmzConfirm ? (
-        <ClearKmzConfirmModal
-          onCancel={dismissKmzClearConfirm}
-          onConfirm={handleKmzClear}
           d={d}
           theme={theme}
         />

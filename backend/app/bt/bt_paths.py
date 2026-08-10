@@ -147,15 +147,26 @@ def is_bt_locations_list_path(path: str) -> bool:
     return is_locations_list_excel(name, ext)
 
 
+_KMZ_EXTS = {".kmz", ".kml"}
+
+
+def is_bt_kmz_path(path: str) -> bool:
+    """KMZ/KML map files used as All Flow pin source (TMC loc_index + coords)."""
+    norm = normalize_object_path(path)
+    return Path(norm).suffix.lower() in _KMZ_EXTS
+
+
 def classify_bt_plot_path(
     object_name: str,
     *,
     selection_object_names: list[str] | None = None,
 ) -> str | None:
-    """Return 'excel' for Locations List, 'csv' for scoped manual-count CSVs, or None."""
+    """Return 'excel' / 'kmz' / 'csv' for plottable BT paths, or None."""
     path = normalize_object_path(object_name)
     if is_bt_locations_list_path(path) or is_legacy_locations_list_path(path):
         return "excel"
+    if is_bt_kmz_path(path):
+        return "kmz"
     if selection_object_names is not None:
         scope = resolve_bt_manual_count_csv_scope(selection_object_names)
         if is_bt_scoped_csv_path(path, scope):

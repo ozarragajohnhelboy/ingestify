@@ -154,6 +154,23 @@ export function isLocationsListExcel(fileName, ext) {
   return /\blocations?\s*list\b/.test(searchable);
 }
 
+const KMZ_EXTENSIONS = new Set([".kmz", ".kml"]);
+
+/** @param {string} fileName @param {string} ext */
+export function isKmzFile(fileName, ext) {
+  const suffix = String(ext || getExtension(fileName) || "").toLowerCase();
+  return KMZ_EXTENSIONS.has(suffix);
+}
+
+/**
+ * BT KMZ/KML map file from any path (All Flow pin source).
+ * @param {string} generatedPath
+ */
+export function isBtKmzPath(generatedPath) {
+  const fileName = getBaseName(String(generatedPath || "").replace(/\\/g, "/"));
+  return isKmzFile(fileName, getExtension(fileName));
+}
+
 /** @param {string} generatedPath */
 export function isLocationsListPlotPath(generatedPath) {
   const norm = generatedPath.replace(/\\/g, "/");
@@ -254,6 +271,7 @@ export function createBtDbPlotTypeFn(uploadItems) {
     const fileName = getBaseName(norm);
     const ext = getExtension(fileName);
     if (isLocationsListExcel(fileName, ext)) return "excel";
+    if (isKmzFile(fileName, ext)) return "kmz";
     if (isBtManualCountCsvInScope(generatedPath, csvScope)) return "csv";
     return null;
   };
@@ -263,7 +281,7 @@ export function createBtDbPlotTypeFn(uploadItems) {
  * Single-path helper (no selection context). Prefer createBtDbPlotTypeFn for uploads.
  *
  * @param {string} generatedPath
- * @returns {"excel" | "csv" | null}
+ * @returns {"excel" | "kmz" | "csv" | null}
  */
 export function btDbPlotType(generatedPath) {
   return createBtDbPlotTypeFn([{ generatedPath }])(generatedPath);

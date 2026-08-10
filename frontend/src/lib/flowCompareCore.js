@@ -259,6 +259,22 @@ export function hasLocationsListStreetData(locations) {
   );
 }
 
+/**
+ * True when at least one project location has saved KMZ pin coordinates.
+ * Used as the All Flow gate (pins persist in dim_loc.payload).
+ */
+export function hasKmzPinCoords(locations) {
+  const rows = Array.isArray(locations) ? locations : [];
+  return rows.some((loc) => {
+    if (loc?.lat == null || loc?.lng == null || loc?.lat === "" || loc?.lng === "") {
+      return false;
+    }
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    return Number.isFinite(lat) && Number.isFinite(lng);
+  });
+}
+
 /** Stable key per dim_loc row (prefer loc_id over loc_index). */
 export function locationRowKey(loc) {
   const id = String(loc?.loc_id || "").trim();
@@ -1045,6 +1061,30 @@ export function comparisonToneClass(tone, d) {
   if (tone === "near") return d ? "bg-amber-800/90 text-amber-100 border-amber-600/60" : "bg-amber-100 text-amber-900 border-amber-300";
   if (tone === "off") return d ? "bg-red-800/90 text-red-100 border-red-600/60" : "bg-red-100 text-red-900 border-red-300";
   return d ? "bg-slate-800 text-slate-200 border-slate-600" : "bg-slate-100 text-slate-800 border-slate-300";
+}
+
+/**
+ * Excel All Flow Iterate Adj Dif formulas:
+ *   WB / NB → Dif + LocA − LocB
+ *   EB / SB → Dif − LocA + LocB
+ */
+export function iterateAdjDif(title, dif, locA = 0, locB = 0) {
+  const a = Number(locA) || 0;
+  const b = Number(locB) || 0;
+  const d = Number(dif) || 0;
+  if (title === "WB" || title === "NB") return d + a - b;
+  return d - a + b;
+}
+
+/** Header like macro: "Loc 001". */
+export function iterateLocHeader(code, fallbackLabel = "") {
+  const c = normalizeLocIndex(code);
+  if (c) return `Loc ${c}`;
+  const raw = String(fallbackLabel || "").trim();
+  const m = raw.match(/-(\d{1,3})(?=\(|$|-)/);
+  if (m) return `Loc ${normalizeLocIndex(m[1])}`;
+  if (/^\d{1,3}$/.test(raw)) return `Loc ${normalizeLocIndex(raw)}`;
+  return raw || "Loc";
 }
 
 /** Badges that involve this pin (as either side of an adjacent pair). */

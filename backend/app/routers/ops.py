@@ -831,6 +831,9 @@ class ProjectLocationRow(BaseModel):
     loc_street_ew: str | None = None
     address_label: str
     geocode_query: str
+    lat: float | None = None
+    lng: float | None = None
+    pin_source: str | None = None
 
 
 class ProjectLocationsResponse(BaseModel):
@@ -884,6 +887,18 @@ def _format_dim_loc_address(
     return label, geocode
 
 
+def _payload_float(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if value != value:  # NaN
+        return None
+    return value
+
+
 @router.get("/project-locations", response_model=ProjectLocationsResponse)
 def list_project_locations(project_id: str) -> ProjectLocationsResponse:
     project_code = str(project_id or "").strip()
@@ -918,7 +933,10 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
                   l.loc_city,
                   l.loc_county,
                   l.loc_street_ns,
-                  l.loc_street_ew
+                  l.loc_street_ew,
+                  l.payload->>'lat' AS pin_lat,
+                  l.payload->>'lng' AS pin_lng,
+                  l.payload->>'source' AS pin_source
                 FROM dim_loc l
                 WHERE l.proj_id = :proj_id
                   AND (
@@ -932,7 +950,17 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
         ).fetchall()
 
     locations: list[ProjectLocationRow] = []
-    for loc_id, loc_index, loc_city, loc_county, loc_street_ns, loc_street_ew in rows:
+    for (
+        loc_id,
+        loc_index,
+        loc_city,
+        loc_county,
+        loc_street_ns,
+        loc_street_ew,
+        pin_lat,
+        pin_lng,
+        pin_source,
+    ) in rows:
         index_text = str(loc_index or "").strip()
         loc_id_text = str(loc_id or "").strip()
         if not index_text or not loc_id_text:
@@ -944,6 +972,9 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
             loc_street_ns=str(loc_street_ns) if loc_street_ns is not None else None,
             loc_street_ew=str(loc_street_ew) if loc_street_ew is not None else None,
         )
+        lat = _payload_float(pin_lat)
+        lng = _payload_float(pin_lng)
+        source_text = str(pin_source or "").strip() or None
         locations.append(
             ProjectLocationRow(
                 loc_id=loc_id_text,
@@ -954,6 +985,9 @@ def list_project_locations(project_id: str) -> ProjectLocationsResponse:
                 loc_street_ew=str(loc_street_ew).strip() if loc_street_ew else None,
                 address_label=address_label,
                 geocode_query=geocode_query,
+                lat=lat,
+                lng=lng,
+                pin_source=source_text,
             )
         )
 

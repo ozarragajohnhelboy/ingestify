@@ -10,6 +10,7 @@ import {
   firstStreetSegment,
   extractLocIndexesFromFiles,
   hasLocationsListStreetData,
+  hasKmzPinCoords,
   mergeProjectLocations,
   locationLabel,
   locationRowKey,
@@ -18,6 +19,8 @@ import {
   isPointInBounds,
   inferPeriodFromRange,
   intervalMinutes,
+  iterateAdjDif,
+  iterateLocHeader,
   nextPinCode,
   recyclePinCode,
   resolveFileForPin,
@@ -60,6 +63,23 @@ describe("flowCompareCore", () => {
     ).toBe(true);
     expect(
       hasLocationsListStreetData([{ loc_index: "001", loc_street_ns: "", loc_street_ew: "Oak Ave" }]),
+    ).toBe(true);
+  });
+
+  it("detects saved KMZ pin coordinates among project locations", () => {
+    expect(hasKmzPinCoords([])).toBe(false);
+    expect(hasKmzPinCoords(null)).toBe(false);
+    expect(
+      hasKmzPinCoords([
+        { loc_index: "001", lat: null, lng: null },
+        { loc_index: "002", lat: "x", lng: 1 },
+      ]),
+    ).toBe(false);
+    expect(
+      hasKmzPinCoords([
+        { loc_index: "001", lat: null, lng: null },
+        { loc_index: "002", lat: 29.9655, lng: -95.284 },
+      ]),
     ).toBe(true);
   });
 
@@ -324,5 +344,16 @@ describe("flowCompareCore", () => {
       { id: "001", lat: 32.75, lng: -97.05 },
       { id: "002", lat: 32.76, lng: -97.06 },
     ])).toEqual([]);
+  });
+
+  it("matches Excel Iterate Adj Dif formulas and Loc headers", () => {
+    expect(iterateAdjDif("WB", 2, 0, 0)).toBe(2);
+    expect(iterateAdjDif("WB", 2, 1, 0)).toBe(3);
+    expect(iterateAdjDif("EB", 2, 1, 0)).toBe(1);
+    expect(iterateAdjDif("NB", -3, 0, 2)).toBe(-5);
+    expect(iterateAdjDif("SB", -3, 0, 2)).toBe(-1);
+    expect(iterateLocHeader("001")).toBe("Loc 001");
+    expect(iterateLocHeader("1", "Cars-002")).toBe("Loc 001");
+    expect(iterateLocHeader("", "25-130382 Cars-002")).toBe("Loc 002");
   });
 });

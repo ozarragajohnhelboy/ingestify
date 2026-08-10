@@ -17,6 +17,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.db import get_engine
 from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
+from app.bt.bt_kmz import parse_kmz_or_kml_bytes, tmc_placemarks
 from app.bt.bt_parse import (
     build_dim_csv_payload,
     build_dim_loc_payload,
@@ -1105,6 +1106,111 @@ def plot_locations_list(
         }
     except Exception as exc:
         logger.exception("plot_locations_list DB error for %s", filename)
+        return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": str(exc)}
+
+
+def plot_kmz_locations(
+    file_bytes: bytes,
+    filename: str,
+    destination_prefix: str,
+    *,
+    plot_project_code: str | None = None,
+    created_by: str | None = None,
+) -> dict:
+    """Plot TMC KMZ/KML placemarks to dim_loc (loc_index + lat/lng in payload)."""
+    engine = get_engine()
+    if engine is None:
+        return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": "DB not configured"}
+
+    project_code, mismatch_warning = resolve_locations_list_project_code(
+        filename,
+        destination_prefix,
+        plot_project_code=plot_project_code,
+    )
+    if mismatch_warning:
+        logger.warning("kmz_project_mismatch: %s", mismatch_warning)
+
+    if not project_code:
+        return {
+            "plotted": False,
+            "table": "dim_loc",
+            "rows_inserted": 0,
+            "skipped_reason": "Could not resolve project code from filename or upload path",
+        }
+
+    refresh_dim_loc_schema_cache()
+    _warn_dim_loc_schema_once()
+
+    try:
+        placemarks = parse_kmz_or_kml_bytes(file_bytes, filename=filename)
+    except Exception as exc:
+        logger.warning("KMZ/KML parse failed for %s: %s", filename, exc)
+        return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": f"Parse error: {exc}"}
+
+    tmc_pins = tmc_placemarks(placemarks)
+    if not tmc_pins:
+        return {
+            "plotted": False,
+            "table": "dim_loc",
+            "rows_inserted": 0,
+            "skipped_reason": "No TMC point placemarks with a Loc index found in the KMZ/KML",
+        }
+
+    try:
+        with engine.begin() as conn:
+            proj_id = _ensure_project(conn, project_code, created_by=created_by)
+            dim_loc_rows = 0
+            for pin in tmc_pins:
+                location_index = str(pin.get("location_index") or "").strip()
+                lat = pin.get("lat")
+                lng = pin.get("lng")
+                if not location_index or not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+                    continue
+                dim_payload = {
+                    "location_index": location_index,
+                    "lat": float(lat),
+                    "lng": float(lng),
+                    "source": "kmz",
+                    "study_type": "TMC",
+                    "kmz_name": pin.get("name") or "",
+                    "source_file": filename,
+                }
+                _ensure_dim_loc_location_index(
+                    conn,
+                    proj_id=proj_id,
+                    location_index=location_index,
+                    ns="",
+                    ew="",
+                    city=None,
+                    county=None,
+                    source_file=filename,
+                    dim_payload=dim_payload,
+                    dedupe_by_index_only=True,
+                )
+                dim_loc_rows += 1
+
+        if dim_loc_rows == 0:
+            return {
+                "plotted": False,
+                "table": "dim_loc",
+                "rows_inserted": 0,
+                "skipped_reason": "No plottable TMC placemarks",
+            }
+
+        logger.info(
+            "plot_kmz_locations: dim_loc=%d for %s (project=%s)",
+            dim_loc_rows,
+            filename,
+            project_code,
+        )
+        return {
+            "plotted": True,
+            "table": "dim_loc",
+            "rows_inserted": dim_loc_rows,
+            "skipped_reason": mismatch_warning,
+        }
+    except Exception as exc:
+        logger.exception("plot_kmz_locations DB error for %s", filename)
         return {"plotted": False, "table": "dim_loc", "rows_inserted": 0, "skipped_reason": str(exc)}
 
 

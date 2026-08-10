@@ -8,6 +8,8 @@ import {
   FLOW_COMPARE_PERIOD_OPTIONS,
   FLOW_COMPARE_SKIP_TYPES,
   intervalMinutes,
+  iterateAdjDif,
+  iterateLocHeader,
   locationLabel,
   mergeFlowFiles,
   minutesToHHMM,
@@ -418,14 +420,18 @@ function slotVisible(slots, key) {
 }
 
 /* ─── Iterate table components ──────────────────────────────────────── */
-function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d }) {
+function IterateSection({ title, slotA, slotB, rows, labelA, labelB, locCodeA, locCodeB, theme, d }) {
+  const [adj, setAdj] = useState({});
   if (!rows.length) return null;
+
+  const headA = iterateLocHeader(locCodeA, labelA);
+  const headB = iterateLocHeader(locCodeB, labelB);
 
   const thCls = `border px-4 py-2.5 text-right text-xs font-semibold uppercase tracking-wide ${
     d ? "border-[#1e3052] bg-[#0d1a2e] text-slate-300" : "border-slate-200 bg-slate-50 text-slate-600"
   }`;
   const thLeft = `${thCls} text-left whitespace-nowrap`;
-  const thLoc = `${thCls} min-w-[7rem] max-w-[10rem] break-words normal-case leading-snug`;
+  const thLoc = `${thCls} min-w-[5.5rem] whitespace-nowrap`;
   const tdCls = `border px-4 py-2 text-right font-mono text-sm tabular-nums ${
     d ? "border-[#1e3052] text-slate-200" : "border-slate-200 text-slate-800"
   }`;
@@ -435,10 +441,23 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
   const tdTotal = `border px-4 py-2.5 text-right font-mono text-sm font-bold tabular-nums ${
     d ? "border-[#1e3052] bg-[#0d1a2e] text-blue-300" : "border-slate-200 bg-blue-50 text-blue-800"
   }`;
+  const inputCls = `w-14 rounded border bg-transparent px-1 py-0.5 text-right font-mono text-sm tabular-nums outline-none ${
+    d ? "border-[#1e3052] text-slate-100 focus:border-blue-500" : "border-slate-300 text-slate-800 focus:border-blue-500"
+  }`;
+
+  const setLoc = (rowKey, side, raw) => {
+    const digits = String(raw ?? "").replace(/[^\d-]/g, "");
+    setAdj((prev) => ({ ...prev, [`${rowKey}:${side}`]: digits }));
+  };
+  const locVal = (rowKey, side) => {
+    const raw = adj[`${rowKey}:${side}`];
+    if (raw === "" || raw == null) return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 0;
+  };
 
   let totalDif = 0;
-  let totalA = 0;
-  let totalB = 0;
+  let totalAdj = 0;
 
   return (
     <div className="overflow-x-auto rounded-lg shadow-sm">
@@ -448,8 +467,8 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
             <th className={thLeft}>Time</th>
             <th className={`${thCls} whitespace-nowrap`}>{title} Dif</th>
             <th className={`${thCls} whitespace-nowrap`}>Adj Dif</th>
-            <th className={thLoc}>{labelA}</th>
-            <th className={thLoc}>{labelB}</th>
+            <th className={thLoc}>{headA}</th>
+            <th className={thLoc}>{headB}</th>
           </tr>
         </thead>
         <tbody>
@@ -457,16 +476,16 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
             const a = r.aVals[slotA];
             const b = r.bVals[slotB];
             const dif = a == null || b == null ? null : b - a;
-            if (dif != null) {
-              totalDif += dif;
-              totalA += a;
-              totalB += b;
-            }
-            const difCls = dif == null
+            const adjA = locVal(r.label, "a");
+            const adjB = locVal(r.label, "b");
+            const adjDif = dif == null ? null : iterateAdjDif(title, dif, adjA, adjB);
+            if (dif != null) totalDif += dif;
+            if (adjDif != null) totalAdj += adjDif;
+            const toneCls = (v) => (v == null
               ? (d ? "text-slate-500" : "text-slate-400")
-              : dif === 0
+              : v === 0
                 ? (d ? "text-slate-500" : "text-slate-400")
-                : dif > 0 ? "text-emerald-500" : "text-red-400";
+                : v > 0 ? "text-emerald-500" : "text-red-400");
             const fmt = (v) => (v == null ? "null" : v);
             return (
               <tr
@@ -476,10 +495,30 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
                 }`}
               >
                 <td className={tdTime}>{minutesToHHMM(intervalMinutes(r.label))}</td>
-                <td className={`${tdCls} ${difCls}`}>{fmt(dif)}</td>
-                <td className={`${tdCls} ${difCls}`}>{fmt(dif)}</td>
-                <td className={tdCls}>{fmt(a)}</td>
-                <td className={tdCls}>{fmt(b)}</td>
+                <td className={`${tdCls} ${toneCls(dif)}`}>{fmt(dif)}</td>
+                <td className={`${tdCls} ${toneCls(adjDif)}`}>{fmt(adjDif)}</td>
+                <td className={tdCls}>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    className={inputCls}
+                    value={adj[`${r.label}:a`] ?? "0"}
+                    onChange={(e) => setLoc(r.label, "a", e.target.value)}
+                    aria-label={`${headA} adjust ${r.label}`}
+                    title="Manual adjust (macro Loc column) — starts at 0"
+                  />
+                </td>
+                <td className={tdCls}>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    className={inputCls}
+                    value={adj[`${r.label}:b`] ?? "0"}
+                    onChange={(e) => setLoc(r.label, "b", e.target.value)}
+                    aria-label={`${headB} adjust ${r.label}`}
+                    title="Manual adjust (macro Loc column) — starts at 0"
+                  />
+                </td>
               </tr>
             );
           })}
@@ -488,9 +527,9 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, theme, d })
           <tr>
             <td className={`${tdTotal} text-left`}></td>
             <td className={`${tdTotal} ${totalDif === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalDif > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalDif}</td>
-            <td className={`${tdTotal} ${totalDif === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalDif > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalDif}</td>
-            <td className={tdTotal}>{totalA}</td>
-            <td className={tdTotal}>{totalB}</td>
+            <td className={`${tdTotal} ${totalAdj === 0 ? (d ? "text-slate-500" : "text-slate-400") : totalAdj > 0 ? "text-emerald-500" : "text-red-400"}`}>{totalAdj}</td>
+            <td className={tdTotal} />
+            <td className={tdTotal} />
           </tr>
         </tfoot>
       </table>
@@ -543,6 +582,8 @@ function IterateView({ iteratePairs, hasSelection, theme, d }) {
                   rows={sec.rows}
                   labelA={pair.labelA}
                   labelB={pair.labelB}
+                  locCodeA={pair.locCodeA}
+                  locCodeB={pair.locCodeB}
                   theme={theme}
                   d={d}
                 />
@@ -1096,6 +1137,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         pairs.push({
           labelA: pinDisplayNames[west.id] || pinMatchName(west.id) || west.id,
           labelB: pinDisplayNames[east.id] || pinMatchName(east.id) || east.id,
+          locCodeA: normalizeLocIndex(labels[west.id]) || pinMatchName(west.id),
+          locCodeB: normalizeLocIndex(labels[east.id]) || pinMatchName(east.id),
           sections: buildSectionRows(fileA, fileB, west.id, east.id, H_ITER_SECTIONS),
         });
       }
@@ -1112,13 +1155,15 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         pairs.push({
           labelA: pinDisplayNames[north.id] || pinMatchName(north.id) || north.id,
           labelB: pinDisplayNames[south.id] || pinMatchName(south.id) || south.id,
+          locCodeA: normalizeLocIndex(labels[north.id]) || pinMatchName(north.id),
+          locCodeB: normalizeLocIndex(labels[south.id]) || pinMatchName(south.id),
           sections: buildSectionRows(fileA, fileB, north.id, south.id, V_ITER_SECTIONS),
         });
       }
     });
 
     return pairs;
-  }, [populated, mapPins, pinFileMap, pinDisplayNames, pinMatchName, fromMin, toMin, buildSectionRows, selectedSet]);
+  }, [populated, mapPins, pinFileMap, pinDisplayNames, pinMatchName, labels, fromMin, toMin, buildSectionRows, selectedSet]);
 
   if (!open) return null;
 

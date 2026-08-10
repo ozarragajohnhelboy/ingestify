@@ -9,7 +9,7 @@ from typing import Any
 
 from app import ingest_config
 from app.bt.bt_paths import classify_bt_plot_path
-from app.bt.bt_persist import plot_csv_file_mappings, plot_locations_list, run_bt_loc_id_backfill_silent
+from app.bt.bt_persist import plot_csv_file_mappings, plot_kmz_locations, plot_locations_list, run_bt_loc_id_backfill_silent
 from app.bt.bt_upload_validate import decode_validation_b64
 from app.bt.ingestify.csv_publish import publish_bt_csv_batch
 from app.config import get_settings
@@ -192,6 +192,30 @@ async def execute_bt_plot_bulk_async(
                 file_results.append({"object_name": object_name, "plot_type": plot_type, **result})
             except Exception as exc:
                 logger.exception("bt_plot excel failed for %s", object_name)
+                file_results.append(
+                    {
+                        "object_name": object_name,
+                        "plot_type": plot_type,
+                        "plotted": False,
+                        "rows_inserted": 0,
+                        "skipped_reason": str(exc),
+                    }
+                )
+            continue
+
+        if plot_type == "kmz":
+            try:
+                result = await asyncio.to_thread(
+                    plot_kmz_locations,
+                    file_bytes,
+                    filename,
+                    destination_prefix,
+                    plot_project_code=plot_project_code or item.get("plot_project_code"),
+                    created_by=created_by,
+                )
+                file_results.append({"object_name": object_name, "plot_type": plot_type, **result})
+            except Exception as exc:
+                logger.exception("bt_plot kmz failed for %s", object_name)
                 file_results.append(
                     {
                         "object_name": object_name,

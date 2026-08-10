@@ -1,4 +1,4 @@
-import { extractProjectCodeFromFileName, getExtension, isLocationsListExcel } from "./uploadClassification.js";
+import { extractProjectCodeFromFileName, getExtension, isKmzFile, isLocationsListExcel } from "./uploadClassification.js";
 import { fetchBtAllFlow } from "../api/ops.js";
 import { buildUploadSnapshots, filterFilesAsOfSnapshot } from "./uploadHistory.js";
 
@@ -32,6 +32,44 @@ export function validateLocationsListPick(picked, expectedProjectId) {
     return {
       file: null,
       error: `This Locations List is for "${fileProject}", but the current project is "${expectedProjectId}". Choose the matching file.`,
+      errorKind: "project_mismatch",
+      fileProject,
+      expectedProjectId,
+    };
+  }
+  return { file: picked };
+}
+
+/**
+ * Validate a picked/dropped KMZ/KML for the All Flow pin-source upload modal.
+ * Returns { file } on success or { error, errorKind } on failure.
+ * errorKind: "project_mismatch" | "missing_project" | "not_kmz"
+ */
+export function validateKmzPick(picked, expectedProjectId) {
+  if (!picked) return { file: null };
+  const ext = getExtension(picked.name);
+  if (!isKmzFile(picked.name, ext)) {
+    return {
+      file: null,
+      error: 'That file is not a KMZ/KML map (expected ".kmz" or ".kml").',
+      errorKind: "not_kmz",
+    };
+  }
+  const expected = String(expectedProjectId || "").trim().toLowerCase();
+  const fileProject = extractProjectCodeFromFileName(picked.name);
+  if (!fileProject) {
+    return {
+      file: null,
+      error: `The KMZ file name must include project ID "${expectedProjectId}" (example: ${expectedProjectId} TMC Google Map.kmz).`,
+      errorKind: "missing_project",
+      fileProject: null,
+      expectedProjectId,
+    };
+  }
+  if (fileProject.toLowerCase() !== expected) {
+    return {
+      file: null,
+      error: `This KMZ is for "${fileProject}", but the current project is "${expectedProjectId}". Choose the matching file.`,
       errorKind: "project_mismatch",
       fileProject,
       expectedProjectId,
