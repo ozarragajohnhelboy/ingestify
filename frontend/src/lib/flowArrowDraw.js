@@ -510,45 +510,23 @@ export function updateFlowArrow(arrow, patch = {}) {
   return next;
 }
 
+/** Mirror of the close map's arrow placement radius (see BtFlowPinGridModal). */
+const SLD_ARROW_RADIUS_M = 80;
+
 /**
- * Build a prototype-style corridor SLD SVG for pins + user arrows (view-only).
- * @param {{
- *   pins: { id: string; lat: number; lng: number; label: string; name?: string }[];
- *   focusPinId?: string;
- *   arrows: object[];
- *   valuesByPinId?: Record<string, Record<string, string|number>>;
- *   width?: number;
- *   height?: number;
- * }} opts
+ * Shared geometry for the corridor SLD: projects pins onto a rectangle and
+ * groups them into NS/EW "roads" (unique lng / lat buckets). Nodes are then
+ * snapped onto their road intersection so the schematic always lines up
+ * cleanly (real-world lat/lng rarely forms a perfect grid on its own).
  */
-export function buildCorridorSldSvg(opts) {
-  const pins = (opts.pins || []).filter(
+function computeSldGeometry({ pins: rawPins, focusPinId, width, height }) {
+  const pins = (rawPins || []).filter(
     (p) => Number.isFinite(p.lat) && Number.isFinite(p.lng),
   );
-  const arrows = opts.arrows || [];
-  const focusPinId = opts.focusPinId;
-  const valuesByPinId = opts.valuesByPinId || {};
+  if (!pins.length) return null;
 
-  const W = opts.width || 720;
-  const H = opts.height || 480;
-  const BG = "#f0f0f0";
-  const GF = "#d4d8e0";
-  const GB = "#c0c4cc";
-  const ROAD = "#cc2200";
-  const NODE = "#6688aa";
-  const SIGN_BG = "#1a5c3a";
-  const SIGN_TC = "#fff";
-
-  const esc = (s) =>
-    String(s || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-
-  if (!pins.length) {
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect width="100%" height="100%" fill="${BG}"/><text x="50%" y="50%" text-anchor="middle" fill="#7a90b0" font-family="Arial" font-size="13">No pin geometry for diagram</text></svg>`;
-  }
+  const W = width || 720;
+  const H = height || 480;
 
   const lats = pins.map((p) => p.lat);
   const lngs = pins.map((p) => p.lng);
@@ -564,43 +542,99 @@ export function buildCorridorSldSvg(opts) {
   minLng -= lngPad;
   maxLng += lngPad;
 
-  const PAD_L = 160;
-  const PAD_R = 80;
-  const PAD_T = 60;
-  const PAD_B = 50;
+  // Generous padding so a maximized modal still keeps labels inside the frame.
+  const PAD_L = Math.max(36, Math.round(W * 0.06));
+  const PAD_R = Math.max(36, Math.round(W * 0.06));
+  const PAD_T = Math.max(36, Math.round(H * 0.08));
+  const PAD_B = Math.max(44, Math.round(H * 0.10));
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
 
-  const toXY = (lat, lng) => {
-    const x = PAD_L + ((lng - minLng) / (maxLng - minLng || 1)) * plotW;
-    const y = PAD_T + ((maxLat - lat) / (maxLat - minLat || 1)) * plotH;
-    return { x, y };
-  };
+  const toXY = (lat, lng) => ({
+    x: PAD_L + ((lng - minLng) / (maxLng - minLng || 1)) * plotW,
+    y: PAD_T + ((maxLat - lat) / (maxLat - minLat || 1)) * plotH,
+  });
 
   // Unique NS (by lng buckets) and EW (by lat buckets) corridor lines
   const nsLines = [];
   const ewLines = [];
   const lngTol = (maxLng - minLng) / 8 || 0.0003;
   const latTol = (maxLat - minLat) / 8 || 0.0003;
-  const streetLabel = (p) => String(p.name || p.label || "").trim();
   for (const p of pins) {
     if (!nsLines.some((n) => Math.abs(n.lng - p.lng) < lngTol)) {
-      nsLines.push({ lng: p.lng, name: streetLabel(p) });
+      nsLines.push({ lng: p.lng });
     }
     if (!ewLines.some((e) => Math.abs(e.lat - p.lat) < latTol)) {
-      ewLines.push({ lat: p.lat, name: streetLabel(p) });
+      ewLines.push({ lat: p.lat });
     }
   }
   // Ensure at least a cross through the focus / first pin (prototype corridor look)
   const focus = pins.find((p) => p.id === focusPinId) || pins[0];
   if (!nsLines.some((n) => Math.abs(n.lng - focus.lng) < lngTol)) {
-    nsLines.push({ lng: focus.lng, name: streetLabel(focus) });
+    nsLines.push({ lng: focus.lng });
   }
   if (!ewLines.some((e) => Math.abs(e.lat - focus.lat) < latTol)) {
-    ewLines.push({ lat: focus.lat, name: streetLabel(focus) });
+    ewLines.push({ lat: focus.lat });
   }
-  if (!nsLines.length) nsLines.push({ lng: focus.lng, name: streetLabel(focus) });
-  if (!ewLines.length) ewLines.push({ lat: focus.lat, name: streetLabel(focus) });
+  if (!nsLines.length) nsLines.push({ lng: focus.lng });
+  if (!ewLines.length) ewLines.push({ lat: focus.lat });
+
+  const nearestLine = (lines, key, value) => {
+    let best = lines[0];
+    let bestDist = Infinity;
+    for (const line of lines) {
+      const dist = Math.abs(line[key] - value);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = line;
+      }
+    }
+    return best;
+  };
+
+  /** Snap a pin onto the exact intersection of its nearest NS/EW road. */
+  const snap = (p) => {
+    const ns = nearestLine(nsLines, "lng", p.lng);
+    const ew = nearestLine(ewLines, "lat", p.lat);
+    return toXY(ew.lat, ns.lng);
+  };
+
+  return { pins, focus, W, H, toXY, nsLines, ewLines, snap };
+}
+
+/**
+ * Build a prototype-style corridor SLD SVG for pins (view-only). Arrows are
+ * laid out separately via `buildCorridorSldArrowLayout` so callers can render
+ * them as interactive (hoverable) overlays instead of baking values into SVG.
+ * @param {{
+ *   pins: { id: string; lat: number; lng: number; label: string }[];
+ *   focusPinId?: string;
+ *   width?: number;
+ *   height?: number;
+ * }} opts
+ */
+export function buildCorridorSldSvg(opts) {
+  const W = opts.width || 720;
+  const H = opts.height || 480;
+  const BG = "#f0f0f0";
+  const GF = "#d4d8e0";
+  const GB = "#c0c4cc";
+  const ROAD = "#cc2200";
+  const SIGN_BG = "#1a5c3a";
+  const SIGN_TC = "#fff";
+
+  const esc = (s) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  const geo = computeSldGeometry({ pins: opts.pins, focusPinId: opts.focusPinId, width: W, height: H });
+  if (!geo) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect width="100%" height="100%" fill="${BG}"/><text x="50%" y="50%" text-anchor="middle" fill="#7a90b0" font-family="Arial" font-size="13">No pin geometry for diagram</text></svg>`;
+  }
+  const { pins, focus, nsLines, ewLines, toXY, snap } = geo;
 
   let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
   s += `<defs><filter id="nds-sld-sh"><feDropShadow dx="0" dy="1" stdDeviation="1.5" flood-opacity="0.15"/></filter></defs>`;
@@ -618,73 +652,127 @@ export function buildCorridorSldSvg(opts) {
     s += `<line x1="0" y1="${gy}" x2="${W}" y2="${gy}" stroke="${GB}" stroke-width="0.8"/>`;
   }
 
-  // NS roads
+  // NS / EW corridor roads only — no street-name signs (loc index lives on the pin boxes).
   for (const line of nsLines) {
     const { x } = toXY(focus.lat, line.lng);
     s += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="${ROAD}" stroke-width="1.6"/>`;
-    const label = (line.name || "N–S").slice(0, 28);
-    const tw = label.length * 6.5 + 24;
-    s += `<g transform="translate(${x + 14},${H / 2}) rotate(90)">`;
-    s += `<rect x="${-tw / 2}" y="-11" width="${tw}" height="22" rx="3" fill="${SIGN_BG}" filter="url(#nds-sld-sh)"/>`;
-    s += `<text x="0" y="5" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="${SIGN_TC}">${esc(label)}</text>`;
-    s += `</g>`;
   }
-
-  // EW roads
   for (const line of ewLines) {
     const { y } = toXY(line.lat, focus.lng);
     s += `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="${ROAD}" stroke-width="1.6"/>`;
-    const label = (line.name || "E–W").slice(0, 28);
-    const tw = label.length * 6.5 + 24;
-    s += `<rect x="4" y="${y - 22}" width="${tw}" height="21" rx="3" fill="${SIGN_BG}" filter="url(#nds-sld-sh)"/>`;
-    s += `<text x="${4 + tw / 2}" y="${y - 7}" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="${SIGN_TC}">${esc(label)}</text>`;
   }
 
-  // Intersection nodes
+  // Loc-index name boxes at each snapped intersection (no circular pin dots).
   for (const p of pins) {
-    const { x, y } = toXY(p.lat, p.lng);
-    const isFocus = p.id === focusPinId;
-    s += `<circle cx="${x}" cy="${y}" r="${isFocus ? 7 : 5}" fill="${NODE}" stroke="#fff" stroke-width="1.5"/>`;
-    const loc = (p.label || p.name || "").slice(0, 12);
-    if (loc) {
-      const tw = loc.length * 7 + 16;
-      s += `<rect x="${x - tw / 2}" y="${y + 10}" width="${tw}" height="18" rx="3" fill="${isFocus ? "#1a2a4a" : SIGN_BG}"/>`;
-      s += `<text x="${x}" y="${y + 23}" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#fff">${esc(loc)}</text>`;
-    }
-  }
-
-  // User arrows (schematic offsets from focus pin by approach)
-  const focusXY = toXY(focus.lat, focus.lng);
-  const approachOffset = {
-    north: { dx: 0, dy: -42 },
-    south: { dx: 0, dy: 42 },
-    east: { dx: 48, dy: 0 },
-    west: { dx: -48, dy: 0 },
-  };
-  for (const arrow of arrows) {
-    const off = approachOffset[arrow.approach] || approachOffset.north;
-    // Prefer real lat/lng projection when available
-    let ax = focusXY.x + off.dx;
-    let ay = focusXY.y + off.dy;
-    if (Number.isFinite(arrow.lat) && Number.isFinite(arrow.lng)) {
-      const pt = toXY(arrow.lat, arrow.lng);
-      ax = pt.x;
-      ay = pt.y;
-    }
-    const svg = arrowTemplateSvgMarkup(arrow.template, {
-      color: arrow.color || "#1a2a4a",
-      size: 28,
-    });
-    const rot = arrow.rotation ?? (APPROACH_ROTATION_DEG[arrow.approach] || 0);
-    const pinVals = valuesByPinId[focusPinId] || {};
-    const binding = summarizeArrowBinding(pinVals, arrow.movementKeys);
-    s += `<g transform="translate(${ax},${ay}) rotate(${rot})">`;
-    s += `<svg x="-28" y="-28" width="56" height="56" viewBox="${svg.viewBox}">${svg.body}</svg>`;
-    s += `</g>`;
-    s += `<rect x="${ax - 18}" y="${ay + 22}" width="36" height="16" rx="3" fill="#1a2a4a"/>`;
-    s += `<text x="${ax}" y="${ay + 34}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" font-weight="700" fill="#fff">${esc(binding.label)}</text>`;
+    const { x, y } = snap(p);
+    const isFocus = p.id === focus.id;
+    const loc = String(p.label || "").trim().slice(0, 12);
+    if (!loc) continue;
+    const tw = loc.length * 7 + 16;
+    const th = 18;
+    s += `<rect x="${x - tw / 2}" y="${y - th / 2}" width="${tw}" height="${th}" rx="3" fill="${isFocus ? "#1a2a4a" : SIGN_BG}" filter="url(#nds-sld-sh)"/>`;
+    s += `<text x="${x}" y="${y + 4}" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="${SIGN_TC}">${esc(loc)}</text>`;
   }
 
   s += `</svg>`;
   return s;
+}
+
+/**
+ * Layout + data-availability for each plotted arrow on the corridor SLD.
+ * Arrows are drawn around the focus pin using the same relative east/north
+ * offsets as the close map (so WT stays west of ET, etc.), then fanned a little
+ * when several arrows share an approach so they do not collapse into one line.
+ * @param {{
+ *   pins: { id: string; lat: number; lng: number; label: string }[];
+ *   focusPinId?: string;
+ *   arrows: object[];
+ *   valuesByPinId?: Record<string, Record<string, string|number>>;
+ *   width?: number;
+ *   height?: number;
+ * }} opts
+ */
+export function buildCorridorSldArrowLayout(opts) {
+  const geo = computeSldGeometry({ pins: opts.pins, focusPinId: opts.focusPinId, width: opts.width, height: opts.height });
+  if (!geo) return [];
+  const { focus, snap, W, H } = geo;
+  const arrows = opts.arrows || [];
+  const valuesByPinId = opts.valuesByPinId || {};
+  const pinVals = valuesByPinId[opts.focusPinId] || valuesByPinId[focus.id] || {};
+  const focusXY = snap(focus);
+
+  // Local metres→pixels around the focus pin (independent of corridor span).
+  const radiusPx = Math.min(W, H) * 0.22;
+  const pxPerM = radiusPx / SLD_ARROW_RADIUS_M;
+  const mPerDegLat = 111320;
+  const mPerDegLng = 111320 * Math.cos((focus.lat * Math.PI) / 180) || 111320;
+  const approachFallback = {
+    north: { dx: 0, dy: -radiusPx * 0.55 },
+    south: { dx: 0, dy: radiusPx * 0.55 },
+    east: { dx: radiusPx * 0.55, dy: 0 },
+    west: { dx: -radiusPx * 0.55, dy: 0 },
+  };
+
+  // Count per approach so same-direction arrows can fan out cleanly.
+  const approachCounts = {};
+  const approachIndex = {};
+  for (const arrow of arrows) {
+    const key = arrow.approach || "north";
+    approachIndex[arrow.id] = approachCounts[key] || 0;
+    approachCounts[key] = (approachCounts[key] || 0) + 1;
+  }
+
+  return arrows.map((arrow) => {
+    const approach = arrow.approach || "north";
+    let dx;
+    let dy;
+    if (Number.isFinite(arrow.lat) && Number.isFinite(arrow.lng)) {
+      dx = (arrow.lng - focus.lng) * mPerDegLng * pxPerM;
+      dy = -(arrow.lat - focus.lat) * mPerDegLat * pxPerM;
+      // If the arrow landed almost on the pin, fall back to approach slot.
+      if (Math.hypot(dx, dy) < 8) {
+        const off = approachFallback[approach] || approachFallback.north;
+        dx = off.dx;
+        dy = off.dy;
+      }
+    } else {
+      const off = approachFallback[approach] || approachFallback.north;
+      dx = off.dx;
+      dy = off.dy;
+    }
+
+    // Fan siblings that share an approach so WT/ET don't merge into one stroke.
+    const siblings = approachCounts[approach] || 1;
+    const idx = approachIndex[arrow.id] || 0;
+    if (siblings > 1) {
+      const spread = 18;
+      const shift = (idx - (siblings - 1) / 2) * spread;
+      if (approach === "north" || approach === "south") dx += shift;
+      else dy += shift;
+    }
+
+    const rot = arrow.rotation ?? (APPROACH_ROTATION_DEG[approach] || 0);
+    const badge = arrowBadgeModel(pinVals, arrow);
+    const slots = slotsForArrowMovements(arrow.movementKeys);
+    const hasData = slots.some((slot) => {
+      const raw = pinVals?.[slot];
+      return raw !== undefined && raw !== null && String(raw).trim() !== "";
+    });
+    const size = Math.max(22, Math.min(48, Math.round((arrow.size || 40) * 0.7)));
+    return {
+      id: arrow.id,
+      // Tail anchor — matches how the close map pins an arrow to its lat/lng.
+      x: Math.max(8, Math.min(W - 8, focusXY.x + dx)),
+      y: Math.max(8, Math.min(H - 8, focusXY.y + dy)),
+      rot,
+      flipX: Boolean(arrow.flipX ?? arrow.flipped),
+      flipY: Boolean(arrow.flipY),
+      template: arrow.template,
+      color: arrow.color || "#1a2a4a",
+      size,
+      slots,
+      hasData,
+      badge,
+    };
+  });
 }

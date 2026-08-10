@@ -2581,15 +2581,28 @@ export default function BtFlowCompareMap({
             }}
             arrows={pinArrowsById[modalPin.id] || []}
             onArrowsChange={(next) => {
-              const list = typeof next === "function"
-                ? next(pinArrowsById[modalPin.id] || [])
-                : next;
-              setPinArrowsById((prev) => ({ ...prev, [modalPin.id]: list || [] }));
+              setPinArrowsById((prev) => {
+                const current = prev[modalPin.id] || [];
+                const list = typeof next === "function" ? next(current) : next;
+                return { ...prev, [modalPin.id]: list || [] };
+              });
             }}
             savedCamera={pinCloseMapCameraById[modalPin.id] || null}
             onCameraChange={(cam) => {
               if (!cam) return;
-              setPinCloseMapCameraById((prev) => ({ ...prev, [modalPin.id]: cam }));
+              setPinCloseMapCameraById((prev) => {
+                const prevCam = prev[modalPin.id];
+                if (
+                  prevCam
+                  && Math.abs(prevCam.lat - cam.lat) < 1e-9
+                  && Math.abs(prevCam.lng - cam.lng) < 1e-9
+                  && prevCam.zoom === cam.zoom
+                  && prevCam.heading === cam.heading
+                ) {
+                  return prev;
+                }
+                return { ...prev, [modalPin.id]: cam };
+              });
             }}
             theme={theme}
             d={d}

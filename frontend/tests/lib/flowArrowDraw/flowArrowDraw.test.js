@@ -7,6 +7,7 @@ import {
   arrowMovementCode,
   arrowTravelLabels,
   bearingBetween,
+  buildCorridorSldArrowLayout,
   buildCorridorSldSvg,
   createFlowArrow,
   movementsForArrow,
@@ -157,22 +158,82 @@ describe("flowArrowDraw", () => {
     expect(north.lng).toBeCloseTo(-80.15);
   });
 
-  it("builds corridor SLD with red roads and user arrow totals", () => {
-    const arrow = createFlowArrow({
+  it("builds corridor SLD with red roads and loc-index-only labels (no file names, no pin dots)", () => {
+    const svg = buildCorridorSldSvg({
+      pins: [
+        { id: "p1", lat: 26.1, lng: -80.15, label: "001", name: "Main St" },
+        { id: "p2", lat: 26.11, lng: -80.14, label: "002", name: "Side St" },
+      ],
+      focusPinId: "p1",
+    });
+    expect(svg).toContain("#cc2200");
+    expect(svg).toContain("#1a5c3a");
+    expect(svg).toContain("001");
+    expect(svg).toContain("002");
+    expect(svg).not.toContain("Main St");
+    expect(svg).not.toMatch(/<circle\b/);
+  });
+
+  it("lays out SLD arrows near the focus pin and flags which ones have data", () => {
+    const withData = createFlowArrow({
       template: "through",
       approach: "north",
       lat: 26.1001,
       lng: -80.15,
     });
-    const svg = buildCorridorSldSvg({
-      pins: [{ id: "p1", lat: 26.1, lng: -80.15, label: "001", name: "Main St" }],
-      focusPinId: "p1",
-      arrows: [arrow],
-      valuesByPinId: { p1: { NT: "10", ST: "20" } },
+    const withoutData = createFlowArrow({
+      template: "through",
+      approach: "south",
+      lat: 26.0999,
+      lng: -80.15,
     });
-    expect(svg).toContain("#cc2200");
-    expect(svg).toContain("#1a5c3a");
-    expect(svg).toContain("001");
+    const layout = buildCorridorSldArrowLayout({
+      pins: [{ id: "p1", lat: 26.1, lng: -80.15, label: "001" }],
+      focusPinId: "p1",
+      arrows: [withData, withoutData],
+      valuesByPinId: { p1: { NT: "10", ST: "" } },
+    });
+    expect(layout).toHaveLength(2);
+    const dataArrow = layout.find((a) => a.id === withData.id);
+    const noDataArrow = layout.find((a) => a.id === withoutData.id);
+    expect(dataArrow.hasData).toBe(true);
+    expect(dataArrow.badge.movementCode).toBe("NT");
+    expect(dataArrow.slots).toContain("NT");
+    expect(noDataArrow.hasData).toBe(false);
+    expect(Number.isFinite(dataArrow.x)).toBe(true);
+    expect(Number.isFinite(dataArrow.y)).toBe(true);
+  });
+
+  it("places SLD arrows from their real lat/lng so they match the close map", () => {
+    const north = createFlowArrow({
+      template: "through",
+      approach: "north",
+      lat: 26.1004,
+      lng: -80.15,
+    });
+    const south = createFlowArrow({
+      template: "through",
+      approach: "south",
+      lat: 26.0996,
+      lng: -80.15,
+    });
+    const east = createFlowArrow({
+      template: "through",
+      approach: "east",
+      lat: 26.1,
+      lng: -80.1496,
+    });
+    const layout = buildCorridorSldArrowLayout({
+      pins: [{ id: "p1", lat: 26.1, lng: -80.15, label: "001" }],
+      focusPinId: "p1",
+      arrows: [north, south, east],
+      valuesByPinId: { p1: {} },
+    });
+    const [n, s, e] = layout;
+    // North of the pin draws higher on screen; south lower; east to the right.
+    expect(n.y).toBeLessThan(s.y);
+    expect(e.x).toBeGreaterThan(n.x);
+    expect(n.x).toBeCloseTo(s.x, 5);
   });
 
   it("builds a classic U-turn horseshoe (wide bowl, short stems)", () => {

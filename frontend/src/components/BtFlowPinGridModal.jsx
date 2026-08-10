@@ -14,11 +14,13 @@ import {
   arrowTemplateAnimPath,
   arrowTemplateSvgMarkup,
   bearingBetween,
+  buildCorridorSldArrowLayout,
   buildCorridorSldSvg,
   createFlowArrow,
   updateFlowArrow,
 } from "../lib/flowArrowDraw.js";
-import { haversineMeters, resolvePinLocDisplay } from "../lib/flowCompareCore.js";
+import { FLOW_SLOT_ORDER, haversineMeters, resolvePinLocDisplay } from "../lib/flowCompareCore.js";
+import { FlowSlotGrid } from "./FlowSlotGrid.jsx";
 
 const CLOSE_MAP_HELP_LINES = [
   "Pick Through, Left Turn, Right Turn, or U-Turn.",
@@ -33,6 +35,12 @@ const CLOSE_MAP_HELP_LINES = [
 
 /** Max distance from the pin where an arrow may be placed / kept (meters). */
 const PIN_ARROW_RADIUS_M = 80;
+
+/** Default Straight Line Diagram canvas (overridden by ResizeObserver when maximized). */
+const SLD_DEFAULT_W = 1100;
+const SLD_DEFAULT_H = 720;
+const SLD_INFO_BOX_W = 224;
+const SLD_INFO_BOX_H = 232;
 
 const ARROW_FLOW_STYLE_ID = "bt-flow-arrow-preview-style";
 
@@ -192,6 +200,72 @@ function CloseMapHowToUse({ theme, d }) {
 }
 
 /**
+ * Hover-only info box for a Straight Line Diagram arrow — the same slot-grid
+ * card used by the All Flow pin info box. Only slots belonging to plotted
+ * arrows carry a value (the rest stay blank), and the hovered arrow's own
+ * slots are highlighted so the number always matches the arrow under the cursor.
+ */
+function SldArrowInfoBox({ item, values, centerLabel, title, canvasW, canvasH, theme, d }) {
+  if (!item) return null;
+  const left = Math.max(
+    4,
+    Math.min(canvasW - SLD_INFO_BOX_W - 4, item.x - SLD_INFO_BOX_W / 2),
+  );
+  const above = item.y - SLD_INFO_BOX_H - 14;
+  const top = above >= 4
+    ? above
+    : Math.max(4, Math.min(canvasH - SLD_INFO_BOX_H - 4, item.y + 14));
+  return (
+    <div
+      className="pointer-events-none absolute z-30"
+      style={{ left, top, width: SLD_INFO_BOX_W }}
+    >
+      <div
+        className={`overflow-hidden rounded-xl border shadow-2xl ring-1 ${
+          d ? "border-[#1e3052] bg-[#0a1525] ring-black/20" : "border-slate-200 bg-white ring-black/5"
+        }`}
+      >
+        <div className="h-[3px] w-full" style={{ background: item.color }} aria-hidden />
+        <div
+          className={`flex items-start justify-between gap-2 border-b px-2.5 py-1.5 ${
+            d ? "border-[#1e3052] bg-[#0d1a2e]/50" : "border-slate-100 bg-slate-50/60"
+          }`}
+        >
+          <div className="min-w-0">
+            <p className={`truncate text-[11px] font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
+              {title || centerLabel}
+            </p>
+            <p className={`text-[10px] ${d ? "text-slate-500" : "text-slate-400"}`}>
+              Loc {centerLabel}
+            </p>
+          </div>
+          <span
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold text-white"
+            style={{ background: item.color }}
+          >
+            {item.badge.movementCode || "—"}
+          </span>
+        </div>
+        <div className="px-2 py-2">
+          <FlowSlotGrid
+            values={values}
+            visibleSlots={FLOW_SLOT_ORDER}
+            highlightSlots={item.slots}
+            centerLabel={centerLabel}
+            theme={theme}
+            d={d}
+            width={196}
+            height={168}
+            readOnly
+            ariaPrefix="Straight line diagram"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
  * Close-map modal for one All Flow pin: draw arrows on the map + Straight Line Diagram.
  */
 export function BtFlowPinGridModal({
@@ -211,6 +285,7 @@ export function BtFlowPinGridModal({
   theme,
   d,
 }) {
+  /** Close Map / Straight Line Diagram tabs — map stays mounted so arrow positions stick. */
   const [tab, setTab] = useState("map");
   const [template, setTemplate] = useState("through");
   const [selectedId, setSelectedId] = useState(null);
@@ -234,6 +309,8 @@ export function BtFlowPinGridModal({
   }, []);
   /** In-app alert (replaces window.alert) for off-pin arrow placement. */
   const [pinAlert, setPinAlert] = useState(null);
+  /** Arrow id whose SLD info box is showing (hover-only, data arrows only). */
+  const [hoveredSldArrowId, setHoveredSldArrowId] = useState(null);
 
   useEffect(() => {
     ensureArrowFlowStyles();
@@ -254,6 +331,8 @@ export function BtFlowPinGridModal({
   const placeDragRef = useRef(null);
   const mapGestureBackupRef = useRef(null);
   const closeMapRef = useRef(null);
+  const sldHostRef = useRef(null);
+  const [sldSize, setSldSize] = useState({ w: SLD_DEFAULT_W, h: SLD_DEFAULT_H });
   const onCameraChangeRef = useRef(onCameraChange);
   onCameraChangeRef.current = onCameraChange;
   const templateRef = useRef(template);
@@ -281,9 +360,10 @@ export function BtFlowPinGridModal({
 
   const hasArrows = (arrows || []).length > 0;
   const locLabel = resolvePinLocDisplay(title, pinCode);
-  // Freeze initial camera for this modal mount; sync from the live map on idle
-  // so arrow select/edit re-renders do not snap the view back.
-  const [mapCenter, setMapCenter] = useState(() => {
+  // Freeze the GoogleMap center/zoom props for this modal mount. Updating them
+  // on every idle (via controlled props) makes OverlayViews reproject and the
+  // arrows appear to "jump" after tab switches or reopen.
+  const [initialCenter] = useState(() => {
     if (savedCamera && Number.isFinite(savedCamera.lat) && Number.isFinite(savedCamera.lng)) {
       return { lat: savedCamera.lat, lng: savedCamera.lng };
     }
@@ -292,9 +372,15 @@ export function BtFlowPinGridModal({
     }
     return { lat: 26.1, lng: -80.15 };
   });
-  const [mapZoom, setMapZoom] = useState(() =>
+  const [initialZoom] = useState(() =>
     (savedCamera && Number.isFinite(savedCamera.zoom) ? savedCamera.zoom : 19),
   );
+  const cameraRef = useRef({
+    lat: initialCenter.lat,
+    lng: initialCenter.lng,
+    zoom: initialZoom,
+    heading: Number(savedCamera?.heading) || 0,
+  });
 
   const focusPinId = useMemo(() => {
     const byId = corridorPins.find((p) => Number.isFinite(p.lat) && p.id);
@@ -325,7 +411,7 @@ export function BtFlowPinGridModal({
 
   // Press-drag arrow placement: hold at tail, drag for direction, release to plot.
   useEffect(() => {
-    if (!open || !closeMap || !placing || !window.google?.maps) return undefined;
+    if (!open || !closeMap || !placing || tab !== "map" || !window.google?.maps) return undefined;
 
     const onDown = (e) => {
       if (!e.latLng) return;
@@ -408,7 +494,7 @@ export function BtFlowPinGridModal({
         restoreMapGestures();
       }
     };
-  }, [open, closeMap, placing, lockMapGestures, restoreMapGestures, isNearPin, rejectOffPin]);
+  }, [open, closeMap, placing, tab, lockMapGestures, restoreMapGestures, isNearPin, rejectOffPin]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -471,6 +557,7 @@ export function BtFlowPinGridModal({
       setBadgeDraft("");
       setPinAlert(null);
       setVisibleValueIds(new Set());
+      setHoveredSldArrowId(null);
       setMapReady(false);
       setOverlayEpoch(0);
       setTab("map");
@@ -496,6 +583,26 @@ export function BtFlowPinGridModal({
   useEffect(() => {
     if (!hasArrows && tab === "sld") setTab("map");
   }, [hasArrows, tab]);
+
+  useEffect(() => {
+    if (tab !== "sld") setHoveredSldArrowId(null);
+  }, [tab]);
+
+  // Maximize the SLD canvas to the modal body.
+  useEffect(() => {
+    if (tab !== "sld") return undefined;
+    const host = sldHostRef.current;
+    if (!host || typeof ResizeObserver === "undefined") return undefined;
+    const apply = () => {
+      const w = Math.max(320, Math.floor(host.clientWidth));
+      const h = Math.max(240, Math.floor(host.clientHeight));
+      setSldSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, [tab]);
 
   // Keep arrow screen rotation in sync with map heading
   useEffect(() => {
@@ -740,16 +847,27 @@ export function BtFlowPinGridModal({
     if (!c) return;
     const lat = c.lat();
     const lng = c.lng();
-    const zoom = map.getZoom?.() ?? 19;
+    const zoom = map.getZoom?.() ?? cameraRef.current.zoom ?? 19;
     const heading = Number(map.getHeading?.()) || 0;
-    setMapCenter((prev) =>
-      (Math.abs(prev.lat - lat) < 1e-9 && Math.abs(prev.lng - lng) < 1e-9
-        ? prev
-        : { lat, lng }),
-    );
-    setMapZoom((prev) => (prev === zoom ? prev : zoom));
+    cameraRef.current = { lat, lng, zoom, heading };
     setMapHeading((prev) => (prev === heading ? prev : heading));
     onCameraChangeRef.current?.({ lat, lng, zoom, heading });
+  }, []);
+
+  const applyCameraToMap = useCallback((map, cam) => {
+    if (!map || !cam) return;
+    if (Number.isFinite(cam.lat) && Number.isFinite(cam.lng)) {
+      map.setCenter({ lat: cam.lat, lng: cam.lng });
+    }
+    if (Number.isFinite(cam.zoom)) map.setZoom(cam.zoom);
+    if (Number.isFinite(cam.heading) && typeof map.setHeading === "function") {
+      try {
+        map.setHeading(cam.heading);
+      } catch {
+        // ignore if raster map rejects heading
+      }
+    }
+    setMapHeading(Number(cam.heading) || 0);
   }, []);
 
   const onCloseMapLoad = (map) => {
@@ -762,21 +880,8 @@ export function BtFlowPinGridModal({
     } catch {
       // ignore
     }
-    const cam = savedCamera;
-    if (cam && Number.isFinite(cam.lat) && Number.isFinite(cam.lng)) {
-      map.setCenter({ lat: cam.lat, lng: cam.lng });
-      if (Number.isFinite(cam.zoom)) map.setZoom(cam.zoom);
-      if (Number.isFinite(cam.heading) && typeof map.setHeading === "function") {
-        try {
-          map.setHeading(cam.heading);
-        } catch {
-          // ignore if raster map rejects heading
-        }
-      }
-      setMapHeading(Number(cam.heading) || 0);
-    } else {
-      setMapHeading(Number(map.getHeading?.()) || 0);
-    }
+    const cam = cameraRef.current;
+    applyCameraToMap(map, cam);
     // Lock zoom: close map is for drawing/rotating only, not zooming.
     const lockedZoom = map.getZoom?.() ?? (Number.isFinite(cam?.zoom) ? cam.zoom : 19);
     map.setOptions({
@@ -789,17 +894,28 @@ export function BtFlowPinGridModal({
       headingInteractionEnabled: true,
       tiltInteractionEnabled: false,
     });
+    if (map.__btZoomGuard) {
+      try {
+        window.google.maps.event.removeListener(map.__btZoomGuard);
+      } catch {
+        // ignore
+      }
+    }
     const zoomGuard = map.addListener("zoom_changed", () => {
       if (map.getZoom?.() !== lockedZoom) map.setZoom(lockedZoom);
     });
     map.__btZoomGuard = zoomGuard;
+    // Re-apply camera after resize — vector maps can drop heading on first layout.
+    // Only then fire idle so OverlayViews mount against the final projection.
     requestAnimationFrame(() => {
       try {
         window.google?.maps?.event?.trigger?.(map, "resize");
       } catch {
         // ignore
       }
+      applyCameraToMap(map, cam);
       requestAnimationFrame(() => {
+        applyCameraToMap(map, cam);
         try {
           window.google?.maps?.event?.trigger?.(map, "idle");
         } catch {
@@ -825,20 +941,93 @@ export function BtFlowPinGridModal({
     onClose?.();
   };
 
+  // Keep the Google Map alive across tabs — only hide it. Do NOT remount
+  // OverlayViews here (overlayEpoch); remounting right after resize is what made
+  // arrows appear to jump. Just resize + re-apply the last camera, then wait for idle.
+  useEffect(() => {
+    if (tab !== "map") return undefined;
+    const map = closeMapRef.current;
+    if (!map || !window.google?.maps) return undefined;
+    const cam = cameraRef.current;
+    let idleL = null;
+    const t = window.setTimeout(() => {
+      try {
+        window.google.maps.event.trigger(map, "resize");
+      } catch {
+        // ignore
+      }
+      applyCameraToMap(map, cam);
+      idleL = map.addListener("idle", () => {
+        if (idleL) {
+          window.google.maps.event.removeListener(idleL);
+          idleL = null;
+        }
+        publishCamera(map);
+        setMapHeading(Number(map.getHeading?.()) || 0);
+      });
+      try {
+        window.google.maps.event.trigger(map, "idle");
+      } catch {
+        // ignore
+      }
+    }, 0);
+    return () => {
+      window.clearTimeout(t);
+      if (idleL) {
+        try {
+          window.google.maps.event.removeListener(idleL);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [tab, applyCameraToMap, publishCamera]);
+
+  const sldPins = useMemo(() => {
+    if (corridorPins.length) return corridorPins;
+    const lat = Number.isFinite(pinLat) ? pinLat : initialCenter.lat;
+    const lng = Number.isFinite(pinLng) ? pinLng : initialCenter.lng;
+    return [{ id: focusPinId, lat, lng, label: locLabel || pinCode || "Pin" }];
+  }, [corridorPins, focusPinId, pinLat, pinLng, initialCenter, locLabel, pinCode]);
+
   const sldSvg = useMemo(() => {
     if (!hasArrows) return "";
-    const pins = corridorPins.length
-      ? corridorPins
-      : [{ id: focusPinId, lat: mapCenter.lat, lng: mapCenter.lng, label: locLabel || pinCode || "Pin", name: title }];
     return buildCorridorSldSvg({
-      pins,
+      pins: sldPins,
+      focusPinId,
+      width: sldSize.w,
+      height: sldSize.h,
+    });
+  }, [hasArrows, sldPins, focusPinId, sldSize]);
+
+  const sldArrows = useMemo(() => {
+    if (!hasArrows) return [];
+    return buildCorridorSldArrowLayout({
+      pins: sldPins,
       focusPinId,
       arrows,
       valuesByPinId: { [focusPinId]: values },
-      width: 720,
-      height: 480,
+      width: sldSize.w,
+      height: sldSize.h,
     });
-  }, [hasArrows, corridorPins, focusPinId, mapCenter, locLabel, pinCode, title, arrows, values]);
+  }, [hasArrows, sldPins, focusPinId, arrows, values, sldSize]);
+
+  const hoveredSldArrow = useMemo(
+    () => sldArrows.find((a) => a.id === hoveredSldArrowId) || null,
+    [sldArrows, hoveredSldArrowId],
+  );
+
+  // Only slots covered by a plotted arrow carry a value in the SLD info box —
+  // everything else stays blank so the box mirrors what was actually drawn.
+  const sldGridValues = useMemo(() => {
+    const plotted = new Set(sldArrows.flatMap((a) => a.slots || []));
+    const out = {};
+    for (const slot of FLOW_SLOT_ORDER) {
+      const raw = values?.[slot];
+      out[slot] = plotted.has(slot) && raw !== undefined && raw !== null ? String(raw) : "";
+    }
+    return out;
+  }, [sldArrows, values]);
 
   const placePreviewDraw = useMemo(() => {
     if (!placePreview) return null;
@@ -859,28 +1048,6 @@ export function BtFlowPinGridModal({
   }, [placePreview, template, mapHeading]);
 
   if (!open) return null;
-
-  const tabBtn = (id, label, disabled = false) => (
-    <button
-      key={id}
-      type="button"
-      disabled={disabled}
-      title={disabled ? "Plot at least one arrow on the close map first" : undefined}
-      onClick={() => {
-        if (disabled) return;
-        setTab(id);
-      }}
-      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-        tab === id
-          ? "bg-blue-600 text-white"
-          : d
-            ? "text-slate-300 hover:bg-[#122447]"
-            : "text-slate-600 hover:bg-slate-100"
-      }`}
-    >
-      {label}
-    </button>
-  );
 
   return (
     <div
@@ -931,12 +1098,54 @@ export function BtFlowPinGridModal({
             d ? "border-[#1e3052]" : "border-slate-200"
           }`}
         >
-          {tabBtn("map", "Close Map")}
-          {tabBtn("sld", "Straight Line Diagram", !hasArrows)}
+          <button
+            type="button"
+            onClick={() => setTab("map")}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              tab === "map"
+                ? "bg-blue-600 text-white"
+                : d
+                  ? "text-slate-300 hover:bg-[#122447]"
+                  : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            Close Map
+          </button>
+          <button
+            type="button"
+            disabled={!hasArrows}
+            title={hasArrows ? undefined : "Plot at least one arrow on the close map first"}
+            onClick={() => {
+              if (!hasArrows) return;
+              // Snapshot camera before leaving the map so reopen/restore stays exact.
+              if (closeMapRef.current) publishCamera(closeMapRef.current);
+              setPlacing(false);
+              setPlacePreview(null);
+              placeDragRef.current = null;
+              setSelectedId(null);
+              setFlipMenuOpen(false);
+              setTab("sld");
+            }}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              tab === "sld"
+                ? "bg-blue-600 text-white"
+                : d
+                  ? "text-slate-300 hover:bg-[#122447]"
+                  : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            Straight Line Diagram
+          </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {tab === "map" ? (
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          {/* Map stays mounted across tabs (hidden, not unmounted) so arrow lat/lng stick. */}
+          <div
+            className={`absolute inset-0 flex min-h-0 flex-col ${
+              tab === "map" ? "z-10 opacity-100" : "z-0 opacity-0 pointer-events-none"
+            }`}
+            aria-hidden={tab !== "map"}
+          >
             <div className="flex h-full min-h-0 flex-col">
               <div
                 className={`flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2 ${
@@ -1140,8 +1349,8 @@ export function BtFlowPinGridModal({
                 {typeof window !== "undefined" && window.google?.maps ? (
                   <GoogleMap
                     mapContainerStyle={{ width: "100%", height: "100%", position: "absolute", inset: 0 }}
-                    center={mapCenter}
-                    zoom={mapZoom}
+                    center={initialCenter}
+                    zoom={initialZoom}
                     options={getCloseMapOptions()}
                     onLoad={onCloseMapLoad}
                     onIdle={onCloseMapIdle}
@@ -1434,24 +1643,81 @@ export function BtFlowPinGridModal({
                 ) : null}
               </div>
             </div>
-          ) : null}
+          </div>
 
           {tab === "sld" && hasArrows ? (
-            <div className="h-full min-h-0 overflow-auto px-4 py-4">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <div>
+            <div className="absolute inset-0 z-20 flex min-h-0 flex-col">
+              <div className={`flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 ${d ? "border-[#1e3052]" : "border-slate-200"}`}>
+                <div className="min-w-0">
                   <p className={`text-sm font-bold ${d ? "text-slate-100" : "text-slate-900"}`}>
                     Straight Line Diagram
                   </p>
                   <p className={`text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                    Corridor schematic with your plotted arrows · view only
+                    Corridor schematic with your plotted arrows · hover an arrow for values · view only
                   </p>
                 </div>
               </div>
-              <div
-                className="overflow-auto rounded-xl border border-slate-300 bg-[#f0f0f0]"
-                dangerouslySetInnerHTML={{ __html: sldSvg }}
-              />
+              <div ref={sldHostRef} className="min-h-0 flex-1 p-3">
+                <div
+                  className="relative h-full w-full overflow-hidden rounded-xl border border-slate-300 bg-[#f0f0f0]"
+                  onMouseLeave={() => setHoveredSldArrowId(null)}
+                >
+                  <div
+                    className="pointer-events-none absolute inset-0"
+                    dangerouslySetInnerHTML={{ __html: sldSvg }}
+                  />
+                  {sldArrows.map((item) => {
+                    const box = Math.max(40, item.size * 2 + 8);
+                    const svg = arrowTemplateSvgMarkup(item.template, { color: item.color, size: item.size });
+                    const isHovered = item.id === hoveredSldArrowId;
+                    return (
+                      <div
+                        key={item.id}
+                        className="absolute"
+                        style={{
+                          left: item.x - box / 2,
+                          top: item.y - box,
+                          width: box,
+                          height: box,
+                          transform: `rotate(${item.rot}deg) scaleX(${item.flipX ? -1 : 1}) scaleY(${item.flipY ? -1 : 1})`,
+                          transformOrigin: "bottom center",
+                          cursor: item.hasData ? "pointer" : "default",
+                          zIndex: isHovered ? 20 : 10,
+                        }}
+                        onMouseEnter={() => {
+                          if (item.hasData) setHoveredSldArrowId(item.id);
+                        }}
+                        onMouseLeave={() =>
+                          setHoveredSldArrowId((id) => (id === item.id ? null : id))
+                        }
+                      >
+                        <svg
+                          width={box}
+                          height={box}
+                          viewBox={svg.viewBox}
+                          style={
+                            isHovered
+                              ? { filter: "drop-shadow(0 0 3px rgba(37,99,235,0.9))" }
+                              : undefined
+                          }
+                        >
+                          <g dangerouslySetInnerHTML={{ __html: svg.body }} />
+                        </svg>
+                      </div>
+                    );
+                  })}
+                  <SldArrowInfoBox
+                    item={hoveredSldArrow}
+                    values={sldGridValues}
+                    centerLabel={locLabel || pinCode || "—"}
+                    title={title}
+                    canvasW={sldSize.w}
+                    canvasH={sldSize.h}
+                    theme={theme}
+                    d={d}
+                  />
+                </div>
+              </div>
             </div>
           ) : null}
         </div>
