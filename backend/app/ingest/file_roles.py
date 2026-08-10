@@ -28,15 +28,13 @@ ASSET_EXTENSIONS: frozenset[str] = frozenset(
         ".svg",
         ".ppt",
         ".pptx",
-        ".xps",
-        ".zip",
     }
 )
 
+ALLOWED_DELIVERABLE_EXTENSIONS: frozenset[str] = PRIMARY_EXTENSIONS | ASSET_EXTENSIONS
+
 # Backward-compatible alias
 SUPPLEMENTAL_EXTENSIONS = ASSET_EXTENSIONS
-
-CONTAINER_EXTENSIONS: frozenset[str] = frozenset({".zip"})
 
 _CONTENT_TYPES: dict[str, str] = {
     ".pdf": "application/pdf",
@@ -69,6 +67,24 @@ def content_type_for(filename: str) -> str | None:
     return _CONTENT_TYPES.get(file_ext(filename))
 
 
+def is_allowed_deliverable_extension(filename: str) -> bool:
+    return file_ext(filename) in ALLOWED_DELIVERABLE_EXTENSIONS
+
+
+def deliverable_extension_error(filename: str) -> str | None:
+    """Return a user-facing error when the extension is not on the deliverable allowlist."""
+    name = (filename or "").strip()
+    if not name:
+        return "Each upload must include a filename."
+    if is_allowed_deliverable_extension(name):
+        return None
+    ext = file_ext(name) or "(no extension)"
+    return (
+        f"{Path(name).name}: file type {ext} is not allowed. "
+        "Use csv, png, jpeg, jpg, txt, prn, xls, xlsx, xlsm, kmz, kml, doc, docx, pdf, or similar."
+    )
+
+
 def is_asset_file(filename: str) -> bool:
     return file_ext(filename) in ASSET_EXTENSIONS
 
@@ -83,11 +99,7 @@ def is_primary_file(filename: str) -> bool:
 
 
 def classify_file_role(filename: str) -> str:
-    """Return primary | asset.
-
-    Any unknown extension is treated as a supporting file so uploads never fail
-    solely because there is no parser.
-    """
+    """Return primary | asset for allowed deliverable extensions."""
     if is_asset_file(filename):
         return "asset"
     if is_primary_file(filename):

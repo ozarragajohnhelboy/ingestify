@@ -78,6 +78,7 @@ def test_detect_marks_pdf_as_supporting_file() -> None:
         db,
         project_code="PRJ-1",
         files=[("report.pdf", b"%PDF-1.4")],
+        fallback_as_supporting_file=True,
     )
     assert rows[0]["ok"] is True
     assert rows[0]["file_role"] == "asset"
@@ -123,6 +124,7 @@ def test_plot_stores_unparsed_txt_as_asset(monkeypatch) -> None:
         files=[("notes.txt", b"hello")],
         created_by="tester",
         request_id="req-1",
+        fallback_as_supporting_file=True,
     )
     assert rows[0]["ok"] is True
     assert rows[0]["file_role"] == "asset"
@@ -171,6 +173,7 @@ def test_plot_stores_unparsed_xlsx_as_asset(monkeypatch) -> None:
         files=[("26-540008_Alexandria, LA.xlsx", b"not-a-real-xlsx")],
         created_by="tester",
         request_id="req-xlsx",
+        fallback_as_supporting_file=True,
     )
 
     assert rows[0]["ok"] is True
