@@ -473,6 +473,21 @@ export function BtFlowPinGridModal({
     if (!open) {
       // Soft-close only — keep GoogleMap + OverlayViews mounted so reopen
       // does not remount arrows onto a fresh projection (position jump).
+      // Flush camera first so switching to another pin does not lose heading/center.
+      const map = closeMapRef.current;
+      if (map) {
+        const c = map.getCenter?.();
+        if (c) {
+          const cam = {
+            lat: c.lat(),
+            lng: c.lng(),
+            zoom: map.getZoom?.() ?? cameraRef.current?.zoom ?? 19,
+            heading: Number(map.getHeading?.()) || 0,
+          };
+          cameraRef.current = cam;
+          onCameraChangeRef.current?.(cam);
+        }
+      }
       setSelectedId(null);
       setPlacing(false);
       setPlacePreview(null);

@@ -1561,8 +1561,11 @@ export default function BtFlowCompareMap({
   const [openPinIds, setOpenPinIds] = useState(() => new Set());
   /** Pin whose Close Map modal is open (arrows on map + Straight Line Diagram). */
   const [gridModalPinId, setGridModalPinId] = useState(null);
-  /** Keep last close-map modal mounted (hidden) so reopen does not remount arrows. */
-  const [gridModalKeepPinId, setGridModalKeepPinId] = useState(null);
+  /**
+   * Keep a close-map GoogleMap instance per pin that was opened so switching
+   * A → B → A does not remount overlays (arrow jump). Soft-close hides them.
+   */
+  const [closeMapRetainedPinIds, setCloseMapRetainedPinIds] = useState(() => new Set());
   /** Main-map corridor SLD overlay (Filters row toggle). */
   const [mainSldOn, setMainSldOn] = useState(false);
   /** Overlapping pins under the cursor (ids); empty or length 1 = no stack UX. */
@@ -2463,6 +2466,22 @@ export default function BtFlowCompareMap({
     setStreetViewPos(null);
   }, []);
 
+  // Drop retained close-map instances for pins that no longer exist.
+  useEffect(() => {
+    setCloseMapRetainedPinIds((prev) => {
+      if (!prev.size) return prev;
+      const live = new Set(pins.map((p) => p.id));
+      let changed = false;
+      const next = new Set();
+      for (const id of prev) {
+        if (live.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setGridModalPinId((cur) => (cur && pins.some((p) => p.id === cur) ? cur : null));
+  }, [pins]);
+
   const removePin = useCallback((pinId) => {
     setOpenPinIds((prev) => {
       if (!prev.has(pinId)) return prev;
@@ -2471,7 +2490,12 @@ export default function BtFlowCompareMap({
       return next;
     });
     setGridModalPinId((cur) => (cur === pinId ? null : cur));
-    setGridModalKeepPinId((cur) => (cur === pinId ? null : cur));
+    setCloseMapRetainedPinIds((prev) => {
+      if (!prev.has(pinId)) return prev;
+      const next = new Set(prev);
+      next.delete(pinId);
+      return next;
+    });
     onRemovePin?.(pinId);
   }, [onRemovePin]);
 
@@ -2647,7 +2671,12 @@ export default function BtFlowCompareMap({
                 isOpen={openPinIds.has(pin.id)}
                 onToggleOpen={() => togglePinOpen(pin.id)}
                 onViewCloseMap={() => {
-                  setGridModalKeepPinId(pin.id);
+                  setCloseMapRetainedPinIds((prev) => {
+                    if (prev.has(pin.id)) return prev;
+                    const next = new Set(prev);
+                    next.add(pin.id);
+                    return next;
+                  });
                   setGridModalPinId(pin.id);
                   setOpenPinIds(new Set());
                 }}
@@ -2747,8 +2776,8 @@ export default function BtFlowCompareMap({
         ) : null}
       </div>
 
-      {gridModalKeepPinId ? (() => {
-        const modalPin = pins.find((p) => p.id === gridModalKeepPinId);
+      {[...closeMapRetainedPinIds].map((retainedId) => {
+        const modalPin = pins.find((p) => p.id === retainedId);
         if (!modalPin) return null;
         const displayName = pinDisplayNames?.[modalPin.id] ?? "";
         const pinCode = labels[modalPin.id] ?? "";
@@ -2808,7 +2837,7 @@ export default function BtFlowCompareMap({
             d={d}
           />
         );
-      })() : null}
+      })}
 
       {overlapAutoPinPrompt ? (
         <OverlapAutoPinModal
