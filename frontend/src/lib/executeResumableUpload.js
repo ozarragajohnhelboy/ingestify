@@ -1,9 +1,11 @@
 import { initResumableUpload } from "../api/upload.js";
 import { readFileBase64Limited } from "./btFolderValidation.js";
+import { startUploadConnectivityWatch } from "./connectivityProbe.js";
 import { mapPool, uploadFileResumable } from "./gcsResumable.js";
 import { dbPlotType, isLocationsListPlotPath } from "./uploadClassification.js";
 import { friendlyUploadFailure } from "./uploadErrors.js";
 import { gcsUploadObjectName } from "./gcsAppendPaths.js";
+import { isNetworkInterruptionError } from "./networkRetry.js";
 
 /**
  * @typedef {Object} UploadConfig
@@ -13,7 +15,7 @@ import { gcsUploadObjectName } from "./gcsAppendPaths.js";
  *   Override the Locations-List detection used to inject `plot_project_code`.
  *   Defaults to the standard `isLocationsListPlotPath`.
  * @property {(state: { waiting: boolean; remainingMs: number }) => void} [onNetworkWait]
- *   Called while waiting up to 5 minutes for network recovery during GCS upload.
+ *   Called while waiting for network recovery during GCS upload.
  */
 
 /**
@@ -54,6 +56,26 @@ export async function executeResumableUpload(
   };
 
   const origin = typeof window !== "undefined" ? window.location.origin : undefined;
+  const stopController = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let networkLost = false;
+
+  const markNetworkLost = () => {
+    if (networkLost) return;
+    networkLost = true;
+    onNetworkWait?.({ waiting: true, remainingMs: 0 });
+    try {
+      stopController?.abort();
+    } catch {
+      /* noop */
+    }
+  };
+
+  const stopConnectivityWatch = startUploadConnectivityWatch({
+    onLost: markNetworkLost,
+    intervalMs: 700,
+    probeTimeoutMs: 900,
+    failuresBeforeLost: 1,
+  });
 
   /** @type {object[]} */
   const plotItems = [];
@@ -65,71 +87,104 @@ export async function executeResumableUpload(
       a.generatedPath.localeCompare(b.generatedPath)
   );
 
-  const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
-    const objectName = gcsUploadObjectName(row);
-    try {
-      const init = await initResumableUpload(
-        {
-          destination_prefix: destinationPrefix,
-          object_name: objectName,
-          content_type: row.file.type || "application/octet-stream",
-          size_bytes: row.file.size,
-          upload_origin: origin,
-        },
-        requestId,
-        { onNetworkWait }
-      );
-      await uploadFileResumable(init.upload_url, row.file, {
-        onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
-        onNetworkWait,
-      });
-      const gcsUri = init.gcs_uri;
-
-      if (resolvedPlotTypeFn(objectName)) {
-        const body = {
-          gcs_uri: gcsUri,
-          object_name: objectName,
-          destination_prefix: destinationPrefix,
-        };
-        if (manualCountProject && resolvedIsLocListFn(objectName)) {
-          body.plot_project_code = manualCountProject;
-        }
-        body.content_b64 = await readFileBase64Limited(row.file, row.file.size);
-        plotItems.push(body);
+  try {
+    const outcomes = await mapPool(sortedRows, refreshedConcurrent, async (row) => {
+      if (networkLost || stopController?.signal?.aborted) {
+        const interrupted = new Error("Network interruption detected. Upload incomplete.");
+        interrupted.code = "NETWORK_INTERRUPTED";
+        throw interrupted;
       }
+      const objectName = gcsUploadObjectName(row);
+      try {
+        const init = await initResumableUpload(
+          {
+            destination_prefix: destinationPrefix,
+            object_name: objectName,
+            content_type: row.file.type || "application/octet-stream",
+            size_bytes: row.file.size,
+            upload_origin: origin,
+          },
+          requestId,
+          { onNetworkWait }
+        );
+        if (networkLost || stopController?.signal?.aborted) {
+          const interrupted = new Error("Network interruption detected. Upload incomplete.");
+          interrupted.code = "NETWORK_INTERRUPTED";
+          throw interrupted;
+        }
+        await uploadFileResumable(init.upload_url, row.file, {
+          onProgress: (loaded) => bumpProgress(row.generatedPath, loaded),
+          onNetworkWait,
+          signal: stopController?.signal,
+        });
+        const gcsUri = init.gcs_uri;
 
-      return {
-        ok: true,
-        row,
-        filename: objectName,
-        gcs_path: gcsUri,
-        size_bytes: row.file.size,
-        appended: objectName !== row.generatedPath,
-      };
-    } catch (e) {
-      const raw = e?.message || String(e);
-      const { summary, technical } = friendlyUploadFailure(raw, e);
-      return { ok: false, row, filename: row.generatedPath, summary, technical };
-    }
-  });
+        if (resolvedPlotTypeFn(objectName)) {
+          const body = {
+            gcs_uri: gcsUri,
+            object_name: objectName,
+            destination_prefix: destinationPrefix,
+          };
+          if (manualCountProject && resolvedIsLocListFn(objectName)) {
+            body.plot_project_code = manualCountProject;
+          }
+          body.content_b64 = await readFileBase64Limited(row.file, row.file.size);
+          plotItems.push(body);
+        }
 
-  const uploaded = [];
-  const errorItems = [];
-  const failedRows = [];
-  for (const o of outcomes) {
-    if (o.ok) {
-      uploaded.push({
-        filename: o.filename,
-        relativePath: o.row?.relativePath || "",
-        gcs_path: o.gcs_path,
-        size_bytes: o.size_bytes,
-      });
-    } else {
-      errorItems.push({ path: o.filename, summary: o.summary, technical: o.technical });
-      failedRows.push(o.row);
+        return {
+          ok: true,
+          row,
+          filename: objectName,
+          gcs_path: gcsUri,
+          size_bytes: row.file.size,
+          appended: objectName !== row.generatedPath,
+        };
+      } catch (e) {
+        if (networkLost || isNetworkInterruptionError(e)) {
+          markNetworkLost();
+          const interrupted = new Error("Network interruption detected. Upload incomplete.");
+          interrupted.code = "NETWORK_INTERRUPTED";
+          throw interrupted;
+        }
+        if (stopController?.signal?.aborted && (e?.name === "AbortError" || e?.code === "ERR_CANCELED")) {
+          markNetworkLost();
+          const interrupted = new Error("Network interruption detected. Upload incomplete.");
+          interrupted.code = "NETWORK_INTERRUPTED";
+          throw interrupted;
+        }
+        const raw = e?.message || String(e);
+        const { summary, technical } = friendlyUploadFailure(raw, e);
+        return { ok: false, row, filename: row.generatedPath, summary, technical };
+      }
+    });
+
+    if (networkLost) {
+      const interrupted = new Error("Network interruption detected. Upload incomplete.");
+      interrupted.code = "NETWORK_INTERRUPTED";
+      throw interrupted;
     }
+
+    const uploaded = [];
+    const errorItems = [];
+    const failedRows = [];
+    for (const o of outcomes) {
+      if (o.ok) {
+        uploaded.push({
+          filename: o.filename,
+          relativePath: o.row?.relativePath || "",
+          gcs_path: o.gcs_path,
+          size_bytes: o.size_bytes,
+        });
+      } else {
+        errorItems.push({ path: o.filename, summary: o.summary, technical: o.technical });
+        failedRows.push(o.row);
+      }
+    }
+    return { uploaded, errorItems, failedRows, plotItems };
+  } finally {
+    stopConnectivityWatch();
   }
-  return { uploaded, errorItems, failedRows, plotItems };
 }
 
 function plotJobSortKey(generatedPath, isLocListFn = isLocationsListPlotPath) {

@@ -4,20 +4,22 @@
  */
 
 /** How long the UI polls/waits for each MetroCount async DB-save job. */
-const METROCOUNT_JOB_WAIT_TIMEOUT_MS_DEFAULT = 60_000; 
+const METROCOUNT_JOB_WAIT_TIMEOUT_MS_DEFAULT = 60_000;
 
 /**
- * After a network issue or upload error, show a countdown for this long before
- * offering the manual in-upload retry button.
+ * After a network issue, show a countdown for this long before offering manual Retry.
+ * Shared by BT, TRJ, and tube-count (MetroCount) raw uploads.
  */
-const METROCOUNT_NETWORK_WAIT_TIMEOUT_MS_DEFAULT = 60_000; 
+const RAW_UPLOAD_NETWORK_RETRY_WAIT_MS_DEFAULT = 60_000;
 
 export const METROCOUNT_JOB_WAIT_TIMEOUT_MS = METROCOUNT_JOB_WAIT_TIMEOUT_MS_DEFAULT;
-export const METROCOUNT_NETWORK_WAIT_TIMEOUT_MS = METROCOUNT_NETWORK_WAIT_TIMEOUT_MS_DEFAULT;
+export const RAW_UPLOAD_NETWORK_RETRY_WAIT_MS = RAW_UPLOAD_NETWORK_RETRY_WAIT_MS_DEFAULT;
+/** @deprecated Use RAW_UPLOAD_NETWORK_RETRY_WAIT_MS */
+export const METROCOUNT_NETWORK_WAIT_TIMEOUT_MS = RAW_UPLOAD_NETWORK_RETRY_WAIT_MS;
 
 /** @param {number} ms */
 export function formatUploadCountdown(ms) {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
   const min = Math.floor(totalSec / 60);
   const sec = totalSec % 60;
   return `${min}:${String(sec).padStart(2, "0")}`;

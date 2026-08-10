@@ -5,6 +5,8 @@ import { isRetryableUploadTimeoutError } from "./uploadErrors.js";
 describe("uploadTimeouts", () => {
   it("formats countdown as mm:ss", () => {
     expect(formatUploadCountdown(125_000)).toBe("2:05");
+    expect(formatUploadCountdown(60_000)).toBe("1:00");
+    expect(formatUploadCountdown(59_999)).toBe("0:59");
     expect(formatUploadCountdown(0)).toBe("0:00");
   });
 });

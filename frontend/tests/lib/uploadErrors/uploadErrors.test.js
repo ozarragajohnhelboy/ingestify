@@ -12,12 +12,11 @@ describe("friendlyUploadFailure", () => {
     expect(out.summary).toMatch(/network/i);
   });
 
-  it("maps 5-minute network timeout to retry guidance", () => {
-    const out = friendlyUploadFailure("Network connection unavailable for 5 minutes.", {
+  it("maps network reconnect timeout to retry guidance", () => {
+    const out = friendlyUploadFailure("Network connection unavailable for 60 seconds.", {
       code: "NETWORK_RETRY_TIMEOUT",
     });
-    expect(out.summary).toMatch(/5 minutes/i);
-    expect(out.summary).toMatch(/retry/i);
+    expect(out.summary).toMatch(/reconnect wait|retry/i);
   });
 
   it("uses API validation detail on 400", () => {

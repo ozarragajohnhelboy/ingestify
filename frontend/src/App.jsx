@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { BtUploadReviewModal } from "./components/BtUploadReviewModal.jsx";
 import { BT_GCS_APPEND_ON_REUPLOAD } from "./lib/featureFlags.js";
 import McUploadProgressPanel from "./components/McUploadProgressPanel.jsx";
@@ -327,9 +327,11 @@ export default function App() {
         ? "Processing..."
         : "Finalizing results...");
   const showUploadProgressPanel =
-    !u.isTrjUpload
-    && u.loading
-    && (Boolean(u.uploadProgress?.total > 0) || (u.isMetrocountUpload && u.metrocountNetworkIssueActive));
+    Boolean(u.networkInterruptionActive ?? u.networkRetryActive ?? u.metrocountNetworkIssueActive)
+    || (
+      u.loading
+      && (u.isTrjUpload || Boolean(u.uploadProgress?.total > 0))
+    );
   const uploadProgressPanel = showUploadProgressPanel ? (
     <McUploadProgressPanel
       u={u}
@@ -386,7 +388,7 @@ export default function App() {
           matches={u.trjExistingMatches}
           onConfirm={() => {
             const intent = u.onConfirmTrjExisting();
-            if (intent === "process") setShowTrjProcessConfirm(true);
+            if (intent === "process") void u.onUpload();
           }}
           onCancel={u.onCancelTrjExisting}
           d={u.d}
@@ -398,9 +400,10 @@ export default function App() {
           projectId={u.projectId.trim()}
           locationId={u.locationId.trim()}
           locationIds={u.locationIds}
-          onConfirm={() => {
+          onConfirm={async () => {
             setShowTrjProcessConfirm(false);
-            void u.onUpload();
+            const blocked = await u.warnIfTrjAlreadyInDb({ forProcess: true });
+            if (!blocked) void u.onUpload();
           }}
           onCancel={() => setShowTrjProcessConfirm(false)}
           d={u.d}
@@ -498,9 +501,8 @@ export default function App() {
           setMcResultTab={setMcResultTab}
           trjResultTab={trjResultTab}
           setTrjResultTab={setTrjResultTab}
-          onRequestTrjProcess={async () => {
-            const blocked = await u.warnIfTrjAlreadyInDb({ forProcess: true });
-            if (!blocked) setShowTrjProcessConfirm(true);
+          onRequestTrjProcess={() => {
+            setShowTrjProcessConfirm(true);
           }}
           onRequestTrjCancel={() => setShowTrjCancelConfirm(true)}
           metrocountResultRows={metrocountResultRows}
