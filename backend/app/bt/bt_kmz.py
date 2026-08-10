@@ -5,8 +5,9 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-import xml.etree.ElementTree as ET
 from typing import Any
+
+from defusedxml import ElementTree as ET
 
 _LOC_HYPHEN_RE = re.compile(r"-(\d{1,3})(?=\(|$|-|\.|\s|_)", re.IGNORECASE)
 _LOC_UNDER_RE = re.compile(r"_(\d{1,3})(?=_|$|\s|-)", re.IGNORECASE)
