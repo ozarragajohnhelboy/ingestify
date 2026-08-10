@@ -56,8 +56,8 @@ export async function detectDeliverableFiles(
         ...correlationHeaders(requestId),
         "Content-Type": "multipart/form-data",
       },
-      // Fail fast — backend detect is capped; do not wait long enough to thrash the host.
-      timeout: options.timeoutMs ?? 25000,
+      // Fail fast — backend detect is capped; NYCDOT padded templates need extra headroom.
+      timeout: options.timeoutMs ?? 130_000,
       signal: options.signal,
     });
     return data;

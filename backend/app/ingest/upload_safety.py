@@ -13,6 +13,59 @@ _MAX_ARCHIVE_DECLARED_BYTES = 400 * 1024 * 1024
 _MAX_TABULAR_ROWS = 50_000
 _MAX_TEXT_LINES = 100_000
 
+_INFRA_USER_MESSAGE = (
+    "Database or storage is unavailable. Check the connection and try again."
+)
+
+
+def is_infrastructure_error_message(message: str | None) -> bool:
+    """True when a user-facing error string describes infrastructure, not parsing."""
+    return str(message or "").strip() == _INFRA_USER_MESSAGE
+
+
+def is_infrastructure_error(exc: BaseException | None) -> bool:
+    """True for DB connectivity, timeout, and other non-parse infrastructure faults."""
+    if exc is None:
+        return False
+    try:
+        from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+    except ImportError:
+        OperationalError = ()  # type: ignore[misc, assignment]
+        InterfaceError = ()  # type: ignore[misc, assignment]
+        DBAPIError = ()  # type: ignore[misc, assignment]
+
+    if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+        return True
+    if isinstance(exc, (OperationalError, InterfaceError)):
+        return True
+    if isinstance(exc, DBAPIError) and getattr(exc, "connection_invalidated", False):
+        return True
+
+    message = str(exc).lower()
+    infra_tokens = (
+        "connection refused",
+        "could not connect",
+        "connection timed out",
+        "timeout expired",
+        "server closed the connection",
+        "database",
+        "does not exist",
+        "operationalerror",
+        "psycopg2",
+        "asyncpg",
+        "broken pipe",
+        "connection reset",
+        "ssl connection",
+        "too many connections",
+    )
+    if any(token in message for token in infra_tokens):
+        return True
+
+    cause = exc.__cause__ or exc.__context__
+    if cause is not None and cause is not exc:
+        return is_infrastructure_error(cause)
+    return False
+
 
 def safe_upload_error(exc: BaseException) -> str:
     """Return a short user-facing message; never expose tracebacks."""
@@ -20,6 +73,8 @@ def safe_upload_error(exc: BaseException) -> str:
         text = str(exc).strip()
         if text:
             return text[:500]
+    if is_infrastructure_error(exc):
+        return _INFRA_USER_MESSAGE
     return "Could not read or parse this file."
 
 

@@ -17,7 +17,7 @@ from app.deliverable.deliverable_types import ASSET_DELIV_TYPE_NAME, deliverable
 from app.ingest.file_roles import classify_file_role, content_type_for, file_ext, is_allowed_deliverable_extension
 from app.ingest.loaders.star_schema import DELIVERABLE_SOURCE
 from app.ingest.pipeline import get_pipeline
-from app.ingest.upload_safety import safe_upload_error
+from app.ingest.upload_safety import is_infrastructure_error_message, safe_upload_error
 from app.ingest.workbook_images import (
     embedded_image_hash,
     extract_workbook_embedded_images,
@@ -33,11 +33,19 @@ _EMBEDDED_IMAGE_BUDGET_SEC = 45
 
 # Hard caps for queue validation — wrong study types must fail fast, not thrash the host.
 _DETECT_MAX_FILE_BYTES = 50 * 1024 * 1024
-_DETECT_FILE_TIMEOUT_SEC = 45
+_DETECT_FILE_TIMEOUT_SEC = 120
+_DETECT_FILE_TIMEOUT_MAX_SEC = 300
 # Below this, a ranked parser is unlikely to produce usable count rows → supporting file.
 _USABLE_COUNT_CONFIDENCE = 0.5
 
-UNKNOWN_DELIVERABLE_PARSE_ERROR = "This deliverable type is unknown or cannot be parsed."
+UNKNOWN_DELIVERABLE_PARSE_ERROR = "This file type is not recognized."
+
+
+def _detect_timeout_for_payload(payload: bytes) -> float:
+    """Scale detect timeout for padded NYCDOT Bikes/Peds workbooks and large files."""
+    size_mb = len(payload) / (1024 * 1024)
+    extra = max(0.0, size_mb - 5.0) * 12.0
+    return min(_DETECT_FILE_TIMEOUT_MAX_SEC, _DETECT_FILE_TIMEOUT_SEC + extra)
 
 # When the UI study type maps to one parser, try related parsers too (same file family).
 # legacy_parse_adapter is never used as an automatic fallback.
@@ -542,9 +550,10 @@ def detect_deliverable_files(
     # when users picked the wrong study type and validation fell through.
     with ThreadPoolExecutor(max_workers=1) as pool:
         for index, (filename, payload) in enumerate(files):
+            detect_timeout = _detect_timeout_for_payload(payload)
             future = pool.submit(_detect_one, index, filename, payload)
             try:
-                results.append(future.result(timeout=_DETECT_FILE_TIMEOUT_SEC))
+                results.append(future.result(timeout=detect_timeout))
             except FuturesTimeout:
                 future.cancel()
                 results.append(
@@ -556,8 +565,9 @@ def detect_deliverable_files(
                         "deliv_type_name": None,
                         "extractor_id": None,
                         "error": (
-                            f"Study-type validation timed out after {_DETECT_FILE_TIMEOUT_SEC}s. "
-                            "Choose a different study configuration and try again."
+                            f"Study-type validation timed out after {int(detect_timeout)}s. "
+                            "Large NYCDOT templates can take several minutes — try again or "
+                            "choose the study type manually and upload directly."
                         ),
                     }
                 )
@@ -998,6 +1008,7 @@ def plot_deliverable_files(
 
     primary_results: list[dict[str, Any]] = []
     for index, filename, payload, override, file_project, file_location, file_movement, hints in primary_jobs:
+        savepoint = db.begin_nested()
         try:
             scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
                 db,
@@ -1048,6 +1059,7 @@ def plot_deliverable_files(
                 _apply_embedded_asset_results_to_row(row, embedded_assets, embedded_errors)
                 results_by_index[index] = row
                 primary_results.append(row)
+                savepoint.commit()
                 continue
 
             if not allow_supporting_fallback:
@@ -1066,6 +1078,7 @@ def plot_deliverable_files(
                     project_code_hint=file_project,
                 )
                 results_by_index[index] = fail_row
+                savepoint.rollback()
                 continue
 
             # No matching extractor — store as supporting file (including xlsx/csv/prn).
@@ -1100,8 +1113,12 @@ def plot_deliverable_files(
                 project_code_hint=file_project,
             )
             results_by_index[index] = asset_row
+            if asset_row.get("ok"):
+                savepoint.commit()
+            else:
+                savepoint.rollback()
         except Exception as exc:
-            db.rollback()
+            savepoint.rollback()
             results_by_index[index] = _upload_failure_row(
                 filename,
                 payload,
@@ -1111,6 +1128,7 @@ def plot_deliverable_files(
             )
 
     for index, filename, payload, file_project, file_location in asset_jobs:
+        savepoint = db.begin_nested()
         try:
             scope_proj_id, scope_loc_id, resolved_location = _ensure_upload_scope(
                 db,
@@ -1143,8 +1161,12 @@ def plot_deliverable_files(
                 project_code_hint=file_project,
             )
             results_by_index[index] = row
+            if row.get("ok"):
+                savepoint.commit()
+            else:
+                savepoint.rollback()
         except Exception as exc:
-            db.rollback()
+            savepoint.rollback()
             results_by_index[index] = _upload_failure_row(
                 filename,
                 payload,
@@ -1163,7 +1185,12 @@ def plot_deliverable_files(
     if not any(row.get("ok") for row in results):
         failed = [row for row in results if not row.get("ok")]
         message = failed[0].get("error") if failed else "No deliverable rows were saved."
-        raise HTTPException(status_code=400, detail=message)
+        status = (
+            503
+            if any(is_infrastructure_error_message(row.get("error")) for row in failed)
+            else 400
+        )
+        raise HTTPException(status_code=status, detail=message)
 
     db.commit()
     return results

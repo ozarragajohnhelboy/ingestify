@@ -153,7 +153,7 @@ export function friendlyTopLevelApiError(err, requestId) {
 
   if (status === 502 || status === 503) {
     return {
-      summary: "The server could not reach storage. Try again shortly.",
+      summary: message || "The server could not reach storage or the database. Try again shortly.",
       technical: `${message || err?.message || ""} (request id: ${requestId})`.trim(),
     };
   }

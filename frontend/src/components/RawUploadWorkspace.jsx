@@ -660,9 +660,11 @@ export default function RawUploadWorkspace({
                       </p>
                       <p className={`text-sm ${u.theme.textSub}`}>
                         {u.fileItems.length} file{u.fileItems.length === 1 ? "" : "s"}
-                        {u.queueDetecting || u.detecting
+                        {u.queueReadingFiles
+                          ? " · reading files…"
+                          : u.queueDetecting || u.detecting
                           ? u.autoDetectStudyType
-                            ? " · preparing…"
+                            ? " · identifying file types…"
                             : " · validating study type…"
                           : ""}
                         {u.checkingDuplicates ? " · checking…" : ""}
@@ -705,22 +707,30 @@ export default function RawUploadWorkspace({
                           <div className="min-w-0 flex-1 space-y-3">
                             <div>
                               <p className={`text-xs font-mono break-all ${u.theme.text}`}>{item.relativePath}</p>
-                              {item.detectStatus === "pending" ? (
+                              {item.fileReadStatus === "loading" ? (
+                                <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
+                                  Reading file into memory…
+                                </p>
+                              ) : item.fileReadStatus === "error" ? (
+                                <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
+                                  {item.fileReadError || "Could not read this file from disk."}
+                                </p>
+                              ) : item.detectStatus === "pending" ? (
                                 <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
                                   {u.autoDetectStudyType
-                                    ? "Preparing…"
+                                    ? "Ready — file type checked on upload"
                                     : item.studyTypeId
                                       ? "Ready — study type verified on upload"
                                       : "Waiting for study type…"}
                                 </p>
                               ) : item.detectStatus === "loading" ? (
                                 <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
-                                  {u.autoDetectStudyType ? "Preparing…" : "Validating study type…"}
+                                  {u.autoDetectStudyType ? "Identifying file type…" : "Validating study type…"}
                                 </p>
                               ) : item.detectStatus === "error" ? (
                                 <>
                                   <p className={`mt-1 text-[11px] ${u.d ? "text-red-300" : "text-red-600"}`}>
-                                    {item.detectError || "Could not prepare this file for upload."}
+                                    {item.detectError || "This file type is not recognized."}
                                   </p>
                                   {!u.autoDetectStudyType && item.suggestedStudyTypeId ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -1646,24 +1656,28 @@ export default function RawUploadWorkspace({
                     Upload stays disabled until every queued file has a study type selected.
                   </p>
                 )}
-                {u.isDeliverableUpload && u.autoDetectStudyType && (u.hasMissingStudyType || u.hasDetectError) && u.fileItems.length > 0 && (
-                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload stays disabled until every file is ready.
-                  </p>
-                )}
                 {u.isDeliverableUpload && !u.destinationReady && u.fileItems.length > 0 && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
                     {u.autoDetectStudyType
-                      ? "Upload stays disabled until every file has the required details from its filename (or you fill in missing fields below)."
+                      ? "Add a Location ID and Project ID (or mark Project ID not applicable) for every file."
                       : "Upload stays disabled until every queued file has a Location ID, a valid Project ID (or Project ID not applicable), and a movement for PRN files without a direction/TMC code in the filename."}
                   </p>
                 )}
                 {u.isDeliverableUpload && !u.fileItems.length && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>Add one or more files to the upload queue.</p>
                 )}
-                {u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && (u.queueDetecting || u.detecting) && (
+                {u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && !u.loading && (u.queueReadingFiles || !u.allFilesRead) && !u.hasFileReadError && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    {u.autoDetectStudyType ? "Preparing files…" : "Validating study types before upload…"}
+                    Upload stays disabled until every queued file has finished reading.
+                  </p>
+                )}
+                {u.isDeliverableUpload && u.destinationReady && u.fileItems.length > 0 && u.loading && (u.queueReadingFiles || u.queueDetecting || u.detecting) && (
+                  <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
+                    {u.queueReadingFiles
+                      ? "Reading files…"
+                      : u.autoDetectStudyType
+                        ? "Identifying file types…"
+                        : "Validating study types…"}
                   </p>
                 )}
                 {u.isDeliverableUpload && u.hasStudyTypeMismatch && !u.autoDetectStudyType && (
@@ -1676,9 +1690,9 @@ export default function RawUploadWorkspace({
                     Upload blocked: study type validation failed for one or more files.
                   </p>
                 )}
-                {u.isDeliverableUpload && u.hasDetectError && u.autoDetectStudyType && (
+                {u.isDeliverableUpload && u.hasFileReadError && (
                   <p className={`mt-2 text-xs ${u.theme.textMuted}`}>
-                    Upload blocked: fix or remove files with errors, then try again.
+                    Some files could not be read. Remove them from the queue and add them again.
                   </p>
                 )}
                 {u.isBtUpload && !u.destinationReady && u.projectId.trim() && (
@@ -1881,13 +1895,15 @@ export default function RawUploadWorkspace({
             )}
             {u.isDeliverableUpload && u.result?.parseErrors?.length > 0 && (
               <div className={`rounded-xl border p-4 ${u.theme.errBox}`}>
-                <p className="text-xs font-semibold uppercase tracking-wider mb-3">Parse failures</p>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3">
+                  {u.result.parseErrors.length === 1 ? "File not saved" : "Files not saved"}
+                </p>
                 <ul className="space-y-2 text-sm">
                   {u.result.parseErrors.map((row) => (
                     <li key={row.uploaded_filename}>
                       <span className="font-mono">{row.uploaded_filename}</span>
                       {": "}
-                      {row.error}
+                      {row.error || "This file type is not recognized."}
                     </li>
                   ))}
                 </ul>
