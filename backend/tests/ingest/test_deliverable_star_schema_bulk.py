@@ -15,15 +15,22 @@ from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetad
 from app.models.db import DelivJobTrans, DelivTransObject
 
 
+def _copy_buffer_text(buffer: io.BytesIO | io.StringIO) -> str:
+    data = buffer.getvalue()
+    if isinstance(data, bytes):
+        return data.decode("utf-8")
+    return data
+
+
 class _Cursor:
     def __init__(self) -> None:
         self.sql = ""
         self.data = ""
         self.closed = False
 
-    def copy_expert(self, sql: str, buffer: io.StringIO) -> None:
+    def copy_expert(self, sql: str, buffer: io.BytesIO | io.StringIO) -> None:
         self.sql = sql
-        self.data = buffer.getvalue()
+        self.data = _copy_buffer_text(buffer)
 
     def close(self) -> None:
         self.closed = True
@@ -181,7 +188,7 @@ def test_insert_deliv_job_trans_with_copy_streams_csv() -> None:
             "loc_id": loc_id,
             "interval_start": datetime(2026, 2, 25, 7, 0, 0, tzinfo=timezone.utc),
             "payload": '{"worksheet":"SPD EB"}',
-            "created_by": "tester",
+            "created_by": "José Niño",
         }
     ]
     db = _CopyDb()
@@ -198,7 +205,7 @@ def test_insert_deliv_job_trans_with_copy_streams_csv() -> None:
     assert row[2] == str(loc_id)
     assert "2026-02-25T07:00:00" in row[3]
     assert "SPD EB" in row[4]
-    assert row[5] == "tester"
+    assert row[5] == "José Niño"
 
 
 def test_insert_deliv_objects_with_copy_streams_csv() -> None:

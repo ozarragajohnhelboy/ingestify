@@ -1,12 +1,12 @@
 """MetroCount tbl_trans_object write/read (trans_obj_id PK, job_txn_id FK -> tbl_job_trans.job_txn_id)."""
 from __future__ import annotations
 
-import csv
 import io
 from typing import Any
 
 from sqlalchemy import text
 
+from app.services.pg_copy_buffer import build_pg_copy_csv_buffer
 from app.services.trans_object_store import (
     format_mc_analytics_row,
     trans_object_mappings_from_rows,
@@ -80,10 +80,8 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
     inserted = 0
     for start in range(0, len(mappings), _COPY_CHUNK_SIZE):
         chunk = mappings[start : start + _COPY_CHUNK_SIZE]
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in chunk:
-            writer.writerow(
+        buffer = build_pg_copy_csv_buffer(
+            [
                 [
                     row["id"],
                     row["job_txn_id"],
@@ -96,8 +94,9 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
                     row.get("count_value") if row.get("count_value") is not None else "",
                     row.get("speed") if row.get("speed") is not None else "",
                 ]
-            )
-        buffer.seek(0)
+                for row in chunk
+            ]
+        )
 
         cursor = raw_conn.cursor()
         try:

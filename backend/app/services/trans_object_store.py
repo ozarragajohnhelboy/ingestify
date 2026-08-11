@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.bt.bt_trans_object import BT_JOB_TRANS_OBJECT_JOIN
+from app.services.pg_copy_buffer import build_pg_copy_csv_buffer
 
 _COPY_CHUNK_SIZE = 5000
 
@@ -230,10 +231,8 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
     inserted = 0
     for start in range(0, len(mappings), _COPY_CHUNK_SIZE):
         chunk = mappings[start : start + _COPY_CHUNK_SIZE]
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in chunk:
-            writer.writerow(
+        buffer = build_pg_copy_csv_buffer(
+            [
                 [
                     row["id"],
                     row["job_txn_id"],
@@ -246,8 +245,9 @@ def _insert_with_copy(target: Any, mappings: list[dict[str, Any]]) -> int:
                     row.get("count_value") if row.get("count_value") is not None else "",
                     row.get("speed") if row.get("speed") is not None else "",
                 ]
-            )
-        buffer.seek(0)
+                for row in chunk
+            ]
+        )
 
         cursor = raw_conn.cursor()
         try:

@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.services.pg_copy_buffer import build_pg_copy_csv_buffer
 from app.text_chars import normalize_created_by
 from app.count_data.lookups import (
     VehicleTypeResolver,
@@ -115,10 +116,8 @@ def _insert_deliv_job_trans_with_copy(db: Session, mappings: list[dict[str, Any]
     try:
         for start in range(0, len(mappings), _DELIV_COPY_CHUNK_SIZE):
             chunk = mappings[start : start + _DELIV_COPY_CHUNK_SIZE]
-            buffer = io.StringIO()
-            writer = csv.writer(buffer)
-            for row in chunk:
-                writer.writerow(
+            buffer = build_pg_copy_csv_buffer(
+                [
                     [
                         _uuid_copy_value(row["job_txn_id"]),
                         _uuid_copy_value(row["trans_id"]),
@@ -127,8 +126,9 @@ def _insert_deliv_job_trans_with_copy(db: Session, mappings: list[dict[str, Any]
                         _text_copy_value(row.get("payload")),
                         _text_copy_value(row.get("created_by")),
                     ]
-                )
-            buffer.seek(0)
+                    for row in chunk
+                ]
+            )
             cursor.copy_expert(copy_sql, buffer)
             inserted += len(chunk)
     finally:
@@ -154,10 +154,8 @@ def _insert_deliv_objects_with_copy(db: Session, mappings: list[dict[str, Any]])
     try:
         for start in range(0, len(mappings), _DELIV_COPY_CHUNK_SIZE):
             chunk = mappings[start : start + _DELIV_COPY_CHUNK_SIZE]
-            buffer = io.StringIO()
-            writer = csv.writer(buffer)
-            for row in chunk:
-                writer.writerow(
+            buffer = build_pg_copy_csv_buffer(
+                [
                     [
                         _uuid_copy_value(row["trans_obj_id"]),
                         _uuid_copy_value(row["job_txn_id"]),
@@ -168,8 +166,9 @@ def _insert_deliv_objects_with_copy(db: Session, mappings: list[dict[str, Any]])
                         "" if row.get("count_value") is None else str(row["count_value"]),
                         "" if row.get("speed") is None else str(row["speed"]),
                     ]
-                )
-            buffer.seek(0)
+                    for row in chunk
+                ]
+            )
             cursor.copy_expert(copy_sql, buffer)
             inserted += len(chunk)
     finally:

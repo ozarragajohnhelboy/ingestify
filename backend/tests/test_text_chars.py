@@ -4,16 +4,19 @@ from app.text_chars import (
     alnum_only_upper,
     collapse_non_alnum_to_dash,
     count_cell_has_special_characters,
+    decode_text_bytes,
     is_ascii_count_text,
     is_ascii_movement_or_direction,
     is_custom_id,
     is_pure_ascii,
     normalize_created_by,
     project_code_pattern,
+    safe_http_header_value,
     sanitize_ascii_identifier,
     sanitize_identifier,
     validate_ascii_identifier_chars,
     validate_identifier_chars,
+    validate_text_upload_bytes,
 )
 
 
@@ -88,3 +91,19 @@ def test_normalize_created_by_preserves_enye() -> None:
 def test_is_pure_ascii() -> None:
     assert is_pure_ascii("Main St")
     assert not is_pure_ascii("Calle Niño")
+
+
+def test_decode_text_bytes_accepts_utf8_and_latin1_enye() -> None:
+    assert decode_text_bytes("Cañada".encode("utf-8")) == "Cañada"
+    assert decode_text_bytes(b"Site Ca\xf1ada") == "Site Cañada"
+
+
+def test_validate_text_upload_bytes_rejects_nul_bytes() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="Binary"):
+        validate_text_upload_bytes(b"hello\x00world")
+
+
+def test_safe_http_header_value_preserves_enye() -> None:
+    assert safe_http_header_value("José Niño") == "José Niño"

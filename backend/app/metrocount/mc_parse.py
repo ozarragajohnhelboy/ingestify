@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from app.models.upload.records import UploadJobTrans
 from app.metrocount.mc_records import mc_row_to_upload
+from app.text_chars import decode_text_bytes
 
 _KIND_CLASS = "class"
 _KIND_VOLUME = "volume"
@@ -568,7 +569,7 @@ def _read_lines(path: str | Path) -> list[str]:
 
 def _read_text(path: str | Path) -> str | None:
     try:
-        return Path(path).read_text(encoding="utf-8", errors="replace")
+        return decode_text_bytes(Path(path).read_bytes())
     except OSError:
         return None
 
