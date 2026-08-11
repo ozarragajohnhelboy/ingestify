@@ -341,6 +341,7 @@ async def upload_deliverable_files(
     file_overrides: Annotated[str, Form()] = "",
     parent_trans_id: Annotated[str, Form()] = "",
     fallback_as_supporting_file: Annotated[str, Form()] = "",
+    allow_duplicate_reingest: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ) -> DeliverableUploadResponse:
     """Parse deliverable files and load into count-data star schema.
@@ -404,6 +405,7 @@ async def upload_deliverable_files(
             file_overrides=per_file_overrides or None,
             parent_trans_id=parent_trans_id.strip() or None,
             fallback_as_supporting_file=_parse_fallback_flag(fallback_as_supporting_file),
+            allow_duplicate_reingest=_parse_fallback_flag(allow_duplicate_reingest),
         )
     except HTTPException:
         db.rollback()

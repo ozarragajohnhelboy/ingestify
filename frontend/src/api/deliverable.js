@@ -88,6 +88,7 @@ export async function checkDeliverableDuplicatesByHash(items, requestId) {
  * @param {{
  *   project_code?: string,
  *   location_id?: string,
+ *   allow_duplicate_reingest?: boolean,
  *   file_overrides?: Array<{
  *     deliv_type_name?: string,
  *     project_code?: string,
@@ -100,6 +101,7 @@ export async function uploadDeliverableFiles(files, options = {}, requestId, upl
   const {
     project_code = "",
     location_id = "",
+    allow_duplicate_reingest = false,
     file_overrides = [],
     fallback_as_supporting_file = false,
   } = options;
@@ -113,6 +115,7 @@ export async function uploadDeliverableFiles(files, options = {}, requestId, upl
   }
   form.append("file_overrides", JSON.stringify(file_overrides));
   form.append("fallback_as_supporting_file", fallback_as_supporting_file ? "1" : "0");
+  form.append("allow_duplicate_reingest", allow_duplicate_reingest ? "1" : "0");
   for (const file of files) {
     form.append("files", file, file.name);
   }

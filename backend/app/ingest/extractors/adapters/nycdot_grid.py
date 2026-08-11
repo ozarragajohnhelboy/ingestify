@@ -103,6 +103,79 @@ def _numeric_column_labels(header_cells: list[str], *, start_col: int = 4) -> tu
     return labels, start
 
 
+def _sum_numeric_columns(
+    rows: list[list[Any]],
+    *,
+    start_row: int,
+    start_col: int,
+    col_count: int,
+    max_rows: int = 500,
+) -> list[int]:
+    totals = [0] * col_count
+    scanned = 0
+    for row in rows[start_row:]:
+        if scanned >= max_rows:
+            break
+        cells = _cells(row)
+        if not any(cells):
+            continue
+        scanned += 1
+        for j in range(col_count):
+            col = start_col + j
+            if col >= len(cells):
+                continue
+            value = _dec(cells[col])
+            if value is not None:
+                totals[j] += int(value)
+    return totals
+
+
+def _header_numeric_cells_are_column_totals(
+    rows: list[list[Any]],
+    dir_idx: int,
+    header_labels: list[str],
+    start_col: int,
+) -> bool:
+    """True when the From/To/Class row carries per-direction totals, not movement ids."""
+    if len(header_labels) < 2:
+        return False
+    try:
+        header_totals = [int(str(label).strip()) for label in header_labels]
+    except ValueError:
+        return False
+    data_totals = _sum_numeric_columns(
+        rows,
+        start_row=dir_idx + 2,
+        start_col=start_col,
+        col_count=len(header_labels),
+    )
+    return header_totals == data_totals
+
+
+def _sequential_dir_labels(labels: list[str]) -> bool:
+    if len(labels) < 2:
+        return False
+    try:
+        ints = [int(str(label).strip()) for label in labels]
+    except ValueError:
+        return False
+    return ints == list(range(ints[0], ints[0] + len(ints)))
+
+
+def _header_labels_look_like_segment_ids(
+    dir_movements: list[str],
+    header_labels: list[str],
+) -> bool:
+    try:
+        header_ints = [int(str(label).strip()) for label in header_labels]
+    except ValueError:
+        return False
+    if not header_ints:
+        return False
+    threshold = max(len(dir_movements) * 5, 50)
+    return max(header_ints) >= threshold
+
+
 def _movement_columns_from_grid(rows: list[list[Any]], dir_idx: int) -> tuple[list[str], int]:
     """Movement labels and the column index where interval counts begin.
 
@@ -120,6 +193,10 @@ def _movement_columns_from_grid(rows: list[list[Any]], dir_idx: int) -> tuple[li
         if any(token in header_lower[:4] for token in ("from", "class")):
             labels, start = _numeric_column_labels(header_cells, start_col=4)
             if len(labels) >= 2:
+                totals_row = _header_numeric_cells_are_column_totals(rows, dir_idx, labels, start)
+                segment_ids = _header_labels_look_like_segment_ids(dir_movements, labels)
+                if totals_row or (not segment_ids and _sequential_dir_labels(dir_movements)):
+                    return dir_movements, dir_start
                 return labels, start
 
     if len(dir_movements) >= 2:

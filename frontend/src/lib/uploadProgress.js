@@ -15,6 +15,30 @@ export function phasesFromBytes(done, total) {
   };
 }
 
+/** Map HTTP upload bytes into the parsing segment (files already read client-side). */
+export function phasesFromNetworkUploadBytes(
+  loaded,
+  total,
+  { parsingStart = 45, parsingEnd = 92 } = {},
+) {
+  const ratio = total > 0 ? Math.min(1, loaded / total) : 0;
+  return {
+    reading: 100,
+    parsing: Math.max(0, Math.min(100, parsingStart + ratio * (parsingEnd - parsingStart))),
+    writing: 0,
+  };
+}
+
+export function mergePhaseStates(prev, next) {
+  const a = prev || createUploadPhaseState();
+  const b = next || createUploadPhaseState();
+  return {
+    reading: Math.max(a.reading, b.reading),
+    parsing: Math.max(a.parsing, b.parsing),
+    writing: Math.max(a.writing, b.writing),
+  };
+}
+
 export function phasesFromJobProgress(progress) {
   const phase = String(progress?.phase || "").toLowerCase();
   const percent = Math.max(0, Math.min(100, Number(progress?.percent) || 0));
@@ -61,10 +85,23 @@ export function buildPhasedUploadProgress(totalUnits, phases, { holdPct = HOLD_P
   };
 }
 
-export function createPhasedProgressReporter(setUploadProgress, totalUnits) {
+export function createPhasedProgressReporter(setUploadProgress, totalUnits, { monotonic = true } = {}) {
+  let lastPhases = createUploadPhaseState();
   return (phases, options = {}) => {
-    setUploadProgress(buildPhasedUploadProgress(totalUnits, phases, options));
+    const nextPhases = monotonic ? mergePhaseStates(lastPhases, phases) : phases || createUploadPhaseState();
+    lastPhases = nextPhases;
+    setUploadProgress(buildPhasedUploadProgress(totalUnits, nextPhases, options));
   };
+}
+
+/** Creep the DB segment while waiting for server parse/write after bytes are sent. */
+export function startServerWaitProgress(reportProgress, { tickMs = 450, maxWriting = 88 } = {}) {
+  let writing = 0;
+  const timer = setInterval(() => {
+    writing = Math.min(maxWriting, writing + 2.2);
+    reportProgress({ reading: 100, parsing: 100, writing });
+  }, tickMs);
+  return () => clearInterval(timer);
 }
 
 function delay(ms) {

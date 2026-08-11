@@ -53,7 +53,8 @@ import {
   animateProgressToFull,
   createPhasedProgressReporter,
   createUploadPhaseState,
-  phasesFromBytes,
+  phasesFromNetworkUploadBytes,
+  startServerWaitProgress,
 } from "../lib/uploadProgress.js";
 
 /** Base client timeout for study-type detect — scaled up for large NYCDOT templates. */
@@ -281,6 +282,7 @@ export function useDeliverableUpload({
   const [uploadProgress, setUploadProgress] = useState(null);
   const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
   const [duplicateFiles, setDuplicateFiles] = useState([]);
+  const [duplicateNewFileCount, setDuplicateNewFileCount] = useState(0);
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
 
   const fileInputRef = useRef(null);
@@ -289,6 +291,7 @@ export function useDeliverableUpload({
   const detectAbortRef = useRef(null);
   const uploadBusyRef = useRef(false);
   const pendingUploadRef = useRef(null);
+  const awaitingDuplicateConfirmRef = useRef(false);
 
   const supportsDirectoryPicker = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
   const autoDetectStudyType = DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED;
@@ -780,6 +783,7 @@ export function useDeliverableUpload({
       totalBytes,
       duplicateResults = [],
       detectFailures = [],
+      allowDuplicateReingest = false,
     }) => {
       setShowDuplicateConfirm(false);
       pendingUploadRef.current = null;
@@ -798,6 +802,8 @@ export function useDeliverableUpload({
             phase: "parsing",
             phases,
           }));
+
+      let stopServerWait = null;
 
       try {
         if (!tasks.length) {
@@ -826,7 +832,7 @@ export function useDeliverableUpload({
         }
 
         if (reportProgress) {
-          reporter({ reading: 100, parsing: 72, writing: 0 });
+          reporter({ reading: 100, parsing: 48, writing: 0 });
         } else {
           setUploadProgress({ done: 0, total: totalOutcomeCount, phase: "parsing" });
         }
@@ -839,6 +845,7 @@ export function useDeliverableUpload({
           cachedFiles,
           {
             fallback_as_supporting_file: fallbackAsSupportingFile,
+            allow_duplicate_reingest: allowDuplicateReingest,
             file_overrides: tasks.map((item) => ({
               deliv_type_name: item.detectedTypeName || item.delivTypeName || "",
               project_code: deliverableProjectCodeForItem(item),
@@ -869,11 +876,16 @@ export function useDeliverableUpload({
             onUploadProgress: reportProgress
               ? ({ loaded, total }) => {
                   const byteTotal = total || totalBytes || 1;
-                  reporter(phasesFromBytes(loaded, byteTotal));
+                  reporter(phasesFromNetworkUploadBytes(loaded, byteTotal));
+                  if (loaded >= byteTotal && !stopServerWait) {
+                    reporter({ reading: 100, parsing: 100, writing: 0 });
+                    stopServerWait = startServerWaitProgress(reporter);
+                  }
                 }
               : undefined,
           }
         );
+        stopServerWait?.();
 
         const uploadedRegistered = (uploadResult.registered || []).filter((row) => row.ok !== false);
         const registered = [...skippedDuplicates, ...uploadedRegistered];
@@ -913,14 +925,15 @@ export function useDeliverableUpload({
           });
         }
       } catch (err) {
+        stopServerWait?.();
         const { summary, technical } = friendlyTopLevelApiError(err, requestId);
         setBannerAlert({
           summary: `Upload failed. ${summary}`,
           technical,
         });
+        setUploadProgress(null);
       } finally {
         setLoading(false);
-        // Keep the last progress frame briefly; caller clears after results render.
       }
     },
     [fileItems.length, fallbackAsSupportingFile]
@@ -987,6 +1000,7 @@ export function useDeliverableUpload({
                 totalBytes: 1,
                 duplicateResults,
                 detectFailures,
+                allowDuplicateReingest: includeDuplicates,
               });
               return;
             }
@@ -1028,6 +1042,7 @@ export function useDeliverableUpload({
                 totalBytes: 1,
                 duplicateResults: [],
                 detectFailures,
+                allowDuplicateReingest: includeDuplicates,
               });
               return;
             }
@@ -1060,6 +1075,7 @@ export function useDeliverableUpload({
         totalBytes: includeDuplicates ? totalBytes : uploadBytes || 1,
         duplicateResults,
         detectFailures,
+        allowDuplicateReingest: includeDuplicates,
       });
     },
     [autoDetectStudyType, executeUpload, validateTasksForUpload]
@@ -1069,6 +1085,7 @@ export function useDeliverableUpload({
     async (forceDuplicateUpload = false) => {
       const force = forceDuplicateUpload === true;
       if ((!force && !canUpload) || uploadBusyRef.current) return;
+      awaitingDuplicateConfirmRef.current = false;
 
       if (!autoDetectStudyType && fileItems.some((item) => !itemHasStudyType(item))) {
         setBannerAlert({
@@ -1200,6 +1217,7 @@ export function useDeliverableUpload({
             reportProgress({ reading: 100, parsing: 18, writing: 0 });
 
             if (duplicateTasks.length > 0) {
+              awaitingDuplicateConfirmRef.current = true;
               pendingUploadRef.current = {
                 tasks,
                 skipped,
@@ -1209,6 +1227,7 @@ export function useDeliverableUpload({
                 uploadTasks,
                 duplicateResults,
               };
+              setDuplicateNewFileCount(uploadTasks.length);
               setDuplicateFiles(
                 duplicateTasks.map((task) => ({
                   itemKey: task.itemKey,
@@ -1218,6 +1237,9 @@ export function useDeliverableUpload({
                   ),
                 }))
               );
+              // Stop active progress immediately while the duplicate modal is on-screen.
+              setLoading(false);
+              setUploadProgress(null);
               setShowDuplicateConfirm(true);
               return;
             }
@@ -1249,53 +1271,82 @@ export function useDeliverableUpload({
         });
       } finally {
         uploadBusyRef.current = false;
+        if (awaitingDuplicateConfirmRef.current) return;
         setLoading(false);
-        setUploadProgress(null);
+        window.setTimeout(() => setUploadProgress(null), 500);
       }
     },
     [autoDetectStudyType, canUpload, continueAfterDuplicateCheck, fileItems, uploadLimits]
   );
 
-  const onConfirmDuplicateUpload = useCallback(() => {
-    const pending = pendingUploadRef.current;
-    setShowDuplicateConfirm(false);
-    pendingUploadRef.current = null;
-    if (!pending) {
-      void onUpload(true);
-      return;
-    }
-    uploadBusyRef.current = true;
-    setBannerAlert(null);
-    setResult(null);
-    setLoading(true);
-    // Fresh reporter — the original progress was cleared when the confirm modal opened.
-    const reportProgress = createPhasedProgressReporter(
-      setUploadProgress,
-      pending.totalBytes || 1
-    );
-    reportProgress({ reading: 100, parsing: 20, writing: 0 });
-    void continueAfterDuplicateCheck({
-      ...pending,
-      reportProgress,
-      includeDuplicates: true,
-    })
-      .catch((err) => {
-        setBannerAlert({
-          summary: "Upload failed after confirming duplicates.",
-          technical: err?.message || String(err),
-        });
+  const resumePendingDuplicateUpload = useCallback(
+    (includeDuplicates) => {
+      const pending = pendingUploadRef.current;
+      awaitingDuplicateConfirmRef.current = false;
+      setShowDuplicateConfirm(false);
+      setDuplicateNewFileCount(0);
+      pendingUploadRef.current = null;
+      if (!pending) {
+        if (includeDuplicates) void onUpload(true);
+        return;
+      }
+
+      const tasksForUpload = includeDuplicates ? pending.tasks : pending.uploadTasks || [];
+      const progressBytes = includeDuplicates
+        ? pending.totalBytes
+        : tasksForUpload.reduce((acc, item) => acc + item.file.size, 0) || 1;
+
+      uploadBusyRef.current = true;
+      setBannerAlert(null);
+      setResult(null);
+      setLoading(true);
+      const reportProgress = createPhasedProgressReporter(setUploadProgress, progressBytes);
+      reportProgress({ reading: 100, parsing: 20, writing: 0 });
+      const confirmRequestId = newRequestId();
+
+      void continueAfterDuplicateCheck({
+        tasks: pending.tasks,
+        skipped: pending.skipped,
+        totalBytes: progressBytes,
+        requestId: confirmRequestId,
+        reportProgress,
+        includeDuplicates,
+        uploadTasks: includeDuplicates ? undefined : pending.uploadTasks,
+        duplicateResults: includeDuplicates ? [] : pending.duplicateResults,
       })
-      .finally(() => {
-        uploadBusyRef.current = false;
-        setLoading(false);
-        setUploadProgress(null);
-      });
-  }, [continueAfterDuplicateCheck, onUpload]);
+        .catch((err) => {
+          setBannerAlert({
+            summary: includeDuplicates
+              ? "Upload failed after confirming duplicates."
+              : "Upload failed after skipping duplicates.",
+            technical: err?.message || String(err),
+          });
+        })
+        .finally(() => {
+          uploadBusyRef.current = false;
+          setLoading(false);
+          window.setTimeout(() => setUploadProgress(null), 500);
+        });
+    },
+    [continueAfterDuplicateCheck, onUpload]
+  );
+
+  const onConfirmDuplicateUpload = useCallback(() => {
+    resumePendingDuplicateUpload(true);
+  }, [resumePendingDuplicateUpload]);
+
+  const onSkipDuplicateUpload = useCallback(() => {
+    resumePendingDuplicateUpload(false);
+  }, [resumePendingDuplicateUpload]);
 
   const onCancelDuplicateUpload = useCallback(() => {
+    awaitingDuplicateConfirmRef.current = false;
     setShowDuplicateConfirm(false);
     setDuplicateFiles([]);
+    setDuplicateNewFileCount(0);
     pendingUploadRef.current = null;
+    setLoading(false);
+    setUploadProgress(null);
   }, []);
 
   return {
@@ -1374,7 +1425,9 @@ export function useDeliverableUpload({
     dataVisualOpen: false,
     showDuplicateConfirm,
     duplicateFiles,
+    duplicateNewFileCount,
     onConfirmDuplicateUpload,
+    onSkipDuplicateUpload,
     onCancelDuplicateUpload,
     deliverableFileKey,
     removeQueueItem,

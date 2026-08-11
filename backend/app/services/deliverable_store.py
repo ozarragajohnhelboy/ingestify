@@ -620,6 +620,7 @@ def register_supplemental_file(
     created_by: str | None,
     asset_payload: dict[str, Any] | None = None,
     file_hash: str | None = None,
+    allow_duplicate_reingest: bool = False,
 ) -> dict[str, Any]:
     """Attach a pdf/jpg/png/kmz/… asset to a project (and, when known, a dim_job_trans row).
 
@@ -670,7 +671,7 @@ def register_supplemental_file(
         dup_query = dup_query.where(DelivAsset.trans_id == parent_id)
     else:
         dup_query = dup_query.where(DelivAsset.proj_id == proj_id)
-    existing = db.scalars(dup_query.limit(1)).first()
+    existing = None if allow_duplicate_reingest else db.scalars(dup_query.limit(1)).first()
     if existing:
         return {
             "ok": True,
@@ -804,6 +805,7 @@ def persist_workbook_embedded_images_before_parse(
     workbook_payload: bytes,
     created_by: str | None,
     worksheet_names: list[str] | None = None,
+    allow_duplicate_reingest: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Save worksheet-embedded images to tbl_deliv_assets before count parsing."""
     if not _should_persist_workbook_embedded_images(source_filename, workbook_payload):
@@ -833,6 +835,7 @@ def persist_workbook_embedded_images_before_parse(
                 "source_sheet": image.sheet_name,
                 "image_index": image.index,
             },
+            allow_duplicate_reingest=allow_duplicate_reingest,
         )
         if row.get("ok"):
             row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
@@ -904,6 +907,7 @@ def register_workbook_embedded_images(
     workbook_payload: bytes,
     created_by: str | None,
     worksheet_names: list[str] | None = None,
+    allow_duplicate_reingest: bool = False,
 ) -> list[dict[str, Any]]:
     """Persist worksheet-embedded images from a deliverable workbook as tbl_deliv_assets rows."""
     results, errors = persist_workbook_embedded_images_before_parse(
@@ -914,6 +918,7 @@ def register_workbook_embedded_images(
         workbook_payload=workbook_payload,
         created_by=created_by,
         worksheet_names=worksheet_names,
+        allow_duplicate_reingest=allow_duplicate_reingest,
     )
     if errors and not results:
         return [{"ok": False, "error": errors[0]}]
@@ -945,6 +950,7 @@ def plot_deliverable_files(
     file_overrides: list[dict[str, Any]] | None = None,
     parent_trans_id: str | None = None,
     fallback_as_supporting_file: bool | None = None,
+    allow_duplicate_reingest: bool = False,
     **_ignored: Any,
 ) -> list[dict[str, Any]]:
     if not files:
@@ -1031,6 +1037,7 @@ def plot_deliverable_files(
                     source_filename=filename,
                     workbook_payload=payload,
                     created_by=created_by,
+                    allow_duplicate_reingest=allow_duplicate_reingest,
                 )
 
             result = pipeline.run(
@@ -1043,6 +1050,7 @@ def plot_deliverable_files(
                 location_index=resolved_location,
                 movement_override=file_movement,
                 extractor_hints=hints,
+                allow_duplicate_reingest=allow_duplicate_reingest,
             )
             row = result.as_dict()
             if result.ok:
@@ -1094,6 +1102,7 @@ def plot_deliverable_files(
                 filename=filename,
                 payload=payload,
                 created_by=created_by,
+                allow_duplicate_reingest=allow_duplicate_reingest,
             )
             asset_row["request_id"] = request_id
             asset_row["file_role"] = "asset"
@@ -1105,6 +1114,12 @@ def plot_deliverable_files(
                     or result.error
                     or "Stored as supporting file (no parser matched this file)."
                 )
+                _link_embedded_assets_to_ingest(
+                    db,
+                    embedded_assets,
+                    asset_row.get("ingest_id") or parent_id,
+                )
+                _apply_embedded_asset_results_to_row(asset_row, embedded_assets, embedded_errors)
             asset_row = _apply_upload_scope_to_row(
                 asset_row,
                 scope_proj_id=scope_proj_id,
@@ -1141,6 +1156,18 @@ def plot_deliverable_files(
                 primary_results=primary_results,
                 parent_trans_id=parent_trans_id,
             )
+            embedded_assets: list[dict[str, Any]] = []
+            embedded_errors: list[str] = []
+            if _should_persist_workbook_embedded_images(filename, payload):
+                embedded_assets, embedded_errors = persist_workbook_embedded_images_before_parse(
+                    db,
+                    parent_trans_id=parent_id,
+                    project_code=file_project,
+                    source_filename=filename,
+                    workbook_payload=payload,
+                    created_by=created_by,
+                    allow_duplicate_reingest=allow_duplicate_reingest,
+                )
             row = register_supplemental_file(
                 db,
                 parent_trans_id=parent_id,
@@ -1148,11 +1175,18 @@ def plot_deliverable_files(
                 filename=filename,
                 payload=payload,
                 created_by=created_by,
+                allow_duplicate_reingest=allow_duplicate_reingest,
             )
             row["request_id"] = request_id
             row["file_role"] = "asset"
             if row.get("ok"):
                 row["deliv_type_name"] = ASSET_DELIV_TYPE_NAME
+                _link_embedded_assets_to_ingest(
+                    db,
+                    embedded_assets,
+                    row.get("ingest_id") or parent_id,
+                )
+                _apply_embedded_asset_results_to_row(row, embedded_assets, embedded_errors)
             row = _apply_upload_scope_to_row(
                 row,
                 scope_proj_id=scope_proj_id,

@@ -329,7 +329,7 @@ export default function App() {
   const showUploadProgressPanel =
     Boolean(u.networkInterruptionActive ?? u.networkRetryActive ?? u.metrocountNetworkIssueActive)
     || (
-      u.loading
+      (u.loading || (useSegmentedUploadProgress && Boolean(u.uploadProgress?.total > 0)))
       && (u.isTrjUpload || Boolean(u.uploadProgress?.total > 0))
     );
   const uploadProgressPanel = showUploadProgressPanel ? (
@@ -424,7 +424,9 @@ export default function App() {
       {u.isDeliverableUpload && u.showDuplicateConfirm && (
         <DeliverableDuplicateConfirmModal
           files={u.duplicateFiles}
+          newFileCount={u.duplicateNewFileCount}
           onConfirm={u.onConfirmDuplicateUpload}
+          onSkipDuplicates={u.onSkipDuplicateUpload}
           onCancel={u.onCancelDuplicateUpload}
           d={u.d}
           theme={u.theme}

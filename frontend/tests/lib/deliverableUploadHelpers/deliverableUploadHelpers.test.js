@@ -246,6 +246,15 @@ describe("friendlyDeliverableFailure", () => {
       friendlyDeliverableFailure("Database or storage is unavailable. Check the connection and try again.")
     ).toBe("Database or storage is unavailable. Try again shortly.");
   });
+
+  it("maps read failures and truncates very long messages", () => {
+    expect(friendlyDeliverableFailure("Could not parse workbook headers")).toBe(
+      "Could not read this file."
+    );
+    expect(friendlyDeliverableFailure("could not read file")).toBe("Could not read this file.");
+    const long = "x".repeat(200);
+    expect(friendlyDeliverableFailure(long)).toBe(`${"x".repeat(157)}…`);
+  });
 });
 
 describe("deliverableStudyTypeMatches", () => {
@@ -329,6 +338,49 @@ describe("deliverableStudyTypeMatches", () => {
       deliverableStudyTypeMatches("Volume", "Supporting file", { ok: true, file_role: "asset" })
     ).toBe(false);
     expect(deliverableStudyTypeMatches("TMC", "Turning Movement Count", { ok: false })).toBe(false);
+  });
+
+  it("matches shared-parser aliases across study groups", () => {
+    expect(deliverableStudyTypeMatches("Bikes", "Bikes and Peds", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "bikes_peds_modes",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Volume PRN", "PRN", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "prn_atr_15min",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Class", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "nds_class_bins",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("TMC", "Traffix", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "legacy_parse_adapter",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Peds and Bikes", "Bikes and Peds", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "nys_dtbpi_intervals",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Supporting file", "Supporting file", {
+      ok: true,
+      file_role: "asset",
+      extractor_id: "project_asset",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("Speed", "ATR Speed", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "nds_adt_speed",
+    })).toBe(true);
+    expect(deliverableStudyTypeMatches("TMC", "ATR Volume", {
+      ok: true,
+      file_role: "primary",
+      extractor_id: "legacy_parse_adapter",
+    })).toBe(false);
   });
 });
 

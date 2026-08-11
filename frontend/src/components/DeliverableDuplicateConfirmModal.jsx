@@ -1,5 +1,14 @@
-export default function DeliverableDuplicateConfirmModal({ files, onConfirm, onCancel, d, theme }) {
-  const count = Array.isArray(files) ? files.length : 0;
+export default function DeliverableDuplicateConfirmModal({
+  files,
+  newFileCount = 0,
+  onConfirm,
+  onSkipDuplicates,
+  onCancel,
+  d,
+  theme,
+}) {
+  const duplicateCount = Array.isArray(files) ? files.length : 0;
+  const hasNewFiles = newFileCount > 0;
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
@@ -12,7 +21,10 @@ export default function DeliverableDuplicateConfirmModal({ files, onConfirm, onC
       >
         <h2 className={`text-base font-bold ${theme.text}`}>Previously uploaded files detected</h2>
         <p className={`text-sm leading-relaxed ${theme.textSub}`}>
-          The following {count} file{count === 1 ? "" : "s"} in this upload batch match earlier uploads. Confirm to upload them again as new entries.
+          {duplicateCount} file{duplicateCount === 1 ? "" : "s"} in this batch match earlier uploads.
+          {hasNewFiles
+            ? ` ${newFileCount} new file${newFileCount === 1 ? "" : "s"} can still be uploaded.`
+            : " Choose whether to upload them again as new entries or cancel."}
         </p>
         <ul className={`max-h-52 overflow-y-auto space-y-1 text-xs rounded-lg border p-3 ${theme.cardInner}`}>
           {files.map((item) => (
@@ -22,7 +34,7 @@ export default function DeliverableDuplicateConfirmModal({ files, onConfirm, onC
             </li>
           ))}
         </ul>
-        <div className="flex gap-3 pt-2">
+        <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:flex-wrap">
           <button
             type="button"
             onClick={onCancel}
@@ -34,12 +46,25 @@ export default function DeliverableDuplicateConfirmModal({ files, onConfirm, onC
           >
             Cancel
           </button>
+          {hasNewFiles ? (
+            <button
+              type="button"
+              onClick={onSkipDuplicates}
+              className={`flex-1 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 ${
+                d
+                  ? "border-blue-500/40 text-blue-200 hover:border-blue-400/70"
+                  : "border-blue-300 text-blue-700 hover:border-blue-400"
+              }`}
+            >
+              Skip duplicates ({newFileCount} new)
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onConfirm}
             className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-all duration-150 ${theme.btn}`}
           >
-            Confirm upload
+            {hasNewFiles ? "Upload all as new" : "Upload as new entries"}
           </button>
         </div>
       </div>
