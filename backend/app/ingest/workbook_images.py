@@ -127,8 +127,49 @@ def _resolve_ooxml_path(source_member: str, target: str) -> str:
     return joined.lstrip("/")
 
 
+def _list_ooxml_media_members(payload: bytes) -> list[str]:
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            return sorted(
+                name
+                for name in archive.namelist()
+                if name.startswith("xl/media/") and not name.endswith("/")
+            )
+    except Exception:
+        return []
+
+
+def _media_members_from_sheet_rels(
+    archive: zipfile.ZipFile,
+    names: set[str],
+    rels_member: str,
+) -> list[str]:
+    """Collect xl/media/* paths linked from a worksheet via drawing or VML relationships."""
+    if rels_member not in names:
+        return []
+    media_members: list[str] = []
+    seen: set[str] = set()
+    for rel_suffix in ("/drawing", "/vmlDrawing"):
+        for drawing_target in _relationship_targets(archive.read(rels_member), rel_suffix):
+            drawing_member = _resolve_ooxml_path(rels_member, drawing_target)
+            drawing_rels_member = posixpath.join(
+                posixpath.dirname(drawing_member),
+                "_rels",
+                f"{PurePosixPath(drawing_member).name}.rels",
+            )
+            if drawing_rels_member not in names:
+                continue
+            image_targets = _relationship_targets(archive.read(drawing_rels_member), "/image")
+            for image_target in image_targets:
+                media_member = _resolve_ooxml_path(drawing_rels_member, image_target)
+                if media_member in names and media_member not in seen:
+                    seen.add(media_member)
+                    media_members.append(media_member)
+    return media_members
+
+
 def _ooxml_sheet_media_map(payload: bytes) -> dict[str, list[str]]:
-    """Map worksheet title -> xl/media/* member paths via drawing relationships."""
+    """Map worksheet title -> xl/media/* member paths via drawing/VML relationships."""
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             names = set(archive.namelist())
@@ -157,23 +198,8 @@ def _ooxml_sheet_media_map(payload: bytes) -> dict[str, list[str]]:
             media_by_sheet: dict[str, list[str]] = {}
             for sheet_member, sheet_name in sheet_member_to_name.items():
                 rels_member = posixpath.join(posixpath.dirname(sheet_member), "_rels", f"{PurePosixPath(sheet_member).name}.rels")
-                if rels_member not in names:
-                    continue
-                drawing_targets = _relationship_targets(archive.read(rels_member), "/drawing")
-                for drawing_target in drawing_targets:
-                    drawing_member = _resolve_ooxml_path(rels_member, drawing_target)
-                    drawing_rels_member = posixpath.join(
-                        posixpath.dirname(drawing_member),
-                        "_rels",
-                        f"{PurePosixPath(drawing_member).name}.rels",
-                    )
-                    if drawing_rels_member not in names:
-                        continue
-                    image_targets = _relationship_targets(archive.read(drawing_rels_member), "/image")
-                    for image_target in image_targets:
-                        media_member = _resolve_ooxml_path(drawing_rels_member, image_target)
-                        if media_member in names:
-                            media_by_sheet.setdefault(sheet_name, []).append(media_member)
+                for media_member in _media_members_from_sheet_rels(archive, names, rels_member):
+                    media_by_sheet.setdefault(sheet_name, []).append(media_member)
             return media_by_sheet
     except Exception:
         return {}
@@ -390,6 +416,49 @@ def _extract_legacy_xls_images(
     return images
 
 
+def _source_stem_from_asset_filename(filename: str) -> str:
+    marker = "__embedded_"
+    if marker in filename:
+        return filename.split(marker, 1)[0].rsplit("__", 1)[0]
+    return Path(filename).stem
+
+
+def _merge_embedded_workbook_images(*groups: list[EmbeddedWorkbookImage]) -> list[EmbeddedWorkbookImage]:
+    """Merge extraction results, dedupe by sheet + payload, and re-index per worksheet."""
+    import hashlib
+
+    merged: list[EmbeddedWorkbookImage] = []
+    seen: set[tuple[str, str]] = set()
+    for images in groups:
+        for image in images:
+            payload_hash = hashlib.sha256(image.payload).hexdigest()
+            key = (image.sheet_name, payload_hash)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(image)
+
+    by_sheet: dict[str, list[EmbeddedWorkbookImage]] = {}
+    for image in merged:
+        by_sheet.setdefault(image.sheet_name, []).append(image)
+
+    reindexed: list[EmbeddedWorkbookImage] = []
+    for sheet_name in sorted(by_sheet.keys()):
+        source_stem = _source_stem_from_asset_filename(by_sheet[sheet_name][0].filename)
+        for index, image in enumerate(by_sheet[sheet_name], start=1):
+            reindexed.append(
+                EmbeddedWorkbookImage(
+                    sheet_name=sheet_name,
+                    index=index,
+                    filename=_asset_filename(source_stem, sheet_name, index, image.extension),
+                    payload=image.payload,
+                    content_type=image.content_type,
+                    extension=image.extension,
+                )
+            )
+    return reindexed
+
+
 def is_workbook_image_candidate(filename: str, payload: bytes) -> bool:
     ext = Path(filename or "").suffix.lower()
     if ext in _OOXML_EXTENSIONS:
@@ -417,21 +486,25 @@ def extract_workbook_embedded_images(
     is_legacy_xls = payload[:8] == _LEGACY_XLS and not is_zip
 
     if is_zip or ext in _OOXML_EXTENSIONS:
-        try:
-            images = _extract_openpyxl_images(
-                payload,
-                source_filename=filename,
-                worksheet_filter=worksheet_filter,
-            )
-            if images:
-                return images
-        except Exception:
-            pass
-        images = _extract_ooxml_zip_images(
+        zip_images = _extract_ooxml_zip_images(
             payload,
             source_filename=filename,
             worksheet_filter=worksheet_filter,
         )
+        all_media = _list_ooxml_media_members(payload)
+        openpyxl_images: list[EmbeddedWorkbookImage] = []
+        # Zip traversal is much faster on large workbooks; only fall back to openpyxl
+        # when OOXML relationships did not surface every xl/media/* member.
+        if not zip_images or len(zip_images) < len(all_media):
+            try:
+                openpyxl_images = _extract_openpyxl_images(
+                    payload,
+                    source_filename=filename,
+                    worksheet_filter=worksheet_filter,
+                )
+            except Exception:
+                openpyxl_images = []
+        images = _merge_embedded_workbook_images(zip_images, openpyxl_images)
         if images:
             return images
 
