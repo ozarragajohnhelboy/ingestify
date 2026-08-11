@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import io
 import posixpath
-import re
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 from defusedxml.ElementTree import ParseError, fromstring as _xml_fromstring
 
+from app.text_chars import safe_filename_token
+
 _OOXML_EXTENSIONS = {".xlsx", ".xlsm", ".xltx", ".xltm"}
 _LEGACY_XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ZIP_SIGNATURE = b"PK\x03\x04"
-_SHEET_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _IMAGE_SIGNATURES: tuple[tuple[bytes, bytes, str, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", b"IEND\xaeB`\x82", "image/png", ".png"),
     (b"\xff\xd8\xff", b"\xff\xd9", "image/jpeg", ".jpg"),
@@ -34,8 +34,7 @@ class EmbeddedWorkbookImage:
 
 
 def _safe_sheet_token(sheet_name: str) -> str:
-    token = _SHEET_SAFE_RE.sub("_", str(sheet_name or "Sheet").strip())
-    return token.strip("._-") or "Sheet"
+    return safe_filename_token(sheet_name, fallback="Sheet")
 
 
 def _asset_filename(source_filename: str, sheet_name: str, index: int, extension: str) -> str:
@@ -61,6 +60,24 @@ def _content_type_for_extension(extension: str) -> str:
         ".wmf": "image/wmf",
     }
     return mapping.get(ext, "application/octet-stream")
+
+
+def _worksheet_name_key(name: str) -> str:
+    return str(name or "").strip().casefold()
+
+
+# Worksheets whose embedded images are not stored in tbl_deliv_assets.
+ASSET_IMAGE_SKIP_WORKSHEETS: frozenset[str] = frozenset(
+    {_worksheet_name_key("Peak Summary")}
+)
+
+
+def _is_asset_image_skip_worksheet(sheet_name: str) -> bool:
+    return _worksheet_name_key(sheet_name) in ASSET_IMAGE_SKIP_WORKSHEETS
+
+
+def _asset_eligible_workbook_images(images: list[EmbeddedWorkbookImage]) -> list[EmbeddedWorkbookImage]:
+    return [image for image in images if not _is_asset_image_skip_worksheet(image.sheet_name)]
 
 
 def _normalize_worksheet_filter(worksheet_names: list[str] | None) -> set[str] | None:
@@ -506,13 +523,15 @@ def extract_workbook_embedded_images(
                 openpyxl_images = []
         images = _merge_embedded_workbook_images(zip_images, openpyxl_images)
         if images:
-            return images
+            return _asset_eligible_workbook_images(images)
 
     if is_legacy_xls or (ext == ".xls" and not is_zip):
-        return _extract_legacy_xls_images(
-            payload,
-            source_filename=filename,
-            worksheet_filter=worksheet_filter,
+        return _asset_eligible_workbook_images(
+            _extract_legacy_xls_images(
+                payload,
+                source_filename=filename,
+                worksheet_filter=worksheet_filter,
+            )
         )
 
     return []

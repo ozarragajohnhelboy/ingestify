@@ -1,3 +1,5 @@
+import { toSearchableToken } from "./textChars.js";
+
 export const FLOW_SLOT_ORDER = ["NL", "NT", "WL", "WT", "EL", "ET", "SL", "ST"];
 
 export const SLOT_LAYOUT = {
@@ -171,7 +173,7 @@ export function isFlowCompareSkipType(typeName) {
   const raw = String(typeName || "").trim();
   if (!raw) return true;
   if (FLOW_COMPARE_SKIP_TYPES.has(raw)) return true;
-  const searchable = raw.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const searchable = toSearchableToken(raw);
   if (/\b(?:peds?|pedestrian)\b/.test(searchable)) return true;
   if (/\bothers?\b/.test(searchable)) return true;
   if (/\btotals?\b/.test(searchable)) return true;
@@ -527,7 +529,7 @@ export function detectFlowType(fileName) {
   const token = parseVehicleTypeTokenFromFileName(fileName);
   if (token) return token;
 
-  const searchable = String(fileName || "").toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const searchable = toSearchableToken(fileName);
   const classMatch = searchable.match(/\bclass\s+(\d{1,2})\b/);
   if (classMatch) {
     const n = parseInt(classMatch[1], 10);

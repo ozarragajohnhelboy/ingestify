@@ -40,18 +40,14 @@ def test_interval_start_for_db_passes_through_non_datetime() -> None:
 def test_deliverable_star_schema_stores_utc_interval_start(monkeypatch) -> None:
     """Deliverable DelivJobTrans.interval_start must use UTC tagging."""
     from decimal import Decimal
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
 
     from app.ingest.loaders import star_schema as star_mod
     from app.ingest.model.canonical import CanonicalDataset, Observation, StudyMetadata
+    from app.models.db import DelivJobTrans, DelivTransObject
 
     captured: list[datetime | None] = []
-
-    class _FakeStudy:
-        def __init__(self, **kwargs):
-            captured.append(kwargs.get("interval_start"))
-            self.job_txn_id = "00000000-0000-0000-0000-000000000001"
-            for key, value in kwargs.items():
-                setattr(self, key, value)
 
     class _FakeIngest:
         trans_id = "00000000-0000-0000-0000-000000000099"
@@ -64,6 +60,9 @@ def test_deliverable_star_schema_stores_utc_interval_start(monkeypatch) -> None:
             self.payload[key] = value
 
     class _FakeDb:
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
         def get(self, *_a, **_k):
             return None
 
@@ -72,6 +71,12 @@ def test_deliverable_star_schema_stores_utc_interval_start(monkeypatch) -> None:
 
         def flush(self):
             return None
+
+        def bulk_insert_mappings(self, model, mappings):
+            if model is DelivJobTrans:
+                for row in mappings:
+                    captured.append(row.get("interval_start"))
+            assert model in {DelivJobTrans, DelivTransObject}
 
         def scalars(self, *_a, **_k):
             class _Empty:
@@ -83,7 +88,6 @@ def test_deliverable_star_schema_stores_utc_interval_start(monkeypatch) -> None:
 
             return _Empty()
 
-    monkeypatch.setattr(star_mod, "DelivJobTrans", _FakeStudy)
     monkeypatch.setattr(star_mod, "DimJobTrans", lambda **kwargs: _FakeIngest())
     monkeypatch.setattr(star_mod, "_find_by_file_hash", lambda *_a, **_k: None)
     monkeypatch.setattr(star_mod, "ensure_deliv_proj_id", lambda *_a, **_k: None)
@@ -92,7 +96,7 @@ def test_deliverable_star_schema_stores_utc_interval_start(monkeypatch) -> None:
     monkeypatch.setattr(
         star_mod,
         "VehicleTypeResolver",
-        lambda *_a, **_k: type("R", (), {"resolve": lambda *a, **k: None})(),
+        lambda *_a, **_k: MagicMock(),
     )
     monkeypatch.setattr(
         star_mod,

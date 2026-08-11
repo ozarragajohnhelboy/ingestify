@@ -12,6 +12,7 @@ import { newRequestId } from "../lib/executeResumableUpload.js";
 import { startUploadConnectivityWatch, probeInternetConnectivity } from "../lib/connectivityProbe.js";
 import { friendlyTopLevelApiError } from "../lib/uploadErrors.js";
 import { buildDestinationPrefix, inferTrjProjectIdFromLocalFolder, isTrjIdInput, sanitizeTrjIdInput } from "../lib/uploadClassification.js";
+import { unicodeAlnumClass } from "../lib/textChars.js";
 import { TRJ_INGEST_ENGINE } from "../lib/featureFlags.js";
 import { useNetworkRetryCountdown } from "./useNetworkRetryCountdown.js";
 import { useRawUploadNetworkGate } from "./useUploadConnectivityGate.js";
@@ -50,7 +51,10 @@ function isHiddenTrjRootFolder(prefix) {
 }
 
 function extractProjectCodeFromTrjFolder(prefix) {
-  const match = String(prefix || "").match(/(?:^|[^A-Za-z0-9])([A-Za-z0-9]{2}-[A-Za-z0-9]{6})(?=$|[^A-Za-z0-9])/);
+  const alnum = unicodeAlnumClass("");
+  const match = String(prefix || "").match(
+    new RegExp(`(?:^|[^${alnum}])([${alnum}]{2}-[${alnum}]{6})(?=$|[^${alnum}])`, "u"),
+  );
   return match?.[1] || "";
 }
 

@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.rate_limit import limiter
 from app.services import deliverable_store
+from app.services.ad_identity import resolve_request_created_by
 
 router = APIRouter(prefix="/api/deliverable", tags=["deliverable"])
 settings = get_settings()
@@ -392,7 +393,7 @@ async def upload_deliverable_files(
         except json.JSONDecodeError:
             pass
 
-    created_by = getattr(request.state, "created_by", None)
+    created_by = resolve_request_created_by(request)
     try:
         registered = deliverable_store.plot_deliverable_files(
             db,

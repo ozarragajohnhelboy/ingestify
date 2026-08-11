@@ -1,4 +1,16 @@
 import { EXCEL_EXTENSIONS, GENERATED_FOLDERS, GENERATED_ROOT_PREFIX, MANUAL_COUNT_FOLDERS } from "./uploadConstants.js";
+import {
+  isAsciiIdentifierInput,
+  notFollowedByAlnum,
+  sanitizeAsciiIdentifierInput,
+  toSearchableToken,
+  unicodeAlnumClass,
+} from "./textChars.js";
+
+const ALNUM6 = unicodeAlnumClass("{6,}");
+const ALNUM1_5 = unicodeAlnumClass("{1,5}");
+const ALNUM_PLUS = unicodeAlnumClass("+");
+const NOT_ALNUM = notFollowedByAlnum();
 
 /** @typedef {{ file: File; relativePath: string }} FileItem */
 
@@ -54,7 +66,7 @@ export function isNumericProjectIdInput(value) {
 
 /** Keep letters, digits, and hyphens; uppercase letters while typing in the Project ID field. */
 export function sanitizeProjectIdInput(value) {
-  return String(value ?? "").replace(/[^A-Za-z0-9-]/g, "").toUpperCase();
+  return sanitizeAsciiIdentifierInput(value);
 }
 
 function padLocationId(value) {
@@ -126,7 +138,7 @@ export function parseDeliverableIdsFromFileName(fileName) {
         ),
     };
   }
-  const match = stem.match(/(\d{2}-[A-Za-z0-9]{6,})(?:-(\d{1,4}))?/i);
+  const match = stem.match(new RegExp(`(\\d{2}-${ALNUM6})(?:-(\\d{1,4}))?`, "iu"));
   if (match) {
     const projectId = match[1].toUpperCase();
     return {
@@ -148,12 +160,12 @@ export function parseDeliverableIdsFromFileName(fileName) {
 /** TRJ Project ID and Location / Custom ID: letters, numbers, and hyphens only. */
 export function isTrjIdInput(value) {
   const trimmed = String(value ?? "").trim();
-  return Boolean(trimmed) && isSafePathSegment(trimmed) && /^[A-Za-z0-9-]+$/.test(trimmed);
+  return Boolean(trimmed) && isSafePathSegment(trimmed) && isAsciiIdentifierInput(trimmed);
 }
 
-/** Uppercase letters and strip any special characters except hyphen for TRJ IDs. */
+/** Uppercase letters and strip disallowed characters except hyphen for TRJ IDs. */
 export function sanitizeTrjIdInput(value) {
-  return String(value ?? "").replace(/[^A-Za-z0-9-]/g, "").toUpperCase();
+  return sanitizeAsciiIdentifierInput(value);
 }
 
 export function parseProjectInput(value) {
@@ -188,7 +200,7 @@ export function buildBtDestinationPrefix(projectPathSegments) {
 
 export function isLocationsListExcel(fileName, ext) {
   if (!EXCEL_EXTENSIONS.has(ext)) return false;
-  const searchable = fileName.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const searchable = toSearchableToken(fileName);
   return /\blocations?\s*list\b/.test(searchable);
 }
 
@@ -359,7 +371,7 @@ export function extractProjectCodeFromFileName(fileName) {
   const digitMatch = text.match(/\d{2}-\d{6}(?!\d)/);
   if (digitMatch) return digitMatch[0].toUpperCase();
 
-  const alphaMatch = text.match(/\d{2}-[A-Za-z0-9]{6,}(?![A-Za-z0-9])/i);
+  const alphaMatch = text.match(new RegExp(`\\d{2}-${ALNUM6}${NOT_ALNUM}`, "iu"));
   return alphaMatch ? alphaMatch[0].toUpperCase() : null;
 }
 
@@ -370,9 +382,9 @@ export function extractProjectCodeFromFileName(fileName) {
  */
 export function extractMalformedProjectIdToken(text) {
   const value = String(text || "");
-  if (!value || /\d{2}-[A-Za-z0-9]{6,}/i.test(value)) return null;
+  if (!value || new RegExp(`\\d{2}-${ALNUM6}`, "iu").test(value)) return null;
 
-  const shortToken = value.match(/\b(\d{2}-[0-9A-Za-z]{1,5})(?![0-9A-Za-z])/i);
+  const shortToken = value.match(new RegExp(`\\b(\\d{2}-${ALNUM1_5})${NOT_ALNUM}`, "iu"));
   if (shortToken) return shortToken[1].toUpperCase();
 
   return null;
@@ -395,7 +407,7 @@ export function collectMalformedProjectIdHints(relativePath) {
 
   for (const segment of path.split("/").filter(Boolean)) {
     if (segment === fileName) continue;
-    if (/^(\d{2}-[A-Za-z0-9]{6,})(?:-[A-Za-z0-9]+)?$/i.test(segment)) continue;
+    if (new RegExp(`^(\\d{2}-${ALNUM6})(?:-${ALNUM_PLUS})?$`, "iu").test(segment)) continue;
     const segmentHint = extractMalformedProjectIdToken(segment);
     if (segmentHint) hints.add(segmentHint);
   }
@@ -443,7 +455,7 @@ export function extractProjectCodeFromPath(relativePath) {
     // Folder names like 26-120066ALT / 26-120066-Manual still resolve to YY-NNNNNN.
     const digit = segment.match(/^(\d{2}-\d{6})(?!\d)/i);
     if (digit) return digit[1].toUpperCase();
-    const exact = segment.match(/^(\d{2}-[A-Za-z0-9]{6,})(?:-[A-Za-z0-9]+)?$/i);
+    const exact = segment.match(new RegExp(`^(\\d{2}-${ALNUM6})(?:-${ALNUM_PLUS})?$`, "iu"));
     if (exact) return exact[1].toUpperCase();
   }
   return null;
@@ -466,7 +478,7 @@ export function normalizeTypedProjectBase(typedProjectId) {
   // Prefer YY-NNNNNN core (26-380034NYS / 26-430064-001 → 26-380034 / 26-430064).
   const digitBase = normalized.match(/^(\d{2}-\d{6})/);
   if (digitBase) return digitBase[1];
-  const baseMatch = normalized.match(/^(\d{2}-[A-Z0-9]{6,})/);
+  const baseMatch = normalized.match(new RegExp(`^(\\d{2}-${ALNUM6})`, "u"));
   return baseMatch ? baseMatch[1] : normalized;
 }
 
@@ -584,7 +596,7 @@ export function inferDominantManualCountProject(items) {
 
 export function classifyFileItem(item) {
   const fileName = getBaseName(item.relativePath);
-  const searchableName = fileName.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const searchableName = toSearchableToken(fileName);
   const ext = getExtension(fileName);
 
   if (isLocationsListExcel(fileName, ext)) {

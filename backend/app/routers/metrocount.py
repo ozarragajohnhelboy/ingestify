@@ -21,6 +21,7 @@ from app.metrocount.mc_parse import (
 )
 from app.rate_limit import limiter
 from app.services import job_trans_store
+from app.services.ad_identity import resolve_request_created_by
 
 router = APIRouter(prefix="/api/metrocount", tags=["metrocount"])
 settings = get_settings()
@@ -275,7 +276,7 @@ async def process_txt_files_bulk(
         payloads.append(outcome)
 
     correlation_id = getattr(request.state, "correlation_id", "unknown")
-    created_by = getattr(request.state, "created_by", None)
+    created_by = resolve_request_created_by(request)
     runtime = getattr(request.app.state, "ingestify_runtime", None)
 
     processed_rows: list[dict[str, Any]] = list(rejected)

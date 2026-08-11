@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -10,11 +9,10 @@ from pydantic import BaseModel, Field
 from app.config import get_settings
 from app.rate_limit import limiter
 from app.services.gcs_client import get_gcs_client
+from app.text_chars import is_custom_id
 
 router = APIRouter(prefix="/api/gcs", tags=["gcs"])
 logger = logging.getLogger(__name__)
-
-_CUSTOM_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]+$")
 
 _rl = get_settings()
 _RL_GCS_BROWSE = f"{_rl.rate_limit_gcs_browse_per_min}/minute"
@@ -327,7 +325,7 @@ def resolve_custom_id(
     Only **direct** children of each project folder are considered (same layout as the emulator).
     """
     cid = custom_id.strip()
-    if not _CUSTOM_ID_PATTERN.fullmatch(cid):
+    if not is_custom_id(cid):
         raise HTTPException(
             status_code=400,
             detail="Custom id may only contain letters, digits, dot, underscore, and hyphen.",

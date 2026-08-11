@@ -5,8 +5,10 @@ from __future__ import annotations
 import functools
 import logging
 import re
+from typing import Any
 
 from app.services.ad_client import lookup_ad_user
+from app.text_chars import normalize_created_by
 
 logger = logging.getLogger(__name__)
 
@@ -47,18 +49,39 @@ def display_name_from_ad_record(record: dict | None) -> str | None:
     for key in ("display_name", "displayName", "cn"):
         value = record.get(key)
         if value is not None:
-            text = str(value).strip()
+            text = normalize_created_by(str(value))
             if text:
                 return text
 
     given = str(record.get("givenName") or record.get("given_name") or "").strip()
     surname = str(record.get("sn") or record.get("surname") or "").strip()
     if given and surname:
-        return f"{given} {surname}"
+        return normalize_created_by(f"{given} {surname}")
     if given:
-        return given
+        return normalize_created_by(given)
 
     return None
+
+
+def resolve_request_created_by(request: Any) -> str | None:
+    """
+    Authenticated display name for DB created_by on plot/ingest requests.
+
+    Prefers request.state.created_by (JWT name / LDAP displayName), then JWT
+    profile fields. Never strips Unicode letters.
+    """
+    direct = normalize_created_by(getattr(request.state, "created_by", None))
+    if direct:
+        return direct
+
+    user_info = getattr(request.state, "user_info", None) or {}
+    if isinstance(user_info, dict):
+        for key in ("name", "display_name", "created_by"):
+            value = normalize_created_by(user_info.get(key))
+            if value:
+                return value
+
+    return normalize_created_by(getattr(request.state, "sam_account_name", None))
 
 
 @functools.lru_cache(maxsize=512)

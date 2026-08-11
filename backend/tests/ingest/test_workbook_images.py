@@ -86,33 +86,42 @@ def _tiny_png() -> bytes:
     )
 
 
-def _workbook_with_sheet_images() -> bytes:
+def _workbook_with_sheet_images(sheet_names: tuple[str, ...] = ("Day 1", "Data")) -> bytes:
     """Build a minimal OOXML workbook with embedded images (no Pillow/openpyxl Image)."""
     png = _tiny_png()
-    sheet_names = ("Day 1", "Data")
-    workbook_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    sheet_tags = "\n".join(
+        f'    <sheet name="{name}" sheetId="{index}" r:id="rId{index}"/>'
+        for index, name in enumerate(sheet_names, start=1)
+    )
+    workbook_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets>
-    <sheet name="Day 1" sheetId="1" r:id="rId1"/>
-    <sheet name="Data" sheetId="2" r:id="rId2"/>
+{sheet_tags}
   </sheets>
 </workbook>"""
     workbook_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
-</Relationships>"""
-    content_types = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+""" + "\n".join(
+        f'  <Relationship Id="rId{index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{index}.xml"/>'
+        for index in range(1, len(sheet_names) + 1)
+    ) + "\n</Relationships>"
+    worksheet_overrides = "\n".join(
+        f'  <Override PartName="/xl/worksheets/sheet{index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        for index in range(1, len(sheet_names) + 1)
+    )
+    drawing_overrides = "\n".join(
+        f'  <Override PartName="/xl/drawings/drawing{index}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>'
+        for index in range(1, len(sheet_names) + 1)
+    )
+    content_types = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Default Extension="png" ContentType="image/png"/>
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
-  <Override PartName="/xl/drawings/drawing2.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
+{worksheet_overrides}
+{drawing_overrides}
 </Types>"""
     root_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -230,6 +239,34 @@ def test_extract_workbook_embedded_images_per_worksheet() -> None:
     assert sheets == {"Day 1", "Data"}
     assert all(image.extension == ".png" for image in images)
     assert all(image.payload for image in images)
+
+
+def test_extract_workbook_embedded_images_skips_asset_blacklisted_sheets() -> None:
+    payload = _workbook_with_sheet_images(("Peak Summary", "Data"))
+    images = extract_workbook_embedded_images("report.xlsx", payload)
+    assert len(images) == 1
+    assert images[0].sheet_name == "Data"
+
+
+def test_asset_image_skip_helpers_are_case_insensitive() -> None:
+    from app.ingest.workbook_images import (
+        ASSET_IMAGE_SKIP_WORKSHEETS,
+        EmbeddedWorkbookImage,
+        _asset_eligible_workbook_images,
+        _is_asset_image_skip_worksheet,
+        _worksheet_name_key,
+    )
+
+    assert _worksheet_name_key(" Peak Summary ") in ASSET_IMAGE_SKIP_WORKSHEETS
+    assert _is_asset_image_skip_worksheet("peak summary") is True
+    assert _is_asset_image_skip_worksheet("Data") is False
+    kept = _asset_eligible_workbook_images(
+        [
+            EmbeddedWorkbookImage("Peak Summary", 1, "a.png", b"1", "image/png", ".png"),
+            EmbeddedWorkbookImage("Data", 1, "b.png", b"2", "image/png", ".png"),
+        ]
+    )
+    assert [image.sheet_name for image in kept] == ["Data"]
 
 
 def test_embedded_image_hash_is_unique_per_sheet() -> None:

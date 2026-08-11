@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from app.text_chars import alnum_only_upper
+
 _TRJ_SEED: list[dict] = [
     {
         "type_code": f"FHWA{n}",
@@ -217,7 +219,7 @@ _PAREN_RE = re.compile(r"\([^)]*\)")
 
 
 def _norm_type_key(value: str | None) -> str:
-    return re.sub(r"[^A-Z0-9]+", "", str(value or "").upper())
+    return alnum_only_upper(value)
 
 
 def _bt_alias_to_type_code() -> dict[str, str]:

@@ -17,6 +17,7 @@
 
 import { detectFlowType, normalizeLocIndex, parseVehicleTypeTokenFromFileName } from "./flowCompareCore.js";
 import { displayUploadFileName } from "./uploadHistory.js";
+import { toSearchableToken } from "./textChars.js";
 
 const SKIP_FOLDER_NAMES = new Set([
   "csv",
@@ -88,7 +89,7 @@ export function isLikelyVehicleTypeFolder(folderName, fileName) {
   const folderType = detectFlowType(folder);
   if (folderType && folderType === detected) return true;
 
-  const searchable = folder.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const searchable = toSearchableToken(folder);
   if (detected === "Peds" && /\bpeds?\b/.test(searchable)) return true;
   if (detected === "Others" && /\bothers?\b/.test(searchable)) return true;
   if (detected.toLowerCase() === folder.toLowerCase()) return true;

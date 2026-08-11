@@ -15,6 +15,11 @@ def test_validate_trj_identifier_accepts_long_alphanumeric_hyphen_id() -> None:
     )
 
 
+def test_validate_trj_identifier_rejects_enye_in_typed_id() -> None:
+    with pytest.raises(ValueError, match="letters, numbers, and hyphens"):
+        validate_trj_identifier("caña-123", "Project ID")
+
+
 def test_validate_trj_identifier_rejects_other_special_characters() -> None:
     with pytest.raises(ValueError, match="letters, numbers, and hyphens"):
         validate_trj_identifier("ABC_123", "Project ID")
