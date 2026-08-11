@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.models.db import DimLoc, DimVehicleType
 from app.services.job_trans_store import ensure_project
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
+from app.text_chars import is_ascii_movement_or_direction, is_pure_ascii
 
 if TYPE_CHECKING:
     from app.ingest.model.canonical import Observation
@@ -265,7 +266,7 @@ def _entry_exit_lookup(normalized: str) -> tuple[str | None, str | None]:
 def movement_token_from_text(value: str | None) -> str | None:
     """Normalize NB / Northbound / NBL / E2L2 labels to a movement token."""
     text = str(value or "").strip()
-    if not text:
+    if not text or not is_ascii_movement_or_direction(text):
         return None
     upper = text.upper()
     # Composites like "EB IN" — return the approach token only.
@@ -425,6 +426,10 @@ def resolve_obs_movement(obs: "Observation") -> str | None:
 
 def sync_obs_movement(obs: "Observation") -> None:
     """Normalize movement for downstream validation without dropping flow direction."""
+    if obs.movement and not is_ascii_movement_or_direction(str(obs.movement)):
+        obs.movement = None
+    if obs.direction and not is_ascii_movement_or_direction(str(obs.direction)):
+        obs.direction = None
     resolved = resolve_obs_movement(obs)
     if not resolved:
         return

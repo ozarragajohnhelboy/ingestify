@@ -25,6 +25,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from app.config import get_settings
+from app.text_chars import normalize_created_by
 
 logger = logging.getLogger(__name__)
 
@@ -97,9 +98,9 @@ class JwtAuthMiddleware(BaseHTTPMiddleware):
                 headers={"X-Request-ID": cid},
             )
 
-        username   = payload.get("username", "")
-        name       = payload.get("name", username)
-        email      = payload.get("email", "")
+        username   = normalize_created_by(payload.get("username")) or ""
+        name       = normalize_created_by(payload.get("name")) or username
+        email      = normalize_created_by(payload.get("email")) or ""
 
         request.state.remote_user       = username
         request.state.sam_account_name  = username

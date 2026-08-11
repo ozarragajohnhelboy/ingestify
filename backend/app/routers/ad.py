@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from app.services.ad_client import lookup_ad_user
+from app.services.ad_identity import resolve_request_created_by
 
 router = APIRouter(prefix="/api/ad", tags=["ad"])
 
@@ -17,7 +18,7 @@ def get_current_ad_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Not authenticated.")
 
     sam        = getattr(request.state, "sam_account_name", None) or ""
-    created_by = getattr(request.state, "created_by", None)
+    created_by = resolve_request_created_by(request)
     user_info  = getattr(request.state, "user_info", {}) or {}
     email      = user_info.get("email", "")
 

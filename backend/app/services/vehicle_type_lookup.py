@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.text_chars import collapse_non_alnum_to_dash
 from app.bt.bt_parse import (
     csv_type_code_for_folder,
     manual_count_folder_from_object_name,
@@ -71,7 +72,7 @@ def normalize_bt_type_code(raw: str | None) -> str | None:
         return None
     upper = text_value.upper()
     body = upper[3:] if upper.startswith("BT-") else upper
-    body = re.sub(r"[^A-Z0-9]+", "-", body).strip("-")
+    body = collapse_non_alnum_to_dash(body)
     if not body:
         return None
     code = f"BT-{body}"

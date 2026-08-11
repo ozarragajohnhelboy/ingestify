@@ -15,6 +15,7 @@ from app.services.ad_identity import (
     remote_user_from_proxy_headers,
     resolve_created_by_display_name,
 )
+from app.text_chars import normalize_created_by
 
 _AUTH_EXEMPT_PREFIXES = (
     "/health",
@@ -66,7 +67,7 @@ class ProxyAuthMiddleware(BaseHTTPMiddleware):
             )
 
         sam = normalize_sam_account_name(remote_user)
-        created_by = await asyncio.to_thread(resolve_created_by_display_name, remote_user)
+        created_by = normalize_created_by(await asyncio.to_thread(resolve_created_by_display_name, remote_user))
 
         request.state.remote_user = remote_user
         request.state.sam_account_name = sam or None

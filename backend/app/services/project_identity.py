@@ -3,18 +3,17 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from app.text_chars import project_code_legacy_pattern, project_code_pattern
+
 NO_PROJECT_ID = "NO_PROJ_ID"
 
 _TRJ_CODE_RE = re.compile(r"(?P<year>\d{4})-?\d{2}-?\d{2}[_-](?P<code>\d{6})")
-_PROJECT_CODE_RE = re.compile(
-    r"(?P<yy>\d{2})-(?P<code>[A-Za-z0-9]{6,})(?:-(?P<zone>[A-Za-z0-9]{1,4}))?",
-    re.IGNORECASE,
-)
+_PROJECT_CODE_RE = project_code_pattern()
 _DATETIME_TRJ_FILENAME_RE = re.compile(
     r"^\d{8}_\d{6}",
 )
 _CSV_TOTALS_RE = re.compile(
-    r"(?P<yy>\d{2})-(?P<code>[A-Za-z0-9]{6,}).*?(?:Totals|Total)[-_\s]*(?P<zone>[A-Za-z0-9]{1,4})",
+    rf"(?P<yy>\d{{2}})-(?P<code>[^\W_]{{6,}}).*?(?:Totals|Total)[-_\s]*(?P<zone>[^\W_]{{1,4}})",
     re.IGNORECASE,
 )
 
@@ -48,7 +47,7 @@ def parse_project_code(value: str | None) -> str | None:
         return f"{trj_match.group('year')[-2:]}-{trj_match.group('code')}"
 
     text = text.replace("\\", "/")
-    legacy = re.search(r"\b\d{2}-[A-Za-z0-9]{6,}\b", text, re.IGNORECASE)
+    legacy = project_code_legacy_pattern().search(text)
     if legacy:
         yy, code = legacy.group(0).split("-", 1)
         return f"{yy}-{code.upper()}"

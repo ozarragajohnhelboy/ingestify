@@ -11,6 +11,13 @@ from typing import Any
 
 from app.models.upload.records import UploadJobTrans
 from app.bt.bt_records import bt_row_to_upload, upload_to_bt_row
+from app.text_chars import (
+    collapse_non_alnum_to_dash,
+    count_cell_has_special_characters,
+    is_ascii_count_text,
+    is_ascii_movement_or_direction,
+    norm_ascii_header,
+)
 
 # ── job_trans_store.py ────────────────────────────────────────────────────────
 
@@ -478,6 +485,8 @@ def classify_count_cell(raw: Any) -> str:
     text = count_cell_text(raw)
     if not text:
         return "empty"
+    if not is_ascii_count_text(text):
+        return "invalid"
 
     try:
         val = float(text)
@@ -574,7 +583,7 @@ def _normalize_bt_type_code(raw: str | None) -> str | None:
         return None
     upper = text_value.upper()
     body = upper[3:] if upper.startswith("BT-") else upper
-    body = re.sub(r"[^A-Z0-9]+", "-", body).strip("-")
+    body = collapse_non_alnum_to_dash(body)
     if not body:
         return None
     return f"BT-{body}"[:_BT_TYPE_CODE_MAX_LEN]
@@ -606,7 +615,7 @@ def parse_vehicle_type_token_from_filename(filename: str) -> str | None:
 
 def canonical_manual_count_folder_from_token(token: str) -> str:
     """Normalize a filename or path folder segment to a manual_count_folder key."""
-    return re.sub(r"[^A-Z0-9]+", "-", token.strip().upper()).strip("-")
+    return collapse_non_alnum_to_dash(token.strip())
 
 
 def vehicle_type_code_from_filename_token(token: str) -> str | None:
@@ -734,6 +743,8 @@ def build_merged_manual_count_row(
     for idx, header in enumerate(headers):
         key = (header or "").strip().upper()
         if idx == 0 or not key:
+            continue
+        if not is_ascii_movement_or_direction(key):
             continue
         if key not in indices_by_header:
             unique_movements.append(key)
@@ -890,9 +901,6 @@ def iter_manual_count_csv_cells(
     return cells
 
 
-_SPECIAL_CHAR_RE = re.compile(r"[^0-9A-Za-z\s]")
-
-
 def find_non_numeric_count_cells(file_bytes: bytes) -> list[dict[str, Any]]:
     """Count cells that are not numbers, split into special-character and text values.
 
@@ -923,7 +931,7 @@ def find_non_numeric_count_cells(file_bytes: bytes) -> list[dict[str, Any]]:
                 "time": time_str,
                 "column": movement_key,
                 "value": text,
-                "kind": "special_characters" if _SPECIAL_CHAR_RE.search(text) else "non_numeric",
+                "kind": "special_characters" if count_cell_has_special_characters(text) else "non_numeric",
             }
         )
     return issues
@@ -1104,7 +1112,7 @@ def clean_cell(value: Any) -> str:
 
 
 def norm_header(value: Any) -> str:
-    return re.sub(r"[^a-z0-9#]", "", clean_cell(value).lower())
+    return norm_ascii_header(clean_cell(value))
 
 
 def field_for_header(value: Any) -> str:

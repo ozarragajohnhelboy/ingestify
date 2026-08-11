@@ -15,6 +15,7 @@ source =
     app/deliverable/prn_movement
     app/count_data/transformers
     app/ingest/numeric
+    app/ingest/loaders/star_schema
 
 [report]
 fail_under = 87
@@ -36,3 +37,4 @@ include =
     app/deliverable/prn_movement.py
     app/count_data/transformers.py
     app/ingest/numeric.py
+    app/ingest/loaders/star_schema.py
