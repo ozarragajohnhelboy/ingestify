@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Generator
+import json
+from collections.abc import Callable, Generator
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import create_engine
@@ -13,6 +15,15 @@ from app.config import get_settings
 
 class Base(DeclarativeBase):
     pass
+
+
+def json_dumps_db(value: Any, *, default: Callable[..., str] = str, **kwargs: Any) -> str:
+    """Serialize JSON for PostgreSQL jsonb bound params.
+
+    Uses UTF-8 literals instead of \\uXXXX escapes so SQL_ASCII databases accept
+    Unicode in filenames and labels stored in jsonb payloads.
+    """
+    return json.dumps(value, default=default, ensure_ascii=False, **kwargs)
 
 
 def _running_in_container() -> bool:

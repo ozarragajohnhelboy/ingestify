@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from app.config import get_settings
+from app.db import json_dumps_db
 from app.db_asyncpg import sqlalchemy_url_to_asyncpg_dsn
 from app.services import rust_ingest_bridge
 from app.trj.ingestify.copy_models import TblJobTransCopy, TblTransObject
@@ -25,7 +26,7 @@ def _json_or_passthrough(value: Any) -> str | None:
         return None
     if isinstance(value, str):
         return value
-    return json.dumps(value, default=str)
+    return json_dumps_db(value)
 
 
 def _object_payload(child: TblTransObject) -> dict[str, Any]:

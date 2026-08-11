@@ -10,6 +10,8 @@ from typing import Any
 
 import asyncpg
 
+from app.db import json_dumps_db
+
 _JSONB_COLUMNS: dict[str, frozenset[str]] = {
     "dim_job_trans": frozenset({"payload"}),
     "dim_loc": frozenset({"payload"}),
@@ -39,9 +41,9 @@ def _coerce(value: Any, col: str, table: str) -> Any:
     if value is None:
         return None
     if col in _JSONB_COLUMNS.get(table, frozenset()) and isinstance(value, (dict, list)):
-        return json.dumps(value, default=str)
+        return json_dumps_db(value)
     if col in _TEXT_JSON_COLUMNS.get(table, frozenset()) and isinstance(value, (dict, list)):
-        return json.dumps(value, default=str)
+        return json_dumps_db(value)
     if isinstance(value, Decimal):
         return float(value)
     if isinstance(value, (datetime, date)):

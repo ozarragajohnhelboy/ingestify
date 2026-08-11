@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.db import json_dumps_db
 from app.models.db import DimJobTrans, DimLoc, DimProj, DimZone, JobTrans
 from app.services.project_identity import parse_project_code
 from app.metrocount.mc_trans_object import insert_metrocount_trans_objects
@@ -247,7 +248,7 @@ def _text_storage_value(value) -> str | None:
     if isinstance(value, str):
         return value
     if isinstance(value, (dict, list)):
-        return json.dumps(value, default=str)
+        return json_dumps_db(value)
     return str(value)
 
 
@@ -1279,12 +1280,12 @@ def _bt_row_mapping(
         "end_frame": prepared.get("end_frame"),
         "entry_name": prepared.get("entry_name"),
         "exit_name": prepared.get("exit_name"),
-        "types": json.dumps(row_types) if row_types else None,
+        "types": json_dumps_db(row_types) if row_types else None,
         "interval_start": prepared.get("interval_start"),
         "movement": prepared.get("movement")
         or _bt_movement_fallback(prepared.get("entry_name"), prepared.get("exit_name")),
         "count_value": prepared.get("count_value"),
-        "payload": json.dumps(prepared.get("payload"), default=str) if prepared.get("payload") else None,
+        "payload": json_dumps_db(prepared.get("payload")) if prepared.get("payload") else None,
         "created_by": created_by,
     }
 

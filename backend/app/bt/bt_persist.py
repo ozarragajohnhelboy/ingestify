@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.config import get_settings
-from app.db import get_engine
+from app.db import get_engine, json_dumps_db
 from app.bt.bt_paths import logical_plot_object_name, normalize_plot_object_name
 from app.bt.bt_kmz import parse_kmz_or_kml_bytes, tmc_placemarks
 from app.bt.bt_parse import (
@@ -452,7 +452,7 @@ def _ensure_dim_loc_location_index(
         payload_body.setdefault("source", "locations_list")
         if source_file:
             payload_body.setdefault("source_file", source_file)
-        params["payload"] = json.dumps(payload_body, default=str)
+        params["payload"] = json_dumps_db(payload_body)
 
     conn.execute(
         text(f"INSERT INTO dim_loc ({', '.join(cols)}) VALUES ({', '.join(vals)})"),  # nosemgrep: avoid-sqlalchemy-text -- SQL fragments/identifiers are code-defined constants; values use bound params.
@@ -740,7 +740,7 @@ def _dim_loc_update_sets(
             "source": "locations_list",
             "source_file": source_file,
         }
-        params["payload"] = json.dumps(payload_body, default=str)
+        params["payload"] = json_dumps_db(payload_body)
         sets.append("payload = COALESCE(payload, '{}'::jsonb) || CAST(:payload AS jsonb)")
     return sets, params
 
@@ -827,7 +827,7 @@ def _update_dim_job_trans_source(
             "trans_id": trans_id,
             "proj_id": proj_id,
             "file_name": file_name,
-            "payload": json.dumps(dim_payload, default=str),
+            "payload": json_dumps_db(dim_payload),
             "created_by": created_by,
         },
     )
@@ -864,7 +864,7 @@ def _insert_dim_job_trans_source(
             "trans_id": trans_id,
             "proj_id": proj_id,
             "file_name": file_name,
-            "payload": json.dumps(dim_payload, default=str),
+            "payload": json_dumps_db(dim_payload),
             "created_by": created_by,
         },
     )
@@ -1073,7 +1073,7 @@ def plot_locations_list(
                     conn,
                     proj_id,
                     loc_num,
-                    json.dumps(locations_result_payload(result), default=str),
+                    json_dumps_db(locations_result_payload(result)),
                 )
                 meta_inserted += 1
 

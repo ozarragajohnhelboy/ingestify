@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.db import json_dumps_db
 from app.models.db import DimLoc, DimVehicleType
 from app.services.job_trans_store import ensure_project
 from app.services.vehicle_type_seed import ensure_vehicle_types_ready
@@ -710,7 +711,7 @@ def interval_payload(*, worksheet: str | None, observations: list[Observation]) 
     if safe_gap_values:
         payload["safe_gap_time_seconds"] = safe_gap_values[0]
 
-    return json.dumps(payload, default=str) if payload else None
+    return json_dumps_db(payload) if payload else None
 
 
 def fact_fields_from_observation(
