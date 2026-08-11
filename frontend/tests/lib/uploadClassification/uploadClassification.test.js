@@ -480,6 +480,12 @@ describe("classify and generated upload plans", () => {
     expect(classifyFileItem({ relativePath: "root/unknown-token.csv" }).folder).toBe(
       "Supporting-files"
     );
+    expect(classifyFileItem({ relativePath: "root/site e-scooter.csv" }).folder).toBe(
+      "Manual-counts/E-scooter"
+    );
+    expect(classifyFileItem({ relativePath: "root/golf cart counts.csv" }).folder).toBe(
+      "Manual-counts/Golf-cart"
+    );
   });
 
   it("builds generated and BT upload plans", () => {
@@ -511,6 +517,10 @@ describe("classify and generated upload plans", () => {
     expect(groups[0].ext).toBe(".csv");
     expect(groups[0].count).toBe(2);
     expect(groups.some((g) => g.ext === "(no extension)")).toBe(true);
+    const nested = groupUploadedByExtension([
+      { filename: "folder/one.csv", relativePath: "pick/root/folder/one.csv" },
+    ]);
+    expect(nested[0].files[0].sourceFolder).toBe("pick/root/folder");
   });
 });
 

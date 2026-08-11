@@ -20,7 +20,9 @@ class _FakeRuntime:
 
 
 @pytest.fixture
-def push_client() -> TestClient:
+def push_client(monkeypatch) -> TestClient:
+    # Tests replay push envelopes locally; JWT verification is opt-in via env.
+    monkeypatch.setattr("app.gcs_events.router.verify_pubsub_push_request", lambda _request: None)
     app.state.ingestify_runtime = _FakeRuntime()
     app.state.ingestify_startup_error = None
     return TestClient(app)
