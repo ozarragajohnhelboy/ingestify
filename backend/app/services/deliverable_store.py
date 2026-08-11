@@ -945,6 +945,7 @@ def plot_deliverable_files(
     file_overrides: list[dict[str, Any]] | None = None,
     parent_trans_id: str | None = None,
     fallback_as_supporting_file: bool | None = None,
+    allow_duplicate_reingest: bool = False,
     **_ignored: Any,
 ) -> list[dict[str, Any]]:
     if not files:
@@ -1043,6 +1044,7 @@ def plot_deliverable_files(
                 location_index=resolved_location,
                 movement_override=file_movement,
                 extractor_hints=hints,
+                allow_duplicate_reingest=allow_duplicate_reingest,
             )
             row = result.as_dict()
             if result.ok:

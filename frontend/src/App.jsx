@@ -424,7 +424,9 @@ export default function App() {
       {u.isDeliverableUpload && u.showDuplicateConfirm && (
         <DeliverableDuplicateConfirmModal
           files={u.duplicateFiles}
+          newFileCount={u.duplicateNewFileCount}
           onConfirm={u.onConfirmDuplicateUpload}
+          onSkipDuplicates={u.onSkipDuplicateUpload}
           onCancel={u.onCancelDuplicateUpload}
           d={u.d}
           theme={u.theme}

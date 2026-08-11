@@ -46,6 +46,92 @@ def test_pipeline_run_short_circuits_loaded_duplicate(monkeypatch) -> None:
     assert result.fact_count == 42
 
 
+def test_pipeline_run_can_reingest_when_duplicate_override_enabled(monkeypatch) -> None:
+    existing = MagicMock()
+    existing.trans_id = uuid.uuid4()
+
+    monkeypatch.setattr(
+        "app.ingest.pipeline._find_by_file_hash",
+        lambda _db, _file_hash: existing,
+    )
+    monkeypatch.setattr("app.ingest.pipeline._payload_status", lambda _row: "LOADED")
+
+    pipeline = IngestPipeline(readers=ReaderRegistry(), extractors=ExtractorRegistry())
+
+    def fail_read(*_args, **_kwargs):
+        raise ValueError("forced read path")
+
+    pipeline.read = fail_read
+
+    db = MagicMock()
+    result = pipeline.run(
+        db,
+        filename="manual.csv",
+        payload=b"date,time,direction,class,count\n6/10/2025,7:00,NBL,2,8\n",
+        project_code="PRJ-9",
+        created_by="tester",
+        allow_duplicate_reingest=True,
+    )
+
+    assert result.ok is False
+    assert "forced read path" in str(result.error)
+    assert result.etl_status is None
+
+
+def test_load_canonical_dataset_can_reingest_duplicate_hash(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.ingest.loaders import star_schema as star_mod
+
+    existing = MagicMock()
+    existing.trans_id = uuid.uuid4()
+
+    monkeypatch.setattr(star_mod, "_find_by_file_hash", lambda _db, _hash: existing)
+    monkeypatch.setattr(star_mod, "_payload_status", lambda _row: "LOADED")
+    monkeypatch.setattr(star_mod, "ensure_deliv_proj_id", lambda *_args, **_kwargs: uuid.uuid4())
+    monkeypatch.setattr(star_mod, "ensure_deliv_loc_id", lambda *_args, **_kwargs: uuid.uuid4())
+    monkeypatch.setattr(star_mod, "resolve_deliv_location_index", lambda **_kwargs: "001")
+    monkeypatch.setattr(star_mod, "VehicleTypeResolver", lambda *_args, **_kwargs: MagicMock())
+
+    db = MagicMock()
+    dataset = MagicMock()
+    dataset.metadata = MagicMock(
+        project_id="26-360169",
+        station_id=None,
+        intersection_int_id=None,
+        node_id=None,
+        segment_id=None,
+        location_on=None,
+        city=None,
+        location_from=None,
+        location_to=None,
+        borough_code=None,
+        latitude=None,
+        longitude=None,
+        deliverable_type="Bikes and Peds",
+        worksheet=None,
+        extras={},
+        interval_min=15,
+    )
+    dataset.extractor_id = "nycdot_bikes_ebikes_grid"
+    dataset.source_format = "excel"
+    dataset.observations = []
+
+    result = star_mod.load_canonical_dataset(
+        db,
+        dataset=dataset,
+        filename="sample.xlsx",
+        file_hash="abc123",
+        file_size=10,
+        created_by="tester",
+        allow_duplicate_reingest=True,
+    )
+
+    assert result["status"] == "loaded"
+    assert result["status"] != "duplicate"
+    db.add.assert_called()
+
+
 def test_manual_template_config_extractor() -> None:
     csv = (
         "Project ID:,PRJ-9,,,,,\n"

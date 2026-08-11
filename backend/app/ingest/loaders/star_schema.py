@@ -76,9 +76,10 @@ def load_canonical_dataset(
     created_by: str | None,
     project_code: str | None = None,
     location_index: str | None = None,
+    allow_duplicate_reingest: bool = False,
 ) -> dict[str, Any]:
     normalized_hash = str(file_hash or "").strip().lower()
-    existing = _find_by_file_hash(db, normalized_hash)
+    existing = None if allow_duplicate_reingest else _find_by_file_hash(db, normalized_hash)
     meta = dataset.metadata
     resolved_project = project_code or meta.project_id
     actor = created_by or "system"
