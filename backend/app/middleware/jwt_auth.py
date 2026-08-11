@@ -25,7 +25,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from app.config import get_settings
-from app.text_chars import normalize_created_by
+from app.text_chars import normalize_created_by, safe_http_header_value
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +116,9 @@ class JwtAuthMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         response.headers["X-Request-ID"] = cid
         if name:
-            response.headers["X-Created-By"] = name
+            header = safe_http_header_value(name)
+            if header:
+                response.headers["X-Created-By"] = header
         return response
 
     @staticmethod

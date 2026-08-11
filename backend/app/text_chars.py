@@ -147,3 +147,33 @@ def normalize_created_by(value: str | None) -> str | None:
     """Trim whitespace only — preserve Unicode letters (e.g. ñ) for DB created_by."""
     text = str(value or "").strip()
     return text or None
+
+
+def decode_text_bytes(payload: bytes) -> str:
+    """Decode uploaded text: UTF-8 first, ISO-8859-1 fallback (common in tube-count exports)."""
+    try:
+        return payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload.decode("latin-1")
+
+
+def validate_text_upload_bytes(payload: bytes) -> None:
+    """Reject binary uploads; accept UTF-8 and ISO-8859-1 text (e.g. ñ as 0xF1)."""
+    if b"\x00" in payload:
+        raise ValueError("Binary/corrupt TXT is not supported")
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError:
+        payload.decode("latin-1")
+
+
+def safe_http_header_value(text: str | None) -> str | None:
+    """Ensure a value is safe for HTTP response headers (latin-1; ñ is OK)."""
+    value = normalize_created_by(text)
+    if not value:
+        return None
+    try:
+        value.encode("latin-1")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("latin-1", errors="replace").decode("latin-1")

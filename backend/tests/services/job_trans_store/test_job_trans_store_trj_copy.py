@@ -12,15 +12,22 @@ from app.services import job_trans_store
 from app.services.trans_object_store import trans_object_mappings_from_rows, type_tokens
 
 
+def _copy_buffer_text(buffer: io.BytesIO | io.StringIO) -> str:
+    data = buffer.getvalue()
+    if isinstance(data, bytes):
+        return data.decode("utf-8")
+    return data
+
+
 class _Cursor:
     def __init__(self) -> None:
         self.sql = ""
         self.data = ""
         self.closed = False
 
-    def copy_expert(self, sql: str, buffer: io.StringIO) -> None:
+    def copy_expert(self, sql: str, buffer: io.BytesIO | io.StringIO) -> None:
         self.sql = sql
-        self.data = buffer.getvalue()
+        self.data = _copy_buffer_text(buffer)
 
     def close(self) -> None:
         self.closed = True
@@ -156,7 +163,7 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
         "id": uuid.uuid4(),
         "trans_id": trans_id,
         "loc_id": None,
-        "created_by": "tester",
+        "created_by": "José Niño",
         "zone_index": 1,
         "trajectory_index": 2,
         "sequence_index": 3,
@@ -195,7 +202,7 @@ def test_insert_trj_with_copy_streams_postgres_csv() -> None:
     assert len(row) == 14
     assert row[1] == str(trans_id)
     assert row[2] == ""
-    assert row[3] == "tester"
+    assert row[3] == "José Niño"
     assert row[9] == "2"
     assert row[12] == "2026-01-02T03:04:05"
     assert row[13] == '{"keep": "value"}'

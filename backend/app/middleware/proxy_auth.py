@@ -15,7 +15,7 @@ from app.services.ad_identity import (
     remote_user_from_proxy_headers,
     resolve_created_by_display_name,
 )
-from app.text_chars import normalize_created_by
+from app.text_chars import normalize_created_by, safe_http_header_value
 
 _AUTH_EXEMPT_PREFIXES = (
     "/health",
@@ -76,7 +76,9 @@ class ProxyAuthMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         response.headers["X-Request-ID"] = cid
         if created_by:
-            response.headers["X-Created-By"] = created_by
+            header = safe_http_header_value(created_by)
+            if header:
+                response.headers["X-Created-By"] = header
         return response
 
     @staticmethod

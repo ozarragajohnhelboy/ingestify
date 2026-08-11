@@ -65,6 +65,7 @@ def get_engine():
     connect_args = {}
     if database_url.startswith("postgresql+psycopg2://"):
         connect_args["connect_timeout"] = 10
+        connect_args["client_encoding"] = "utf8"
         has_options_in_url = "options=" in database_url.lower()
         if not has_options_in_url:
             schema = (settings.db_schema or "").strip() or "public"

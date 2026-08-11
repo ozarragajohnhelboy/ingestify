@@ -41,7 +41,7 @@ from app.services.ad_identity import (
     normalize_sam_account_name,
     resolve_created_by_display_name,
 )
-from app.text_chars import normalize_created_by
+from app.text_chars import normalize_created_by, safe_http_header_value
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +168,9 @@ class PurePythonNtlmMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         response.headers["X-Request-ID"] = cid
         if created_by:
-            response.headers["X-Created-By"] = created_by
+            header = safe_http_header_value(created_by)
+            if header:
+                response.headers["X-Created-By"] = header
         if set_session_cookie:
             response.set_cookie(
                 key=_SESSION_COOKIE,

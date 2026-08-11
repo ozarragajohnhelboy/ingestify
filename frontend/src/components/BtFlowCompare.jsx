@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BtFlowCompareMap, { FlowCompareHelp } from "./BtFlowCompareMap.jsx";
 import { fetchAllFlowState, saveAllFlowState } from "../api/ops.js";
 import { buildAllFlowStatePayload, hydrateAllFlowState, iteratePairAdjKey } from "../lib/allFlowState.js";
+import { sanitizeSignedDigitsInput } from "../lib/textChars.js";
 import {
   activePeriodsForRange,
   bearingDeg,
@@ -448,8 +449,7 @@ function IterateSection({ title, slotA, slotB, rows, labelA, labelB, locCodeA, l
   }`;
 
   const setLoc = (rowKey, side, raw) => {
-    const digits = String(raw ?? "").replace(/[^\d-]/g, "");
-    setAdj((prev) => ({ ...prev, [`${rowKey}:${side}`]: digits }));
+    setAdj((prev) => ({ ...prev, [`${rowKey}:${side}`]: sanitizeSignedDigitsInput(raw) }));
   };
   const locVal = (rowKey, side) => {
     const raw = adj[`${rowKey}:${side}`];
@@ -1314,7 +1314,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   ]);
 
   const handleIterateLocChange = useCallback((pairKey, section, minutesKey, side, raw) => {
-    const digits = String(raw ?? "").replace(/[^\d-]/g, "");
+    const digits = sanitizeSignedDigitsInput(raw);
     setIterateAdjByPairKey((prev) => {
       const prevPair = prev[pairKey] || {};
       const prevSec = prevPair[section] || {};

@@ -26,6 +26,33 @@ export function sanitizeFilenameTokenInput(value, extra = "") {
     .toLocaleUpperCase();
 }
 
+/** Unicode letters, digits, hyphen — typed project / location / TRJ IDs in forms. */
+export function sanitizeUnicodeIdentifierInput(value, extra = "") {
+  return sanitizeFilenameTokenInput(value, extra);
+}
+
+export function isUnicodeIdentifierInput(value, extra = "") {
+  return isFilenameTokenInput(value, extra);
+}
+
+/** Digits only (optional leading minus for signed integers). */
+export function sanitizeDigitsInput(value) {
+  return String(value ?? "").replace(/\D/g, "");
+}
+
+export function sanitizeSignedDigitsInput(value) {
+  const text = String(value ?? "");
+  const negative = text.trimStart().startsWith("-");
+  const digits = sanitizeDigitsInput(text);
+  if (!digits) return negative ? "-" : "";
+  return negative ? `-${digits}` : digits;
+}
+
+export function isDigitsInput(value) {
+  const trimmed = String(value ?? "").trim();
+  return Boolean(trimmed) && /^\d+$/.test(trimmed);
+}
+
 export function isFilenameTokenInput(value, extra = "") {
   const trimmed = String(value ?? "").trim();
   if (!trimmed) return false;
@@ -48,14 +75,14 @@ export function isAsciiIdentifierInput(value, extra = "") {
   return new RegExp(`^[A-Za-z0-9${escaped}-]+$`).test(trimmed);
 }
 
-/** @deprecated Use sanitizeAsciiIdentifierInput or sanitizeFilenameTokenInput explicitly. */
+/** @deprecated Use sanitizeUnicodeIdentifierInput, sanitizeAsciiIdentifierInput, or sanitizeFilenameTokenInput. */
 export function sanitizeIdentifierInput(value, extra = "") {
-  return sanitizeAsciiIdentifierInput(value, extra);
+  return sanitizeUnicodeIdentifierInput(value, extra);
 }
 
-/** @deprecated Use isAsciiIdentifierInput or isFilenameTokenInput explicitly. */
+/** @deprecated Use isUnicodeIdentifierInput, isAsciiIdentifierInput, or isFilenameTokenInput. */
 export function isIdentifierInput(value, extra = "") {
-  return isAsciiIdentifierInput(value, extra);
+  return isUnicodeIdentifierInput(value, extra);
 }
 
 /** Lowercase token for fuzzy folder/filename matching; keeps Unicode letters. */

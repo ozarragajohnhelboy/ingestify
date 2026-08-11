@@ -26,6 +26,7 @@ from app.services.trans_object_store import (
     insert_trans_object_mappings,
     type_tokens,
 )
+from app.services.pg_copy_buffer import build_pg_copy_csv_buffer
 from app.services.vehicle_type_lookup import VehicleTypeResolver
 
 
@@ -972,10 +973,8 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
 
     for start in range(0, len(mappings), _TRJ_COPY_INSERT_CHUNK_SIZE):
         chunk = mappings[start : start + _TRJ_COPY_INSERT_CHUNK_SIZE]
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in chunk:
-            writer.writerow(
+        buffer = build_pg_copy_csv_buffer(
+            [
                 [
                     str(row["id"]),
                     str(row["trans_id"]),
@@ -992,8 +991,9 @@ def _insert_trj_with_copy(db: Session, mappings: list[dict]) -> int:
                     _datetime_copy_value(row.get("interval_start")),
                     _text_copy_value(row.get("payload")),
                 ]
-            )
-        buffer.seek(0)
+                for row in chunk
+            ]
+        )
 
         cursor = raw_conn.cursor()
         try:
@@ -1153,11 +1153,8 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
     tbl_mappings = _mc_tbl_job_trans_mappings(mappings)
     for start in range(0, len(tbl_mappings), _MC_COPY_INSERT_CHUNK_SIZE):
         chunk = tbl_mappings[start : start + _MC_COPY_INSERT_CHUNK_SIZE]
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in chunk:
-            interval_start = row.get("interval_start")
-            writer.writerow(
+        buffer = build_pg_copy_csv_buffer(
+            [
                 [
                     str(row["id"]),
                     str(row["trans_id"]),
@@ -1168,8 +1165,10 @@ def _insert_mc_with_copy(db: Session, mappings: list[dict]) -> int:
                     row.get("lane") if row.get("lane") is not None else "",
                     _text_copy_value(row.get("payload")),
                 ]
-            )
-        buffer.seek(0)
+                for row in chunk
+                for interval_start in [row.get("interval_start")]
+            ]
+        )
 
         cursor = raw_conn.cursor()
         try:
@@ -1333,11 +1332,8 @@ def _insert_bt_with_copy(target: Any, batch: list[dict[str, Any]]) -> int:
     inserted = 0
     for start in range(0, len(batch), _BT_COPY_INSERT_CHUNK_SIZE):
         chunk = batch[start : start + _BT_COPY_INSERT_CHUNK_SIZE]
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in chunk:
-            interval_start = row.get("interval_start")
-            writer.writerow(
+        buffer = build_pg_copy_csv_buffer(
+            [
                 [
                     str(row["id"]),
                     str(row["trans_id"]),
@@ -1349,8 +1345,10 @@ def _insert_bt_with_copy(target: Any, batch: list[dict[str, Any]]) -> int:
                     interval_start.isoformat() if interval_start else "",
                     row.get("payload") or "",
                 ]
-            )
-        buffer.seek(0)
+                for row in chunk
+                for interval_start in [row.get("interval_start")]
+            ]
+        )
         cursor = raw_conn.cursor()
         try:
             if not hasattr(cursor, "copy_expert"):

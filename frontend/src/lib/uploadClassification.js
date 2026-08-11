@@ -1,8 +1,8 @@
 import { EXCEL_EXTENSIONS, GENERATED_FOLDERS, GENERATED_ROOT_PREFIX, MANUAL_COUNT_FOLDERS } from "./uploadConstants.js";
 import {
-  isAsciiIdentifierInput,
+  isUnicodeIdentifierInput,
   notFollowedByAlnum,
-  sanitizeAsciiIdentifierInput,
+  sanitizeUnicodeIdentifierInput,
   toSearchableToken,
   unicodeAlnumClass,
 } from "./textChars.js";
@@ -57,16 +57,16 @@ export function isNumericProjectIdInput(value) {
   const parts = trimmed.split("-");
   if (parts.length < 2) return false;
   if (!/^\d{2}$/.test(parts[0])) return false;
-  if (!/^[A-Za-z0-9]{6,}$/i.test(parts[1])) return false;
+  if (!new RegExp(`^${unicodeAlnumClass("{6,}")}$`, "iu").test(parts[1])) return false;
   for (let i = 2; i < parts.length; i++) {
-    if (!parts[i] || !/^[A-Za-z0-9]+$/i.test(parts[i])) return false;
+    if (!parts[i] || !new RegExp(`^${unicodeAlnumClass("+")}$`, "iu").test(parts[i])) return false;
   }
   return true;
 }
 
-/** Keep letters, digits, and hyphens; uppercase letters while typing in the Project ID field. */
+/** Keep Unicode letters, digits, and hyphens; uppercase while typing in the Project ID field. */
 export function sanitizeProjectIdInput(value) {
-  return sanitizeAsciiIdentifierInput(value);
+  return sanitizeUnicodeIdentifierInput(value);
 }
 
 function padLocationId(value) {
@@ -157,15 +157,15 @@ export function parseDeliverableIdsFromFileName(fileName) {
   };
 }
 
-/** TRJ Project ID and Location / Custom ID: letters, numbers, and hyphens only. */
+/** TRJ Project ID and Location / Custom ID: Unicode letters, numbers, and hyphens. */
 export function isTrjIdInput(value) {
   const trimmed = String(value ?? "").trim();
-  return Boolean(trimmed) && isSafePathSegment(trimmed) && isAsciiIdentifierInput(trimmed);
+  return Boolean(trimmed) && isSafePathSegment(trimmed) && isUnicodeIdentifierInput(trimmed);
 }
 
-/** Uppercase letters and strip disallowed characters except hyphen for TRJ IDs. */
+/** Uppercase and strip disallowed characters except hyphen for TRJ / location IDs. */
 export function sanitizeTrjIdInput(value) {
-  return sanitizeAsciiIdentifierInput(value);
+  return sanitizeUnicodeIdentifierInput(value);
 }
 
 export function parseProjectInput(value) {
