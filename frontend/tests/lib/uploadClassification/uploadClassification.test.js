@@ -58,6 +58,10 @@ describe("parseDeliverableIdsFromFileName", () => {
         "26-120066-001 Country Hallow Dr West & W Waters Ave_CR 584_FDOT.xlsx",
       ),
     ).toEqual({ projectId: "26-120066", locationId: "001" });
+    expect(parseDeliverableIdsFromFileName("25-360169 - 162042 Weekend.xlsx")).toEqual({
+      projectId: "25-360169",
+      locationId: "162042",
+    });
   });
 
   it("returns project only when location suffix is absent", () => {

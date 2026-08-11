@@ -53,7 +53,8 @@ import {
   animateProgressToFull,
   createPhasedProgressReporter,
   createUploadPhaseState,
-  phasesFromBytes,
+  phasesFromNetworkUploadBytes,
+  startServerWaitProgress,
 } from "../lib/uploadProgress.js";
 
 /** Base client timeout for study-type detect — scaled up for large NYCDOT templates. */
@@ -799,6 +800,8 @@ export function useDeliverableUpload({
             phases,
           }));
 
+      let stopServerWait = null;
+
       try {
         if (!tasks.length) {
           if (reportProgress) {
@@ -826,7 +829,7 @@ export function useDeliverableUpload({
         }
 
         if (reportProgress) {
-          reporter({ reading: 100, parsing: 72, writing: 0 });
+          reporter({ reading: 100, parsing: 48, writing: 0 });
         } else {
           setUploadProgress({ done: 0, total: totalOutcomeCount, phase: "parsing" });
         }
@@ -869,11 +872,16 @@ export function useDeliverableUpload({
             onUploadProgress: reportProgress
               ? ({ loaded, total }) => {
                   const byteTotal = total || totalBytes || 1;
-                  reporter(phasesFromBytes(loaded, byteTotal));
+                  reporter(phasesFromNetworkUploadBytes(loaded, byteTotal));
+                  if (loaded >= byteTotal && !stopServerWait) {
+                    reporter({ reading: 100, parsing: 100, writing: 0 });
+                    stopServerWait = startServerWaitProgress(reporter);
+                  }
                 }
               : undefined,
           }
         );
+        stopServerWait?.();
 
         const uploadedRegistered = (uploadResult.registered || []).filter((row) => row.ok !== false);
         const registered = [...skippedDuplicates, ...uploadedRegistered];
@@ -913,14 +921,15 @@ export function useDeliverableUpload({
           });
         }
       } catch (err) {
+        stopServerWait?.();
         const { summary, technical } = friendlyTopLevelApiError(err, requestId);
         setBannerAlert({
           summary: `Upload failed. ${summary}`,
           technical,
         });
+        setUploadProgress(null);
       } finally {
         setLoading(false);
-        // Keep the last progress frame briefly; caller clears after results render.
       }
     },
     [fileItems.length, fallbackAsSupportingFile]
@@ -1250,7 +1259,7 @@ export function useDeliverableUpload({
       } finally {
         uploadBusyRef.current = false;
         setLoading(false);
-        setUploadProgress(null);
+        window.setTimeout(() => setUploadProgress(null), 500);
       }
     },
     [autoDetectStudyType, canUpload, continueAfterDuplicateCheck, fileItems, uploadLimits]
@@ -1288,7 +1297,7 @@ export function useDeliverableUpload({
       .finally(() => {
         uploadBusyRef.current = false;
         setLoading(false);
-        setUploadProgress(null);
+        window.setTimeout(() => setUploadProgress(null), 500);
       });
   }, [continueAfterDuplicateCheck, onUpload]);
 

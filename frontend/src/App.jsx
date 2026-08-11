@@ -329,7 +329,7 @@ export default function App() {
   const showUploadProgressPanel =
     Boolean(u.networkInterruptionActive ?? u.networkRetryActive ?? u.metrocountNetworkIssueActive)
     || (
-      u.loading
+      (u.loading || (useSegmentedUploadProgress && Boolean(u.uploadProgress?.total > 0)))
       && (u.isTrjUpload || Boolean(u.uploadProgress?.total > 0))
     );
   const uploadProgressPanel = showUploadProgressPanel ? (

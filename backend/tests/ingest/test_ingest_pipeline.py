@@ -576,6 +576,7 @@ def test_nycdot_bikes_ebikes_grid_detects_and_extracts() -> None:
     assert dataset.metadata.deliverable_type == "Bikes and Peds"
     assert dataset.metadata.segment_id == "72566"
     assert dataset.row_count > 0
+    assert {o.movement for o in dataset.observations} == {"1", "2", "3", "4"}
     classes = {o.vehicle_class for o in dataset.observations}
     assert any("Bicycles" in c for c in classes)
     assert any("E-Bikes" in c for c in classes)
@@ -626,6 +627,38 @@ def test_nycdot_bikes_ebikes_grid_two_dir_legs_with_segment_headers() -> None:
     dataset = adapter.extract(full_wb, project_hint="25-360169")
     assert dataset.row_count > 0
     assert {o.movement for o in dataset.observations} == {"123", "133"}
+
+
+def test_nycdot_bikes_ebikes_grid_ignores_column_total_header_row() -> None:
+    from datetime import time
+
+    from openpyxl import Workbook
+
+    from app.ingest.extractors.adapters.nycdot_grid import NycdotBikesEbikesGridAdapter
+    from app.ingest.readers import ExcelReader
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "162042 Weekend"
+    ws.append(["Start Date:", "9/13/2025"])
+    ws.append(["Start Time:", time(7, 0)])
+    for _ in range(22):
+        ws.append([])
+    ws.append([None, None, "DIR", None, 1, 2, 3, 4, 5, 6])
+    ws.append(["From", "To", "Class", "Sub-Class", 10, 12, 3, 25, 20, 7])
+    ws.append([time(7, 0), time(7, 15), "Bicycles", "Spandex", 1, 0, 0, 0, 0, 0])
+    ws.append([None, None, None, "Streetwear", 1, 0, 0, 0, 0, 0])
+    ws.append([None, None, "E-Bikes", "E- Spandex", 0, 1, 0, 0, 0, 0])
+    ws.append([None, None, "PEDS", "Walker", 0, 0, 1, 0, 0, 0])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    payload = buf.getvalue()
+
+    full_wb = ExcelReader().read("25-360169 - 162042 Weekend.xlsx", payload)
+    dataset = NycdotBikesEbikesGridAdapter().extract(full_wb, project_hint="25-360169")
+    assert {o.movement for o in dataset.observations} == {"1", "2", "3", "4", "5", "6"}
+    assert sum(int(o.value) for o in dataset.observations if o.movement == "1") == 2
 
 
 def test_detect_hint_miss_suggests_nearest_usable_parser(monkeypatch) -> None:

@@ -63,6 +63,19 @@ function padLocationId(value) {
   return String(Number.parseInt(digits, 10)).padStart(3, "0");
 }
 
+function escapeRegex(value) {
+  return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseLocationIdAdjacentToProject(stem, projectId) {
+  const text = String(stem || "").trim();
+  const project = String(projectId || "").trim();
+  if (!text || !project) return "";
+  const re = new RegExp(`${escapeRegex(project)}\\s*[-_\\s]+(\\d{1,8})(?!\\d)`, "i");
+  const match = text.match(re);
+  return match ? padLocationId(match[1]) : "";
+}
+
 /** Location index from deliverable filename when not attached to a project code. */
 function parseLocationIdFromDeliverableStem(stem) {
   const text = String(stem || "").trim();
@@ -71,7 +84,7 @@ function parseLocationIdFromDeliverableStem(stem) {
   const bracket = text.match(/\[(\d{1,3})\]/);
   if (bracket) return padLocationId(bracket[1]);
 
-  const dashMatches = [...text.matchAll(/-\s*(\d{1,3})(?!\d)/g)];
+  const dashMatches = [...text.matchAll(/(?:^|[^\d])-\s*(\d{1,8})(?!\d)/g)];
   if (dashMatches.length) {
     return padLocationId(dashMatches[dashMatches.length - 1][1]);
   }
@@ -87,18 +100,28 @@ export function parseDeliverableIdsFromFileName(fileName) {
   const stem = getBaseName(String(fileName || "")).replace(/\.[^.]+$/i, "");
   const digitMatch = stem.match(/(\d{2}-\d{6})(?:-(\d{1,4}))?(?!\d)/i);
   if (digitMatch) {
+    const projectId = digitMatch[1].toUpperCase();
     return {
-      projectId: digitMatch[1].toUpperCase(),
+      projectId,
       locationId: digitMatch[2]
         ? padLocationId(digitMatch[2])
-        : parseLocationIdFromDeliverableStem(stem),
+        : (
+          parseLocationIdAdjacentToProject(stem, projectId)
+          || parseLocationIdFromDeliverableStem(stem)
+        ),
     };
   }
   const match = stem.match(/(\d{2}-[A-Za-z0-9]{6,})(?:-(\d{1,4}))?/i);
   if (match) {
+    const projectId = match[1].toUpperCase();
     return {
-      projectId: match[1].toUpperCase(),
-      locationId: match[2] ? padLocationId(match[2]) : parseLocationIdFromDeliverableStem(stem),
+      projectId,
+      locationId: match[2]
+        ? padLocationId(match[2])
+        : (
+          parseLocationIdAdjacentToProject(stem, projectId)
+          || parseLocationIdFromDeliverableStem(stem)
+        ),
     };
   }
   return {
