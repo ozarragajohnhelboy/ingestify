@@ -556,7 +556,7 @@ function PinMarker({
                         : "bg-blue-600 text-white hover:bg-blue-700"
                     }`}
                   >
-                    View Close Map
+                    Road Map View
                   </button>
                 </div>
               )}

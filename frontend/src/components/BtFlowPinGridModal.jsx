@@ -957,7 +957,7 @@ export function BtFlowPinGridModal({
             </h2>
             {locLabel ? (
               <p className={`mt-0.5 text-[11px] ${d ? "text-slate-400" : "text-slate-500"}`}>
-                Loc {locLabel} · close map
+                Loc {locLabel} · road map view
               </p>
             ) : null}
           </div>
@@ -989,12 +989,12 @@ export function BtFlowPinGridModal({
                   : "text-slate-600 hover:bg-slate-100"
             }`}
           >
-            Close Map
+            Road Map View
           </button>
           <button
             type="button"
             disabled={!hasArrows}
-            title={hasArrows ? undefined : "Plot at least one arrow on the close map first"}
+            title={hasArrows ? undefined : "Plot at least one arrow on the road map view first"}
             onClick={() => {
               if (!hasArrows) return;
               // Snapshot camera before leaving the map so reopen/restore stays exact.
