@@ -31,7 +31,7 @@ export async function fetchBtAllFlow(projectId) {
   return data;
 }
 
-/** Saved All Flow layout (pins / arrows / renames / slot overrides) for a project. */
+/** Saved All Flow layout from dim_loc.payload (pins / arrows / renames / slot overrides). */
 export async function fetchAllFlowState(projectId, signal) {
   const { data } = await api.get("/ops/all-flow-state", {
     params: { project_id: projectId },
@@ -41,7 +41,7 @@ export async function fetchAllFlowState(projectId, signal) {
   return data;
 }
 
-/** Persist All Flow layout; also writes pin lat/lng back into dim_loc.payload. */
+/** Persist All Flow layout into each location's dim_loc.payload. */
 export async function saveAllFlowState(projectId, state, { modifiedBy } = {}) {
   const { data } = await api.put("/ops/all-flow-state", {
     project_id: projectId,

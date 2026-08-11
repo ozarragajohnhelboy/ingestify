@@ -11,7 +11,7 @@ from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.db import get_engine
-from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state, writeback_pin_coords_to_dim_loc
+from app.bt.bt_all_flow_state import load_all_flow_state, upsert_all_flow_state
 from app.bt.bt_data_visual import get_data_visual_series
 from app.bt.bt_paths import is_bt_flowed_csv_path, normalize_plot_object_name
 from app.count_data.lookups import normalize_location_index, location_index_lookup_values
@@ -1064,7 +1064,7 @@ def _resolve_proj_row(conn: Any, project_code: str) -> Any:
 
 @router.get("/all-flow-state", response_model=AllFlowStateResponse)
 def get_all_flow_state(project_id: str) -> AllFlowStateResponse:
-    """Load saved All Flow layout (pins, arrows, renames, slot overrides) for a project."""
+    """Load saved All Flow layout from dim_loc.payload (per location)."""
     project_code = str(project_id or "").strip()
     if not project_code:
         raise HTTPException(status_code=400, detail="project_id is required.")
@@ -1082,7 +1082,7 @@ def get_all_flow_state(project_id: str) -> AllFlowStateResponse:
 
 @router.put("/all-flow-state", response_model=AllFlowStatePutResponse)
 def put_all_flow_state(body: AllFlowStatePutRequest) -> AllFlowStatePutResponse:
-    """Upsert All Flow layout into tbl_proj_details and write pin coords back to dim_loc.payload."""
+    """Upsert All Flow layout into each matching dim_loc.payload (not tbl_proj_details)."""
     project_code = str(body.project_id or "").strip()
     if not project_code:
         raise HTTPException(status_code=400, detail="project_id is required.")
@@ -1096,16 +1096,11 @@ def put_all_flow_state(body: AllFlowStatePutRequest) -> AllFlowStatePutResponse:
     with engine.begin() as conn:
         project_row = _resolve_proj_row(conn, project_code)
         proj_id = str(project_row[0])
-        stored = upsert_all_flow_state(
+        stored, dim_updated = upsert_all_flow_state(
             conn,
             proj_id=proj_id,
             state=body.state,
             modified_by=(body.modified_by or None),
-        )
-        dim_updated = writeback_pin_coords_to_dim_loc(
-            conn,
-            proj_id=proj_id,
-            pins=stored.get("pins") if isinstance(stored.get("pins"), list) else [],
         )
 
     return AllFlowStatePutResponse(

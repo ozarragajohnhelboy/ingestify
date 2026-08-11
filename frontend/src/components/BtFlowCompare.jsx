@@ -705,6 +705,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   const [layoutReady, setLayoutReady] = useState(false);
   const skipNextSaveRef = useRef(true);
   const skipApplyPinDataRef = useRef(false);
+  /** Allow persisting an empty pin list (explicit Clear) without the open-race wipe. */
+  const allowEmptySaveRef = useRef(false);
   const saveTimerRef = useRef(null);
   const releasedPinCodesRef = useRef([]);
   const mapPinsRef = useRef([]);
@@ -919,6 +921,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
     setSaveStatus("");
     skipNextSaveRef.current = true;
     skipApplyPinDataRef.current = false;
+    allowEmptySaveRef.current = false;
     syncReleasedPinCodes([]);
     locationScopeRef.current = null;
     clearUndoStack();
@@ -1179,6 +1182,8 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
         releasedPinCodes: [...releasedPinCodesRef.current],
       });
     }
+    allowEmptySaveRef.current = true;
+    setHydratedFromDb(false);
     setMapPins([]);
     setCells({});
     setNodeSlots({});
@@ -1263,8 +1268,12 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
   useEffect(() => {
     if (!open || !projectId) return undefined;
     if (skipNextSaveRef.current) return undefined;
+    // Opening clears pins before KMZ auto-pin / hydrate finishes — never persist
+    // that empty snapshot or reopen loses Exact Location pins.
+    if (!mapPins.length && !allowEmptySaveRef.current) return undefined;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(async () => {
+      if (!mapPins.length && !allowEmptySaveRef.current) return;
       const payload = buildAllFlowStatePayload({
         pins: mapPins,
         labels,
@@ -1287,6 +1296,7 @@ export function BtFlowCompareModal({ open, onClose, result, projectId, theme, d,
       setSaveStatus("saving");
       try {
         await saveAllFlowState(projectId, payload);
+        allowEmptySaveRef.current = false;
         setSaveStatus("saved");
       } catch {
         setSaveStatus("error");

@@ -1587,6 +1587,8 @@ export default function BtFlowCompareMap({
   /** Baseline coords from saved KMZ payload and/or geocode. */
   const geocodeCoordsByKeyRef = useRef({});
   const pendingAutoPinAllRef = useRef(false);
+  /** Fit once to hydrated pins after the Google Map instance exists. */
+  const hydratedFitDoneRef = useRef(false);
   const projectLocationsRef = useRef([]);
   const pinsRef = useRef(pins);
   const skipAutoPinAllRef = useRef(skipAutoPinAll);
@@ -2328,16 +2330,21 @@ export default function BtFlowCompareMap({
           return;
         }
         setSelectedLocationKey(ALL_LOCATIONS_KEY);
-        const skipAuto = skipAutoPinAllRef.current;
-        pendingAutoPinAllRef.current = !skipAuto;
-        // After a saved layout hydrate, fit to the user's pin positions — not the
-        // raw KMZ/geocode coords (those can differ after pin moves).
+        // Only skip KMZ auto-pin when hydrated pins are actually present.
+        // skipAutoPinAll=true with empty pins left the map at DEFAULT_MAP_CENTER
+        // (no markers visible) after reopen.
         const savedPinCoords = (pinsRef.current || [])
           .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
           .map((p) => ({ lat: p.lat, lng: p.lng }));
-        if (skipAuto && savedPinCoords.length) {
+        const skipAuto = Boolean(skipAutoPinAllRef.current && savedPinCoords.length);
+        pendingAutoPinAllRef.current = !skipAuto;
+        // After a saved layout hydrate, fit to the user's pin positions — not the
+        // raw KMZ/geocode coords (those can differ after pin moves).
+        if (skipAuto) {
+          // Don't mark fit done yet — map instance may not exist; hydrated fit effect retries.
           fitMapToCoordsRef.current?.(savedPinCoords);
         } else {
+          hydratedFitDoneRef.current = false;
           fitMapToCoordsRef.current?.(scopeCoords);
         }
       } catch (err) {
@@ -2405,6 +2412,39 @@ export default function BtFlowCompareMap({
     resolveCoordForKey,
     findPinForLocationKey,
     collectAllLocationOverlapGroups,
+    autoPinAllLocations,
+  ]);
+
+  // Hydrated reopen: pins exist off-screen at DEFAULT_MAP_CENTER until fit runs.
+  // Retry fit once the map instance is ready (locations fetch may finish first).
+  useEffect(() => {
+    if (!skipAutoPinAll || !map) return;
+    const coords = (pins || [])
+      .filter((p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng))
+      .map((p) => ({ lat: p.lat, lng: p.lng }));
+    if (!coords.length) {
+      // Flag said "hydrated" but no pins — fall back to KMZ auto-pin.
+      if (
+        selectedLocationKey === ALL_LOCATIONS_KEY
+        && projectLocations.length
+        && projectLocations.some((loc) => resolveCoordForKey(locationRowKey(loc)))
+      ) {
+        window.requestAnimationFrame(() => autoPinAllLocations());
+      }
+      return;
+    }
+    if (hydratedFitDoneRef.current) return;
+    hydratedFitDoneRef.current = true;
+    window.requestAnimationFrame(() => fitMapToCoords(coords));
+    window.setTimeout(() => fitMapToCoords(coords), 150);
+  }, [
+    skipAutoPinAll,
+    map,
+    pins,
+    selectedLocationKey,
+    projectLocations,
+    resolveCoordForKey,
+    fitMapToCoords,
     autoPinAllLocations,
   ]);
 
