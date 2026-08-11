@@ -290,6 +290,7 @@ export function useDeliverableUpload({
   const detectAbortRef = useRef(null);
   const uploadBusyRef = useRef(false);
   const pendingUploadRef = useRef(null);
+  const awaitingDuplicateConfirmRef = useRef(false);
 
   const supportsDirectoryPicker = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
   const autoDetectStudyType = DELIVERABLE_AUTODETECT_STUDY_TYPE_ENABLED;
@@ -1078,6 +1079,7 @@ export function useDeliverableUpload({
     async (forceDuplicateUpload = false) => {
       const force = forceDuplicateUpload === true;
       if ((!force && !canUpload) || uploadBusyRef.current) return;
+      awaitingDuplicateConfirmRef.current = false;
 
       if (!autoDetectStudyType && fileItems.some((item) => !itemHasStudyType(item))) {
         setBannerAlert({
@@ -1209,6 +1211,7 @@ export function useDeliverableUpload({
             reportProgress({ reading: 100, parsing: 18, writing: 0 });
 
             if (duplicateTasks.length > 0) {
+              awaitingDuplicateConfirmRef.current = true;
               pendingUploadRef.current = {
                 tasks,
                 skipped,
@@ -1227,6 +1230,9 @@ export function useDeliverableUpload({
                   ),
                 }))
               );
+              // Stop active progress immediately while the duplicate modal is on-screen.
+              setLoading(false);
+              setUploadProgress(null);
               setShowDuplicateConfirm(true);
               return;
             }
@@ -1258,6 +1264,7 @@ export function useDeliverableUpload({
         });
       } finally {
         uploadBusyRef.current = false;
+        if (awaitingDuplicateConfirmRef.current) return;
         setLoading(false);
         window.setTimeout(() => setUploadProgress(null), 500);
       }
@@ -1267,6 +1274,7 @@ export function useDeliverableUpload({
 
   const onConfirmDuplicateUpload = useCallback(() => {
     const pending = pendingUploadRef.current;
+    awaitingDuplicateConfirmRef.current = false;
     setShowDuplicateConfirm(false);
     pendingUploadRef.current = null;
     if (!pending) {
@@ -1282,9 +1290,13 @@ export function useDeliverableUpload({
       setUploadProgress,
       pending.totalBytes || 1
     );
+    const confirmRequestId = newRequestId();
     reportProgress({ reading: 100, parsing: 20, writing: 0 });
     void continueAfterDuplicateCheck({
-      ...pending,
+      tasks: pending.tasks,
+      skipped: pending.skipped,
+      totalBytes: pending.totalBytes,
+      requestId: confirmRequestId,
       reportProgress,
       includeDuplicates: true,
     })
@@ -1302,9 +1314,12 @@ export function useDeliverableUpload({
   }, [continueAfterDuplicateCheck, onUpload]);
 
   const onCancelDuplicateUpload = useCallback(() => {
+    awaitingDuplicateConfirmRef.current = false;
     setShowDuplicateConfirm(false);
     setDuplicateFiles([]);
     pendingUploadRef.current = null;
+    setLoading(false);
+    setUploadProgress(null);
   }, []);
 
   return {

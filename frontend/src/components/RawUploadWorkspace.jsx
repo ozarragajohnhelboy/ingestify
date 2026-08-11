@@ -718,7 +718,7 @@ export default function RawUploadWorkspace({
                               ) : item.detectStatus === "pending" ? (
                                 <p className={`mt-1 text-[11px] ${u.theme.textMuted}`}>
                                   {u.autoDetectStudyType
-                                    ? "Ready — file type checked on upload"
+                                    ? "Ready for upload"
                                     : item.studyTypeId
                                       ? "Ready — study type verified on upload"
                                       : "Waiting for study type…"}

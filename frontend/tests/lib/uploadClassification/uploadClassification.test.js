@@ -99,6 +99,22 @@ describe("parseDeliverableIdsFromFileName", () => {
       projectId: "",
       locationId: "005",
     });
+    expect(parseDeliverableIdsFromFileName("32333E1.PRN")).toEqual({
+      projectId: "",
+      locationId: "32333",
+    });
+    expect(parseDeliverableIdsFromFileName("19284N.prn")).toEqual({
+      projectId: "",
+      locationId: "19284",
+    });
+    expect(parseDeliverableIdsFromFileName("19284.prn")).toEqual({
+      projectId: "",
+      locationId: "19284",
+    });
+    expect(parseDeliverableIdsFromFileName("311000284.prn")).toEqual({
+      projectId: "",
+      locationId: "311000284",
+    });
   });
 
   it("does not confuse street numbers with location id when dash suffix exists", () => {

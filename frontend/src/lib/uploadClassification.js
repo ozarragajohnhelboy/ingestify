@@ -76,10 +76,25 @@ function parseLocationIdAdjacentToProject(stem, projectId) {
   return match ? padLocationId(match[1]) : "";
 }
 
+function parseCompactPrnLocationId(stem) {
+  const text = String(stem || "").trim().toUpperCase();
+  if (!text) return "";
+  // Compact PRN names keep the full leading numeric site token:
+  // "19284N.prn" -> 19284, "311000284.prn" -> 311000284, "32333E1.prn" -> 32333.
+  const compactWithDirection = text.match(/^(\d+)([NSEW])B?\d*$/);
+  if (compactWithDirection) return padLocationId(compactWithDirection[1]);
+  const bareNumeric = text.match(/^(\d+)$/);
+  if (bareNumeric) return padLocationId(bareNumeric[1]);
+  return "";
+}
+
 /** Location index from deliverable filename when not attached to a project code. */
 function parseLocationIdFromDeliverableStem(stem) {
   const text = String(stem || "").trim();
   if (!text) return "";
+
+  const prnCompact = parseCompactPrnLocationId(text);
+  if (prnCompact) return prnCompact;
 
   const bracket = text.match(/\[(\d{1,3})\]/);
   if (bracket) return padLocationId(bracket[1]);
