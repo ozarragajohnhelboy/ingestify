@@ -10,6 +10,7 @@ from typing import BinaryIO
 
 import cbor2
 
+from app.db import json_dumps_db
 from app.models.upload.records import UploadJobTrans
 from app.trj.trj_records import trj_row_to_upload, upload_to_trj_row
 
@@ -222,7 +223,7 @@ def _text_storage_value(value) -> str | None:
     if isinstance(value, str):
         return value
     if isinstance(value, (dict, list)):
-        return json.dumps(value, default=str)
+        return json_dumps_db(value)
     return str(value)
 
 

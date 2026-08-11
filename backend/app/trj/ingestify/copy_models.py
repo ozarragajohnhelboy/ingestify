@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar, Mapping, Optional, TYPE_CHECKING
 
+from app.db import json_dumps_db
 from app.trj.ingestify.uuid_utils import new_uuid
 
 if TYPE_CHECKING:
@@ -92,7 +93,7 @@ class TblTransObject:
         if isinstance(self.types, (list, tuple, set)):
             self.types = ",".join(str(value) for value in self.types)
         elif isinstance(self.types, dict):
-            self.types = json.dumps(self.types, default=str)
+            self.types = json_dumps_db(self.types)
 
 
 @dataclass

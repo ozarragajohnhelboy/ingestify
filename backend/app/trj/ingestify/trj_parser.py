@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.db import json_dumps_db
 from app.trj.trj_parse import (
     _as_float,
     _as_int,
@@ -143,7 +144,7 @@ def _as_type_string(value: Any) -> str | None:
     if isinstance(value, list):
         return ",".join(str(v) for v in value)
     if isinstance(value, dict):
-        return json.dumps(value, separators=(",", ":"))
+        return json_dumps_db(value, separators=(",", ":"))
     return str(value)
 
 

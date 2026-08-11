@@ -6,6 +6,32 @@ from app.bt import bt_persist as db_plotter
 from app.bt.bt_persist import _dim_loc_update_sets, ensure_dim_loc_for_csv, ensure_dim_loc_for_metrocount
 
 
+@patch("app.bt.bt_persist._dim_loc_has", return_value=True)
+def test_dim_loc_update_sets_payload_preserves_unicode_filename(_mock_dim_loc_has):
+    """KMZ/BT filenames with ñ must not use \\uXXXX JSON escapes (breaks SQL_ASCII jsonb)."""
+    filename = "25-140415_South Miañi, FL_Map V1.0(4).kmz"
+    sets, params = _dim_loc_update_sets(
+        location_index="001",
+        ns="",
+        ew="",
+        city=None,
+        source_file=filename,
+        dim_payload={
+            "location_index": "001",
+            "lat": 25.70130229602486,
+            "lng": -80.2932904844638,
+            "source": "kmz",
+            "study_type": "TMC",
+            "kmz_name": "TMC-001 (2 PERSON)",
+            "source_file": filename,
+        },
+    )
+    assert "payload = COALESCE(payload, '{}'::jsonb) || CAST(:payload AS jsonb)" in sets
+    payload_json = params["payload"]
+    assert "Miañi" in payload_json
+    assert "\\u00f1" not in payload_json
+
+
 @patch("app.bt.bt_persist._dim_loc_has", return_value=False)
 def test_dim_loc_update_sets_includes_streets_on_reupload(_mock_dim_loc_has):
     """Street columns are always updated; schema checks are mocked (no DB/GCS env)."""

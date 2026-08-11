@@ -5,6 +5,7 @@ import json
 import uuid
 from typing import Any
 
+from app.db import json_dumps_db
 from app.models.db import JobTrans, TransObject
 from app.models.upload.records import UploadJobTrans, UploadTransObject
 
@@ -76,5 +77,5 @@ def _payload_text(value: Any) -> str | None:
     if isinstance(value, str):
         return value
     if isinstance(value, (dict, list)):
-        return json.dumps(value, default=str)
+        return json_dumps_db(value)
     return str(value)

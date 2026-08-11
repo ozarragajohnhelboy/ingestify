@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.db import json_dumps_db
 from app.bt.bt_trans_object import BT_JOB_TRANS_OBJECT_JOIN
 from app.services.pg_copy_buffer import build_pg_copy_csv_buffer
 
@@ -95,14 +96,14 @@ def _types_storage_value(value: Any) -> str | None:
             return None
         if len(tokens) == 1:
             return tokens[0]
-        return json.dumps(tokens)
+        return json_dumps_db(tokens)
     if isinstance(value, str):
         tokens = type_tokens(value)
         if not tokens:
             return None
         if len(tokens) == 1:
             return tokens[0]
-        return json.dumps(tokens)
+        return json_dumps_db(tokens)
     return str(value)
 
 

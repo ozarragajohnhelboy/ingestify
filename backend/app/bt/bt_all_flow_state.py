@@ -12,6 +12,8 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.db import json_dumps_db
+
 ALL_FLOW_DETAIL_TYPE = "all_flow"
 ALL_FLOW_STATE_VERSION = 1
 
@@ -66,7 +68,7 @@ def upsert_all_flow_state(
     payload["updated_at"] = _now_iso()
     if modified_by:
         payload["updated_by"] = str(modified_by)
-    desc = json.dumps(payload, default=str)
+    desc = json_dumps_db(payload)
 
     row = conn.execute(
         text(
@@ -170,7 +172,7 @@ def writeback_pin_coords_to_dim_loc(
             {
                 "pid": proj_id,
                 "loc_index": loc_index,
-                "payload": json.dumps(patch, default=str),
+                "payload": json_dumps_db(patch),
             },
         )
         updated += int(result.rowcount or 0)
