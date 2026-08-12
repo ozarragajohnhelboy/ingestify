@@ -4,7 +4,7 @@
  */
 
 export const FLOW_PIN_H = 52;
-export const FLOW_POPUP_W = 260;
+export const FLOW_POPUP_W = 280;
 export const FLOW_INFO_BOX_SIDE_OFFSET_PX = 14;
 /** Approx max pin popup height (header + View Grid; grid lives in modal now). */
 export const FLOW_INFO_BOX_H_PX = 170;

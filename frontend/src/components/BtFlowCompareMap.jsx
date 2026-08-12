@@ -129,6 +129,53 @@ const POPUP_W = FLOW_POPUP_W;
  */
 const INFO_BOX_SIDE_OFFSET_PX = FLOW_INFO_BOX_SIDE_OFFSET_PX;
 const INFO_BOX_CARET_LEFT_PX = 12;
+
+/**
+ * Through travel pairs for pin info list — matches arrow south-out / north-in style.
+ * Four corridor lines cover all eight slot values without duplicating L rows.
+ */
+const PIN_DIRECTION_LIST_ROWS = [
+  { code: "NT", parts: [{ label: "south-out", slot: "NT" }, { label: "north-in", slot: "ST" }] },
+  { code: "ST", parts: [{ label: "north-out", slot: "SL" }, { label: "south-in", slot: "NL" }] },
+  { code: "WT", parts: [{ label: "east-out", slot: "WL" }, { label: "west-in", slot: "EL" }] },
+  { code: "ET", parts: [{ label: "west-out", slot: "ET" }, { label: "east-in", slot: "WT" }] },
+];
+
+function formatPinSlotValue(raw) {
+  if (raw == null || raw === "") return "—";
+  if (String(raw).toLowerCase() === "null") return "null";
+  return String(raw);
+}
+
+/** Compact one-line list: NT (south-out 613, north-in 817) */
+function PinDirectionValueList({ values, visibleSlots, d }) {
+  const slotSet = new Set(visibleSlots || []);
+  const rows = PIN_DIRECTION_LIST_ROWS.filter((row) => (
+    row.parts.some((part) => slotSet.has(part.slot))
+  ));
+
+  if (!rows.length) return null;
+
+  const text = d ? "text-slate-200" : "text-slate-700";
+  const code = d ? "text-slate-100" : "text-slate-900";
+
+  return (
+    <ul className={`space-y-1 font-mono text-[11px] leading-relaxed tabular-nums ${text}`}>
+      {rows.map((row) => {
+        const body = row.parts
+          .map((part) => `${part.label} ${formatPinSlotValue(values?.[part.slot])}`)
+          .join(", ");
+        return (
+          <li key={row.code} className="whitespace-nowrap">
+            <span className={`font-semibold ${code}`}>{row.code}</span>
+            {` (${body})`}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** Ignore tiny pointer jitter so a click still toggles the info box. */
 const PIN_DRAG_THRESHOLD_PX = 6;
 /** Alternate bounce duration for overlapping pins (matches CSS keyframes). */
@@ -538,15 +585,38 @@ function PinMarker({
                 <p className={`px-3 py-3 text-xs leading-snug ${d ? "text-slate-400" : "text-slate-500"}`}>
                   {OUT_OF_SCOPE_PIN_MESSAGE}
                 </p>
+              ) : visibleSlots.length > 0 ? (
+                <div className="space-y-2 px-3 py-3">
+                  <PinDirectionValueList
+                    values={values}
+                    visibleSlots={visibleSlots}
+                    d={d}
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={stopMapClick}
+                    onPointerDown={stopMapClick}
+                    onClick={(e) => {
+                      stopMapClick(e);
+                      onViewCloseMap?.();
+                    }}
+                    disabled={!inScope}
+                    className={`w-full rounded-lg px-3 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      d
+                        ? "bg-blue-600 text-white hover:bg-blue-500"
+                        : "bg-blue-600 text-white hover:bg-blue-700"
+                    }`}
+                  >
+                    Road Map View
+                  </button>
+                </div>
               ) : (
                 <div className="space-y-2 px-3 py-3">
-                  {visibleSlots.length === 0 ? (
-                    <p className={`text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
-                      {locLabel || pinCode
-                        ? `No matching file for "${editName || locLabel || pinCode}"`
-                        : "Add pin to load file"}
-                    </p>
-                  ) : null}
+                  <p className={`text-xs leading-snug ${d ? "text-slate-500" : "text-slate-400"}`}>
+                    {locLabel || pinCode
+                      ? `No matching file for "${editName || locLabel || pinCode}"`
+                      : "Add pin to load file"}
+                  </p>
                   <button
                     type="button"
                     onMouseDown={stopMapClick}
