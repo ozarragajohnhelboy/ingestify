@@ -557,6 +557,14 @@ export function inferTrjProjectIdFromLocalFolder(items, rootName) {
   return dominant?.code ? dominant.code.toUpperCase() : "";
 }
 
+/** Infer an exact YY-XXXXXX project code from a selected GCS folder path. */
+export function extractProjectCodeFromTrjFolder(prefix) {
+  const match = String(prefix || "").match(
+    /(?:^|[^\p{L}\p{N}])([\p{L}\p{N}]{2}-[\p{L}\p{N}]{6})(?=$|[^\p{L}\p{N}])/u,
+  );
+  return match?.[1] || "";
+}
+
 /**
  * Compare typed Project ID against the majority project code in selected files.
  * Minority outliers do not trigger a warning on their own.

@@ -10,6 +10,7 @@ import {
   createBtDbPlotTypeFn,
   dbPlotType,
   extractMalformedProjectIdToken,
+  extractProjectCodeFromTrjFolder,
   extractProjectCodeFromPath,
   filterBtPlottableCsvUploads,
   findCsvFilesWithMalformedProjectId,
@@ -263,6 +264,17 @@ describe("extractProjectCodeFromPath", () => {
     expect(extractProjectCodeFromPath("26-120066ALT Synchro.kmz")).toBe("26-120066");
     expect(extractProjectCodeFromPath("26-120066SYNCHRO/file.xlsx")).toBe("26-120066");
     expect(extractProjectCodeFromPath("26-120066TRAFFIX/report.xls")).toBe("26-120066");
+  });
+});
+
+describe("extractProjectCodeFromTrjFolder", () => {
+  it("extracts a project code from a selected GCS folder path", () => {
+    expect(extractProjectCodeFromTrjFolder("moved-from-storage/26-430064")).toBe("26-430064");
+    expect(extractProjectCodeFromTrjFolder("archive/26-NYS720/TRJ")).toBe("26-NYS720");
+  });
+
+  it("returns empty when the selected folder has no project code", () => {
+    expect(extractProjectCodeFromTrjFolder("moved-from-storage/Test100")).toBe("");
   });
 });
 
