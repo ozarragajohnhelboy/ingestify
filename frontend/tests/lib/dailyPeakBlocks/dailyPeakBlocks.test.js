@@ -75,7 +75,7 @@ describe("dailyPeakBlocks", () => {
     expect(winsAtSeven).toContain("amPeak");
   });
 
-  it("defines ATR blocks without noon and with fixed peak windows", () => {
+  it("defines ATR blocks without noon and with fixed period windows", () => {
     expect(ATR_DAILY_PEAK_BLOCKS.map((b) => b.key)).toEqual([
       "amPeriod",
       "pmPeriod",
@@ -83,16 +83,17 @@ describe("dailyPeakBlocks", () => {
       "pmPeak",
     ]);
     expect(ATR_DAILY_PEAK_BLOCKS.every((b) => !String(b.key).includes("noon"))).toBe(true);
-    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeak")?.note).toBe("7 – 9 AM");
-    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "pmPeak")?.note).toBe("4 – 6 PM");
-    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeak")?.fixedWindow).toBe(true);
+    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeriod")?.note).toBe("7 – 9 AM");
+    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "pmPeriod")?.note).toBe("4 – 6 PM");
+    expect(ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeak")?.fixedWindow).toBeUndefined();
     expect(dailyPeakBlocksForMode("atr")).toBe(ATR_DAILY_PEAK_BLOCKS);
     expect(dailyPeakBlocksForMode("tmc")).toBe(DAILY_PEAK_BLOCKS);
   });
 
-  it("uses full static window volume for ATR fixed peaks", () => {
+  it("finds sliding peak hour within ATR period bounds", () => {
     const arr = new Array(96).fill(0);
-    for (let s = 28; s < 36; s += 1) arr[s] = 10; // 7:00–9:00
+    for (let s = 28; s < 32; s += 1) arr[s] = 100; // 7:00–8:00
+    arr[35] = 150; // 8:45 boosts 8:45–9:45 window but only 8:45–9:00 fits in 7–9
     const block = ATR_DAILY_PEAK_BLOCKS.find((b) => b.key === "amPeak");
     const { cols, note } = computeDailyPeakBlockCols(
       { TOTAL: arr },
@@ -100,8 +101,8 @@ describe("dailyPeakBlocks", () => {
       block,
       { slotMinutes: 15, labels: [] },
     );
-    expect(note).toBe("7 – 9 AM");
-    expect(cols.TOTAL.volume).toBe(80);
+    expect(note).not.toBe("7 – 9 AM");
+    expect(cols.TOTAL.volume).toBeGreaterThan(0);
     expect(cols.TOTAL.phf).toBeGreaterThan(0);
   });
 });

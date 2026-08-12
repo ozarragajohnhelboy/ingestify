@@ -49,6 +49,9 @@ export default function RawUploadWorkspace({
   uploadProgressPanel,
 }) {
   const btResultTab = u.dataVisualOpen ? "analytics" : "results";
+  const trjPendingFolderCount = u.trjPendingFolderPrefixes?.length ?? 0;
+  const trjSelectedFolderCount = u.trjSourcePrefixes?.length ?? 0;
+  const canConfirmTrjFolderSelection = Boolean(u.canConfirmTrjFolderSelection);
   const onBtResultTabChange = (id) => {
     if (id === btResultTab) return;
     if (id === "analytics") u.onToggleDataVisual?.();

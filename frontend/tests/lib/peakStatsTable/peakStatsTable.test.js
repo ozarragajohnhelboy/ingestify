@@ -143,7 +143,7 @@ describe("peakStatsTable", () => {
     expect(pmModel.chartIntervals.length).toBe(14);
   });
 
-  it("builds ATR peak hours model with fixed peak windows and no noon blocks", () => {
+  it("builds ATR peak hours model with fixed periods and sliding peaks", () => {
     const atrModel = buildBtPeakHoursModel(sampleFile, "AM", "all", [0, 1, 2, 3, 4, 5, 6], "atr");
     expect(atrModel.peakMode).toBe("atr");
     expect(atrModel.blocks.map((b) => b.key)).toEqual([
@@ -152,9 +152,12 @@ describe("peakStatsTable", () => {
       "amPeak",
       "pmPeak",
     ]);
+    const amPeriod = atrModel.blocks.find((b) => b.key === "amPeriod");
     const amPeak = atrModel.blocks.find((b) => b.key === "amPeak");
-    expect(amPeak?.note).toBe("7 – 9 AM");
-    expect(amPeak?.fixedWindow).toBe(true);
+    expect(amPeriod?.note).toBe("7 – 9 AM");
+    expect(amPeak?.fixedWindow).toBeFalsy();
+    expect(amPeak?.note).toMatch(/7:/i);
+    expect(amPeak?.cols?.TOTAL?.volume).toBeLessThanOrEqual(amPeriod?.cols?.TOTAL?.volume ?? Infinity);
     expect(atrModel.blocks.some((b) => String(b.key).includes("noon"))).toBe(false);
   });
 

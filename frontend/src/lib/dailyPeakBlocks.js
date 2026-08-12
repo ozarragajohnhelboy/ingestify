@@ -28,12 +28,12 @@ export const DAILY_PEAK_BLOCKS = [
 
 ];
 
-/** ATR mode: no noon; fixed peak windows (not data-driven peak search ranges). */
+/** ATR mode: no noon; fixed period windows; peaks use best hour within each period (like TMC). */
 export const ATR_DAILY_PEAK_BLOCKS = [
-  { key: "amPeriod", label: "AM Period", note: "12 AM – 12 PM", start: 0, end: 12 * 60, kind: "period" },
-  { key: "pmPeriod", label: "PM Period", note: "12 PM – 12 AM", start: 12 * 60, end: 24 * 60, kind: "period" },
-  { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 7 * 60, end: 9 * 60, kind: "peak", fixedWindow: true },
-  { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 16 * 60, end: 18 * 60, kind: "peak", fixedWindow: true },
+  { key: "amPeriod", label: "AM Period", note: "7 – 9 AM", start: 7 * 60, end: 9 * 60, kind: "period" },
+  { key: "pmPeriod", label: "PM Period", note: "4 – 6 PM", start: 16 * 60, end: 18 * 60, kind: "period" },
+  { key: "amPeak", label: "AM Peak", note: "7 – 9 AM", start: 7 * 60, end: 9 * 60, kind: "peak" },
+  { key: "pmPeak", label: "PM Peak", note: "4 – 6 PM", start: 16 * 60, end: 18 * 60, kind: "peak" },
 ];
 
 export function dailyPeakBlocksForMode(mode = "tmc") {

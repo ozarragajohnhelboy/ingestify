@@ -4078,7 +4078,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               {overviewTab === "volume" && (
                 <>
                 <div className={overviewLayout === "vertical"
-                  ? "grid grid-cols-1 xl:grid-cols-2 gap-4 items-start"
+                  ? "grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] gap-4 items-start"
                   : "flex flex-col gap-4"
                 }>
               {/* Time Series with Anomaly Detection */}
@@ -4143,16 +4143,14 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                 {(() => {
                   const volumeVertical = overviewLayout === "vertical";
                   const volumePoints = volumeChart.data?.length || 0;
-                  // Tighter vertical spacing between intervals; thin dense series with tick interval.
-                  const volumeRowPx = volumePoints <= 40 ? 16 : volumePoints <= 96 ? 12 : 10;
+                  // Space rows so category ticks stay readable; thin dense series with tick interval.
+                  const volumeRowPx = volumePoints <= 40 ? 28 : volumePoints <= 96 ? 22 : 18;
                   const volumeHeight = volumeVertical
-                    ? Math.min(Math.max(280, volumePoints * volumeRowPx), 440)
+                    ? Math.max(420, volumePoints * volumeRowPx)
                     : 270;
-                  const volumeScrollMax = volumeVertical
-                    ? "max-h-[min(480px,58vh)]"
-                    : "max-h-[min(720px,70vh)]";
-                  const volumeTickInterval = volumeVertical && volumePoints > 48
-                    ? Math.max(0, Math.ceil(volumePoints / 48) - 1)
+                  const volumeScrollMax = "max-h-[min(720px,70vh)]";
+                  const volumeTickInterval = volumeVertical && volumePoints > 36
+                    ? Math.max(0, Math.ceil(volumePoints / 36) - 1)
                     : 0;
                   const volumeTooltip = (props) => {
                     if (!props.active || !props.payload?.length) return null;
@@ -4185,7 +4183,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                     layout={volumeVertical ? "vertical" : "horizontal"}
                     data={volumeChart.data}
                     margin={volumeVertical
-                      ? { top: 8, right: 16, bottom: 8, left: 4 }
+                      ? { top: 8, right: 16, bottom: 8, left: 8 }
                       : { top: 4, right: 12, bottom: 72, left: -10 }}
                   >
                     <defs>
@@ -4218,12 +4216,12 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         <YAxis
                           type="category"
                           dataKey="label"
-                          width={108}
+                          width={120}
                           tick={{ fill: axisColor, fontSize: 10, fontWeight: 600 }}
                           tickLine={false}
                           axisLine={false}
                           interval={volumeTickInterval}
-                          minTickGap={12}
+                          minTickGap={14}
                         />
                       </>
                     ) : (
@@ -4352,7 +4350,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
               <InteractiveHeatmap
                 d={d} card={card} secTitle={secTitle} heatGradient={heatGradient} missingCellBg={missingCellBg} accentColor={accentColor}
                 layout={overviewLayout}
-                verticalMaxHeightClass={overviewLayout === "vertical" ? "max-h-[min(480px,58vh)]" : undefined}
+                verticalMaxHeightClass={overviewLayout === "vertical" ? "max-h-[min(720px,70vh)]" : undefined}
                 title="Traffic Pattern — Hour × Day of Week"
                 rowLabelWidthClass={timeMode === "raw" ? "w-16" : "w-9"}
                 cellWidthClass="w-8"
@@ -5070,7 +5068,10 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                   : dailyStatistics;
                 return (
                 <div className="space-y-4">
-                  <p className={secTitle}>Statistics per Day</p>
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <p className={`${secTitle} mb-0`}>Statistics per Day</p>
+                    <PeakModeToggle peakMode={peakMode} onChange={setPeakMode} d={d} />
+                  </div>
                   {visibleDays.map((day) => {
                     const fmtV = (v) => (v == null ? "—" : v.toLocaleString());
                     const fmtP = (v) => (v == null ? "—" : v.toFixed(3));
@@ -5097,10 +5098,7 @@ export default function TrjAnalytics({ analyticsRows, d, timeMode = "raw", valid
                         {/* Statistics — 25% (matches Top 10 Peak Intervals) */}
                         <div className={`${card} p-4 w-full lg:w-1/4`}>
                           <div className="flex items-baseline justify-between gap-2 mb-3 flex-wrap">
-                            <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                              <p className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{day.label}</p>
-                              <PeakModeToggle peakMode={peakMode} onChange={setPeakMode} d={d} />
-                            </div>
+                            <p className={`text-xs font-bold ${d ? "text-slate-200" : "text-slate-700"}`}>{day.label}</p>
                             <span className={`text-[10px] font-medium shrink-0 tabular-nums ${d ? "text-slate-400" : "text-slate-500"}`}>
                               {day.dailyTotal.toLocaleString()} veh
                             </span>
